@@ -9,7 +9,7 @@ surface, so a script application is served in the lease list as ``kind: 'script'
 and any code that reads that list must branch on that field.
 
 The approval also names the event rules that may start the script (``script_rule_binding``):
-the panel loads their ``rules_hash`` and sends it back, and ``decide`` stores the rules it
+the panel lists them, loads their ``rules_hash`` and sends it back, and ``decide`` stores the rules it
 matched only when that hash still holds.
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from automation.script_items import shown
-from automation.script_rule_binding import bindings_for, rules_hash
+from automation.script_rule_binding import bindings_for, panel_rules, rules_hash
 from infra.database import get_db, write_transaction
 
 #: The request, or the rules that start the script, changed after the panel loaded (409; the drawer says the
@@ -27,7 +27,7 @@ from infra.database import get_db, write_transaction
 NOT_CURRENT = "Script request is no longer current"
 
 
-def _public(row, bindings: list[tuple[str, str]]) -> dict:
+def _public(row, rules: list[tuple[tuple[str, str], dict | None]]) -> dict:
     payload = json.loads(row["payload_json"])
     auth = payload["authentication"]
     return {
@@ -37,7 +37,8 @@ def _public(row, bindings: list[tuple[str, str]]) -> dict:
         "trigger": auth["trigger"], "purpose": auth["purpose"],
         "user_request": auth["user_request"], "reviewer_reason": auth["review"]["reason"],
         "created_at": row["created_at"], "updated_at": row["updated_at"],
-        "rules_hash": rules_hash(bindings), "saved_items": shown(auth),
+        "rules_hash": rules_hash([binding for binding, _ in rules]), "saved_items": shown(auth),
+        "rules": [rule for _, rule in rules],
     }
 
 
@@ -55,8 +56,8 @@ def pending(user_id: str, thread_id: str | None) -> list[dict]:
             from core.thread_identity import root_visible_thread_ids
             visible = root_visible_thread_ids([row["thread_id"] for row in rows], db=db)
             rows = [row for row in rows if row["thread_id"] == thread_id or visible.get(row["thread_id"]) == thread_id]
-        bindings = bindings_for([row["id"] for row in rows], db)
-        result = [_public(row, bindings[row["id"]]) for row in rows]
+        rules = panel_rules([row["id"] for row in rows], db)
+        result = [_public(row, rules[row["id"]]) for row in rows]
         if thread_id is not None:
             for item in result:
                 item["root_thread_id"] = thread_id

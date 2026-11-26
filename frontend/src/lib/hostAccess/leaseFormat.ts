@@ -5,6 +5,7 @@ import type {
 	HostAccessPolicyException,
 	HostAccessRepoPolicy,
 	HostAccessLeaseDecision,
+	HostAccessScriptRule,
 } from '$lib/api/hostAccess';
 
 export function text(value: unknown): value is string {
@@ -190,6 +191,18 @@ export function cadence(seconds: number | null): string {
 		.find(([size]) => seconds % size === 0) ?? [1, 'second'];
 	const count = seconds / size;
 	return count === 1 ? `Every ${unit}` : `Every ${count} ${unit}s`;
+}
+
+const RULE_TESTS: Record<string, string> = { eq: 'is', not_eq: 'is not', in: 'is one of', prefix: 'starts with' };
+
+/** One rule that can start a script, as its drawer lists it: the event, its tests, and the chat that set it up. */
+export function ruleLine(rule: HostAccessScriptRule): string {
+	const tests = rule.match.map((test) => test.op === 'present'
+		? `${test.field} has any value`
+		: `${test.field} ${RULE_TESTS[test.op] ?? test.op} ${Array.isArray(test.value) ? test.value.join(', ') : String(test.value)}`);
+	const when = tests.length ? `, when ${tests.join(' and ')}` : '';
+	const by = text(rule.written_by) ? `, set up by ${rule.written_by}` : '';
+	return `${rule.connector} ${rule.event_type}${when}${by}`;
 }
 
 /**

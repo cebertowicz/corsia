@@ -2,7 +2,7 @@
 	import { Button } from '$lib/components/ui';
 	import HostAccessBlockedLine from './HostAccessBlockedLine.svelte';
 	import HostAccessDrawerHead from './HostAccessDrawerHead.svelte';
-	import { cadence, approvalReady, casReady, text } from '$lib/hostAccess/leaseFormat';
+	import { cadence, approvalReady, casReady, ruleLine, text } from '$lib/hostAccess/leaseFormat';
 	import type { HostAccessScript } from '$lib/api/hostAccess';
 
 	/**
@@ -44,6 +44,9 @@
 		<section><span class="section-label">When it runs</span><p>{cadence(request.trigger?.cadence_seconds ?? null)}</p></section>
 		{#if request.saved_items?.length}
 			<section><span class="section-label">Saved items it uses</span>{#each request.saved_items as item, index (index)}<p>{item.place ? `${item.label}, sent only to ${item.place}` : `${item.label}, given to the script`}</p>{/each}</section>
+		{/if}
+		{#if request.rules?.length}
+			<section><span class="section-label">Rules that can start it</span>{#each request.rules as rule, index (index)}<p>{ruleLine(rule)}</p>{/each}</section>
 		{/if}
 		{#if text(request.purpose)}
 			<section class="purpose"><span class="section-label">Purpose</span><p>{request.purpose}</p></section>

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from automation import schedules, script_decisions, script_runner, script_schedules, script_tree
+from automation import schedules, script_decisions, script_rule_binding, script_runner, script_schedules, script_tree
 from automation.script_readings import ITEMS_WITHHELD
 from automation.script_sandbox import ScriptRun
 from infra import key_store
@@ -79,6 +79,16 @@ def test_approval_binds_the_rules_it_was_shown(pending):
     rule = _rule(pending["id"])
     loaded = _loaded(pending)
     assert loaded["saved_items"] == [{"label": "Billing key", "place": "api.example.com"}]
+    db = get_db()
+    try:
+        writer = db.execute("SELECT title FROM threads WHERE id=?", (OWNER,)).fetchone()[0]
+        bound = script_rule_binding.bindings_for([pending["id"]], db)[pending["id"]]
+    finally:
+        db.close()
+    # The panel lists each rule it binds, and its hash is the one decide() checks.
+    assert loaded["rules"] == [{"connector": "qa", "event_type": "route", "written_by": writer,
+                                "match": [{"field": "code", "op": "present", "value": None}]}]
+    assert loaded["rules_hash"] == script_rule_binding.rules_hash(bound) and bound[0][0] == rule["id"]
     added = _rule(pending["id"], event_type="two")  # a rule added after the panel loaded
     with pytest.raises(ValueError, match=script_decisions.NOT_CURRENT):
         script_decisions.decide(pending["id"], pending["user"], "a" * 64, True, loaded["rules_hash"])

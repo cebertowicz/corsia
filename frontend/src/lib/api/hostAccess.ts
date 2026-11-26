@@ -102,6 +102,15 @@ export interface HostAccessScript {
 	rules_hash: string;
 	/** The saved items the script uses: each one's label, and the only place it is sent, or null when given to the script. */
 	saved_items: { label: string; place: string | null }[];
+	/** The rules that may start the script, as stored: what starts it, and the chat that set it up when known. */
+	rules?: HostAccessScriptRule[];
+}
+
+export interface HostAccessScriptRule {
+	connector: string;
+	event_type: string;
+	match: { field: string; op: string; value: unknown }[];
+	written_by: string | null;
 }
 
 /**

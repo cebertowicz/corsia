@@ -20,6 +20,10 @@ import sqlite3
 from collections.abc import Iterable
 
 _COLUMNS = 'id, kind, scope, connector, event_type, "match", action, "to", created_by, script_id'
+#: The name of the chat that wrote the rule, for the panel only; never part of the fingerprint.
+_WRITER = ", (SELECT title FROM threads WHERE threads.id=event_rules.created_by)"
+#: Each schedule's ``((rule_id, fingerprint), shown)`` pairs; ``shown`` is None unless the panel asked for it.
+_Read = dict[str, list[tuple[tuple[str, str], dict | None]]]
 
 
 def _fingerprint(row: sqlite3.Row | tuple) -> str:
@@ -28,18 +32,37 @@ def _fingerprint(row: sqlite3.Row | tuple) -> str:
 
 def bindings_for(schedule_ids: Iterable[str], db: sqlite3.Connection) -> dict[str, list[tuple[str, str]]]:
     """Each schedule's enabled ``run_script`` rules as ``(rule_id, fingerprint)``, sorted by id, in one query."""
+    read = _read(schedule_ids, db, "")
+    return {schedule_id: [binding for binding, _ in rules] for schedule_id, rules in read.items()}
+
+
+def panel_rules(schedule_ids: Iterable[str], db: sqlite3.Connection) -> _Read:
+    """Each schedule's bindings as :func:`bindings_for` reads them, each with what the panel shows of the rule:
+    its connector, event type, match tests and the name of the chat that wrote it. The same one query."""
+    return _read(schedule_ids, db, _WRITER)
+
+
+def _read(schedule_ids: Iterable[str], db: sqlite3.Connection, extra: str) -> _Read:
     ids = sorted(set(schedule_ids))
-    found: dict[str, list[tuple[str, str]]] = {schedule_id: [] for schedule_id in ids}
+    found: _Read = {schedule_id: [] for schedule_id in ids}
     if not ids:
         return found
     rows = db.execute(
-        f"SELECT {_COLUMNS} FROM event_rules WHERE action='run_script' AND enabled=1 "
+        f"SELECT {_COLUMNS}{extra} FROM event_rules WHERE action='run_script' AND enabled=1 "
         f"AND script_id IN ({','.join('?' * len(ids))}) ORDER BY id",
         ids,
     ).fetchall()
     for row in rows:
-        found[row[-1]].append((row[0], _fingerprint(row)))
+        stored = tuple(row)[:10]
+        shown = {"connector": stored[3], "event_type": stored[4], "match": _tests(stored[5]),
+                 "written_by": tuple(row)[10]} if extra else None
+        found[stored[9]].append(((stored[0], _fingerprint(stored)), shown))
     return found
+
+
+def _tests(match: str | None) -> list[dict]:
+    return [{"field": test.get("field"), "op": test.get("op"), "value": test.get("value")}
+            for test in json.loads(match or "[]")]
 
 
 def script_rule_bindings(schedule_id: str, db: sqlite3.Connection) -> list[tuple[str, str]]:
