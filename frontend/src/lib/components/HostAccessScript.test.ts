@@ -126,15 +126,15 @@ it('hides the Purpose label when the purpose is empty, in every state of the scr
 		} });
 		flushSync();
 		expect(labels(target)).toEqual(shown
-			? ['File', 'When it runs', 'Purpose', 'Request (as the agent quoted it)', 'Reviewer’s reason']
-			: ['File', 'When it runs', 'Request (as the agent quoted it)', 'Reviewer’s reason']);
+			? ['Purpose', 'When it runs', 'File', 'Request (as the agent quoted it)', 'Reviewer’s reason']
+			: ['When it runs', 'File', 'Request (as the agent quoted it)', 'Reviewer’s reason']);
 		expect(target.querySelector('.decision-body .purpose') !== null).toBe(shown);
 		await unmount(component);
 		target.remove();
 	}
 });
 
-it('lists the saved items a script uses after When it runs, each with where it is sent, and no section when there are none', async () => {
+it('lists the saved items a script uses after its purpose, each with where it is sent, and no section when there are none', async () => {
 	const base = {
 		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
 		application_hash: 'a'.repeat(64), decision_capability: 'decision',
@@ -163,7 +163,7 @@ it('lists the saved items a script uses after When it runs, each with where it i
 		if (lines === null) {
 			expect(index).toBe(-1);
 		} else {
-			expect(labels[index - 1]).toBe('When it runs');
+			expect(labels[index - 1]).toBe('Purpose');
 			expect([...sections[index].querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual(lines);
 		}
 		await unmount(component);
@@ -232,6 +232,7 @@ it('lists the rules that can start a script after its saved items, and no sectio
 			expect(index).toBe(-1);
 		} else {
 			expect(labels[index - 1]).toBe('Saved items it uses');
+			expect(labels[index + 1]).toBe('When it runs');
 			expect([...sections[index].querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual(lines);
 		}
 		await unmount(component);
