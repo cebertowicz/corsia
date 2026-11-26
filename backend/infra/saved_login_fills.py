@@ -51,20 +51,15 @@ from loguru import logger
 
 from host_access.browser_domain import url_domain
 from infra import product_events, saved_logins
-from infra.host_access_leases import MAX_LEASE_DURATION_SECONDS
 from infra.key_store_values import KeyStoreError
 from infra.saved_fill_identity import (
+    DURATION_REFUSAL as _DURATION, MAX_GRANT_SECONDS as MAX_GRANT_SECONDS, MIN_GRANT_SECONDS as MIN_GRANT_SECONDS,
     FillApprovalError as FillApprovalError, FillApprovalNotFound as FillApprovalNotFound,
     FillApprovalNotTheirs as FillApprovalNotTheirs, FillDurationError as FillDurationError,
-    context_thread as _context_thread, own_thread as _own_thread, thread_record as thread_record,
+    context_thread as _context_thread, duration as _duration, own_thread as _own_thread,
+    thread_record as thread_record,
 )
 from infra.time import utc_now, utc_now_iso
-
-#: The longest grant: the host-access lease cap, the existing limit on any
-#: single approval the person gives an agent.
-MAX_GRANT_SECONDS = MAX_LEASE_DURATION_SECONDS
-#: The shortest grant, the same floor the host-access lease takes.
-MIN_GRANT_SECONDS = 1
 
 AWAITING_USER = "awaiting_user"
 ACTIVE = "active"
@@ -75,7 +70,6 @@ ITEM = "item"
 _NO_REQUEST = "This sign-in request is closed. Ask the agent to try again if it still needs to sign in."
 _NO_GRANT = "This approval has ended."
 _NOT_CURRENT = "This request has new details. Review them, then approve or reject it."
-_DURATION = f"Pick a duration from {MIN_GRANT_SECONDS} to {MAX_GRANT_SECONDS} seconds."
 _OUT_OF_DATE = "The saved login for {site} ({username}) is out of date. The person has a step to sign in to {site} themselves."
 _NOT_THEIRS = "No saved login you may use has that id."
 
@@ -217,7 +211,7 @@ def _notify(item: _Approval) -> None:
 
         ws.broadcast_to_user(item.user_id, changed_message({"id": item.id, "root_thread_id": item.root_thread_id}))
     except Exception as exc:  # noqa: BLE001 - a missed nudge leaves the next read correct
-        logger.warning("saved-login fill approval {}: change nudge not sent: {}", item.id, type(exc).__name__)
+        logger.warning("saved-{} fill approval {}: change nudge not sent: {}", item.kind, item.id, type(exc).__name__)
 
 
 def request_fill(thread_id: str, login_id: str, *, requested_seconds: object = None) -> dict[str, Any]:
@@ -343,12 +337,6 @@ def _current(approval_id: str, user_id: str, state: str, revision: int, applicat
     return item
 
 
-def _duration(seconds: object) -> int:
-    if isinstance(seconds, bool) or not isinstance(seconds, int) or not MIN_GRANT_SECONDS <= seconds <= MAX_GRANT_SECONDS:
-        raise FillDurationError(_DURATION)
-    return seconds
-
-
 def approve_fill(
     approval_id: str, *, user_id: str, revision: int, application_hash: str, duration_seconds: object = None,
     until_revoked: object = False,
@@ -373,7 +361,7 @@ def approve_fill(
             )
         _approvals[item.id] = item
     _emit("fill_approved", item, {"standing": True} if seconds is None else {"duration_minutes": _minutes(seconds)})
-    logger.info("saved-login fill approved: approval {} for {}", item.id, "until revoked" if seconds is None else f"{seconds}s")
+    logger.info("saved-{} fill approved: approval {} for {}", item.kind, item.id, "until revoked" if seconds is None else f"{seconds}s")
     _notify(item)
     return _public(item)
 
@@ -383,7 +371,7 @@ def _end(approval_id: str, user_id: str, state: str, revision: int, application_
         item = _current(approval_id, user_id, state, revision, application_hash)
         del _approvals[item.id]
     _emit(f"fill_{verb}", item)
-    logger.info("saved-login fill {}: approval {}", verb, item.id)
+    logger.info("saved-{} fill {}: approval {}", item.kind, verb, item.id)
     _notify(item)
     ended = _public(item)
     ended["state"] = verb

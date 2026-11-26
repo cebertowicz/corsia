@@ -124,6 +124,21 @@ def test_only_the_person_makes_an_item_grant_standing(world):
     assert saved_item_fills.granted_site(THREAD, "member-number") == SITE
 
 
+def test_an_item_decision_logs_as_an_item(world):
+    from loguru import logger
+
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(str(message)), level="INFO", format="{message}")
+    try:
+        row = _approve(saved_item_fills.request_item_fill(THREAD, "member-number", SITE))
+        fills.revoke_fill(row["id"], user_id=PERSON, revision=row["revision"], application_hash=row["application_hash"])
+    finally:
+        logger.remove(sink)
+    text = "".join(logged)
+    assert "saved-item fill approved" in text and "saved-item fill revoked" in text
+    assert "saved-login" not in text and world["sentinel"] not in text
+
+
 @pytest.mark.parametrize("end", ["clear", "remove"])
 def test_clearing_or_removing_the_entry_ends_its_grant(world, end):
     _approve(saved_item_fills.request_item_fill(THREAD, "member-number", SITE))
