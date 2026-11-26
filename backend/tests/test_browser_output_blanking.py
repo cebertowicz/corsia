@@ -527,6 +527,41 @@ def test_overlapping_and_touching_values_are_hidden_together(text, values):
     assert blanking.blank(text, values) == "[hidden]"
 
 
+def test_long_values_are_hidden_inside_words_but_short_values_are_not():
+    assert blanking.blank("preaccountingpost preshort7xpost", ["accounting", "short7x"]) == (
+        "pre[hidden]post preshort7xpost")
+    assert blanking.blank("preabc%7Edefghpost", ["abc~defgh"]) == "pre[hidden]post"
+    assert blanking.blank("tab ab", ["ab      "]) == "tab [hidden]"
+
+
+def test_snapshot_ref_attribute_only_is_exempt():
+    text = ('- button "Save" [ref=e123] [disabled]\n'
+            '- link "x [ref=e123]" [ref=e8]\n'
+            '- link "x [ref=e123]"\n'
+            '- text: [ref=e123]\n'
+            '- textbox [ref=e7]: [ref=e123]\n'
+            '- button [ref=e123] trailing')
+    assert blanking.blank(text, ["123"], snapshot=True) == (
+        '- button "Save" [ref=e123] [disabled]\n'
+        '- link "x [ref=e[hidden]]" [ref=e8]\n'
+        '- link "x [ref=e[hidden]]"\n'
+        '- text: [ref=e[hidden]]\n'
+        '- textbox [ref=e7]: [ref=e[hidden]]\n'
+        '- button [ref=e[hidden]] trailing')
+    assert blanking.blank('- button [ref=e123]', ["123"]) == '- button [ref=e[hidden]]'
+
+
+@pytest.mark.asyncio
+async def test_snapshot_ref_exemption_is_only_used_for_snapshot_commands(monkeypatch):
+    monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
+    monkeypatch.setattr(blanking, "_saved_values", lambda: frozenset({"123"}))
+    async def run_browser(*_args, **_kwargs):
+        return '- link "x [ref=e123]" [ref=e123]'
+    monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
+    assert await browser_runtime._run_owned(["snapshot"], thread_id="t") == '- link "x [ref=e[hidden]]" [ref=e123]'
+    assert await browser_runtime._run_owned(["get", "text"], thread_id="t") == '- link "x [ref=e[hidden]]" [ref=e[hidden]]'
+
+
 def test_token_boundaries_and_non_alphanumeric_edges():
     assert blanking.blank("a1 xa1 a1x éa1 a1٣ _a1_ !a1!", ["a1"]) == (
         "[hidden] xa1 a1x éa1 a1٣ _[hidden]_ ![hidden]!")

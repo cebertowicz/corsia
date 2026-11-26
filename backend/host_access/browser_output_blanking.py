@@ -4,7 +4,8 @@ Every agent browser command's text comes back through ``tools.browser_runtime._r
 and the text of any error it raised. That one place calls :func:`blank_output` once per command, which reads
 the saved passwords once (``infra.saved_logins.blanking_values``) and replaces each form, raw, URL-encoded,
 HTML-escaped or JSON-encoded, and with its whitespace as a snapshot or page text shows it, with :data:`BLANK`.
-Text forms match whole tokens; number-shaped values match other digit groupings with digit boundaries.
+Short text forms match whole tokens; forms of at least eight characters also match inside words.
+Number-shaped values match other digit groupings with digit boundaries.
 That covers snapshots, page text, `get` results (get html too), eval and script results, console and network
 logs, and error text.
 
@@ -42,6 +43,8 @@ _PERCENT = re.compile(r"%[0-9A-F]{2}")
 # Page text's collapsible whitespace: a run of these shows as one space.
 _COLLAPSIBLE = re.compile(r"[ \t\n\r\f]+")
 _ASCII_SPACE = " \t\n\r\f"
+_SNAPSHOT_LINE = re.compile(r'(?m)^[ \t]*- [\w-]+(?: "(?:\\.|[^"\\])*")?(?P<attrs>(?: \[[^\]\r\n]*\])+)(?=:[ \t]|$)')
+_SNAPSHOT_REF = re.compile(r"\[ref=e\d+\]")
 
 
 def _percent_encode(value: str, encoded: Callable[[str], bool]) -> str:
@@ -154,12 +157,15 @@ def _escaped_before(text: str, start: int) -> bool:
     return pos > 0 and text[pos - 1] == "%"
 
 
-def blank(text: str, values: Iterable[str]) -> str:
-    """Hide whole-token text and digit-bounded numeric forms, longest first."""
+def blank(text: str, values: Iterable[str], *, snapshot: bool = False) -> str:
+    """Hide saved forms, retaining structural references in parsed snapshot lines."""
+    values = tuple(values)
     forms = {form for value in values for form in encodings(value)}
     patterns: dict[bool, set[tuple[int, str]]] = {True: set(), False: set()}
     numbers: dict[bool, set[tuple[int, str]]] = {True: set(), False: set()}
     for form in forms:
+        if len(form) >= 8:
+            patterns[False].add((len(form), re.escape(form)))
         patterns[form[0].isalnum()].add((len(form), _bounded(form, re.escape(form))))
         if all(char.isdigit() or char in " -./" for char in form):
             digits = "".join(char for char in form if char.isdigit())
@@ -184,6 +190,21 @@ def blank(text: str, values: Iterable[str]) -> str:
                 if not bounded or not blocked or _escaped_before(text, start):
                     spans.append((start, end))
                 position = start + 1
+    if snapshot and spans:
+        refs = [(line.start("attrs") + ref.start(), line.start("attrs") + ref.end())
+                for line in _SNAPSHOT_LINE.finditer(text)
+                for ref in _SNAPSHOT_REF.finditer(line.group("attrs"))]
+        for left, right in refs:
+            remaining = []
+            for start, end in spans:
+                if end <= left or start >= right:
+                    remaining.append((start, end))
+                else:
+                    if start < left:
+                        remaining.append((start, left))
+                    if end > right:
+                        remaining.append((right, end))
+            spans = remaining
     if not spans:
         return text
     merged = []
@@ -207,11 +228,11 @@ def _saved_values() -> frozenset[str]:
         db.close()
 
 
-def blank_output(text: str) -> str:
+def blank_output(text: str, *, snapshot: bool = False) -> str:
     """One command's text with every saved password blanked; withheld when the saved passwords can't be read."""
     try:
         values = _saved_values()
     except Exception:  # noqa: BLE001 - any failure withholds the result; the text is fixed
         log.warning("browser output withheld: saved passwords couldn't be read for blanking")
         return UNCHECKED
-    return blank(text, values) if values else text
+    return blank(text, values, snapshot=snapshot) if values else text
