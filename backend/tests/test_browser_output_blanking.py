@@ -517,6 +517,16 @@ def test_number_boundaries_allow_letters_but_not_digits(text, expected):
     assert blanking.blank(text, ["123-45-6789"]) == expected
 
 
+@pytest.mark.parametrize("text,values", [
+    ("4111-1111-1111-1111", ["4111", "4111 1111 1111 1111"]),
+    ("4111abcd", ["4111", "4111abcd"]),
+    ("!abc!", ["!abc", "abc!"]),
+    ("!a!!b!", ["!a!", "!b!"]),
+])
+def test_overlapping_and_touching_values_are_hidden_together(text, values):
+    assert blanking.blank(text, values) == "[hidden]"
+
+
 def test_token_boundaries_and_non_alphanumeric_edges():
     assert blanking.blank("a1 xa1 a1x éa1 a1٣ _a1_ !a1!", ["a1"]) == (
         "[hidden] xa1 a1x éa1 a1٣ _[hidden]_ ![hidden]!")

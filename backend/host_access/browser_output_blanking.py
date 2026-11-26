@@ -143,6 +143,17 @@ def _digit_forms(digits: str) -> set[tuple[str, ...]]:
     return {tuple(transform(char) for char in digits) for transform in transforms}
 
 
+def _escaped_before(text: str, start: int) -> bool:
+    if re.search(r"\\(?:[nrtbfv0]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})\Z", text[max(0, start - 10):start]):
+        return True
+    if start < 3 or not all(char in "0123456789abcdefABCDEF" for char in text[start - 2:start]):
+        return False
+    pos = start - 2
+    while pos >= 2 and text[pos - 2:pos] == "25":
+        pos -= 2
+    return pos > 0 and text[pos - 1] == "%"
+
+
 def blank(text: str, values: Iterable[str]) -> str:
     """Hide whole-token text and digit-bounded numeric forms, longest first."""
     forms = {form for value in values for form in encodings(value)}
@@ -157,22 +168,35 @@ def blank(text: str, values: Iterable[str]) -> str:
                     pattern = r"(?: *|[-./]|\++|(?:%20)+|%2[fF]|\\{1,2}/)".join(map(re.escape, encoded))
                     edge = encoded[0] + encoded[-1]
                     suffix = r"(?!\d)" if edge[-1].isdigit() else ""
-                    numbers[edge[0].isdigit()].add((len("".join(encoded)), pattern + suffix))
-    groups = []
-    # Match a value's own encoded prefix before consuming an escape as its boundary.
-    for bounded in (False, True):
-        entries = patterns[bounded]
-        if entries:
-            prefix = (r"(?:(?<![^\W_])|(?P<escape>\\(?:[nrtbfv0]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}"
-                      r"|U[0-9A-Fa-f]{8})|%(?:25)*[0-9A-Fa-f]{2}))") if bounded else ""
-            groups.append(prefix + "(?:" + "|".join(p for _, p in sorted(entries, reverse=True)) + ")")
-    for bounded in (False, True):
-        if numbers[bounded]:
-            prefix = (r"(?:(?<!\d)|(?P<number_escape>\\(?:[nrtbfv0]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}"
-                      r"|U[0-9A-Fa-f]{8})|%(?:25)*[0-9A-Fa-f]{2}))") if bounded else ""
-            groups.append(prefix + "(?:" + "|".join(p for _, p in sorted(numbers[bounded], reverse=True)) + ")")
-    return re.sub("|".join(groups), lambda m: (m.groupdict().get("escape") or m.groupdict().get("number_escape") or "")
-                  + BLANK, text) if groups else text
+                    numbers[edge[0].isdigit()].add((len(digits), pattern + suffix))
+    spans = []
+    for entries, numeric in ((patterns, False), (numbers, True)):
+        for bounded, forms in entries.items():
+            if not forms:
+                continue
+            alternatives = "|".join(pattern for _, pattern in sorted(forms, reverse=True))
+            compiled = re.compile(rf"(?:{alternatives})")
+            position = 0
+            while match := compiled.search(text, position):
+                start, end = match.span()
+                previous = text[start - 1] if start else ""
+                blocked = previous.isdecimal() if numeric else previous.isalnum()
+                if not bounded or not blocked or _escaped_before(text, start):
+                    spans.append((start, end))
+                position = start + 1
+    if not spans:
+        return text
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    parts, end = [], 0
+    for start, stop in merged:
+        parts.extend((text[end:start], BLANK))
+        end = stop
+    return "".join(parts) + text[end:]
 
 
 def _saved_values() -> frozenset[str]:
