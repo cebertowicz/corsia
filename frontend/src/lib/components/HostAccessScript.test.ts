@@ -233,7 +233,9 @@ it('lists the rules that can start a script after its saved items; with none, sa
 		} else {
 			expect(labels[index - 1]).toBe('Saved items it uses');
 			expect(labels[index + 1]).toBe('When it runs');
-			expect([...sections[index].querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual(lines);
+			// Listed rules are list rows; with none, one line says so.
+			expect([...sections[index].querySelectorAll('li, p')].map((row) => row.textContent?.trim())).toEqual(lines);
+			expect(sections[index].querySelectorAll('ul.rules li').length).toBe((lease as HostAccessScript).rules?.length ?? 0);
 		}
 		await unmount(component);
 		target.remove();

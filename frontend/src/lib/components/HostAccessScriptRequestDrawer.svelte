@@ -52,7 +52,8 @@
 		{/if}
 		<section><span class="section-label">Saved items it uses</span>{#each request.saved_items ?? [] as item, index (index)}<p>{item.place ? `${item.label}, sent only to ${item.place}` : `${item.label}, given to the script`}</p>{:else}<p>None</p>{/each}</section>
 		{#if request.rules?.length}
-			<section><span class="section-label">Rules that can start it</span>{#each request.rules as rule, index (index)}<p>{ruleLine(rule)}</p>{/each}</section>
+			<!-- Every rule stays listed, however many: each one can start the script with its saved items. -->
+			<section><span class="section-label">Rules that can start it</span><ul class="rules">{#each request.rules as rule, index (index)}<li>{ruleLine(rule)}</li>{/each}</ul></section>
 		{:else if request.trigger?.cadence_seconds == null}
 			<!-- Its chat writes rules with no approval step; a rule the approval doesn't name starts a run without the items. -->
 			<section><span class="section-label">Rules that can start it</span><p>{noRules(request)}</p></section>
@@ -77,5 +78,15 @@
 		color: var(--text-tertiary);
 		font-size: var(--text-footnote);
 		font-weight: var(--fw-semibold);
+	}
+	/* One rule per row, marked and spaced apart, as the host-access drawer lists its plan's steps. */
+	.rules {
+		margin: var(--space-2) 0 0;
+		padding-left: var(--space-5);
+		display: grid;
+		gap: var(--space-2);
+		color: var(--text-secondary);
+		line-height: 1.45;
+		overflow-wrap: anywhere;
 	}
 </style>
