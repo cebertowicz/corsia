@@ -19,6 +19,8 @@ import json
 import sqlite3
 from collections.abc import Iterable
 
+from events.connectors import readable
+
 _COLUMNS = 'id, kind, scope, connector, event_type, "match", action, "to", created_by, script_id'
 #: The name of the chat that wrote the rule, for the panel only; never part of the fingerprint.
 _WRITER = ", (SELECT title FROM threads WHERE threads.id=event_rules.created_by)"
@@ -54,8 +56,9 @@ def _read(schedule_ids: Iterable[str], db: sqlite3.Connection, extra: str) -> _R
     ).fetchall()
     for row in rows:
         stored = tuple(row)[:10]
-        shown = {"connector": stored[3], "event_type": stored[4], "match": _tests(stored[5]),
-                 "written_by": tuple(row)[10]} if extra else None
+        tests = _tests(stored[5]) if extra else []
+        shown = {"connector": stored[3], "event_type": stored[4], "match": tests, "written_by": tuple(row)[10],
+                 **readable(stored[3], stored[4], (test["field"] for test in tests))} if extra else None
         found[stored[9]].append(((stored[0], _fingerprint(stored)), shown))
     return found
 

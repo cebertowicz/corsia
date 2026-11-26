@@ -195,14 +195,27 @@ export function cadence(seconds: number | null): string {
 
 const RULE_TESTS: Record<string, string> = { eq: 'is', not_eq: 'is not', in: 'is one of', prefix: 'starts with' };
 
-/** One rule that can start a script, as its drawer lists it: the event, its tests, and the chat that set it up. */
+/**
+ * One rule that can start a script, as its drawer lists it: the event, its tests, and the chat that set it up.
+ * Each name reads as its source declares it; one it doesn't declare shows as stored.
+ */
 export function ruleLine(rule: HostAccessScriptRule): string {
-	const tests = rule.match.map((test) => test.op === 'present'
-		? `${test.field} has any value`
-		: `${test.field} ${RULE_TESTS[test.op] ?? test.op} ${Array.isArray(test.value) ? test.value.join(', ') : String(test.value)}`);
+	const tests = rule.match.map((test) => {
+		const field = rule.field_labels?.[test.field] ?? test.field;
+		const phrase = rule.field_phrases?.[test.field];
+		if (phrase && typeof test.value === 'boolean' && (test.op === 'eq' || test.op === 'not_eq')) {
+			return phrase[test.value === (test.op === 'eq') ? 0 : 1];
+		}
+		return test.op === 'present'
+			? `${field} has any value`
+			: `${field} ${RULE_TESTS[test.op] ?? test.op} ${Array.isArray(test.value) ? test.value.join(', ') : String(test.value)}`;
+	});
 	const when = tests.length ? `, when ${tests.join(' and ')}` : '';
 	const by = text(rule.written_by) ? `, set up by ${rule.written_by}` : '';
-	return `${rule.connector} ${rule.event_type}${when}${by}`;
+	const event = text(rule.source_label) && text(rule.event_label)
+		? `${rule.source_label}: ${rule.event_label}`
+		: `${rule.connector}: ${rule.event_type}`;
+	return `${event}${when}${by}`;
 }
 
 /**

@@ -188,10 +188,35 @@ it('lists the rules that can start a script after its saved items, and no sectio
 		{ connector: 'gmail', event_type: 'message.received', written_by: null, match: [] },
 	] };
 	const noRules: HostAccessScript = { ...base, rules: [] };
+	// Names the source declares read as it declares them; a name it doesn't declare shows as stored.
+	const readable: HostAccessScript = { ...base, rules: [
+		{ ...withRules.rules[0], connector: 'github', source_label: 'GitHub', event_label: 'a pull request is opened',
+			field_labels: { repository: 'repository' } },
+		{ ...withRules.rules[1], source_label: null, event_label: null, field_labels: {} },
+		{ connector: 'gmail', event_type: 'email.received', written_by: null, source_label: 'Gmail', event_label: 'an email arrives',
+			field_labels: { from_domain: 'sender’s domain' }, match: [{ field: 'from_domain', op: 'eq', value: 'weather.example' }] },
+		// A true/false field the source gives phrases reads as the phrase for the value tested; one it doesn't stays a test.
+		...([['eq', false], ['eq', true], ['not_eq', true], ['not_eq', false]] as const).map(([op, value]) => ({
+			connector: 'github', event_type: 'pr.opened', written_by: null, source_label: 'GitHub', event_label: 'a pull request is opened',
+			field_labels: { draft: 'draft' }, field_phrases: { draft: ['it’s a draft', 'it isn’t a draft'] as [string, string] },
+			match: [{ field: 'draft', op, value }] })),
+		{ connector: 'github', event_type: 'issue.labeled', written_by: null, source_label: 'GitHub', event_label: 'an issue gets a label',
+			field_labels: { labels: 'any of its labels' }, match: [{ field: 'labels', op: 'in', value: ['daily', 'urgent'] },
+				{ field: 'locked', op: 'eq', value: false }] },
+	] };
 	for (const [lease, lines] of [[base, null], [noRules, null], [withRules, [
-		'github pr.opened, when repository is example/widgets and label is one of a, b, set up by Release checks',
-		'qa route, when code has any value',
-		'gmail message.received',
+		'github: pr.opened, when repository is example/widgets and label is one of a, b, set up by Release checks',
+		'qa: route, when code has any value',
+		'gmail: message.received',
+	]], [readable, [
+		'GitHub: a pull request is opened, when repository is example/widgets and label is one of a, b, set up by Release checks',
+		'qa: route, when code has any value',
+		'Gmail: an email arrives, when sender’s domain is weather.example',
+		'GitHub: a pull request is opened, when it isn’t a draft',
+		'GitHub: a pull request is opened, when it’s a draft',
+		'GitHub: a pull request is opened, when it isn’t a draft',
+		'GitHub: a pull request is opened, when it’s a draft',
+		'GitHub: an issue gets a label, when any of its labels is one of daily, urgent and locked is false',
 	]]] as const) {
 		const target = document.createElement('div');
 		document.body.appendChild(target);

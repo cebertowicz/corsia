@@ -12,7 +12,7 @@ Adding a new integration = register a new manifest here. No release.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -113,6 +113,13 @@ class ConnectorManifest:
     fact_comparison: Mapping[str, str] = field(default_factory=dict)
     # How the connector receives webhooks under ``/webhooks/<connector>/``; ``None`` mounts none.
     receiver: ReceiverDecl | None = None
+    # What a person reads for this source, its events and its facts where a rule is shown to them
+    # (a script approval's rule list, ``readable``). Anything without one shows its own name.
+    label: str | None = None
+    event_labels: Mapping[str, str] = field(default_factory=dict)
+    fact_labels: Mapping[str, str] = field(default_factory=dict)
+    # A true/false fact read as a phrase for each value ("it’s a draft", "it isn’t a draft").
+    fact_phrases: Mapping[str, tuple[str, str]] = field(default_factory=dict)
 
     def routed_type(self, routed_event: str) -> str | None:
         """The declared type the router's ``routed_event`` is, if one declares it."""
@@ -161,6 +168,17 @@ def get_manifest(connector: str) -> ConnectorManifest:
 def registered_connectors() -> tuple[str, ...]:
     """All registered connector names."""
     return tuple(sorted(_REGISTRY))
+
+
+def readable(connector: str, event_type: str, facts: Iterable[str]) -> dict[str, Any]:
+    """A rule's source, event and tested facts as a person reads them; None or left out when undeclared."""
+    manifest = _REGISTRY.get(connector)
+    if manifest is None:
+        return {"source_label": None, "event_label": None, "field_labels": {}, "field_phrases": {}}
+    facts = tuple(facts)
+    return {"source_label": manifest.label, "event_label": manifest.event_labels.get(event_type),
+            "field_labels": {fact: manifest.fact_labels[fact] for fact in facts if fact in manifest.fact_labels},
+            "field_phrases": {fact: list(manifest.fact_phrases[fact]) for fact in facts if fact in manifest.fact_phrases}}
 
 
 def artifact_extractor(

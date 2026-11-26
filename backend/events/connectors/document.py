@@ -60,4 +60,7 @@ MANIFEST = register(ConnectorManifest(
     extract_facts=_extract_facts,
     build_artifact_ref=_artifact_ref,
     resolve_relationships=_relationships,
+    label="Document",
+    event_labels={"comment.created": "a comment is added to a document"},
+    fact_labels={"document_id": "document", "author": "author"},
 ))

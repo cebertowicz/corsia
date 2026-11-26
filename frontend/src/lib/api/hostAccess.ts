@@ -111,6 +111,12 @@ export interface HostAccessScriptRule {
 	event_type: string;
 	match: { field: string; op: string; value: unknown }[];
 	written_by: string | null;
+	/** What a person reads for the source, the event and each tested field, where the source declares it. */
+	source_label?: string | null;
+	event_label?: string | null;
+	field_labels?: Record<string, string>;
+	/** A true/false field read as a phrase for each value: [when true, when false]. */
+	field_phrases?: Record<string, [string, string]>;
 }
 
 /**

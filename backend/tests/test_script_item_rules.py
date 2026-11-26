@@ -87,7 +87,8 @@ def test_approval_binds_the_rules_it_was_shown(pending):
         db.close()
     # The panel lists each rule it binds, and its hash is the one decide() checks.
     assert loaded["rules"] == [{"connector": "qa", "event_type": "route", "written_by": writer,
-                                "match": [{"field": "code", "op": "present", "value": None}]}]
+                                "match": [{"field": "code", "op": "present", "value": None}],
+                                "source_label": None, "event_label": None, "field_labels": {}, "field_phrases": {}}]
     assert loaded["rules_hash"] == script_rule_binding.rules_hash(bound) and bound[0][0] == rule["id"]
     added = _rule(pending["id"], event_type="two")  # a rule added after the panel loaded
     with pytest.raises(ValueError, match=script_decisions.NOT_CURRENT):
@@ -155,3 +156,25 @@ def test_a_withheld_run_that_fails_says_why_in_its_rule_run(pending):
     _sweep()
     [(outcome, reason)] = _outcomes(later["id"])
     assert outcome == "failed" and ITEMS_WITHHELD in reason
+
+
+def test_rule_names_read_as_their_source_declares_them():
+    from events.connectors import get_manifest, readable
+    assert readable("github", "pr.opened", ["repo", "sha"]) == {
+        "source_label": "GitHub", "event_label": "a pull request is opened", "field_labels": {"repo": "repository"},
+        "field_phrases": {}}
+    assert readable("microsoft", "email.received", ["from_domain"]) == {
+        "source_label": "Outlook", "event_label": "an email arrives", "field_labels": {"from_domain": "sender’s domain"},
+        "field_phrases": {}}
+    # A true/false fact carries its phrase for each value; a list of labels reads as any one of them.
+    assert readable("github", "issue.labeled", ["draft", "labels"]) == {
+        "source_label": "GitHub", "event_label": "an issue gets a label",
+        "field_labels": {"draft": "draft", "labels": "any of its labels"},
+        "field_phrases": {"draft": ["it’s a draft", "it isn’t a draft"]}}
+    # A source CORSIA doesn't declare shows its own names: the drawer falls back to them.
+    assert readable("qa", "route", ["code"]) == {
+        "source_label": None, "event_label": None, "field_labels": {}, "field_phrases": {}}
+    # Every built-in source names itself and each of its events.
+    for name in ("document", "github", "gmail", "library", "mailhost", "measurement", "microsoft", "plan", "worker"):
+        manifest = get_manifest(name)
+        assert manifest.label and set(manifest.event_labels) == set(manifest.event_types), name
