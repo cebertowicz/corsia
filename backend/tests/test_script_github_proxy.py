@@ -151,18 +151,18 @@ async def test_proxy_hiding_gives_budget_and_client_the_decoded_403_body():
 @pytest.mark.asyncio
 async def test_proxy_hiding_withholds_an_answer_over_the_limit():
     from automation.script_github_proxy import OVER_RESPONSE
-    from automation.script_tool_channel import REQUEST_LIMIT
+    from automation.script_github_proxy import READ_WHOLE_LIMIT
 
     response = await _request("api.github.com", lambda: "synthetic-value",
-                              lambda request: httpx.Response(200, content=b"x" * (REQUEST_LIMIT + 1)), hide=True)
+                              lambda request: httpx.Response(200, content=b"x" * (READ_WHOLE_LIMIT + 1)), hide=True)
     assert b"502" in response and OVER_RESPONSE in response and b"xxxx" not in response
 
 
 @pytest.mark.asyncio
 async def test_proxy_streams_an_answer_over_the_limit_when_not_hiding():
-    from automation.script_tool_channel import REQUEST_LIMIT
+    from automation.script_github_proxy import READ_WHOLE_LIMIT
 
-    body = b"x" * (REQUEST_LIMIT + 1)
+    body = b"x" * (READ_WHOLE_LIMIT + 1)
     response = await _request("api.github.com", lambda: "synthetic-value",
                               lambda request: httpx.Response(200, stream=httpx.ByteStream(body)))
     assert response.startswith(b"HTTP/1.1 200") and response.count(b"x") >= len(body)

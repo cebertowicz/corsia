@@ -1,6 +1,6 @@
 """Per-run GitHub HTTP transport for authenticated sandboxed scripts.
 
-For a run whose approval names saved items, each answer is read whole, up to ``REQUEST_LIMIT``,
+For a run whose approval names saved items, each answer is read whole, up to ``READ_WHOLE_LIMIT``,
 uncompressed, and every saved value is hidden from its headers and body before the script gets it
 (``script_blanking``). Any other run gets the answer streamed as it comes: it can hold no saved value,
 and what it reads the agent can already read with its own ``gh``.
@@ -28,7 +28,13 @@ _ALLOWED_HOSTS = frozenset({b"api.github.com", b"uploads.github.com"})
 _HOP_HEADERS = frozenset({b"connection", b"transfer-encoding", b"content-length", b"host", b"authorization"})
 #: The answer is read uncompressed, so neither side's encoding header passes through.
 _ENCODING = frozenset({b"accept-encoding", b"content-encoding"})
-_MIB = REQUEST_LIMIT // (1024 * 1024)
+#: How much of a request or an answer a forwarder reads whole. A request carrying a saved item must be read whole
+#: to put the value in, and an answer to a run that names saved items must be read whole to hide every saved value
+#: before the script gets it, so both need a memory bound. Basis: a design decision to reuse the tool channel's
+#: ``REQUEST_LIMIT``, the one size a script already meets for what it sends CORSIA, so it meets the same bound both
+#: ways. Past it the script gets a fixed 413 or 502 and can ask for less, for example one page at a time.
+READ_WHOLE_LIMIT = REQUEST_LIMIT
+_MIB = READ_WHOLE_LIMIT // (1024 * 1024)
 OVER_RESPONSE = (f"The response is larger than {_MIB} MiB, so CORSIA withheld it. Ask for less, for example "
                  "one page of results at a time.\n").encode()
 UNCHECKED = b"The response was withheld: CORSIA couldn't check it for saved values.\n"
@@ -125,14 +131,14 @@ async def _hidden_back(conn: h11.Connection, writer: asyncio.StreamWriter, respo
     content = bytearray()
     async for chunk in response.aiter_bytes():
         content.extend(chunk)
-        if len(content) > REQUEST_LIMIT:
+        if len(content) > READ_WHOLE_LIMIT:
             break
     try:
         parsed_body = json.loads(content) if response.status_code == 403 and content else None
     except ValueError:
         parsed_body = None
     read_budget.record(response.status_code, dict(response.headers), parsed_body)
-    if len(content) > REQUEST_LIMIT:
+    if len(content) > READ_WHOLE_LIMIT:
         await _reply(conn, writer, 502, OVER_RESPONSE)
         return
     try:

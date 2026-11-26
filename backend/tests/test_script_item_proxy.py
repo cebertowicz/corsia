@@ -24,7 +24,7 @@ from auth_fixtures import OWNER_USER as PERSON
 from automation import script_blanking, script_items
 from automation.script_github_proxy import OVER_RESPONSE, UNCHECKED
 from automation.script_item_proxy import OVER_REQUEST, item_proxy
-from automation.script_tool_channel import REQUEST_LIMIT
+from automation.script_github_proxy import READ_WHOLE_LIMIT
 from infra import key_store
 from infra.database import get_db
 
@@ -196,10 +196,10 @@ async def test_a_request_after_the_item_is_cleared_mid_run_sends_nothing(world):
 
 @pytest.mark.asyncio
 async def test_the_size_limits(world):
-    big = b'{"key": "{{corsia-item:billing-key}}", "pad": "' + b"x" * REQUEST_LIMIT + b'"}'
+    big = b'{"key": "{{corsia-item:billing-key}}", "pad": "' + b"x" * READ_WHOLE_LIMIT + b'"}'
     status, body = await _ask(world, _post(f"https://{PLACE}/x", big))
     assert status == 413 and body == OVER_REQUEST and world.seen == [] and _audit() == []
-    world.answer = lambda request: httpx.Response(200, content=b"y" * (REQUEST_LIMIT + 1))
+    world.answer = lambda request: httpx.Response(200, content=b"y" * (READ_WHOLE_LIMIT + 1))
     status, body = await _ask(world, _get(f"https://{PLACE}/x", "X-Key: {{corsia-item:billing-key}}"))
     assert status == 502 and body == OVER_RESPONSE
     assert [row[4] for row in _audit()] == ["filled"]  # it was sent

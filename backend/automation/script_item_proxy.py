@@ -30,11 +30,10 @@ import httpx
 
 from automation import script_blanking
 from automation.script_github_proxy import (
-    _ALLOWED_HOSTS, OVER_RESPONSE, UNCHECKED, _has_body, _read_request, _request_body, _reply,
+    _ALLOWED_HOSTS, OVER_RESPONSE, READ_WHOLE_LIMIT, UNCHECKED, _has_body, _read_request, _request_body, _reply,
 )
 from automation.script_items import ItemsUnavailable, ItemUse, RunItems, check_use
 from automation.script_schedules import DEFAULT_TIMEOUT_SECONDS
-from automation.script_tool_channel import REQUEST_LIMIT
 from infra import key_store, saved_items, saved_logins
 from infra.database import write_transaction
 from infra.key_store_values import KeyStoreError
@@ -49,7 +48,7 @@ _PLACEHOLDER_BYTES = re.compile(rb"\{\{corsia-(item|login):(" + key_store.NAME_P
 _DROPPED = frozenset({b"connection", b"keep-alive", b"transfer-encoding", b"content-length", b"host", b"te",
                       b"upgrade", b"proxy-connection", b"proxy-authorization", b"accept-encoding",
                       b"content-encoding"})
-_MIB = REQUEST_LIMIT // (1024 * 1024)
+_MIB = READ_WHOLE_LIMIT // (1024 * 1024)
 
 _TARGET = b"CORSIA sends a saved item only to https://<place>/<path>, port 443, named in full in the request.\n"
 _WHERE = b"A saved item's placeholder goes only in a header value or a JSON body (Content-Type: application/json).\n"
@@ -158,7 +157,7 @@ async def _body(reader: asyncio.StreamReader, conn: h11.Connection, request: h11
     if _has_body(request):
         async for chunk in _request_body(reader, conn):
             body.extend(chunk)
-            if len(body) > REQUEST_LIMIT:
+            if len(body) > READ_WHOLE_LIMIT:
                 raise _Refused(413, OVER_REQUEST, "request_over_limit")
     return bytes(body)
 
@@ -168,7 +167,7 @@ async def _answer(client: httpx.AsyncClient, request: h11.Request, url: str, hea
         content = bytearray()
         async for chunk in response.aiter_bytes():
             content.extend(chunk)
-            if len(content) > REQUEST_LIMIT:
+            if len(content) > READ_WHOLE_LIMIT:
                 return response.status_code, [], None
         kept = [(name, value) for name, value in response.headers.raw if name.lower() not in _DROPPED]
         return response.status_code, kept, bytes(content)
