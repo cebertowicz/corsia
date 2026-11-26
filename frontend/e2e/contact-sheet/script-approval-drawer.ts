@@ -1,0 +1,130 @@
+import { expect, type Page, type APIRequestContext } from '@playwright/test';
+import { createSession, loginByUrl, sidebarThread } from '../support/corsia';
+import type { HostAccessScript, HostAccessScriptRule } from '../../src/lib/api/hostAccess';
+
+// The script approval drawer (a script asking to run as the agent, with saved items and the rules that can start it) in the
+// states its lists change with. Each state is its own chat with one pending script request. The request is a route mock of
+// `GET /api/host-access/leases`, shaped as the backend returns it: each rule carries the names its source declares
+// (`events.connectors.readable`), so no script, rule or saved item is created.
+type Rule = HostAccessScriptRule;
+const LABELS = { source_label: null, event_label: null, field_labels: {}, field_phrases: {} };
+const rule = (connector: string, event_type: string, written_by: string | null, match: Rule['match'], labels: Partial<Rule>): Rule =>
+  ({ connector, event_type, written_by, match, ...LABELS, ...labels });
+const is = (field: string, value: unknown) => ({ field, op: 'eq', value });
+const oneOf = (field: string, value: string[]) => ({ field, op: 'in', value });
+
+const GITHUB = { source_label: 'GitHub' };
+const PR_OPENED = rule('github', 'pr.opened', 'Release checks', [is('repo', 'example/weather-report'), is('draft', false)],
+  { ...GITHUB, event_label: 'a pull request is opened', field_labels: { repo: 'repository', draft: 'draft' },
+    field_phrases: { draft: ['it’s a draft', 'it isn’t a draft'] } });
+const WEATHER_KEY = { label: 'Weather service key', place: 'api.weather.example' };
+
+const MANY: Rule[] = [
+  PR_OPENED,
+  rule('github', 'issue.labeled', 'Release checks', [is('repo', 'example/weather-report'), oneOf('labels', ['daily', 'urgent'])],
+    { ...GITHUB, event_label: 'an issue gets a label', field_labels: { repo: 'repository', labels: 'any of its labels' } }),
+  rule('github', 'head.checks_completed', 'Release checks', [is('conclusion', 'failure')],
+    { ...GITHUB, event_label: 'all checks finish on a pull request’s latest commit', field_labels: { conclusion: 'result' } }),
+  rule('github', 'issue_comment.created', 'Forecast questions', [oneOf('author_association', ['OWNER', 'MEMBER'])],
+    { ...GITHUB, event_label: 'a comment is posted on an issue or pull request',
+      field_labels: { author_association: 'author’s role in the repository' } }),
+  rule('gmail', 'email.received', 'Inbox helper', [is('from_domain', 'weather.example')],
+    { source_label: 'Gmail', event_label: 'an email arrives', field_labels: { from_domain: 'sender’s domain' } }),
+  rule('gmail', 'email.received', 'Inbox helper', [is('from_address', 'alerts@weather.example')],
+    { source_label: 'Gmail', event_label: 'an email arrives', field_labels: { from_address: 'sender’s address' } }),
+  rule('microsoft', 'email.received', 'Work inbox', [is('from', 'Weather Desk')],
+    { source_label: 'Outlook', event_label: 'an email arrives', field_labels: { from: 'sender' } }),
+  rule('plan', 'plan.node_completed', 'Weekly planner', [is('node_id', 'weekly-forecast')],
+    { source_label: 'Plan', event_label: 'a task is done', field_labels: { node_id: 'task' } }),
+  rule('plan', 'plan.review_requested', 'Weekly planner', [],
+    { source_label: 'Plan', event_label: 'a task is sent for review' }),
+  rule('library', 'library.pack_changed', null, [],
+    { source_label: 'Community', event_label: 'a pack you installed has a new version' }),
+  rule('library', 'library.item_withdrawn', null, [],
+    { source_label: 'Community', event_label: 'a skill you installed is withdrawn' }),
+  rule('measurement', 'measurement.movement_digest', 'Weekly planner', [is('scope', 'workspace')],
+    { source_label: 'Measurement', event_label: 'a measure moves outside its normal range', field_labels: { scope: 'project or workspace' } }),
+  rule('worker', 'result', 'Forecast questions', [],
+    { source_label: 'Agent started by a rule', event_label: 'it finishes with a result' }),
+  rule('worker', 'no_result', 'Forecast questions', [],
+    { source_label: 'Agent started by a rule', event_label: 'it stops without a result' }),
+];
+
+const LONG_CHAT = 'Northwind regional supply cooperative: accounts payable quarter-end reconciliation and vendor statement matching';
+const LONG_RULE = rule('github', 'pr.ready_for_review', LONG_CHAT, [
+  is('repo', 'northwind-regional-supply-cooperative/accounts-payable-reconciliation-and-reporting-service'),
+  { field: 'head_branch', op: 'prefix', value: 'release/accounts-payable-quarter-end-reconciliation-' },
+], { ...GITHUB, event_label: 'a pull request is marked ready for review', field_labels: { repo: 'repository', head_branch: 'branch' } });
+
+// A source CORSIA doesn't declare, an event a declared source doesn't name, and a field it doesn't name: each shows as stored.
+const UNMAPPED: Rule[] = [
+  rule('qa', 'route', 'Release checks', [{ field: 'code', op: 'present', value: null }], {}),
+  rule('github', 'deployment.created', 'Release checks', [is('repo', 'example/weather-report')],
+    { ...GITHUB, field_labels: { repo: 'repository' } }),
+  rule('github', 'pr.opened', 'Release checks', [is('repo', 'example/weather-report'), is('base_sha', '4f2a9c1')],
+    { ...GITHUB, event_label: 'a pull request is opened', field_labels: { repo: 'repository' } }),
+];
+
+type State = { title: string; script?: string; rules: Rule[]; items: HostAccessScript['saved_items']; approving?: boolean };
+const STATES: Record<string, State> = {
+  one: { title: 'Weather reports', rules: [PR_OPENED], items: [WEATHER_KEY] },
+  many: { title: 'Weather alerts setup', rules: MANY, items: [
+    WEATHER_KEY,
+    { label: 'Map tiles key', place: 'tiles.maps.example' },
+    { label: 'Station login', place: null },
+    { label: 'Alert pager key', place: 'pager.alerts.example' },
+  ] },
+  long: { title: LONG_CHAT, script: 'northwind_accounts_payable_quarter_end_reconciliation_and_vendor_statement_matching_report.py',
+    rules: [LONG_RULE], items: [{ label: 'Northwind accounts payable reporting service key', place: 'reporting.northwind-cooperative.example' }] },
+  none: { title: 'Morning summary', rules: [], items: [] },
+  unmapped: { title: 'Release checks', rules: UNMAPPED, items: [WEATHER_KEY] },
+  // Approve pressed and its answer not yet back: both buttons show they are working.
+  pending: { title: 'Weather reports today', rules: [PR_OPENED], items: [WEATHER_KEY], approving: true },
+};
+
+export const states = Object.keys(STATES);
+export const scrollAnchor = '.pending-drawer .decision-body';
+
+function request(threadId: string, { script, rules, items }: State): HostAccessScript {
+  const name = script ?? 'weather_report.py';
+  return {
+    id: `script-${threadId}`, kind: 'script', state: 'awaiting_user', thread_id: threadId, root_thread_id: threadId,
+    application_hash: 'a'.repeat(64), decision_capability: 'decision-contact-sheet', rules_hash: 'rules-contact-sheet',
+    saved_items: items, rules, script_name: name, script_path: `/workspace/scripts/${name}`,
+    trigger: { cadence_seconds: null }, purpose: 'Post the weather summary to the team chat when a report is asked for, and file it in the forecast folder',
+    user_request: 'When someone asks for a weather report, post the summary for our three stations, and keep a copy with the week’s forecasts',
+    reviewer_reason: items.length ? 'Matches the request; each key goes only to the service it belongs to, and the script writes only to the forecast folder'
+      : 'Matches the request; the script writes only to the forecast folder',
+    created_at: '2026-07-18T16:00:00.000Z', updated_at: '2026-07-18T16:00:00.000Z',
+  } as HostAccessScript;
+}
+
+export async function seed(page: Page, api: APIRequestContext) {
+  const threads: Record<string, string> = {};
+  for (const [state, { title }] of Object.entries(STATES)) threads[state] = await createSession(api, title);
+  async function open(target: Page, state: string = states[0]) {
+    const threadId = threads[state];
+    const { title, approving } = STATES[state];
+    const lease = request(threadId, STATES[state]);
+    await target.route('**/api/host-access/leases**', async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const root = new URL(route.request().url()).searchParams.get('root_thread_id');
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ leases: root === threadId ? [lease] : [] }) });
+    });
+    // The decision never answers, so the drawer stays as it is while Approve is in flight.
+    if (approving) await target.route('**/api/host-access/leases/scripts/**', () => new Promise<void>(() => {}));
+    await loginByUrl(target, { waitForComposer: false });
+    if ((target.viewportSize()?.width ?? 0) <= 768) await target.getByRole('button', { name: 'Toggle sidebar' }).click();
+    await sidebarThread(target, title).click();
+    await target.locator('.pending-request-trigger').click();
+    const dialog = target.getByRole('dialog');
+    const approve = dialog.getByRole('button', { name: 'Approve' });
+    await expect(approve).toBeEnabled();
+    if (approving) {
+      await approve.click();
+      await expect(approve).toHaveAttribute('aria-busy', 'true');
+    }
+  }
+  await open(page);
+  return open;
+}
