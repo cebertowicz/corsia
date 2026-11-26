@@ -123,10 +123,12 @@ def _whitespace_forms(value: str) -> set[str]:
 def encodings(value: str) -> set[str]:
     """Every written form of one saved value that is blanked: raw, URL-encoded, HTML-escaped, as a snapshot or
     page text shows its whitespace, and each of those JSON-encoded (get html and get text return theirs inside
-    JSON). URLs and markup keep whitespace as written; only rendered text changes it."""
+    JSON). URLs and markup keep whitespace as written; only rendered text changes it. Derived forms without a
+    letter or digit are omitted; the raw value is always retained."""
     whitespace = _whitespace_forms(value)
     plain = whitespace | {form for text in whitespace for form in _url_forms(text) | _html_forms(text)}
-    return {form for text in plain for form in {text} | _json_forms(text) if form}
+    return {form for text in plain for form in {text} | _json_forms(text)
+            if form and (form == value or any(char.isalnum() for char in form))}
 
 
 def _bounded(form: str, pattern: str) -> str:

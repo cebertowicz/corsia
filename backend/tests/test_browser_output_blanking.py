@@ -317,6 +317,14 @@ def test_each_whitespace_form_a_snapshot_shows_is_blanked(form, in_json):
     assert blanking.blank(f"<p>{shown}</p>", [value]) == f"<p>{blanking.BLANK}</p>"
 
 
+def test_punctuation_and_whitespace_values_keep_only_alphanumeric_derived_forms():
+    assert blanking.blank("one two + three   four", ["   "]) == "one two + three[hidden]four"
+    assert blanking.blank("before !@#$%^&* after", ["!@#$%^&*"]) == "before [hidden] after"
+    assert blanking.blank("q=a+b+c+d", ["a b c d"]) == "q=[hidden]"
+    assert "!" not in blanking.encodings("!!!")
+    assert "!!!" in blanking.encodings("!!!")
+
+
 def test_short_trimmed_form_is_hidden_as_a_whole_token():
     assert blanking._whitespace_forms("Ab1-cd-ef") == {"Ab1-cd-ef"}
     assert blanking.blank("a tab bar ab", ["ab      "]) == "a tab bar [hidden]"
