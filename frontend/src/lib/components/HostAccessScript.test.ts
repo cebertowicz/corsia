@@ -126,15 +126,15 @@ it('hides the Purpose label when the purpose is empty, in every state of the scr
 		} });
 		flushSync();
 		expect(labels(target)).toEqual(shown
-			? ['Purpose', 'When it runs', 'File', 'Request (as the agent quoted it)', 'Reviewer’s reason']
-			: ['When it runs', 'File', 'Request (as the agent quoted it)', 'Reviewer’s reason']);
+			? ['Purpose', 'Saved items it uses', 'When it runs', 'File', 'Request (as the agent quoted it)', 'Reviewer’s reason']
+			: ['Saved items it uses', 'When it runs', 'File', 'Request (as the agent quoted it)', 'Reviewer’s reason']);
 		expect(target.querySelector('.decision-body .purpose') !== null).toBe(shown);
 		await unmount(component);
 		target.remove();
 	}
 });
 
-it('lists the saved items a script uses after its purpose, each with where it is sent, and no section when there are none', async () => {
+it('lists the saved items a script uses after its purpose, each with where it is sent, and says None when there are none', async () => {
 	const base = {
 		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
 		application_hash: 'a'.repeat(64), decision_capability: 'decision',
@@ -147,7 +147,7 @@ it('lists the saved items a script uses after its purpose, each with where it is
 		{ label: 'Weather key', place: 'api.weather.example' },
 		{ label: 'Bank login', place: null },
 	] };
-	for (const [lease, lines] of [[base, null], [withItems, [
+	for (const [lease, lines] of [[base, ['None']], [withItems, [
 		'Weather key, sent only to api.weather.example', 'Bank login, given to the script',
 	]]] as const) {
 		const target = document.createElement('div');
@@ -160,18 +160,14 @@ it('lists the saved items a script uses after its purpose, each with where it is
 		const sections = [...target.querySelectorAll('.decision-body section')];
 		const labels = sections.map((section) => section.querySelector('.section-label')?.textContent?.trim());
 		const index = labels.indexOf('Saved items it uses');
-		if (lines === null) {
-			expect(index).toBe(-1);
-		} else {
-			expect(labels[index - 1]).toBe('Purpose');
-			expect([...sections[index].querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual(lines);
-		}
+		expect(labels[index - 1]).toBe('Purpose');
+		expect([...sections[index].querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual(lines);
 		await unmount(component);
 		target.remove();
 	}
 });
 
-it('lists the rules that can start a script after its saved items, and no section when there are none', async () => {
+it('lists the rules that can start a script after its saved items; with none, says what a later rule gets, and only rules start it', async () => {
 	const base = {
 		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
 		application_hash: 'a'.repeat(64), decision_capability: 'decision',
@@ -188,6 +184,9 @@ it('lists the rules that can start a script after its saved items, and no sectio
 		{ connector: 'gmail', event_type: 'message.received', written_by: null, match: [] },
 	] };
 	const noRules: HostAccessScript = { ...base, rules: [] };
+	const noRulesNoItems: HostAccessScript = { ...base, rules: [], saved_items: [] };
+	const timed: HostAccessScript = { ...base, rules: [], trigger: { cadence_seconds: 600 } };
+	const later = 'None yet. The chat that set it up can add one later without asking you';
 	// Names the source declares read as it declares them; a name it doesn't declare shows as stored.
 	const readable: HostAccessScript = { ...base, rules: [
 		{ ...withRules.rules[0], connector: 'github', source_label: 'GitHub', event_label: 'a pull request is opened',
@@ -204,7 +203,8 @@ it('lists the rules that can start a script after its saved items, and no sectio
 			field_labels: { labels: 'any of its labels' }, match: [{ field: 'labels', op: 'in', value: ['daily', 'urgent'] },
 				{ field: 'locked', op: 'eq', value: false }] },
 	] };
-	for (const [lease, lines] of [[base, null], [noRules, null], [withRules, [
+	for (const [lease, lines] of [[base, [`${later}. Runs started by a rule added later don’t get the saved items.`]],
+		[noRules, [`${later}. Runs started by a rule added later don’t get the saved items.`]], [noRulesNoItems, [`${later}.`]], [timed, null], [withRules, [
 		'github: pr.opened, when repository is example/widgets and label is one of a, b, set up by Release checks',
 		'qa: route, when code has any value',
 		'gmail: message.received',

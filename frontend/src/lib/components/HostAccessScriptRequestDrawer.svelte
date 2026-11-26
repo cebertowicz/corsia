@@ -35,6 +35,12 @@
 	} = $props();
 
 	const ready = $derived(approvalReady(request));
+
+	/** What can start a script that only rules start, when none does yet: true after approval too. */
+	function noRules(script: HostAccessScript): string {
+		const later = 'None yet. The chat that set it up can add one later without asking you';
+		return script.saved_items?.length ? `${later}. Runs started by a rule added later don’t get the saved items.` : `${later}.`;
+	}
 </script>
 
 <div class="pending-drawer">
@@ -44,11 +50,12 @@
 		{#if text(request.purpose)}
 			<section class="purpose"><span class="section-label">Purpose</span><p>{request.purpose}</p></section>
 		{/if}
-		{#if request.saved_items?.length}
-			<section><span class="section-label">Saved items it uses</span>{#each request.saved_items as item, index (index)}<p>{item.place ? `${item.label}, sent only to ${item.place}` : `${item.label}, given to the script`}</p>{/each}</section>
-		{/if}
+		<section><span class="section-label">Saved items it uses</span>{#each request.saved_items ?? [] as item, index (index)}<p>{item.place ? `${item.label}, sent only to ${item.place}` : `${item.label}, given to the script`}</p>{:else}<p>None</p>{/each}</section>
 		{#if request.rules?.length}
 			<section><span class="section-label">Rules that can start it</span>{#each request.rules as rule, index (index)}<p>{ruleLine(rule)}</p>{/each}</section>
+		{:else if request.trigger?.cadence_seconds == null}
+			<!-- Its chat writes rules with no approval step; a rule the approval doesn't name starts a run without the items. -->
+			<section><span class="section-label">Rules that can start it</span><p>{noRules(request)}</p></section>
 		{/if}
 		<section><span class="section-label">When it runs</span><p>{cadence(request.trigger?.cadence_seconds ?? null)}</p></section>
 		<section><span class="section-label">File</span><p>{request.script_path}</p></section>
