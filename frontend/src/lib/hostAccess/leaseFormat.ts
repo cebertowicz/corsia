@@ -195,13 +195,19 @@ export function cadence(seconds: number | null): string {
 
 const RULE_TESTS: Record<string, string> = { eq: 'is', not_eq: 'is not', in: 'is one of', prefix: 'starts with' };
 
+/** A stored name a source doesn't declare, in words: `base_sha` reads "base sha". */
+function plain(id: string): string {
+	return id.replace(/[._]+/g, ' ').trim();
+}
+
 /**
  * One rule that can start a script, as its drawer lists it: the event, its tests, and the chat that set it up.
- * Each name reads as its source declares it; one it doesn't declare shows as stored.
+ * Each name reads as its source declares it. An event it doesn't declare reads "a GitHub event" (a source CORSIA
+ * doesn't declare is named by its id), and a field it doesn't declare is its id in words.
  */
 export function ruleLine(rule: HostAccessScriptRule): string {
 	const tests = rule.match.map((test) => {
-		const field = rule.field_labels?.[test.field] ?? test.field;
+		const field = rule.field_labels?.[test.field] ?? plain(test.field);
 		const phrase = rule.field_phrases?.[test.field];
 		if (phrase && typeof test.value === 'boolean' && (test.op === 'eq' || test.op === 'not_eq')) {
 			return phrase[test.value === (test.op === 'eq') ? 0 : 1];
@@ -212,9 +218,10 @@ export function ruleLine(rule: HostAccessScriptRule): string {
 	});
 	const when = tests.length ? `, when ${tests.join(' and ')}` : '';
 	const by = text(rule.written_by) ? `, set up by ${rule.written_by}` : '';
-	const event = text(rule.source_label) && text(rule.event_label)
-		? `${rule.source_label}: ${rule.event_label}`
-		: `${rule.connector}: ${rule.event_type}`;
+	const source = text(rule.source_label) ? rule.source_label : rule.connector;
+	const event = text(rule.event_label)
+		? `${source}: ${rule.event_label}`
+		: `${/^[aeiou]/i.test(source) ? 'An' : 'A'} ${source} event`;
 	return `${event}${when}${by}`;
 }
 

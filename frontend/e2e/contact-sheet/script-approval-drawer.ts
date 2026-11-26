@@ -56,7 +56,7 @@ const LONG_RULE = rule('github', 'pr.ready_for_review', LONG_CHAT, [
   { field: 'head_branch', op: 'prefix', value: 'release/accounts-payable-quarter-end-reconciliation-' },
 ], { ...GITHUB, event_label: 'a pull request is marked ready for review', field_labels: { repo: 'repository', head_branch: 'branch' } });
 
-// A source CORSIA doesn't declare, an event a declared source doesn't name, and a field it doesn't name: each shows as stored.
+// A source CORSIA doesn't declare, an event a declared source doesn't name, and a field it doesn't name: each has a plain fallback.
 const UNMAPPED: Rule[] = [
   rule('qa', 'route', 'Release checks', [{ field: 'code', op: 'present', value: null }], {}),
   rule('github', 'deployment.created', 'Release checks', [is('repo', 'example/weather-report')],

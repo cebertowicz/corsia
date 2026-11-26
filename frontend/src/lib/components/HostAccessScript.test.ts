@@ -202,21 +202,29 @@ it('lists the rules that can start a script after its saved items; with none, sa
 		{ connector: 'github', event_type: 'issue.labeled', written_by: null, source_label: 'GitHub', event_label: 'an issue gets a label',
 			field_labels: { labels: 'any of its labels' }, match: [{ field: 'labels', op: 'in', value: ['daily', 'urgent'] },
 				{ field: 'locked', op: 'eq', value: false }] },
+		// An event and a field the source doesn't declare: never the raw ids, never a lowercase source it names.
+		{ connector: 'github', event_type: 'deployment.created', written_by: null, source_label: 'GitHub', event_label: null,
+			field_labels: { repository: 'repository' }, match: [{ field: 'repository', op: 'eq', value: 'example/widgets' },
+				{ field: 'base_sha', op: 'eq', value: '4f2a9c1' }] },
+		{ connector: 'microsoft', event_type: 'calendar.moved', written_by: null, source_label: 'Outlook', event_label: null,
+			field_labels: {}, match: [] },
 	] };
 	for (const [lease, lines] of [[base, [`${later}. Runs started by a rule added later don’t get the saved items.`]],
 		[noRules, [`${later}. Runs started by a rule added later don’t get the saved items.`]], [noRulesNoItems, [`${later}.`]], [timed, null], [withRules, [
-		'github: pr.opened, when repository is example/widgets and label is one of a, b, set up by Release checks',
-		'qa: route, when code has any value',
-		'gmail: message.received',
+		'A github event, when repository is example/widgets and label is one of a, b, set up by Release checks',
+		'A qa event, when code has any value',
+		'A gmail event',
 	]], [readable, [
 		'GitHub: a pull request is opened, when repository is example/widgets and label is one of a, b, set up by Release checks',
-		'qa: route, when code has any value',
+		'A qa event, when code has any value',
 		'Gmail: an email arrives, when sender’s domain is weather.example',
 		'GitHub: a pull request is opened, when it isn’t a draft',
 		'GitHub: a pull request is opened, when it’s a draft',
 		'GitHub: a pull request is opened, when it isn’t a draft',
 		'GitHub: a pull request is opened, when it’s a draft',
 		'GitHub: an issue gets a label, when any of its labels is one of daily, urgent and locked is false',
+		'A GitHub event, when repository is example/widgets and base sha is 4f2a9c1',
+		'An Outlook event',
 	]]] as const) {
 		const target = document.createElement('div');
 		document.body.appendChild(target);
