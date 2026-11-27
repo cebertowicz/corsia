@@ -419,7 +419,7 @@ async function answerDraftAction(page: Page, action: 'send' | 'discard', answer:
 }
 
 /** Seeds the scenario's chat and draft, opens it beside a real chat turn, and returns the page with the draft showing. */
-async function seedAndOpen(request: APIRequestContext, browser: Browser, testInfo: TestInfo, scenario: Scenario, workspace: string, stamp: number, vp: typeof VIEWPORTS[number], theme: typeof THEMES[number], longTouch = false) {
+async function seedAndOpen(request: APIRequestContext, browser: Browser, testInfo: TestInfo, scenario: Scenario, workspace: string, stamp: number, vp: typeof VIEWPORTS[number], theme: typeof THEMES[number], longTouch = false, realDraft = false) {
 	const variant = `${scenario.name}-${vp.name}-${theme}-${stamp}`;
 	const threadId = await createSession(request, CHAT_TITLE);
 	// The draft tools name a draft email-<12 hex>.md in the draft folder (`connections/mail/email_document.py` EMAIL_DRAFT_FOLDER);
@@ -434,6 +434,14 @@ async function seedAndOpen(request: APIRequestContext, browser: Browser, testInf
 	const seeded = await request.put('/api/files/content', { params: { token: TEST_TOKEN }, data: { path: docPath, text: longTouch ? DOCS[scenario.doc].replace('\n-- ', `${'\n\nAdditional details for the work day.'.repeat(45)}\n-- `) : DOCS[scenario.doc], thread_id: threadId, create: true } });
 	expect(seeded.ok(), await seeded.text()).toBeTruthy();
 	const artifactId = (await seeded.json()).artifact.id as string;
+	let draftId: string | null = null;
+	if (realDraft) {
+		const source = typeof scenario.context === 'function' ? scenario.context(files, 0) : scenario.context;
+		if (source === 'hold') throw new Error('A real draft needs attachment data');
+		const draft = await request.post('/api/test/closed-email-draft', { data: { path: docPath, thread_id: threadId, attachments: source.attachments } });
+		expect(draft.ok(), await draft.text()).toBeTruthy();
+		draftId = (await draft.json()).draft_id;
+	}
 	if (scenario.ask) raiseAsk(threadId, artifactId, 'Check the reply to Dana before it goes.');
 	const context = await browser.newContext({
 		baseURL: testInfo.project.use.baseURL, viewport: vp.viewport, colorScheme: theme, reducedMotion: 'reduce',
@@ -441,8 +449,8 @@ async function seedAndOpen(request: APIRequestContext, browser: Browser, testInf
 	});
 	const page = await context.newPage();
 	const answer = scenario.context;
-	const reads = await mockEmailDraftContext(page, (id, count) => id !== artifactId ? fresh() : typeof answer === 'function' ? answer(files, count) : answer);
-	await markEmailDraft(page, docPath, REFUSED[scenario.doc] ?? []);
+	const reads = realDraft ? null : await mockEmailDraftContext(page, (id, count) => id !== artifactId ? fresh() : typeof answer === 'function' ? answer(files, count) : answer);
+	if (!realDraft) await markEmailDraft(page, docPath, REFUSED[scenario.doc] ?? []);
 	// The mock backend's one model row is named `Mock Test Model`; the frame shows the catalog name a person sees instead (fixture rename only).
 	await page.route((url) => url.pathname === '/api/models', async (route) => {
 		const response = await route.fetch();
@@ -487,8 +495,9 @@ async function seedAndOpen(request: APIRequestContext, browser: Browser, testInf
 	await page.reload();
 	await openThread();
 	await expect(page.locator('.cm-content')).toContainText('Alex Rivera');
-	await expect.poll(() => reads.reads(artifactId), { message: 'the view read the draft context' }).toBeGreaterThan(0);
-	return { page, context, docPath, threadId, artifactId };
+	if (reads) await expect.poll(() => reads.reads(artifactId), { message: 'the view read the draft context' }).toBeGreaterThan(0);
+	else await expect(page.getByRole('button', { name: /^Remove / }).first()).toBeVisible();
+	return { page, context, docPath, threadId, artifactId, draftId };
 }
 
 test.describe('@surface:email-draft-view frames', () => {
@@ -539,24 +548,23 @@ test.describe('@surface:email-draft-view attachment removal', () => {
 			const tree = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 			const workspace = (await tree.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path as string;
 			const scenario = SCENARIOS.find((item) => item.name === '5c-attachments')!;
-			const { page, context, docPath, threadId, artifactId } = await seedAndOpen(request, browser, testInfo, scenario, workspace, Date.now(), viewport, 'light');
+			const { page, context, threadId, artifactId, draftId } = await seedAndOpen(request, browser, testInfo, scenario, workspace, Date.now(), viewport, 'light', false, failure === 'closed');
 			const shown = await page.evaluate(async (id) => await (await fetch(`/api/email-drafts/${encodeURIComponent(id)}/context`)).json(), artifactId);
 			let release!: () => void;
 			const held = new Promise<void>((resolve) => { release = resolve; });
 			if (failure === 'closed') {
-				const seeded = await request.post('/api/test/closed-email-draft', { data: { path: docPath, thread_id: threadId, attachments: shown.attachments } });
-				expect(seeded.ok(), await seeded.text()).toBeTruthy();
+				const settled = await request.post('/api/test/settle-email-draft', { data: { draft_id: draftId, state: 'discarded' } });
+				expect(settled.ok(), await settled.text()).toBeTruthy();
+			} else {
+				await page.route(/\/api\/email-drafts\/[^/]+\/context$/, async (route) => {
+					await held;
+					await route.fulfill({ json: { ...shown, state: 'open' } });
+				});
+				await page.route(/\/api\/email-drafts\/[^/]+\/attachments\/\d+$/, async (route) => {
+					if (failure === 'network') return route.abort('failed');
+					await route.fulfill({ status: 409, json: { detail: { state: 'stale' } } });
+				});
 			}
-			await page.route(/\/api\/email-drafts\/[^/]+\/context$/, async (route) => {
-				if (failure === 'closed') return route.continue();
-				await held;
-				await route.fulfill({ json: { ...shown, state: 'open' } });
-			});
-			await page.route(/\/api\/email-drafts\/[^/]+\/attachments\/\d+$/, async (route) => {
-				if (failure === 'closed') return route.continue();
-				if (failure === 'network') return route.abort('failed');
-				await route.fulfill({ status: 409, json: { detail: { state: 'stale' } } });
-			});
 			const name = shown.attachments[0].name as string;
 			const displayedName = name;
 			await page.getByRole('button', { name: `Remove ${name}` }).click();
@@ -584,7 +592,32 @@ test.describe('@surface:email-draft-view attachment removal', () => {
 		});
 	}
 
-	for (const viewport of VIEWPORTS.slice(0, 2)) {
+	for (const viewport of VIEWPORTS.slice(1)) for (const state of ['sent', 'discarded'] as const) {
+		test(`removal after real ${state} ${viewport.name}`, async ({ request, browser }, testInfo) => {
+			const tree = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
+			const workspace = (await tree.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path as string;
+			const scenario = SCENARIOS.find((item) => item.name === '5c-attachments')!;
+			const { page, context, threadId, artifactId, draftId } = await seedAndOpen(request, browser, testInfo, scenario, workspace, Date.now(), viewport, 'light', false, true);
+			try {
+				const shown = await page.evaluate(async (id) => await (await fetch(`/api/email-drafts/${encodeURIComponent(id)}/context`)).json(), artifactId);
+				const settled = await request.post('/api/test/settle-email-draft', { data: { draft_id: draftId, state } });
+				expect(settled.ok(), await settled.text()).toBeTruthy();
+				await page.getByRole('button', { name: `Remove ${shown.attachments[0].name}` }).tap();
+				const message = `Couldn't remove ${shown.attachments[0].name}. This draft was already sent or closed.`;
+				await expect(page.getByRole('status').filter({ hasText: message })).toBeVisible();
+				await expect(page.getByText(state === 'sent' ? 'Sent' : 'Not sent. This draft is marked as not to send.', { exact: true })).toBeVisible();
+				await expect(page.getByRole('button', { name: 'Send now' })).toHaveCount(0);
+				await expect(page.getByRole('button', { name: 'Don’t send' })).toHaveCount(0);
+				if (OUT) { fs.mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: path.join(OUT, `remove-${state}-${viewport.name}.png`) }); }
+			} finally {
+				await context.close();
+				const gone = await request.delete(`/api/threads/${threadId}`, { params: { token: TEST_TOKEN } });
+				expect(gone.ok(), await gone.text()).toBeTruthy();
+			}
+		});
+	}
+
+	for (const viewport of VIEWPORTS.slice(1)) {
 		test(`removal message on a long draft ${viewport.name}`, async ({ request, browser }, testInfo) => {
 			const tree = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 			const workspace = (await tree.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path as string;

@@ -213,10 +213,10 @@ router = APIRouter(prefix="/api/test", tags=["test"])
 
 @router.post("/closed-email-draft")
 def seed_closed_email_draft(body: dict) -> dict:
-    """Seed and discard a real email draft for the removal race E2E."""
+    """Seed a real email draft for the removal race E2E."""
     from pathlib import Path
     from infra import config
-    from tools.action_drafts import create_draft, discard_draft
+    from tools.action_drafts import create_draft
     from tools.reviewed_drafts import working_root
 
     workspace = Path(config.WORKSPACE).resolve()
@@ -228,8 +228,23 @@ def seed_closed_email_draft(body: dict) -> dict:
         for item in body["attachments"]
     ]
     draft = create_draft(body["thread_id"], "email", str(relative), path.read_bytes(), {"attachments": attachments})
-    discard_draft(draft["draft_id"])
-    return {"state": "discarded"}
+    return {"draft_id": draft["draft_id"]}
+
+
+@router.post("/settle-email-draft")
+def settle_email_draft(body: dict) -> dict:
+    """Settle a disposable draft through the same state writers used by delivery."""
+    from tools.action_drafts import claim_for_send, discard_draft, mark_sent
+
+    draft_id = body["draft_id"]
+    if body["state"] == "sent":
+        claim_for_send(draft_id)
+        mark_sent(draft_id, "e2e-provider-accepted")
+    elif body["state"] == "discarded":
+        discard_draft(draft_id)
+    else:
+        raise HTTPException(400, "Unsupported draft state")
+    return {"state": body["state"]}
 
 
 router.include_router(pressure_fixture.router)
