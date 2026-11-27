@@ -118,7 +118,7 @@ MANIFEST = register(ConnectorManifest(
     extract_facts=_extract_facts,
     build_artifact_ref=_artifact_ref,
     label="Community",
-    event_labels={PACK_CHANGED_EVENT: "a pack you installed has a new version",
+    event_labels={PACK_CHANGED_EVENT: "an update to something you installed from CORSIA’s community",
                   ITEM_CHANGED_EVENT: "a skill you installed has a new version",
                   PACK_WITHDRAWN_EVENT: "a pack you installed is withdrawn",
                   ITEM_WITHDRAWN_EVENT: "a skill you installed is withdrawn"},

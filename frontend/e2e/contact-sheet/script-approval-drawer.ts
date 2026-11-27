@@ -41,7 +41,7 @@ const MANY: Rule[] = [
   rule('plan', 'plan.review_requested', 'Weekly planner', [],
     { source_label: 'Plan', event_label: 'a task is sent for review' }),
   rule('library', 'library.pack_changed', null, [],
-    { source_label: 'Community', event_label: 'a pack you installed has a new version' }),
+    { source_label: 'Community', event_label: 'an update to something you installed from CORSIA’s community' }),
   rule('library', 'library.item_withdrawn', null, [],
     { source_label: 'Community', event_label: 'a skill you installed is withdrawn' }),
   rule('measurement', 'measurement.movement_digest', 'Weekly planner', [is('scope', 'workspace')],

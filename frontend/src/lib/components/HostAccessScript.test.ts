@@ -26,7 +26,7 @@ it('shows the script, trigger, purpose and request with approve and reject', asy
 	expect(target.textContent).toContain('task.py');
 	expect(target.querySelector('.head-label')?.textContent?.trim()).toBe('Run a script');
 	// The first body line says what every approved run gets, true whichever GitHub sign-in agents use.
-	expect(target.querySelector('.decision-body > :first-child')?.textContent).toBe('Each time it runs, it can act as the agent in the chat that set it up: use that agent’s tools and GitHub. On GitHub it uses the agents’ account, or your own GitHub sign-in if they don’t have one.');
+	expect(target.querySelector('.decision-body > :first-child')?.textContent).toBe('Each time it runs, it acts as the agent in the chat that set it up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.');
 	expect(target.textContent).toContain('Request');
 	expect(target.textContent).toContain('Needs approval');
 	expect(target.textContent).toContain('When it runs');
