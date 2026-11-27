@@ -209,6 +209,29 @@ def mock_engine():
 
 
 router = APIRouter(prefix="/api/test", tags=["test"])
+
+
+@router.post("/closed-email-draft")
+def seed_closed_email_draft(body: dict) -> dict:
+    """Seed and discard a real email draft for the removal race E2E."""
+    from pathlib import Path
+    from infra import config
+    from tools.action_drafts import create_draft, discard_draft
+    from tools.reviewed_drafts import working_root
+
+    workspace = Path(config.WORKSPACE).resolve()
+    path = Path(body["path"]).resolve()
+    root = working_root(body["thread_id"]).resolve()
+    relative = path.relative_to(workspace)
+    attachments = [
+        {"name": item["name"], "path": str(Path(item["path"]).resolve().relative_to(root)), "size": item["size"]}
+        for item in body["attachments"]
+    ]
+    draft = create_draft(body["thread_id"], "email", str(relative), path.read_bytes(), {"attachments": attachments})
+    discard_draft(draft["draft_id"])
+    return {"state": "discarded"}
+
+
 router.include_router(pressure_fixture.router)
 
 

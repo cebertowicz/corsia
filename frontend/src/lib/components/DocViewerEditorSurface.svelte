@@ -139,7 +139,6 @@
 		void fetchEmailDraftContext(id).then((read) => {
 			if (!current) return;
 			context = { artifactId: id, read };
-			if (read.state && read.state !== 'open') removalMessage = null;
 		});
 		return () => { current = false; };
 	});

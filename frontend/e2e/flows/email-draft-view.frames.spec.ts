@@ -419,7 +419,7 @@ async function answerDraftAction(page: Page, action: 'send' | 'discard', answer:
 }
 
 /** Seeds the scenario's chat and draft, opens it beside a real chat turn, and returns the page with the draft showing. */
-async function seedAndOpen(request: APIRequestContext, browser: Browser, testInfo: TestInfo, scenario: Scenario, workspace: string, stamp: number, vp: typeof VIEWPORTS[number], theme: typeof THEMES[number]) {
+async function seedAndOpen(request: APIRequestContext, browser: Browser, testInfo: TestInfo, scenario: Scenario, workspace: string, stamp: number, vp: typeof VIEWPORTS[number], theme: typeof THEMES[number], longTouch = false) {
 	const variant = `${scenario.name}-${vp.name}-${theme}-${stamp}`;
 	const threadId = await createSession(request, CHAT_TITLE);
 	// The draft tools name a draft email-<12 hex>.md in the draft folder (`connections/mail/email_document.py` EMAIL_DRAFT_FOLDER);
@@ -431,13 +431,13 @@ async function seedAndOpen(request: APIRequestContext, browser: Browser, testInf
 	fs.writeFileSync(path.join(files, 'north-trailhead-map.png'), placeholderPng(640, 400));
 	for (const pdf of ['volunteer-waiver.pdf', 'waiver.pdf', LONG_PDF]) fs.writeFileSync(path.join(files, pdf), BLANK_PDF);
 	fs.writeFileSync(path.join(files, LONG_PNG), placeholderPng(640, 400));
-	const seeded = await request.put('/api/files/content', { params: { token: TEST_TOKEN }, data: { path: docPath, text: DOCS[scenario.doc], thread_id: threadId, create: true } });
+	const seeded = await request.put('/api/files/content', { params: { token: TEST_TOKEN }, data: { path: docPath, text: longTouch ? DOCS[scenario.doc].replace('\n-- ', `${'\n\nAdditional details for the work day.'.repeat(45)}\n-- `) : DOCS[scenario.doc], thread_id: threadId, create: true } });
 	expect(seeded.ok(), await seeded.text()).toBeTruthy();
 	const artifactId = (await seeded.json()).artifact.id as string;
 	if (scenario.ask) raiseAsk(threadId, artifactId, 'Check the reply to Dana before it goes.');
 	const context = await browser.newContext({
 		baseURL: testInfo.project.use.baseURL, viewport: vp.viewport, colorScheme: theme, reducedMotion: 'reduce',
-		deviceScaleFactor: vp.phone ? 2 : 1, isMobile: vp.phone, hasTouch: vp.phone,
+		deviceScaleFactor: vp.phone ? 2 : 1, isMobile: vp.phone, hasTouch: vp.phone || longTouch,
 	});
 	const page = await context.newPage();
 	const answer = scenario.context;
@@ -539,34 +539,82 @@ test.describe('@surface:email-draft-view attachment removal', () => {
 			const tree = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 			const workspace = (await tree.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path as string;
 			const scenario = SCENARIOS.find((item) => item.name === '5c-attachments')!;
-			const { page, context, artifactId } = await seedAndOpen(request, browser, testInfo, scenario, workspace, Date.now(), viewport, 'light');
+			const { page, context, docPath, threadId, artifactId } = await seedAndOpen(request, browser, testInfo, scenario, workspace, Date.now(), viewport, 'light');
 			const shown = await page.evaluate(async (id) => await (await fetch(`/api/email-drafts/${encodeURIComponent(id)}/context`)).json(), artifactId);
 			let release!: () => void;
 			const held = new Promise<void>((resolve) => { release = resolve; });
+			if (failure === 'closed') {
+				const seeded = await request.post('/api/test/closed-email-draft', { data: { path: docPath, thread_id: threadId, attachments: shown.attachments } });
+				expect(seeded.ok(), await seeded.text()).toBeTruthy();
+			}
 			await page.route(/\/api\/email-drafts\/[^/]+\/context$/, async (route) => {
+				if (failure === 'closed') return route.continue();
 				await held;
-				await route.fulfill({ json: { ...shown, state: failure === 'closed' ? 'sent' : 'open' } });
+				await route.fulfill({ json: { ...shown, state: 'open' } });
 			});
 			await page.route(/\/api\/email-drafts\/[^/]+\/attachments\/\d+$/, async (route) => {
+				if (failure === 'closed') return route.continue();
 				if (failure === 'network') return route.abort('failed');
-				await route.fulfill({ status: 409, json: { detail: { state: failure === 'closed' ? 'sent' : 'stale' } } });
+				await route.fulfill({ status: 409, json: { detail: { state: 'stale' } } });
 			});
 			const name = shown.attachments[0].name as string;
-			const displayedName = await chipFor(page, name).locator('.title').textContent();
+			const displayedName = name;
 			await page.getByRole('button', { name: `Remove ${name}` }).click();
 			const message = failure === 'stale' ? `Couldn't remove ${displayedName} because the draft changed. Check the attachments and try again.`
 				: failure === 'closed' ? `Couldn't remove ${displayedName}. This draft was already sent or closed.`
 				: `Couldn't confirm ${displayedName} was removed. Check the attachments and try again.`;
 			try {
 				await expect(page.getByRole('status').filter({ hasText: message })).toBeVisible();
-				if (OUT) { fs.mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: path.join(OUT, `remove-${failure}-${viewport.name}.png`) }); }
 				release();
-				if (failure === 'closed') await expect(page.getByText('Sent', { exact: true })).toBeVisible();
-				else {
+				if (failure === 'closed') {
+					await expect(page.getByText('Not sent. This draft is marked as not to send.', { exact: true })).toBeVisible();
+					await expect(page.getByRole('button', { name: 'Send now' })).toHaveCount(0);
+					await expect(page.getByRole('status').filter({ hasText: message })).toBeVisible();
+				} else {
 					await expect(page.getByRole('button', { name: `Remove ${name}` })).toBeVisible();
 					await expect(page.getByRole('status').filter({ hasText: message })).toBeVisible();
 				}
-			} finally { release(); await context.close(); }
+				if (OUT) { fs.mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: path.join(OUT, `remove-${failure}-${viewport.name}.png`) }); }
+			} finally {
+				release();
+				await context.close();
+				const gone = await request.delete(`/api/threads/${threadId}`, { params: { token: TEST_TOKEN } });
+				expect(gone.ok(), await gone.text()).toBeTruthy();
+			}
+		});
+	}
+
+	for (const viewport of VIEWPORTS.slice(0, 2)) {
+		test(`removal message on a long draft ${viewport.name}`, async ({ request, browser }, testInfo) => {
+			const tree = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
+			const workspace = (await tree.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path as string;
+			const scenario = SCENARIOS.find((item) => item.name === '5c-attachments')!;
+			const { page, context, threadId, artifactId } = await seedAndOpen(request, browser, testInfo, scenario, workspace, Date.now(), viewport, 'light', true);
+			try {
+				const shown = await page.evaluate(async (id) => await (await fetch(`/api/email-drafts/${encodeURIComponent(id)}/context`)).json(), artifactId);
+				await page.route(/\/api\/email-drafts\/[^/]+\/attachments\/\d+$/, (route) => route.abort('failed'));
+				const button = page.getByRole('button', { name: `Remove ${shown.attachments[0].name}` });
+				const before = await button.evaluate((el) => {
+					const buttonRect = el.getBoundingClientRect();
+					const scroll = el.closest('.doc-body')!.getBoundingClientRect();
+					return { buttonTop: buttonRect.top, scrollBottom: scroll.bottom };
+				});
+				expect(before.buttonTop).toBeGreaterThan(before.scrollBottom);
+				await button.scrollIntoViewIfNeeded();
+				await button.tap();
+				const status = page.getByRole('status').filter({ hasText: `Couldn't confirm ${shown.attachments[0].name} was removed.` });
+				await expect(status).toHaveCount(1);
+				const geometry = await status.evaluate((el) => {
+					const r = el.getBoundingClientRect();
+					return { top: r.top, bottom: r.bottom, viewportHeight: innerHeight, position: getComputedStyle(el.closest('.email-send-bar')!).position };
+				});
+				console.log('LONG_REMOVAL_GEOMETRY', viewport.name, JSON.stringify(geometry));
+				if (OUT) { fs.mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: path.join(OUT, `remove-long-${viewport.name}.png`) }); }
+			} finally {
+				await context.close();
+				const gone = await request.delete(`/api/threads/${threadId}`, { params: { token: TEST_TOKEN } });
+				expect(gone.ok(), await gone.text()).toBeTruthy();
+			}
 		});
 	}
 

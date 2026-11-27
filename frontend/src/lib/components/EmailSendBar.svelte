@@ -74,10 +74,11 @@
 </script>
 
 <div class="email-send-bar" role="group" aria-label="Send this email">
+	{#if externalMessage}<span class="bar-text" role="status">{externalMessage}</span>{/if}
 	{#if readOnly && step === 'draft'}
 		<span class="bar-text" role="status">Read-only. This draft can’t be sent from here.</span>
 	{:else if step === 'draft'}
-		{#if externalMessage || message}<span class="bar-text" role="status">{externalMessage || message}</span>{/if}
+		{#if !externalMessage && message}<span class="bar-text" role="status">{message}</span>{/if}
 		{#if !connected}
 			<span class="bar-text" id={reasonId} role="status">Offline. Send is available when you reconnect.</span>
 		{:else if blocker}
