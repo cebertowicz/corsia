@@ -208,6 +208,14 @@ it('lists the rules that can start a script after its saved items; with none, sa
 				{ field: 'base_sha', op: 'eq', value: '4f2a9c1' }] },
 		{ connector: 'microsoft', event_type: 'calendar.moved', written_by: null, source_label: 'Outlook', event_label: null,
 			field_labels: {}, match: [] },
+		// A value the source names reads as it names it; one it doesn't stays as stored.
+		{ connector: 'github', event_type: 'issue_comment.created', written_by: null, source_label: 'GitHub',
+			event_label: 'a comment is posted on an issue or pull request', field_labels: { author_association: 'author’s role in the repository' },
+			value_labels: { author_association: { OWNER: 'owner' } },
+			match: [{ field: 'author_association', op: 'in', value: ['OWNER', 'SOMETHING_NEW'] }] },
+		{ connector: 'measurement', event_type: 'measurement.movement_digest', written_by: null, source_label: 'Measurement',
+			event_label: 'a measure moves outside its normal range', field_labels: { scope: 'what it measures' },
+			value_labels: { scope: { p1: 'the project “Weather”' } }, match: [{ field: 'scope', op: 'not_eq', value: 'p1' }] },
 	] };
 	for (const [lease, lines] of [[base, [`${later}. Runs started by a rule added later don’t get the saved items.`]],
 		[noRules, [`${later}. Runs started by a rule added later don’t get the saved items.`]], [noRulesNoItems, [`${later}.`]], [timed, null], [withRules, [
@@ -225,6 +233,8 @@ it('lists the rules that can start a script after its saved items; with none, sa
 		'GitHub: an issue gets a label, when any of its labels is one of daily, urgent and locked is false',
 		'A GitHub event, when repository is example/widgets and base sha is 4f2a9c1',
 		'An Outlook event',
+		'GitHub: a comment is posted on an issue or pull request, when author’s role in the repository is one of owner, SOMETHING_NEW',
+		'Measurement: a measure moves outside its normal range, when what it measures isn’t the project “Weather”',
 	]]] as const) {
 		const target = document.createElement('div');
 		document.body.appendChild(target);

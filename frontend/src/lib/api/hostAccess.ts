@@ -117,6 +117,8 @@ export interface HostAccessScriptRule {
 	field_labels?: Record<string, string>;
 	/** A true/false field read as a phrase for each value: [when true, when false]. */
 	field_phrases?: Record<string, [string, string]>;
+	/** A tested value the source names in words (a role code, a project's id), by field, then by the value as text. */
+	value_labels?: Record<string, Record<string, string>>;
 }
 
 /**

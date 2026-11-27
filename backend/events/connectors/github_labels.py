@@ -1,10 +1,30 @@
 """What a person reads for GitHub's events and facts where a rule is shown to them.
 
-Declared data for the GitHub manifest's ``label``, ``event_labels``, ``fact_labels`` and ``fact_phrases``
-(``events.connectors.readable``). A fact left out here shows its own name.
+Declared data for the GitHub manifest's ``label``, ``event_labels``, ``fact_labels``, ``fact_phrases`` and
+``value_labels`` (``events.connectors.readable``). A fact left out here shows its own name.
 """
 
 from __future__ import annotations
+
+from typing import Any
+
+#: GitHub's ``author_association`` codes in words, after GitHub's own definitions (CommentAuthorAssociation in its
+#: public GraphQL schema). A code not here shows as GitHub sends it.
+ROLES = {
+    "OWNER": "owner",
+    "MEMBER": "member of the organization that owns it",
+    "COLLABORATOR": "invited collaborator",
+    "CONTRIBUTOR": "past contributor",
+    "FIRST_TIME_CONTRIBUTOR": "first-time contributor",
+    "FIRST_TIMER": "new to GitHub",
+    "MANNEQUIN": "placeholder for an unclaimed account",
+    "NONE": "none",
+}
+
+
+def _role(value: Any, _db: Any) -> str | None:
+    return ROLES.get(value) if isinstance(value, str) else None
+
 
 LABELS = {
     "label": "GitHub",
@@ -51,4 +71,5 @@ LABELS = {
         "path": "file",
     },
     "fact_phrases": {"draft": ("it’s a draft", "it isn’t a draft")},
+    "value_labels": {"author_association": _role},
 }

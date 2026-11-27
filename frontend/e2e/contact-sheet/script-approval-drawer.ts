@@ -7,7 +7,7 @@ import type { HostAccessScript, HostAccessScriptRule } from '../../src/lib/api/h
 // `GET /api/host-access/leases`, shaped as the backend returns it: each rule carries the names its source declares
 // (`events.connectors.readable`), so no script, rule or saved item is created.
 type Rule = HostAccessScriptRule;
-const LABELS = { source_label: null, event_label: null, field_labels: {}, field_phrases: {} };
+const LABELS = { source_label: null, event_label: null, field_labels: {}, field_phrases: {}, value_labels: {} };
 const rule = (connector: string, event_type: string, written_by: string | null, match: Rule['match'], labels: Partial<Rule>): Rule =>
   ({ connector, event_type, written_by, match, ...LABELS, ...labels });
 const is = (field: string, value: unknown) => ({ field, op: 'eq', value });
@@ -27,7 +27,8 @@ const MANY: Rule[] = [
     { ...GITHUB, event_label: 'all checks finish on a pull request’s latest commit', field_labels: { conclusion: 'result' } }),
   rule('github', 'issue_comment.created', 'Forecast questions', [oneOf('author_association', ['OWNER', 'MEMBER'])],
     { ...GITHUB, event_label: 'a comment is posted on an issue or pull request',
-      field_labels: { author_association: 'author’s role in the repository' } }),
+      field_labels: { author_association: 'author’s role in the repository' },
+      value_labels: { author_association: { OWNER: 'owner', MEMBER: 'member of the organization that owns it' } } }),
   rule('gmail', 'email.received', 'Inbox helper', [is('from_domain', 'weather.example')],
     { source_label: 'Gmail', event_label: 'an email arrives', field_labels: { from_domain: 'sender’s domain' } }),
   rule('gmail', 'email.received', 'Inbox helper', [is('from_address', 'alerts@weather.example')],
@@ -43,7 +44,8 @@ const MANY: Rule[] = [
   rule('library', 'library.item_withdrawn', null, [],
     { source_label: 'Community', event_label: 'a skill you installed is withdrawn' }),
   rule('measurement', 'measurement.movement_digest', 'Weekly planner', [is('scope', 'workspace')],
-    { source_label: 'Measurement', event_label: 'a measure moves outside its normal range', field_labels: { scope: 'project or workspace' } }),
+    { source_label: 'Measurement', event_label: 'a measure moves outside its normal range', field_labels: { scope: 'what it measures' },
+      value_labels: { scope: { workspace: 'the workspace' } } }),
   rule('worker', 'result', 'Forecast questions', [],
     { source_label: 'Agent started by a rule', event_label: 'it finishes with a result' }),
   rule('worker', 'no_result', 'Forecast questions', [],

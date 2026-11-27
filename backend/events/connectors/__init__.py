@@ -120,6 +120,9 @@ class ConnectorManifest:
     fact_labels: Mapping[str, str] = field(default_factory=dict)
     # A true/false fact read as a phrase for each value ("it’s a draft", "it isn’t a draft").
     fact_phrases: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+    # A fact whose stored value is a code or an id, in words: called with one value and an open database (a
+    # scope names its project or agent by id). None shows the value as stored.
+    value_labels: Mapping[str, Callable[[Any, Any], str | None]] = field(default_factory=dict)
 
     def routed_type(self, routed_event: str) -> str | None:
         """The declared type the router's ``routed_event`` is, if one declares it."""
@@ -170,15 +173,27 @@ def registered_connectors() -> tuple[str, ...]:
     return tuple(sorted(_REGISTRY))
 
 
-def readable(connector: str, event_type: str, facts: Iterable[str]) -> dict[str, Any]:
-    """A rule's source, event and tested facts as a person reads them; None or left out when undeclared."""
+def readable(connector: str, event_type: str, facts: Iterable[str],
+             values: Mapping[str, Iterable[Any]] | None = None, db: Any = None) -> dict[str, Any]:
+    """A rule's source, event and tested facts as a person reads them; None or left out when undeclared.
+
+    ``values`` are the values the rule tests each fact against; those the source names in words come back
+    in ``value_labels``, keyed by the value as text.
+    """
     manifest = _REGISTRY.get(connector)
     if manifest is None:
-        return {"source_label": None, "event_label": None, "field_labels": {}, "field_phrases": {}}
+        return {"source_label": None, "event_label": None, "field_labels": {}, "field_phrases": {}, "value_labels": {}}
     facts = tuple(facts)
+    named: dict[str, dict[str, str]] = {}
+    for fact, tested in (values or {}).items():
+        if (label := manifest.value_labels.get(fact)) is not None:
+            words = {str(value): said for value in tested if (said := label(value, db)) is not None}
+            if words:
+                named[fact] = words
     return {"source_label": manifest.label, "event_label": manifest.event_labels.get(event_type),
             "field_labels": {fact: manifest.fact_labels[fact] for fact in facts if fact in manifest.fact_labels},
-            "field_phrases": {fact: list(manifest.fact_phrases[fact]) for fact in facts if fact in manifest.fact_phrases}}
+            "field_phrases": {fact: list(manifest.fact_phrases[fact]) for fact in facts if fact in manifest.fact_phrases},
+            "value_labels": named}
 
 
 def artifact_extractor(

@@ -88,7 +88,8 @@ def test_approval_binds_the_rules_it_was_shown(pending):
     # The panel lists each rule it binds, and its hash is the one decide() checks.
     assert loaded["rules"] == [{"connector": "qa", "event_type": "route", "written_by": writer,
                                 "match": [{"field": "code", "op": "present", "value": None}],
-                                "source_label": None, "event_label": None, "field_labels": {}, "field_phrases": {}}]
+                                "source_label": None, "event_label": None, "field_labels": {}, "field_phrases": {},
+                                 "value_labels": {}}]
     assert loaded["rules_hash"] == script_rule_binding.rules_hash(bound) and bound[0][0] == rule["id"]
     added = _rule(pending["id"], event_type="two")  # a rule added after the panel loaded
     with pytest.raises(ValueError, match=script_decisions.NOT_CURRENT):
@@ -162,19 +163,43 @@ def test_rule_names_read_as_their_source_declares_them():
     from events.connectors import get_manifest, readable
     assert readable("github", "pr.opened", ["repo", "sha"]) == {
         "source_label": "GitHub", "event_label": "a pull request is opened", "field_labels": {"repo": "repository"},
-        "field_phrases": {}}
+        "field_phrases": {}, "value_labels": {}}
     assert readable("microsoft", "email.received", ["from_domain"]) == {
         "source_label": "Outlook", "event_label": "an email arrives", "field_labels": {"from_domain": "sender’s domain"},
-        "field_phrases": {}}
+        "field_phrases": {}, "value_labels": {}}
     # A true/false fact carries its phrase for each value; a list of labels reads as any one of them.
     assert readable("github", "issue.labeled", ["draft", "labels"]) == {
         "source_label": "GitHub", "event_label": "an issue gets a label",
         "field_labels": {"draft": "draft", "labels": "any of its labels"},
-        "field_phrases": {"draft": ["it’s a draft", "it isn’t a draft"]}}
+        "field_phrases": {"draft": ["it’s a draft", "it isn’t a draft"]}, "value_labels": {}}
     # A source CORSIA doesn't declare shows its own names: the drawer falls back to them.
-    assert readable("qa", "route", ["code"]) == {
-        "source_label": None, "event_label": None, "field_labels": {}, "field_phrases": {}}
+    assert readable("qa", "route", ["code"], {"code": ["x"]}) == {
+        "source_label": None, "event_label": None, "field_labels": {}, "field_phrases": {}, "value_labels": {}}
     # Every built-in source names itself and each of its events.
     for name in ("document", "github", "gmail", "library", "mailhost", "measurement", "microsoft", "plan", "worker"):
         manifest = get_manifest(name)
         assert manifest.label and set(manifest.event_labels) == set(manifest.event_types), name
+
+
+def test_a_tested_value_its_source_names_reads_in_words():
+    import sqlite3
+
+    from events.connectors import readable
+    # GitHub's role codes read as words; a code GitHub doesn't define stays as sent.
+    roles = readable("github", "issue_comment.created", ["author_association"],
+                     {"author_association": ["OWNER", "MEMBER", "SOMETHING_NEW"]})
+    assert roles["value_labels"] == {"author_association": {
+        "OWNER": "owner", "MEMBER": "member of the organization that owns it"}}
+    # A report's scope names the workspace, a project or an agent by name, read from the database.
+    db = sqlite3.connect(":memory:")
+    db.executescript("CREATE TABLE threads (id TEXT, title TEXT); CREATE TABLE projects (id TEXT, name TEXT);"
+                     "INSERT INTO threads VALUES ('t1', 'Forecast questions');"
+                     "INSERT INTO projects VALUES ('p1', 'Weather');")
+    scope = readable("measurement", "measurement.movement_digest", ["scope"],
+                     {"scope": ["workspace", "p1", "agent:t1", "agent:gone", "p-gone"]}, db)
+    assert scope["field_labels"] == {"scope": "what it measures"}
+    assert scope["value_labels"] == {"scope": {
+        "workspace": "the workspace", "p1": "the project “Weather”", "agent:t1": "the agent “Forecast questions”"}}
+    # With no database only the workspace has a name.
+    assert readable("measurement", "measurement.movement_digest", ["scope"], {"scope": ["workspace", "p1"]})[
+        "value_labels"] == {"scope": {"workspace": "the workspace"}}

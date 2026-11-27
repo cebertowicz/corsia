@@ -58,7 +58,7 @@ def _read(schedule_ids: Iterable[str], db: sqlite3.Connection, extra: str) -> _R
         stored = tuple(row)[:10]
         tests = _tests(stored[5]) if extra else []
         shown = {"connector": stored[3], "event_type": stored[4], "match": tests, "written_by": tuple(row)[10],
-                 **readable(stored[3], stored[4], (test["field"] for test in tests))} if extra else None
+                 **readable(stored[3], stored[4], (test["field"] for test in tests), _values(tests), db)} if extra else None
         found[stored[9]].append(((stored[0], _fingerprint(stored)), shown))
     return found
 
@@ -66,6 +66,15 @@ def _read(schedule_ids: Iterable[str], db: sqlite3.Connection, extra: str) -> _R
 def _tests(match: str | None) -> list[dict]:
     return [{"field": test.get("field"), "op": test.get("op"), "value": test.get("value")}
             for test in json.loads(match or "[]")]
+
+
+def _values(tests: list[dict]) -> dict[str, list]:
+    """Each tested fact's values, a list test's one by one, for the source to name in words."""
+    values: dict[str, list] = {}
+    for test in tests:
+        tested = test["value"] if isinstance(test["value"], list) else [test["value"]]
+        values.setdefault(test["field"], []).extend(value for value in tested if isinstance(value, (str, int)))
+    return values
 
 
 def script_rule_bindings(schedule_id: str, db: sqlite3.Connection) -> list[tuple[str, str]]:

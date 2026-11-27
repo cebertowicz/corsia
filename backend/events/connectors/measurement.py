@@ -20,6 +20,8 @@ MOVEMENT_DIGEST_EVENT = "measurement.movement_digest"
 LEARNING_REPORT_TYPE = "learning-report"
 LEARNING_REPORT_EVENT = "measurement.learning_report"
 _FILTERABLE = ("scope",)
+#: A report's scope is ``workspace``, a project id, or this prefix and an agent's thread id.
+AGENT_SCOPE_PREFIX = "agent:"
 # The validators admit exact key sets, so a payload carries only its own type's facts.
 _FACT_KEYS = ("scope", "report_date", "report_key", "breach", "moves", "wake", "items")
 
@@ -42,6 +44,19 @@ def _artifact_ref(event_type: str, facts: dict, raw: dict) -> dict | None:
     }[event_type]
     return {"integration": MEASUREMENT_INTEGRATION, "type": artifact_type,
             "external_id": key}
+
+
+def _scope_label(value: Any, db: Any) -> str | None:
+    """A scope in words: the workspace, or its project or agent by name. None when it names neither."""
+    if value == "workspace":
+        return "the workspace"
+    if not isinstance(value, str) or db is None:
+        return None
+    if value.startswith(AGENT_SCOPE_PREFIX):
+        row = db.execute("SELECT title FROM threads WHERE id=?", (value[len(AGENT_SCOPE_PREFIX):],)).fetchone()
+        return f"the agent “{row[0]}”" if row and row[0] else None
+    row = db.execute("SELECT name FROM projects WHERE id=?", (value,)).fetchone()
+    return f"the project “{row[0]}”" if row and row[0] else None
 
 
 MANIFEST = register(ConnectorManifest(
@@ -72,5 +87,6 @@ MANIFEST = register(ConnectorManifest(
     label="Measurement",
     event_labels={MOVEMENT_DIGEST_EVENT: "a measure moves outside its normal range",
                   LEARNING_REPORT_EVENT: "a learning report is ready"},
-    fact_labels={"scope": "project or workspace"},
+    fact_labels={"scope": "what it measures"},
+    value_labels={"scope": _scope_label},
 ))
