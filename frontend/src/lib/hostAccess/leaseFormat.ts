@@ -206,6 +206,10 @@ export function ruleTests(rule: HostAccessScriptRule): string[] {
 		const field = rule.field_labels?.[test.field] ?? plain(test.field);
 		const said = (value: unknown) => rule.value_labels?.[test.field]?.[String(value)] ?? String(value);
 		const phrase = rule.field_phrases?.[test.field];
+		if (test.field === 'labels' && test.op === 'in' && Array.isArray(test.value) && test.value.length) {
+			const labels = test.value.map(said);
+			return `it has the label ${labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(', ')} or ${labels.at(-1)}`}`;
+		}
 		if (phrase && typeof test.value === 'boolean' && (test.op === 'eq' || test.op === 'not_eq')) {
 			return phrase[test.value === (test.op === 'eq') ? 0 : 1];
 		}

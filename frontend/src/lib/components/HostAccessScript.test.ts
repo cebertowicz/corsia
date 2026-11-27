@@ -2,8 +2,21 @@ import { flushSync, mount, unmount } from 'svelte';
 import { expect, it, vi } from 'vitest';
 import HostAccessPendingRequestDrawer from './HostAccessPendingRequestDrawer.svelte';
 import HostAccessPendingTrigger from './HostAccessPendingTrigger.svelte';
-import { approvalReady, cadence } from '$lib/hostAccess/leaseFormat';
+import { approvalReady, cadence, ruleTests } from '$lib/hostAccess/leaseFormat';
 import type { HostAccessScript } from '$lib/api/hostAccess';
+
+it('reads label alternatives with or, leaving other tests unchanged', () => {
+	const trigger = { connector: 'github', event_type: 'issue.labeled', written_by: null, match: [] };
+	for (const [values, expected] of [
+		[['daily'], 'it has the label daily'],
+		[['daily', 'urgent'], 'it has the label daily or urgent'],
+		[['daily', 'urgent', 'later'], 'it has the label daily, urgent or later'],
+	] as const) {
+		expect(ruleTests({ ...trigger, match: [{ field: 'labels', op: 'in', value: [...values] }] })).toEqual([expected]);
+	}
+	expect(ruleTests({ ...trigger, match: [{ field: 'repo', op: 'in', value: ['one', 'two'] }] }))
+		.toEqual(['repo is one of one, two']);
+});
 
 it('shows the script, trigger, purpose and request with approve and reject', async () => {
 	const lease: HostAccessScript = {
