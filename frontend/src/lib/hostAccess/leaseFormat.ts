@@ -172,7 +172,7 @@ export function pendingLabel(request: HostAccessItem): string {
 		return request.fill_kind === 'item' ? 'Review a request to use a saved item' : 'Review a request to sign in with a saved login';
 	}
 	return request.kind === 'script'
-		? 'Review permission for this script to act as your agent and use the agents’ GitHub account'
+		? 'Review a request to run a script'
 		: 'Review temporary host access';
 }
 

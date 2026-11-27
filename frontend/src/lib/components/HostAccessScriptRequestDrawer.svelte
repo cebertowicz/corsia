@@ -44,9 +44,12 @@
 </script>
 
 <div class="pending-drawer">
-	<HostAccessDrawerHead label="Allow this script to act as your agent and use the agents’ GitHub account" title={request.script_name} status={stale ? 'Couldn’t check' : 'Needs approval'} {stale} {onClose} />
+	<HostAccessDrawerHead label="Run a script" title={request.script_name} status={stale ? 'Couldn’t check' : 'Needs approval'} {stale} {onClose} />
 	<div class="decision-body">
-		<!-- What it does first, then what it uses and what starts it; the details the agent and review gave last. -->
+		<!-- What every approved run gets (script_clients): its agent's tool channel, and GitHub through the sign-in agent
+		     shells use (the agents' account, or the computer's own login when there is none). Then what it does, what it
+		     uses and what starts it; the details the agent and review gave last. -->
+		<p class="explainer">Each time it runs, it can act as the agent in the chat that set it up: use that agent’s tools and GitHub. On GitHub it uses the agents’ account, or your own GitHub sign-in if they don’t have one.</p>
 		{#if text(request.purpose)}
 			<section class="purpose"><span class="section-label">Purpose</span><p>{request.purpose}</p></section>
 		{/if}
@@ -74,6 +77,7 @@
 </div>
 
 <style>
+	.explainer { margin: 0; }
 	.section-label {
 		color: var(--text-tertiary);
 		font-size: var(--text-footnote);

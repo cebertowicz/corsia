@@ -24,7 +24,9 @@ it('shows the script, trigger, purpose and request with approve and deny', async
 	} });
 	flushSync();
 	expect(target.textContent).toContain('task.py');
-	expect(target.textContent).toContain('Allow this script to act as your agent and use the agents’ GitHub account');
+	expect(target.querySelector('.head-label')?.textContent?.trim()).toBe('Run a script');
+	// The first body line says what every approved run gets, true whichever GitHub sign-in agents use.
+	expect(target.querySelector('.decision-body > :first-child')?.textContent).toBe('Each time it runs, it can act as the agent in the chat that set it up: use that agent’s tools and GitHub. On GitHub it uses the agents’ account, or your own GitHub sign-in if they don’t have one.');
 	expect(target.textContent).toContain('Request (as the agent quoted it)');
 	expect(target.textContent).toContain('Needs approval');
 	expect(target.textContent).toContain('When it runs');
@@ -309,7 +311,7 @@ it('shows a script chip status as text, not a pill', async () => {
 	const component = mount(HostAccessPendingTrigger, { target, props: { request, stale: false, open: false, onclick } });
 	flushSync();
 	const button = target.querySelector('button')!;
-	expect(button.getAttribute('aria-label')).toBe('Review permission for this script to act as your agent and use the agents\u2019 GitHub account');
+	expect(button.getAttribute('aria-label')).toBe('Review a request to run a script');
 	expect(button.textContent).toContain('Script approval');
 	expect(button.textContent).toContain('task.py');
 	expect(button.textContent).toContain('Needs approval');

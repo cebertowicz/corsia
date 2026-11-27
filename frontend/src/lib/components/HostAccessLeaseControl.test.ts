@@ -1435,7 +1435,7 @@ describe('HostAccessLeaseControl', () => {
 		purpose: 'Check the result', user_request: 'Please check the result', reviewer_reason: 'Matches the request',
 		created_at: '2026-07-18T16:00:00Z', updated_at: '2026-07-18T16:00:00Z',
 	};
-	const SCRIPT_TRIGGER = 'Review permission for this script to act as your agent and use the agents’ GitHub account';
+	const SCRIPT_TRIGGER = 'Review a request to run a script';
 	const press = (dialog: Element, name: string) => Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
 		.find((button) => button.textContent?.trim() === name)!;
 	const FILL_TRIGGER = 'Review a request to sign in with a saved login';
