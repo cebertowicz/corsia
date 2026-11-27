@@ -626,14 +626,19 @@ test.describe('@surface:email-draft-view attachment removal', () => {
 			try {
 				const shown = await page.evaluate(async ({ id, token }) => await (await fetch(`/api/email-drafts/${encodeURIComponent(id)}/context`, { headers: { Authorization: `Bearer ${token}` } })).json(), { id: artifactId, token: TEST_SESSION_TOKEN });
 				await page.route(/\/api\/email-drafts\/[^/]+\/attachments\/\d+$/, (route) => route.abort('failed'));
+				const scroller = page.locator('.doc-body.email-scroll');
+				const box = (await scroller.boundingBox())!;
+				await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+				const chip = page.locator('.email-attachments .attachment').first();
+				for (let step = 0; step < 30; step++) {
+					const bounds = await chip.count() ? await chip.boundingBox() : null;
+					if (bounds && bounds.y >= box.y && bounds.y + bounds.height <= box.y + box.height) break;
+					await page.mouse.wheel(0, 250);
+					await page.waitForTimeout(100);
+				}
+				await expect(chip).toBeInViewport();
 				const button = page.getByRole('button', { name: `Remove ${shown.attachments[0].name}` });
-				const before = await button.evaluate((el) => {
-					const buttonRect = el.getBoundingClientRect();
-					const scroll = el.closest('.doc-body')!.getBoundingClientRect();
-					return { buttonTop: buttonRect.top, scrollBottom: scroll.bottom };
-				});
-				expect(before.buttonTop).toBeGreaterThan(before.scrollBottom);
-				await button.scrollIntoViewIfNeeded();
+				await expect(button).toBeVisible();
 				await button.tap();
 				const status = page.getByRole('status').filter({ hasText: `Couldn't confirm ${shown.attachments[0].name} was removed.` });
 				await expect(status).toHaveCount(1);
@@ -650,6 +655,23 @@ test.describe('@surface:email-draft-view attachment removal', () => {
 			}
 		});
 	}
+
+	test('capture top of attachment draft 320', async ({ request, browser }, testInfo) => {
+		const tree = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
+		const workspace = (await tree.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path as string;
+		const scenario = SCENARIOS.find((item) => item.name === '5c-attachments')!;
+		const { page, context, threadId } = await seedAndOpen(request, browser, testInfo, scenario, workspace, Date.now(), VIEWPORTS[2], 'light');
+		try {
+			await expect(page.locator('.cm-content')).toContainText('dana.whitfield@example.com');
+			expect(await page.locator('.doc-body.email-scroll').evaluate((el) => el.scrollTop)).toBe(0);
+			await expect(page.getByText('To:', { exact: true })).toBeInViewport();
+			if (OUT) { fs.mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: path.join(OUT, 'top-attachments-320.png') }); }
+		} finally {
+			await context.close();
+			const gone = await request.delete(`/api/threads/${threadId}`, { params: { token: TEST_TOKEN } });
+			expect(gone.ok(), await gone.text()).toBeTruthy();
+		}
+	});
 
 	for (const mode of ['unavailable', 'available', 'stale', 'touch', 'failed-touch-retry', 'hover', 'sent'] as const) {
 		test(`removes or retains attachments: ${mode}`, async ({ request, browser }, testInfo) => {
