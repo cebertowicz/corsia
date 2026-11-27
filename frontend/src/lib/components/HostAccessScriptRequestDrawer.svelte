@@ -69,7 +69,7 @@
 									{#each ruleTests(rule) as test}<div class="trigger-test">{breakAtSeparators(test)}</div>{/each}
 								</li>
 							{/each}</ul>
-							{#if writer.chat}<p class="trigger-caption">Set up in the chat “{writer.chat}”</p>{/if}
+							<p class="trigger-caption">{writer.chat ? `Set up in the chat “${writer.chat}”` : 'Set up in an unnamed chat'}</p>
 						{/each}
 					</div>
 				{/each}

@@ -242,10 +242,10 @@ it('lists the rules that can start a script after its saved items; with none, sa
 			field_labels: { labels: 'any of its labels' }, match: [{ field: 'labels', op: 'in', value: ['daily', 'urgent'] },
 				{ field: 'locked', op: 'eq', value: false }] },
 		// An event and a field the source doesn't declare: never the raw ids, never a lowercase source it names.
-		{ connector: 'github', event_type: 'deployment.created', written_by: null, source_label: 'GitHub', event_label: null,
+		{ connector: 'github', event_type: 'deployment.created', written_by: '', source_label: 'GitHub', event_label: null,
 			field_labels: { repository: 'repository' }, match: [{ field: 'repository', op: 'eq', value: 'example/widgets' },
 				{ field: 'base_sha', op: 'eq', value: '4f2a9c1' }] },
-		{ connector: 'microsoft', event_type: 'calendar.moved', written_by: null, source_label: 'Outlook', event_label: null,
+		{ connector: 'microsoft', event_type: 'calendar.moved', written_by: '   ', source_label: 'Outlook', event_label: null,
 			field_labels: {}, match: [] },
 		// A value the source names reads as it names it; one it doesn't stays as stored.
 		{ connector: 'github', event_type: 'issue_comment.created', written_by: null, source_label: 'GitHub',
@@ -299,8 +299,11 @@ it('lists the rules that can start a script after its saved items; with none, sa
 				if (lease === readable) {
 					const github = groups.find((group) => group.querySelector('strong')?.textContent === 'GitHub');
 					expect(github?.querySelectorAll('ul.rules').length).toBe(2);
-					expect(github?.querySelectorAll('.trigger-caption').length).toBe(1);
-					expect(github?.querySelector('.trigger-caption')?.textContent).toContain('Release checks');
+					expect([...github!.querySelectorAll('.trigger-caption')].map((caption) => caption.textContent)).toEqual([
+						'Set up in the chat “Release checks”', 'Set up in an unnamed chat',
+					]);
+					expect(groups.find((group) => group.querySelector('strong')?.textContent === 'Outlook')
+						?.querySelector('.trigger-caption')?.textContent).toBe('Set up in an unnamed chat');
 					const content = sections[index].textContent?.replaceAll('\u200b', '') ?? '';
 					expect(content).toContain('route');
 					expect(content).toContain('code has any value');
