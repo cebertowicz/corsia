@@ -223,10 +223,15 @@ def seed_closed_email_draft(body: dict) -> dict:
     path = Path(body["path"]).resolve()
     root = working_root(body["thread_id"]).resolve()
     relative = path.relative_to(workspace)
-    attachments = [
-        {"name": item["name"], "path": str(Path(item["path"]).resolve().relative_to(root)), "size": item["size"]}
-        for item in body["attachments"]
-    ]
+    root.mkdir(parents=True, exist_ok=True)
+    attachments = []
+    for item in body["attachments"]:
+        source = Path(item["path"]).resolve()
+        source.relative_to(workspace)
+        target = root / source.name
+        if source.is_file() and not item.get("unavailable"):
+            target.write_bytes(source.read_bytes())
+        attachments.append({"name": item["name"], "path": target.name, "size": item["size"]})
     draft = create_draft(body["thread_id"], "email", str(relative), path.read_bytes(), {"attachments": attachments})
     return {"draft_id": draft["draft_id"]}
 
