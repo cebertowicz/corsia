@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { HostAccessApiError } from '$lib/api/hostAccess';
 import {
-	APPROVAL_CHANGED, APPROVE_FAILED, DENY_FAILED, NEW_DETAILS, NEW_DETAILS_SCRIPT, REJECT_FAILED, REVOKE_FAILED,
+	APPROVAL_CHANGED, APPROVE_FAILED, NEW_DETAILS, REJECT_FAILED, REVOKE_FAILED,
 	decisionFailure,
 } from './decisionFailure';
 
@@ -10,15 +10,11 @@ const refused = (status: number, message = SERVER) => new HostAccessApiError(mes
 const offline = () => new TypeError('Failed to fetch');
 
 describe('decisionFailure', () => {
-	it('names what changed on a 409 by decision and kind, never the server line, and reads it again', () => {
-		for (const kind of ['lease', 'fill'] as const) {
+	it('names what changed on a 409 by decision, the same words for every kind, never the server line, and reads it again', () => {
+		for (const kind of ['lease', 'fill', 'script'] as const) {
 			for (const decision of ['approve', 'reject'] as const) {
 				expect(decisionFailure(refused(409), decision, kind)).toEqual({ notice: NEW_DETAILS, refresh: true, gone: false });
 			}
-		}
-		for (const decision of ['approve', 'reject'] as const) {
-			expect(decisionFailure(refused(409), decision, 'script'))
-				.toEqual({ notice: NEW_DETAILS_SCRIPT, refresh: true, gone: false });
 		}
 		for (const kind of ['lease', 'fill'] as const) {
 			expect(decisionFailure(refused(409), 'revoke', kind)).toEqual({ notice: APPROVAL_CHANGED, refresh: true, gone: false });
@@ -28,7 +24,7 @@ describe('decisionFailure', () => {
 	it('says which press failed on a 500, any other refusal or no connection, with no re-read', () => {
 		const cases = [
 			['approve', 'lease', APPROVE_FAILED], ['approve', 'script', APPROVE_FAILED], ['approve', 'fill', APPROVE_FAILED],
-			['reject', 'lease', REJECT_FAILED], ['reject', 'fill', REJECT_FAILED], ['reject', 'script', DENY_FAILED],
+			['reject', 'lease', REJECT_FAILED], ['reject', 'fill', REJECT_FAILED], ['reject', 'script', REJECT_FAILED],
 			['revoke', 'lease', REVOKE_FAILED], ['revoke', 'fill', REVOKE_FAILED],
 		] as const;
 		for (const [decision, kind, line] of cases) {
@@ -51,7 +47,7 @@ describe('decisionFailure', () => {
 	const goneCases = [
 		['reject', 'lease', 'This request is closed, so there’s nothing to reject.'],
 		['reject', 'fill', 'This request is closed, so there’s nothing to reject.'],
-		['reject', 'script', 'This request is closed, so there’s nothing to deny.'],
+		['reject', 'script', 'This request is closed, so there’s nothing to reject.'],
 		['revoke', 'lease', 'This approval has ended, so there’s nothing to revoke.'],
 		['revoke', 'fill', 'This approval has ended, so there’s nothing to revoke.'],
 		['revoke', 'script', 'This approval has ended, so there’s nothing to revoke.'],

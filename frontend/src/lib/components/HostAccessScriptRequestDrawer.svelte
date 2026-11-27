@@ -70,7 +70,7 @@
 		<HostAccessBlockedLine {stale} incomplete={!ready} kind="script" rejectable={casReady(request)} {notice} {onRetry} />
 		<div class="decision-buttons">
 			<span class="decision-spacer"></span>
-			<Button variant="secondary" loading={deciding} disabled={rejectDisabled} onclick={onReject}>Deny</Button>
+			<Button variant="secondary" loading={deciding} disabled={rejectDisabled} onclick={onReject}>Reject</Button>
 			<Button variant="primary" loading={deciding} disabled={approveDisabled || !ready} onclick={onApprove}>Approve</Button>
 		</div>
 	</footer>

@@ -5,7 +5,7 @@ import HostAccessPendingTrigger from './HostAccessPendingTrigger.svelte';
 import { approvalReady, cadence } from '$lib/hostAccess/leaseFormat';
 import type { HostAccessScript } from '$lib/api/hostAccess';
 
-it('shows the script, trigger, purpose and request with approve and deny', async () => {
+it('shows the script, trigger, purpose and request with approve and reject', async () => {
 	const lease: HostAccessScript = {
 		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
 		application_hash: 'a'.repeat(64), decision_capability: 'capability',
@@ -15,12 +15,12 @@ it('shows the script, trigger, purpose and request with approve and deny', async
 		created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
 	};
 	const approve = vi.fn();
-	const deny = vi.fn();
+	const reject = vi.fn();
 	const target = document.createElement('div');
 	document.body.appendChild(target);
 	const component = mount(HostAccessPendingRequestDrawer, { target, props: {
 		lease, stale: false, deciding: false, rejectDisabled: false,
-		approveDisabled: !approvalReady(lease), onApprove: approve, onReject: deny, onRetry: vi.fn(), onClose: vi.fn(),
+		approveDisabled: !approvalReady(lease), onApprove: approve, onReject: reject, onRetry: vi.fn(), onClose: vi.fn(),
 	} });
 	flushSync();
 	expect(target.textContent).toContain('task.py');
@@ -37,9 +37,9 @@ it('shows the script, trigger, purpose and request with approve and deny', async
 	expect(target.textContent).toContain('Matches the request');
 	const buttons = [...target.querySelectorAll('button')];
 	buttons.find((button) => button.textContent?.trim() === 'Approve')?.click();
-	buttons.find((button) => button.textContent?.trim() === 'Deny')?.click();
+	buttons.find((button) => button.textContent?.trim() === 'Reject')?.click();
 	expect(approve).toHaveBeenCalledOnce();
-	expect(deny).toHaveBeenCalledOnce();
+	expect(reject).toHaveBeenCalledOnce();
 	await unmount(component);
 	target.remove();
 });
@@ -68,7 +68,7 @@ it('names a stale script request as the lease names it', async () => {
 	target.remove();
 });
 
-it('says an incomplete script request cannot be approved, and names Deny', async () => {
+it('says an incomplete script request cannot be approved, and names Reject', async () => {
 	const base = {
 		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
 		application_hash: 'a'.repeat(64), decision_capability: 'decision',
@@ -78,10 +78,10 @@ it('says an incomplete script request cannot be approved, and names Deny', async
 		created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
 	} satisfies HostAccessScript;
 	const cases = [
-		// Its decision fields are whole: Deny still works.
-		[{ ...base, purpose: '' }, false, 'This request is missing details CORSIA needs to check it, so you can’t approve it. Deny it and the agent can ask again.'],
-		// Without them neither decision can be sent; the control disables Deny too.
-		[{ ...base, decision_capability: '' }, true, 'This request is missing details CORSIA needs to check it, so you can’t approve or deny it. It stays here until the agent withdraws it or the agent is stopped.'],
+		// Its decision fields are whole: Reject still works.
+		[{ ...base, purpose: '' }, false, 'This request is missing details CORSIA needs to check it, so you can’t approve it. Reject it and the agent can ask again.'],
+		// Without them neither decision can be sent; the control disables Reject too.
+		[{ ...base, decision_capability: '' }, true, 'This request is missing details CORSIA needs to check it, so you can’t approve or reject it. It stays here until the agent withdraws it or the agent is stopped.'],
 	] as const;
 	for (const [lease, rejectDisabled, line] of cases) {
 		const target = document.createElement('div');
@@ -93,7 +93,7 @@ it('says an incomplete script request cannot be approved, and names Deny', async
 		flushSync();
 		expect(target.querySelector('.blocked-line')?.textContent?.trim()).toBe(line);
 		const buttons = [...target.querySelectorAll<HTMLButtonElement>('.decision-buttons button')];
-		expect(buttons.map((button) => [button.textContent?.trim(), button.disabled])).toEqual([['Deny', rejectDisabled], ['Approve', true]]);
+		expect(buttons.map((button) => [button.textContent?.trim(), button.disabled])).toEqual([['Reject', rejectDisabled], ['Approve', true]]);
 		await unmount(component);
 		target.remove();
 	}
@@ -262,7 +262,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 	}
 });
 
-it('puts Deny beside Approve as Reject sits in the other drawers: a secondary button, no red, no spacer between', async () => {
+it('puts Reject beside Approve as the other drawers do: a secondary button, no red, no spacer between', async () => {
 	const lease: HostAccessScript = {
 		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
 		application_hash: 'a'.repeat(64), decision_capability: 'capability',
@@ -281,7 +281,7 @@ it('puts Deny beside Approve as Reject sits in the other drawers: a secondary bu
 		flushSync();
 		const row = [...target.querySelector('.decision-buttons')!.children];
 		expect(row.map((child) => child.classList.contains('decision-spacer') ? 'spacer' : child.textContent?.trim()))
-			.toEqual(['spacer', 'Deny', 'Approve']);
+			.toEqual(['spacer', 'Reject', 'Approve']);
 		expect(row[1].classList.contains('secondary')).toBe(true);
 		expect(row[1].classList.contains('danger')).toBe(false);
 		expect((row[1] as HTMLButtonElement).disabled).toBe(rejectDisabled);

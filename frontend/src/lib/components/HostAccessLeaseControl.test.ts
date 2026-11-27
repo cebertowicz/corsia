@@ -1459,7 +1459,7 @@ describe('HostAccessLeaseControl', () => {
 	const presses = [
 		['Approve', waitingLease, 'Couldn’t approve the request. Try again.'],
 		['Reject', waitingLease, 'Couldn’t reject the request. Try again.'],
-		['Deny', waitingScript, 'Couldn’t deny the request. Try again.'],
+		['Reject', waitingScript, 'Couldn’t reject the request. Try again.'],
 		['Revoke host access', activeLease(), 'Couldn’t revoke the approval. Try again.'],
 	] as const;
 	const failures = [
@@ -1491,7 +1491,7 @@ describe('HostAccessLeaseControl', () => {
 		});
 	}
 
-	it('says a script request has new details in its own words when Deny is refused (409)', async () => {
+	it('says a script request has new details, as the other requests do, when Reject is refused (409)', async () => {
 		let getCount = 0;
 		vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
 			if (init?.method === 'POST') return response({ detail: 'Script request changed.' }, false, 409);
@@ -1501,11 +1501,11 @@ describe('HostAccessLeaseControl', () => {
 		component = mountControl();
 		flushSync();
 		const dialog = await openDrawerFor(waitingScript);
-		press(dialog, 'Deny').click();
+		press(dialog, 'Reject').click();
 
 		await vi.waitFor(() => expect(getCount).toBe(2));
 		await vi.waitFor(() => expect(dialog.querySelector('.decision-notice')?.textContent)
-			.toBe('This request has new details. Review them, then approve or deny it.'));
+			.toBe('This request has new details. Review them, then approve or reject it.'));
 		expect(dialog.textContent).not.toContain('Script request changed.');
 	});
 
@@ -1590,7 +1590,7 @@ describe('HostAccessLeaseControl', () => {
 		['a saved login’s', 'Reject', 500, fillRequest],
 		['a saved login’s', 'Reject', 409, fillRequest],
 		['a host-access request’s', 'Reject', 500, waitingLease],
-		['a script request’s', 'Deny', 409, waitingScript],
+		['a script request’s', 'Reject', 409, waitingScript],
 		['an active approval’s', 'Revoke host access', 500, activeLease()],
 	] as const;
 	it.each(refocusCases)('puts focus back on %s %s after a %i, so Escape still closes the drawer', async (
@@ -1654,8 +1654,8 @@ describe('HostAccessLeaseControl', () => {
 		['Reject', 'a saved login', fillRequest,
 			'This sign-in request is closed. Ask the agent to try again if it still needs to sign in.',
 			'This request is closed, so there’s nothing to reject.'],
-		['Deny', 'a script request', waitingScript, 'Script request not found',
-			'This request is closed, so there’s nothing to deny.'],
+		['Reject', 'a script request', waitingScript, 'Script request not found',
+			'This request is closed, so there’s nothing to reject.'],
 		['Revoke host access', 'an active approval', activeLease(), 'Host-access lease not found',
 			'This approval has ended, so there’s nothing to revoke.'],
 	] as const;
@@ -1682,7 +1682,7 @@ describe('HostAccessLeaseControl', () => {
 	const goneCases = [
 		['Approve', 'a saved login', fillRequest], ['Approve', 'a host-access request', waitingLease],
 		['Reject', 'a host-access request', waitingLease], ['Reject', 'a saved login', fillRequest],
-		['Deny', 'a script request', waitingScript], ['Revoke host access', 'an active approval', activeLease()],
+		['Reject', 'a script request', waitingScript], ['Revoke host access', 'an active approval', activeLease()],
 	] as const;
 	it.each(goneCases)('sends focus to the composer when %s on %s finds it gone (404) and its drawer closes', async (
 		button, _kind, item,
