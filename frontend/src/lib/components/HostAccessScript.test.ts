@@ -188,7 +188,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 	const noRules: HostAccessScript = { ...base, rules: [] };
 	const noRulesNoItems: HostAccessScript = { ...base, rules: [], saved_items: [] };
 	const timed: HostAccessScript = { ...base, rules: [], trigger: { cadence_seconds: 600 } };
-	const later = 'None yet. The chat that set it up can add one later without asking you';
+	const later = 'None. The chat that set it up can add one without asking you';
 	// Names the source declares read as it declares them; a name it doesn't declare shows as stored.
 	const readable: HostAccessScript = { ...base, rules: [
 		{ ...withRules.rules[0], connector: 'github', source_label: 'GitHub', event_label: 'a pull request is opened',
@@ -219,8 +219,8 @@ it('lists the rules that can start a script after its saved items; with none, sa
 			event_label: 'a measure moves outside its normal range', field_labels: { scope: 'what it measures' },
 			value_labels: { scope: { p1: 'the project “Weather”' } }, match: [{ field: 'scope', op: 'not_eq', value: 'p1' }] },
 	] };
-	for (const [lease, lines] of [[base, [`${later}. Runs started by a rule added later don’t get the saved items.`]],
-		[noRules, [`${later}. Runs started by a rule added later don’t get the saved items.`]], [noRulesNoItems, [`${later}.`]], [timed, null], [withRules, [
+	for (const [lease, lines] of [[base, [`${later}. Runs started by a trigger added later don’t get the saved items.`]],
+		[noRules, [`${later}. Runs started by a trigger added later don’t get the saved items.`]], [noRulesNoItems, [`${later}.`]], [timed, null], [withRules, [
 		'A github event, when repository is example/widgets and label is one of a, b, set up in the chat “Release checks”',
 		'A qa event, when code has any value',
 		'A gmail event',

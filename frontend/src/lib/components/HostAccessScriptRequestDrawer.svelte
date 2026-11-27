@@ -41,8 +41,8 @@
 
 	/** What can start a script that only rules start, when none does yet: true after approval too. */
 	function noRules(script: HostAccessScript): string {
-		const later = 'None yet. The chat that set it up can add one later without asking you';
-		return script.saved_items?.length ? `${later}. Runs started by a rule added later don’t get the saved items.` : `${later}.`;
+		const later = 'None. The chat that set it up can add one without asking you';
+		return script.saved_items?.length ? `${later}. Runs started by a trigger added later don’t get the saved items.` : `${later}.`;
 	}
 </script>
 
