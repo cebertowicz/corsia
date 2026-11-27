@@ -47,7 +47,7 @@
 </script>
 
 <div class="pending-drawer">
-	<HostAccessDrawerHead label="Run a script" title={request.script_name} status={stale ? 'Couldn’t check' : 'Needs approval'} {stale} {onClose} />
+	<HostAccessDrawerHead label="Script approval" title={request.script_name} status={stale ? 'Couldn’t check' : 'Needs approval'} {stale} {onClose} />
 	<div class="decision-body">
 		<!-- What every approved run gets (script_clients): its agent's tool channel, and GitHub through the sign-in agent
 		     shells use (the agents' account, or the computer's own login when there is none). Then what it does, what it
