@@ -2,7 +2,7 @@
 	import { Button } from '$lib/components/ui';
 	import HostAccessBlockedLine from './HostAccessBlockedLine.svelte';
 	import HostAccessDrawerHead from './HostAccessDrawerHead.svelte';
-	import { cadence, approvalReady, casReady, ruleLine, text } from '$lib/hostAccess/leaseFormat';
+	import { cadence, approvalReady, casReady, ruleEvent, ruleGroups, ruleTests, text } from '$lib/hostAccess/leaseFormat';
 	import type { HostAccessScript } from '$lib/api/hostAccess';
 
 	/**
@@ -35,6 +35,9 @@
 	} = $props();
 
 	const ready = $derived(approvalReady(request));
+	const groups = $derived(ruleGroups(request.rules ?? []));
+	// Permit wrapping at separators, without breaking a word in the middle.
+	const breakAtSeparators = (value: string) => value.replace(/([/_-])/g, '$1\u200b');
 
 	/** What can start a script that only rules start, when none does yet: true after approval too. */
 	function noRules(script: HostAccessScript): string {
@@ -56,7 +59,19 @@
 		<section><span class="section-label">Saved items</span>{#each request.saved_items ?? [] as item, index (index)}<p>{item.place ? `${item.label}, sent only to ${item.place}` : `${item.label}, given to the script`}</p>{:else}<p>None</p>{/each}</section>
 		{#if request.rules?.length}
 			<!-- Every rule stays listed, however many: each one can start the script with its saved items. -->
-			<section><span class="section-label">Triggers</span><ul class="rules">{#each request.rules as rule, index (index)}<li>{ruleLine(rule)}</li>{/each}</ul></section>
+			<section><span class="section-label">Triggers</span>
+				{#each groups as group (group.connector)}
+					<div class="trigger-group">
+						<strong>{group.source}</strong>
+						<ul class="rules">{#each group.rules as rule, index (index)}
+							<li><span>{breakAtSeparators(ruleEvent(rule))}</span>
+								{#each ruleTests(rule) as test}<div class="trigger-test">{breakAtSeparators(test)}</div>{/each}
+							</li>
+						{/each}</ul>
+						{#if group.chats.length}<p class="trigger-caption">Set up in {group.chats.map((chat) => `the chat “${chat}”`).join(', ')}</p>{/if}
+					</div>
+				{/each}
+			</section>
 		{:else if request.trigger?.cadence_seconds == null}
 			<!-- Its chat writes rules with no approval step; a rule the approval doesn't name starts a run without the items. -->
 			<section><span class="section-label">Triggers</span><p>{noRules(request)}</p></section>
@@ -83,7 +98,10 @@
 		font-size: var(--text-footnote);
 		font-weight: var(--fw-semibold);
 	}
-	/* One rule per row, marked and spaced apart, as the host-access drawer lists its plan's steps. */
+	.trigger-group { margin-top: var(--space-2); }
+	.trigger-group strong { font-weight: var(--fw-semibold); }
+	.trigger-test, .trigger-caption { color: var(--text-secondary); }
+	.trigger-test { margin-left: var(--space-3); }
 	.rules {
 		margin: var(--space-2) 0 0;
 		padding-left: var(--space-5);
@@ -91,6 +109,6 @@
 		gap: var(--space-2);
 		color: var(--text-secondary);
 		line-height: 1.45;
-		overflow-wrap: anywhere;
+		overflow-wrap: normal;
 	}
 </style>

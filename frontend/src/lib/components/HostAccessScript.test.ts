@@ -253,9 +253,15 @@ it('lists the rules that can start a script after its saved items; with none, sa
 		} else {
 			expect(labels[index - 1]).toBe('Saved items');
 			expect(labels[index + 1]).toBe('When it runs');
-			// Listed rules are list rows; with none, one line says so.
-			expect([...sections[index].querySelectorAll('li, p')].map((row) => row.textContent?.trim())).toEqual(lines);
-			expect(sections[index].querySelectorAll('ul.rules li').length).toBe((lease as HostAccessScript).rules?.length ?? 0);
+			const rules = (lease as HostAccessScript).rules ?? [];
+			expect(sections[index].querySelectorAll('ul.rules li').length).toBe(rules.length);
+			if (!rules.length) expect(sections[index].querySelector('p')?.textContent?.trim()).toBe(lines[0]);
+			else {
+				const groups = [...sections[index].querySelectorAll('.trigger-group')];
+				expect(groups.length).toBe(new Set(rules.map((rule) => rule.connector)).size);
+				for (const group of groups) expect(group.querySelector('strong')?.textContent).toBeTruthy();
+				expect(sections[index].querySelectorAll('.trigger-test').length).toBe(rules.reduce((n, rule) => n + rule.match.length, 0));
+			}
 		}
 		await unmount(component);
 		target.remove();

@@ -200,14 +200,9 @@ function plain(id: string): string {
 	return id.replace(/[._]+/g, ' ').trim();
 }
 
-/**
- * One rule that can start a script, as its drawer lists it: the event, its tests, and the chat that set it up.
- * Each name reads as its source declares it. An event it doesn't declare reads "a GitHub event" (a source CORSIA
- * doesn't declare is named by its id), and a field it doesn't declare is its id in words. A value the source
- * names (a role code, a project's id) reads as it names it; any other value as stored.
- */
-export function ruleLine(rule: HostAccessScriptRule): string {
-	const tests = rule.match.map((test) => {
+/** Read the tests a connector supplied using its declared field names and value labels. */
+export function ruleTests(rule: HostAccessScriptRule): string[] {
+	return rule.match.map((test) => {
 		const field = rule.field_labels?.[test.field] ?? plain(test.field);
 		const said = (value: unknown) => rule.value_labels?.[test.field]?.[String(value)] ?? String(value);
 		const phrase = rule.field_phrases?.[test.field];
@@ -218,13 +213,28 @@ export function ruleLine(rule: HostAccessScriptRule): string {
 			? `${field} has any value`
 			: `${field} ${RULE_TESTS[test.op] ?? test.op} ${Array.isArray(test.value) ? test.value.map(said).join(', ') : said(test.value)}`;
 	});
-	const when = tests.length ? `, when ${tests.join(' and ')}` : '';
-	const by = text(rule.written_by) ? `, set up in the chat “${rule.written_by}”` : '';
-	const source = text(rule.source_label) ? rule.source_label : rule.connector;
-	const event = text(rule.event_label)
-		? `${source}: ${rule.event_label}`
-		: `${/^[aeiou]/i.test(source) ? 'An' : 'A'} ${source} event`;
-	return `${event}${when}${by}`;
+}
+
+/** The source and event named by a trigger's connector. */
+export function ruleSource(rule: HostAccessScriptRule): string {
+	return text(rule.source_label) ? rule.source_label : rule.connector;
+}
+
+export function ruleEvent(rule: HostAccessScriptRule): string {
+	const source = ruleSource(rule);
+	return text(rule.event_label) ? rule.event_label : `${/^[aeiou]/i.test(source) ? 'An' : 'A'} ${source} event`;
+}
+
+/** Put triggers from the same connector together, preserving their order. */
+export function ruleGroups(rules: HostAccessScriptRule[]): { connector: string; source: string; rules: HostAccessScriptRule[]; chats: string[] }[] {
+	const groups = new Map<string, { connector: string; source: string; rules: HostAccessScriptRule[]; chats: string[] }>();
+	for (const rule of rules) {
+		const group = groups.get(rule.connector) ?? { connector: rule.connector, source: ruleSource(rule), rules: [], chats: [] };
+		group.rules.push(rule);
+		if (text(rule.written_by) && !group.chats.includes(rule.written_by)) group.chats.push(rule.written_by);
+		groups.set(rule.connector, group);
+	}
+	return [...groups.values()];
 }
 
 /**
