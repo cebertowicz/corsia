@@ -10,7 +10,7 @@ import zlib from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Browser, type Page, type TestInfo } from '@playwright/test';
-import { createSession, lastAssistantMessage, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
+import { createSession, lastAssistantMessage, loginByUrl, sendChatMessage, TEST_SESSION_TOKEN, TEST_TOKEN } from '../support/corsia';
 import { setFocusMode } from '../support/focusMode';
 import { seedMockResponses } from '../support/mock';
 import { enterDocumentEdit } from '../support/documentReading';
@@ -549,7 +549,7 @@ test.describe('@surface:email-draft-view attachment removal', () => {
 			const workspace = (await tree.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path as string;
 			const scenario = SCENARIOS.find((item) => item.name === '5c-attachments')!;
 			const { page, context, threadId, artifactId, draftId } = await seedAndOpen(request, browser, testInfo, scenario, workspace, Date.now(), viewport, 'light', false, failure === 'closed');
-			const shown = await page.evaluate(async (id) => await (await fetch(`/api/email-drafts/${encodeURIComponent(id)}/context`)).json(), artifactId);
+			const shown = await page.evaluate(async ({ id, token }) => await (await fetch(`/api/email-drafts/${encodeURIComponent(id)}/context`, { headers: { Authorization: `Bearer ${token}` } })).json(), { id: artifactId, token: TEST_SESSION_TOKEN });
 			let release!: () => void;
 			const held = new Promise<void>((resolve) => { release = resolve; });
 			if (failure === 'closed') {
@@ -599,7 +599,7 @@ test.describe('@surface:email-draft-view attachment removal', () => {
 			const scenario = SCENARIOS.find((item) => item.name === '5c-attachments')!;
 			const { page, context, threadId, artifactId, draftId } = await seedAndOpen(request, browser, testInfo, scenario, workspace, Date.now(), viewport, 'light', false, true);
 			try {
-				const shown = await page.evaluate(async (id) => await (await fetch(`/api/email-drafts/${encodeURIComponent(id)}/context`)).json(), artifactId);
+				const shown = await page.evaluate(async ({ id, token }) => await (await fetch(`/api/email-drafts/${encodeURIComponent(id)}/context`, { headers: { Authorization: `Bearer ${token}` } })).json(), { id: artifactId, token: TEST_SESSION_TOKEN });
 				const settled = await request.post('/api/test/settle-email-draft', { data: { draft_id: draftId, state } });
 				expect(settled.ok(), await settled.text()).toBeTruthy();
 				await page.getByRole('button', { name: `Remove ${shown.attachments[0].name}` }).tap();
@@ -624,7 +624,7 @@ test.describe('@surface:email-draft-view attachment removal', () => {
 			const scenario = SCENARIOS.find((item) => item.name === '5c-attachments')!;
 			const { page, context, threadId, artifactId } = await seedAndOpen(request, browser, testInfo, scenario, workspace, Date.now(), viewport, 'light', true);
 			try {
-				const shown = await page.evaluate(async (id) => await (await fetch(`/api/email-drafts/${encodeURIComponent(id)}/context`)).json(), artifactId);
+				const shown = await page.evaluate(async ({ id, token }) => await (await fetch(`/api/email-drafts/${encodeURIComponent(id)}/context`, { headers: { Authorization: `Bearer ${token}` } })).json(), { id: artifactId, token: TEST_SESSION_TOKEN });
 				await page.route(/\/api\/email-drafts\/[^/]+\/attachments\/\d+$/, (route) => route.abort('failed'));
 				const button = page.getByRole('button', { name: `Remove ${shown.attachments[0].name}` });
 				const before = await button.evaluate((el) => {
@@ -662,7 +662,7 @@ test.describe('@surface:email-draft-view attachment removal', () => {
 				await clickSend(page);
 				await expect(page.getByRole('button', { name: /^Remove / })).toHaveCount(0);
 			} else {
-				const shown = await page.evaluate(async (id) => await (await fetch(`/api/email-drafts/${encodeURIComponent(id)}/context`)).json(), artifactId);
+				const shown = await page.evaluate(async ({ id, token }) => await (await fetch(`/api/email-drafts/${encodeURIComponent(id)}/context`, { headers: { Authorization: `Bearer ${token}` } })).json(), { id: artifactId, token: TEST_SESSION_TOKEN });
 				const index = mode === 'unavailable' || mode === 'stale' ? 1 : 0;
 				let reads = 0;
 				if (mode === 'stale') await page.route(/\/api\/email-drafts\/[^/]+\/context$/, async (route) => { reads++; await route.fulfill({ json: shown }); });
