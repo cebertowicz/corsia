@@ -219,7 +219,7 @@ export function ruleLine(rule: HostAccessScriptRule): string {
 			: `${field} ${RULE_TESTS[test.op] ?? test.op} ${Array.isArray(test.value) ? test.value.map(said).join(', ') : said(test.value)}`;
 	});
 	const when = tests.length ? `, when ${tests.join(' and ')}` : '';
-	const by = text(rule.written_by) ? `, set up by ${rule.written_by}` : '';
+	const by = text(rule.written_by) ? `, set up in the chat “${rule.written_by}”` : '';
 	const source = text(rule.source_label) ? rule.source_label : rule.connector;
 	const event = text(rule.event_label)
 		? `${source}: ${rule.event_label}`

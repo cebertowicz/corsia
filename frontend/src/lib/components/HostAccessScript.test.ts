@@ -221,11 +221,11 @@ it('lists the rules that can start a script after its saved items; with none, sa
 	] };
 	for (const [lease, lines] of [[base, [`${later}. Runs started by a rule added later don’t get the saved items.`]],
 		[noRules, [`${later}. Runs started by a rule added later don’t get the saved items.`]], [noRulesNoItems, [`${later}.`]], [timed, null], [withRules, [
-		'A github event, when repository is example/widgets and label is one of a, b, set up by Release checks',
+		'A github event, when repository is example/widgets and label is one of a, b, set up in the chat “Release checks”',
 		'A qa event, when code has any value',
 		'A gmail event',
 	]], [readable, [
-		'GitHub: a pull request is opened, when repository is example/widgets and label is one of a, b, set up by Release checks',
+		'GitHub: a pull request is opened, when repository is example/widgets and label is one of a, b, set up in the chat “Release checks”',
 		'A qa event, when code has any value',
 		'Gmail: an email arrives, when sender’s domain is weather.example',
 		'GitHub: a pull request is opened, when it isn’t a draft',
