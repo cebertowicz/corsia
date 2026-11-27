@@ -150,7 +150,7 @@ it('lists the saved items a script uses after its purpose, each with where it is
 		{ label: 'Bank login', place: null },
 	] };
 	for (const [lease, lines] of [[base, ['None']], [withItems, [
-		'Weather key, sent only to api.weather.example', 'Bank login, given to the script',
+		'Weather key, sent only to api.weather.example', 'Bank login: the script gets its value and can send it to any site',
 	]]] as const) {
 		const target = document.createElement('div');
 		document.body.appendChild(target);

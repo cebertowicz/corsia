@@ -56,7 +56,7 @@
 		{#if text(request.purpose)}
 			<section class="purpose"><span class="section-label">Purpose</span><p>{request.purpose}</p></section>
 		{/if}
-		<section><span class="section-label">Saved items</span>{#each request.saved_items ?? [] as item, index (index)}<p>{item.place ? `${item.label}, sent only to ${item.place}` : `${item.label}, given to the script`}</p>{:else}<p>None</p>{/each}</section>
+		<section><span class="section-label">Saved items</span>{#each request.saved_items ?? [] as item, index (index)}<p>{item.place ? `${item.label}, sent only to ${item.place}` : `${item.label}: the script gets its value and can send it to any site`}</p>{:else}<p>None</p>{/each}</section>
 		{#if request.rules?.length}
 			<!-- Every rule stays listed, however many: each one can start the script with its saved items. -->
 			<section><span class="section-label">Triggers</span>
