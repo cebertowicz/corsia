@@ -27,7 +27,7 @@ it('shows the script, trigger, purpose and request with approve and reject', asy
 	expect(target.querySelector('.head-label')?.textContent?.trim()).toBe('Run a script');
 	// The first body line says what every approved run gets, true whichever GitHub sign-in agents use.
 	expect(target.querySelector('.decision-body > :first-child')?.textContent).toBe('Each time it runs, it can act as the agent in the chat that set it up: use that agent’s tools and GitHub. On GitHub it uses the agents’ account, or your own GitHub sign-in if they don’t have one.');
-	expect(target.textContent).toContain('Request (as the agent quoted it)');
+	expect(target.textContent).toContain('Request');
 	expect(target.textContent).toContain('Needs approval');
 	expect(target.textContent).toContain('When it runs');
 	expect(target.textContent).toContain('Every 10 minutes');
@@ -128,8 +128,8 @@ it('hides the Purpose label when the purpose is empty, in every state of the scr
 		} });
 		flushSync();
 		expect(labels(target)).toEqual(shown
-			? ['Purpose', 'Saved items it uses', 'When it runs', 'File', 'Request (as the agent quoted it)', 'Reviewer’s reason']
-			: ['Saved items it uses', 'When it runs', 'File', 'Request (as the agent quoted it)', 'Reviewer’s reason']);
+			? ['Purpose', 'Saved items', 'When it runs', 'File', 'Request', 'Review']
+			: ['Saved items', 'When it runs', 'File', 'Request', 'Review']);
 		expect(target.querySelector('.decision-body .purpose') !== null).toBe(shown);
 		await unmount(component);
 		target.remove();
@@ -161,7 +161,7 @@ it('lists the saved items a script uses after its purpose, each with where it is
 		flushSync();
 		const sections = [...target.querySelectorAll('.decision-body section')];
 		const labels = sections.map((section) => section.querySelector('.section-label')?.textContent?.trim());
-		const index = labels.indexOf('Saved items it uses');
+		const index = labels.indexOf('Saved items');
 		expect(labels[index - 1]).toBe('Purpose');
 		expect([...sections[index].querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual(lines);
 		await unmount(component);
@@ -247,11 +247,11 @@ it('lists the rules that can start a script after its saved items; with none, sa
 		flushSync();
 		const sections = [...target.querySelectorAll('.decision-body section')];
 		const labels = sections.map((section) => section.querySelector('.section-label')?.textContent?.trim());
-		const index = labels.indexOf('Rules that can start it');
+		const index = labels.indexOf('Triggers');
 		if (lines === null) {
 			expect(index).toBe(-1);
 		} else {
-			expect(labels[index - 1]).toBe('Saved items it uses');
+			expect(labels[index - 1]).toBe('Saved items');
 			expect(labels[index + 1]).toBe('When it runs');
 			// Listed rules are list rows; with none, one line says so.
 			expect([...sections[index].querySelectorAll('li, p')].map((row) => row.textContent?.trim())).toEqual(lines);

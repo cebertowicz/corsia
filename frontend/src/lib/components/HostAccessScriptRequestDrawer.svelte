@@ -53,18 +53,18 @@
 		{#if text(request.purpose)}
 			<section class="purpose"><span class="section-label">Purpose</span><p>{request.purpose}</p></section>
 		{/if}
-		<section><span class="section-label">Saved items it uses</span>{#each request.saved_items ?? [] as item, index (index)}<p>{item.place ? `${item.label}, sent only to ${item.place}` : `${item.label}, given to the script`}</p>{:else}<p>None</p>{/each}</section>
+		<section><span class="section-label">Saved items</span>{#each request.saved_items ?? [] as item, index (index)}<p>{item.place ? `${item.label}, sent only to ${item.place}` : `${item.label}, given to the script`}</p>{:else}<p>None</p>{/each}</section>
 		{#if request.rules?.length}
 			<!-- Every rule stays listed, however many: each one can start the script with its saved items. -->
-			<section><span class="section-label">Rules that can start it</span><ul class="rules">{#each request.rules as rule, index (index)}<li>{ruleLine(rule)}</li>{/each}</ul></section>
+			<section><span class="section-label">Triggers</span><ul class="rules">{#each request.rules as rule, index (index)}<li>{ruleLine(rule)}</li>{/each}</ul></section>
 		{:else if request.trigger?.cadence_seconds == null}
 			<!-- Its chat writes rules with no approval step; a rule the approval doesn't name starts a run without the items. -->
-			<section><span class="section-label">Rules that can start it</span><p>{noRules(request)}</p></section>
+			<section><span class="section-label">Triggers</span><p>{noRules(request)}</p></section>
 		{/if}
 		<section><span class="section-label">When it runs</span><p>{cadence(request.trigger?.cadence_seconds ?? null)}</p></section>
 		<section><span class="section-label">File</span><p>{request.script_path}</p></section>
-		<section><span class="section-label">Request (as the agent quoted it)</span><p>{request.user_request}</p></section>
-		<section><span class="section-label">Reviewer’s reason</span><p>{request.reviewer_reason}</p></section>
+		<section><span class="section-label">Request</span><p>{request.user_request}</p></section>
+		<section><span class="section-label">Review</span><p>{request.reviewer_reason}</p></section>
 	</div>
 	<footer class="decision-actions">
 		<HostAccessBlockedLine {stale} incomplete={!ready} kind="script" rejectable={casReady(request)} {notice} {onRetry} />
