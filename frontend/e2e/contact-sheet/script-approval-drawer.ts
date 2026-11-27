@@ -1,5 +1,6 @@
 import { expect, type Page, type APIRequestContext } from '@playwright/test';
 import { createSession, loginByUrl, sidebarThread } from '../support/corsia';
+import { setDebugVersionOverlay } from '../support/heldComments';
 import type { HostAccessScript, HostAccessScriptRule } from '../../src/lib/api/hostAccess';
 
 // The script approval drawer (a script asking to run as the agent, with saved items and the rules that can start it) in the
@@ -102,6 +103,9 @@ function request(threadId: string, { script, rules, items }: State): HostAccessS
 }
 
 export async function seed(page: Page, api: APIRequestContext) {
+  // No build strip in any frame, whichever spec seeds this (the contact sheet, or a live or review run of the drawer),
+  // by the means browser-save-offer.spec.ts uses.
+  await setDebugVersionOverlay(api, false);
   const threads: Record<string, string> = {};
   for (const [state, { title }] of Object.entries(STATES)) threads[state] = await createSession(api, title);
   async function open(target: Page, state: string = states[0]) {
