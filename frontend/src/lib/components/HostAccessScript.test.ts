@@ -261,6 +261,14 @@ it('lists the rules that can start a script after its saved items; with none, sa
 				expect(groups.length).toBe(new Set(rules.map((rule) => rule.connector)).size);
 				for (const group of groups) expect(group.querySelector('strong')?.textContent).toBeTruthy();
 				expect(sections[index].querySelectorAll('.trigger-test').length).toBe(rules.reduce((n, rule) => n + rule.match.length, 0));
+				if (lease === readable) {
+					const content = sections[index].textContent?.replaceAll('\u200b', '') ?? '';
+					expect(content).toContain('route');
+					expect(content).toContain('code has any value');
+					expect(content).toContain('deployment created');
+					expect(content).toContain('calendar moved');
+					expect(content).not.toContain('A qa event');
+				}
 			}
 		}
 		await unmount(component);

@@ -221,8 +221,7 @@ export function ruleSource(rule: HostAccessScriptRule): string {
 }
 
 export function ruleEvent(rule: HostAccessScriptRule): string {
-	const source = ruleSource(rule);
-	return text(rule.event_label) ? rule.event_label : `${/^[aeiou]/i.test(source) ? 'An' : 'A'} ${source} event`;
+	return text(rule.event_label) ? rule.event_label : plain(rule.event_type);
 }
 
 /** Put triggers from the same connector together, preserving their order. */
