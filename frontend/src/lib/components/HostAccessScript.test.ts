@@ -57,6 +57,30 @@ it('shows the script, trigger, purpose and request with approve and reject', asy
 	target.remove();
 });
 
+it('shows the empty triggers and cadence for a scheduled script with saved items', async () => {
+	const lease: HostAccessScript = {
+		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
+		application_hash: 'a'.repeat(64), decision_capability: 'capability',
+		script_name: 'task.py', script_path: '/workspace/task.py', rules_hash: 'rules-1', rules: [],
+		saved_items: [{ label: 'Weather key', place: 'api.weather.example' }], trigger: { cadence_seconds: 600 },
+		purpose: 'Check the result', user_request: 'Please check the result', reviewer_reason: 'Matches the request',
+		created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+	};
+	const target = document.createElement('div');
+	document.body.appendChild(target);
+	const component = mount(HostAccessPendingRequestDrawer, { target, props: {
+		lease, stale: false, deciding: false, rejectDisabled: false, approveDisabled: false,
+		onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+	} });
+	flushSync();
+	const sections = [...target.querySelectorAll('.decision-body section')];
+	const section = (label: string) => sections.find((item) => item.querySelector('.section-label')?.textContent === label);
+	expect(section('Triggers')?.querySelector('p')?.textContent).toBe('None. The chat that set it up can add one without asking you. Runs started by a trigger added later don’t get the saved items.');
+	expect(section('When it runs')?.querySelector('p')?.textContent).toBe('Every 10 minutes');
+	await unmount(component);
+	target.remove();
+});
+
 it('names a stale script request as the lease names it', async () => {
 	const lease: HostAccessScript = {
 		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
@@ -141,8 +165,8 @@ it('hides the Purpose label when the purpose is empty, in every state of the scr
 		} });
 		flushSync();
 		expect(labels(target)).toEqual(shown
-			? ['Purpose', 'Saved items', 'When it runs', 'File', 'Request', 'Review']
-			: ['Saved items', 'When it runs', 'File', 'Request', 'Review']);
+			? ['Purpose', 'Saved items', 'Triggers', 'When it runs', 'File', 'Request', 'Review']
+			: ['Saved items', 'Triggers', 'When it runs', 'File', 'Request', 'Review']);
 		expect(target.querySelector('.decision-body .purpose') !== null).toBe(shown);
 		await unmount(component);
 		target.remove();
@@ -233,7 +257,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 			value_labels: { scope: { p1: 'the project “Weather”' } }, match: [{ field: 'scope', op: 'not_eq', value: 'p1' }] },
 	] };
 	for (const [lease, lines] of [[base, [`${later}. Runs started by a trigger added later don’t get the saved items.`]],
-		[noRules, [`${later}. Runs started by a trigger added later don’t get the saved items.`]], [noRulesNoItems, [`${later}.`]], [timed, null], [withRules, [
+		[noRules, [`${later}. Runs started by a trigger added later don’t get the saved items.`]], [noRulesNoItems, [`${later}.`]], [timed, [`${later}. Runs started by a trigger added later don’t get the saved items.`]], [withRules, [
 		'A github event, when repository is example/widgets and label is one of a, b, set up in the chat “Release checks”',
 		'A qa event, when code has any value',
 		'A gmail event',
@@ -261,9 +285,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 		const sections = [...target.querySelectorAll('.decision-body section')];
 		const labels = sections.map((section) => section.querySelector('.section-label')?.textContent?.trim());
 		const index = labels.indexOf('Triggers');
-		if (lines === null) {
-			expect(index).toBe(-1);
-		} else {
+		{
 			expect(labels[index - 1]).toBe('Saved items');
 			expect(labels[index + 1]).toBe('When it runs');
 			const rules = (lease as HostAccessScript).rules ?? [];

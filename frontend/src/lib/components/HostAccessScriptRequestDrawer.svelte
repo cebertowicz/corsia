@@ -39,7 +39,7 @@
 	// Permit wrapping at separators, without breaking a word in the middle.
 	const breakAtSeparators = (value: string) => value.replace(/([/_-])/g, '$1\u200b');
 
-	/** What can start a script that only rules start, when none does yet: true after approval too. */
+	/** What can start a script by trigger when none is listed: true after approval too. */
 	function noRules(script: HostAccessScript): string {
 		const later = 'None. The chat that set it up can add one without asking you';
 		return script.saved_items?.length ? `${later}. Runs started by a trigger added later don’t get the saved items.` : `${later}.`;
@@ -74,7 +74,7 @@
 					</div>
 				{/each}
 			</section>
-		{:else if request.trigger?.cadence_seconds == null}
+		{:else}
 			<!-- Its chat writes rules with no approval step; a rule the approval doesn't name starts a run without the items. -->
 			<section><span class="section-label">Triggers</span><p>{noRules(request)}</p></section>
 		{/if}

@@ -68,7 +68,7 @@ const UNMAPPED: Rule[] = [
     { ...GITHUB, event_label: 'a pull request is opened', field_labels: { repo: 'repository' } }),
 ];
 
-type State = { title: string; script?: string; rules: Rule[]; items: HostAccessScript['saved_items']; approving?: boolean;
+type State = { title: string; script?: string; rules: Rule[]; items: HostAccessScript['saved_items']; approving?: boolean; cadence_seconds?: number;
   purpose: string; user_request: string; reviewer_reason: string };
 const STATES: Record<string, State> = {
   one: { title: 'Weather reports', rules: [PR_OPENED], items: [WEATHER_KEY],
@@ -88,6 +88,9 @@ const STATES: Record<string, State> = {
     reviewer_reason: 'The reporting key goes only to the Northwind reporting service' },
   none: { title: 'Morning summary', rules: [], items: [], purpose: 'Prepare a morning summary',
     user_request: 'Summarize the team’s updates each morning', reviewer_reason: 'The script prepares the requested summary' },
+  scheduled: { title: 'Daily weather summary', rules: [], items: [WEATHER_KEY], cadence_seconds: 86400,
+    purpose: 'Prepare a daily weather summary', user_request: 'Share the forecast each morning',
+    reviewer_reason: 'The weather key goes only to the forecast service' },
   unmapped: { title: 'Release checks', rules: UNMAPPED, items: [WEATHER_KEY], purpose: 'Check release events',
     user_request: 'Report the results of release checks', reviewer_reason: 'The script reports the checks to the team' },
   // Approve pressed and its answer not yet back: both buttons show they are working.
@@ -98,13 +101,13 @@ const STATES: Record<string, State> = {
 export const states = Object.keys(STATES);
 export const scrollAnchor = '.pending-drawer .decision-body';
 
-function request(threadId: string, { script, rules, items, purpose, user_request, reviewer_reason }: State): HostAccessScript {
+function request(threadId: string, { script, rules, items, cadence_seconds, purpose, user_request, reviewer_reason }: State): HostAccessScript {
   const name = script ?? 'weather_report.py';
   return {
     id: `script-${threadId}`, kind: 'script', state: 'awaiting_user', thread_id: threadId, root_thread_id: threadId,
     application_hash: 'a'.repeat(64), decision_capability: 'decision-contact-sheet', rules_hash: 'rules-contact-sheet',
     saved_items: items, rules, script_name: name, script_path: `/workspace/scripts/${name}`,
-    trigger: { cadence_seconds: null }, purpose, user_request, reviewer_reason,
+    trigger: { cadence_seconds: cadence_seconds ?? null }, purpose, user_request, reviewer_reason,
     created_at: '2026-07-18T16:00:00.000Z', updated_at: '2026-07-18T16:00:00.000Z',
   } as HostAccessScript;
 }
