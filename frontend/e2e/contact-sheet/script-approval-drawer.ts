@@ -68,36 +68,43 @@ const UNMAPPED: Rule[] = [
     { ...GITHUB, event_label: 'a pull request is opened', field_labels: { repo: 'repository' } }),
 ];
 
-type State = { title: string; script?: string; rules: Rule[]; items: HostAccessScript['saved_items']; approving?: boolean };
+type State = { title: string; script?: string; rules: Rule[]; items: HostAccessScript['saved_items']; approving?: boolean;
+  purpose: string; user_request: string; reviewer_reason: string };
 const STATES: Record<string, State> = {
-  one: { title: 'Weather reports', rules: [PR_OPENED], items: [WEATHER_KEY] },
+  one: { title: 'Weather reports', rules: [PR_OPENED], items: [WEATHER_KEY],
+    purpose: 'Post a weather summary when the report changes', user_request: 'Share the latest forecast when a report is opened',
+    reviewer_reason: 'The weather key goes only to the forecast service' },
   many: { title: 'Weather alerts setup', rules: MANY, items: [
     WEATHER_KEY,
     { label: 'Map tiles key', place: 'tiles.maps.example' },
     { label: 'Station login', place: null },
     { label: 'Alert pager key', place: 'pager.alerts.example' },
-  ] },
+  ], purpose: 'Collect weather alerts from the team’s sources', user_request: 'Notify the team when a station needs attention',
+    reviewer_reason: 'The request names the services used for the alerts' },
   long: { title: LONG_CHAT, script: 'northwind_accounts_payable_quarter_end_reconciliation_and_vendor_statement_matching_report.py',
-    rules: [LONG_RULE], items: [{ label: 'Northwind accounts payable reporting service key', place: 'reporting.northwind-cooperative.example' }] },
-  none: { title: 'Morning summary', rules: [], items: [] },
-  unmapped: { title: 'Release checks', rules: UNMAPPED, items: [WEATHER_KEY] },
+    rules: [LONG_RULE], items: [{ label: 'Northwind accounts payable reporting service key', place: 'reporting.northwind-cooperative.example' }],
+    purpose: 'Reconcile Northwind accounts payable and vendor statements at quarter end',
+    user_request: 'Prepare the quarter-end reconciliation and vendor statement matching report',
+    reviewer_reason: 'The reporting key goes only to the Northwind reporting service' },
+  none: { title: 'Morning summary', rules: [], items: [], purpose: 'Prepare a morning summary',
+    user_request: 'Summarize the team’s updates each morning', reviewer_reason: 'The script prepares the requested summary' },
+  unmapped: { title: 'Release checks', rules: UNMAPPED, items: [WEATHER_KEY], purpose: 'Check release events',
+    user_request: 'Report the results of release checks', reviewer_reason: 'The script reports the checks to the team' },
   // Approve pressed and its answer not yet back: both buttons show they are working.
-  pending: { title: 'Weather reports today', rules: [PR_OPENED], items: [WEATHER_KEY], approving: true },
+  pending: { title: 'Weather reports today', rules: [PR_OPENED], items: [WEATHER_KEY], approving: true,
+    purpose: 'Post today’s forecast', user_request: 'Share today’s weather report', reviewer_reason: 'The weather key goes only to the forecast service' },
 };
 
 export const states = Object.keys(STATES);
 export const scrollAnchor = '.pending-drawer .decision-body';
 
-function request(threadId: string, { script, rules, items }: State): HostAccessScript {
+function request(threadId: string, { script, rules, items, purpose, user_request, reviewer_reason }: State): HostAccessScript {
   const name = script ?? 'weather_report.py';
   return {
     id: `script-${threadId}`, kind: 'script', state: 'awaiting_user', thread_id: threadId, root_thread_id: threadId,
     application_hash: 'a'.repeat(64), decision_capability: 'decision-contact-sheet', rules_hash: 'rules-contact-sheet',
     saved_items: items, rules, script_name: name, script_path: `/workspace/scripts/${name}`,
-    trigger: { cadence_seconds: null }, purpose: 'Post the weather summary to the team chat when a report is asked for, and file it in the forecast folder',
-    user_request: 'When someone asks for a weather report, post the summary for our three stations, and keep a copy with the week’s forecasts',
-    reviewer_reason: items.length ? 'Matches the request; each key goes only to the service it belongs to, and the script writes only to the forecast folder'
-      : 'Matches the request; the script writes only to the forecast folder',
+    trigger: { cadence_seconds: null }, purpose, user_request, reviewer_reason,
     created_at: '2026-07-18T16:00:00.000Z', updated_at: '2026-07-18T16:00:00.000Z',
   } as HostAccessScript;
 }
