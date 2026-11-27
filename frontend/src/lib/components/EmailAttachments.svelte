@@ -12,13 +12,15 @@
 		attachments: EmailAttachment[];
 		threadId: string | null;
 		removable?: boolean;
-		onremove?: (index: number, path: string) => Promise<void>;
+		onremove?: (index: number, path: string, displayName: string) => Promise<void>;
 	} = $props();
 	let busy = $state(false);
-	async function remove(index: number, path: string) {
+	async function remove(index: number, path: string, event: MouseEvent) {
 		if (busy || !onremove) return;
+		const chip = (event.currentTarget as HTMLElement).closest('.attachment');
+		const displayName = chip?.querySelector('.title')?.textContent || attachments[index].name;
 		busy = true;
-		try { await onremove(index, path); } finally { busy = false; }
+		try { await onremove(index, path, displayName); } finally { busy = false; }
 	}
 
 	const card = (item: EmailAttachment): MessageCard => ({
@@ -37,7 +39,7 @@
 		{#each attachments as item, i (i)}
 			<li class="attachment">
 				<AttachmentRow card={card(item)} {threadId} variant="chip" middleEllipsis chipAside={item.unavailable ? CARD_STATE_LABELS.unavailable : size(item.size)} />
-				{#if removable}<IconButton class="email-attachment-remove" variant="ghost" size="sm" ariaLabel={`Remove ${item.name}`} disabled={busy} onclick={() => void remove(i, item.path)}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></IconButton>{/if}
+				{#if removable}<IconButton class="email-attachment-remove" variant="ghost" size="sm" ariaLabel={`Remove ${item.name}`} disabled={busy} onclick={(event) => void remove(i, item.path, event)}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></IconButton>{/if}
 			</li>
 		{/each}
 	</ul>

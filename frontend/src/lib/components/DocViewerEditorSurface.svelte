@@ -125,6 +125,8 @@
 	// person's retries of a failed read; each one reads the draft's context again.
 	let readAttempt = $state(0);
 	let context = $state<{ artifactId: string; read: EmailDraftContext } | null>(null);
+	let removalMessage = $state<{ artifactId: string; text: string } | null>(null);
+	$effect(() => { if (untrack(() => removalMessage)?.artifactId !== artifactId) removalMessage = null; });
 	const LOADING: EmailDraftContext = { status: 'loading', conversation: [], notes: [], attachments: [] };
 	const draft = $derived(artifactId ? $emailDraftHeaders[artifactId] ?? null : null);
 	const emailDraftId = $derived(draft ? artifactId : null);
@@ -134,18 +136,30 @@
 		if (!id) { context = null; return; }
 		let current = true;
 		context = { artifactId: id, read: untrack(() => context)?.artifactId === id ? { ...untrack(() => context)!.read, status: 'loading' } : LOADING };
-		void fetchEmailDraftContext(id).then((read) => { if (current) context = { artifactId: id, read }; });
+		void fetchEmailDraftContext(id).then((read) => {
+			if (!current) return;
+			context = { artifactId: id, read };
+			if (read.state && read.state !== 'open') removalMessage = null;
+		});
 		return () => { current = false; };
 	});
 	const email = $derived<EmailDraftContext | null>(context?.read ?? null);
 	const attachments = $derived(email?.attachments ?? []);
-	async function removeAttachment(index: number, path: string) {
+	async function removeAttachment(index: number, path: string, displayName: string) {
 		const id = artifactId;
 		if (!id) return;
+		removalMessage = null;
 		const result = await removeEmailAttachment(id, index, path);
 		if (artifactId !== id) return;
-		if (result.state === 'stale') { readAttempt += 1; return; }
-		if (result.state !== 'removed' || !context || context.artifactId !== id) return;
+		if (result.state !== 'removed') {
+			const text = result.state === 'stale' ? `Couldn't remove ${displayName} because the draft changed. Check the attachments and try again.`
+				: result.state === 'closed' ? `Couldn't remove ${displayName}. This draft was already sent or closed.`
+				: `Couldn't confirm ${displayName} was removed. Check the attachments and try again.`;
+			removalMessage = { artifactId: id, text };
+			readAttempt += 1;
+			return;
+		}
+		if (!context || context.artifactId !== id) return;
 		context = { ...context, read: { ...context.read, attachments: result.attachments, targetVersion: result.targetVersion } };
 		await tick();
 		requestAnimationFrame(() => {
@@ -222,7 +236,7 @@
 <div class="doc-main" class:email-mode={email} class:touch-reading={touchReading} bind:this={column}>
 	{#if docState === 'ready' && draft && artifactId}
 		{#key artifactId}
-			<EmailSendBar {artifactId} text={() => editor?.editorView()?.state.doc.toString() ?? value} targetVersion={email?.targetVersion ?? null} readAt={email?.readAt ?? null} initialState={draft.state ?? 'open'} {readOnly} connected={typingAllowed} blocker={attachments.find((item) => item.unavailable)?.name ?? null} bind:ended={sendEnded} flush={onFlush} readState={() => readEmailDraftState(artifactId!)} onReread={() => readAttempt += 1} onRefused={(reason) => { context = { artifactId: artifactId!, read: { status: 'error', reason, conversation: [], notes: [], attachments: [] } }; }} />
+			<EmailSendBar {artifactId} text={() => editor?.editorView()?.state.doc.toString() ?? value} targetVersion={email?.targetVersion ?? null} readAt={email?.readAt ?? null} initialState={draft.state ?? 'open'} observedState={email?.state} externalMessage={removalMessage?.artifactId === artifactId ? removalMessage.text : ''} {readOnly} connected={typingAllowed} blocker={attachments.find((item) => item.unavailable)?.name ?? null} bind:ended={sendEnded} flush={onFlush} readState={() => readEmailDraftState(artifactId!)} onReread={() => readAttempt += 1} onRefused={(reason) => { context = { artifactId: artifactId!, read: { status: 'error', reason, conversation: [], notes: [], attachments: [] } }; }} />
 		{/key}
 	{/if}
 	{#if docState === 'loading' || docState === 'error'}

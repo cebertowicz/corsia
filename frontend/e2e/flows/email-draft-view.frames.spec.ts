@@ -534,6 +534,42 @@ test.describe('@surface:email-draft-view attachment removal', () => {
 	test.beforeEach(async ({ request }) => { await setFocusMode(request, false); });
 	test.afterEach(async ({ request }) => { await setFocusMode(request, true); });
 
+	for (const viewport of VIEWPORTS.slice(0, 2)) for (const failure of ['stale', 'closed', 'network'] as const) {
+		test(`shows removal failure: ${failure} ${viewport.name}`, async ({ request, browser }, testInfo) => {
+			const tree = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
+			const workspace = (await tree.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path as string;
+			const scenario = SCENARIOS.find((item) => item.name === '5c-attachments')!;
+			const { page, context, artifactId } = await seedAndOpen(request, browser, testInfo, scenario, workspace, Date.now(), viewport, 'light');
+			const shown = await page.evaluate(async (id) => await (await fetch(`/api/email-drafts/${encodeURIComponent(id)}/context`)).json(), artifactId);
+			let release!: () => void;
+			const held = new Promise<void>((resolve) => { release = resolve; });
+			await page.route(/\/api\/email-drafts\/[^/]+\/context$/, async (route) => {
+				await held;
+				await route.fulfill({ json: { ...shown, state: failure === 'closed' ? 'sent' : 'open' } });
+			});
+			await page.route(/\/api\/email-drafts\/[^/]+\/attachments\/\d+$/, async (route) => {
+				if (failure === 'network') return route.abort('failed');
+				await route.fulfill({ status: 409, json: { detail: { state: failure === 'closed' ? 'sent' : 'stale' } } });
+			});
+			const name = shown.attachments[0].name as string;
+			const displayedName = await chipFor(page, name).locator('.title').textContent();
+			await page.getByRole('button', { name: `Remove ${name}` }).click();
+			const message = failure === 'stale' ? `Couldn't remove ${displayedName} because the draft changed. Check the attachments and try again.`
+				: failure === 'closed' ? `Couldn't remove ${displayedName}. This draft was already sent or closed.`
+				: `Couldn't confirm ${displayedName} was removed. Check the attachments and try again.`;
+			try {
+				await expect(page.getByRole('status').filter({ hasText: message })).toBeVisible();
+				if (OUT) { fs.mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: path.join(OUT, `remove-${failure}-${viewport.name}.png`) }); }
+				release();
+				if (failure === 'closed') await expect(page.getByText('Sent', { exact: true })).toBeVisible();
+				else {
+					await expect(page.getByRole('button', { name: `Remove ${name}` })).toBeVisible();
+					await expect(page.getByRole('status').filter({ hasText: message })).toBeVisible();
+				}
+			} finally { release(); await context.close(); }
+		});
+	}
+
 	for (const mode of ['unavailable', 'available', 'stale', 'touch', 'failed-touch-retry', 'hover', 'sent'] as const) {
 		test(`removes or retains attachments: ${mode}`, async ({ request, browser }, testInfo) => {
 			const tree = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
