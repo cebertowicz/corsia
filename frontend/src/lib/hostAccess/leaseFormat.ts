@@ -224,13 +224,15 @@ export function ruleEvent(rule: HostAccessScriptRule): string {
 	return text(rule.event_label) ? rule.event_label : plain(rule.event_type);
 }
 
-/** Put triggers from the same connector together, preserving their order. */
-export function ruleGroups(rules: HostAccessScriptRule[]): { connector: string; source: string; rules: HostAccessScriptRule[]; chats: string[] }[] {
-	const groups = new Map<string, { connector: string; source: string; rules: HostAccessScriptRule[]; chats: string[] }>();
+/** Put triggers under their source and writer, so each caption names only its own triggers. */
+export function ruleGroups(rules: HostAccessScriptRule[]) {
+	const groups = new Map<string, { connector: string; source: string; writers: { chat: string | null; rules: HostAccessScriptRule[] }[] }>();
 	for (const rule of rules) {
-		const group = groups.get(rule.connector) ?? { connector: rule.connector, source: ruleSource(rule), rules: [], chats: [] };
-		group.rules.push(rule);
-		if (text(rule.written_by) && !group.chats.includes(rule.written_by)) group.chats.push(rule.written_by);
+		const group = groups.get(rule.connector) ?? { connector: rule.connector, source: ruleSource(rule), writers: [] };
+		const chat = text(rule.written_by) ? rule.written_by : null;
+		let writer = group.writers.find((item) => item.chat === chat);
+		if (!writer) { writer = { chat, rules: [] }; group.writers.push(writer); }
+		writer.rules.push(rule);
 		groups.set(rule.connector, group);
 	}
 	return [...groups.values()];

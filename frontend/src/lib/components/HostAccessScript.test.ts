@@ -262,6 +262,10 @@ it('lists the rules that can start a script after its saved items; with none, sa
 				for (const group of groups) expect(group.querySelector('strong')?.textContent).toBeTruthy();
 				expect(sections[index].querySelectorAll('.trigger-test').length).toBe(rules.reduce((n, rule) => n + rule.match.length, 0));
 				if (lease === readable) {
+					const github = groups.find((group) => group.querySelector('strong')?.textContent === 'GitHub');
+					expect(github?.querySelectorAll('ul.rules').length).toBe(2);
+					expect(github?.querySelectorAll('.trigger-caption').length).toBe(1);
+					expect(github?.querySelector('.trigger-caption')?.textContent).toContain('Release checks');
 					const content = sections[index].textContent?.replaceAll('\u200b', '') ?? '';
 					expect(content).toContain('route');
 					expect(content).toContain('code has any value');

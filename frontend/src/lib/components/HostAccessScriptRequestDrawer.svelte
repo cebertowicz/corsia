@@ -63,12 +63,14 @@
 				{#each groups as group (group.connector)}
 					<div class="trigger-group">
 						<strong>{group.source}</strong>
-						<ul class="rules">{#each group.rules as rule, index (index)}
-							<li><span>{breakAtSeparators(ruleEvent(rule))}</span>
-								{#each ruleTests(rule) as test}<div class="trigger-test">{breakAtSeparators(test)}</div>{/each}
-							</li>
-						{/each}</ul>
-						{#if group.chats.length}<p class="trigger-caption">Set up in {group.chats.map((chat) => `the chat “${chat}”`).join(', ')}</p>{/if}
+						{#each group.writers as writer}
+							<ul class="rules">{#each writer.rules as rule, index (index)}
+								<li><span>{breakAtSeparators(ruleEvent(rule))}</span>
+									{#each ruleTests(rule) as test}<div class="trigger-test">{breakAtSeparators(test)}</div>{/each}
+								</li>
+							{/each}</ul>
+							{#if writer.chat}<p class="trigger-caption">Set up in the chat “{writer.chat}”</p>{/if}
+						{/each}
 					</div>
 				{/each}
 			</section>
