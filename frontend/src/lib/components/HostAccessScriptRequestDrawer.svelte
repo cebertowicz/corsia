@@ -77,7 +77,7 @@
 			<section><span class="section-label">Triggers</span><p>{noRules(request)}</p></section>
 		{/if}
 		<section><span class="section-label">When it runs</span><p>{cadence(request.trigger?.cadence_seconds ?? null)}</p></section>
-		<section><span class="section-label">File</span><p>{request.script_path}</p></section>
+		<section><span class="section-label">File</span><p class="file-path">{request.script_path.replace(/([/_])/g, '$1\u200b')}</p></section>
 		<section><span class="section-label">Request</span><p>{request.user_request}</p></section>
 		<section><span class="section-label">Review</span><p>{request.reviewer_reason}</p></section>
 	</div>
@@ -98,6 +98,7 @@
 		font-size: var(--text-footnote);
 		font-weight: var(--fw-semibold);
 	}
+	:global(.pending-drawer .decision-body p.file-path) { overflow-wrap: normal; }
 	.trigger-group { margin-top: var(--space-2); }
 	.trigger-group strong { font-weight: var(--fw-semibold); }
 	.trigger-test, .trigger-caption { color: var(--text-secondary); }

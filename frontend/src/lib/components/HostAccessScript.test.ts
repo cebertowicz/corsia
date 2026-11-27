@@ -33,7 +33,7 @@ it('shows the script, trigger, purpose and request with approve and reject', asy
 	expect(target.textContent).toContain('Every 10 minutes');
 	expect(target.textContent).toContain('Check the result');
 	expect(target.textContent).toContain('Please check the result');
-	expect(target.textContent).toContain('/workspace/task.py');
+	expect(target.querySelector('.file-path')?.textContent).toBe('/\u200bworkspace/\u200btask.py');
 	expect(target.textContent).toContain('Matches the request');
 	const buttons = [...target.querySelectorAll('button')];
 	buttons.find((button) => button.textContent?.trim() === 'Approve')?.click();
