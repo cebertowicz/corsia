@@ -177,6 +177,9 @@ async def test_rerun_history_shows_which_calls_finished(isolated_db, monkeypatch
         assert not results["done"].synthetic_tool_result
         assert results["open"].synthetic_tool_result
         assert results["open"].content.startswith("Claude Code did not provide a result")
+        # The open call may have been cancelled partway through its effect: the
+        # replay declares it NEVER RECORDED, so the agent verifies before repeating it.
+        assert replay.missing_result_stub_seqs == (results["open"].seq,)
         # The re-run's own input is the continue line, after that history.
         [batch] = [call.args[0] for call in driven.await_args_list]
         assert [(item.message_id, item.content) for item in batch.items] == [(PREFIX + identity.turn_id, CONTENT)]
@@ -239,7 +242,7 @@ async def test_rerun_refused_before_it_runs_writes_the_held_back_notice(isolated
         "SELECT id,json_extract(metadata,'$.type') AS type,json_extract(metadata,'$.cause') AS cause "
         "FROM messages WHERE thread_id='thread' AND json_extract(metadata,'$.type')='cc_error'",
     ).fetchall()
-    assert tuple(notice) == ("overflow-unanswered:t1", "cc_error", "process_exited")
+    assert tuple(notice) == ("corsia-fault-unanswered:t1", "cc_error", "process_exited")
 
 
 def test_failed_rerun_has_no_third_run(isolated_db):

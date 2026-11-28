@@ -60,7 +60,12 @@ _RERUN_ID_PREFIX = {
     CLAUDE_LOGIN_RACE_REASON: "login-race-continue:",
     CORSIA_FAULT_REASON: "corsia-fault-continue:",
 }
-_UNANSWERED_ID_PREFIX = "overflow-unanswered:"
+#: The held notice's id prefix by cause, written when that cause's re-run is refused.
+_UNANSWERED_ID_PREFIX = {
+    CONTEXT_OVERFLOW_REASON: "overflow-unanswered:",
+    CLAUDE_LOGIN_RACE_REASON: "login-race-unanswered:",
+    CORSIA_FAULT_REASON: "corsia-fault-unanswered:",
+}
 
 
 def continue_message_id(turn_id: str) -> str:
@@ -265,7 +270,7 @@ def record_unanswered_rerun(db: sqlite3.Connection, message_id: str) -> None:
     if rerun is None:
         return
     cause, turn_id = rerun
-    notice_id = f"{_UNANSWERED_ID_PREFIX}{turn_id}"
+    notice_id = f"{_UNANSWERED_ID_PREFIX[cause]}{turn_id}"
     if db.execute("SELECT 1 FROM messages WHERE id=?", (notice_id,)).fetchone():
         return
     turn = db.execute(
@@ -296,7 +301,7 @@ def unanswered_rerun_notices(message_ids: tuple[str, ...]) -> list[tuple[str, st
         rerun = _rerun_of(message_id)
         if rerun is None:
             continue
-        notice_id = f"{_UNANSWERED_ID_PREFIX}{rerun[1]}"
+        notice_id = f"{_UNANSWERED_ID_PREFIX[rerun[0]]}{rerun[1]}"
         row = get_db().execute("SELECT thread_id FROM messages WHERE id=?", (notice_id,)).fetchone()
         if row is not None:
             found.append((str(row["thread_id"]), notice_id))
