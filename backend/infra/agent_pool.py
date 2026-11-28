@@ -271,7 +271,8 @@ class AgentPool:
             self._condition.notify_all()
 
     async def call(self, operation: str, payload, *, agent_id: str, thread_id: str,
-                   queue_timeout: float, execution_timeout: float, idle_seconds: float | None = None):
+                   queue_timeout: float | None, execution_timeout: float | None,
+                   idle_seconds: float | None = None):
         # idle_seconds keeps a periodic caller's worker past its interval, so it is reused.
         if operation not in OPERATIONS:
             raise ValueError("unknown operation")

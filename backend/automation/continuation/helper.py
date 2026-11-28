@@ -18,13 +18,13 @@ PREPARE_KINDS = frozenset({"activity_ranking", "silent_child", "owed_verdict", "
 # Sources whose due() is a pure read the helper runs; the server enqueues.
 DUE_KINDS = frozenset({"t0_liveness", "t1_watchdog", "t2_watch_expiry", "automation_clock"})
 
-# Waiting for a helper or its answer past one sweep interval would hold the sweep
-# past its own cadence; at either bound the server reads itself instead.
-QUEUE_TIMEOUT_SECONDS = float(CONTINUATION_SWEEP_INTERVAL)
-EXECUTION_TIMEOUT_SECONDS = float(CONTINUATION_SWEEP_INTERVAL)
-# The next sweep's call arrives within one interval plus this sweep's bounded
-# execution, so an idle helper lives until then and is reused, not respawned.
-IDLE_SECONDS = CONTINUATION_SWEEP_INTERVAL + EXECUTION_TIMEOUT_SECONDS
+# The sweep's reads have no deadline in the server, so none is added here: a
+# helper call waits and runs as long as the same read would in the server.
+QUEUE_TIMEOUT_SECONDS: float | None = None
+EXECUTION_TIMEOUT_SECONDS: float | None = None
+# Starting a helper costs far more than a warm sweep's reads, so it must outlive
+# the gap to the next sweep's call: one interval of sleep plus the rest of a sweep.
+IDLE_SECONDS = CONTINUATION_SWEEP_INTERVAL * 2
 
 _IDENTITY = {"agent_id": "system", "thread_id": "continuation-sweep"}
 

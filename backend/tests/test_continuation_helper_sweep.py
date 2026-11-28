@@ -200,7 +200,23 @@ async def test_worker_killed_after_returning_its_read(seed, recorded, pool, monk
 
 
 @pytest.mark.asyncio
-async def test_saturated_pool_waits_its_bound_then_reads_in_the_server(seed, recorded, pool, monkeypatch):
+async def test_saturated_pool_holds_the_sweep_like_the_server_and_then_uses_the_helper(
+        seed, recorded, pool, monkeypatch):
+    # The server's reads have no deadline today, so a busy helper is waited for, not timed out.
+    expected = await _server_only(seed, recorded, monkeypatch)
+    busy = asyncio.create_task(pool.call(
+        "fixture.echo", {"_test_delay": 1}, agent_id="a", thread_id="t", queue_timeout=10, execution_timeout=30,
+    ))
+    while not pool._workers:
+        await asyncio.sleep(0.05)
+    assert await _sweeps(recorded) == expected
+    assert busy.done() and await busy == {"_test_delay": 1}
+    assert recorded["fallback"] == []
+    assert "due" in pool.calls
+
+
+@pytest.mark.asyncio
+async def test_a_bounded_queue_that_runs_out_reads_in_the_server(seed, recorded, pool, monkeypatch):
     expected = await _server_only(seed, recorded, monkeypatch)
     monkeypatch.setattr(helper, "QUEUE_TIMEOUT_SECONDS", 0.3)
     busy = asyncio.create_task(pool.call(
@@ -210,7 +226,7 @@ async def test_saturated_pool_waits_its_bound_then_reads_in_the_server(seed, rec
         await asyncio.sleep(0.05)
     assert await _sweeps(recorded) == expected
     assert len(recorded["fallback"]) == 1 and "TimeoutError" in str(recorded["fallback"][0])
-    assert pool.calls == ["prepare"]  # one bounded wait, then the server for the rest of the sweep
+    assert pool.calls == ["prepare"]  # one timed-out wait, then the server for the rest of the sweep
     assert await busy == {"_test_delay": 4}
 
 
