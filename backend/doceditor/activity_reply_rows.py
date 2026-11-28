@@ -9,6 +9,7 @@ counting the whole canonical unread set through ``feedback_state`` directly.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 from doceditor import doc_sections
@@ -126,24 +127,29 @@ def _replies(db, user_id: str, scope: tuple[str, ...]) -> list:
       WHERE r.relationship_state IN ('owner-pinned','owner-active')
         AND r.artifact_id IN (SELECT value FROM json_each(?))
     ), unread AS (
-      SELECT root.id AS root_id, item.id AS reply_id, item.artifact_id,
-             item.created_at, item.author_thread_id,
-             (item.parent_id IS NOT NULL AND item.author_kind='agent'
-              AND item.artifact_id=root.artifact_id
-              AND EXISTS (SELECT 1 FROM threads author WHERE author.id=item.author_thread_id AND author.user_id=?)
-              -- The person commented in this thread: they wrote its root, or a reply under it.
-              -- Each side is an index lookup (the root's own row, idx_doc_comments_parent); one
-              -- EXISTS over the whole document re-scanned every comment in it for every reply.
-              AND (root.author_kind='user'
-                   OR EXISTS (SELECT 1 FROM doc_comments person WHERE person.parent_id=root.id
-                              AND person.author_kind='user' AND person.artifact_id=root.artifact_id))
-             ) AS qualifies
+      SELECT root.id AS root_id, root.artifact_id AS root_artifact,
+             root.author_kind AS root_author_kind, item.id AS reply_id,
+             item.parent_id, item.author_kind, item.artifact_id,
+             item.created_at, item.author_thread_id
       {unread_sql}
+    ), person_threads AS (
+      -- One row per thread avoids repeated person-reply lookups and join fan-out.
+      SELECT DISTINCT artifact_id, parent_id FROM doc_comments
+      WHERE author_kind='user' AND parent_id IS NOT NULL
+        AND artifact_id IN (SELECT value FROM json_each(?))
+    ), qualified AS (
+      SELECT u.*,
+             (u.parent_id IS NOT NULL AND u.author_kind='agent'
+              AND u.artifact_id=u.root_artifact
+              AND EXISTS (SELECT 1 FROM threads author WHERE author.id=u.author_thread_id AND author.user_id=?)
+              AND (u.root_author_kind='user' OR pt.parent_id IS NOT NULL)) AS qualifies
+      FROM unread u LEFT JOIN person_threads pt
+        ON pt.parent_id=u.root_id AND pt.artifact_id=u.root_artifact
     ), counted AS (
       SELECT u.*,
              FIRST_VALUE(u.reply_id) OVER (PARTITION BY u.artifact_id
                ORDER BY u.created_at DESC, u.reply_id DESC) AS latest_unread_id
-      FROM unread u
+      FROM qualified u
     )
     SELECT c.root_id, c.reply_id, c.artifact_id, c.created_at, c.author_thread_id, c.latest_unread_id,
            i.title AS artifact_title, i.path AS artifact_path, own.parent_thread_id AS owner_thread
@@ -153,10 +159,10 @@ def _replies(db, user_id: str, scope: tuple[str, ...]) -> list:
     WHERE c.qualifies AND own.parent_thread_id IS NOT NULL AND own.parent_thread_id<>''
     ORDER BY c.artifact_id, c.created_at DESC, c.reply_id DESC
     """
-    return db.execute(sql, (json.dumps(scope), user_id, *unread_params)).fetchall()
+    return db.execute(sql, (json.dumps(scope), *unread_params, json.dumps(scope), user_id)).fetchall()
 
 
-def document_rows(db, user_id: str) -> list[dict]:
+def document_rows(db, user_id: str, *, timings: dict | None = None) -> list[dict]:
     """Return one row per document holding an unread agent reply to the person's comment.
 
     A document qualifies when an agent answered in a thread the person commented in, and
@@ -171,19 +177,37 @@ def document_rows(db, user_id: str) -> list[dict]:
     Only the documents the person commented in are read, a chunk at a time, each through
     its own index range, so a poll's cost follows those documents, not every comment.
     """
+    started = time.perf_counter()
     documents = _person_documents(db)
+    person_ms = (time.perf_counter() - started) * 1000
     # Access is the artifact routes' own predicate, asked once per owner thread.
     access: dict[str, bool] = {}
-
-    def allowed(owner: str) -> bool:
-        if owner not in access:
-            access[owner] = may_access_artifact(owner, user_id, db=db)
-        return access[owner]
-
-    replies = [row for start in range(0, len(documents), _SCOPE_CHUNK)
-               for row in _replies(db, user_id, tuple(documents[start:start + _SCOPE_CHUNK]))
-               if allowed(row['owner_thread'])]
+    access_seconds = 0.0
+    reply_seconds = 0.0
+    reply_count = 0
+    chunks = 0
+    replies = []
+    for start in range(0, len(documents), _SCOPE_CHUNK):
+        started = time.perf_counter()
+        chunk = _replies(db, user_id, tuple(documents[start:start + _SCOPE_CHUNK]))
+        reply_seconds += time.perf_counter() - started
+        chunks += 1
+        reply_count += len(chunk)
+        for row in chunk:
+            owner = row['owner_thread']
+            if owner not in access:
+                started = time.perf_counter()
+                access[owner] = may_access_artifact(owner, user_id, db=db)
+                access_seconds += time.perf_counter() - started
+            if access[owner]:
+                replies.append(row)
+    started = time.perf_counter()
     sources = thread_sources(db, {str(r['author_thread_id']) for r in replies})
+    sources_ms = (time.perf_counter() - started) * 1000
+    if timings is not None:
+        timings.update(person_documents_ms=person_ms, person_documents_count=len(documents),
+                       replies_ms=reply_seconds * 1000, replies_chunks=chunks, replies_rows=reply_count,
+                       access_ms=access_seconds * 1000, access_owners=len(access), thread_sources_ms=sources_ms)
     groups: dict[str, list] = {}
     for row in replies:  # newest first within each document
         groups.setdefault(row['artifact_id'], []).append(row)
