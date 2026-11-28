@@ -13,7 +13,7 @@ from infra.db_async import run_in_db, run_off_db
 from infra.guidance_targets import history_target
 from tools.base import Tool
 from tools.filesystem_binary import open_bound_binary
-from tools.file_write_receipt import write_success_path, write_success_result
+from tools.file_write_receipt import write_success_path, write_success_result, with_banner_dropped_note
 from tools.file_write_completion import (
     GUIDANCE_PARAMETERS,
     announce_published_write,
@@ -346,7 +346,13 @@ class WriteFileTool(Tool):
         from registry.doc_freshness import strip_read_banner
 
         # A copy of the line a read puts first is not part of the document, whatever the file; see `strip_read_banner`.
-        content = strip_read_banner(content)
+        written = strip_read_banner(content)
+        result = await self._write(path, written, description, owner, update_trigger, **kwargs)
+        return result if written == content else with_banner_dropped_note(result)
+
+    async def _write(
+        self, path: str, content: str, description: str | None, owner: str | None, update_trigger: str | None, **kwargs: Any,
+    ) -> str:
         try:
             authorized = await _resolve_path_for_action(
                 tool=self,

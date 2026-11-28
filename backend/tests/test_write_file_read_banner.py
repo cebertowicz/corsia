@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 import re
 
 import pytest
 
+from tools.file_write_receipt import BANNER_DROPPED_NOTE, write_success_path, write_success_result
 from registry.doc_freshness import (
     READ_BANNER_OPEN, format_freshness, read_banner, strip_read_banner, verification_hint,
 )
@@ -37,17 +39,17 @@ def _every_banner_a_read_can_print() -> list[str]:
     ]
 
 
-def test_every_form_the_read_prints_is_dropped_with_one_blank_line_after_it():
+def test_every_form_the_read_prints_is_dropped_and_nothing_after_it():
     banners = _every_banner_a_read_can_print()
     assert len(banners) == 36 and len(set(banners)) == len(banners)
     for banner in banners:
         assert banner.startswith(READ_BANNER_OPEN)
         assert strip_read_banner(f"{banner}\n# Title\n\nBody.\n") == "# Title\n\nBody.\n", banner
-        assert strip_read_banner(f"{banner}\n\n# Title\n") == "# Title\n", banner
-        assert strip_read_banner(f"{banner}\r\n\r\n# Title\r\n") == "# Title\r\n", banner
+        # The read joins the banner and the file with one newline, so a blank line after it is the file's own.
+        assert strip_read_banner(f"{banner}\n\n# Title\n") == "\n# Title\n", banner
+        assert strip_read_banner(f"{banner}\r\n\r\n# Title\r\n") == "\r\n# Title\r\n", banner
         assert strip_read_banner(banner) == "", banner
-    # Only the one blank line goes; a second blank line after it is the document's own.
-    assert strip_read_banner(f"{banners[0]}\n\n\n# Title\n") == "\n# Title\n"
+    assert strip_read_banner(f"{banners[0]}\n\n\n# Title\n") == "\n\n# Title\n"
 
 
 @pytest.mark.parametrize("imitation", [
@@ -108,8 +110,10 @@ async def test_write_file_of_a_whole_read_leaves_no_banner_in_a_registered_share
     assert "Shared document ·" not in written
     expected = "# Title\n\nBody line.\n" if numbers == "removed" else "     1\t# Title\n     2\t\n     3\tBody line."
     assert written == expected
-    # The receipt is the registry's own JSON, as for any managed write, and counts the bytes written.
-    assert json.loads(receipt)["registry_managed"] is True
+    # The receipt is the registry's own JSON, as for any managed write, and tells the writer what was left out.
+    parsed = json.loads(receipt)
+    assert parsed["registry_managed"] is True
+    assert parsed["note"] == BANNER_DROPPED_NOTE
 
 
 @pytest.mark.asyncio
@@ -124,10 +128,10 @@ async def test_write_file_keeps_an_imitation_and_a_later_banner_in_a_registered_
     imitation = "[Shared document · Owner: Documents & Artifacts · as of 2026-11-24 · waiting on a review]\n\n# New\n"
     later = "# New\n\n[Shared document · Owner: Documents & Artifacts · as of 2026-11-24]\nBody.\n"
 
-    await tool.execute(str(path), imitation, **context)
-    assert path.read_text(encoding="utf-8") == imitation
-    await tool.execute(str(path), later, **context)
-    assert path.read_text(encoding="utf-8") == later
+    for kept in (imitation, later):
+        receipt = await tool.execute(str(path), kept, **context)
+        assert path.read_text(encoding="utf-8") == kept
+        assert "note" not in json.loads(receipt)  # nothing was left out, so nothing is said
 
 
 @pytest.mark.asyncio
@@ -139,8 +143,57 @@ async def test_write_file_drops_a_copied_banner_from_a_new_file_in_a_thread_fold
     path = workspace / "projects" / "alpha" / ".threads" / scope["owner"] / "notes" / "new.md"
     banner = read_banner(format_freshness({"state": "never_verified"}, "conductor"), verification_hint({"state": "never_verified"}, _ARTIFACT))
 
-    await WriteFileTool(workspace=workspace, allowed_dir=workspace).execute(
+    receipt = await WriteFileTool(workspace=workspace, allowed_dir=workspace).execute(
         str(path), f"{banner}\n# New\n", _thread_id=scope["owner"], _thread_project_id="project-alpha",
     )
 
     assert path.read_text(encoding="utf-8") == "# New\n"
+    # The receipt is the registry's JSON or the native one; either way it says what was left out.
+    assert BANNER_DROPPED_NOTE in receipt
+
+
+@pytest.mark.asyncio
+async def test_a_blank_first_line_after_the_banner_is_the_documents_own_and_is_kept(freshness_scope):
+    from tools.filesystem_rw import ReadFileTool, WriteFileTool
+
+    scope = freshness_scope
+    path, _artifact = _register(scope, "blank-first.md", "\n# Title\n")
+    workspace = scope["workspace"]
+    read = await ReadFileTool(workspace=workspace, allowed_dir=workspace).execute(str(path), _thread_id=scope["owner"])
+    assert read.startswith(READ_BANNER_OPEN)
+
+    await WriteFileTool(workspace=workspace, allowed_dir=workspace).execute(
+        str(path), _numbers_removed(read), _thread_id=scope["owner"], _thread_project_id="project-alpha",
+    )
+
+    assert path.read_text(encoding="utf-8") == "\n# Title\n"
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_already_holds_a_saved_banner_keeps_that_one_line_through_a_copy_back(freshness_scope):
+    from tools.filesystem_rw import ReadFileTool, WriteFileTool
+
+    scope = freshness_scope
+    saved = "[Shared document · Owner: Documents & Artifacts · as of 2026-11-24]\n# Title\n\nBody.\n"
+    path, _artifact = _register(scope, "saved-banner.md", saved)
+    workspace = scope["workspace"]
+    read = await ReadFileTool(workspace=workspace, allowed_dir=workspace).execute(str(path), _thread_id=scope["owner"])
+    # Copy the whole read back without its line numbers: the read's own line goes, the file's own line stays.
+    copied = _numbers_removed(read)
+    assert copied.count(READ_BANNER_OPEN) == 2
+
+    await WriteFileTool(workspace=workspace, allowed_dir=workspace).execute(
+        str(path), copied, _thread_id=scope["owner"], _thread_project_id="project-alpha",
+    )
+
+    assert path.read_text(encoding="utf-8") == saved
+
+
+def test_the_native_receipt_still_gives_its_path_with_the_note_after_it():
+    from tools.file_write_receipt import with_banner_dropped_note
+
+    receipt = write_success_result(Path("/work/space/doc.md"), 12)
+    noted = with_banner_dropped_note(receipt)
+    assert noted == f"{receipt}\n{BANNER_DROPPED_NOTE}"
+    assert write_success_path(noted) == write_success_path(receipt) == Path("/work/space/doc.md")
+    assert with_banner_dropped_note("Error: refused") == "Error: refused"

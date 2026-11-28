@@ -190,12 +190,12 @@ def _grammar(template: str) -> str:
 
 _READ_BANNER_LINE = re.compile(
     re.escape(READ_BANNER_OPEN) + "(?:" + "|".join(_grammar(phrase) for phrase in _PHRASES.values()) + r")\]"
-    + "(?: " + _grammar(_HINT) + r")?(?:\r?\n|\Z)(?:[ \t]*\r?\n)?"
+    + "(?: " + _grammar(_HINT) + r")?(?:\r?\n|\Z)"
 )
 
 
 def strip_read_banner(text: str) -> str:
-    """Drop a first line that is a read's own banner, and one blank line after it, from text about to be written.
+    """Drop a first line that is a read's own banner from text about to be written.
 
     Only text the read could have printed matches (any owner, date, age or artifact, since a copy can come from an
     older read). A first line with anything else in its brackets, and a banner anywhere after line 1, are kept as written.
