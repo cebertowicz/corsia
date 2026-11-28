@@ -174,7 +174,7 @@ def test_a_withheld_run_that_fails_says_why_in_its_rule_run(pending):
 def test_rule_names_read_as_their_source_declares_them():
     from events.connectors import get_manifest, readable
     assert readable("github", "pr.opened", ["repo", "sha"]) == {
-        "source_label": "GitHub", "event_label": "a pull request is opened", "field_labels": {"repo": "repository"},
+        "source_label": "GitHub", "event_label": "a pull request is opened", "field_labels": {"repo": "the repository"},
         "field_phrases": {}, "value_labels": {}}
     assert readable("microsoft", "email.received", ["from_domain"]) == {
         "source_label": "Outlook", "event_label": "an email arrives", "field_labels": {"from_domain": "sender’s domain"},

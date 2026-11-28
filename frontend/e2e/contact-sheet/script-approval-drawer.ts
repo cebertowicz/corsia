@@ -16,14 +16,14 @@ const oneOf = (field: string, value: string[]) => ({ field, op: 'in', value });
 
 const GITHUB = { source_label: 'GitHub' };
 const PR_OPENED = rule('github', 'pr.opened', 'Release checks', [is('repo', 'example/weather-report'), is('draft', false)],
-  { ...GITHUB, event_label: 'a pull request is opened', field_labels: { repo: 'repository', draft: 'draft' },
+  { ...GITHUB, event_label: 'a pull request is opened', field_labels: { repo: 'the repository', draft: 'draft' },
     field_phrases: { draft: ['it’s a draft', 'it isn’t a draft'] } });
 const WEATHER_KEY = { label: 'Weather service key', place: 'api.weather.example' };
 
 const MANY: Rule[] = [
   PR_OPENED,
   rule('github', 'issue.labeled', 'Release checks', [is('repo', 'example/weather-report'), oneOf('labels', ['daily', 'urgent'])],
-    { ...GITHUB, event_label: 'an issue gets a label', field_labels: { repo: 'repository', labels: 'any of its labels' } }),
+    { ...GITHUB, event_label: 'an issue gets a label', field_labels: { repo: 'the repository', labels: 'any of its labels' } }),
   rule('github', 'head.checks_completed', 'Release checks', [is('conclusion', 'failure')],
     { ...GITHUB, event_label: 'all checks finish on a pull request’s latest commit', field_labels: { conclusion: 'result' } }),
   rule('github', 'issue_comment.created', 'Forecast questions', [oneOf('author_association', ['OWNER', 'MEMBER'])],
@@ -57,15 +57,15 @@ const LONG_CHAT = 'Northwind regional supply cooperative: accounts payable quart
 const LONG_RULE = rule('github', 'pr.ready_for_review', LONG_CHAT, [
   is('repo', 'northwind-regional-supply-cooperative/accounts-payable-reconciliation-and-reporting-service'),
   { field: 'head_branch', op: 'prefix', value: 'release/accounts-payable-quarter-end-reconciliation-' },
-], { ...GITHUB, event_label: 'a pull request is marked ready for review', field_labels: { repo: 'repository', head_branch: 'branch' } });
+], { ...GITHUB, event_label: 'a pull request is marked ready for review', field_labels: { repo: 'the repository', head_branch: 'branch' } });
 
 // A source CORSIA doesn't declare, an event a declared source doesn't name, and a field it doesn't name: each has a plain fallback.
 const UNMAPPED: Rule[] = [
   rule('qa', 'route', 'Release checks', [{ field: 'code', op: 'present', value: null }], {}),
   rule('github', 'deployment.created', 'Release checks', [is('repo', 'example/weather-report')],
-    { ...GITHUB, field_labels: { repo: 'repository' } }),
+    { ...GITHUB, field_labels: { repo: 'the repository' } }),
   rule('github', 'pr.opened', 'Release checks', [is('repo', 'example/weather-report'), is('base_sha', '4f2a9c1')],
-    { ...GITHUB, event_label: 'a pull request is opened', field_labels: { repo: 'repository' } }),
+    { ...GITHUB, event_label: 'a pull request is opened', field_labels: { repo: 'the repository' } }),
 ];
 
 type State = { title: string; script?: string; rules: Rule[]; items: HostAccessScript['saved_items']; approving?: boolean; cadence_seconds?: number;

@@ -230,7 +230,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 	// Names the source declares read as it declares them; a name it doesn't declare shows as stored.
 	const readable: HostAccessScript = { ...base, rules: [
 		{ ...withRules.rules[0], connector: 'github', source_label: 'GitHub', event_label: 'a pull request is opened',
-			field_labels: { repository: 'repository' } },
+			field_labels: { repository: 'the repository' } },
 		{ ...withRules.rules[1], source_label: null, event_label: null, field_labels: {} },
 		{ connector: 'gmail', event_type: 'email.received', written_by: null, source_label: 'Gmail', event_label: 'an email arrives',
 			field_labels: { from_domain: 'sender’s domain' }, match: [{ field: 'from_domain', op: 'eq', value: 'weather.example' }] },
@@ -244,7 +244,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 				{ field: 'locked', op: 'eq', value: false }] },
 		// An event and a field the source doesn't declare: never the raw ids, never a lowercase source it names.
 		{ connector: 'github', event_type: 'deployment.created', written_by: '', source_label: 'GitHub', event_label: null,
-			field_labels: { repository: 'repository' }, match: [{ field: 'repository', op: 'eq', value: 'example/widgets' },
+			field_labels: { repository: 'the repository' }, match: [{ field: 'repository', op: 'eq', value: 'example/widgets' },
 				{ field: 'base_sha', op: 'eq', value: '4f2a9c1' }] },
 		{ connector: 'microsoft', event_type: 'calendar.moved', written_by: '   ', source_label: 'Outlook', event_label: null,
 			field_labels: {}, match: [] },
@@ -328,6 +328,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 						['P', 'UL'], ['P', 'UL'], ['P', 'UL'],
 					]);
 					expect(writers[0].querySelector('li')?.textContent).toContain('a pull request is opened');
+					expect(writers[0].querySelector('.trigger-test')?.textContent).toContain('when the repository is example/widgets');
 					expect(writers[1].querySelector('li')?.textContent).toContain('a pull request is opened');
 					expect(writers[2].querySelector('li')?.textContent).toContain('an issue gets a label');
 					expect(groups.find((group) => group.querySelector('strong')?.textContent === 'Outlook')

@@ -53,7 +53,7 @@ LABELS = {
         "check.completed": "a set of checks finishes on a commit",
     },
     "fact_labels": {
-        "repo": "repository",
+        "repo": "the repository",
         "branch": "branch",
         "head_branch": "branch",
         "pr_number": "pull request number",
