@@ -52,6 +52,53 @@ function sheet() {
 }
 
 describe('keepInView', () => {
+	it('keeps a focused draft action row visible by scrolling only its owner as the sheet shrinks and the field grows', () => {
+		const { owner, card, field, reveals, shrink } = sheet();
+		const actions = document.createElement('div');
+		let actionBottom = 497;
+		actions.getBoundingClientRect = () => ({ top: onScreen(actionBottom - 44), bottom: onScreen(actionBottom), height: 44 }) as DOMRect;
+		card.append(actions);
+		const viewport = Object.assign(new EventTarget(), { height: 2000, offsetTop: 0 });
+		vi.stubGlobal('visualViewport', viewport);
+		field.focus();
+		const action = keepInView(field, { enabled: true, after: actions });
+		// The row already fits at the wider size, so the owner's scroll stays put.
+		action.update({ enabled: true, after: actions });
+		expect(scrollTop).toBe(0);
+		shrink(290);
+		expect(scrollTop).toBe(207);
+		expect(actions.getBoundingClientRect().bottom).toBe(owner.getBoundingClientRect().bottom);
+		actionBottom += 20;
+		observers.get(field)?.();
+		expect(scrollTop).toBe(227);
+		expect(reveals).not.toHaveBeenCalled();
+		field.blur();
+		actionBottom += 20;
+		observers.get(field)?.();
+		expect(scrollTop).toBe(227);
+		action.destroy();
+	});
+
+	it('reveals the field instead of the action row when the two do not fit, including an edit in the middle', () => {
+		height = 60;
+		const { card, field } = sheet();
+		const actions = document.createElement('div');
+		actions.getBoundingClientRect = () => ({ top: onScreen(496), bottom: onScreen(540), height: 44 }) as DOMRect;
+		card.append(actions);
+		vi.stubGlobal('visualViewport', Object.assign(new EventTarget(), { height: 2000, offsetTop: 0 }));
+		field.value = 'a long draft';
+		field.focus();
+		field.setSelectionRange(3, 3);
+		field.scrollIntoView = vi.fn();
+		const action = keepInView(field, { enabled: true, after: actions });
+		action.update({ enabled: true, after: actions });
+		expect(field.scrollIntoView).toHaveBeenCalled();
+		vi.mocked(field.scrollIntoView).mockClear();
+		field.dispatchEvent(new Event('input'));
+		expect(field.scrollIntoView).toHaveBeenCalled();
+		action.destroy();
+	});
+
 	it('gives up the room it leaves clear under a field only as far as the field itself needs it', () => {
 		const clearance = (room: number) => {
 			height = room;
