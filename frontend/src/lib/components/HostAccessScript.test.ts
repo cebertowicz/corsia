@@ -309,6 +309,11 @@ it('lists the rules that can start a script after its saved items; with none, sa
 					expect(group.getAttribute('aria-labelledby')).toBe(source?.id);
 				}
 				expect(sections[index].querySelectorAll('.trigger-test').length).toBe(rules.reduce((n, rule) => n + rule.match.length, 0));
+				for (const row of sections[index].querySelectorAll('ul.rules li')) {
+					const tests = [...row.querySelectorAll('.trigger-test')];
+					if (tests.length) expect(row.querySelector('span')?.textContent).toMatch(/,$/);
+					tests.forEach((test, i) => expect(test.textContent).toMatch(i === 0 ? /^when / : /^and /));
+				}
 				if (lease === readable) {
 					const github = groups.find((group) => group.querySelector('strong')?.textContent === 'GitHub');
 					expect(github?.querySelectorAll('ul.rules').length).toBe(3);

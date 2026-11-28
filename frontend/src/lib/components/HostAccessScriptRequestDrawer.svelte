@@ -75,8 +75,9 @@
 									<p class="trigger-caption">Set up in an unnamed chat</p>
 								{/if}
 								<ul class="rules">{#each writer.rules as rule, index (index)}
-									<li><span>{breakAtSeparators(ruleEvent(rule))}</span>
-										{#each ruleTests(rule) as test}<div class="trigger-test">{breakAtSeparators(test)}</div>{/each}
+									{@const tests = ruleTests(rule)}
+									<li><span>{breakAtSeparators(ruleEvent(rule))}{tests.length ? ',' : ''}</span>
+										{#each tests as test, testIndex}<div class="trigger-test">{testIndex === 0 ? 'when' : 'and'} {breakAtSeparators(test)}</div>{/each}
 									</li>
 								{/each}</ul>
 							</div>
