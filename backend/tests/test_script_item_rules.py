@@ -23,10 +23,10 @@ def test_worker_result_trigger_label_names_the_agent():
     from events.connectors import worker
 
     assert readable(worker.NAMESPACE, worker.RESULT, [])['event_label'] == (
-        'an agent started by a trigger finishes with a result'
+        'the agent finishes with a result'
     )
     assert readable(worker.NAMESPACE, worker.NO_RESULT, [])['event_label'] == (
-        'an agent started by a trigger stops without a result'
+        'the agent stops without a result'
     )
 
 

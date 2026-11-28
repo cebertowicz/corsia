@@ -48,9 +48,9 @@ const MANY: Rule[] = [
     { source_label: 'Measurement', event_label: 'a measure moves outside its normal range', field_labels: { scope: 'the scope it measures' },
       value_labels: { scope: { workspace: 'the workspace' } } }),
   rule('worker', 'result', 'Forecast questions', [],
-    { source_label: 'Agent started by a trigger', event_label: 'an agent started by a trigger finishes with a result' }),
+    { source_label: 'Agent started by a trigger', event_label: 'the agent finishes with a result' }),
   rule('worker', 'no_result', 'Forecast questions', [],
-    { source_label: 'Agent started by a trigger', event_label: 'an agent started by a trigger stops without a result' }),
+    { source_label: 'Agent started by a trigger', event_label: 'the agent stops without a result' }),
 ];
 
 const LONG_CHAT = 'Northwind regional supply cooperative: accounts payable quarter-end reconciliation and vendor statement matching';
