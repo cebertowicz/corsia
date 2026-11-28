@@ -1,6 +1,5 @@
 """Canonical file-write receipt shared with the result observer."""
 
-import json
 from pathlib import Path
 import re
 
@@ -22,25 +21,8 @@ def write_success_result(path: Path, size: int) -> str:
 
 def write_success_path(result: str) -> Path | None:
     """Read the effective absolute path from a canonical native write receipt."""
-    match = _WRITE_SUCCESS.fullmatch(result.removesuffix(f"\n{BANNER_DROPPED_NOTE}"))
+    match = _WRITE_SUCCESS.fullmatch(result.removesuffix(f"\n\n{BANNER_DROPPED_NOTE}"))
     if match is None:
         return None
     path = Path(match.group("path")).expanduser()
     return path if path.is_absolute() else None
-
-
-def with_banner_dropped_note(result: str) -> str:
-    """Tell the writer that line 1 of its content was left out, on a receipt of a write that succeeded.
-
-    A managed (JSON) receipt gains a `note` field; the native receipt gains a last line that
-    `write_success_path` ignores. Any other result, an error, is returned unchanged.
-    """
-    try:
-        receipt = json.loads(result)
-    except ValueError:
-        receipt = None
-    if isinstance(receipt, dict):
-        return json.dumps({**receipt, "note": BANNER_DROPPED_NOTE})
-    if _WRITE_SUCCESS.fullmatch(result):
-        return f"{result}\n{BANNER_DROPPED_NOTE}"
-    return result

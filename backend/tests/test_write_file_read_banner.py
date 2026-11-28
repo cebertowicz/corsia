@@ -190,10 +190,50 @@ async def test_a_file_that_already_holds_a_saved_banner_keeps_that_one_line_thro
 
 
 def test_the_native_receipt_still_gives_its_path_with_the_note_after_it():
-    from tools.file_write_receipt import with_banner_dropped_note
+    from tools.file_write_completion import note_dropped_banner
 
     receipt = write_success_result(Path("/work/space/doc.md"), 12)
-    noted = with_banner_dropped_note(receipt)
-    assert noted == f"{receipt}\n{BANNER_DROPPED_NOTE}"
+    noted = note_dropped_banner(receipt)
+    assert noted == f"{receipt}\n\n{BANNER_DROPPED_NOTE}"
     assert write_success_path(noted) == write_success_path(receipt) == Path("/work/space/doc.md")
-    assert with_banner_dropped_note("Error: refused") == "Error: refused"
+
+
+@pytest.mark.parametrize("result", [
+    "Error: Ordinary writes must remain inside the current workspace/project scope.",
+    "Error: store_refused: This document could not be opened. Nothing was written.",
+    "No changes needed: the file already holds this text.",
+    json.dumps({"registry_managed": True, "live_document": True, "path": "/w/d.md", "outcome": "not_started",
+                "result": "This write did not start; nothing was written."}),
+    json.dumps({"registry_managed": True, "live_document": True, "path": "/w/d.md", "outcome": "pending",
+                "result": "This started write is still settling."}),
+    json.dumps({"error": "refused", "path": "/w/d.md"}),
+])
+def test_a_result_that_is_not_a_landed_write_gets_no_note(result):
+    from tools.file_write_completion import note_dropped_banner
+
+    assert note_dropped_banner(result) == result
+
+
+def test_a_landed_live_receipt_gets_the_note_in_its_json():
+    from tools.file_write_completion import note_dropped_banner
+
+    queued = json.dumps({"registry_managed": True, "live_document": True, "path": "/w/d.md", "outcome": "queued"})
+    assert json.loads(note_dropped_banner(queued))["note"] == BANNER_DROPPED_NOTE
+
+
+@pytest.mark.asyncio
+async def test_a_refused_write_whose_content_started_with_the_banner_gets_no_note(freshness_scope):
+    from tools.filesystem_rw import WriteFileTool
+
+    scope = freshness_scope
+    workspace = scope["workspace"]
+    path = workspace / "outside-the-project" / "new.md"
+    banner = read_banner(format_freshness({"state": "never_verified"}, "conductor"), None)
+
+    result = await WriteFileTool(workspace=workspace, allowed_dir=workspace).execute(
+        str(path), f"{banner}\n# New\n", _thread_id=scope["owner"], _thread_project_id="project-alpha",
+    )
+
+    assert result.startswith("Error")
+    assert BANNER_DROPPED_NOTE not in result
+    assert not path.exists()
