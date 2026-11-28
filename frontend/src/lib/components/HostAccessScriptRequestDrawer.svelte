@@ -64,12 +64,14 @@
 					<div class="trigger-group">
 						<strong>{group.source}</strong>
 						{#each group.writers as writer}
-							<ul class="rules">{#each writer.rules as rule, index (index)}
-								<li><span>{breakAtSeparators(ruleEvent(rule))}</span>
-									{#each ruleTests(rule) as test}<div class="trigger-test">{breakAtSeparators(test)}</div>{/each}
-								</li>
-							{/each}</ul>
-							<p class="trigger-caption">{writer.chat ? `Set up in the chat “${writer.chat}”` : 'Set up in an unnamed chat'}</p>
+							<div class="trigger-writer">
+								<p class="trigger-caption">{writer.chat ? `Set up in the chat “${writer.chat}”` : 'Set up in an unnamed chat'}</p>
+								<ul class="rules">{#each writer.rules as rule, index (index)}
+									<li><span>{breakAtSeparators(ruleEvent(rule))}</span>
+										{#each ruleTests(rule) as test}<div class="trigger-test">{breakAtSeparators(test)}</div>{/each}
+									</li>
+								{/each}</ul>
+							</div>
 						{/each}
 					</div>
 				{/each}
@@ -103,10 +105,12 @@
 	:global(.pending-drawer .decision-body p.file-path) { overflow-wrap: normal; }
 	.trigger-group { margin-top: var(--space-2); }
 	.trigger-group strong { font-weight: var(--fw-semibold); }
+	.trigger-writer { margin-top: var(--space-4); }
+	:global(.pending-drawer .decision-body p.trigger-caption) { margin: 0; }
 	.trigger-test, .trigger-caption { color: var(--text-secondary); }
 	.trigger-test { margin-left: var(--space-3); }
 	.rules {
-		margin: var(--space-2) 0 0;
+		margin: var(--space-1) 0 0;
 		padding-left: var(--space-5);
 		display: grid;
 		gap: var(--space-2);

@@ -302,6 +302,12 @@ it('lists the rules that can start a script after its saved items; with none, sa
 					expect([...github!.querySelectorAll('.trigger-caption')].map((caption) => caption.textContent)).toEqual([
 						'Set up in the chat “Release checks”', 'Set up in an unnamed chat',
 					]);
+					const writers = [...github!.querySelectorAll('.trigger-writer')];
+					expect(writers.map((writer) => [...writer.children].map((child) => child.className))).toEqual([
+						['trigger-caption', 'rules'], ['trigger-caption', 'rules'],
+					]);
+					expect(writers[0].querySelector('li')?.textContent).toContain('a pull request is opened');
+					expect(writers[1].querySelector('li')?.textContent).toContain('a pull request is opened');
 					expect(groups.find((group) => group.querySelector('strong')?.textContent === 'Outlook')
 						?.querySelector('.trigger-caption')?.textContent).toBe('Set up in an unnamed chat');
 					const content = sections[index].textContent?.replaceAll('\u200b', '') ?? '';
