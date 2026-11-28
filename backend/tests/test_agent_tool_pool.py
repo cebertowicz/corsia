@@ -323,14 +323,14 @@ async def test_below_the_core_ceiling_every_caller_keeps_its_path(scope, monkeyp
 
 
 def test_an_answer_that_cannot_be_one_frame_is_declined():
-    from infra.agent_pool_child import MAX_FRAME, read_frame, tool_result_frame
+    from infra.agent_pool_child import MAX_FRAME, read_frame, result_frame
 
     identity = {"call_id": "c", "agent_id": "a", "thread_id": "t"}
-    big = tool_result_frame(identity, {"ok": "x" * MAX_FRAME})
+    big = result_frame(identity, {"ok": "x" * MAX_FRAME})
     assert json.loads(big)["payload"] == {"declined": "result too large"}
-    nan = tool_result_frame(identity, {"ok": float("nan")})
+    nan = result_frame(identity, {"ok": float("nan")})
     assert json.loads(nan)["payload"] == {"declined": "result not encodable"}
-    small = tool_result_frame(identity, {"ok": [1]})
+    small = result_frame(identity, {"ok": [1]})
     assert json.loads(small)["payload"] == {"ok": [1]}
     assert read_frame  # the parent reads these with the same bound
 
