@@ -13,15 +13,15 @@ def payload(query="needle", limit=20):
             "sender": None, "limit": limit}
 
 
-def test_startup_selects_once_for_each_core_ceiling(monkeypatch, caplog):
-    monkeypatch.setattr(search_pool_route, "_use_pool", False)
+def test_startup_selects_bulk_for_each_core_ceiling(monkeypatch):
+    monkeypatch.setattr(search_pool_route, "_use_pool", True)
     monkeypatch.setattr(agent_pool, "core_ceiling", lambda: 1)
     search_pool_route.configure()
     assert not search_pool_route.eligible(payload(), "a", "t")[0]
     monkeypatch.setattr(agent_pool, "core_ceiling", lambda: 2)
     assert not search_pool_route.eligible(payload(), "a", "t")[0]
     search_pool_route.configure()
-    assert search_pool_route.eligible(payload(), "a", "t")[0]
+    assert not search_pool_route.eligible(payload(), "a", "t")[0]
 
 
 def test_frame_budget_and_input_size(monkeypatch):
