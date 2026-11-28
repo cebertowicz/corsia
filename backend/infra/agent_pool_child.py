@@ -2,32 +2,35 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import struct
 import sys
 import time
 
-# 1 MiB follows the default connector request-body limit in events.connectors.receiver.
-# This fixture-only bound is provisional until real worker payloads are measured.
-MAX_FRAME = 1024 * 1024
+from infra.transport_limits import DEFAULT_BODY_LIMIT as MAX_FRAME
 
-# Operation -> "module:function" taking the payload and returning the result payload.
-# Handlers import lazily, so their imports run after the priority change.
+def _search_history(payload):
+    # Resolve configuration before importing the search dependencies.
+    os.environ["CORSIA_WORKSPACE"] = payload["workspace"]
+    os.environ["CORSIA_STATE_DIR"] = payload["state_root"]
+    from infra.agent_pool_search import search
+
+    return search(payload)
+
+
+def _continuation_read(payload):
+    from automation.continuation.helper_child import handle
+
+    return handle(payload)
+
+
+# Operation -> handler taking the payload and returning the result payload. Handlers
+# import their work lazily, so those imports run after the priority change.
 OPERATIONS = {
-    "fixture.echo": None,
-    "search_history": "infra.agent_pool_search:search",
-    "continuation.read": "automation.continuation.helper_child:handle",
+    "fixture.echo": lambda payload: payload,
+    "search_history": _search_history,
+    "continuation.read": _continuation_read,
 }
-
-
-def _run(operation: str, payload):
-    target = OPERATIONS[operation]
-    if target is None:
-        return payload
-    import importlib
-    module, function = target.split(":")
-    return getattr(importlib.import_module(module), function)(payload)
 
 
 def lower_priority() -> str:
@@ -42,12 +45,8 @@ def lower_priority() -> str:
             os.nice(10)
         return "lowered"
     except OSError as exc:
-        detail = str(exc).replace("\n", " ").replace("\r", " ")[:512]
-        logging.getLogger(__name__).warning("Could not lower worker priority (errno=%s): %s", exc.errno, detail)
         return "permission_denied" if isinstance(exc, PermissionError) else "failed"
-    except Exception as exc:
-        detail = str(exc).replace("\n", " ").replace("\r", " ")[:512]
-        logging.getLogger(__name__).warning("Could not lower worker priority: %s", detail)
+    except Exception:
         return "failed"
 
 
@@ -78,7 +77,7 @@ def write_frame(stream, value):
 def main() -> None:
     try:
         priority = lower_priority()
-        # Keep work imports below the priority change; handlers import lazily in _run.
+        # Keep work imports below the priority change; handlers import lazily.
         write_frame(sys.stdout.buffer, {"version": 1, "type": "ready", "priority": priority})
         while True:
             message = read_frame(sys.stdin.buffer)
@@ -98,14 +97,15 @@ def main() -> None:
                     os._exit(7)
                 if payload.get("_test_delay"):
                     time.sleep(float(payload["_test_delay"]))
-            result = _run(operation, payload)
+            result = OPERATIONS[operation](payload)
             write_frame(sys.stdout.buffer, {"version": 1, "type": "result", "identity": identity, "payload": result})
             # Wait for the next frame; the parent owns idle expiry.
     except (EOFError, OSError, ValueError, TypeError) as exc:
-        # One bounded line, even if an exception contains newlines or large data.
-        detail = str(exc).replace("\n", " ").replace("\r", " ")[:512]
+        # UTF-8 uses at most four bytes per character; reuse the frame budget.
+        prefix = f"worker error: {type(exc).__name__}: "
+        detail = str(exc).replace("\n", " ").replace("\r", " ")[:(MAX_FRAME - len(prefix.encode()) - 1) // 4]
         try:
-            sys.stderr.write(f"worker error: {type(exc).__name__}: {detail}\n")
+            sys.stderr.write(f"{prefix}{detail}\n")
             sys.stderr.flush()
         except OSError:
             pass

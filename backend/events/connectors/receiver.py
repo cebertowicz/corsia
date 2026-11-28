@@ -15,8 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from infra.key_store import BuiltinKey
-
-DEFAULT_BODY_LIMIT = 1024 * 1024
+from infra.transport_limits import DEFAULT_BODY_LIMIT
 
 
 @dataclass(frozen=True)

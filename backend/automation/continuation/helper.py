@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import os
 
-from automation.continuation.cadence import CONTINUATION_SWEEP_INTERVAL
 from automation.continuation.models import TriggerRequest
 
 # Sources whose prepare read the helper runs; the server applies the writes.
@@ -22,9 +21,6 @@ DUE_KINDS = frozenset({"t0_liveness", "t1_watchdog", "t2_watch_expiry", "automat
 # helper call waits and runs as long as the same read would in the server.
 QUEUE_TIMEOUT_SECONDS: float | None = None
 EXECUTION_TIMEOUT_SECONDS: float | None = None
-# Starting a helper costs far more than a warm sweep's reads, so it must outlive
-# the gap to the next sweep's call: one interval of sleep plus the rest of a sweep.
-IDLE_SECONDS = CONTINUATION_SWEEP_INTERVAL * 2
 
 _IDENTITY = {"agent_id": "system", "thread_id": "continuation-sweep"}
 
@@ -63,7 +59,6 @@ async def _call(payload: dict) -> dict:
             "continuation.read", payload, **_IDENTITY,
             queue_timeout=QUEUE_TIMEOUT_SECONDS,
             execution_timeout=EXECUTION_TIMEOUT_SECONDS,
-            idle_seconds=IDLE_SECONDS,
         )
     except (agent_pool.PoolError, TimeoutError, OSError, ValueError) as exc:
         raise HelperUnavailable(f"{type(exc).__name__}: {exc}") from exc
