@@ -362,12 +362,14 @@ it('lists the rules that can start a script after its saved items; with none, sa
 				if (lease === readable) {
 					const github = groups.find((group) => group.querySelector('strong')?.textContent === 'GitHub');
 					expect(github?.querySelectorAll('ul.rules').length).toBe(3);
-					expect([...github!.querySelectorAll('.trigger-caption')].map((caption) => caption.textContent)).toEqual([
-						'Set up in the chat “Release checksRelease checks”', 'Set up in an unnamed chat',
-						'Set up in the chat “Forecast questionsForecast questions”',
-					]);
-					expect(github!.querySelector('.named-chat')?.getAttribute('title')).toBe('Release checks');
-					expect(github!.querySelector('.sr-only')?.textContent).toBe('Release checks');
+					const caption = github!.querySelector('.named-chat')!;
+					expect(caption.getAttribute('title')).toBe('Release checks');
+					expect(caption.querySelector('.sr-only')?.textContent).toBe('Set up in the chat “Release checks”');
+					for (const span of caption.querySelectorAll(':scope > span:not(.sr-only)')) {
+						expect(span.getAttribute('aria-hidden')).toBe('true');
+					}
+					expect(github!.querySelectorAll('.trigger-caption')[1].textContent).toBe('Set up in an unnamed chat');
+					expect(github!.querySelectorAll('.named-chat .sr-only')[1].textContent).toBe('Set up in the chat “Forecast questions”');
 					const writers = [...github!.querySelectorAll('.trigger-writer')];
 					expect(writers.map((writer) => [...writer.children].map((child) => child.tagName))).toEqual([
 						['P', 'UL'], ['P', 'UL'], ['P', 'UL'],

@@ -71,7 +71,7 @@
 						{#each group.writers as writer}
 							<div class="trigger-writer">
 								{#if writer.chat}
-									<p class="trigger-caption named-chat" title={writer.chat}><span>Set up in the chat “</span><span class="sr-only">{writer.chat}</span><span class="chat-name" aria-hidden="true" use:fitMiddleEllipsis={{ text: writer.chat, wholeWords: true }}></span><span>”</span></p>
+									<p class="trigger-caption named-chat" title={writer.chat}><span aria-hidden="true">Set up in the chat “</span><span class="sr-only">Set up in the chat “{writer.chat}”</span><span class="chat-name" aria-hidden="true" use:fitMiddleEllipsis={{ text: writer.chat, wholeWords: true }}></span><span aria-hidden="true">”</span></p>
 								{:else}
 									<p class="trigger-caption">Set up in an unnamed chat</p>
 								{/if}
