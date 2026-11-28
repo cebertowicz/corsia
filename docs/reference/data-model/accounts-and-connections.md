@@ -303,6 +303,22 @@ Source: `backend/infra/vendor_account_schema.py`.
 
 Indexes: `sqlite_autoindex_thread_vendor_accounts_1` (thread_id, provider, unique).
 
+### `urgent_push_log`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `id` | INTEGER | Yes | No | — | — |
+| `created_at` | TEXT | No | Yes | — | — |
+| `outcome` | TEXT | No | Yes | — | — |
+| `caller_thread_id` | TEXT | No | No | — | — |
+| `item_id` | TEXT | No | No | — | — |
+| `title` | TEXT | No | No | — | — |
+| `reason` | TEXT | No | No | — | — |
+
+Indexes: `idx_urgent_push_log_created` (created_at).
+
 ### `users`
 
 Source: `backend/infra/accounts_schema.py`.

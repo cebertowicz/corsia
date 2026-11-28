@@ -1,4 +1,5 @@
-"""Key store DDL: entry metadata, saved website logins and the per-session wrong-password count.
+"""Key store DDL: entry metadata, saved website logins, the per-session wrong-password count and the urgent push send log
+(the log sits here because the push signing key is a key store entry).
 
 No table ever holds a key value. Values live in their own file in
 CORSIA's private state (``infra.key_store``), so nothing that reads, backs up
@@ -64,4 +65,17 @@ KEY_STORE_SCHEMA_SQL = """
         failures INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
         updated_at TEXT NOT NULL
     );
+
+    -- The urgent push send log (infra.urgent_push_log): append-only, one row per result of an `urgent_push` call. A row never
+    -- holds an endpoint, a key, a push-service answer or the pushed line.
+    CREATE TABLE IF NOT EXISTS urgent_push_log (
+        id INTEGER PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        outcome TEXT NOT NULL CHECK(outcome IN ('sent', 'held', 'no_device', 'failed', 'refused', 'declined')),
+        caller_thread_id TEXT,
+        item_id TEXT,
+        title TEXT,
+        reason TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_urgent_push_log_created ON urgent_push_log(created_at);
 """

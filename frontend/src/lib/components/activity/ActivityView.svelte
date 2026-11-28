@@ -6,7 +6,7 @@
 	import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
 	import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 	import { emailTabTitle } from '$lib/emailDraft';
-	import { activityOpenRequest } from '$lib/stores/activityOpen';
+	import { activityGone, activityOpenRequest } from '$lib/stores/activityOpen';
 	import { threadWorkspaces, emptyWorkspace, getActiveTab, hasChangedTab, setActiveTab } from '$lib/stores/artifactWorkspace';
 	import ArtifactTabSheet from '$lib/components/ArtifactTabSheet.svelte';
 	import { activityWorkspaceKey } from '$lib/stores/activityWorkspace';
@@ -131,11 +131,11 @@
 			// Another surface asked for one of the to-dos: it opens in Your tasks, as a tap on its row would.
 			const wanted = request?.externalId ? lists.tasks.find((item) => item.external_id === request.externalId) : undefined;
 			if (request) activityOpenRequest.set(null);
-			if (wanted) {
+			if (wanted || request?.externalId) { // a to-do that is gone opens Your tasks with nothing selected, and says so
 				arrived = true;
 				tab = 'tasks';
-				moveTo(wanted.key);
-				if ($isMobile) phoneOpen = true;
+				activityGone.set(!wanted);
+				if (wanted) { moveTo(wanted.key); if ($isMobile) phoneOpen = true; } else openKey = null;
 			}
 			if (!arrived) {
 				arrived = true;
@@ -148,7 +148,7 @@
 					openKey = matches[0].key;
 					kept = null;
 				} else kept = lastOpen;
-			} else if (!openKey && lists[tab].length) openKey = lists[tab][0].key;
+			} else if (!openKey && lists[tab].length && !get(activityGone)) openKey = lists[tab][0].key;
 			else if (openKey && keys.includes(openKey)) kept = null;
 			const keptFor = (list: ActivityTab) => (kept && tabOf(kept) === list ? kept : null);
 			seen = {
@@ -177,7 +177,7 @@
 	/** Opening another row is moving on: a kept item is let go. */
 	function moveTo(key: string) {
 		if (key !== openKey) {
-			advancing = null;
+			advancing = null; activityGone.set(false);
 			refusedKeep = false;
 			kept = null;
 			paneInstance += 1;
@@ -361,7 +361,7 @@
 				<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(mountedKey)} onDraft={(draft) => decisionDrafts.set(mountedKey, draft)} onClearDraft={() => decisionDrafts.delete(mountedKey)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
 			{/key}
 		{:else if !loading && store.status === 'ready'}
-			<div class="nothing">{EMPTY_LINE[tab]}</div>
+			<div class="nothing">{(tab === 'tasks' ? tasks : notifications).length ? 'Choose one to open it.' : EMPTY_LINE[tab]}</div>
 		{/if}
 	</section>
 </div>

@@ -106,6 +106,7 @@ from api.google import router as google_router
 from api.microsoft import router as microsoft_router
 from api.messages import router as messages_router
 from api.keys import router as keys_router
+from api.push import router as push_router
 from api.saved_logins import router as saved_logins_router
 
 
@@ -204,6 +205,7 @@ async def _emit_error_api(request: Request, exc: Exception):
 app.include_router(system_router)
 app.include_router(system_perf_router)
 app.include_router(keys_router)
+app.include_router(push_router)
 app.include_router(saved_logins_router)
 app.include_router(google_router)
 app.include_router(microsoft_router)
@@ -300,7 +302,7 @@ async def serve_frontend(path: str):
         headers = {}
         if "/_app/immutable/" in f"/{path}":
             headers["Cache-Control"] = "public, max-age=31536000, immutable"
-        elif path in ("sw.js", "manifest.json"):
+        elif path in ("sw.js", "push-sw.js", "manifest.json"):
             headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
             if path == "sw.js":
                 # Clear only HTTP/Cache-API entries; cookies/storage must survive SW updates.

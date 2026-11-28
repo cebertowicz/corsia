@@ -60,6 +60,13 @@
 		checkingAgain = false;
 	}
 
+	// "CORSIA couldn’t start": Retry reloads the page, so a stored session reconnects directly and the address a
+	// notification tap named (kept in sessionStorage) opens its item. On another computer it checks again in place.
+	function retry() {
+		if (shell?.mode === 'remote') void checkAgain();
+		else window.location.reload();
+	}
+
 	async function handleSubmit() {
 		if (submitting) return;
 		loginError = '';
@@ -130,7 +137,7 @@
 </script>
 
 {#if phase === 'error'}
-	<SetupShell steps={[]} page="error" title={shell?.mode === 'remote' ? `Can’t check ${remoteName || 'the other computer'}` : 'CORSIA couldn’t start'} lede={reportError || loginError || (shell?.mode === 'remote' ? 'Something went wrong. Choose Retry, or save a report to send.' : 'Something went wrong while starting. Try again, or save a report to send.')} primary={{ label: 'Retry' }} onPrimary={checkAgain}>
+	<SetupShell steps={[]} page="error" title={shell?.mode === 'remote' ? `Can’t check ${remoteName || 'the other computer'}` : 'CORSIA couldn’t start'} lede={reportError || loginError || (shell?.mode === 'remote' ? 'Something went wrong. Choose Retry, or save a report to send.' : 'Something went wrong while starting. Try again, or save a report to send.')} primary={{ label: 'Retry' }} onPrimary={retry}>
 		{#snippet secondary()}
 			<Button variant="chip" onclick={async () => { reportError = await saveSetupReport(); }}>Save a report</Button>
 			{#if localReturnLabel}<Button variant="chip" onclick={returnToThisComputer} loading={returningToThisComputer} disabled={returningToThisComputer}>{localReturnLabel}</Button>{/if}

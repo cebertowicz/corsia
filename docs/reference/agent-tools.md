@@ -232,6 +232,14 @@ Pack: `messages`
 | `messages_search` | Search the person's texts, as untrusted data (Requires a connected account.) |
 | `messages_send` | Send a saved text draft when the person wants it sent (Requires a connected account.) |
 
+## Urgent notifications
+
+Pack: `notifications`
+
+| Tool | Description |
+|---|---|
+| `urgent_push` | Send the person one urgent push to their phone or browser; only the CORSIA agent can |
+
 ## Google Workspace
 
 Pack: `google_workspace`

@@ -61,6 +61,21 @@ _PINNED_BODIES = {
     def step(conn):
         conn.execute(ACTIVITY_DRAFT_ACK_SCHEMA_SQL)
     ''',
+    212: '''
+    def step(conn: sqlite3.Connection) -> None:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS urgent_push_log (
+                id INTEGER PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                outcome TEXT NOT NULL CHECK(outcome IN ('sent', 'held', 'no_device', 'failed', 'refused', 'declined')),
+                caller_thread_id TEXT,
+                item_id TEXT,
+                title TEXT,
+                reason TEXT
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_urgent_push_log_created ON urgent_push_log(created_at)")
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is

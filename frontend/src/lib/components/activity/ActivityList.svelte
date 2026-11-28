@@ -2,6 +2,7 @@
 	import { tick } from 'svelte';
 	import type { ActivityQueueItem, ActivityRanker } from '$lib/api/activityQueue';
 	import { formatTime } from '$lib/time';
+	import { activityGone } from '$lib/stores/activityOpen';
 	import {
 		EMPTY_LINE, KIND_LABEL, ageLabel, documentDetailOf, latestLabel, rankedAt, reviewOf, unreadRepliesLabel, type ActivityTab,
 	} from './activityItems';
@@ -147,6 +148,7 @@
 	</div>
 	<div class="panel" id="activity-panel" role="tabpanel" aria-labelledby="activity-tab-{tab}">
 		{#if stale}<p class="by" role="status">Showing last known items.</p>{/if}
+		{#if $activityGone && !openKey}<p class="by notice" role="status">That’s no longer waiting on you.</p>{/if}
 		{#if failure !== null}
 			<div class="empty" role="alert">
 				<b>Activity couldn’t load.</b>

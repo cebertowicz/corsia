@@ -12,8 +12,8 @@ commit point: a rolled-back write leaves the entry on its old value.
 Nothing here turns an entry's name into its value for a caller. What uses a
 key is fixed in code: :func:`resolve_builtin`, :func:`resolve_provider`,
 ``connections.connected_accounts.resolve_credentials`` and
-``infra.key_store_servers.resolve_server`` are the only readers, and only a
-built-in, a cloud-provider, a connected account or a server entry has one. An entry an agent adds does nothing until code
+``infra.key_store_servers.resolve_server`` and ``infra.push_key.resolve_vapid`` are the only readers, and only a
+built-in, a cloud-provider, a connected account, a server entry or the urgent-push key has one. An entry an agent adds does nothing until code
 that uses it ships, and cannot claim a name code owns (``RESERVED_PREFIXES``).
 
 A saved website login's password is an entry too, but none of this module's
@@ -60,8 +60,12 @@ CONNECTED_ACCOUNT_PREFIX = "connected-account--google--"
 MAILHOST_PREFIX = "connected-account--mailhost--"
 #: A saved website login's password; the suffix is the login's id (``infra.saved_logins``).
 LOGIN_PREFIX = "saved-login-"
+#: The urgent-push signing key (``infra.push_key``): never labelled, so never listed, and no route sets or reads it.
+PUSH_PREFIX = "push-"
+PUSH_VAPID_KEY = f"{PUSH_PREFIX}vapid-key"
 RESERVED_PREFIXES = (
     PROVIDER_PREFIX, SERVER_PREFIX, MCP_PREFIX, GOOGLE_PREFIX, CONNECTED_ACCOUNT_PREFIX, MAILHOST_PREFIX, LOGIN_PREFIX,
+    PUSH_PREFIX,
 )
 #: A login entry's full name. Longer than ``NAME_PATTERN`` allows, so no added entry can ever match it.
 _LOGIN_ENTRY_PATTERN = re.compile(rf"{re.escape(LOGIN_PREFIX)}[0-9a-f]{{32}}")
@@ -110,10 +114,11 @@ def _db(db: sqlite3.Connection | None) -> sqlite3.Connection:
 
 
 def is_managed_name(name: str) -> bool:
-    """Whether code, not a person, owns this entry: a built-in, or a provider's, server's, MCP server's or Google sign-in's key."""
+    """Whether code, not a person, owns this entry: a built-in, or a provider's, server's, MCP server's, Google sign-in's or the urgent-push key."""
     return (
         name in BUILTINS
         or name in GOOGLE_ENTRIES
+        or name == PUSH_VAPID_KEY
         or (name.startswith(CONNECTED_ACCOUNT_PREFIX) and bool(name[len(CONNECTED_ACCOUNT_PREFIX):]))
         or (name.startswith(MAILHOST_PREFIX) and bool(ACCOUNT_ID_PATTERN.match(name[len(MAILHOST_PREFIX):])))
         or (name.startswith(PROVIDER_PREFIX) and name[len(PROVIDER_PREFIX):] in PROVIDER_NAMES)
