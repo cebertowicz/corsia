@@ -29,7 +29,7 @@ const MANY: Rule[] = [
   rule('github', 'issue_comment.created', 'Forecast questions', [oneOf('author_association', ['OWNER', 'MEMBER'])],
     { ...GITHUB, event_label: 'a comment is posted on an issue or pull request',
       field_labels: { author_association: 'the author’s role in the repository' },
-      value_labels: { author_association: { OWNER: 'owner', MEMBER: 'member of the organization that owns it' } } }),
+      value_labels: { author_association: { OWNER: 'the owner', MEMBER: 'a member of the organization that owns it' } } }),
   rule('gmail', 'email.received', 'Inbox helper', [is('from_domain', 'weather.example')],
     { source_label: 'Gmail', event_label: 'an email arrives', field_labels: { from_domain: 'the sender’s domain' } }),
   rule('gmail', 'email.received', '', [is('from_address', 'alerts@weather.example')],

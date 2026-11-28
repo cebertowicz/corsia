@@ -193,7 +193,7 @@ export function cadence(seconds: number | null): string {
 	return count === 1 ? `Every ${unit}` : `Every ${count} ${unit}s`;
 }
 
-const RULE_TESTS: Record<string, string> = { eq: 'is', not_eq: 'isn’t', in: 'is one of', prefix: 'starts with' };
+const RULE_TESTS: Record<string, string> = { eq: 'is', not_eq: 'isn’t', in: 'is', prefix: 'starts with' };
 
 /** A stored name a source doesn't declare, in words: `base_sha` reads "base sha". */
 function plain(id: string): string {
@@ -209,6 +209,10 @@ export function ruleTests(rule: HostAccessScriptRule): string[] {
 		if (test.field === 'labels' && test.op === 'in' && Array.isArray(test.value) && test.value.length) {
 			const labels = test.value.map(said);
 			return `it has the label ${labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(', ')} or ${labels.at(-1)}`}`;
+		}
+		if (test.op === 'in' && Array.isArray(test.value) && test.value.length) {
+			const values = test.value.map(said);
+			return `${field} is ${values.length === 1 ? values[0] : `${values.slice(0, -1).join(', ')} or ${values.at(-1)}`}`;
 		}
 		if (phrase && typeof test.value === 'boolean' && (test.op === 'eq' || test.op === 'not_eq')) {
 			return phrase[test.value === (test.op === 'eq') ? 0 : 1];

@@ -11,13 +11,13 @@ from typing import Any
 #: GitHub's ``author_association`` codes in words, after GitHub's own definitions (CommentAuthorAssociation in its
 #: public GraphQL schema). A code not here shows as GitHub sends it.
 ROLES = {
-    "OWNER": "owner",
-    "MEMBER": "member of the organization that owns it",
-    "COLLABORATOR": "invited collaborator",
-    "CONTRIBUTOR": "past contributor",
-    "FIRST_TIME_CONTRIBUTOR": "first-time contributor",
-    "FIRST_TIMER": "new to GitHub",
-    "MANNEQUIN": "placeholder for an unclaimed account",
+    "OWNER": "the owner",
+    "MEMBER": "a member of the organization that owns it",
+    "COLLABORATOR": "an invited collaborator",
+    "CONTRIBUTOR": "a past contributor",
+    "FIRST_TIME_CONTRIBUTOR": "a first-time contributor",
+    "FIRST_TIMER": "someone new to GitHub",
+    "MANNEQUIN": "a placeholder for an unclaimed account",
     "NONE": "none",
 }
 

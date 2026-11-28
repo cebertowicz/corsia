@@ -14,8 +14,16 @@ it('reads label alternatives with or, leaving other tests unchanged', () => {
 	] as const) {
 		expect(ruleTests({ ...trigger, match: [{ field: 'labels', op: 'in', value: [...values] }] })).toEqual([expected]);
 	}
-	expect(ruleTests({ ...trigger, match: [{ field: 'repo', op: 'in', value: ['one', 'two'] }] }))
-		.toEqual(['repo is one of one, two']);
+	for (const [values, expected] of [
+		[['one'], 'repo is one'], [['one', 'two'], 'repo is one or two'],
+		[['one', 'two', 'three'], 'repo is one, two or three'],
+	] as const) {
+		expect(ruleTests({ ...trigger, match: [{ field: 'repo', op: 'in', value: [...values] }] })).toEqual([expected]);
+	}
+	expect(ruleTests({ ...trigger, field_labels: { author_association: 'the author’s role in the repository' },
+		value_labels: { author_association: { OWNER: 'the owner', MEMBER: 'a member of the organization that owns it' } },
+		match: [{ field: 'author_association', op: 'in', value: ['OWNER', 'MEMBER'] }] }))
+		.toEqual(['the author’s role in the repository is the owner or a member of the organization that owns it']);
 });
 
 it('shows the script, trigger, purpose and request with approve and reject', async () => {
@@ -292,21 +300,21 @@ it('lists the rules that can start a script after its saved items; with none, sa
 	] };
 	for (const [lease, lines] of [[base, [`${later}. Runs started by a trigger added later don’t get the saved items.`]],
 		[noRules, [`${later}. Runs started by a trigger added later don’t get the saved items.`]], [noRulesNoItems, [`${later}.`]], [timed, [`${scheduledLater}. Runs started by a trigger added later don’t get the saved items.`]], [withRules, [
-		'A github event, when repository is example/widgets and label is one of a, b, set up in the chat “Release checks”',
+		'A github event, when repository is example/widgets and label is a or b, set up in the chat “Release checks”',
 		'A qa event, when code has any value',
 		'A gmail event',
 	]], [readable, [
-		'GitHub: a pull request is opened, when repository is example/widgets and label is one of a, b, set up in the chat “Release checks”',
+		'GitHub: a pull request is opened, when repository is example/widgets and label is a or b, set up in the chat “Release checks”',
 		'A qa event, when code has any value',
 		'Gmail: an email arrives, when sender’s domain is weather.example',
 		'GitHub: a pull request is opened, when it isn’t a draft',
 		'GitHub: a pull request is opened, when it’s a draft',
 		'GitHub: a pull request is opened, when it isn’t a draft',
 		'GitHub: a pull request is opened, when it’s a draft',
-		'GitHub: an issue gets a label, when any of its labels is one of daily, urgent and locked is false',
+		'GitHub: an issue gets a label, when it has the label daily or urgent and locked is false',
 		'A GitHub event, when repository is example/widgets and base sha is 4f2a9c1',
 		'An Outlook event',
-		'GitHub: a comment is posted on an issue or pull request, when author’s role in the repository is one of owner, SOMETHING_NEW',
+		'GitHub: a comment is posted on an issue or pull request, when author’s role in the repository is owner or SOMETHING_NEW',
 		'Measurement: a measure moves outside its normal range, when what it measures isn’t the project “Weather”',
 	]]] as const) {
 		const target = document.createElement('div');

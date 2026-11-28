@@ -198,10 +198,15 @@ def test_a_tested_value_its_source_names_reads_in_words():
 
     from events.connectors import readable
     # GitHub's role codes read as words; a code GitHub doesn't define stays as sent.
+    expected_roles = {
+        "OWNER": "the owner", "MEMBER": "a member of the organization that owns it",
+        "COLLABORATOR": "an invited collaborator", "CONTRIBUTOR": "a past contributor",
+        "FIRST_TIME_CONTRIBUTOR": "a first-time contributor", "FIRST_TIMER": "someone new to GitHub",
+        "MANNEQUIN": "a placeholder for an unclaimed account", "NONE": "none",
+    }
     roles = readable("github", "issue_comment.created", ["author_association"],
-                     {"author_association": ["OWNER", "MEMBER", "SOMETHING_NEW"]})
-    assert roles["value_labels"] == {"author_association": {
-        "OWNER": "owner", "MEMBER": "member of the organization that owns it"}}
+                     {"author_association": [*expected_roles, "SOMETHING_NEW"]})
+    assert roles["value_labels"] == {"author_association": expected_roles}
     # A report's scope names the workspace, a project or an agent by name, read from the database.
     db = sqlite3.connect(":memory:")
     db.executescript("CREATE TABLE threads (id TEXT, title TEXT); CREATE TABLE projects (id TEXT, name TEXT);"
