@@ -57,7 +57,7 @@
 		<!-- What every approved run gets (script_clients): its agent's tool channel, and GitHub through the sign-in agent
 		     shells use (the agents' account, or the computer's own login when there is none). Then what it does, what it
 		     uses and what starts it; the details the agent and review gave last. -->
-		<p class="explainer">Each time it runs, it acts as the agent in the chat that set it up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.</p>
+		<p class="explainer">Each time it runs, it acts as the agent in {#if text(request.script_chat)}the chat “{request.script_chat}”, where it was set up{:else}the unnamed chat where it was set up{/if}, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.</p>
 		{#if text(request.purpose)}
 			<section class="purpose" aria-labelledby="{uid}-purpose"><span id="{uid}-purpose" class="section-label">Purpose</span><p>{request.purpose}</p></section>
 		{/if}

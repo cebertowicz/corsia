@@ -28,7 +28,7 @@ it('reads label alternatives with or, leaving other tests unchanged', () => {
 
 it('shows the script, trigger, purpose and request with approve and reject', async () => {
 	const lease: HostAccessScript = {
-		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
+		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'capability',
 		script_name: 'task.py', script_path: '/workspace/task.py', rules_hash: 'rules-1', saved_items: [],
 		trigger: { cadence_seconds: 600 }, purpose: 'Check the result',
@@ -47,7 +47,7 @@ it('shows the script, trigger, purpose and request with approve and reject', asy
 	expect(target.textContent).toContain('task.py');
 	expect(target.querySelector('.head-label')?.textContent?.trim()).toBe('Script approval');
 	// The first body line says what every approved run gets, true whichever GitHub sign-in agents use.
-	expect(target.querySelector('.decision-body > :first-child')?.textContent).toBe('Each time it runs, it acts as the agent in the chat that set it up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.');
+	expect(target.querySelector('.decision-body > :first-child')?.textContent).toBe('Each time it runs, it acts as the agent in the unnamed chat where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.');
 	expect(target.textContent).toContain('Agent’s request');
 	expect(target.textContent).toContain('Needs approval');
 	expect(target.textContent).toContain('When it runs');
@@ -69,7 +69,7 @@ it('shows the script, trigger, purpose and request with approve and reject', asy
 
 it('shows the empty triggers and cadence for a scheduled script with saved items', async () => {
 	const lease: HostAccessScript = {
-		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
+		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'capability',
 		script_name: 'task.py', script_path: '/workspace/task.py', rules_hash: 'rules-1', rules: [],
 		saved_items: [{ label: 'Weather key', place: 'api.weather.example' }], trigger: { cadence_seconds: 600 },
@@ -93,7 +93,7 @@ it('shows the empty triggers and cadence for a scheduled script with saved items
 
 it('names a stale script request as the lease names it', async () => {
 	const lease: HostAccessScript = {
-		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
+		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'capability',
 		script_name: 'task.py', script_path: '/workspace/task.py', rules_hash: 'rules-1', saved_items: [],
 		trigger: { cadence_seconds: 600 }, purpose: 'Check the result',
@@ -117,7 +117,7 @@ it('names a stale script request as the lease names it', async () => {
 
 it('says an incomplete script request cannot be approved, and names Reject', async () => {
 	const base = {
-		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
+		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'decision',
 		script_name: 'task.py', script_path: '/workspace/task.py', rules_hash: 'rules-1', saved_items: [],
 		trigger: { cadence_seconds: 600 }, purpose: 'Check the result',
@@ -148,7 +148,7 @@ it('says an incomplete script request cannot be approved, and names Reject', asy
 
 it('hides the Purpose label when the purpose is empty, in every state of the script drawer', async () => {
 	const base = {
-		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
+		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'decision',
 		script_name: 'task.py', script_path: '/workspace/task.py', rules_hash: 'rules-1', saved_items: [],
 		trigger: { cadence_seconds: 600 }, purpose: 'Check the result',
@@ -185,7 +185,7 @@ it('hides the Purpose label when the purpose is empty, in every state of the scr
 
 it('lists the saved items a script uses after its purpose, each with where it is sent, and says None when there are none', async () => {
 	const base = {
-		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
+		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'decision',
 		script_name: 'task.py', script_path: '/workspace/task.py', rules_hash: 'rules-1', saved_items: [],
 		trigger: { cadence_seconds: 600 }, purpose: 'Check the result',
@@ -218,7 +218,7 @@ it('lists the saved items a script uses after its purpose, each with where it is
 
 it('shows schedule and trigger starts together and hides the timing when neither exists', async () => {
 	const base: HostAccessScript = {
-		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
+		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'decision', script_name: 'task.py', script_path: '/workspace/task.py',
 		rules_hash: 'rules-1', saved_items: [], trigger: { cadence_seconds: null }, purpose: 'Check',
 		user_request: 'Check', reviewer_reason: 'Fine', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
@@ -246,7 +246,7 @@ it('shows schedule and trigger starts together and hides the timing when neither
 
 it('lists the rules that can start a script after its saved items; with none, says what a later rule gets, and only rules start it', async () => {
 	const base = {
-		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
+		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'decision',
 		script_name: 'task.py', script_path: '/workspace/task.py', rules_hash: 'rules-1',
 		saved_items: [{ label: 'Weather key', place: 'api.weather.example' }],
@@ -266,7 +266,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 	const later = 'None, so it doesn’t run until one is added. The chat that set it up can add one without asking you';
 	const scheduledLater = 'None. The chat that set it up can add one without asking you';
 	// Names the source declares read as it declares them; a name it doesn't declare shows as stored.
-	const readable: HostAccessScript = { ...base, rules: [
+	const readable: HostAccessScript = { ...base, script_chat: 'Release checks', rules: [
 		{ ...withRules.rules[0], connector: 'github', source_label: 'GitHub', event_label: 'a pull request is opened',
 			field_labels: { repository: 'the repository' } },
 		{ ...withRules.rules[1], source_label: null, event_label: null, field_labels: {} },
@@ -364,6 +364,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 					expect(github?.querySelectorAll('ul.rules').length).toBe(3);
 					const caption = github!.querySelector('.named-chat')!;
 					expect(caption.getAttribute('title')).toBe('Release checks');
+					expect(target.querySelector('.explainer')?.textContent).toBe(`Each time it runs, it acts as the agent in the chat “${caption.getAttribute('title')}”, where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.`);
 					expect(caption.querySelector('.sr-only')?.textContent).toBe('Set up in the chat “Release checks”');
 					for (const span of caption.querySelectorAll(':scope > span:not(.sr-only)')) {
 						expect(span.getAttribute('aria-hidden')).toBe('true');
@@ -398,7 +399,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 
 it('puts Reject beside Approve as the other drawers do: a secondary button, no red, no spacer between', async () => {
 	const lease: HostAccessScript = {
-		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
+		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'capability',
 		script_name: 'task.py', script_path: '/workspace/task.py', rules_hash: 'rules-1', saved_items: [],
 		trigger: { cadence_seconds: 600 }, purpose: 'Check the result',
@@ -432,7 +433,7 @@ it('says when a script runs in plain words', () => {
 
 it('shows a script chip status as text, not a pill', async () => {
 	const request: HostAccessScript = {
-		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
+		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'capability',
 		script_name: 'task.py', script_path: '/workspace/task.py', rules_hash: 'rules-1', saved_items: [],
 		trigger: { cadence_seconds: 600 }, purpose: 'Check the result',
@@ -458,7 +459,7 @@ it('shows a script chip status as text, not a pill', async () => {
 
 it('keeps a submitted script decision visible on the closed chip', async () => {
 	const request: HostAccessScript = {
-		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
+		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'capability',
 		script_name: 'task.py', script_path: '/workspace/task.py', rules_hash: 'rules-1', saved_items: [],
 		trigger: { cadence_seconds: 600 }, purpose: 'Check the result',

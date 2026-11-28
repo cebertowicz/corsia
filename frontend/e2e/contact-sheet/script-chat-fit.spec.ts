@@ -41,6 +41,7 @@ test('long chat fits and refits; fallback names fit at phone width', async ({ pa
   const name = caption.locator('.chat-name');
   const full = await caption.getAttribute('title');
   expect(full).toBeTruthy();
+  expect(await shown.locator('.explainer').textContent()).toBe(`Each time it runs, it acts as the agent in the chat “${full}”, where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.`);
   // The action fits after the drawer is mounted and ResizeObserver delivers its first measurement.
   await expect(name).toHaveText(/^Northwind(?: \S+)*…matching$/);
   expect(await caption.locator('.sr-only').textContent()).toBe(`Set up in the chat “${full}”`);

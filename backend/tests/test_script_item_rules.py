@@ -78,6 +78,20 @@ def _loaded(pending) -> dict:  # noqa: F811
     return next(row for row in script_decisions.pending(pending["user"], None) if row["id"] == pending["id"])
 
 
+@pytest.mark.parametrize("title", ["Release checks", "", None])
+def test_script_chat_matches_its_trigger_writer(pending, title):
+    _rule(pending["id"])
+    db = get_db()
+    try:
+        db.execute("UPDATE threads SET title=? WHERE id=?", (title, OWNER))
+        db.commit()
+    finally:
+        db.close()
+    loaded = _loaded(pending)
+    assert loaded["script_chat"] == (title or None)
+    assert loaded["script_chat"] == (loaded["rules"][0]["written_by"] or None)
+
+
 def test_a_rule_on_a_pending_script_is_accepted_and_starts_no_run(pending):
     rule = _rule(pending["id"])
     assert rule["script_id"] == pending["id"]

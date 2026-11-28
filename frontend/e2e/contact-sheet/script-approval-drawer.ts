@@ -101,12 +101,12 @@ const STATES: Record<string, State> = {
 export const states = Object.keys(STATES);
 export const scrollAnchor = '.pending-drawer .decision-body';
 
-function request(threadId: string, { script, rules, items, cadence_seconds, purpose, user_request, reviewer_reason }: State): HostAccessScript {
+function request(threadId: string, { title, script, rules, items, cadence_seconds, purpose, user_request, reviewer_reason }: State): HostAccessScript {
   const name = script ?? 'weather_report.py';
   return {
     id: `script-${threadId}`, kind: 'script', state: 'awaiting_user', thread_id: threadId, root_thread_id: threadId,
     application_hash: 'a'.repeat(64), decision_capability: 'decision-contact-sheet', rules_hash: 'rules-contact-sheet',
-    saved_items: items, rules, script_name: name, script_path: `/workspace/scripts/${name}`,
+    saved_items: items, rules, script_name: name, script_path: `/workspace/scripts/${name}`, script_chat: title,
     trigger: { cadence_seconds: cadence_seconds ?? null }, purpose, user_request, reviewer_reason,
     created_at: '2026-07-18T16:00:00.000Z', updated_at: '2026-07-18T16:00:00.000Z',
   } as HostAccessScript;

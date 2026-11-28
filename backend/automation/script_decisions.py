@@ -33,7 +33,7 @@ def _public(row, rules: list[tuple[tuple[str, str], dict | None]]) -> dict:
     return {
         "id": row["id"], "kind": "script", "state": "awaiting_user", "thread_id": row["thread_id"],
         "root_thread_id": row["thread_id"], "application_hash": auth["application_hash"],
-        "script_name": Path(row["script_path"]).name, "script_path": row["script_path"],
+        "script_name": Path(row["script_path"]).name, "script_path": row["script_path"], "script_chat": row["script_chat"],
         "trigger": auth["trigger"], "purpose": auth["purpose"],
         "user_request": auth["user_request"], "reviewer_reason": auth["review"]["reason"],
         "created_at": row["created_at"], "updated_at": row["updated_at"],
@@ -46,7 +46,8 @@ def pending(user_id: str, thread_id: str | None) -> list[dict]:
     db = get_db()
     try:
         rows = db.execute(
-            "SELECT s.* FROM automation_schedules s JOIN threads t ON t.id=s.thread_id "
+            "SELECT s.*, CASE WHEN trim(t.title)='' THEN NULL ELSE t.title END AS script_chat "
+            "FROM automation_schedules s JOIN threads t ON t.id=s.thread_id "
             "WHERE t.user_id=? AND s.kind='script' AND s.state='paused' "
             "AND json_extract(s.payload_json, '$.authentication.state')='pending' "
             "ORDER BY s.created_at,s.id",

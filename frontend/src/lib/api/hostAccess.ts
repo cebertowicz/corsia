@@ -91,6 +91,7 @@ export interface HostAccessScript {
 	application_hash: string;
 	script_name: string;
 	script_path: string;
+	script_chat: string | null;
 	trigger: { cadence_seconds: number | null };
 	purpose: string;
 	user_request: string;
