@@ -136,7 +136,7 @@ def test_rerun_refused_before_it_runs_writes_the_held_back_notice(isolated_db):
     rerun = _finish(db, error=_error()).successor
     assert _error_notices(db) == []
     assert PREFIX + 't1' in _fail_rerun_write(db, rerun)
-    assert _error_notices(db) == [('overflow-unanswered:t1', 'cc_error', 'unknown')]
+    assert _error_notices(db) == [('login-race-unanswered:t1', 'cc_error', 'unknown')]
 
 
 def test_login_race_rerun_refused_for_size_is_not_rerun_again(isolated_db):

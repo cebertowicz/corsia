@@ -159,6 +159,12 @@ describe('PlanDrawerControl attention-item click', () => {
 		const body = document.querySelector('[data-adaptive-drawer] .drawer-plan')!;
 		expect(body.textContent).not.toContain('1 left');
 		expect([...body.querySelectorAll('button')].some((button) => button.textContent?.trim() === 'Pause')).toBe(false);
+		// Pause sits opposite Done, so it takes Done's text size; jsdom applies no component CSS, so read the rules.
+		expect(head.querySelector('.plan-head-controls.drawer-lead-size')).not.toBeNull();
+		const headCss = readFileSync(resolve(__dirname, '../components/plans/PlanHeadControls.svelte'), 'utf8');
+		const drawerCss = readFileSync(resolve(__dirname, '../components/ui/AdaptiveDrawer.svelte'), 'utf8');
+		expect(headCss).toMatch(/\.plan-head-controls\.drawer-lead-size :global\(\.btn\.ghost\) \{ font-size: var\(--text-subhead\); \}/);
+		expect(drawerCss).toMatch(/\.drawer-done \{[^}]*font-size: var\(--text-subhead\)/);
 	});
 
 	it('on a cold thread, opens the drawer at once and focuses the row once the plan arrives after the click', async () => {
