@@ -46,6 +46,61 @@ async def test_idle_reap_failure_retains_capacity_and_shutdown_retries(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_idle_reap_failure_is_reported_once(monkeypatch, caplog):
+    pool = agent_pool.AgentPool(limit=1, idle_seconds=0.02)
+    monkeypatch.setattr(worker_wait_timing, "record_worker_wait", lambda *_: None)
+    original = pool._reap
+    failed = asyncio.Event()
+
+    async def fail_once(worker):
+        monkeypatch.setattr(pool, "_reap", original)
+        failed.set()
+        raise RuntimeError("reap failed")
+
+    monkeypatch.setattr(pool, "_reap", fail_once)
+    try:
+        with caplog.at_level(logging.ERROR, logger=agent_pool.__name__):
+            await pool.call("fixture.echo", "ok", agent_id="a", thread_id="t",
+                            queue_timeout=1, execution_timeout=1)
+            await asyncio.wait_for(failed.wait(), 1)
+            await asyncio.sleep(.01)
+            assert len([r for r in caplog.records if "failed" in r.message.lower()]) == 1
+    finally:
+        await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_tracked_reap_failure_is_reported_once(monkeypatch, caplog):
+    pool = agent_pool.AgentPool(limit=1, idle_seconds=10)
+    monkeypatch.setattr(worker_wait_timing, "record_worker_wait", lambda *_: None)
+    await pool.call("fixture.echo", "ok", agent_id="a", thread_id="t",
+                    queue_timeout=1, execution_timeout=1)
+    original = pool._reap
+    failed = asyncio.Event()
+
+    async def fail_once(worker):
+        monkeypatch.setattr(pool, "_reap", original)
+        failed.set()
+        raise RuntimeError("reap failed")
+
+    monkeypatch.setattr(pool, "_reap", fail_once)
+    try:
+        with caplog.at_level(logging.ERROR, logger=agent_pool.__name__):
+            call = asyncio.create_task(pool.call("fixture.echo", {"_test_delay": 10},
+                                                 agent_id="a", thread_id="t",
+                                                 queue_timeout=1, execution_timeout=20))
+            await asyncio.sleep(.05)
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+            await asyncio.wait_for(failed.wait(), 1)
+            await asyncio.sleep(.01)
+            assert len([r for r in caplog.records if "failed" in r.message.lower()]) == 1
+    finally:
+        await pool.close()
+
+
+@pytest.mark.asyncio
 async def test_cancelled_reap_waiter_does_not_cancel_cleanup(monkeypatch):
     pool = agent_pool.AgentPool(limit=1, idle_seconds=10)
     monkeypatch.setattr(worker_wait_timing, "record_worker_wait", lambda *_: None)

@@ -1,4 +1,4 @@
-"""Private subprocess entry point for the fixture-only agent pool."""
+"""Private subprocess entry point for the agent pool."""
 from __future__ import annotations
 
 import json
@@ -8,8 +8,8 @@ import struct
 import sys
 import time
 
-# Fixture-only protocol: cap memory at 1 MiB per frame; larger calls fail explicitly.
-# Future operations must size their payloads before using this boundary.
+# 1 MiB follows the default connector request-body limit in events.connectors.receiver.
+# This fixture-only bound is provisional until real worker payloads are measured.
 MAX_FRAME = 1024 * 1024
 
 
@@ -21,7 +21,7 @@ def lower_priority() -> str:
             if not kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x00004000):
                 raise OSError("SetPriorityClass failed")
         else:
-            # Nice 10 makes workers lower priority than normally scheduled apps.
+            # 10 is the conventional nice(1) increment for lower-priority work.
             os.nice(10)
         return "lowered"
     except OSError as exc:
@@ -72,7 +72,8 @@ def main() -> None:
             identity = message.get("identity")
             if not isinstance(identity, dict) or not all(isinstance(identity.get(k), str) and identity[k] for k in ("call_id", "agent_id", "thread_id")):
                 raise ValueError("invalid identity")
-            if message.get("operation") != "fixture.echo":
+            operation = message.get("operation")
+            if operation not in ("fixture.echo", "search_history"):
                 raise ValueError("unknown operation")
             payload = message.get("payload")
             if os.environ.get("CORSIA_TEST_MODE") == "1" and isinstance(payload, dict):
@@ -80,6 +81,10 @@ def main() -> None:
                     os._exit(7)
                 if payload.get("_test_delay"):
                     time.sleep(float(payload["_test_delay"]))
+            if operation == "search_history":
+                from infra.agent_pool_search import search
+
+                payload = search(payload)
             write_frame(sys.stdout.buffer, {"version": 1, "type": "result", "identity": identity, "payload": payload})
             # Wait for the next frame; the parent owns idle expiry.
     except (EOFError, OSError, ValueError, TypeError) as exc:
