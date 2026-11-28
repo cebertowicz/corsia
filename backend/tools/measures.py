@@ -66,10 +66,16 @@ def _kpi_summary(result: dict[str, Any]) -> list[dict[str, Any]]:
             for item in result["kpis"]]
 
 
+def _own_kpis_read(user_id: str, thread_id: str, grain) -> list[dict[str, Any]]:
+    """The read and its trim. The bulk lane here and a helper process both run this."""
+    from api.measurement_agent_kpis import read_own
+
+    return _kpi_summary(read_own(user_id, thread_id, grain))
+
+
 async def _own_kpis(user_id: str, thread_id: str) -> list[dict[str, Any]] | str:
     from fastapi import HTTPException
 
-    from api.measurement_agent_kpis import read_own
     from api.measurement_scope import resolve_grain
 
     try:
@@ -79,7 +85,7 @@ async def _own_kpis(user_id: str, thread_id: str) -> list[dict[str, Any]] | str:
         pooled = await _own_kpis_in_helper(user_id, thread_id, grain)
         if pooled is not None:
             return pooled
-        return _kpi_summary(await run_bulk(read_own, user_id, thread_id, grain))
+        return await run_bulk(_own_kpis_read, user_id, thread_id, grain)
     except HTTPException as exc:
         return f"Error: {exc.detail}"
 
@@ -104,16 +110,15 @@ async def _own_kpis_in_helper(user_id: str, thread_id: str, grain) -> list[dict[
 
 
 def own_kpis_in_worker(payload: dict[str, Any]) -> dict[str, Any]:
-    """Helper side of :func:`_own_kpis_in_helper`: ``read_own`` and the same trim."""
+    """Helper side of :func:`_own_kpis_in_helper`: the same :func:`_own_kpis_read`."""
     from fastapi import HTTPException
 
-    from api.measurement_agent_kpis import read_own
     from core.measurement_scope import Grain
 
     grain = Grain(**{key: tuple(value) if isinstance(value, list) else value
                      for key, value in payload["grain"].items()})
     try:
-        return {"ok": _kpi_summary(read_own(payload["user_id"], payload["thread_id"], grain))}
+        return {"ok": _own_kpis_read(payload["user_id"], payload["thread_id"], grain)}
     except HTTPException as exc:
         return {"http_error": {"status_code": exc.status_code, "detail": exc.detail}}
 

@@ -79,4 +79,4 @@ def run(operation: str, payload: Any) -> dict[str, Any]:
         _bind_target(payload)
         return _OPERATIONS[operation](payload)
     except Exception as exc:  # the server runs its own path and reports there
-        return {"fallback": f"{type(exc).__name__}: {str(exc)[:256]}"}
+        return {"fallback": f"{type(exc).__name__}: {exc}"}

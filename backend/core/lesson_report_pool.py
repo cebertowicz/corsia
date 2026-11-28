@@ -11,35 +11,25 @@ import time
 from typing import Any
 
 
-def report_in_worker(payload: dict[str, Any]) -> dict[str, Any]:
-    """Helper side: every report stage in order, with the server path's stage names."""
-    from core.lesson_report_access import (
-        _collection_counts, collect_corrections, collect_for_identity, render_collection,
-    )
-    from core.lesson_report_phases import PhaseTimes
-    from core.lesson_report_projects import attach_project_ids
-    from core.lesson_report_sources import current_sources
+async def _inline(fn, /, *args, **kwargs):
+    return fn(*args, **kwargs)
 
-    workspace = Path(payload["report_workspace"])
-    arguments = payload["arguments"]
+
+def report_in_worker(payload: dict[str, Any]) -> dict[str, Any]:
+    """Helper side: the server's own ``run_report_stages``, with each stage run inline."""
+    from core.lesson_report_access import _collection_counts, run_report_stages
+    from core.lesson_report_phases import PhaseTimes
+
+    kwargs = {**payload["arguments"], "workspace": Path(payload["report_workspace"])}
     phases = PhaseTimes()
-    collection = None
+    collected: list = []
     try:
-        with phases.phase("collect"):
-            collection = collect_for_identity(workspace=workspace, phases=phases, **arguments)
-        with phases.phase("sources"):
-            resolved = current_sources(workspace, collection.inputs)
-        with phases.phase("correction_join"):
-            collection = collect_corrections(collection, resolved[0])
-        with phases.phase("render"):
-            result = render_collection(collection, workspace, resolved)
-        with phases.phase("project_ids"):
-            result = attach_project_ids(result, collection.scope.user_id)
+        result = asyncio.run(run_report_stages(kwargs, phases, collected, run_db=_inline, run_cpu=_inline))
     except (ValueError, PermissionError) as exc:
         kind = "PermissionError" if isinstance(exc, PermissionError) else "ValueError"
         return {"refused": {"type": kind, "message": str(exc)},
-                "counts": _collection_counts(collection), "stages": dict(phases)}
-    return {"ok": {"result": result, "counts": _collection_counts(collection), "stages": dict(phases)}}
+                "counts": _collection_counts(collected[-1] if collected else None), "stages": dict(phases)}
+    return {"ok": {"result": result, "counts": _collection_counts(collected[-1]), "stages": dict(phases)}}
 
 
 async def report_for_tool(**kwargs: Any) -> dict[str, Any]:

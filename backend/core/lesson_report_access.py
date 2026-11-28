@@ -184,25 +184,35 @@ def _log_call(kwargs: dict[str, Any], phases: dict[str, float], outcome: str, se
     logger.info("lesson_report_call {}", json.dumps(payload, separators=(",", ":"), default=str))
 
 
+async def run_report_stages(kwargs: dict[str, Any], phases: PhaseTimes, collected: list[ReportCollection], *,
+                            run_db=None, run_cpu=None,
+                            cancellation_event: Event | None = None) -> dict[str, Any]:
+    """The report's stages in order. The server and a helper process both run this;
+    only the executors differ (default: the bulk lane and the default executor).
+    Each collection is appended to ``collected`` for the call log."""
+    run_db, run_cpu = run_db or run_bulk, run_cpu or run_off_db
+    workspace = kwargs["workspace"]
+    with phases.phase("collect"):
+        collected.append(await run_db(collect_for_identity, cancellation_event=cancellation_event,
+                                      phases=phases, **kwargs))
+    with phases.phase("sources"):
+        resolved = await run_cpu(current_sources, workspace, collected[-1].inputs)
+    with phases.phase("correction_join"):
+        collected.append(await run_db(collect_corrections, collected[-1], resolved[0], cancellation_event))
+    with phases.phase("render"):
+        result = await run_cpu(render_collection, collected[-1], workspace, resolved)
+    with phases.phase("project_ids"):
+        return await run_db(attach_project_ids, result, collected[-1].scope.user_id, cancellation_event)
+
+
 async def report_for_identity(*, cancellation_event: Event | None = None, **kwargs: Any) -> dict[str, Any]:
     """Run the read-only snapshot and immutable render phases on their owners."""
-    workspace = kwargs["workspace"]
     started = time.perf_counter()
     phases = PhaseTimes()
-    collection: ReportCollection | None = None
+    collected: list[ReportCollection] = []
     outcome = "error"
     try:
-        with phases.phase("collect"):
-            collection = await run_bulk(collect_for_identity, cancellation_event=cancellation_event,
-                                        phases=phases, **kwargs)
-        with phases.phase("sources"):
-            resolved = await run_off_db(current_sources, workspace, collection.inputs)
-        with phases.phase("correction_join"):
-            collection = await run_bulk(collect_corrections, collection, resolved[0], cancellation_event)
-        with phases.phase("render"):
-            result = await run_off_db(render_collection, collection, workspace, resolved)
-        with phases.phase("project_ids"):
-            result = await run_bulk(attach_project_ids, result, collection.scope.user_id, cancellation_event)
+        result = await run_report_stages(kwargs, phases, collected, cancellation_event=cancellation_event)
         outcome = "ok"
         return result
     except (LessonReportCollectionCancelled, asyncio.CancelledError):
@@ -212,4 +222,4 @@ async def report_for_identity(*, cancellation_event: Event | None = None, **kwar
         outcome = "refused"
         raise
     finally:
-        _log_call(kwargs, phases, outcome, time.perf_counter() - started, collection)
+        _log_call(kwargs, phases, outcome, time.perf_counter() - started, collected[-1] if collected else None)

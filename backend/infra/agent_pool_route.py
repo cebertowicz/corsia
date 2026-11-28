@@ -16,9 +16,9 @@ from infra import agent_pool
 
 FALLBACK = object()
 
-# Shared with SearchHistory: the design's two helpers on eight cores
-# (agent-work processes design, worker pool). One limit for every caller, since
-# the pool refuses a second start with a different limit.
+# Basis: the bulk lane's worker count (infra.db_async, _lane_workers(2)), the lane
+# these reads ran on, so the pool never runs more of them at once than that lane did.
+# SearchHistory shares it, since the pool refuses a second start with another limit.
 POOL_LIMIT = 2
 
 _use_pool = False
@@ -81,7 +81,7 @@ async def call(operation: str, payload: dict[str, Any], *, agent_id: str, thread
         return FALLBACK
     except (agent_pool.PoolError, OSError, ValueError) as exc:
         log.warning("Agent pool %s failed; running on the server: %s: %s",
-                    operation, type(exc).__name__, str(exc)[:512])
+                    operation, type(exc).__name__, exc)
         return FALLBACK
     if not isinstance(answer, dict):
         log.warning("Agent pool %s returned an invalid answer; running on the server", operation)
