@@ -8,14 +8,15 @@ import struct
 import sys
 import time
 
-# Fixture-only protocol: cap memory at 1 MiB per frame; larger calls fail explicitly.
-# Future operations must size their payloads before using this boundary.
+# 1 MiB follows the default connector request-body limit in events.connectors.receiver.
+# This fixture-only bound is provisional until real worker payloads are measured.
 MAX_FRAME = 1024 * 1024
 
 # Operation -> "module:function" taking the payload and returning the result payload.
 # Handlers import lazily, so their imports run after the priority change.
 OPERATIONS = {
     "fixture.echo": None,
+    "search_history": "infra.agent_pool_search:search",
     "continuation.read": "automation.continuation.helper_child:handle",
 }
 
@@ -37,7 +38,7 @@ def lower_priority() -> str:
             if not kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x00004000):
                 raise OSError("SetPriorityClass failed")
         else:
-            # Nice 10 makes workers lower priority than normally scheduled apps.
+            # 10 is the conventional nice(1) increment for lower-priority work.
             os.nice(10)
         return "lowered"
     except OSError as exc:

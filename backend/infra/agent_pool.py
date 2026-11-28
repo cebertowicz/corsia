@@ -2,19 +2,18 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
-from enum import Enum, auto
 import json
 import logging
 import os
-from pathlib import Path
 import struct
 import sys
 import time
 import uuid
 
 from infra.agent_pool_child import MAX_FRAME, OPERATIONS
-from infra.agent_pool_diagnostics import capture_stderr
+from infra.agent_pool_diagnostics import capture_stderr, worker_error_detail
+from infra.agent_pool_worker import (Worker, WorkerState, encode_frame as _encode, running_loop,
+                                     worker_environment as _environment)
 
 
 class PoolError(RuntimeError):
@@ -30,33 +29,10 @@ class WorkerFailed(PoolError):
 
 
 def core_ceiling() -> int:
-    # A quarter of cores gives the design's two on eight; the cap gives six on 32.
-    # Two broad-import fixtures used ~500 MiB USS, not a production memory bound.
+    # The design calls for two workers on eight cores: one quarter of cores.
+    # Six broad-import workers at about 250 MiB USS each reserve about 1.5 GiB;
+    # this cap is provisional until the real operations' memory is measured.
     return max(1, min(6, (os.cpu_count() or 1) // 4))
-
-
-def _environment() -> dict[str, str]:
-    # An allowlist prevents both known and newly named bearer credentials crossing.
-    # The runtime roots are paths, not credentials; with HOME they let a DB-backed
-    # operation resolve the same state the server did (it still checks the file).
-    allowed = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL",
-               "HOME", "CORSIA_WORKSPACE", "CORSIA_STATE_DIR")
-    env = {key: os.environ[key] for key in allowed if key in os.environ}
-    env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
-    env["PYTHONUNBUFFERED"] = "1"
-    if os.environ.get("CORSIA_TEST_MODE") == "1":
-        env["CORSIA_TEST_MODE"] = "1"
-    return env
-
-
-def _encode(value: dict) -> bytes:
-    try:
-        data = json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
-    except (TypeError, ValueError) as exc:
-        raise ValueError("payload must be JSON") from exc
-    if not data or len(data) > MAX_FRAME:
-        raise ValueError("invalid frame size")
-    return struct.pack("!I", len(data)) + data
 
 
 async def _read_frame(stream: asyncio.StreamReader) -> dict:
@@ -72,33 +48,11 @@ async def _read_frame(stream: asyncio.StreamReader) -> dict:
         raise WorkerFailed("worker exited or sent malformed frame") from exc
 
 
-class WorkerState(Enum):
-    STARTING = auto()
-    BUSY = auto()
-    IDLE = auto()
-    REAPING = auto()
-    REAP_FAILED = auto()
-
-
-@dataclass
-class Worker:
-    # STARTING -> BUSY -> IDLE -> BUSY; any live state -> REAPING.
-    # A failed reap retains capacity as REAP_FAILED; shutdown can retry it.
-    proc: asyncio.subprocess.Process
-    state: WorkerState = WorkerState.STARTING
-    io: asyncio.Task | None = None
-    timer: asyncio.Task | None = None
-    reaper: asyncio.Task | None = None
-    stderr: asyncio.Task | None = None
-    diagnostic: str = ""
-    error_detail: str = ""
-    error_reported: asyncio.Event = field(default_factory=asyncio.Event)
-
-
 class AgentPool:
-    # A short idle window limits retained memory; if too short, later calls respawn.
-    # Three 0.2s grace windows fit within the 2s shutdown budget; if too short,
-    # termination escalates and unfinished cleanup is reported rather than forgotten.
+    # A 1s idle window trades roughly 66ms cold vs 12ms warm calls against
+    # retained USS; the first caller must rederive it from measured call spacing.
+    # 0.2s grace and 2s shutdown are provisional until real call cancellation and
+    # application shutdown budgets are measured; failures retain ownership.
     def __init__(self, *, limit: int | None = None, idle_seconds: float = 1, cancel_grace: float = 0.2, shutdown_timeout: float = 2):
         ceiling = core_ceiling()
         if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= ceiling):
@@ -114,11 +68,7 @@ class AgentPool:
         self._pending_cleanup: set[asyncio.Task] = set()
         self._reserved = 0
         self._closed = False
-        # Workers are bound to the loop that spawns them; reaping needs that loop.
-        try:
-            self._loop = asyncio.get_running_loop()
-        except RuntimeError:
-            self._loop = None
+        self._loop = running_loop()  # workers are reaped on the loop that spawned them
 
     def _register(self, proc) -> Worker:
         worker = Worker(proc)
@@ -126,7 +76,7 @@ class AgentPool:
         worker.stderr = asyncio.create_task(capture_stderr(worker))
         return worker
 
-    async def _acquire(self):
+    async def _acquire(self, *, wait_on_abandon=False):
         async with self._condition:
             while True:
                 if self._closed:
@@ -139,7 +89,7 @@ class AgentPool:
                             worker.state = WorkerState.BUSY
                             return worker
                         worker.state = WorkerState.REAPING
-                        self._track_cleanup(self._discard(worker))
+                        self._track_cleanup(self._discard(worker), reported=True)
                 if len(self._workers) + self._reserved < self.limit:
                     self._reserved += 1
                     break
@@ -150,8 +100,16 @@ class AgentPool:
         ))
         try:
             proc = await asyncio.shield(spawn)
+        except OSError as exc:
+            async with self._condition:
+                self._reserved -= 1
+                self._condition.notify_all()
+            raise WorkerFailed(f"worker spawn failed: {exc}") from exc
         except BaseException:
-            self._track_cleanup(self._finish_abandoned_spawn(spawn))
+            if wait_on_abandon:
+                await self._wait_cleanup(self._finish_abandoned_spawn(spawn))
+            else:
+                self._track_cleanup(self._finish_abandoned_spawn(spawn))
             raise
         self._reserved -= 1
         worker = self._register(proc)
@@ -168,35 +126,57 @@ class AgentPool:
             worker.state = WorkerState.BUSY
             return worker
         except asyncio.CancelledError as exc:
-            self._track_cleanup(self._discard(worker))
+            if wait_on_abandon:
+                await self._wait_cleanup(self._discard(worker))
+            else:
+                self._track_cleanup(self._discard(worker), reported=True)
             task = asyncio.current_task()
             if self._closed and task is not None and not task.cancelling():
                 raise PoolClosed("pool closed during startup") from exc
             raise
         except WorkerFailed as exc:
             try:
-                detail = await self._worker_error(worker, exc)
-                raise detail from exc
+                detail = await worker_error_detail(worker)
+                raise WorkerFailed(f"{exc}: {detail}" if detail else str(exc)) from exc
             finally:
-                self._track_cleanup(self._discard(worker))
+                self._track_cleanup(self._discard(worker), reported=True)
         except BaseException:
-            self._track_cleanup(self._discard(worker))
+            self._track_cleanup(self._discard(worker), reported=True)
             raise
 
-    def _track_cleanup(self, coro):
+    def _track_cleanup(self, coro, *, reported=False):
         task = asyncio.create_task(coro)
         self._pending_cleanup.add(task)
         def finished(done):
             self._pending_cleanup.discard(done)
-            if not done.cancelled() and (error := done.exception()) is not None:
+            if not done.cancelled() and (error := done.exception()) is not None and not reported:
                 logging.getLogger(__name__).error("Worker cleanup failed: %s", type(error).__name__)
         task.add_done_callback(finished)
+
+    async def _wait_cleanup(self, coro):
+        """Keep cleanup owned even if the caller is cancelled again while reaping."""
+        task = asyncio.create_task(coro)
+        interrupted = False
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                interrupted = True
+        result = task.result()
+        if interrupted:
+            raise asyncio.CancelledError
+        return result
 
     async def _finish_abandoned_spawn(self, spawn):
         try:
             proc = await spawn
             worker = self._register(proc)
-            await self._discard(worker)
+            try:
+                await self._discard(worker)
+            except Exception:
+                # Only the reaper's recorded failure is handled here.
+                if worker.state is not WorkerState.REAP_FAILED:
+                    raise
         finally:
             async with self._condition:
                 self._reserved -= 1
@@ -211,20 +191,6 @@ class AgentPool:
             return await worker.io
         finally:
             worker.io = None
-
-    async def _worker_error(self, worker, exc):
-        # A failed protocol exchange may precede the child's exit; never wait
-        # indefinitely for its diagnostic, and keep draining in the background.
-        signal = asyncio.create_task(worker.error_reported.wait())
-        try:
-            # Also finish on EOF; bound the wait if a malformed child stays alive.
-            await asyncio.wait((signal, worker.stderr), timeout=0.1,
-                               return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            signal.cancel()
-            await asyncio.gather(signal, return_exceptions=True)
-        detail = worker.error_detail or worker.diagnostic
-        return WorkerFailed(f"{exc}: {detail}" if detail else str(exc))
 
     async def _discard(self, worker):
         if worker.proc not in self._workers:
@@ -251,8 +217,10 @@ class AgentPool:
             await self._discard(worker)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
-            logging.getLogger(__name__).error("Worker idle cleanup failed: %s", type(exc).__name__)
+        except Exception:
+            # Only the reaper's recorded failure is handled here.
+            if worker.state is not WorkerState.REAP_FAILED:
+                raise
 
     async def _reap(self, worker):
         proc = worker.proc
@@ -304,23 +272,22 @@ class AgentPool:
 
     async def call(self, operation: str, payload, *, agent_id: str, thread_id: str,
                    queue_timeout: float, execution_timeout: float, idle_seconds: float | None = None):
-        # idle_seconds lets a periodic caller keep its worker past its own interval,
-        # so one worker serves consecutive calls instead of re-importing each time.
+        # idle_seconds keeps a periodic caller's worker past its interval, so it is reused.
         if operation not in OPERATIONS:
             raise ValueError("unknown operation")
         if idle_seconds is not None and not idle_seconds > 0:
             raise ValueError("invalid lifecycle duration")
         if not all(isinstance(v, str) and v for v in (agent_id, thread_id)):
             raise ValueError("identity required")
-        if queue_timeout <= 0 or execution_timeout <= 0:
-            raise ValueError("deadlines must be positive")
+        if any(value is not None and value <= 0 for value in (queue_timeout, execution_timeout)):
+            raise ValueError("deadlines must be positive or None")
         identity = {"call_id": uuid.uuid4().hex, "agent_id": agent_id, "thread_id": thread_id}
         frame = _encode({"version": 1, "type": "call", "identity": identity, "operation": operation, "payload": payload})
         from infra.worker_wait_timing import record_worker_wait
         started = time.monotonic()
         try:
             async with asyncio.timeout(queue_timeout):
-                worker = await self._acquire()
+                worker = await self._acquire(wait_on_abandon=operation == "search_history")
         except asyncio.CancelledError:
             record_worker_wait(time.monotonic() - started, "cancelled")
             raise
@@ -330,7 +297,9 @@ class AgentPool:
         except BaseException:
             record_worker_wait(time.monotonic() - started, "failed")
             raise
-        record_worker_wait(time.monotonic() - started, "assigned")
+        queue_seconds = time.monotonic() - started
+        record_worker_wait(queue_seconds, "assigned")
+        execution_started = time.monotonic()
         proc = worker.proc
         reusable = False
         try:
@@ -345,13 +314,19 @@ class AgentPool:
             reusable = True
             return value
         except (WorkerFailed, BrokenPipeError, ConnectionError) as exc:
-            raise await self._worker_error(worker, exc) from exc
+            detail = await worker_error_detail(worker)
+            raise WorkerFailed(f"{exc}: {detail}" if detail else str(exc)) from exc
         except asyncio.CancelledError as exc:
             task = asyncio.current_task()
             if self._closed and task is not None and not task.cancelling():
                 raise WorkerFailed("pool closed during call") from exc
             raise
         finally:
+            if operation == "search_history":
+                logging.getLogger(__name__).info(
+                    "SearchHistory pool queue_ms=%.3f execution_ms=%.3f",
+                    queue_seconds * 1000, (time.monotonic() - execution_started) * 1000,
+                )
             try:
                 async with self._condition:
                     if reusable and proc.returncode is None and not self._closed:
@@ -361,9 +336,12 @@ class AgentPool:
                     else:
                         reusable = False
                 if not reusable:
-                    self._track_cleanup(self._discard(worker))
+                    if operation == "search_history":
+                        await self._wait_cleanup(self._discard(worker))
+                    else:
+                        self._track_cleanup(self._discard(worker), reported=True)
             except BaseException:
-                self._track_cleanup(self._discard(worker))
+                self._track_cleanup(self._discard(worker), reported=True)
                 raise
 
     async def close(self):
@@ -390,24 +368,19 @@ _pool: AgentPool | None = None
 
 
 def current() -> AgentPool | None:
-    """Return the running pool, or None when none is started, it is shutting down,
-    or it belongs to another event loop (its workers could not be reaped there)."""
+    """The started pool on this event loop; None if unstarted, closing or another loop's."""
     pool = _pool
-    if pool is None or pool._closed:
-        return None
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    return pool if pool._loop is None or pool._loop is loop else None
+    return pool if pool and not pool._closed and pool._loop in (None, running_loop()) else None
 
 
-def start() -> AgentPool:
+def start(*, limit: int | None = None) -> AgentPool:
     global _pool
     if _pool is None:
-        _pool = AgentPool()
+        _pool = AgentPool(limit=limit)
     elif _pool._closed:
         raise PoolClosed("previous pool has not completed shutdown")
+    elif limit is not None and _pool.limit != limit:
+        raise PoolError("existing pool has a different concurrency limit")
     return _pool
 
 

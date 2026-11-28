@@ -1,40 +1,32 @@
 """Best-effort, aggregated worker queue wait telemetry.
 
-Call record_worker_wait on the service event loop. No task or database is opened
-until the first enabled recording. Call shutdown() before closing analytics at
-service shutdown; abrupt termination or a failed write can lose pending data.
+Call record_worker_wait on the service event loop. Request timing owns the
+periodic flush and retention; abrupt termination or a failed write can lose data.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from infra.product_events import analytics_disabled
 from infra.request_timing import Aggregate
 
 log = logging.getLogger(__name__)
 _OUTCOMES = frozenset({"assigned", "cancelled", "timed_out", "failed"})
-_FLUSH_SECONDS = 60
-# Retain the boundary day and newer; pruning occurs on enabled flushes.
+# Retain the boundary day and newer; request timing prunes nightly.
 RETENTION_DAYS = 90
 _MAX_PENDING_KEYS = 128
 _pending: dict[tuple[str, str], Aggregate] = {}
-_task: asyncio.Task | None = None
-_stop: asyncio.Event | None = None
-_flush_lock: asyncio.Lock | None = None
 flush_failures = 0
 
 
 def record_worker_wait(wait_seconds: float, outcome: str) -> None:
     """Record one completed wait; this synchronous function must run on the event loop."""
-    global _task, _stop, _flush_lock
     if outcome not in _OUTCOMES or not math.isfinite(wait_seconds):
         raise ValueError("invalid worker wait outcome or duration")
     if analytics_disabled():
         return
-    loop = asyncio.get_running_loop()
     key = (datetime.now(UTC).date().isoformat(), outcome)
     if key not in _pending:
         if len(_pending) >= _MAX_PENDING_KEYS:
@@ -43,10 +35,6 @@ def record_worker_wait(wait_seconds: float, outcome: str) -> None:
             log.warning("worker wait telemetry dropped an old pending aggregate")
         _pending[key] = Aggregate()
     _pending[key].add(max(0.0, wait_seconds * 1_000))
-    if _task is None or _task.done():
-        _stop = asyncio.Event()
-        _flush_lock = asyncio.Lock()
-        _task = loop.create_task(_flush_loop(_stop), name="worker-wait-timing-flush")
 
 
 def _write_batch(batch: dict[tuple[str, str], Aggregate]) -> None:
@@ -69,49 +57,24 @@ def _write_batch(batch: dict[tuple[str, str], Aggregate]) -> None:
                 "buckets = list_transform(list_zip(worker_wait_daily.buckets, excluded.buckets), "
                 "bucket -> bucket[1] + bucket[2])", params,
             )
-        cutoff = (datetime.now(UTC) - timedelta(days=RETENTION_DAYS)).date()
-        cur.execute("DELETE FROM worker_wait_daily WHERE day < ?", (cutoff,))
         cur.sql("COMMIT")
     finally:
         cur.close()
 
 
-async def flush_pending() -> None:
-    """Write a bounded batch off-loop; on failure log and drop it, as for HTTP timings."""
-    global _pending, flush_failures
-    if _flush_lock is None:
+def _swap_pending() -> dict[tuple[str, str], Aggregate]:
+    global _pending
+    batch, _pending = _pending, {}
+    return batch
+
+
+def write_pending(batch: dict[tuple[str, str], Aggregate]) -> None:
+    """Write one batch off-loop, reporting and dropping failures."""
+    global flush_failures
+    if not batch:
         return
-    async with _flush_lock:
-        batch, _pending = _pending, {}
-        if analytics_disabled() or not batch:
-            return
-        try:
-            await asyncio.to_thread(_write_batch, batch)
-        except Exception as error:
-            flush_failures += 1
-            log.warning("worker wait timing flush failed; dropped %d aggregates: %s", len(batch), error)
-
-
-async def _flush_loop(stop: asyncio.Event) -> None:
-    while True:
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=_FLUSH_SECONDS)
-        except TimeoutError:
-            await flush_pending()
-        else:
-            await flush_pending()
-            return
-
-
-async def shutdown() -> None:
-    """Stop the lazy flusher and persist pending data before analytics closes."""
-    global _task, _stop, _flush_lock
-    task = _task
-    if task is None:
-        return
-    assert _stop is not None  # The task and its stop event are created together.
-    _stop.set()
-    await task
-    _task = None
-    _stop = None
-    _flush_lock = None
+    try:
+        _write_batch(batch)
+    except Exception as error:
+        flush_failures += 1
+        log.warning("worker wait timing flush failed; dropped %d aggregates: %s", len(batch), error)
