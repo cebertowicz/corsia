@@ -183,7 +183,16 @@ class AgentPool:
             raise WorkerFailed("pool closed during call")
         worker.io = asyncio.create_task(operation)
         try:
-            return await worker.io
+            return await asyncio.shield(worker.io)
+        except asyncio.CancelledError:
+            if worker.proc.returncode is None:
+                try:
+                    worker.proc.terminate()
+                except ProcessLookupError:
+                    pass
+            worker.io.cancel()
+            await asyncio.gather(worker.io, return_exceptions=True)
+            raise
         finally:
             worker.io = None
 
@@ -219,15 +228,14 @@ class AgentPool:
 
     async def _reap(self, worker):
         proc = worker.proc
+        if proc.returncode is None:
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
         if worker.io is not None:
             worker.io.cancel()
             await asyncio.gather(worker.io, return_exceptions=True)
-        if proc.returncode is None and not self._closed:
-            try:
-                proc.stdin.write(_encode({"version": 1, "type": "cancel"}))
-                await asyncio.wait_for(proc.stdin.drain(), self.cancel_grace)
-            except (BrokenPipeError, ConnectionError, asyncio.TimeoutError):
-                pass
         if not proc.stdin.is_closing():
             proc.stdin.transport.abort()
         async def drain_output():
@@ -235,16 +243,7 @@ class AgentPool:
                 pass
         drainer = asyncio.create_task(drain_output())
         try:
-            if proc.returncode is None and not self._closed:
-                try:
-                    await asyncio.wait_for(proc.wait(), self.cancel_grace)
-                except asyncio.TimeoutError:
-                    pass
             if proc.returncode is None:
-                try:
-                    proc.terminate()
-                except ProcessLookupError:
-                    pass
                 try:
                     await asyncio.wait_for(proc.wait(), self.cancel_grace)
                 except asyncio.TimeoutError:
@@ -339,9 +338,7 @@ class AgentPool:
 
     async def close(self):
         if asyncio.get_running_loop() is not self._loop:
-            from infra.agent_pool_foreign import close_foreign
-            await close_foreign(self)
-            return
+            raise PoolError("pool close belongs to a different event loop")
         async with self._condition:
             self._closed = True
             workers = list(self._workers.values())

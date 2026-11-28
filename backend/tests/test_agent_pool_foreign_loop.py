@@ -45,13 +45,18 @@ async def test_call_from_foreign_loop_fails_immediately(owner_loop):
         with pytest.raises(agent_pool.PoolError, match="loop"):
             await asyncio.wait_for(pool.call("fixture.echo", "wrong loop", agent_id="a", thread_id="t", queue_timeout=2, execution_timeout=2), 2)
     finally:
-        await pool.close()
+        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(pool.close(), owner_loop))
 
 
 @pytest.mark.asyncio
-async def test_close_from_foreign_loop_reaps_child(owner_loop, caplog):
+async def test_close_from_foreign_loop_rejects_without_reaping(owner_loop):
     pool, pid = await _owned_pool(owner_loop)
-    await asyncio.wait_for(pool.close(), 2)
+    try:
+        with pytest.raises(agent_pool.PoolError, match="loop"):
+            await pool.close()
+        os.kill(pid, 0)
+        assert not pool._closed
+    finally:
+        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(pool.close(), owner_loop))
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
-    assert "foreign loop" in caplog.text and "owner loop" in caplog.text

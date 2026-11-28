@@ -29,9 +29,11 @@ def test_test_pool_isolation_does_not_run_loop_when_pool_unused(monkeypatch, pyt
 
     monkeypatch.setattr(asyncio, "run", unexpected_loop)
     fixture = _pool_isolation(pytestconfig)
-    next(fixture)
-    with pytest.raises(StopIteration):
+    with monkeypatch.context() as clock:
+        clock.setattr(agent_pool.time, "monotonic", unexpected_loop)
         next(fixture)
+        with pytest.raises(StopIteration):
+            next(fixture)
 
 
 def test_test_pool_isolation_reaps_on_owner_loop(pytestconfig):
@@ -52,6 +54,25 @@ def test_test_pool_isolation_reaps_on_owner_loop(pytestconfig):
         assert agent_pool._pool is None
     finally:
         loop.close()
+
+
+def test_test_pool_isolation_reaps_before_owner_loop_closes(pytestconfig):
+    loop = asyncio.new_event_loop()
+    fixture = _pool_isolation(pytestconfig)
+    next(fixture)
+
+    async def create_worker():
+        pool = agent_pool.start()
+        await pool.call("fixture.echo", 7, agent_id="test", thread_id="test",
+                        queue_timeout=10, execution_timeout=10)
+        return next(iter(pool._workers))
+
+    worker = loop.run_until_complete(create_worker())
+    loop.close()
+    assert worker.returncode is not None
+    assert agent_pool._pool is None
+    with pytest.raises(StopIteration):
+        next(fixture)
 
 
 @pytest.mark.asyncio

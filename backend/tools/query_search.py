@@ -173,7 +173,7 @@ class SearchHistoryTool(Tool):
 
         from infra import agent_pool, database, search_pool_route
         from infra.agent_pool_search import search
-        from infra.db_async import _bulk_pool
+        from infra.db_async import bulk_worker_count
         from infra.config import STATE_ROOT, WORKSPACE
         import logging
 
@@ -193,7 +193,7 @@ class SearchHistoryTool(Tool):
                 lambda: _search_with_checkpoints(payload, reader, thread_id, sender)
             )
         else:
-            pool = agent_pool.start(limit=min(_bulk_pool._max_workers, agent_pool.core_ceiling())) if use_pool else None
+            pool = agent_pool.start(limit=min(bulk_worker_count(), agent_pool.core_ceiling())) if use_pool else None
             if pool is None:
                 logging.getLogger(__name__).info("SearchHistory route=bulk reason=%s request_bytes=%s", route, request_size)
                 result = await run_bulk(search, payload)

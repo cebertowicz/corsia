@@ -80,22 +80,36 @@ def pytest_runtest_call(item):
 @pytest.fixture(autouse=True)
 def _isolate_agent_pool():
     """Reap test-owned workers without starting a loop for unrelated tests."""
+    from unittest.mock import patch
     from infra import agent_pool
 
-    yield
-    pool = agent_pool._pool
-    try:
-        if pool is not None:
-            import asyncio
+    start = agent_pool.start
 
-            if pool._loop.is_closed() or pool._loop.is_running():
-                asyncio.run(agent_pool.shutdown())
-            else:
+    def start_with_loop_cleanup(*args, **kwargs):
+        pool = start(*args, **kwargs)
+        if pool is not None and not getattr(pool._loop, "_test_pool_cleanup", False):
+            loop = pool._loop
+            original_close = loop.close
+
+            def close_loop():
+                if agent_pool._pool is not None and agent_pool._pool._loop is loop:
+                    loop.run_until_complete(agent_pool.shutdown())
+                original_close()
+
+            loop.close = close_loop
+            loop._test_pool_cleanup = True
+        return pool
+
+    with patch.object(agent_pool, "start", start_with_loop_cleanup):
+        yield
+        pool = agent_pool._pool
+        try:
+            if pool is not None:
                 pool._loop.run_until_complete(agent_pool.shutdown())
-        assert agent_pool.live_children() == 0, "test left pool children alive"
-    finally:
-        if agent_pool._pool is None:
-            agent_pool.activate()
+            assert agent_pool.live_children() == 0, "test left pool children alive"
+        finally:
+            if agent_pool._pool is None:
+                agent_pool.activate()
 
 
 @pytest.fixture(scope="session")

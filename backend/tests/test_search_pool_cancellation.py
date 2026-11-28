@@ -45,8 +45,9 @@ async def test_started_search_is_reaped_before_cancel_returns_and_status_progres
         status = await asyncio.wait_for(system_update_status(user={}), 3)
         assert status["available"] is False
         task.cancel()
+        # TERM is immediate; allow its TERM-to-KILL grace plus 3 s for scheduling and reaping.
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 3 * agent_pool.CANCEL_GRACE_SECONDS + 3)
+            await asyncio.wait_for(task, agent_pool.CANCEL_GRACE_SECONDS + 3)
         assert worker.proc.returncode is not None
         assert not pool_route.with_suffix(".finished").exists()
     finally:
