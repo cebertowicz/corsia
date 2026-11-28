@@ -88,6 +88,30 @@ describe('LoginScreen', () => {
 		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 		await vi.waitFor(expectErrorActions);
 	});
+	it('reloads the page on Retry when CORSIA couldn’t start, and checks again in place on another computer', async () => {
+		const reload = vi.fn();
+		const realLocation = window.location;
+		vi.stubGlobal('location', { ...realLocation, reload });
+		remoteShellMocks.shellInfo.mockReturnValue(null);
+		const fetchMock = vi.fn().mockRejectedValue(new Error('network'));
+		vi.stubGlobal('fetch', fetchMock);
+		mountScreen();
+		await vi.waitFor(() => expect(host.querySelector('h1')?.textContent).toBe('CORSIA couldn’t start'));
+		Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.includes('Retry'))!.click();
+		await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		unmount(component!);
+		component = null;
+		host.replaceChildren();
+		reload.mockClear();
+		remoteShellMocks.shellInfo.mockReturnValue({ mode: 'remote', name: 'Studio', localConfigured: true });
+		mountScreen();
+		await vi.waitFor(() => expect(host.querySelector('h1')?.textContent).toBe('Can’t check Studio'));
+		Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.includes('Retry'))!.click();
+		await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(2));
+		expect(reload).not.toHaveBeenCalled();
+		vi.stubGlobal('location', realLocation);
+	});
 	it('shows the no-account state with the CLI command instead of a form', async () => {
 		vi.stubGlobal('fetch', vi.fn(async () => statusResponse(false)));
 		mountScreen();
