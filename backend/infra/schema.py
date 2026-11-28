@@ -37,10 +37,11 @@ from infra.scoped_history_indexes import SCOPED_HISTORY_INDEX_SQL
 from infra.activity_ranking_schema import ACTIVITY_RANKING_SQL
 from infra.settings_schema import SETTINGS_SCHEMA_SQL
 from infra.thread_updates_schema import THREAD_UPDATES_SCHEMA_SQL
+from infra.urgent_push_log_schema import URGENT_PUSH_LOG_SCHEMA_SQL
 from infra.usage_schema import USAGE_SCHEMA_SQL
 from infra.webhook_delivery_schema import WEBHOOK_DELIVERY_SCHEMA_SQL
 from infra.write_hold_indexes import WRITE_HOLD_INDEX_SQL
-SCHEMA_VERSION = 211
+SCHEMA_VERSION = 213
 SCHEMA_SQL = f"""
     {SETTINGS_SCHEMA_SQL}
     {BULLETIN_SCHEMA_SQL}
@@ -246,6 +247,7 @@ SCHEMA_SQL = f"""
     {USAGE_SCHEMA_SQL}
     {ACCOUNTS_SCHEMA_SQL}
     {KEY_STORE_SCHEMA_SQL}
+    {URGENT_PUSH_LOG_SCHEMA_SQL}
     {CONNECTED_APPS_SCHEMA_SQL}
     {CONNECTED_ACCOUNTS_SCHEMA_SQL}
     {FACT_EXTRACTION_SCHEMA_SQL}

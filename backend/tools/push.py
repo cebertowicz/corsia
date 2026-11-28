@@ -1,8 +1,8 @@
 """urgent_push (design prototype): the CORSIA agent's one urgent push to the person's devices.
 
-The caller check runs first, server-side, on the thread the runner set (R1). The prototype's presence,
-device list and delivery are injected through ``HOOKS`` so the guards can be run against fakes; the real
-build replaces them with the app-wide here signal (R4), the subscription table and the Web Push sender.
+The caller check runs first, server-side, on the thread the runner set (R1). Presence, the device list,
+delivery, the key check and the log are injected through ``HOOKS`` so the guards can be run against fakes. The log
+and the key check are built (``infra.urgent_push_log``, ``infra.push_key``); the device list and delivery are not.
 """
 
 from __future__ import annotations
@@ -13,9 +13,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from infra import here_signal
+from infra import here_signal, push_key, urgent_push_log
 from infra.corsia_agent import is_corsia_agent
 from infra.db_async import run_in_db
+from infra.key_store import KeyStoreError
+from infra.push_key import KEY_MISSING_REASON
 from infra.push_guard import LINE_MAX, REASON_MAX, TITLE_MAX, PushRefused, clean, tap_path, valid_tap_path, validate_endpoint
 from tools.base import Tool
 
@@ -60,8 +62,10 @@ class PushHooks:
     deliver: Callable[[dict, str, str, str], Awaitable[str]] = field(default=None)  # type: ignore[assignment]
     #: Turns a device Off after an R22 answer.
     turn_off: Callable[[dict], None] = lambda device: None
+    #: Whether the signing key is in the key store (R13). A missing key stops every device and logs `failed`.
+    key_present: Callable[[], bool] = lambda: _key_present()
     #: Appends the log row (R3, R16): outcome, caller, item, title (None for a decline) and the one-line reason.
-    log: Callable[[dict], None] = lambda entry: None
+    log: Callable[[dict], None] = lambda entry: urgent_push_log.append(entry)
 
 
 def _open_in_activity(thread_id: str, item_id: str) -> bool:
@@ -79,6 +83,14 @@ def _open_in_activity(thread_id: str, item_id: str) -> bool:
     finally:
         db.close()
     return any(row.get("external_id") == item_id for row in rows)
+
+
+def _key_present() -> bool:
+    """True when the signing key resolves; a key file that cannot be read counts as missing."""
+    try:
+        return push_key.resolve_vapid() is not None
+    except KeyStoreError:
+        return False
 
 
 HOOKS = PushHooks()
@@ -122,7 +134,7 @@ class UrgentPushTool(Tool):
         item_id = kwargs.get("item_id") if isinstance(kwargs.get("item_id"), str) else None
         reason_raw = kwargs.get("reason")
         if not isinstance(caller, str) or not is_corsia_agent(caller):
-            HOOKS.log({"caller": caller, "outcome": "refused", "item_id": item_id, "title": None, "reason": None})
+            await run_in_db(HOOKS.log, {"caller": caller, "outcome": "refused", "item_id": item_id, "title": None, "reason": None})
             return REFUSED
         declining = kwargs.get("decline") is True
         try:
@@ -140,19 +152,26 @@ class UrgentPushTool(Tool):
         except PushRefused as error:
             return f"Error: Nothing sent. {error} Fix it and call again."
 
-        def log(outcome: str) -> None:
-            HOOKS.log({"caller": caller, "outcome": outcome, "item_id": item_id, "title": title, "reason": reason})
+        async def log(outcome: str, why: str = reason) -> None:
+            await run_in_db(HOOKS.log, {"caller": caller, "outcome": outcome, "item_id": item_id, "title": title, "reason": why})
 
         if declining:
-            log("declined")
+            await log("declined")
             return DECLINED
         if HOOKS.is_here():
-            log("held")
+            await log("held")
             return HELD
         devices = HOOKS.devices()
         if not devices:
-            log("no_device")
+            await log("no_device")
             return NO_DEVICE
+        if not await run_in_db(HOOKS.key_present):
+            # R13: no key to sign with (a restore without the key file, or no Enable ever finished). Every device stops
+            # through the R22 write and shows "Stopped on its own"; turning one on again generates the key.
+            for device in devices:
+                await run_in_db(HOOKS.turn_off, device)
+            await log("failed", KEY_MISSING_REASON)
+            return FAILED
         delivered = 0
         for device in devices:
             # Every failure, of any kind, is "failed" for that device. The exception is never read, so no text, endpoint
@@ -165,10 +184,9 @@ class UrgentPushTool(Tool):
                     raise
                 result = "failed"
             if result == "gone":
-                HOOKS.turn_off(device)
+                await run_in_db(HOOKS.turn_off, device)
             delivered += result == "sent"
-        outcome = "sent" if delivered else "failed"
-        log(outcome)
+        await log("sent" if delivered else "failed")
         return sent(delivered) if delivered else FAILED
 
 

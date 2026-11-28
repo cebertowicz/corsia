@@ -80,6 +80,15 @@ const without = <T>(record: Record<string, T>, id: string): Record<string, T> =>
 	return rest;
 };
 
+/** `GET /api/push`. An answer that is not a device list (a proxy page, an older server) counts as unreachable, never as an empty list. */
+async function listApi(): Promise<Api> {
+	const response = await apiFetch('/api/push');
+	if (!response.ok) throw new Error(String(response.status));
+	const body = await response.json() as Api;
+	if (!body || !Array.isArray(body.devices)) throw new Error('not a device list');
+	return body;
+}
+
 export function createPush() {
 	let view = $state<PushView>({
 		thisDevice: 'loading', platform: 'other', inDesktopApp: false, company: null, others: [], busy: {}, problems: {},
@@ -114,9 +123,7 @@ export function createPush() {
 			let company: Company | null = null;
 			let others: ListedDevice[] = [];
 			try {
-				const response = await apiFetch('/api/push');
-				if (!response.ok) throw new Error(String(response.status));
-				server = await response.json() as Api;
+				server = await listApi();
 				others = server.devices;
 			} catch {
 				server = null;
@@ -205,9 +212,7 @@ export function createPush() {
 	}
 
 	async function listAll(): Promise<ListedDevice[]> {
-		const response = await apiFetch('/api/push');
-		if (!response.ok) throw new Error(String(response.status));
-		return ((await response.json()) as Api).devices;
+		return (await listApi()).devices;
 	}
 
 	/** Turn off (a device that is on) or Remove (one that was turned off), for a device other than this one. */

@@ -143,7 +143,9 @@ describe('Settings › System with a shell', () => {
 describe('the Devices row countdown', () => {
 	it('reads the host again when the code runs out', async () => {
 		let reads = 0;
-		vi.stubGlobal('fetch', vi.fn(async () => {
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+			// Only the Devices row's own read counts; the page's other reads (Urgent notifications) are not host reads.
+			if (String(input) !== '/api/devices') return new Response(JSON.stringify({ devices: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 			reads += 1;
 			const code = reads === 1 ? { state: 'active', value: 'K7QX', expires_in_seconds: 1 } : { state: 'none' };
 			return new Response(JSON.stringify({ ...devicesBody, code }), { status: 200, headers: { 'Content-Type': 'application/json' } });

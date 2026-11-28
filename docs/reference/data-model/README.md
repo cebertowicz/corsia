@@ -8,7 +8,7 @@ SQLite full-text search creates shadow tables; SQLite creates `sqlite_sequence`.
 
 | Subsystem | Page | Source modules |
 |---|---|---|
-| Accounts and connections | [Accounts and connections](accounts-and-connections.md) | `backend/infra/accounts_schema.py`, `backend/infra/action_drafts_schema.py`, `backend/infra/connected_accounts_schema.py`, `backend/infra/connected_apps_schema.py`, `backend/infra/connection_schema.py`, `backend/infra/email_screens_schema.py`, `backend/infra/key_store_schema.py`, `backend/infra/vendor_account_schema.py` |
+| Accounts and connections | [Accounts and connections](accounts-and-connections.md) | `backend/infra/accounts_schema.py`, `backend/infra/action_drafts_schema.py`, `backend/infra/connected_accounts_schema.py`, `backend/infra/connected_apps_schema.py`, `backend/infra/connection_schema.py`, `backend/infra/email_screens_schema.py`, `backend/infra/key_store_schema.py`, `backend/infra/urgent_push_log_schema.py`, `backend/infra/vendor_account_schema.py` |
 | Analytics store | [Analytics store](analytics-store.md) | `backend/infra/analytics_db.py` |
 | Context and memory | [Context and memory](context-and-memory.md) | `backend/infra/checkpoint_schema.py`, `backend/infra/context_change_schema.py`, `backend/infra/continuity_schema.py`, `backend/infra/continuity_staging.py`, `backend/infra/fact_extraction_schema.py`, `backend/infra/lesson_placement_check_schema.py`, `backend/infra/schema.py` |
 | Document store | [Document store](document-store.md) | `backend/doceditor/live_store.py` |
