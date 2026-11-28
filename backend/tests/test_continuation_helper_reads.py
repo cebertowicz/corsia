@@ -29,20 +29,29 @@ def to_file(memory: sqlite3.Connection, path) -> dict:
     memory.backup(target)
     target.execute("PRAGMA journal_mode=WAL")
     target.close()
+    from infra.config import STATE_ROOT, WORKSPACE
+
     stat = os.stat(path)
-    return {"path": str(path), "dev": stat.st_dev, "ino": stat.st_ino}
+    return {"path": str(path), "dev": stat.st_dev, "ino": stat.st_ino,
+            "workspace": str(WORKSPACE), "state_root": str(STATE_ROOT)}
 
 
 @pytest.fixture
 def helper_db(tmp_path, monkeypatch):
-    """Hand out a file reference; the handler's DB_PATH change is undone after the test."""
+    """Hand out a file reference; the handler's DB_PATH and root changes are undone after."""
     import infra.config
     import infra.database
 
+    roots = {name: os.environ.get(name) for name in ("CORSIA_WORKSPACE", "CORSIA_STATE_DIR")}
     monkeypatch.setattr(infra.config, "DB_PATH", infra.config.DB_PATH)
     monkeypatch.setattr(infra.database, "DB_PATH", infra.database.DB_PATH)
     yield lambda memory: to_file(memory, tmp_path / "helper.db")
     infra.database.close_thread_db()
+    for name, value in roots.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
 
 
 def _decode(requests):

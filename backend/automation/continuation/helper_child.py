@@ -20,6 +20,9 @@ class _WriteAttempt(Exception):
 
 def _connection(ref: dict):
     """Open the server's database file read-only, refusing any other file."""
+    # Set before the imports below, which may resolve configuration.
+    os.environ["CORSIA_WORKSPACE"] = ref["workspace"]
+    os.environ["CORSIA_STATE_DIR"] = ref["state_root"]
     import infra.config
     import infra.database
 
@@ -56,9 +59,8 @@ def handle(payload: dict) -> dict:
     A failing source returns its traceback and the others still run, as in the
     server. Only a refusal of the whole call returns ``ok: False``.
     """
-    import infra.database
-
     try:
+        # Opens the connection and first imports configuration, after setting the roots.
         db = _connection(payload["db"])
     except (LookupError, OSError, KeyError, TypeError) as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
@@ -84,5 +86,7 @@ def handle(payload: dict) -> dict:
     except _WriteAttempt as exc:
         return {"ok": False, "error": f"read path tried to write: {exc}"}
     finally:
+        import infra.database
+
         # Close after every call, so an idle helper never pins a WAL snapshot.
         infra.database.close_thread_db()

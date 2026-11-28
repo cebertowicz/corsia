@@ -41,11 +41,15 @@ def available() -> bool:
 
 
 def _database_ref() -> dict:
+    from infra.config import STATE_ROOT, WORKSPACE
     import infra.database
 
     path = str(infra.database.DB_PATH)
     stat = os.stat(path)
-    return {"path": path, "dev": stat.st_dev, "ino": stat.st_ino}
+    # The roots travel with the call, as for history search, so the helper's imports
+    # resolve the server's state and never fall back to a default location.
+    return {"path": path, "dev": stat.st_dev, "ino": stat.st_ino,
+            "workspace": str(WORKSPACE), "state_root": str(STATE_ROOT)}
 
 
 async def _call(payload: dict) -> dict:

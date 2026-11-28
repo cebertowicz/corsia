@@ -12,10 +12,7 @@ from infra.agent_pool_child import MAX_FRAME
 
 def worker_environment() -> dict[str, str]:
     """Pass only the environment a worker needs, never bearer credentials."""
-    # The runtime roots are paths, not credentials; with HOME they let a DB-backed
-    # operation resolve the same state the server did (it still checks the file).
-    allowed = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL",
-               "HOME", "CORSIA_WORKSPACE", "CORSIA_STATE_DIR")
+    allowed = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL")
     env = {key: os.environ[key] for key in allowed if key in os.environ}
     env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
     env["PYTHONUNBUFFERED"] = "1"

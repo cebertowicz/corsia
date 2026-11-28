@@ -29,14 +29,12 @@ class FramingTests(unittest.TestCase):
         with patch.dict(os.environ, {'SECRET_BEARER_TOKEN': 'secret'}):
             self.assertNotIn('SECRET_BEARER_TOKEN', agent_pool._environment())
 
-    def test_environment_passes_runtime_roots_not_secrets(self):
-        roots = {'HOME': '/home/person', 'CORSIA_WORKSPACE': '/ws', 'CORSIA_STATE_DIR': '/state'}
-        with patch.dict(os.environ, {**roots, 'CORSIA_API_TOKEN': 'x', 'ANTHROPIC_API_KEY': 'y'}):
+    def test_environment_carries_no_runtime_roots(self):
+        # Roots travel in each call's payload, so a worker never resolves them itself.
+        with patch.dict(os.environ, {'CORSIA_WORKSPACE': '/ws', 'CORSIA_STATE_DIR': '/state'}):
             env = agent_pool._environment()
-        for key, value in roots.items():
-            self.assertEqual(env[key], value)
-        self.assertNotIn('CORSIA_API_TOKEN', env)
-        self.assertNotIn('ANTHROPIC_API_KEY', env)
+        self.assertNotIn('CORSIA_WORKSPACE', env)
+        self.assertNotIn('CORSIA_STATE_DIR', env)
 
     def test_current_only_returns_a_pool_on_this_loop(self):
         async def make():
