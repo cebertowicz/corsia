@@ -78,10 +78,12 @@
 	/* On a phone the header row holds the title and its icons and the transcript runs under the
 	   header, so the badge sits in the free band above the row: 26px above the row centre, about
 	   2px above the row's top. That is below the clock and the camera island in an installed app,
-	   and clear of the title, the icons and the transcript there and in a tab. */
+	   and clear of the title, the icons and the transcript there and in a tab. It never sits closer
+	   than 6px to the top: at 4px the label and the row under it are blurred on the Home screen of
+	   a Home Screen app. */
 	@media (max-width: 768px) {
 		.version-overlay {
-			top: max(2 * var(--space-px-2), calc(max(var(--top-row-clearance), var(--top-row-centre)) - 13 * var(--space-px-2)));
+			top: max(3 * var(--space-px-2), calc(max(var(--top-row-clearance), var(--top-row-centre)) - 13 * var(--space-px-2)));
 		}
 	}
 	.version-overlay.stale {

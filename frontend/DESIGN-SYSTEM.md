@@ -701,9 +701,10 @@ Two compensating patterns:
    button. The header sets its own centre once, `--h-row-centre`:
    `max(var(--top-row-clearance), var(--top-row-centre))`, so in a tab the
    row centres at the clearance itself. The version badge sits above that
-   row, its top 26px above the row centre (clear of the clock, the title
-   and the icons, in the app and in a tab), and hides while the phone nav
-   covers the page.
+   row, its top 26px above the row centre but never closer than 6px to the top
+   (clear of the clock, the title and the icons, in the app and in a tab;
+   closer, the badge and the row under it blur on Home), and hides while the
+   phone nav covers the page.
 2. **One frosted surface on the phone header** (`Header.svelte` at
    `max-width: 768px`). The bar is `--header-height` (64px, `app.css`) plus
    `--safe-top`; `padding-top: calc(2 * var(--h-row-centre) -
