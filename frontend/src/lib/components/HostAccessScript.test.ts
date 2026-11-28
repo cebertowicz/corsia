@@ -285,6 +285,12 @@ it('lists the rules that can start a script after its saved items; with none, sa
 		flushSync();
 		const sections = [...target.querySelectorAll('.decision-body section')];
 		const labels = sections.map((section) => section.querySelector('.section-label')?.textContent?.trim());
+		for (const section of sections) {
+			const label = section.querySelector('.section-label');
+			expect(label?.id).toBeTruthy();
+			expect(section.getAttribute('aria-labelledby')).toBe(label?.id);
+			expect(label?.textContent?.trim()).toBeTruthy();
+		}
 		const index = labels.indexOf('Triggers');
 		{
 			expect(labels[index - 1]).toBe('Saved items');
@@ -296,7 +302,12 @@ it('lists the rules that can start a script after its saved items; with none, sa
 			else {
 				const groups = [...sections[index].querySelectorAll('.trigger-group')];
 				expect(groups.length).toBe(new Set(rules.map((rule) => rule.connector)).size);
-				for (const group of groups) expect(group.querySelector('strong')?.textContent).toBeTruthy();
+				for (const group of groups) {
+					const source = group.querySelector('strong');
+					expect(source?.textContent).toBeTruthy();
+					expect(group.getAttribute('role')).toBe('group');
+					expect(group.getAttribute('aria-labelledby')).toBe(source?.id);
+				}
 				expect(sections[index].querySelectorAll('.trigger-test').length).toBe(rules.reduce((n, rule) => n + rule.match.length, 0));
 				if (lease === readable) {
 					const github = groups.find((group) => group.querySelector('strong')?.textContent === 'GitHub');

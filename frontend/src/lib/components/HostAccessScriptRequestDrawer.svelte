@@ -35,6 +35,7 @@
 		onClose: () => void;
 	} = $props();
 
+	const uid = $props.id();
 	const ready = $derived(approvalReady(request));
 	const groups = $derived(ruleGroups(request.rules ?? []));
 	// Permit wrapping at separators, without breaking a word in the middle.
@@ -57,15 +58,15 @@
 		     uses and what starts it; the details the agent and review gave last. -->
 		<p class="explainer">Each time it runs, it acts as the agent in the chat that set it up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.</p>
 		{#if text(request.purpose)}
-			<section class="purpose"><span class="section-label">Purpose</span><p>{request.purpose}</p></section>
+			<section class="purpose" aria-labelledby="{uid}-purpose"><span id="{uid}-purpose" class="section-label">Purpose</span><p>{request.purpose}</p></section>
 		{/if}
-		<section><span class="section-label">Saved items</span>{#each request.saved_items ?? [] as item, index (index)}<p>{item.place ? `${item.label}, sent only to ${item.place}` : `${item.label}: the script gets its value and can send it to any site`}</p>{:else}<p>None</p>{/each}</section>
+		<section aria-labelledby="{uid}-items"><span id="{uid}-items" class="section-label">Saved items</span>{#each request.saved_items ?? [] as item, index (index)}<p>{item.place ? `${item.label}, sent only to ${item.place}` : `${item.label}: the script gets its value and can send it to any site`}</p>{:else}<p>None</p>{/each}</section>
 		{#if request.rules?.length}
 			<!-- Every rule stays listed, however many: each one can start the script with its saved items. -->
-			<section><span class="section-label">Triggers</span>
-				{#each groups as group (group.connector)}
-					<div class="trigger-group">
-						<strong>{group.source}</strong>
+			<section aria-labelledby="{uid}-triggers"><span id="{uid}-triggers" class="section-label">Triggers</span>
+				{#each groups as group, groupIndex (group.connector)}
+					<div class="trigger-group" role="group" aria-labelledby="{uid}-source-{groupIndex}">
+						<strong id="{uid}-source-{groupIndex}">{group.source}</strong>
 						{#each group.writers as writer}
 							<div class="trigger-writer">
 								{#if writer.chat}
@@ -85,14 +86,14 @@
 			</section>
 		{:else}
 			<!-- Its chat writes rules with no approval step; a rule the approval doesn't name starts a run without the items. -->
-			<section><span class="section-label">Triggers</span><p>{noRules(request)}</p></section>
+			<section aria-labelledby="{uid}-triggers"><span id="{uid}-triggers" class="section-label">Triggers</span><p>{noRules(request)}</p></section>
 		{/if}
 		{#if request.trigger?.cadence_seconds != null || request.rules?.length}
-			<section><span class="section-label">When it runs</span><p>{cadence(request.trigger?.cadence_seconds ?? null)}</p></section>
+			<section aria-labelledby="{uid}-cadence"><span id="{uid}-cadence" class="section-label">When it runs</span><p>{cadence(request.trigger?.cadence_seconds ?? null)}</p></section>
 		{/if}
-		<section><span class="section-label">File</span><p class="file-path">{request.script_path.replace(/([/_])/g, '$1\u200b')}</p></section>
-		<section><span class="section-label">Agent’s request</span><p>{request.user_request}</p></section>
-		<section><span class="section-label">Reviewer’s reason</span><p>{request.reviewer_reason}</p></section>
+		<section aria-labelledby="{uid}-file"><span id="{uid}-file" class="section-label">File</span><p class="file-path">{request.script_path.replace(/([/_])/g, '$1\u200b')}</p></section>
+		<section aria-labelledby="{uid}-request"><span id="{uid}-request" class="section-label">Agent’s request</span><p>{request.user_request}</p></section>
+		<section aria-labelledby="{uid}-reason"><span id="{uid}-reason" class="section-label">Reviewer’s reason</span><p>{request.reviewer_reason}</p></section>
 	</div>
 	<footer class="decision-actions">
 		<HostAccessBlockedLine {stale} incomplete={!ready} kind="script" rejectable={casReady(request)} {notice} {onRetry} />
