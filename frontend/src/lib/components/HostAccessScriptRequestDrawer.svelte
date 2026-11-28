@@ -71,7 +71,7 @@
 						{#each group.writers as writer}
 							<div class="trigger-writer">
 								{#if writer.chat}
-									<p class="trigger-caption named-chat" title={writer.chat}><span aria-hidden="true">Set up in the chat “</span><span class="sr-only">Set up in the chat “{writer.chat}”</span><span class="chat-name" aria-hidden="true" use:fitMiddleEllipsis={{ text: writer.chat, wholeWords: true }}></span><span aria-hidden="true">”</span></p>
+									<p class="trigger-caption named-chat" title={writer.chat}><span class="sr-only">Set up in the chat “{writer.chat}”</span><span class="chat-name" aria-hidden="true" use:fitMiddleEllipsis={{ text: writer.chat, wholeWords: true, prefix: 'Set up in the chat “', suffix: '”' }}></span></p>
 								{:else}
 									<p class="trigger-caption">Set up in an unnamed chat</p>
 								{/if}
@@ -123,8 +123,7 @@
 	.trigger-group strong + .trigger-writer { margin-top: var(--space-1); }
 	:global(.pending-drawer .decision-body p.trigger-caption) { margin: 0; }
 	:global(.pending-drawer .decision-body p.named-chat) { display: flex; min-width: 0; white-space: nowrap; }
-	.named-chat > span:not(.chat-name):not(.sr-only) { flex: 0 0 auto; }
-	.chat-name { min-width: 0; overflow: hidden; white-space: pre; }
+	.chat-name { min-width: 0; white-space: pre; }
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; user-select: none; }
 	.trigger-test, .trigger-caption { color: var(--text-secondary); }
 	.trigger-test { margin-left: var(--space-3); padding-left: var(--space-3); text-indent: calc(-1 * var(--space-3)); }

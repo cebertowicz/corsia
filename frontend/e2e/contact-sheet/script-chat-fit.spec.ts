@@ -13,8 +13,8 @@ test('copying a chat caption selects the visible sentence once', async ({ page, 
     await open(shown, state);
     const caption = shown.locator('.named-chat').first();
     const name = caption.locator('.chat-name');
-    if (state === 'one') await expect(name).toHaveText('Release checks');
-    else await expect(name).toHaveText(/^Northwind(?: \S+)*…matching$/);
+    if (state === 'one') await expect(name).toHaveText('Set up in the chat “Release checks”');
+    else await expect(name).toHaveText(/^Set up in the chat “Northwind(?: \S+)*…matching”$/);
     const visible = await name.textContent();
     const selected = await caption.evaluate(element => {
       const selection = window.getSelection()!;
@@ -24,7 +24,7 @@ test('copying a chat caption selects the visible sentence once', async ({ page, 
       selection.addRange(range);
       return selection.toString();
     });
-    expect(selected).toBe(`Set up in the chat “${visible}”`);
+    expect(selected).toBe(visible);
     console.log(`${state} copied: ${JSON.stringify(selected)}`);
     await shown.close();
   }
@@ -43,15 +43,17 @@ test('long chat fits and refits; fallback names fit at phone width', async ({ pa
   expect(full).toBeTruthy();
   expect(await shown.locator('.explainer').textContent()).toBe(`Each time it runs, it acts as the agent in the chat “${full}”, where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.`);
   // The action fits after the drawer is mounted and ResizeObserver delivers its first measurement.
-  await expect(name).toHaveText(/^Northwind(?: \S+)*…matching$/);
+  await expect(name).toHaveText(/^Set up in the chat “Northwind(?: \S+)*…matching”$/);
   expect(await caption.locator('.sr-only').textContent()).toBe(`Set up in the chat “${full}”`);
   console.log('393 chat line:', await caption.locator('span:not(.sr-only)').allTextContents());
   const narrow = await name.textContent();
   await shown.setViewportSize({ width: 1440, height: 900 });
   await expect.poll(async () => (await name.textContent())!.length).toBeGreaterThan(narrow!.length);
-  await expect(name).toHaveText(/^Northwind(?: \S+)*…matching$/);
+  await expect(name).toHaveText(/^Set up in the chat “Northwind(?: \S+)*…matching”$/);
   expect(await name.evaluate((el) => el.scrollWidth <= Math.ceil(el.getBoundingClientRect().width))).toBe(true);
   await shown.setViewportSize({ width: 380, height: 900 });
+  await expect(name).toHaveText(/^Set up in the chat “Northwind(?: \S+)*…matching”$/);
+  await expect.poll(() => name.evaluate((el) => el.scrollWidth <= Math.ceil(el.getBoundingClientRect().width))).toBe(true);
   for (const value of ['SupercalifragilisticexpialidociousSupercalifragilisticexpialidocious', 'Chat SupercalifragilisticexpialidociousSupercalifragilisticexpialidocious']) {
     const result = await shown.evaluate(async (value) => {
       const modulePath = '/src/lib/actions/middleEllipsis.ts';

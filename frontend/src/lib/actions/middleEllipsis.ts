@@ -39,9 +39,11 @@ export function fitChatName(value: string, widthOf: (text: string) => number, av
  * lays the chip out with the whole start (the room it leaves is then known), then writes the longest start that fits with a
  * real "…" and no spare room. It runs again when the list the chip sits in changes width. Call it on the span holding the start.
  */
-export function fitMiddleEllipsis(node: HTMLElement, head: string | { text: string; wholeWords: true }) {
+type WholeWords = { text: string; wholeWords: true; prefix?: string; suffix?: string };
+
+export function fitMiddleEllipsis(node: HTMLElement, head: string | WholeWords) {
 	// In whole-word mode the action owns its text node, so a Svelte update cannot restore the uncut name after fitting.
-	const text = typeof head === 'string' ? node.firstChild : node.appendChild(document.createTextNode(head.text));
+	const text = typeof head === 'string' ? node.firstChild : node.appendChild(document.createTextNode((head.prefix ?? '') + head.text + (head.suffix ?? '')));
 	if (!(text instanceof Text) || typeof ResizeObserver === 'undefined' || typeof document.createRange().getBoundingClientRect !== 'function') return {};
 	const range = document.createRange();
 	let start = head;
@@ -53,13 +55,16 @@ export function fitMiddleEllipsis(node: HTMLElement, head: string | { text: stri
 	};
 	const fit = () => {
 		const value = typeof start === 'string' ? start : start.text;
-		text.data = value;
+		const prefix = typeof start === 'string' ? '' : start.prefix ?? '';
+		const suffix = typeof start === 'string' ? '' : start.suffix ?? '';
+		text.data = prefix + value + suffix;
 		const available = node.getBoundingClientRect().width;
 		if (available <= 0) return;
 		if (typeof start === 'string') {
 			text.data = fitPrefix(value, widthOf, available);
 		} else {
-			text.data = fitChatName(value, widthOf, available);
+			const fitted = fitChatName(value, (name) => widthOf(prefix + name + suffix), available);
+			text.data = prefix + fitted + suffix;
 		}
 	};
 	// The list's width is what limits a chip; the chip's own width follows its text and must not be watched.
@@ -68,7 +73,7 @@ export function fitMiddleEllipsis(node: HTMLElement, head: string | { text: stri
 	fit();
 	void document.fonts?.ready.then(fit);
 	return {
-		update(next: string | { text: string; wholeWords: true }) { start = next; fit(); },
+		update(next: string | WholeWords) { start = next; fit(); },
 		destroy() { observer.disconnect(); },
 	};
 }

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { fitChatName, fitPrefix } from './middleEllipsis';
+import { describe, expect, it, vi } from 'vitest';
+import { fitChatName, fitMiddleEllipsis, fitPrefix } from './middleEllipsis';
 
 // A monospace stand-in for the browser's measure: every character, "…" included, is 10 wide.
 const wide = (text: string) => Array.from(text).length * 10;
@@ -34,6 +34,36 @@ describe('fitPrefix', () => {
 	it('falls to the bare ellipsis when not even one letter fits', () => {
 		expect(fitPrefix('drainage', wide, 10)).toBe('…');
 		expect(fitPrefix('drainage', wide, 5)).toBe('…');
+	});
+});
+
+describe('fitMiddleEllipsis with fixed text', () => {
+	it('fits only the name and keeps both fixed pieces even when room is extremely narrow', async () => {
+		const node = document.createElement('span');
+		const parent = document.createElement('div');
+		parent.append(node);
+		let width = 400;
+		let measured: Node | null = null;
+		const range = { selectNodeContents: (text: Node) => { measured = text; },
+			getBoundingClientRect: () => ({ width: wide(measured?.textContent ?? '') }) };
+		const createRange = vi.spyOn(document, 'createRange').mockReturnValue(range as unknown as Range);
+		vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+		vi.spyOn(node, 'getBoundingClientRect').mockImplementation(() => ({ width }) as DOMRect);
+		try {
+			const action = fitMiddleEllipsis(node, { text: 'Northwind regional supply matching', wholeWords: true,
+				prefix: 'Set up in the chat “', suffix: '”' });
+			expect(node.textContent).toBe('Set up in the chat “Northwind…matching”');
+			width = 10;
+			action.update?.({ text: 'Northwind regional supply matching', wholeWords: true,
+				prefix: 'Set up in the chat “', suffix: '”' });
+			// Even when the fixed words alone exceed the width, they and the quotes are never shortened.
+			expect(node.textContent).toBe('Set up in the chat “…”');
+			await document.fonts?.ready;
+			action.destroy?.();
+		} finally {
+			createRange.mockRestore();
+			vi.unstubAllGlobals();
+		}
 	});
 });
 
