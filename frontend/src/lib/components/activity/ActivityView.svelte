@@ -4,16 +4,18 @@
 	import { isMobile } from '$lib/stores/viewport';
 	import { createActivityQueue } from '$lib/stores/activityQueue.svelte';
 	import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
+	import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
+	import { emailTabTitle } from '$lib/emailDraft';
 	import { activityOpenRequest } from '$lib/stores/activityOpen';
-	import { threadWorkspaces } from '$lib/stores/artifactWorkspace';
+	import { threadWorkspaces, emptyWorkspace, getActiveTab, hasChangedTab, setActiveTab } from '$lib/stores/artifactWorkspace';
+	import ArtifactTabSheet from '$lib/components/ArtifactTabSheet.svelte';
 	import { activityWorkspaceKey } from '$lib/stores/activityWorkspace';
 	import { requestArtifactTabClose } from '$lib/artifactTabClose';
 	import { emitProductEvent } from '$lib/product_events';
 	import { markDocumentsRead, type ActivityQueueItem } from '$lib/api/activityQueue';
 	import ActivityList from './ActivityList.svelte';
 	import ActivityItemPane from './ActivityItemPane.svelte';
-	import { EMPTY_LINE, documentDetailOf, documentOf, followerOf, keepInPlace, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
-
+	import { EMPTY_LINE, documentDetailOf, documentOf, followerOf, keepInPlace, matchingDocumentRows, readThrough, settledArtifact, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
 	/**
 	 * Activity: two lists beside the pane the chat uses. Your tasks holds everything waiting on the person, ranked by
 	 * the scope's conductor (CORSIA in the workspace); Notifications holds documents where agents answered the person's
@@ -40,11 +42,11 @@
 
 	const store = createActivityQueue(() => projectId);
 	const workspaceKey = $derived(activityWorkspaceKey(projectId));
-
 	/** The item open in the pane; on a phone, the item marked in the list until it is tapped open. */
 	let openKey = $state<string | null>(null);
 	/** Phone only: the item is on screen instead of the list. */
 	let phoneOpen = $state(false);
+	let phoneTabsOpen = $state(false);
 	/** The tab showing; the open item may belong to the other one. */
 	let tab = $state<ActivityTab>('tasks');
 	/** Each list's order as the person last saw it, so an item that leaves is followed by what came after it. */
@@ -92,6 +94,10 @@
 	const notifications = $derived(keepInPlace(store.queue?.notifications.items ?? [], keptIn('notifications'), seen.notifications));
 	const loading = $derived(store.status === 'loading');
 	const openItem = $derived([...tasks, ...notifications].find((item) => item.key === openKey) ?? null);
+	const workspace = $derived($threadWorkspaces[workspaceKey] ?? emptyWorkspace());
+	const activeTab = $derived(getActiveTab(workspace));
+	// The phone's tab sheet only makes sense over open tabs, as in a thread: closing the last one closes it.
+	$effect(() => { if (workspace.tabs.length === 0) phoneTabsOpen = false; });
 	/** The open item has left the server's lists and is kept where it was while the person stays on it. */
 	const openGone = $derived(!!kept && kept.key === openKey
 		&& ![...(store.queue?.items ?? []), ...(store.queue?.notifications.items ?? [])].some((item) => item.key === openKey));
@@ -137,12 +143,7 @@
 			} else if (openKey && !keys.includes(openKey) && advancing === openKey && lastOpen) {
 				advance(lists[tabOf(lastOpen)], openKey);
 			} else if (openKey && !keys.includes(openKey) && lastOpen) {
-				const doc = documentOf(lastOpen);
-				const matches = doc ? current.filter((item) => {
-					const candidate = documentOf(item);
-					return item.kind === lastOpen?.kind && candidate?.artifactId === doc.artifactId
-						&& candidate.commentId === doc.commentId && item.source.thread_id === lastOpen?.source.thread_id;
-				}) : [];
+				const matches = matchingDocumentRows(lastOpen, current);
 				if (matches.length === 1) {
 					openKey = matches[0].key;
 					kept = null;
@@ -188,7 +189,7 @@
 	function advance(current: readonly ActivityQueueItem[], key: string) {
 		advancing = null;
 		kept = null;
-		const artifact = lastOpen?.kind === 'review' ? documentOf(lastOpen)?.artifactId : undefined;
+		const artifact = settledArtifact(lastOpen);
 		const document = artifact ? store.queue?.notifications.items.find((item) => documentDetailOf(item)?.artifact_id === artifact) : undefined;
 		if (document) { openKey = document.key; return; }
 		const list = lastOpen ? tabOf(lastOpen) : tab;
@@ -203,6 +204,16 @@
 		const key = openKey;
 		const keep = refusedKeep;
 		refusedKeep = false;
+		// A send claim can remove the draft before its review settles. Read the final lists first,
+		// so an unread document that returns to Notifications remains open.
+		if (!keep && key && lastOpen?.kind === 'draft') {
+			await store.reload();
+			await tick();
+			if (instance !== paneInstance || openKey !== key || store.failure !== null) return;
+			const current = store.queue?.items ?? [];
+			if (!current.some((item) => item.key === key)) advance(current, key);
+			return;
+		}
 		if (!keep && key) {
 			advancing = key;
 			const queue = store.queue;
@@ -235,16 +246,11 @@
 		if (listScroll) listScroll.scrollTop = scrolls[to];
 	}
 
-	const through = (item: ActivityQueueItem) => {
-		const detail = documentDetailOf(item);
-		return detail ? { artifact_id: detail.artifact_id, through_reply_id: detail.latest_reply_id } : null;
-	};
-
 	/** × or a swipe: the same call as Done, without opening the document. The open one is acted on as Done is. */
 	async function dismiss(key: string) {
 		markAllFailed = false;
 		const item = notifications.find((row) => row.key === key);
-		const read = item && through(item);
+		const read = item && readThrough(item);
 		if (!read) return;
 		const { [key]: _, ...rest } = dismissFailed;
 		dismissFailed = rest;
@@ -262,7 +268,7 @@
 	/** Every listed document in one call; the open one stays open, reading "All replies read." */
 	async function markAllRead() {
 		if (markingAll) return;
-		const documents = notifications.map(through).filter((read) => read !== null);
+		const documents = notifications.map(readThrough).filter((read) => read !== null);
 		if (!documents.length) return;
 		markingAll = true;
 		markAllFailed = false;
@@ -284,8 +290,24 @@
 	// A phone shows one screen at a time; the header gives the open item its way back to the list it came from.
 	$effect(() => {
 		const showing = $isMobile && phoneOpen && openItem !== null;
+		const document = showing && openItem && documentOf(openItem);
+		const browserThread = openItem?.kind === 'task' && 'browser_thread_id' in openItem.detail ? openItem.detail.browser_thread_id : null;
+		const tabForItem = document && activeTab?.kind === 'document' && activeTab.artifactId === document.artifactId
+			? activeTab : browserThread && activeTab?.kind === 'browser' && activeTab.threadId === browserThread ? activeTab : null;
 		activityPhoneItem.set(showing
-			? { backLabel: tab === 'notifications' ? 'Notifications' : 'Your tasks', onBack: () => { phoneOpen = false; void tick().then(() => { if (listScroll) listScroll.scrollTop = scrolls[tab]; }); } }
+			? {
+				backLabel: tab === 'notifications' ? 'Notifications' : 'Your tasks',
+				tabsOpen: phoneTabsOpen,
+				onBack: () => {
+					if (phoneTabsOpen) { phoneTabsOpen = false; return; }
+					phoneOpen = false;
+					void tick().then(() => { if (listScroll) listScroll.scrollTop = scrolls[tab]; });
+				},
+				...(tabForItem ? { artifact: {
+					title: emailTabTitle(tabForItem.artifactId ? $emailDraftHeaders[tabForItem.artifactId] : undefined, tabForItem.title), tabCount: workspace.tabs.length,
+					anyChanged: hasChangedTab(workspace), onTabs: () => { phoneTabsOpen = !phoneTabsOpen; },
+				} } : {}),
+			}
 			: null);
 	});
 
@@ -302,7 +324,7 @@
 	});
 </script>
 
-<div class="activity" class:phone={$isMobile} class:phone-item={$isMobile && phoneOpen && openItem}>
+<div class="activity" class:phone={$isMobile} class:phone-item={$isMobile && phoneOpen && openItem} class:phone-artifact={$isMobile && phoneOpen && !!$activityPhoneItem?.artifact}>
 	<section class="list-col" aria-label="Activity">
 		<div class="list-scroll" bind:this={listScroll}>
 			<ActivityList
@@ -336,13 +358,20 @@
 			{#key paneInstance}
 				{@const mountedInstance = paneInstance}
 				{@const mountedKey = openItem.key}
-				<ActivityItemPane item={openItem} {workspaceKey} draft={decisionDrafts.get(mountedKey)} onDraft={(draft) => decisionDrafts.set(mountedKey, draft)} onClearDraft={() => decisionDrafts.delete(mountedKey)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
+				<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(mountedKey)} onDraft={(draft) => decisionDrafts.set(mountedKey, draft)} onClearDraft={() => decisionDrafts.delete(mountedKey)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
 			{/key}
 		{:else if !loading && store.status === 'ready'}
 			<div class="nothing">{EMPTY_LINE[tab]}</div>
 		{/if}
 	</section>
 </div>
+
+{#if $isMobile && phoneOpen && phoneTabsOpen}
+	<ArtifactTabSheet tabs={workspace.tabs} activeKey={workspace.activeTabId}
+		onSelect={(id) => setActiveTab(workspaceKey, id)}
+		onClose={(id) => { const tab = workspace.tabs.find((entry) => entry.instanceId === id); if (tab) void requestArtifactTabClose(workspaceKey, tab, () => { phoneTabsOpen = false; }); }}
+		onCloseSheet={() => { phoneTabsOpen = false; }} />
+{/if}
 
 <style>
 	.activity { flex: 1; min-height: 0; display: flex; overflow: hidden; }
@@ -365,6 +394,7 @@
 	.phone .list-col { width: 100%; border-right: 0; }
 	.phone .pane-col { display: none; }
 	.phone.phone-item .list-col { display: none; }
-	/* On a phone the app bar carries back, so the item's tab row sits below it rather than in it. */
+	/* Ordinary items start below the app bar; an artifact leaf provides its own header clearance. */
 	.phone.phone-item .pane-col { display: flex; margin-top: var(--header-bottom); }
+	.phone.phone-item.phone-artifact .pane-col { margin-top: 0; }
 </style>
