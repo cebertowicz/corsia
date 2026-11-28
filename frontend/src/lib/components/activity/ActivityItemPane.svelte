@@ -66,10 +66,10 @@
 	const doc = $derived(documentOf(item));
 	const sourceThread = $derived(item.source.thread_id);
 	const browserThread = untrack(() => task?.browser_thread_id ?? null);
-	let browserEnded = $state(false);
-	$effect(() => { if (browserThread && showBrowser) { browserEnded = false; openActivityBrowser(workspaceKey, browserThread); } });
-	// The browser shows while its tab is open here; closing the tab (tab strip or phone sheet) returns to the task.
-	const browserShown = $derived(!!browserThread && showBrowser && !browserEnded
+	$effect(() => { if (browserThread && showBrowser) openActivityBrowser(workspaceKey, browserThread); });
+	// The browser shows while its tab is open here, even with no page in it yet, as in a chat; closing the tab
+	// (tab strip or phone sheet) returns to the task.
+	const browserShown = $derived(!!browserThread && showBrowser
 		&& ($threadWorkspaces[workspaceKey]?.tabs ?? []).some((tab) => tab.kind === 'browser' && tab.threadId === browserThread));
 	// The open document keeps its original lookup context until the person moves on.
 	const documentThread = untrack(() => item.source.thread_id);
@@ -102,7 +102,7 @@
 	const landsOnReplies = untrack(() => item.kind === 'document');
 	const replyThread = untrack(() => doc?.commentId);
 	$effect(() => {
-		if (browserThread && !browserEnded) return;
+		if (browserThread) return;
 		return openActivityDocument(
 			workspaceKey, docArtifactId, documentThread, landsOnReplies, replyThread,
 			(value) => { lookup = value; }, docPath,
@@ -253,7 +253,7 @@
 {/snippet}
 
 {#if browserShown}
-	<div class="doc-pane"><ArtifactLeaf threadId={workspaceKey} notice={taskNotice} collapsible={false} mode={phone ? 'compact' : 'expanded'} onNoBrowser={() => { browserEnded = true; }} /></div>
+	<div class="doc-pane"><ArtifactLeaf threadId={workspaceKey} notice={taskNotice} collapsible={false} mode={phone ? 'compact' : 'expanded'} /></div>
 {:else if doc}
 	{#if lookupFailed}
 		<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label={item.title}>
