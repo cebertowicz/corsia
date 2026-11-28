@@ -27,8 +27,8 @@ class WorkerFailed(PoolError):
     pass
 
 
-class PoolSaturated(PoolError):
-    """Every slot is busy and the caller asked not to wait for one."""
+class PoolSaturated(PoolError):  # every slot busy and the caller asked not to wait
+    pass
 
 
 def core_ceiling() -> int:
@@ -298,20 +298,15 @@ class AgentPool:
         started = time.monotonic()
         try:
             async with asyncio.timeout(queue_timeout):
-                worker = await self._acquire(
-                    wait_on_abandon=operation != "fixture.echo", wait_for_slot=wait_for_slot,
-                )
-        except PoolSaturated:
-            record_worker_wait(time.monotonic() - started, "saturated")
-            raise
+                worker = await self._acquire(wait_on_abandon=operation != "fixture.echo", wait_for_slot=wait_for_slot)
         except asyncio.CancelledError:
             record_worker_wait(time.monotonic() - started, "cancelled")
             raise
         except asyncio.TimeoutError:
             record_worker_wait(time.monotonic() - started, "timed_out")
             raise
-        except BaseException:
-            record_worker_wait(time.monotonic() - started, "failed")
+        except BaseException as exc:
+            record_worker_wait(time.monotonic() - started, "saturated" if isinstance(exc, PoolSaturated) else "failed")
             raise
         queue_seconds = time.monotonic() - started
         record_worker_wait(queue_seconds, "assigned")
@@ -338,14 +333,10 @@ class AgentPool:
                 raise WorkerFailed("pool closed during call") from exc
             raise
         finally:
-            if operation == "search_history":
+            if operation != "fixture.echo":
+                label = "SearchHistory pool" if operation == "search_history" else f"Agent pool operation={operation}"
                 logging.getLogger(__name__).info(
-                    "SearchHistory pool queue_ms=%.3f execution_ms=%.3f",
-                    queue_seconds * 1000, (time.monotonic() - execution_started) * 1000,
-                )
-            elif operation != "fixture.echo":
-                logging.getLogger(__name__).info(
-                    "Agent pool operation=%s queue_ms=%.3f execution_ms=%.3f", operation,
+                    "%s queue_ms=%.3f execution_ms=%.3f", label,
                     queue_seconds * 1000, (time.monotonic() - execution_started) * 1000,
                 )
             try:
