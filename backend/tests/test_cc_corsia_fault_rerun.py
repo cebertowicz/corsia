@@ -64,23 +64,31 @@ def _successors(db, thread, turn):
 
 @pytest.mark.asyncio
 async def test_late_assistant_step_ends_the_turn_with_one_rerun(isolated_db, monkeypatch, driven):
-    """The 00:03-00:05Z case: the bridge's wait for a late Step expires, the CLI is fenced, the Turn re-runs."""
+    """The 00:03-00:05Z case: POST /api/cc/_tool-bridge waits for a Step recorded late, fails, and the Turn re-runs."""
+    from starlette.requests import Request
+
     from api import cc_attach
-    from core._tool_result_delivery_support import ToolResultBindingError
+    from core._tool_result_delivery_support import ToolStepBindingTimeout
 
     db = get_db()
     identity = _seed_thread(db)
     calls = []
     live = await _live_with_result_step(db, identity, lambda *_: None, calls)
     session = live.session
+    live.tool_token = "bridge-token"
     # The Step for "late" is never recorded in time: a stalled loop or a held write lock.
     monkeypatch.setattr(cc_attach, "_SPAWN_LOCK_TIMEOUT_S", 0.05)
+    request = Request({
+        "type": "http", "method": "POST", "path": "/api/cc/_tool-bridge/thread-1", "headers": [],
+        "query_string": b"", "client": ("127.0.0.1", 9000),
+    })
     try:
-        with pytest.raises(ToolResultBindingError):
-            await cc_attach._execute_admitted_tool(live, "thread-1", {
-                "name": "read_file", "arguments": {"path": "other.txt"},
-                "invocation_id": "late", "provider_tool_call_id": "late",
-            })
+        response = await cc_attach.execute_cc_tool(request, "thread-1", {
+            "name": "read_file", "arguments": {"path": "other.txt"},
+            "invocation_id": "late", "provider_tool_call_id": "late",
+        }, "bridge-token")
+        with pytest.raises(ToolStepBindingTimeout):  # what the server answers with a 500
+            await anext(response.body_iterator)
         assert session._terminal_driver is not None
         await asyncio.wait_for(asyncio.shield(session._terminal_driver), 2)
         turn = db.execute("SELECT status,error FROM active_turns WHERE id=?", (identity.turn_id,)).fetchone()
