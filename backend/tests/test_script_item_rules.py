@@ -18,6 +18,15 @@ VALUE = "Fake-billing-value-0123456789"  # gitleaks:allow - a test fixture, not 
 _SAVED = [{"name": NAME, "label": "Billing key", "place": "api.example.com"}]
 
 
+def test_worker_result_trigger_label_names_the_agent():
+    from events.connectors import readable
+    from events.connectors import worker
+
+    assert readable(worker.NAMESPACE, worker.RESULT, [])['event_label'] == (
+        'an agent started by a trigger finishes with a result'
+    )
+
+
 @dataclass
 class Call:
     rule_id: str | None
