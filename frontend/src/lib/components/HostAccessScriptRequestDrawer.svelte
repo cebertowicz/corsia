@@ -90,7 +90,7 @@
 			<section aria-labelledby="{uid}-triggers"><span id="{uid}-triggers" class="section-label">Triggers</span><p>{noRules(request)}</p></section>
 		{/if}
 		{#if request.trigger?.cadence_seconds != null || request.rules?.length}
-			<section aria-labelledby="{uid}-cadence"><span id="{uid}-cadence" class="section-label">When it runs</span><p>{cadence(request.trigger?.cadence_seconds ?? null)}</p></section>
+			<section aria-labelledby="{uid}-cadence"><span id="{uid}-cadence" class="section-label">When it runs</span><p>{cadence(request.trigger?.cadence_seconds ?? null)}{request.trigger?.cadence_seconds != null && request.rules?.length ? ', and when a matching event arrives' : ''}</p></section>
 		{/if}
 		<section aria-labelledby="{uid}-file"><span id="{uid}-file" class="section-label">File</span><p class="file-path">{request.script_path.replace(/([/_])/g, '$1\u200b')}</p></section>
 		<section aria-labelledby="{uid}-request"><span id="{uid}-request" class="section-label">Agent’s request</span><p>{request.user_request}</p></section>

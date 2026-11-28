@@ -206,6 +206,34 @@ it('lists the saved items a script uses after its purpose, each with where it is
 	}
 });
 
+it('shows schedule and trigger starts together and hides the timing when neither exists', async () => {
+	const base: HostAccessScript = {
+		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
+		application_hash: 'a'.repeat(64), decision_capability: 'decision', script_name: 'task.py', script_path: '/workspace/task.py',
+		rules_hash: 'rules-1', saved_items: [], trigger: { cadence_seconds: null }, purpose: 'Check',
+		user_request: 'Check', reviewer_reason: 'Fine', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+	};
+	const rule = { connector: 'github', event_type: 'pr.opened', written_by: null, match: [] };
+	for (const [seconds, rules, expected] of [
+		[86400, [rule], 'Every day, and when a matching event arrives'],
+		[7200, [rule], 'Every 2 hours, and when a matching event arrives'],
+		[86400, [], 'Every day'], [null, [rule], 'When a matching event arrives'], [null, [], null],
+	] as const) {
+		const target = document.createElement('div');
+		document.body.appendChild(target);
+		const lease = { ...base, trigger: { cadence_seconds: seconds }, rules: [...rules] };
+		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
+			lease, stale: false, deciding: false, rejectDisabled: false, approveDisabled: false,
+			onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+		} });
+		flushSync();
+		const section = [...target.querySelectorAll('.decision-body section')].find((s) => s.querySelector('.section-label')?.textContent?.trim() === 'When it runs');
+		expect(section?.querySelector('p')?.textContent?.trim() ?? null).toBe(expected);
+		await unmount(component);
+		target.remove();
+	}
+});
+
 it('lists the rules that can start a script after its saved items; with none, says what a later rule gets, and only rules start it', async () => {
 	const base = {
 		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',

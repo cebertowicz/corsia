@@ -71,7 +71,7 @@ const UNMAPPED: Rule[] = [
 type State = { title: string; script?: string; rules: Rule[]; items: HostAccessScript['saved_items']; approving?: boolean; cadence_seconds?: number;
   purpose: string; user_request: string; reviewer_reason: string };
 const STATES: Record<string, State> = {
-  one: { title: 'Weather reports', rules: [PR_OPENED], items: [WEATHER_KEY],
+  one: { title: 'Weather reports', rules: [PR_OPENED], items: [WEATHER_KEY], cadence_seconds: 86400,
     purpose: 'Post a weather summary when the report changes', user_request: 'Share the latest forecast when a report is opened',
     reviewer_reason: 'The weather key goes only to the forecast service' },
   many: { title: 'Weather alerts setup', rules: MANY, items: [
