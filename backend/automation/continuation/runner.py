@@ -7,7 +7,7 @@ from typing import Protocol
 
 from loguru import logger
 
-from automation.continuation import execution, state, triggers
+from automation.continuation import execution, helper, state, triggers
 from automation.continuation.sources.activity_ranking import ActivityRankingSource
 from automation.continuation.sources.feedback_batches import FeedbackBatchSource
 from automation.continuation.sources.harvest import HarvestSource
@@ -19,7 +19,7 @@ from automation.continuation.sources.silent_child import SilentChildSource
 from automation.continuation.sources.watch_expiry import WatchExpirySource
 from automation.continuation.sources.watchdog import WatchdogSource
 from infra.database import TransactionOwnershipError, get_db, write_transaction
-from infra.db_async import run_in_db_unless_owned
+from infra.db_async import run_in_db, run_in_db_unless_owned
 from plans import public
 
 
@@ -72,35 +72,37 @@ def default_sources() -> list[TriggerSource]:
     ]
 
 
+def _prepare_one(now: str, source: TriggerSource, db, apply=None) -> list[str]:
+    """Run one source's prepare (or apply a helper's read of it), never failing the sweep."""
+    shared_db = db if db is not None else get_db()
+    was_clean = not shared_db.in_transaction
+    try:
+        if apply is not None:
+            return list(source.prepare_apply(now, apply, db=db) or ())
+        return list(source.prepare(now, db=db) or ())
+    except Exception:
+        logger.exception(
+            "continuation {} source prepare failed", source.kind,
+        )
+        if was_clean and shared_db.in_transaction:
+            shared_db.rollback()
+        return []
+
+
 def _prepare(now: str, sources: list[TriggerSource], db) -> list[str]:
     """Run optional source-owned writes before collection opens a transaction.
 
     Returns the threads those writes gave a plan wake, for the sweep to drive.
     """
     woken: list[str] = []
-    shared_db = db if db is not None else get_db()
     for source in sources:
-        prepare = getattr(source, "prepare", None)
-        if callable(prepare):
-            was_clean = not shared_db.in_transaction
-            try:
-                woken.extend(prepare(now, db=db) or ())
-            except Exception:
-                logger.exception(
-                    "continuation {} source prepare failed", source.kind,
-                )
-                if was_clean and shared_db.in_transaction:
-                    shared_db.rollback()
+        if callable(getattr(source, "prepare", None)):
+            woken.extend(_prepare_one(now, source, db))
     return woken
 
 
-def _collect(
-    now: str,
-    sources: list[TriggerSource],
-    db,
-    startup_jitter_seconds: int,
-):
-    """Derive source requests before atomically enqueueing their triggers."""
+def _due_requests(now: str, sources: list[TriggerSource], db):
+    """Read every source's due requests, outside any transaction."""
     read_db = db if db is not None else get_db()
     requests: list[tuple[triggers.TriggerRequest, TriggerSource]] = []
     for source in sources:
@@ -113,6 +115,11 @@ def _collect(
             logger.exception("continuation {} source due failed", source.kind)
             if was_clean and read_db.in_transaction:
                 read_db.rollback()
+    return requests
+
+
+def _enqueue(now: str, requests, db, startup_jitter_seconds: int):
+    """Atomically enqueue collected requests as durable triggers."""
     rows = []
     with write_transaction(db, scope="continuation_collect") as connection:
         for request, source in requests:
@@ -124,6 +131,78 @@ def _collect(
             trigger, _created = triggers.enqueue(request, db=connection, now=now)
             rows.append((trigger, request, source))
     return rows
+
+
+def _collect(
+    now: str,
+    sources: list[TriggerSource],
+    db,
+    startup_jitter_seconds: int,
+):
+    """Derive source requests before atomically enqueueing their triggers."""
+    return _enqueue(
+        now, _due_requests(now, sources, db), db, startup_jitter_seconds,
+    )
+
+
+class _HelperReads:
+    """Run the moved reads in a pool helper; after one failure, the server reads.
+
+    The helper only reads, so a step it could not answer is redone in the server
+    with no duplicate effect. The fallback is logged once per sweep.
+    """
+
+    def __init__(self) -> None:
+        self.failed: str | None = None
+
+    def _fall_back(self, step: str, error: helper.HelperUnavailable) -> None:
+        self.failed = str(error)
+        logger.warning(
+            "continuation {} read ran in the server, not a helper: {}", step, error,
+        )
+
+    async def prepare(self, now: str, sources: list[TriggerSource]) -> list[str]:
+        woken: list[str] = []
+        for source in sources:
+            if not callable(getattr(source, "prepare", None)):
+                continue
+            if self.failed is None and source.kind in helper.PREPARE_KINDS:
+                try:
+                    value, error = await helper.prepare_read(source.kind, now)
+                except helper.HelperUnavailable as exc:
+                    self._fall_back("prepare", exc)
+                else:
+                    if error is not None:
+                        logger.error(
+                            "continuation {} source prepare failed\n{}", source.kind, error,
+                        )
+                        continue
+                    woken.extend(await run_in_db(_prepare_one, now, source, None, value))
+                    continue
+            woken.extend(await run_in_db(_prepare_one, now, source, None))
+        return woken
+
+    async def collect(self, now: str, sources: list[TriggerSource], startup_jitter_seconds: int):
+        moved = [s.kind for s in sources if s.kind in helper.DUE_KINDS]
+        by_kind: dict = {}
+        if self.failed is None and moved:
+            try:
+                by_kind = await helper.due(moved, now)
+            except helper.HelperUnavailable as exc:
+                self._fall_back("due", exc)
+        local = [s for s in sources if s.kind not in by_kind]
+        local_requests = await run_in_db(_due_requests, now, local, None) if local else []
+        requests = []
+        for source in sources:
+            if source.kind not in by_kind:
+                requests.extend(r for r in local_requests if r[1] is source)
+            elif isinstance(by_kind[source.kind], str):
+                logger.error(
+                    "continuation {} source due failed\n{}", source.kind, by_kind[source.kind],
+                )
+            else:
+                requests.extend((request, source) for request in by_kind[source.kind])
+        return await run_in_db(_enqueue, now, requests, None, startup_jitter_seconds)
 
 
 def _settle_terminal(rows, *, db, now: str, results) -> None:
@@ -203,6 +282,13 @@ async def sweep(
         from events.delivery import deliver_to_thread
 
         deliver = deliver_to_thread
+    # Only the runner's own sweep (default sources, pooled connection) uses a
+    # helper; an injected source or connection is the caller's to run here.
+    reads = (
+        _HelperReads()
+        if sources is None and db is None and helper.available()
+        else None
+    )
     active_sources = sources or default_sources()
     results: dict[str, list[str]] = {
         key: []
@@ -214,12 +300,16 @@ async def sweep(
     # whose reset has passed. It also recovers any release across a restart.
     await drive_limit_releases(state.parse_iso(now_iso))
     await _drive_scripts(now_iso, db)
-    await public.drive_threads(
-        await run_in_db_unless_owned(db, _prepare, now_iso, active_sources, db),
-    )
-    rows = await run_in_db_unless_owned(
-        db, _collect, now_iso, active_sources, db, startup_jitter_seconds,
-    )
+    if reads is not None:
+        await public.drive_threads(await reads.prepare(now_iso, active_sources))
+        rows = await reads.collect(now_iso, active_sources, startup_jitter_seconds)
+    else:
+        await public.drive_threads(
+            await run_in_db_unless_owned(db, _prepare, now_iso, active_sources, db),
+        )
+        rows = await run_in_db_unless_owned(
+            db, _collect, now_iso, active_sources, db, startup_jitter_seconds,
+        )
     await run_in_db_unless_owned(
         db, _settle_terminal, rows, db=db, now=now_iso, results=results,
     )

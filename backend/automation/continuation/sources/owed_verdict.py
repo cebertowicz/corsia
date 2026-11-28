@@ -26,17 +26,22 @@ class OwedVerdictSource:
         itself; only the write below owns a transaction.
         """
         read_db = db if db is not None else get_db()
-        candidates = public.owed_verdicts(read_db, now=now)
-        if not candidates:
+        return self.prepare_apply(now, self.prepare_read(now, db=read_db), db=db)
+
+    def prepare_read(self, now: str, *, db) -> list[str]:
+        """Read the owed steps' node ids; a helper process may run this."""
+        return [str(row["node_id"]) for row in public.owed_verdicts(db, now=now)]
+
+    def prepare_apply(self, now: str, node_ids: list[str], *, db) -> list[str]:
+        """Write the reminders for ``node_ids``; the write re-reads each one."""
+        if not node_ids:
             return []
         woken: list[str] = []
         with (
             public.plan_transaction(db) as connection,
             public.collect_wake_recipients(connection, woken),
         ):
-            public.notify_owed_verdicts(
-                connection, now=now, node_ids=[str(row["node_id"]) for row in candidates],
-            )
+            public.notify_owed_verdicts(connection, now=now, node_ids=node_ids)
         return woken
 
     def due(self, _now: str, *, db) -> list[TriggerRequest]:

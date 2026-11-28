@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+import traceback
 from datetime import datetime, timezone
 
 from loguru import logger
@@ -58,28 +60,39 @@ def _last_nudge(db, user_id, scope) -> tuple[str | None, frozenset[str]]:
     return row[0], frozenset(seen)
 
 
-# Compare queue keys before writing so the note and its deduplication stamp commit together.
-def _enqueue_if_due(read_db, db, user_id: str, project_id: str | None, thread_id: str, now: str) -> bool:
+def _read_scope(read_db, user_id: str, project_id: str | None, thread_id: str, now: str) -> dict | None:
+    """Read one scope's queue and return the note it is due, or None; never writes."""
     from api.attention import activity_queue
 
-    scope = project_id or WORKSPACE_SCOPE
-    current = _instant(now)
-    if current is None:
+    if _instant(now) is None:
         raise ValueError('invalid activity sweep timestamp')
+    scope = project_id or WORKSPACE_SCOPE
     last, seen = _last_nudge(read_db, user_id, scope)
     rows, ranker, _ = activity_queue(
         read_db, user_id, project_id=project_id, view='activity', draft_subjects=False,
     )
-    unranked = sum(row['rank'] is None for row in rows)
     new_keys = sorted(row['key'] for row in rows if row['rank'] is None and row['key'] not in seen)
-    new = len(new_keys)
-    if not ranker or ranker['thread_id'] != thread_id or not new:
-        return False
+    if not ranker or ranker['thread_id'] != thread_id or not new_keys:
+        return None
     # Stamp the whole queue, so a key that leaves and returns is new again.
-    keys = json.dumps(sorted(row['key'] for row in rows))
+    return {
+        'user_id': user_id, 'project_id': project_id, 'thread_id': thread_id,
+        'last': last, 'seen': sorted(seen), 'new_keys': new_keys,
+        'keys': sorted(row['key'] for row in rows),
+        'unranked': sum(row['rank'] is None for row in rows),
+    }
+
+
+# The note and its deduplication stamp commit together, only if no other sweep stamped
+# the scope since its queue was read.
+def _write_note(db, due: dict, now: str) -> bool:
+    user_id, project_id, thread_id = due['user_id'], due['project_id'], due['thread_id']
+    scope = project_id or WORKSPACE_SCOPE
+    new_keys = due['new_keys']
+    new = len(new_keys)
     with write_transaction(db, scope='activity_rank_nudge') as tx:
         # Another sweep may have nudged this scope while the queue was read.
-        if _last_nudge(tx, user_id, scope) != (last, seen):
+        if _last_nudge(tx, user_id, scope) != (due['last'], frozenset(due['seen'])):
             return False
         key_list = ', '.join(new_keys)
         if len(key_list) > KEYS_MAX_CHARS:
@@ -92,11 +105,27 @@ def _enqueue_if_due(read_db, db, user_id: str, project_id: str | None, thread_id
                                    details={'chip': None, 'kind': 'activity_rank', REOFFER_UNWRITTEN: True})
         tx.execute('INSERT INTO activity_rank_nudges(user_id,scope,last_enqueued_at,seen_keys) VALUES(?,?,?,?) '
                    'ON CONFLICT(user_id,scope) DO UPDATE SET last_enqueued_at=excluded.last_enqueued_at, '
-                   'seen_keys=excluded.seen_keys', (user_id, scope, now, keys))
+                   'seen_keys=excluded.seen_keys', (user_id, scope, now, json.dumps(due['keys'])))
     emit_product_event('activity_rank', 'digest', thread_id=thread_id, user_id=user_id,
                        properties={'scope_kind': 'project' if project_id else 'workspace',
-                                   'unranked': unranked, 'new': new})
+                                   'unranked': due['unranked'], 'new': new})
     return True
+
+
+def _enqueue_if_due(read_db, db, user_id: str, project_id: str | None, thread_id: str, now: str) -> bool:
+    due = _read_scope(read_db, user_id, project_id, thread_id, now)
+    return due is not None and _write_note(db, due, now)
+
+
+def _failed(scope: str, failure: str) -> None:
+    if _failing.get(scope) != failure:
+        logger.exception('activity ranking digest failed for scope {}; logged once until it changes', scope)
+        _failing[scope] = failure
+
+
+def _recovered(scope: str) -> None:
+    if _failing.pop(scope, None) is not None:
+        logger.info('activity ranking digest recovered for scope {}', scope)
 
 
 class ActivityRankingSource:
@@ -117,13 +146,53 @@ class ActivityRankingSource:
             try:
                 _enqueue_if_due(read_db, db, user_id, project_id, thread_id, now)
             except Exception as exc:  # A failed scope retries on the next sweep; other scopes still drive.
-                failure = f'{type(exc).__name__}: {exc}'
-                if _failing.get(scope) != failure:
-                    logger.exception('activity ranking digest failed for scope {}; logged once until it changes', scope)
-                    _failing[scope] = failure
+                _failed(scope, f'{type(exc).__name__}: {exc}')
                 continue
-            if _failing.pop(scope, None) is not None:
-                logger.info('activity ranking digest recovered for scope {}', scope)
+            _recovered(scope)
+        return []
+
+    def prepare_read(self, now: str, *, db) -> list[dict]:
+        """Read every unpaused scope's due note, or its failure; a helper process may run this.
+
+        Scopes are independent: a note's write touches only its own scope's stamp and the
+        ranker's context journal, neither of which another scope's queue reads.
+        """
+        scopes = []
+        for user_id, project_id, thread_id in list(_scopes(db)):
+            # Leave paused lanes unstamped so the first sweep after unpause can note new items.
+            if thread_paused_since(db, thread_id) is not None:
+                continue
+            entry: dict = {'scope': project_id or WORKSPACE_SCOPE, 'due': None, 'failure': None}
+            try:
+                entry['due'] = _read_scope(db, user_id, project_id, thread_id, now)
+            except sqlite3.OperationalError as exc:
+                if 'readonly' in str(exc):
+                    raise  # A query-only reader refused a write: the server must run this step.
+                entry['failure'] = f'{type(exc).__name__}: {exc}'
+                entry['detail'] = traceback.format_exc()
+            except Exception as exc:  # A failed scope retries on the next sweep; other scopes still drive.
+                entry['failure'] = f'{type(exc).__name__}: {exc}'
+                entry['detail'] = traceback.format_exc()
+            scopes.append(entry)
+        return scopes
+
+    def prepare_apply(self, now: str, scopes: list[dict], *, db) -> list[str]:
+        """Write each due note, keeping the log-once failure state in this process."""
+        for entry in scopes:
+            scope = entry['scope']
+            if entry['failure'] is not None:
+                if _failing.get(scope) != entry['failure']:
+                    logger.error('activity ranking digest failed for scope {}; logged once until it changes\n{}',
+                                 scope, entry.get('detail') or entry['failure'])
+                    _failing[scope] = entry['failure']
+                continue
+            try:
+                if entry['due'] is not None:
+                    _write_note(db, entry['due'], now)
+            except Exception as exc:  # A failed scope retries on the next sweep; other scopes still drive.
+                _failed(scope, f'{type(exc).__name__}: {exc}')
+                continue
+            _recovered(scope)
         return []
 
     def due(self, _now: str, *, db) -> list:

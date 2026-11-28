@@ -1,4 +1,4 @@
-"""Private subprocess entry point for the fixture-only agent pool."""
+"""Private subprocess entry point for the agent pool."""
 from __future__ import annotations
 
 import json
@@ -11,6 +11,22 @@ import time
 # Fixture-only protocol: cap memory at 1 MiB per frame; larger calls fail explicitly.
 # Future operations must size their payloads before using this boundary.
 MAX_FRAME = 1024 * 1024
+
+# Operation -> "module:function" taking the payload and returning the result payload.
+# Handlers import lazily, so their imports run after the priority change.
+OPERATIONS = {
+    "fixture.echo": None,
+    "continuation.read": "automation.continuation.helper_child:handle",
+}
+
+
+def _run(operation: str, payload):
+    target = OPERATIONS[operation]
+    if target is None:
+        return payload
+    import importlib
+    module, function = target.split(":")
+    return getattr(importlib.import_module(module), function)(payload)
 
 
 def lower_priority() -> str:
@@ -61,7 +77,7 @@ def write_frame(stream, value):
 def main() -> None:
     try:
         priority = lower_priority()
-        # Keep work imports below the priority change. The only operation is a pure fixture.
+        # Keep work imports below the priority change; handlers import lazily in _run.
         write_frame(sys.stdout.buffer, {"version": 1, "type": "ready", "priority": priority})
         while True:
             message = read_frame(sys.stdin.buffer)
@@ -72,7 +88,8 @@ def main() -> None:
             identity = message.get("identity")
             if not isinstance(identity, dict) or not all(isinstance(identity.get(k), str) and identity[k] for k in ("call_id", "agent_id", "thread_id")):
                 raise ValueError("invalid identity")
-            if message.get("operation") != "fixture.echo":
+            operation = message.get("operation")
+            if operation not in OPERATIONS:
                 raise ValueError("unknown operation")
             payload = message.get("payload")
             if os.environ.get("CORSIA_TEST_MODE") == "1" and isinstance(payload, dict):
@@ -80,7 +97,8 @@ def main() -> None:
                     os._exit(7)
                 if payload.get("_test_delay"):
                     time.sleep(float(payload["_test_delay"]))
-            write_frame(sys.stdout.buffer, {"version": 1, "type": "result", "identity": identity, "payload": payload})
+            result = _run(operation, payload)
+            write_frame(sys.stdout.buffer, {"version": 1, "type": "result", "identity": identity, "payload": result})
             # Wait for the next frame; the parent owns idle expiry.
     except (EOFError, OSError, ValueError, TypeError) as exc:
         # One bounded line, even if an exception contains newlines or large data.

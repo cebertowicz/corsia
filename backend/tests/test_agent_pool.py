@@ -29,6 +29,31 @@ class FramingTests(unittest.TestCase):
         with patch.dict(os.environ, {'SECRET_BEARER_TOKEN': 'secret'}):
             self.assertNotIn('SECRET_BEARER_TOKEN', agent_pool._environment())
 
+    def test_environment_passes_runtime_roots_not_secrets(self):
+        roots = {'HOME': '/home/person', 'CORSIA_WORKSPACE': '/ws', 'CORSIA_STATE_DIR': '/state'}
+        with patch.dict(os.environ, {**roots, 'CORSIA_API_TOKEN': 'x', 'ANTHROPIC_API_KEY': 'y'}):
+            env = agent_pool._environment()
+        for key, value in roots.items():
+            self.assertEqual(env[key], value)
+        self.assertNotIn('CORSIA_API_TOKEN', env)
+        self.assertNotIn('ANTHROPIC_API_KEY', env)
+
+    def test_current_only_returns_a_pool_on_this_loop(self):
+        async def make():
+            return agent_pool.AgentPool(limit=1)
+
+        async def same_loop():
+            pool = agent_pool.AgentPool(limit=1)
+            with patch.object(agent_pool, '_pool', pool):
+                return agent_pool.current() is pool
+
+        async def read():
+            return agent_pool.current()
+
+        with patch.object(agent_pool, '_pool', asyncio.run(make())):
+            self.assertIsNone(asyncio.run(read()))
+        self.assertTrue(asyncio.run(same_loop()))
+
     def test_unix_priority_success(self):
         if os.name == 'nt':
             self.skipTest('Unix priority path')
@@ -100,6 +125,25 @@ class PoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.call('again'), 'again')
         self.assertIsNot(first, next(iter(self.pool._workers)))
         self.assertEqual(self.metrics, ['assigned', 'assigned'])
+
+    async def test_per_call_idle_override_keeps_worker_longer(self):
+        await self.pool.call('fixture.echo', 'keep', agent_id='agent', thread_id='thread',
+                             queue_timeout=2, execution_timeout=2, idle_seconds=1.5)
+        first = next(iter(self.pool._workers))
+        await asyncio.sleep(.6)  # past the pool's own .3 s idle expiry
+        self.assertIsNone(first.returncode)
+        self.assertEqual(await self.call('again'), 'again')
+        self.assertIs(first, next(iter(self.pool._workers)))
+
+    async def test_invalid_idle_override_and_unknown_operation_refused(self):
+        for bad in (0, -1, float('nan')):
+            with self.assertRaises(ValueError):
+                await self.pool.call('fixture.echo', 'x', agent_id='agent', thread_id='thread',
+                                     queue_timeout=2, execution_timeout=2, idle_seconds=bad)
+        with self.assertRaises(ValueError):
+            await self.pool.call('shell.run', 'x', agent_id='agent', thread_id='thread',
+                                 queue_timeout=2, execution_timeout=2)
+        self.assertEqual(self.pool._workers, {})
 
     async def test_unexpected_idle_exit_is_reaped_and_replaced(self):
         await self.call('first')

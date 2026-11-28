@@ -1,4 +1,4 @@
-"""Parent-owned, bounded subprocess pool; currently supports only a fixture call."""
+"""Parent-owned, bounded subprocess pool for the operations listed in the child."""
 from __future__ import annotations
 
 import asyncio
@@ -13,7 +13,7 @@ import sys
 import time
 import uuid
 
-from infra.agent_pool_child import MAX_FRAME
+from infra.agent_pool_child import MAX_FRAME, OPERATIONS
 from infra.agent_pool_diagnostics import capture_stderr
 
 
@@ -37,7 +37,10 @@ def core_ceiling() -> int:
 
 def _environment() -> dict[str, str]:
     # An allowlist prevents both known and newly named bearer credentials crossing.
-    allowed = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL")
+    # The runtime roots are paths, not credentials; with HOME they let a DB-backed
+    # operation resolve the same state the server did (it still checks the file).
+    allowed = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL",
+               "HOME", "CORSIA_WORKSPACE", "CORSIA_STATE_DIR")
     env = {key: os.environ[key] for key in allowed if key in os.environ}
     env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
     env["PYTHONUNBUFFERED"] = "1"
@@ -111,6 +114,11 @@ class AgentPool:
         self._pending_cleanup: set[asyncio.Task] = set()
         self._reserved = 0
         self._closed = False
+        # Workers are bound to the loop that spawns them; reaping needs that loop.
+        try:
+            self._loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._loop = None
 
     def _register(self, proc) -> Worker:
         worker = Worker(proc)
@@ -232,9 +240,9 @@ class AgentPool:
             worker.reaper.add_done_callback(finished)
         await asyncio.shield(worker.reaper)
 
-    async def _expire_idle(self, worker):
+    async def _expire_idle(self, worker, idle_seconds: float | None = None):
         try:
-            await asyncio.sleep(self.idle_seconds)
+            await asyncio.sleep(max(self.idle_seconds, idle_seconds or 0))
             async with self._condition:
                 if worker.state is not WorkerState.IDLE:
                     return
@@ -295,9 +303,13 @@ class AgentPool:
             self._condition.notify_all()
 
     async def call(self, operation: str, payload, *, agent_id: str, thread_id: str,
-                   queue_timeout: float, execution_timeout: float):
-        if operation != "fixture.echo":
+                   queue_timeout: float, execution_timeout: float, idle_seconds: float | None = None):
+        # idle_seconds lets a periodic caller keep its worker past its own interval,
+        # so one worker serves consecutive calls instead of re-importing each time.
+        if operation not in OPERATIONS:
             raise ValueError("unknown operation")
+        if idle_seconds is not None and not idle_seconds > 0:
+            raise ValueError("invalid lifecycle duration")
         if not all(isinstance(v, str) and v for v in (agent_id, thread_id)):
             raise ValueError("identity required")
         if queue_timeout <= 0 or execution_timeout <= 0:
@@ -344,7 +356,7 @@ class AgentPool:
                 async with self._condition:
                     if reusable and proc.returncode is None and not self._closed:
                         worker.state = WorkerState.IDLE
-                        worker.timer = asyncio.create_task(self._expire_idle(worker))
+                        worker.timer = asyncio.create_task(self._expire_idle(worker, idle_seconds))
                         self._condition.notify_all()
                     else:
                         reusable = False
@@ -375,6 +387,19 @@ class AgentPool:
 
 
 _pool: AgentPool | None = None
+
+
+def current() -> AgentPool | None:
+    """Return the running pool, or None when none is started, it is shutting down,
+    or it belongs to another event loop (its workers could not be reaped there)."""
+    pool = _pool
+    if pool is None or pool._closed:
+        return None
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    return pool if pool._loop is None or pool._loop is loop else None
 
 
 def start() -> AgentPool:

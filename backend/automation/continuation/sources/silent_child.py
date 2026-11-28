@@ -26,17 +26,22 @@ class SilentChildSource:
         connection itself; only the write below owns a transaction.
         """
         read_db = db if db is not None else get_db()
-        candidates = public.silent_children(read_db, now=now)
-        if not candidates:
+        return self.prepare_apply(now, self.prepare_read(now, db=read_db), db=db)
+
+    def prepare_read(self, now: str, *, db) -> list[str]:
+        """Read the silent workers' Turn ids; a helper process may run this."""
+        return [str(row["turn_id"]) for row in public.silent_children(db, now=now)]
+
+    def prepare_apply(self, now: str, turn_ids: list[str], *, db) -> list[str]:
+        """Write the notices for ``turn_ids``; the write re-reads each one."""
+        if not turn_ids:
             return []
         woken: list[str] = []
         with (
             public.plan_transaction(db) as connection,
             public.collect_wake_recipients(connection, woken),
         ):
-            public.notify_silent_children(
-                connection, now=now, turn_ids=[str(row["turn_id"]) for row in candidates],
-            )
+            public.notify_silent_children(connection, now=now, turn_ids=turn_ids)
         return woken
 
     def due(self, _now: str, *, db) -> list[TriggerRequest]:

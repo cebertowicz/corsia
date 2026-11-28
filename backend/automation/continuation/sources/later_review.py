@@ -28,17 +28,22 @@ class LaterReviewSource:
         plan there, so a pause that lands between the two cancels that review.
         """
         read_db = db if db is not None else get_db()
-        candidates = public.later_reviews_due(read_db, now=now)
-        if not candidates:
+        return self.prepare_apply(now, self.prepare_read(now, db=read_db), db=db)
+
+    def prepare_read(self, now: str, *, db) -> list[str]:
+        """Read the due plans' ids; a helper process may run this."""
+        return [str(row["id"]) for row in public.later_reviews_due(db, now=now)]
+
+    def prepare_apply(self, now: str, plan_ids: list[str], *, db) -> list[str]:
+        """Write the reviews for ``plan_ids``; the write re-checks each plan."""
+        if not plan_ids:
             return []
         woken: list[str] = []
         with (
             public.plan_transaction(db) as connection,
             public.collect_wake_recipients(connection, woken),
         ):
-            public.review_later_piles(
-                connection, now=now, plan_ids=[str(row["id"]) for row in candidates],
-            )
+            public.review_later_piles(connection, now=now, plan_ids=plan_ids)
         return woken
 
     def due(self, _now: str, *, db) -> list[TriggerRequest]:
