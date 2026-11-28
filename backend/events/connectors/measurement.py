@@ -87,6 +87,6 @@ MANIFEST = register(ConnectorManifest(
     label="Measurement",
     event_labels={MOVEMENT_DIGEST_EVENT: "a measure moves outside its normal range",
                   LEARNING_REPORT_EVENT: "a learning report is ready"},
-    fact_labels={"scope": "what it measures"},
+    fact_labels={"scope": "the scope it measures"},
     value_labels={"scope": _scope_label},
 ))

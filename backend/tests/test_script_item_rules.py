@@ -177,7 +177,7 @@ def test_rule_names_read_as_their_source_declares_them():
         "source_label": "GitHub", "event_label": "a pull request is opened", "field_labels": {"repo": "the repository"},
         "field_phrases": {}, "value_labels": {}}
     assert readable("microsoft", "email.received", ["from_domain"]) == {
-        "source_label": "Outlook", "event_label": "an email arrives", "field_labels": {"from_domain": "sender’s domain"},
+        "source_label": "Outlook", "event_label": "an email arrives", "field_labels": {"from_domain": "the sender’s domain"},
         "field_phrases": {}, "value_labels": {}}
     # A true/false fact carries its phrase for each value; a list of labels reads as any one of them.
     assert readable("github", "issue.labeled", ["draft", "labels"]) == {
@@ -209,7 +209,7 @@ def test_a_tested_value_its_source_names_reads_in_words():
                      "INSERT INTO projects VALUES ('p1', 'Weather');")
     scope = readable("measurement", "measurement.movement_digest", ["scope"],
                      {"scope": ["workspace", "p1", "agent:t1", "agent:gone", "p-gone"]}, db)
-    assert scope["field_labels"] == {"scope": "what it measures"}
+    assert scope["field_labels"] == {"scope": "the scope it measures"}
     assert scope["value_labels"] == {"scope": {
         "workspace": "the workspace", "p1": "the project “Weather”", "agent:t1": "the agent “Forecast questions”"}}
     # With no database only the workspace has a name.

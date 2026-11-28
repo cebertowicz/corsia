@@ -95,6 +95,6 @@ MANIFEST = register(ConnectorManifest(
     fact_comparison={"from_address": CASELESS, "from_domain": DOMAIN},
     label="Gmail",
     event_labels={EMAIL_RECEIVED: "an email arrives"},
-    fact_labels={"from": "sender", "from_address": "sender’s address", "from_domain": "sender’s domain",
-                 "to": "recipient", "label": "label"},
+    fact_labels={"from": "the sender", "from_address": "the sender’s address", "from_domain": "the sender’s domain",
+                 "to": "the recipient", "label": "the label"},
 ))

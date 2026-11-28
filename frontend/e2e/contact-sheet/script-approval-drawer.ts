@@ -25,19 +25,19 @@ const MANY: Rule[] = [
   rule('github', 'issue.labeled', 'Release checks', [is('repo', 'example/weather-report'), oneOf('labels', ['daily', 'urgent'])],
     { ...GITHUB, event_label: 'an issue gets a label', field_labels: { repo: 'the repository', labels: 'any of its labels' } }),
   rule('github', 'head.checks_completed', 'Release checks', [is('conclusion', 'failure')],
-    { ...GITHUB, event_label: 'all checks finish on a pull request’s latest commit', field_labels: { conclusion: 'result' } }),
+    { ...GITHUB, event_label: 'all checks finish on a pull request’s latest commit', field_labels: { conclusion: 'the result' } }),
   rule('github', 'issue_comment.created', 'Forecast questions', [oneOf('author_association', ['OWNER', 'MEMBER'])],
     { ...GITHUB, event_label: 'a comment is posted on an issue or pull request',
-      field_labels: { author_association: 'author’s role in the repository' },
+      field_labels: { author_association: 'the author’s role in the repository' },
       value_labels: { author_association: { OWNER: 'owner', MEMBER: 'member of the organization that owns it' } } }),
   rule('gmail', 'email.received', 'Inbox helper', [is('from_domain', 'weather.example')],
-    { source_label: 'Gmail', event_label: 'an email arrives', field_labels: { from_domain: 'sender’s domain' } }),
+    { source_label: 'Gmail', event_label: 'an email arrives', field_labels: { from_domain: 'the sender’s domain' } }),
   rule('gmail', 'email.received', '', [is('from_address', 'alerts@weather.example')],
-    { source_label: 'Gmail', event_label: 'an email arrives', field_labels: { from_address: 'sender’s address' } }),
+    { source_label: 'Gmail', event_label: 'an email arrives', field_labels: { from_address: 'the sender’s address' } }),
   rule('microsoft', 'email.received', 'Work inbox', [is('from', 'Weather Desk')],
-    { source_label: 'Outlook', event_label: 'an email arrives', field_labels: { from: 'sender' } }),
+    { source_label: 'Outlook', event_label: 'an email arrives', field_labels: { from: 'the sender' } }),
   rule('plan', 'plan.node_completed', 'Weekly planner', [is('node_id', 'weekly-forecast')],
-    { source_label: 'Plan', event_label: 'a task is done', field_labels: { node_id: 'task' } }),
+    { source_label: 'Plan', event_label: 'a task is done', field_labels: { node_id: 'the task' } }),
   rule('plan', 'plan.review_requested', 'Weekly planner', [],
     { source_label: 'Plan', event_label: 'a task is sent for review' }),
   rule('library', 'library.pack_changed', 'Community updates', [],
@@ -45,7 +45,7 @@ const MANY: Rule[] = [
   rule('library', 'library.item_withdrawn', 'Community updates', [],
     { source_label: 'Community', event_label: 'a skill you installed is withdrawn' }),
   rule('measurement', 'measurement.movement_digest', 'Weekly planner', [is('scope', 'workspace')],
-    { source_label: 'Measurement', event_label: 'a measure moves outside its normal range', field_labels: { scope: 'what it measures' },
+    { source_label: 'Measurement', event_label: 'a measure moves outside its normal range', field_labels: { scope: 'the scope it measures' },
       value_labels: { scope: { workspace: 'the workspace' } } }),
   rule('worker', 'result', 'Forecast questions', [],
     { source_label: 'Agent started by a trigger', event_label: 'an agent started by a trigger finishes with a result' }),
@@ -57,7 +57,7 @@ const LONG_CHAT = 'Northwind regional supply cooperative: accounts payable quart
 const LONG_RULE = rule('github', 'pr.ready_for_review', LONG_CHAT, [
   is('repo', 'northwind-regional-supply-cooperative/accounts-payable-reconciliation-and-reporting-service'),
   { field: 'head_branch', op: 'prefix', value: 'release/accounts-payable-quarter-end-reconciliation-' },
-], { ...GITHUB, event_label: 'a pull request is marked ready for review', field_labels: { repo: 'the repository', head_branch: 'branch' } });
+], { ...GITHUB, event_label: 'a pull request is marked ready for review', field_labels: { repo: 'the repository', head_branch: 'the branch' } });
 
 // A source CORSIA doesn't declare, an event a declared source doesn't name, and a field it doesn't name: each has a plain fallback.
 const UNMAPPED: Rule[] = [

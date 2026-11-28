@@ -233,7 +233,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 			field_labels: { repository: 'the repository' } },
 		{ ...withRules.rules[1], source_label: null, event_label: null, field_labels: {} },
 		{ connector: 'gmail', event_type: 'email.received', written_by: null, source_label: 'Gmail', event_label: 'an email arrives',
-			field_labels: { from_domain: 'sender’s domain' }, match: [{ field: 'from_domain', op: 'eq', value: 'weather.example' }] },
+			field_labels: { from_domain: 'the sender’s domain' }, match: [{ field: 'from_domain', op: 'eq', value: 'weather.example' }] },
 		// A true/false field the source gives phrases reads as the phrase for the value tested; one it doesn't stays a test.
 		...([['eq', false], ['eq', true], ['not_eq', true], ['not_eq', false]] as const).map(([op, value]) => ({
 			connector: 'github', event_type: 'pr.opened', written_by: null, source_label: 'GitHub', event_label: 'a pull request is opened',
@@ -250,12 +250,15 @@ it('lists the rules that can start a script after its saved items; with none, sa
 			field_labels: {}, match: [] },
 		// A value the source names reads as it names it; one it doesn't stays as stored.
 		{ connector: 'github', event_type: 'issue_comment.created', written_by: null, source_label: 'GitHub',
-			event_label: 'a comment is posted on an issue or pull request', field_labels: { author_association: 'author’s role in the repository' },
+			event_label: 'a comment is posted on an issue or pull request', field_labels: { author_association: 'the author’s role in the repository' },
 			value_labels: { author_association: { OWNER: 'owner' } },
 			match: [{ field: 'author_association', op: 'in', value: ['OWNER', 'SOMETHING_NEW'] }] },
 		{ connector: 'measurement', event_type: 'measurement.movement_digest', written_by: null, source_label: 'Measurement',
-			event_label: 'a measure moves outside its normal range', field_labels: { scope: 'what it measures' },
+			event_label: 'a measure moves outside its normal range', field_labels: { scope: 'the scope it measures' },
 			value_labels: { scope: { p1: 'the project “Weather”' } }, match: [{ field: 'scope', op: 'not_eq', value: 'p1' }] },
+		{ connector: 'measurement', event_type: 'measurement.movement_digest', written_by: null, source_label: 'Measurement',
+			event_label: 'a measure moves outside its normal range', field_labels: { scope: 'the scope it measures' },
+			value_labels: { scope: { workspace: 'the workspace' } }, match: [{ field: 'scope', op: 'eq', value: 'workspace' }] },
 	] };
 	for (const [lease, lines] of [[base, [`${later}. Runs started by a trigger added later don’t get the saved items.`]],
 		[noRules, [`${later}. Runs started by a trigger added later don’t get the saved items.`]], [noRulesNoItems, [`${later}.`]], [timed, [`${scheduledLater}. Runs started by a trigger added later don’t get the saved items.`]], [withRules, [
@@ -312,7 +315,10 @@ it('lists the rules that can start a script after its saved items; with none, sa
 				for (const row of sections[index].querySelectorAll('ul.rules li')) {
 					const tests = [...row.querySelectorAll('.trigger-test')];
 					if (tests.length) expect(row.querySelector('span')?.textContent).toMatch(/,$/);
-					tests.forEach((test, i) => expect(test.textContent).toMatch(i === 0 ? /^when / : /^and /));
+					tests.forEach((test, i) => {
+						expect(test.textContent).toMatch(i === 0 ? /^when / : /^and /);
+						expect(test.textContent?.replaceAll('\u200b', '')).not.toMatch(/\bthe\s+the\b/i);
+					});
 				}
 				if (lease === readable) {
 					const github = groups.find((group) => group.querySelector('strong')?.textContent === 'GitHub');
@@ -334,6 +340,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 					expect(groups.find((group) => group.querySelector('strong')?.textContent === 'Outlook')
 						?.querySelector('.trigger-caption')?.textContent).toBe('Set up in an unnamed chat');
 					const content = sections[index].textContent?.replaceAll('\u200b', '') ?? '';
+					expect(content).toContain('when the scope it measures is the workspace');
 					expect(content).toContain('route');
 					expect(content).toContain('code has any value');
 					expect(content).toContain('deployment created');
