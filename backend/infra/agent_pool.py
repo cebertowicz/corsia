@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import struct
 import sys
 import time
@@ -13,7 +12,7 @@ import uuid
 from automation.continuation.cadence import CONTINUATION_SWEEP_INTERVAL
 from infra.agent_pool_child import MAX_FRAME
 from infra.agent_pool_diagnostics import capture_stderr, worker_error_detail
-from infra.agent_pool_worker import Worker, WorkerState, worker_environment as _environment
+from infra.agent_pool_worker import Worker, WorkerState, core_ceiling, worker_environment as _environment
 from infra.process_termination import CANCEL_GRACE_SECONDS, terminate_children
 
 
@@ -28,11 +27,6 @@ class PoolClosed(PoolError):
 class WorkerFailed(PoolError):
     pass
 
-
-def core_ceiling() -> int:
-    # Approved on-demand pool sizing: two workers on eight cores, at most six
-    # on 32 cores (design suggestion 42cda07d).
-    return max(1, min(6, (os.cpu_count() or 1) // 4))
 
 
 def _encode(value: dict) -> bytes:
@@ -67,6 +61,7 @@ class AgentPool:
             raise ValueError("limit exceeds core ceiling")
         if idle_seconds <= 0 or cancel_grace < 0:
             raise ValueError("invalid lifecycle duration")
+        self._loop = asyncio.get_running_loop()
         self.limit = limit or ceiling
         self.idle_seconds = idle_seconds
         self.cancel_grace = cancel_grace
@@ -274,6 +269,8 @@ class AgentPool:
 
     async def call(self, operation: str, payload, *, agent_id: str, thread_id: str,
                    queue_timeout: float, execution_timeout: float):
+        if asyncio.get_running_loop() is not self._loop:
+            raise PoolError("pool call belongs to a different event loop")
         if operation not in ("fixture.echo", "search_history"):
             raise ValueError("unknown operation")
         if not all(isinstance(v, str) and v for v in (agent_id, thread_id)):
@@ -341,6 +338,10 @@ class AgentPool:
                 await self._wait_cleanup(self._discard(worker))
 
     async def close(self):
+        if asyncio.get_running_loop() is not self._loop:
+            from infra.agent_pool_foreign import close_foreign
+            await close_foreign(self)
+            return
         async with self._condition:
             self._closed = True
             workers = list(self._workers.values())

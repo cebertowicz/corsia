@@ -77,6 +77,20 @@ def pytest_runtest_call(item):
     return result
 
 
+@pytest.fixture(autouse=True)
+async def _isolate_agent_pool():
+    """Close test-owned workers before pytest closes the test's event loop."""
+    from infra import agent_pool
+
+    yield
+    try:
+        await agent_pool.shutdown()
+        assert agent_pool.live_children() == 0, "test left pool children alive"
+    finally:
+        if agent_pool._pool is None:
+            agent_pool.activate()
+
+
 @pytest.fixture(scope="session")
 def _browser_sweep_test_root(tmp_path_factory):
     """Keep startup recovery away from every real browser socket directory."""
@@ -252,6 +266,18 @@ def _application_loop_per_test(request, monkeypatch):
     if "integration_client" in request.fixturenames:
         loop = request.getfixturevalue("integration_client").application_loop
     monkeypatch.setattr(app_loop, "_LOOP", loop)
+
+
+@pytest.fixture(autouse=True)
+def _search_pool_route_per_test(request, monkeypatch):
+    """Only integration-app tests inherit its SearchHistory pool route.
+
+    Startup configures the route process-wide; unit tests choose it explicitly.
+    """
+    if "integration_client" not in request.fixturenames:
+        from infra import search_pool_route
+
+        monkeypatch.setattr(search_pool_route, "_use_pool", False)
 
 
 @pytest.fixture(autouse=True)
