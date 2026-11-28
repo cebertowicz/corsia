@@ -78,13 +78,20 @@ def pytest_runtest_call(item):
 
 
 @pytest.fixture(autouse=True)
-async def _isolate_agent_pool():
-    """Close test-owned workers before pytest closes the test's event loop."""
+def _isolate_agent_pool():
+    """Reap test-owned workers without starting a loop for unrelated tests."""
     from infra import agent_pool
 
     yield
+    pool = agent_pool._pool
     try:
-        await agent_pool.shutdown()
+        if pool is not None:
+            import asyncio
+
+            if pool._loop.is_closed() or pool._loop.is_running():
+                asyncio.run(agent_pool.shutdown())
+            else:
+                pool._loop.run_until_complete(agent_pool.shutdown())
         assert agent_pool.live_children() == 0, "test left pool children alive"
     finally:
         if agent_pool._pool is None:
