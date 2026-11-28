@@ -8,7 +8,6 @@ from tools.query_helpers import (
     SENDER_CLASSES,
     format_history_results,
     hydrate_history_matches,
-    search_messages_fts,
 )
 
 
@@ -56,27 +55,20 @@ def _format_checkpoint_results(formatted: str, query: str, hits: list[dict]) -> 
     return "\n".join(lines)
 
 
-def _search_original(query, thread_id, sender, limit, reader, search_checkpoints_here):
+def _search_with_checkpoints(payload, reader, thread_id, sender):
+    from infra.agent_pool_search import search_in_db
     from infra.database import get_db
-    from infra.project_fence import HistoryFence, thread_refusal
     from memory.checkpoint_search import search_checkpoints
 
     db = get_db()
-    fence = HistoryFence.for_reader(reader, db=db)
-    subject = fence.wholly_fenced(db, thread_id) if thread_id else None
-    if subject is not None:
+    try:
+        rows, refusal, notice = _read_matches(search_in_db(db, payload), reader, thread_id, sender)
+        if refusal is not None:
+            return rows, None, refusal, notice
+        cp_rows = search_checkpoints(db, payload["query"], reader=reader, thread_id=thread_id, limit=payload["limit"])
+        return rows, cp_rows, None, notice
+    finally:
         db.close()
-        return [], [], thread_refusal(subject, thread_id, caller=reader.thread_id), False
-    rows = search_messages_fts(
-        db, query, thread_id=thread_id, sender=sender, limit=limit, reader=reader, fence=fence,
-    )
-    cp_rows = (
-        search_checkpoints(db, query, reader=reader, thread_id=thread_id, limit=limit)
-        if search_checkpoints_here else None
-    )
-    notice = fence.any_walled and not thread_id
-    db.close()
-    return rows, cp_rows, None, notice
 
 
 def _read_matches(result, reader, thread_id, sender):
@@ -179,12 +171,8 @@ class SearchHistoryTool(Tool):
         caller_resolved = reader.thread_id is not None
         search_checkpoints_here = include_checkpoints and caller_resolved
 
-        def _query():
-            return _search_original(query, thread_id, sender, limit, reader, search_checkpoints_here)
-
-        # Checkpoint retrieval logs an outcome even if its caller is cancelled.
-        # Keep that job on the lane that completes queued work after cancellation.
-        from infra import agent_pool, database, search_pool_route
+        from infra import agent_pool, agent_pool_route, database, search_pool_route
+        from infra.agent_pool_search import search
         from infra.config import STATE_ROOT, WORKSPACE
         import logging
 
@@ -199,20 +187,21 @@ class SearchHistoryTool(Tool):
         }
         use_pool, request_size, route = search_pool_route.eligible(payload, pool_agent, pool_thread)
         if search_checkpoints_here:
-            rows, cp_rows, refusal, notice = await run_in_db(_query)
-        elif not use_pool:
-            logging.getLogger(__name__).info("SearchHistory route=bulk reason=%s request_bytes=%s", route, request_size)
-            rows, cp_rows, refusal, notice = await run_bulk(_query)
-        else:
-            logging.getLogger(__name__).info("SearchHistory route=pool request_bytes=%s", request_size)
-            # The bulk lane has two workers; every pool caller shares this limit.
-            from infra.agent_pool_route import POOL_LIMIT
-
-            result = await agent_pool.start(limit=POOL_LIMIT).call(
-                "search_history", payload, agent_id=pool_agent, thread_id=pool_thread,
-                queue_timeout=None, execution_timeout=None,
+            # One shielded job keeps checkpoint outcome recording after cancellation.
+            rows, cp_rows, refusal, notice = await run_in_db(
+                lambda: _search_with_checkpoints(payload, reader, thread_id, sender)
             )
-
+        else:
+            pool = agent_pool.start(limit=agent_pool_route.pool_limit()) if use_pool else None
+            if pool is None:
+                logging.getLogger(__name__).info("SearchHistory route=bulk reason=%s request_bytes=%s", route, request_size)
+                result = await run_bulk(search, payload)
+            else:
+                logging.getLogger(__name__).info("SearchHistory route=pool request_bytes=%s", request_size)
+                result = await pool.call(
+                    "search_history", payload, agent_id=pool_agent, thread_id=pool_thread,
+                    queue_timeout=None, execution_timeout=None,
+                )
             rows, refusal, notice = await run_read(_read_matches, result, reader, thread_id, sender)
             cp_rows = None
         if refusal is not None:

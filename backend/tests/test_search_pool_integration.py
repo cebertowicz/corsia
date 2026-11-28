@@ -33,6 +33,7 @@ async def test_pool_matches_original_format(search_db, monkeypatch, force_like):
         search_db.commit()
     monkeypatch.setattr(search_pool_route, "_use_pool", True)
     monkeypatch.setattr(agent_pool, "core_ceiling", lambda: 2)
+    monkeypatch.setattr(agent_pool, "_shutdown", False)
     expected = format_history_results(search_messages_fts(search_db, "needle", reader=Reader.agent()), "needle", None)
     try:
         actual = await SearchHistoryTool().execute("needle")
@@ -68,3 +69,27 @@ def test_content_read_rechecks_confinement(search_db):
     matches = [(original[0], history_match_digest(*original[1:]), None)]
     search_db.execute("UPDATE threads SET confinement='untrusted' WHERE id='t'")
     assert hydrate_history_matches(search_db, matches, Reader.agent("other")) == []
+
+
+@pytest.mark.asyncio
+async def test_message_results_match_across_pool_bulk_and_checkpoint_paths(search_db, monkeypatch):
+    from memory import checkpoint_search
+
+    monkeypatch.setattr(agent_pool, "core_ceiling", lambda: 2)
+    monkeypatch.setattr(agent_pool, "_shutdown", False)
+    monkeypatch.setattr(checkpoint_search, "search_checkpoints", lambda *args, **kwargs: [])
+    tool = SearchHistoryTool()
+    try:
+        monkeypatch.setattr(search_pool_route, "_use_pool", False)
+        bulk = await tool.execute("needle", _thread_id="t")
+        checkpoint = await tool.execute("needle", _thread_id="t", include_checkpoints=True)
+        monkeypatch.setattr(search_pool_route, "_use_pool", True)
+        pool = await tool.execute("needle", _thread_id="t")
+        assert bulk == pool == checkpoint
+        await agent_pool.shutdown()
+        async def unexpected_spawn(*args, **kwargs):
+            pytest.fail("search after shutdown spawned a worker")
+        monkeypatch.setattr(agent_pool.asyncio, "create_subprocess_exec", unexpected_spawn)
+        assert await tool.execute("needle", _thread_id="t") == bulk
+    finally:
+        await agent_pool.shutdown()

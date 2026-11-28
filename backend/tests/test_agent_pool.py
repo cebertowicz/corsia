@@ -45,13 +45,11 @@ class FramingTests(unittest.TestCase):
             agent_pool_child.lower_priority()
             windll.kernel32.SetPriorityClass.assert_called_once_with(123, 0x00004000)
 
-    def test_priority_failure_logged(self):
+    def test_priority_failure_reported(self):
         if os.name == 'nt':
             self.skipTest('Unix priority path')
-        with patch.object(os, 'nice', side_effect=OSError(errno.EPERM, 'denied')), self.assertLogs('infra.agent_pool_child', level='WARNING') as logs:
+        with patch.object(os, 'nice', side_effect=OSError(errno.EPERM, 'denied')):
             self.assertEqual(agent_pool_child.lower_priority(), 'permission_denied')
-        self.assertEqual(len(logs.records), 1)
-        self.assertIn('errno=1', logs.output[0])
 
     def test_child_serves_call_when_priority_denied(self):
         if os.name == 'nt':
@@ -64,14 +62,11 @@ class FramingTests(unittest.TestCase):
         incoming.seek(0)
         with patch.object(os, 'nice', side_effect=PermissionError(errno.EPERM, 'denied')), \
              patch.object(sys, 'stdin', SimpleNamespace(buffer=incoming)), \
-             patch.object(sys, 'stdout', SimpleNamespace(buffer=outgoing)), \
-             self.assertLogs('infra.agent_pool_child', level='WARNING') as logs:
+             patch.object(sys, 'stdout', SimpleNamespace(buffer=outgoing)):
             agent_pool_child.main()
         outgoing.seek(0)
         self.assertEqual(agent_pool_child.read_frame(outgoing)['priority'], 'permission_denied')
         self.assertEqual(agent_pool_child.read_frame(outgoing)['payload'], 'ok')
-        self.assertEqual(len(logs.records), 1)
-        self.assertIn('errno=1', logs.output[0])
 
 
 class PoolTests(unittest.IsolatedAsyncioTestCase):
@@ -236,8 +231,7 @@ class PoolTests(unittest.IsolatedAsyncioTestCase):
         second.cancel()
         await asyncio.gather(first, second, return_exceptions=True)
 
-    async def test_stalled_spawn_bounds_close_and_late_reap(self):
-        self.pool.shutdown_timeout = .05
+    async def test_stalled_spawn_close_waits_for_late_reap(self):
         gate = asyncio.Event()
         real_spawn = asyncio.create_subprocess_exec
         spawned = []
@@ -247,14 +241,17 @@ class PoolTests(unittest.IsolatedAsyncioTestCase):
             spawned.append(proc)
             return proc
         with patch.object(agent_pool.asyncio, 'create_subprocess_exec', side_effect=stalled):
-            with self.assertRaises(asyncio.TimeoutError):
-                await self.call('x', queue_timeout=.05)
-            with self.assertRaisesRegex(agent_pool.PoolError, 'shutdown timed out'):
-                await asyncio.wait_for(self.pool.close(), .5)
-            self.assertTrue(self.pool._pending_cleanup)
+            call = asyncio.create_task(self.call('x', queue_timeout=.05))
+            await asyncio.sleep(.1)
+            self.assertFalse(call.done())
+            close = asyncio.create_task(self.pool.close())
+            await asyncio.sleep(.05)
+            self.assertFalse(close.done())
+            self.assertEqual(self.pool._reserved, 1)
             gate.set()
-            self.pool.shutdown_timeout = 3
-            await self.pool.close()
+            with self.assertRaises(asyncio.TimeoutError):
+                await call
+            await asyncio.wait_for(close, 3)
         self.assertEqual(len(spawned), 1)
         self.assertIsNotNone(spawned[0].returncode)
         self.assertFalse(self.pool._pending_cleanup)
@@ -269,10 +266,13 @@ class PoolTests(unittest.IsolatedAsyncioTestCase):
             spawned.append(proc)
             return proc
         with patch.object(agent_pool.asyncio, 'create_subprocess_exec', side_effect=stalled):
-            with self.assertRaises(asyncio.TimeoutError):
-                await asyncio.wait_for(self.call('x', queue_timeout=.05), .5)
+            call = asyncio.create_task(self.call('x', queue_timeout=.05))
+            await asyncio.sleep(.1)
+            self.assertFalse(call.done())
             self.assertEqual(self.pool._reserved, 1)
             gate.set()
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(call, 3)
             await asyncio.wait_for(self.pool.close(), 3)
         self.assertEqual(len(spawned), 1)
         self.assertIsNotNone(spawned[0].returncode)
@@ -358,11 +358,9 @@ class PoolTests(unittest.IsolatedAsyncioTestCase):
             return await real_spawn(sys.executable, '-c', code, **kwargs)
         with patch.object(agent_pool.asyncio, 'create_subprocess_exec', side_effect=spawn):
             with self.assertRaisesRegex(agent_pool.WorkerFailed, 'ValueError: kept open'):
-                await asyncio.wait_for(self.call('x'), 1)
-            proc = next(iter(self.pool._workers))
-            self.assertIsNone(proc.returncode)
+                await asyncio.wait_for(self.call('x'), 2)
+            self.assertFalse(self.pool._workers)
         await self.pool.close()
-        self.assertIsNotNone(proc.returncode)
 
     async def test_priority_denial_warns_once_in_parent(self):
         if os.name == 'nt':
@@ -378,8 +376,7 @@ class PoolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.call('ok'), 'ok')
             await self.pool.close()
         self.assertEqual(len(logs.records), 1)
-        self.assertIn('errno=1', logs.output[0])
-        self.assertIn('denied', logs.output[0])
+        self.assertIn('permission_denied', logs.output[0])
 
     async def test_parent_rejects_bad_frames(self):
         for raw in (struct.pack('!I', agent_pool.MAX_FRAME + 1), struct.pack('!I', 1) + b'{'):

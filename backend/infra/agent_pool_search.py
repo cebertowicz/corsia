@@ -5,14 +5,24 @@ import os
 import sqlite3
 
 
-def search(payload):
-    # Imports below may resolve configuration; never allow a bootstrap fallback.
-    os.environ["CORSIA_WORKSPACE"] = payload["workspace"]
-    os.environ["CORSIA_STATE_DIR"] = payload["state_root"]
-    from infra.db_connection import _bulk_authorizer, register_message_sql_functions
+def search_in_db(db, payload):
+    """Return ordered match identities with a digest for parent revalidation."""
     from infra.project_fence import HistoryFence
     from infra.thread_confinement import Reader
     from tools.query_helpers import history_match_digest, search_messages_fts
+
+    reader = Reader.agent(payload["reader_thread_id"])
+    fence = HistoryFence.for_reader(reader, db=db)
+    rows = search_messages_fts(
+        db, payload["query"], thread_id=payload["thread_id"], sender=payload["sender"],
+        limit=payload["limit"], reader=reader, fence=fence, identities_only=True,
+    )
+    return {"matches": [[row[0], history_match_digest(row[1], row[2], row[3]), row[4]] for row in rows]}
+
+
+def search(payload):
+    # The caller resolves the target before entering either executor.
+    from infra.db_connection import _bulk_authorizer, register_message_sql_functions
 
     path = Path(payload["db_path"])
     if not path.is_absolute():
@@ -30,22 +40,8 @@ def search(payload):
             pending = marker.with_suffix(".pending")
             pending.write_text(str(os.getpid()))
             pending.replace(marker.with_suffix(".started"))
-            time.sleep(4)
+            time.sleep(30)
             marker.with_suffix(".finished").write_text("finished")
-        reader = Reader.agent(payload["reader_thread_id"])
-        fence = HistoryFence.for_reader(reader, db=db)
-        thread_id = payload["thread_id"]
-        refused = bool(thread_id and fence.wholly_fenced(db, thread_id) is not None)
-        if refused:
-            return {"refused": True, "notice": False, "matches": []}
-        rows = search_messages_fts(
-            db, payload["query"], thread_id=thread_id, sender=payload["sender"],
-            limit=payload["limit"], reader=reader, fence=fence, identities_only=True,
-        )
-        return {
-            "refused": False,
-            "notice": fence.any_walled and not thread_id,
-            "matches": [[row[0], history_match_digest(row[1], row[2], row[3]), row[4]] for row in rows],
-        }
+        return search_in_db(db, payload)
     finally:
         db.close()

@@ -19,6 +19,7 @@ async def wait_until(predicate):
 def pool_route(isolated_db, tmp_path, monkeypatch):
     assert Path(isolated_db).is_absolute() and Path(isolated_db).is_relative_to(tmp_path)
     monkeypatch.setattr(agent_pool, "core_ceiling", lambda: 2)
+    monkeypatch.setattr(agent_pool, "_shutdown", False)
     monkeypatch.setattr(search_pool_route, "_use_pool", True)
     marker = tmp_path / "child"
     original_environment = agent_pool._environment
@@ -45,7 +46,7 @@ async def test_started_search_is_reaped_before_cancel_returns_and_status_progres
         assert status["available"] is False
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 3)
+            await asyncio.wait_for(task, 3 * agent_pool.CANCEL_GRACE_SECONDS + 3)
         assert worker.proc.returncode is not None
         assert not pool_route.with_suffix(".finished").exists()
     finally:

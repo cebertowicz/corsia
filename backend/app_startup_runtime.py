@@ -205,9 +205,11 @@ def _schedule_current_corrections_classifier() -> None:
 
 
 async def _start_runtime_services() -> None:
+    from infra.agent_pool import activate as activate_agent_pool
     from infra.agent_pool_route import configure as configure_agent_pool_route
     from infra.search_pool_route import configure as configure_search_pool_route
 
+    activate_agent_pool()
     configure_search_pool_route()
     configure_agent_pool_route()
     # The database is initialized by now; capture already started in the

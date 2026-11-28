@@ -2,18 +2,35 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import struct
 import sys
 import time
 
-# 1 MiB follows the default connector request-body limit in events.connectors.receiver.
-# This fixture-only bound is provisional until real worker payloads are measured.
-MAX_FRAME = 1024 * 1024
-# Read-only agent tool bodies (infra.agent_pool_ops); each answers in one frame.
-TOOL_OPERATIONS = frozenset({"shared_write_scan", "lesson_report", "agent_kpis"})
-OPERATIONS = frozenset({"fixture.echo", "search_history"}) | TOOL_OPERATIONS
+from infra.transport_limits import DEFAULT_BODY_LIMIT as MAX_FRAME
+
+
+def _search(payload):
+    # Resolve configuration before importing the search dependencies.
+    os.environ["CORSIA_WORKSPACE"] = payload["workspace"]
+    os.environ["CORSIA_STATE_DIR"] = payload["state_root"]
+    from infra.agent_pool_search import search
+
+    return search(payload)
+
+
+def _tool(operation):
+    # Read-only agent tool bodies (infra.agent_pool_ops); each answers in one frame.
+    def run(payload):
+        from infra.agent_pool_ops import run as run_tool
+
+        return run_tool(operation, payload)
+    return run
+
+
+DISPATCH = {"fixture.echo": lambda payload: payload, "search_history": _search,
+            **{name: _tool(name) for name in ("shared_write_scan", "lesson_report", "agent_kpis")}}
+OPERATIONS = frozenset(DISPATCH)
 
 
 def lower_priority() -> str:
@@ -28,12 +45,8 @@ def lower_priority() -> str:
             os.nice(10)
         return "lowered"
     except OSError as exc:
-        detail = str(exc).replace("\n", " ").replace("\r", " ")[:512]
-        logging.getLogger(__name__).warning("Could not lower worker priority (errno=%s): %s", exc.errno, detail)
         return "permission_denied" if isinstance(exc, PermissionError) else "failed"
-    except Exception as exc:
-        detail = str(exc).replace("\n", " ").replace("\r", " ")[:512]
-        logging.getLogger(__name__).warning("Could not lower worker priority: %s", detail)
+    except Exception:
         return "failed"
 
 
@@ -53,37 +66,19 @@ def read_frame(stream):
     return value
 
 
-def encode_frame(value) -> bytes:
+def write_frame(stream, value):
     data = json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
     if len(data) > MAX_FRAME:
         raise ValueError("frame too large")
-    return data
-
-
-def write_frame(stream, value, data: bytes | None = None):
-    data = encode_frame(value) if data is None else data
     stream.write(struct.pack("!I", len(data)) + data)
     stream.flush()
 
 
-def tool_result_frame(identity, answer) -> bytes:
-    """A tool answer's frame, or a decline when it cannot be one frame (the server runs its own path)."""
-    try:
-        return encode_frame({"version": 1, "type": "result", "identity": identity, "payload": answer})
-    except ValueError as exc:  # too large, or a value JSON cannot carry exactly
-        reason = "result too large" if "frame too large" in str(exc) else "result not encodable"
-        return encode_frame({"version": 1, "type": "result", "identity": identity,
-                             "payload": {"declined": reason}})
-
-
 def main() -> None:
-    # Frames own the real stdout; anything an imported module prints goes to stderr instead.
-    frames = sys.stdout.buffer
-    sys.stdout = sys.stderr
     try:
         priority = lower_priority()
-        # Keep work imports below the priority change. The only operation is a pure fixture.
-        write_frame(frames, {"version": 1, "type": "ready", "priority": priority})
+        # Keep operation imports below the priority change.
+        write_frame(sys.stdout.buffer, {"version": 1, "type": "ready", "priority": priority})
         while True:
             message = read_frame(sys.stdin.buffer)
             if message.get("version") == 1 and message.get("type") == "cancel":
@@ -102,22 +97,15 @@ def main() -> None:
                     os._exit(7)
                 if payload.get("_test_delay"):
                     time.sleep(float(payload["_test_delay"]))
-            if operation == "search_history":
-                from infra.agent_pool_search import search
-
-                payload = search(payload)
-            elif operation in TOOL_OPERATIONS:
-                from infra.agent_pool_ops import run
-
-                write_frame(frames, None, tool_result_frame(identity, run(operation, payload)))
-                continue
-            write_frame(frames, {"version": 1, "type": "result", "identity": identity, "payload": payload})
+            payload = DISPATCH[operation](payload)
+            write_frame(sys.stdout.buffer, {"version": 1, "type": "result", "identity": identity, "payload": payload})
             # Wait for the next frame; the parent owns idle expiry.
     except (EOFError, OSError, ValueError, TypeError) as exc:
-        # One bounded line, even if an exception contains newlines or large data.
-        detail = str(exc).replace("\n", " ").replace("\r", " ")[:512]
+        # UTF-8 uses at most four bytes per character; reuse the frame budget.
+        prefix = f"worker error: {type(exc).__name__}: "
+        detail = str(exc).replace("\n", " ").replace("\r", " ")[:(MAX_FRAME - len(prefix.encode()) - 1) // 4]
         try:
-            sys.stderr.write(f"worker error: {type(exc).__name__}: {detail}\n")
+            sys.stderr.write(f"{prefix}{detail}\n")
             sys.stderr.flush()
         except OSError:
             pass

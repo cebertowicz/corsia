@@ -32,7 +32,7 @@ def eligible(payload, agent_id, thread_id):
     # most 24 characters in Python's JSON representation, and the digest takes
     # 34 bytes including quotes. Include brackets and all commas: 83 bytes/row.
     empty = {"version": 1, "type": "result", "identity": identity,
-             "payload": {"refused": False, "notice": False, "matches": []}}
+             "payload": {"matches": []}}
     envelope = len(json.dumps(empty, allow_nan=False, separators=(",", ":")).encode())
     maximum = (agent_pool.MAX_FRAME - envelope) // 83
     limit = payload["limit"]

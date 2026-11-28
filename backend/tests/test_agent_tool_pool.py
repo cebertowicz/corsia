@@ -21,6 +21,7 @@ from tests.test_lesson_report_adapters import report_target  # noqa: F401 (fixtu
 def route_restored(monkeypatch):
     """Record the route's starting value first, so teardown restores it after any configure()."""
     monkeypatch.setattr(agent_pool_route, "_use_pool", False)
+    monkeypatch.setattr(agent_pool, "_shutdown", False)
 
 
 @pytest.fixture
@@ -230,7 +231,7 @@ async def test_a_helper_killed_after_answering_leaves_one_effect_per_call_and_re
     _shell_write(scope["category"] / "again.md", "edit\n", started)
     _shell_write(scope["category"] / "again-server.md", "edit\n", started)
     first = await _collect(scope, scope["other"], "printf x > shared/documents/again.md", started, _Runner())
-    for worker in list(agent_pool.start(limit=agent_pool_route.POOL_LIMIT)._workers.values()):
+    for worker in list(agent_pool.start(limit=agent_pool_route.pool_limit())._workers.values()):
         worker.proc.kill()
     replay = await _collect(scope, scope["other"], "printf x > shared/documents/again.md", started, _Runner())
     expected = [
@@ -245,12 +246,12 @@ async def test_a_helper_killed_after_answering_leaves_one_effect_per_call_and_re
 
 @pytest.mark.asyncio
 async def test_a_saturated_pool_runs_the_caller_on_its_existing_lane_at_once(scope, pool_on, pool_cleanup, answers):
-    pool = agent_pool.start(limit=agent_pool_route.POOL_LIMIT)
+    pool = agent_pool.start(limit=agent_pool_route.pool_limit())
     busy = [asyncio.create_task(pool.call("fixture.echo", {"_test_delay": 3}, agent_id="t", thread_id="t",
                                           queue_timeout=None, execution_timeout=None))
-            for _ in range(agent_pool_route.POOL_LIMIT)]
+            for _ in range(agent_pool_route.pool_limit())]
     try:
-        while sum(w.state is agent_pool.WorkerState.BUSY for w in pool._workers.values()) < agent_pool_route.POOL_LIMIT:
+        while sum(w.state is agent_pool.WorkerState.BUSY for w in pool._workers.values()) < agent_pool_route.pool_limit():
             await asyncio.sleep(0.05)
         runner = _Runner()
         started = time.monotonic()
@@ -281,7 +282,7 @@ async def test_cancelling_a_pooled_call_stops_the_helper_and_runs_nothing_here(s
     monkeypatch.setattr(agent_pool_route, "target_payload", lambda **fields: {**real(**fields), "_test_delay": 30})
     runner = _Runner()
     task = asyncio.create_task(_collect(scope, scope["other"], "printf x > shared/documents/cancel.md", started, runner))
-    pool = agent_pool.start(limit=agent_pool_route.POOL_LIMIT)
+    pool = agent_pool.start(limit=agent_pool_route.pool_limit())
     while not any(w.state is agent_pool.WorkerState.BUSY for w in pool._workers.values()):
         await asyncio.sleep(0.05)
     procs = [w.proc for w in pool._workers.values()]
@@ -345,7 +346,7 @@ async def test_a_request_too_large_for_a_frame_never_reaches_a_helper(pool_on, m
 async def test_a_reused_helper_refuses_a_different_workspace(pool_on, pool_cleanup, isolated_db, tmp_path, caplog):
     """A worker binds its target on first use; a later call for another workspace is refused, not served."""
     bound = agent_pool_route.target_payload(user_id="u", thread_id="none", grain={})
-    pool = agent_pool.start(limit=agent_pool_route.POOL_LIMIT)
+    pool = agent_pool.start(limit=agent_pool_route.pool_limit())
     with caplog.at_level(logging.WARNING, logger="infra.agent_pool_route"):
         await agent_pool_route.call("agent_kpis", bound, agent_id="a", thread_id="t")
         first = set(pool._workers)
@@ -470,7 +471,7 @@ async def test_cancelling_a_pooled_lesson_report_reaps_its_helper(report_caller,
     real = agent_pool_route.target_payload
     monkeypatch.setattr(agent_pool_route, "target_payload", lambda **fields: {**real(**fields), "_test_delay": 30})
     task = asyncio.create_task(_report(LessonReportTool(Path(config.WORKSPACE)), report_caller))
-    pool = agent_pool.start(limit=agent_pool_route.POOL_LIMIT)
+    pool = agent_pool.start(limit=agent_pool_route.pool_limit())
     while not any(w.state is agent_pool.WorkerState.BUSY for w in pool._workers.values()):
         await asyncio.sleep(0.05)
     task.cancel()

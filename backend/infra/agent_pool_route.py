@@ -16,23 +16,31 @@ from infra import agent_pool
 
 FALLBACK = object()
 
-# Basis: the bulk lane's worker count (infra.db_async, _lane_workers(2)), the lane
-# these reads ran on, so the pool never runs more of them at once than that lane did.
-# SearchHistory shares it, since the pool refuses a second start with another limit.
-POOL_LIMIT = 2
-
 _use_pool = False
 log = logging.getLogger(__name__)
+
+
+def pool_limit() -> int:
+    """The pool's one concurrency limit, for SearchHistory and these tools alike.
+
+    Basis: the bulk lane's actual worker count, the lane these reads ran on, so the
+    pool never runs more of them at once than that lane did; capped by the core ceiling.
+    """
+    from infra.db_async import _bulk_pool
+
+    return min(_bulk_pool._max_workers, agent_pool.core_ceiling())
 
 
 def configure() -> None:
     """Choose once at application startup whether agent tool bodies may use the pool.
 
-    Where the core ceiling gives fewer slots than the pool limit, every caller
-    keeps its existing path for the life of the process.
+    Where the core ceiling gives fewer slots than the bulk lane has workers, every
+    caller keeps its existing path for the life of the process.
     """
+    from infra.db_async import _bulk_pool
+
     global _use_pool
-    _use_pool = agent_pool.core_ceiling() >= POOL_LIMIT
+    _use_pool = agent_pool.core_ceiling() >= _bulk_pool._max_workers
     log.info("Agent tool pool route: %s", "pool" if _use_pool else "existing lanes")
 
 
@@ -73,7 +81,10 @@ async def call(operation: str, payload: dict[str, Any], *, agent_id: str, thread
         log.info("Agent pool %s: request does not fit a frame; running on the server", operation)
         return FALLBACK
     try:
-        answer = await agent_pool.start(limit=POOL_LIMIT).call(
+        pool = agent_pool.start(limit=pool_limit())
+        if pool is None:  # the application is shutting down
+            return FALLBACK
+        answer = await pool.call(
             operation, payload, agent_id=agent_id, thread_id=thread_id,
             queue_timeout=None, execution_timeout=None, wait_for_slot=False,
         )

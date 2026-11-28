@@ -1,6 +1,9 @@
 """Pool cleanup retains capacity and recovers from failed reaping."""
 import asyncio
 import logging
+import signal
+import sys
+import time
 
 import pytest
 
@@ -8,8 +11,31 @@ from infra import agent_pool, worker_wait_timing
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix signals required")
+async def test_shutdown_kills_term_ignoring_child():
+    pool = agent_pool.AgentPool(limit=1, cancel_grace=0.1)
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-u", "-c",
+        "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(30)",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    pool._register(proc)
+    try:
+        assert await asyncio.wait_for(proc.stdout.readline(), 3) == b"ready\n"
+        started = time.monotonic()
+        await asyncio.wait_for(pool.close(), 2)
+        assert proc.returncode == -signal.SIGKILL
+        assert time.monotonic() - started < pool.cancel_grace + 1
+        assert not pool._workers
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
+@pytest.mark.asyncio
 async def test_idle_reap_failure_retains_capacity_and_shutdown_retries(monkeypatch, caplog):
-    pool = agent_pool.AgentPool(limit=1, idle_seconds=0.02, shutdown_timeout=1)
+    pool = agent_pool.AgentPool(limit=1, idle_seconds=0.02)
     monkeypatch.setattr(worker_wait_timing, "record_worker_wait", lambda *_: None)
     original = pool._reap
     failed = asyncio.Event()
@@ -70,7 +96,7 @@ async def test_idle_reap_failure_is_reported_once(monkeypatch, caplog):
 
 
 @pytest.mark.asyncio
-async def test_tracked_reap_failure_is_reported_once(monkeypatch, caplog):
+async def test_awaited_reap_failure_is_reported_once_and_retained(monkeypatch, caplog):
     pool = agent_pool.AgentPool(limit=1, idle_seconds=10)
     monkeypatch.setattr(worker_wait_timing, "record_worker_wait", lambda *_: None)
     await pool.call("fixture.echo", "ok", agent_id="a", thread_id="t",
@@ -91,10 +117,10 @@ async def test_tracked_reap_failure_is_reported_once(monkeypatch, caplog):
                                                  queue_timeout=1, execution_timeout=20))
             await asyncio.sleep(.05)
             call.cancel()
-            with pytest.raises(asyncio.CancelledError):
+            with pytest.raises(RuntimeError, match="reap failed"):
                 await call
             await asyncio.wait_for(failed.wait(), 1)
-            await asyncio.sleep(.01)
+            assert len(pool._workers) == 1
             assert len([r for r in caplog.records if "failed" in r.message.lower()]) == 1
     finally:
         await pool.close()
