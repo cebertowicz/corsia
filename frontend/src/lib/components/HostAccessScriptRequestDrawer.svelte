@@ -38,9 +38,6 @@
 	const uid = $props.id();
 	const ready = $derived(approvalReady(request));
 	const groups = $derived(ruleGroups(request.rules ?? []));
-	// Permit wrapping at separators, without breaking a word in the middle.
-	const breakAtSeparators = (value: string) => value.replace(/([/_-])/g, '$1\u200b');
-
 	/** What can start a script by trigger when none is listed: true after approval too. */
 	function noRules(script: HostAccessScript): string {
 		const later = script.trigger?.cadence_seconds != null
@@ -49,6 +46,10 @@
 		return script.saved_items?.length ? `${later}. Runs started by a trigger added later don’t get the saved items.` : `${later}.`;
 	}
 </script>
+
+{#snippet breakable(value: string, separators: RegExp)}
+	{#each value.split(separators) as part, index}{part}{#if index % 2 === 1}<wbr />{/if}{/each}
+{/snippet}
 
 <div class="pending-drawer">
 	<HostAccessDrawerHead label="Script approval" title={request.script_name} status={stale ? 'Couldn’t check' : 'Needs approval'} {stale} {onClose} />
@@ -76,8 +77,8 @@
 								{/if}
 								<ul class="rules">{#each writer.rules as rule, index (index)}
 									{@const tests = ruleTests(rule)}
-									<li><span>{breakAtSeparators(ruleEvent(rule))}{tests.length ? ',' : ''}</span>
-										{#each tests as test, testIndex}<div class="trigger-test">{testIndex === 0 ? 'when' : 'and'} {breakAtSeparators(test)}</div>{/each}
+									<li><span>{@render breakable(ruleEvent(rule), /([/_-])/)}{tests.length ? ',' : ''}</span>
+										{#each tests as test, testIndex}<div class="trigger-test">{testIndex === 0 ? 'when' : 'and'} {@render breakable(test, /([/_-])/)}</div>{/each}
 									</li>
 								{/each}</ul>
 							</div>
@@ -92,7 +93,7 @@
 		{#if request.trigger?.cadence_seconds != null || request.rules?.length}
 			<section aria-labelledby="{uid}-cadence"><span id="{uid}-cadence" class="section-label">When it runs</span><p>{cadence(request.trigger?.cadence_seconds ?? null)}{request.trigger?.cadence_seconds != null && request.rules?.length ? ', and when a matching event arrives' : ''}</p></section>
 		{/if}
-		<section aria-labelledby="{uid}-file"><span id="{uid}-file" class="section-label">File</span><p class="file-path">{request.script_path.replace(/([/_])/g, '$1\u200b')}</p></section>
+		<section aria-labelledby="{uid}-file"><span id="{uid}-file" class="section-label">File</span><p class="file-path">{@render breakable(request.script_path, /([/_])/)}</p></section>
 		<section aria-labelledby="{uid}-request"><span id="{uid}-request" class="section-label">Agent’s request</span><p>{request.user_request}</p></section>
 		<section aria-labelledby="{uid}-reason"><span id="{uid}-reason" class="section-label">Reviewer’s reason</span><p>{request.reviewer_reason}</p></section>
 	</div>

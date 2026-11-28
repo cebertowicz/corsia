@@ -46,7 +46,9 @@ it('shows the script, trigger, purpose and request with approve and reject', asy
 	expect(target.textContent).toContain('Every 10 minutes');
 	expect(target.textContent).toContain('Check the result');
 	expect(target.textContent).toContain('Please check the result');
-	expect(target.querySelector('.file-path')?.textContent).toBe('/\u200bworkspace/\u200btask.py');
+	expect(target.querySelector('.file-path')?.textContent).toBe(lease.script_path);
+	expect(target.querySelectorAll('.file-path wbr')).toHaveLength(2);
+	expect(target.textContent).not.toContain('\u200b');
 	expect(target.textContent).toContain('Matches the request');
 	const buttons = [...target.querySelectorAll('button')];
 	buttons.find((button) => button.textContent?.trim() === 'Approve')?.click();
@@ -345,7 +347,8 @@ it('lists the rules that can start a script after its saved items; with none, sa
 					if (tests.length) expect(row.querySelector('span')?.textContent).toMatch(/,$/);
 					tests.forEach((test, i) => {
 						expect(test.textContent).toMatch(i === 0 ? /^when / : /^and /);
-						expect(test.textContent?.replaceAll('\u200b', '')).not.toMatch(/\bthe\s+the\b/i);
+						expect(test.textContent).not.toContain('\u200b');
+						expect(test.textContent).not.toMatch(/\bthe\s+the\b/i);
 					});
 				}
 				if (lease === readable) {
@@ -362,12 +365,13 @@ it('lists the rules that can start a script after its saved items; with none, sa
 						['P', 'UL'], ['P', 'UL'], ['P', 'UL'],
 					]);
 					expect(writers[0].querySelector('li')?.textContent).toContain('a pull request is opened');
-					expect(writers[0].querySelector('.trigger-test')?.textContent?.replaceAll('\u200b', '')).toContain('when the repository is example/widgets');
+					expect(writers[0].querySelector('.trigger-test')?.textContent).toContain('when the repository is example/widgets');
 					expect(writers[1].querySelector('li')?.textContent).toContain('a pull request is opened');
 					expect(writers[2].querySelector('li')?.textContent).toContain('an issue gets a label');
 					expect(groups.find((group) => group.querySelector('strong')?.textContent === 'Outlook')
 						?.querySelector('.trigger-caption')?.textContent).toBe('Set up in an unnamed chat');
-					const content = sections[index].textContent?.replaceAll('\u200b', '') ?? '';
+					const content = sections[index].textContent ?? '';
+					expect(content).not.toContain('\u200b');
 					expect(content).toContain('when the scope it measures is the workspace');
 					expect(content).toContain('route');
 					expect(content).toContain('code has any value');
