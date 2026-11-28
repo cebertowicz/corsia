@@ -50,7 +50,9 @@ def _failure(exc: Exception) -> str:
     # must run in the server, where the write belongs, so the whole call is refused.
     if isinstance(exc, sqlite3.OperationalError) and "readonly" in str(exc):
         raise _WriteAttempt(str(exc)) from exc
-    return traceback.format_exc()[-4000:]
+    # Not truncated: a result too large for one frame fails the call, and the
+    # server then runs the step and logs the exception itself.
+    return traceback.format_exc()
 
 
 def handle(payload: dict) -> dict:

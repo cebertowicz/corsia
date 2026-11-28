@@ -18,14 +18,13 @@ PREPARE_KINDS = frozenset({"activity_ranking", "silent_child", "owed_verdict", "
 # Sources whose due() is a pure read the helper runs; the server enqueues.
 DUE_KINDS = frozenset({"t0_liveness", "t1_watchdog", "t2_watch_expiry", "automation_clock"})
 
-# A saturated pool holds the sweep at most this long before the server reads itself.
-QUEUE_TIMEOUT_SECONDS = 10.0
-# Above the slowest sweep read seen in the server (about 19 s), with room for the
-# helper's lower priority; past it the server reads itself.
-EXECUTION_TIMEOUT_SECONDS = 120.0
-# Keep the helper past one sweep interval, so consecutive sweeps reuse it rather
-# than paying its start-up imports each time.
-IDLE_SECONDS = CONTINUATION_SWEEP_INTERVAL * 1.5
+# Waiting for a helper or its answer past one sweep interval would hold the sweep
+# past its own cadence; at either bound the server reads itself instead.
+QUEUE_TIMEOUT_SECONDS = float(CONTINUATION_SWEEP_INTERVAL)
+EXECUTION_TIMEOUT_SECONDS = float(CONTINUATION_SWEEP_INTERVAL)
+# The next sweep's call arrives within one interval plus this sweep's bounded
+# execution, so an idle helper lives until then and is reused, not respawned.
+IDLE_SECONDS = CONTINUATION_SWEEP_INTERVAL + EXECUTION_TIMEOUT_SECONDS
 
 _IDENTITY = {"agent_id": "system", "thread_id": "continuation-sweep"}
 
