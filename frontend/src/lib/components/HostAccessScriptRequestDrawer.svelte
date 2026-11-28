@@ -115,8 +115,9 @@
 		font-weight: var(--fw-semibold);
 	}
 	:global(.pending-drawer .decision-body p.file-path) { overflow-wrap: normal; }
-	.trigger-group { margin-top: var(--space-4); }
-	.trigger-group strong { color: var(--text-tertiary); font-size: var(--text-footnote); font-weight: normal; }
+	.trigger-group { margin-top: var(--space-3); }
+	.section-label + .trigger-group { margin-top: 5px; }
+	.trigger-group strong { color: var(--text-primary); font-size: var(--text-body); font-weight: var(--fw-semibold); }
 	.trigger-writer { margin-top: var(--space-3); }
 	.trigger-group strong + .trigger-writer { margin-top: var(--space-1); }
 	:global(.pending-drawer .decision-body p.trigger-caption) { margin: 0; }
