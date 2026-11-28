@@ -42,7 +42,9 @@
 
 	/** What can start a script by trigger when none is listed: true after approval too. */
 	function noRules(script: HostAccessScript): string {
-		const later = 'None. The chat that set it up can add one without asking you';
+		const later = script.trigger?.cadence_seconds != null
+			? 'None. The chat that set it up can add one without asking you'
+			: 'None, so it doesn’t run until one is added. The chat that set it up can add one without asking you';
 		return script.saved_items?.length ? `${later}. Runs started by a trigger added later don’t get the saved items.` : `${later}.`;
 	}
 </script>
@@ -85,7 +87,9 @@
 			<!-- Its chat writes rules with no approval step; a rule the approval doesn't name starts a run without the items. -->
 			<section><span class="section-label">Triggers</span><p>{noRules(request)}</p></section>
 		{/if}
-		<section><span class="section-label">When it runs</span><p>{cadence(request.trigger?.cadence_seconds ?? null)}</p></section>
+		{#if request.trigger?.cadence_seconds != null || request.rules?.length}
+			<section><span class="section-label">When it runs</span><p>{cadence(request.trigger?.cadence_seconds ?? null)}</p></section>
+		{/if}
 		<section><span class="section-label">File</span><p class="file-path">{request.script_path.replace(/([/_])/g, '$1\u200b')}</p></section>
 		<section><span class="section-label">Agent’s request</span><p>{request.user_request}</p></section>
 		<section><span class="section-label">Reviewer’s reason</span><p>{request.reviewer_reason}</p></section>

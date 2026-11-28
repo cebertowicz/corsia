@@ -225,7 +225,8 @@ it('lists the rules that can start a script after its saved items; with none, sa
 	const noRules: HostAccessScript = { ...base, rules: [] };
 	const noRulesNoItems: HostAccessScript = { ...base, rules: [], saved_items: [] };
 	const timed: HostAccessScript = { ...base, rules: [], trigger: { cadence_seconds: 600 } };
-	const later = 'None. The chat that set it up can add one without asking you';
+	const later = 'None, so it doesn’t run until one is added. The chat that set it up can add one without asking you';
+	const scheduledLater = 'None. The chat that set it up can add one without asking you';
 	// Names the source declares read as it declares them; a name it doesn't declare shows as stored.
 	const readable: HostAccessScript = { ...base, rules: [
 		{ ...withRules.rules[0], connector: 'github', source_label: 'GitHub', event_label: 'a pull request is opened',
@@ -257,7 +258,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 			value_labels: { scope: { p1: 'the project “Weather”' } }, match: [{ field: 'scope', op: 'not_eq', value: 'p1' }] },
 	] };
 	for (const [lease, lines] of [[base, [`${later}. Runs started by a trigger added later don’t get the saved items.`]],
-		[noRules, [`${later}. Runs started by a trigger added later don’t get the saved items.`]], [noRulesNoItems, [`${later}.`]], [timed, [`${later}. Runs started by a trigger added later don’t get the saved items.`]], [withRules, [
+		[noRules, [`${later}. Runs started by a trigger added later don’t get the saved items.`]], [noRulesNoItems, [`${later}.`]], [timed, [`${scheduledLater}. Runs started by a trigger added later don’t get the saved items.`]], [withRules, [
 		'A github event, when repository is example/widgets and label is one of a, b, set up in the chat “Release checks”',
 		'A qa event, when code has any value',
 		'A gmail event',
@@ -287,8 +288,9 @@ it('lists the rules that can start a script after its saved items; with none, sa
 		const index = labels.indexOf('Triggers');
 		{
 			expect(labels[index - 1]).toBe('Saved items');
-			expect(labels[index + 1]).toBe('When it runs');
 			const rules = (lease as HostAccessScript).rules ?? [];
+			if (rules.length || lease.trigger?.cadence_seconds != null) expect(labels[index + 1]).toBe('When it runs');
+			else expect(labels).not.toContain('When it runs');
 			expect(sections[index].querySelectorAll('ul.rules li').length).toBe(rules.length);
 			if (!rules.length) expect(sections[index].querySelector('p')?.textContent?.trim()).toBe(lines[0]);
 			else {
