@@ -103,9 +103,18 @@ export function keepInView(node: HTMLElement, options: Options) {
 			const viewport = window.visualViewport;
 			const top = Math.max(box.top + owner.clientTop, viewport?.offsetTop ?? 0);
 			const bottom = Math.min(box.top + owner.clientTop + owner.clientHeight, (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight));
-			if (rect.bottom - node.getBoundingClientRect().top <= bottom - top) {
+			const span = rect.bottom - node.getBoundingClientRect().top;
+			const room = bottom - top;
+			if (span <= room) {
 				const shift = rect.bottom > bottom ? rect.bottom - bottom : rect.top < top ? rect.top - top : 0;
 				if (shift) owner.scrollTop += shift;
+				return;
+			}
+			// A little of the field's top padding may sit above the clip without hiding any text.
+			const style = getComputedStyle(node);
+			const topInset = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.paddingTop) || 0);
+			if (span - room <= topInset) {
+				owner.scrollTop += rect.bottom - bottom;
 				return;
 			}
 		}

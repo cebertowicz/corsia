@@ -79,6 +79,29 @@ describe('keepInView', () => {
 		action.destroy();
 	});
 
+	it('reveals the row when only the field top inset must clip, but keeps the field priority beyond it', () => {
+		height = 100;
+		const { owner, card, field } = sheet();
+		field.style.borderTopWidth = '1px';
+		field.style.paddingTop = '7px';
+		const actions = document.createElement('div');
+		let actionBottom = 551.5;
+		actions.getBoundingClientRect = () => ({ top: onScreen(actionBottom - 44), bottom: onScreen(actionBottom), height: 44 }) as DOMRect;
+		card.append(actions);
+		vi.stubGlobal('visualViewport', Object.assign(new EventTarget(), { height: 2000, offsetTop: 0 }));
+		field.focus();
+		field.scrollIntoView = vi.fn();
+		const action = keepInView(field, { enabled: true, after: actions });
+		action.update({ enabled: true, after: actions });
+		expect(actions.getBoundingClientRect().bottom).toBe(owner.getBoundingClientRect().bottom);
+		expect(field.getBoundingClientRect().top + 8).toBeGreaterThanOrEqual(owner.getBoundingClientRect().top);
+		expect(field.scrollIntoView).not.toHaveBeenCalled();
+		actionBottom += 10;
+		field.dispatchEvent(new Event('input'));
+		expect(field.scrollIntoView).toHaveBeenCalled();
+		action.destroy();
+	});
+
 	it('reveals the field instead of the action row when the two do not fit, including an edit in the middle', () => {
 		height = 60;
 		const { card, field } = sheet();
