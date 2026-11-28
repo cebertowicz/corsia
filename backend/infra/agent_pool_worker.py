@@ -6,6 +6,12 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 
 
+def core_ceiling() -> int:
+    # Approved on-demand pool sizing: two workers on eight cores, at most six
+    # on 32 cores (design suggestion 42cda07d).
+    return max(1, min(6, (os.cpu_count() or 1) // 4))
+
+
 def worker_environment() -> dict[str, str]:
     """Pass only the environment a worker needs, never bearer credentials."""
     allowed = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL")

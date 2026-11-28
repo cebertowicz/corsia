@@ -34,6 +34,31 @@ async def test_shutdown_kills_term_ignoring_child():
 
 
 @pytest.mark.asyncio
+async def test_cancel_signals_child_before_cancelling_io():
+    from types import SimpleNamespace
+
+    pool = agent_pool.AgentPool(limit=1)
+    events = []
+    ready = asyncio.Event()
+    proc = SimpleNamespace(returncode=None, terminate=lambda: events.append("term"))
+    worker = SimpleNamespace(proc=proc, io=None)
+
+    async def operation():
+        ready.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            events.append("io cancelled")
+
+    task = asyncio.create_task(pool._run_io(worker, operation()))
+    await ready.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert events == ["term", "io cancelled"]
+
+
+@pytest.mark.asyncio
 async def test_idle_reap_failure_retains_capacity_and_shutdown_retries(monkeypatch, caplog):
     pool = agent_pool.AgentPool(limit=1, idle_seconds=0.02)
     monkeypatch.setattr(worker_wait_timing, "record_worker_wait", lambda *_: None)

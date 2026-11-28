@@ -26,9 +26,9 @@ def pool_limit() -> int:
     Basis: the bulk lane's actual worker count, the lane these reads ran on, so the
     pool never runs more of them at once than that lane did; capped by the core ceiling.
     """
-    from infra.db_async import _bulk_pool
+    from infra.db_async import bulk_worker_count
 
-    return min(_bulk_pool._max_workers, agent_pool.core_ceiling())
+    return min(bulk_worker_count(), agent_pool.core_ceiling())
 
 
 def configure() -> None:
@@ -37,10 +37,10 @@ def configure() -> None:
     Where the core ceiling gives fewer slots than the bulk lane has workers, every
     caller keeps its existing path for the life of the process.
     """
-    from infra.db_async import _bulk_pool
+    from infra.db_async import bulk_worker_count
 
     global _use_pool
-    _use_pool = agent_pool.core_ceiling() >= _bulk_pool._max_workers
+    _use_pool = agent_pool.core_ceiling() >= bulk_worker_count()
     log.info("Agent tool pool route: %s", "pool" if _use_pool else "existing lanes")
 
 
