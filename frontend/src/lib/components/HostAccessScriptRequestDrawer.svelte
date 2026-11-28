@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { Button } from '$lib/components/ui';
+	import { fitMiddleEllipsis } from '$lib/actions/middleEllipsis';
 	import HostAccessBlockedLine from './HostAccessBlockedLine.svelte';
 	import HostAccessDrawerHead from './HostAccessDrawerHead.svelte';
 	import { cadence, approvalReady, casReady, ruleEvent, ruleGroups, ruleTests, text } from '$lib/hostAccess/leaseFormat';
@@ -65,7 +66,11 @@
 						<strong>{group.source}</strong>
 						{#each group.writers as writer}
 							<div class="trigger-writer">
-								<p class="trigger-caption">{writer.chat ? `Set up in the chat “${writer.chat}”` : 'Set up in an unnamed chat'}</p>
+								{#if writer.chat}
+									<p class="trigger-caption named-chat" title={writer.chat}><span>Set up in the chat “</span><span class="sr-only">{writer.chat}</span><span class="chat-name" aria-hidden="true" use:fitMiddleEllipsis={{ text: writer.chat, wholeWords: true }}></span><span>”</span></p>
+								{:else}
+									<p class="trigger-caption">Set up in an unnamed chat</p>
+								{/if}
 								<ul class="rules">{#each writer.rules as rule, index (index)}
 									<li><span>{breakAtSeparators(ruleEvent(rule))}</span>
 										{#each ruleTests(rule) as test}<div class="trigger-test">{breakAtSeparators(test)}</div>{/each}
@@ -107,6 +112,10 @@
 	.trigger-group strong { color: var(--text-tertiary); font-size: var(--text-footnote); font-weight: normal; }
 	.trigger-writer { margin-top: var(--space-4); }
 	:global(.pending-drawer .decision-body p.trigger-caption) { margin: 0; }
+	:global(.pending-drawer .decision-body p.named-chat) { display: flex; min-width: 0; white-space: nowrap; }
+	.named-chat > span:not(.chat-name):not(.sr-only) { flex: 0 0 auto; }
+	.chat-name { min-width: 0; overflow: hidden; white-space: pre; }
+	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 	.trigger-test, .trigger-caption { color: var(--text-secondary); }
 	.trigger-test { margin-left: var(--space-3); }
 	.rules {

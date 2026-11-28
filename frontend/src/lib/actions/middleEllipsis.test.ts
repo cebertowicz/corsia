@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fitPrefix } from './middleEllipsis';
+import { fitChatName, fitPrefix } from './middleEllipsis';
 
 // A monospace stand-in for the browser's measure: every character, "…" included, is 10 wide.
 const wide = (text: string) => Array.from(text).length * 10;
@@ -26,8 +26,33 @@ describe('fitPrefix', () => {
 		expect(fitPrefix('😀😀😀😀😀', wide, 30)).toBe('😀😀…');
 	});
 
+	it('cuts at word boundaries only when requested', () => {
+		expect(fitPrefix('Release checks today', wide, 130)).toBe('Release chec…');
+		expect(fitPrefix('Release checks today', wide, 130, true)).toBe('Release…');
+	});
+
 	it('falls to the bare ellipsis when not even one letter fits', () => {
 		expect(fitPrefix('drainage', wide, 10)).toBe('…');
 		expect(fitPrefix('drainage', wide, 5)).toBe('…');
+	});
+});
+
+describe('fitChatName', () => {
+	it('keeps complete first and last words when shortened and restores the full name as room grows', () => {
+		const name = 'Northwind regional supply cooperative vendor matching';
+		expect(fitChatName(name, wide, 190)).toBe('Northwind…matching');
+		expect(fitChatName(name, wide, 600)).toBe(name);
+	});
+
+	it('falls back to characters for a single very long word', () => {
+		const out = fitChatName('Supercalifragilisticexpialidocious', wide, 120);
+		expect(out).toBe('Supercalifr…');
+		expect(wide(out)).toBeLessThanOrEqual(120);
+	});
+
+	it('falls back to characters when the last word is too wide', () => {
+		const out = fitChatName('Chat Supercalifragilisticexpialidocious', wide, 120);
+		expect(out).toBe('Chat Superc…');
+		expect(wide(out)).toBeLessThanOrEqual(120);
 	});
 });

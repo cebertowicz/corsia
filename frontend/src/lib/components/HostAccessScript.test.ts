@@ -238,7 +238,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 			connector: 'github', event_type: 'pr.opened', written_by: null, source_label: 'GitHub', event_label: 'a pull request is opened',
 			field_labels: { draft: 'draft' }, field_phrases: { draft: ['it’s a draft', 'it isn’t a draft'] as [string, string] },
 			match: [{ field: 'draft', op, value }] })),
-		{ connector: 'github', event_type: 'issue.labeled', written_by: null, source_label: 'GitHub', event_label: 'an issue gets a label',
+		{ connector: 'github', event_type: 'issue.labeled', written_by: 'Forecast questions', source_label: 'GitHub', event_label: 'an issue gets a label',
 			field_labels: { labels: 'any of its labels' }, match: [{ field: 'labels', op: 'in', value: ['daily', 'urgent'] },
 				{ field: 'locked', op: 'eq', value: false }] },
 		// An event and a field the source doesn't declare: never the raw ids, never a lowercase source it names.
@@ -298,16 +298,20 @@ it('lists the rules that can start a script after its saved items; with none, sa
 				expect(sections[index].querySelectorAll('.trigger-test').length).toBe(rules.reduce((n, rule) => n + rule.match.length, 0));
 				if (lease === readable) {
 					const github = groups.find((group) => group.querySelector('strong')?.textContent === 'GitHub');
-					expect(github?.querySelectorAll('ul.rules').length).toBe(2);
+					expect(github?.querySelectorAll('ul.rules').length).toBe(3);
 					expect([...github!.querySelectorAll('.trigger-caption')].map((caption) => caption.textContent)).toEqual([
-						'Set up in the chat “Release checks”', 'Set up in an unnamed chat',
+						'Set up in the chat “Release checksRelease checks”', 'Set up in an unnamed chat',
+						'Set up in the chat “Forecast questionsForecast questions”',
 					]);
+					expect(github!.querySelector('.named-chat')?.getAttribute('title')).toBe('Release checks');
+					expect(github!.querySelector('.sr-only')?.textContent).toBe('Release checks');
 					const writers = [...github!.querySelectorAll('.trigger-writer')];
-					expect(writers.map((writer) => [...writer.children].map((child) => child.className))).toEqual([
-						['trigger-caption', 'rules'], ['trigger-caption', 'rules'],
+					expect(writers.map((writer) => [...writer.children].map((child) => child.tagName))).toEqual([
+						['P', 'UL'], ['P', 'UL'], ['P', 'UL'],
 					]);
 					expect(writers[0].querySelector('li')?.textContent).toContain('a pull request is opened');
 					expect(writers[1].querySelector('li')?.textContent).toContain('a pull request is opened');
+					expect(writers[2].querySelector('li')?.textContent).toContain('an issue gets a label');
 					expect(groups.find((group) => group.querySelector('strong')?.textContent === 'Outlook')
 						?.querySelector('.trigger-caption')?.textContent).toBe('Set up in an unnamed chat');
 					const content = sections[index].textContent?.replaceAll('\u200b', '') ?? '';
