@@ -264,6 +264,53 @@ async def test_a_saturated_pool_runs_the_caller_on_its_existing_lane_at_once(sco
 
 
 @pytest.mark.asyncio
+async def test_a_tool_never_takes_a_freed_slot_ahead_of_a_waiting_search():
+    """A SearchHistory call waits for a slot; a tool arriving as that slot frees runs on its own lane."""
+    pool = agent_pool.AgentPool(limit=1)
+    outcome: dict[str, str] = {}
+
+    async def call(name, *, wait, delay=None):
+        try:
+            await pool.call("fixture.echo", {"_test_delay": delay} if delay else {}, agent_id="a", thread_id=name,
+                            queue_timeout=None, execution_timeout=None, wait_for_slot=wait)
+            outcome[name] = "pool"
+        except agent_pool.PoolSaturated:
+            outcome[name] = "own lane"
+
+    try:
+        holder = asyncio.create_task(call("holder", wait=True, delay=1))
+        while not any(w.state is agent_pool.WorkerState.BUSY for w in pool._workers.values()):
+            await asyncio.sleep(0.02)
+        search = asyncio.create_task(call("search", wait=True))
+        while pool._waiting < 1:
+            await asyncio.sleep(0.02)
+        tool: list[asyncio.Task] = []
+        notify_all = pool._condition.notify_all
+
+        def tool_arrives_as_the_slot_frees():
+            # Scheduled ahead of the woken search, as a tool call landing in the same instant would be.
+            if not tool:
+                tool.append(asyncio.create_task(call("tool", wait=False)))
+            notify_all()
+
+        pool._condition.notify_all = tool_arrives_as_the_slot_frees
+        await asyncio.wait_for(holder, 30)
+        await asyncio.wait_for(asyncio.gather(search, *tool), 30)
+        assert outcome == {"holder": "pool", "search": "pool", "tool": "own lane"}
+    finally:
+        await pool.close()
+
+
+@pytest.mark.parametrize("value", [float("nan"), object(), {1, 2}, b"raw"])
+def test_an_answer_json_cannot_carry_is_declined_not_fatal(value):
+    from infra.agent_pool_child import result_frame
+
+    identity = {"call_id": "c", "agent_id": "a", "thread_id": "t"}
+    frame = json.loads(result_frame(identity, {"value": value}))
+    assert frame["payload"] == {"declined": "result not encodable"}
+
+
+@pytest.mark.asyncio
 async def test_a_long_helper_call_has_no_deadline(scope, pool_on, pool_cleanup, answers, monkeypatch):
     real = agent_pool_route.target_payload
     monkeypatch.setattr(agent_pool_route, "target_payload", lambda **fields: {**real(**fields), "_test_delay": 2.5})

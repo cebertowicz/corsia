@@ -64,6 +64,7 @@ class AgentPool:
         self._workers: dict[asyncio.subprocess.Process, Worker] = {}
         self._pending_cleanup: set[asyncio.Task] = set()
         self._reserved = 0
+        self._waiting = 0  # callers parked for a slot; a caller that won't wait never takes one ahead of them
         self._closed = False
 
     def _register(self, proc) -> Worker:
@@ -77,6 +78,8 @@ class AgentPool:
             while True:
                 if self._closed:
                     raise PoolClosed("pool closed")
+                if not wait_for_slot and self._waiting:
+                    raise PoolSaturated("a waiting caller is ahead")
                 for worker in list(self._workers.values()):
                     if worker.state is WorkerState.IDLE:
                         worker.timer.cancel()
@@ -91,7 +94,11 @@ class AgentPool:
                     break
                 if not wait_for_slot:
                     raise PoolSaturated("no free worker slot")
-                await self._condition.wait()
+                self._waiting += 1
+                try:
+                    await self._condition.wait()
+                finally:
+                    self._waiting -= 1
         spawn = asyncio.create_task(asyncio.create_subprocess_exec(
             sys.executable, "-m", "infra.agent_pool_child", stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment(),

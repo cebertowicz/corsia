@@ -83,7 +83,7 @@ def result_frame(identity, answer) -> bytes:
     """An answer's frame, or a decline when it cannot be one frame (the caller runs its own path)."""
     try:
         return encode_frame({"version": 1, "type": "result", "identity": identity, "payload": answer})
-    except ValueError as exc:  # too large, or a value JSON cannot carry exactly
+    except (TypeError, ValueError) as exc:  # too large, not a JSON type, or a value JSON cannot carry exactly
         reason = "result too large" if "frame too large" in str(exc) else "result not encodable"
         return encode_frame({"version": 1, "type": "result", "identity": identity,
                              "payload": {"declined": reason}})

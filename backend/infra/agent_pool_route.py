@@ -71,9 +71,11 @@ def _request_fits(operation: str, payload: Any, agent_id: str, thread_id: str) -
 async def call(operation: str, payload: dict[str, Any], *, agent_id: str, thread_id: str) -> Any:
     """The helper's answer, or ``FALLBACK``. Never waits for a slot; no deadline.
 
-    A free slot or none: a caller never has fewer slots than before, because a
-    busy pool sends it straight back to the lane it would have used. No queue or
-    execution deadline is added; cancellation stops the helper and propagates.
+    A tool caller takes a slot only when one is free and no SearchHistory call is
+    waiting for one; otherwise it goes straight back to the lane it would have used,
+    so a tool never waits and never takes a freed slot ahead of a waiting search. A
+    search can still wait for a tool body already running in a shared slot. No queue
+    or execution deadline is added; cancellation stops the helper and propagates.
     """
     if not _use_pool:
         return FALLBACK
