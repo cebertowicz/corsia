@@ -125,7 +125,7 @@
 	:global(.pending-drawer .decision-body p.named-chat) { display: flex; min-width: 0; white-space: nowrap; }
 	.named-chat > span:not(.chat-name):not(.sr-only) { flex: 0 0 auto; }
 	.chat-name { min-width: 0; overflow: hidden; white-space: pre; }
-	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; user-select: none; }
 	.trigger-test, .trigger-caption { color: var(--text-secondary); }
 	.trigger-test { margin-left: var(--space-3); padding-left: var(--space-3); text-indent: calc(-1 * var(--space-3)); }
 	.rules {

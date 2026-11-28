@@ -3,6 +3,32 @@ import { test } from '../support/test';
 import { seed } from './script-approval-drawer';
 
 test.use({ seedPerTest: true });
+test('copying a chat caption selects the visible sentence once', async ({ page, request }) => {
+  test.setTimeout(120000);
+  await page.setViewportSize({ width: 393, height: 900 });
+  const open = await seed(page, request);
+  for (const state of ['one', 'long']) {
+    const shown = await page.context().newPage();
+    await shown.setViewportSize({ width: 393, height: 900 });
+    await open(shown, state);
+    const caption = shown.locator('.named-chat').first();
+    const name = caption.locator('.chat-name');
+    if (state === 'one') await expect(name).toHaveText('Release checks');
+    else await expect(name).toHaveText(/^Northwind(?: \S+)*…matching$/);
+    const visible = await name.textContent();
+    const selected = await caption.evaluate(element => {
+      const selection = window.getSelection()!;
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return selection.toString();
+    });
+    expect(selected).toBe(`Set up in the chat “${visible}”`);
+    console.log(`${state} copied: ${JSON.stringify(selected)}`);
+    await shown.close();
+  }
+});
 test('long chat fits and refits; fallback names fit at phone width', async ({ page, request }) => {
   test.setTimeout(120000);
   await page.setViewportSize({ width: 393, height: 900 });
@@ -17,7 +43,7 @@ test('long chat fits and refits; fallback names fit at phone width', async ({ pa
   expect(full).toBeTruthy();
   // The action fits after the drawer is mounted and ResizeObserver delivers its first measurement.
   await expect(name).toHaveText(/^Northwind(?: \S+)*…matching$/);
-  expect(await caption.locator('.sr-only').textContent()).toBe(full);
+  expect(await caption.locator('.sr-only').textContent()).toBe(`Set up in the chat “${full}”`);
   console.log('393 chat line:', await caption.locator('span:not(.sr-only)').allTextContents());
   const narrow = await name.textContent();
   await shown.setViewportSize({ width: 1440, height: 900 });
