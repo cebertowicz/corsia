@@ -106,6 +106,7 @@
 </div>
 
 <style>
+	.decision-body { padding-bottom: var(--space-4); }
 	.explainer { margin: 0; }
 	.section-label {
 		color: var(--text-tertiary);
