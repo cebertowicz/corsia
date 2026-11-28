@@ -77,9 +77,10 @@ def _prepare_one(now: str, source: TriggerSource, db, apply=None) -> list[str]:
     shared_db = db if db is not None else get_db()
     was_clean = not shared_db.in_transaction
     try:
+        # prepare and prepare_apply are optional source hooks, not on TriggerSource.
         if apply is not None:
-            return list(source.prepare_apply(now, apply, db=db) or ())
-        return list(source.prepare(now, db=db) or ())
+            return list(getattr(source, "prepare_apply")(now, apply, db=db) or ())
+        return list(getattr(source, "prepare")(now, db=db) or ())
     except Exception:
         logger.exception(
             "continuation {} source prepare failed", source.kind,
@@ -192,7 +193,7 @@ class _HelperReads:
                 self._fall_back("due", exc)
         local = [s for s in sources if s.kind not in by_kind]
         local_requests = await run_in_db(_due_requests, now, local, None) if local else []
-        requests = []
+        requests: list[tuple[triggers.TriggerRequest, TriggerSource]] = []
         for source in sources:
             if source.kind not in by_kind:
                 requests.extend(r for r in local_requests if r[1] is source)
