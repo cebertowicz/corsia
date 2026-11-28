@@ -77,7 +77,7 @@ def _unsafe_address(address: str) -> bool:
 
 
 def resolve_system(host: str) -> list[str]:
-    return sorted({info[4][0] for info in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)})
+    return sorted({str(info[4][0]) for info in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)})
 
 
 def validate_endpoint(url: object, resolve: Callable[[str], list[str]] = resolve_system) -> str:

@@ -17,14 +17,18 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - A new project set up in the desktop app starts from CORSIA's published default coordination model; the app had left those files out, so setup drafted each project from scratch.
 - Access tokens are now hidden from agents in three more forms: a signed web token (JWT) anywhere in a command or message; an Authorization header written with quotes, as in a headers list or JSON; and a password, token or key field in JSON carried as text inside other JSON, such as the details an agent sends with an action. It also applies when an agent reads back an earlier chat. Other tokens, such as one after --token or in a custom header, stay visible unless their shape is one CORSIA already recognizes.
 - Activity keeps the item you're reading and your comment draft in place when the list changes, and tells you when it is no longer waiting on you.
+- Activity opens a shared-browser task in the asking chat's browser when it is still available, and uses the chat's compact document header on a phone.
 - Activity opens review documents even when they no longer appear in the asking chat's files.
 - Activity orders new items roughly by urgency until its agent sets their order.
 - Activity refreshes quickly again however many documents and comments you have, reading only the documents you commented in, and keeps one refresh open at a time, so a comment or other post from a phone over remote access is no longer held waiting for a free connection until it fails.
 - Activity separates your tasks from document reply notifications, groups replies by document, and lets you mark them read there. Each notification names its document by its title rather than its file name, and its count and the bar count only the replies to your comments; marking a document read there still clears all of its unread items, not just the counted replies. Decisions and messages to review are now in Activity instead of above the chat input; Activity also tells you when the list may be out of date.
+- Activity shows email drafts waiting for you in Your tasks, where you can open and send them.
 - Activity shows instructions for tasks assigned to you.
 - An unsent chat comment or reply now comes back after a reload, a quit and relaunch, or an update restart, the same as document comment drafts; before, it was lost.
+- An update whose database steps only add tables or indexes no longer checks every table for broken links and re-reads its safety copy afterwards; on one large database that held the update for 298 seconds.
 - An update that leaves too little room for its safety copy after preparing now explains that it needs more room before CORSIA restarts.
 - Browse a project's documents from its pane even when no chat is open.
+- Commenting on an image or text taller than the window no longer makes the screen jump: opening its comment moves the document once, and scrolling or typing afterward leaves it where you put it. Comment stays in the window beside a tall selection, including after you scroll.
 - Comments and suggestions that span more than one line stay on their text when the document changes elsewhere, and can be accepted.
 - Comments that need your decision no longer sit over the document: their count shows in Details, where Dismiss all clears them, and on an image in its comments list, where Dismiss all sits in the heading. Details turns amber while one is waiting, and the Comments count is unchanged.
 - Document tables no longer leave an empty band underneath on touch screens.
@@ -34,6 +38,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - On a touch screen, the Comment button no longer covers the buttons of a task or review request at the bottom of a document, or the new-comments jump button on a narrow screen: it sits just above them while they show, and goes back to the bottom of the screen when they leave.
 - On a phone, the bar at the top of the screen is now evenly frosted over the chat as it scrolls beneath it; before, its lower part let the chat show through unblurred and ended in a hard line.
 - On a phone, the New chat button in the menu no longer carries an orange dot that could read as unread; the menu's rows and the button that opens the menu still mark what needs you.
+- On macOS, CORSIA's server appears as CORSIA in Activity Monitor instead of python3.
 - On macOS, new CORSIA logs go to Library/Logs/CORSIA, where agents can read them. Existing logs stay where they are.
 - Opening a finished workflow step in a chat's list of completed tasks shows where it sits in the plan and Open in plan, no longer the instructions the agent followed for that step.
 - Phone header sits closer to the top of the screen when CORSIA is added to the Home Screen.
@@ -43,6 +48,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - Revoke host access in its drawer is now a plain button; before, it was red.
 - Skills brought over from another agent tool are no longer left out because their example code shows a placeholder such as YOUR_API_KEY or $API_KEY.
 - Starting CORSIA no longer logs an error for each project whose folder no longer exists.
+- Tall images in a document, such as a phone screenshot, are now held to a height that fits the window, with their width following, so one no longer fills the screen; wide and square images and images inside a table are unchanged, and pressing an image still opens it at full size.
 - The Send button on comment replies is the app's standard button and is easier to tap on a phone.
 - The update progress bar no longer immediately moves into restart when a status check fails while agents are still finishing.
 - Three skills written for software work (product-thinking, engineering-standards and agent-experience) no longer come with CORSIA, so projects without software stop paying for them on every turn. A project that needs them installs them from the skill library, which offers CORSIA's own skills whether or not you turned on community improvements. An install that updates loses them until they are installed there.

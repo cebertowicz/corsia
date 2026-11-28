@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from infra import push_key, urgent_push_log
+import infra.urgent_push_log as urgent_push_log
+from infra import push_key
 from infra.auth import is_person_session, require_human_user, require_user
 from infra.corsia_agent import is_corsia_agent
 from infra.db_async import run_in_db, run_read

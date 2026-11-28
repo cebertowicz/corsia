@@ -25,6 +25,12 @@ def public(host: str) -> list[str]:
     return ["8.8.8.8"]
 
 
+@pytest.fixture(autouse=True)
+def _a_signing_key_is_present(monkeypatch):
+    """These cases are about who may send and where; the missing-key stop has its own cases in test_urgent_push_build."""
+    monkeypatch.setattr(push.push_key, "resolve_vapid", lambda **_: object())
+
+
 # ---- R21: where the install may send ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("url", [

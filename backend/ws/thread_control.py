@@ -6,7 +6,8 @@ from typing import Any
 from fastapi import WebSocket
 from loguru import logger
 
-from infra import here_signal, state
+import infra.here_signal as here_signal
+from infra import state
 from infra.ws_session import session_id
 from infra.auth import authenticate, narrow_to_listener
 from core.turn_core import TurnIdentity

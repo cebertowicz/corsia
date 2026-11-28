@@ -3,6 +3,8 @@ import type { View } from '$lib/homePaneConfig';
 import { TRANSCRIPT_MOVED } from '$lib/sheetClearance';
 import { coarsePointer } from '$lib/selectionButtonPlace';
 import { isEditableTarget } from '$lib/editableTarget';
+import { listenForOpenMessages, openActivityFromAddress } from '$lib/stores/activityAddress';
+import { startHereSignal } from '$lib/ws/hereSignal';
 
 interface ChatViewportRef {
 	captureBottomOffset: () => void;
@@ -127,6 +129,10 @@ export function registerHomeLifecycle(options: HomeLifecycleOptions) {
 		blurTimer = setTimeout(clearKeyboardInset, 0);
 	};
 
+	// A tapped notification opens its item in Activity; the page also tells the server whether the person is here.
+	openActivityFromAddress();
+	startHereSignal();
+	const stopOpenMessages = listenForOpenMessages();
 	updateCanvasShift();
 	window.addEventListener('corsia:navigate', handleNavigateEvent);
 	window.visualViewport?.addEventListener('scroll', updateCanvasShift);
@@ -137,6 +143,7 @@ export function registerHomeLifecycle(options: HomeLifecycleOptions) {
 
 	return () => {
 		teardownConnectionRefresh();
+		stopOpenMessages();
 		unsubActiveTurns();
 		window.removeEventListener('corsia:navigate', handleNavigateEvent);
 		document.removeEventListener('focusin', onFocusIn);

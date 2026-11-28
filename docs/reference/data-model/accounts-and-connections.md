@@ -305,7 +305,7 @@ Indexes: `sqlite_autoindex_thread_vendor_accounts_1` (thread_id, provider, uniqu
 
 ### `urgent_push_log`
 
-Source: `backend/infra/urgent_push_log_schema.py`.
+Source: `backend/infra/key_store_schema.py`.
 
 | Column | Type | Primary key | NOT NULL | Default | References |
 |---|---|---|---|---|---|

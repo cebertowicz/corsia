@@ -2,6 +2,7 @@
 	import { tick } from 'svelte';
 	import type { ActivityQueueItem, ActivityRanker } from '$lib/api/activityQueue';
 	import { formatTime } from '$lib/time';
+	import { activityGone } from '$lib/stores/activityOpen';
 	import {
 		EMPTY_LINE, KIND_LABEL, ageLabel, documentDetailOf, latestLabel, rankedAt, reviewOf, unreadRepliesLabel, type ActivityTab,
 	} from './activityItems';
@@ -24,7 +25,6 @@
 		dismissFailed = {},
 		markingAll = false,
 		markAllFailed = null,
-		notice = null,
 		loading = false,
 		failure = null,
 		stale = false,
@@ -49,8 +49,6 @@
 		dismissFailed?: Record<string, string>;
 		markingAll?: boolean;
 		markAllFailed?: string | null;
-		/** A passing line above the rows: a tapped notification's to-do is gone. */
-		notice?: string | null;
 		loading?: boolean;
 		/** Why the first read failed: 0 when it never reached the server, else the status the server answered. */
 		failure?: number | null;
@@ -150,7 +148,7 @@
 	</div>
 	<div class="panel" id="activity-panel" role="tabpanel" aria-labelledby="activity-tab-{tab}">
 		{#if stale}<p class="by" role="status">Showing last known items.</p>{/if}
-		{#if notice}<p class="by notice" role="status">{notice}</p>{/if}
+		{#if $activityGone && !openKey}<p class="by notice" role="status">That’s no longer waiting on you.</p>{/if}
 		{#if failure !== null}
 			<div class="empty" role="alert">
 				<b>Activity couldn’t load.</b>
@@ -211,7 +209,7 @@
 										<span class="rank">{index + 1}</span>
 										<strong class:one={!open}>{item.title}</strong>
 									</span>
-									<span class="sub indent">{item.source.thread_label} · {KIND_LABEL[item.kind]}{item.raised_at ? ` · ${ageLabel(item.raised_at)}` : ''}{replies ? ` · ${unreadRepliesLabel(replies)}` : ''}</span>
+									<span class="sub indent">{item.source.thread_label} · {item.kind === 'draft' && 'missing' in item.detail && item.detail.missing && !item.detail.unconfirmed ? 'File missing' : KIND_LABEL[item.kind]}{item.raised_at ? ` · ${ageLabel(item.raised_at)}` : ''}{replies ? ` · ${unreadRepliesLabel(replies)}` : ''}</span>
 									{#if open}
 										<span class="why">{item.rank ? `Why it’s here: ${item.rank.reason}` : 'Not ranked yet'}</span>
 									{/if}

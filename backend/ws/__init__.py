@@ -12,7 +12,8 @@ from collections.abc import Awaitable, Callable
 from fastapi import WebSocket, WebSocketDisconnect
 from loguru import logger
 
-from infra import here_signal, state
+import infra.here_signal as here_signal
+from infra import state
 from infra.ws_session import session_id
 from infra.database import get_db
 from infra.db_async import run_in_db

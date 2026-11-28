@@ -13,7 +13,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from auth_fixtures import OWNER_SESSION_TOKEN, OWNER_TOKEN
-from infra import key_store, key_store_values, push_key, urgent_push_log
+import infra.urgent_push_log as urgent_push_log
+from infra import key_store, key_store_values, push_key
 from infra.corsia_agent import set_corsia_agent
 from infra.database import get_db
 from infra.push_crypto import unb64u
@@ -230,6 +231,15 @@ def test_a_failed_write_never_raises(store, monkeypatch):
 
     monkeypatch.setattr(urgent_push_log, "write_transaction", broken)
     assert urgent_push_log.append({"caller": "t", "outcome": "sent", "item_id": "a", "title": "T", "reason": "r"}) is False
+
+
+def test_the_tables_check_lists_exactly_the_six_results(store):
+    db = get_db()
+    try:
+        ddl = db.execute("SELECT sql FROM sqlite_master WHERE name='urgent_push_log'").fetchone()[0]
+    finally:
+        db.close()
+    assert tuple(re.findall(r"'(\w+)'", ddl)) == urgent_push_log.URGENT_PUSH_OUTCOMES
 
 
 def test_nothing_updates_deletes_or_prunes_the_log():

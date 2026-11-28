@@ -8,6 +8,9 @@ import { writable } from 'svelte/store';
  */
 export const activityOpenRequest = writable<{ externalId: string | null } | null>(null);
 
+/** A tapped notification named a to-do that is gone: Activity's list says so until the person opens a row. */
+export const activityGone = writable(false);
+
 export function openActivity(externalId: string | null = null): void {
 	activityOpenRequest.set({ externalId });
 }

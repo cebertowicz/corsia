@@ -15,9 +15,11 @@ from datetime import datetime, timedelta, timezone
 from infra.database import get_db, write_transaction
 from infra.push_guard import REASON_MAX, TITLE_MAX, PushRefused, clean
 from infra.time import utc_now_iso, utc_storage_iso_to_api
-from infra.urgent_push_log_schema import URGENT_PUSH_OUTCOMES
 
 log = logging.getLogger(__name__)
+
+#: The six results of an `urgent_push` call (R10); the table's CHECK in `infra.key_store_schema` lists the same six.
+URGENT_PUSH_OUTCOMES = ("sent", "held", "no_device", "failed", "refused", "declined")
 
 #: What a log row stores for an item id: an Activity item id (the same shape a tap path takes).
 _ITEM_ID = re.compile(r"[A-Za-z0-9._~-]{1,100}")

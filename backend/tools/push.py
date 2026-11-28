@@ -13,7 +13,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from infra import here_signal, push_key, urgent_push_log
+import infra.here_signal as here_signal
+import infra.urgent_push_log as urgent_push_log
+from infra import push_key
 from infra.corsia_agent import is_corsia_agent
 from infra.db_async import run_in_db
 from infra.key_store import KeyStoreError
@@ -178,7 +180,7 @@ class UrgentPushTool(Tool):
             # or push-service answer can reach the result, the span or a log line.
             try:
                 validate_endpoint(device["endpoint"])
-                result = await HOOKS.deliver(device, title, line, path)
+                result = await HOOKS.deliver(device, title or "", line or "", path)
             except BaseException as error:  # noqa: BLE001
                 if isinstance(error, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
                     raise
