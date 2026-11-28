@@ -48,11 +48,11 @@ Generate it with `python scripts/docs/generate_config.py`; add `--check` to comp
 | `CORSIA_SILENT_CHILD_SECONDS` | `'1200'` | Sets how many seconds a delegated worker can go quiet before its parent is notified. | `backend/plans/delegation_child_lifecycle.py` |
 | `CORSIA_STARTUP_CEILING_SECONDS` | `'900'` | Sets the maximum startup wait in seconds. | `scripts/corsia.d/runtime.sh` |
 | `CORSIA_STARTUP_SECONDS_PER_GIB` | `'60'` | Sets the startup allowance per GiB in seconds. | `scripts/corsia.d/runtime.sh` |
-| `CORSIA_STATE_DIR` | — | Selects the runtime state directory. | `backend/cli.py`, `backend/eval/host_access_action_review.py`, `backend/infra/config.py`, `backend/infra/frontend_build.py`, `backend/infra/platform_paths.py`, `backend/registry/pr_history_reconciliation.py`, `scripts/corsia`, `scripts/corsia.d/app_mode.sh`, `scripts/corsia.d/runtime.sh`, `scripts/corsia.d/service.sh` |
+| `CORSIA_STATE_DIR` | — | Selects the runtime state directory. | `backend/cli.py`, `backend/eval/host_access_action_review.py`, `backend/infra/agent_pool_search.py`, `backend/infra/config.py`, `backend/infra/frontend_build.py`, `backend/infra/platform_paths.py`, `backend/registry/pr_history_reconciliation.py`, `scripts/corsia`, `scripts/corsia.d/app_mode.sh`, `scripts/corsia.d/runtime.sh`, `scripts/corsia.d/service.sh` |
 | `CORSIA_T1_DEFAULT_BUDGET_SECONDS` | `'3600'` | Sets how many seconds an active task can run before its agent is prompted to check it. | `backend/automation/continuation/sources/watchdog.py` |
 | `CORSIA_THREAD_ID` | — | Identifies the current chat for CLI calls. | `backend/cli_events.py`, `backend/core/fork_cc.py`, `backend/llm/isolated_structured.py`, `backend/scripts/delegate_cli.py`, `backend/scripts/doc_cli.py`, `backend/subagents/cc_stream.py`, `backend/tools/shell_environment.py` |
 | `CORSIA_VERDICT_OWED_SECONDS` | `'1800'` | Sets how many seconds a returned worker's result can await review before its parent is reminded. | `backend/plans/delegation_owed_verdict.py` |
-| `CORSIA_WORKSPACE` | — | Selects the workspace directory. | `backend/infra/config.py`, `backend/infra/frontend_build.py`, `backend/registry/pr_history_reconciliation.py`, `scripts/corsia`, `scripts/corsia.d/app_mode.sh`, `scripts/corsia.d/service.sh` |
+| `CORSIA_WORKSPACE` | — | Selects the workspace directory. | `backend/infra/agent_pool_search.py`, `backend/infra/config.py`, `backend/infra/frontend_build.py`, `backend/registry/pr_history_reconciliation.py`, `scripts/corsia`, `scripts/corsia.d/app_mode.sh`, `scripts/corsia.d/service.sh` |
 | `HERMES_HOME` | — | Selects the Hermes Agent directory for import. | `backend/tools/mcp_import_agents.py` |
 | `OPENCLAW_CONFIG_PATH` | — | Selects the OpenClaw configuration file for import. | `backend/tools/mcp_import_agents.py` |
 | `OPENCLAW_HOME` | — | Selects the OpenClaw home directory for import. | `backend/tools/mcp_import_agents.py` |
@@ -94,7 +94,7 @@ Generate it with `python scripts/docs/generate_config.py`; add `--check` to comp
 |---|---|---|---|
 | `CI` | — | Identifies a CI environment for workspace checks. | `backend/infra/config.py` |
 | `CORSIA_ALLOW_HOME_WORKSPACE_IN_CI` | — | Allows a home workspace in CI or tests. | `backend/infra/config.py` |
-| `CORSIA_TEST_MODE` | — | Enables test-specific behavior when set to 1. | `backend/app_lifecycle.py`, `backend/app_startup_runtime.py`, `backend/connections/github_agent_home.py`, `backend/core/devices_runtime.py`, `backend/eval/harbor_tools.py`, `backend/eval/host_access_action_review.py`, `backend/eval/tool_allowlist.py`, `backend/events/connectors/github_head_checks.py`, `backend/events/connectors/github_notifications.py`, `backend/events/connectors/github_pr_quiet_watch.py`, `backend/events/connectors/github_repo_activity.py`, `backend/events/connectors/mail_poller.py`, `backend/infra/agent_pool.py`, `backend/infra/agent_pool_child.py`, `backend/infra/config.py`, `backend/infra/otel_logs/lifecycle.py`, `backend/infra/startup_prerequisites.py`, `backend/infra/update_status.py`, `backend/tools/private_runtime_files.py` |
+| `CORSIA_TEST_MODE` | — | Enables test-specific behavior when set to 1. | `backend/app_lifecycle.py`, `backend/app_startup_runtime.py`, `backend/connections/github_agent_home.py`, `backend/core/devices_runtime.py`, `backend/eval/harbor_tools.py`, `backend/eval/host_access_action_review.py`, `backend/eval/tool_allowlist.py`, `backend/events/connectors/github_head_checks.py`, `backend/events/connectors/github_notifications.py`, `backend/events/connectors/github_pr_quiet_watch.py`, `backend/events/connectors/github_repo_activity.py`, `backend/events/connectors/mail_poller.py`, `backend/infra/agent_pool_child.py`, `backend/infra/agent_pool_search.py`, `backend/infra/agent_pool_worker.py`, `backend/infra/config.py`, `backend/infra/otel_logs/lifecycle.py`, `backend/infra/startup_prerequisites.py`, `backend/infra/update_status.py`, `backend/tools/private_runtime_files.py` |
 | `GITHUB_ACTIONS` | — | Identifies GitHub Actions for workspace checks. | `backend/infra/config.py` |
 
 ## Standard variables CORSIA reads
@@ -141,6 +141,7 @@ These variables are used internally or for tests.
 - `CORSIA_RESTART_RESULT_FILE`
 - `CORSIA_SCRIPT_GITHUB_SOCKET`
 - `CORSIA_SCRIPT_TOOL_SOCKET`
+- `CORSIA_SEARCH_TEST_MARKER`
 - `CORSIA_SERVICE_GENERATION`
 - `CORSIA_SOURCES_SERVICE_TOKEN`
 - `CORSIA_SYSTEMD_SERVICE`
