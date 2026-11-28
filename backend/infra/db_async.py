@@ -102,6 +102,11 @@ async def run_bulk(fn, *args, **kwargs):
     return await _run_shielded(_bulk_pool, "bulk", fn, *args, **kwargs)
 
 
+def bulk_worker_count() -> int:
+    """Return the configured size of the bulk read lane."""
+    return _bulk_pool._max_workers
+
+
 @asynccontextmanager
 async def use_db_context(context, /):
     """Enter and exit one sync context manager on the DB pool, off the event loop.

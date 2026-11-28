@@ -2,12 +2,12 @@
 
 from typing import Any
 
-from infra.db_async import run_bulk, run_in_db
+from infra.db_async import run_bulk, run_in_db, run_read
 from tools.base import Tool
 from tools.query_helpers import (
     SENDER_CLASSES,
     format_history_results,
-    search_messages_fts,
+    hydrate_history_matches,
 )
 
 
@@ -53,6 +53,35 @@ def _format_checkpoint_results(formatted: str, query: str, hits: list[dict]) -> 
         lines.append("")
     lines.append("Read the full generation exactly with get_checkpoints(checkpoint_id=...).")
     return "\n".join(lines)
+
+
+def _search_with_checkpoints(payload, reader, thread_id, sender):
+    from infra.agent_pool_search import search_in_db
+    from infra.database import get_db
+    from memory.checkpoint_search import search_checkpoints
+
+    db = get_db()
+    try:
+        rows, refusal, notice = _read_matches(search_in_db(db, payload), reader, thread_id, sender)
+        if refusal is not None:
+            return rows, None, refusal, notice
+        cp_rows = search_checkpoints(db, payload["query"], reader=reader, thread_id=thread_id, limit=payload["limit"])
+        return rows, cp_rows, None, notice
+    finally:
+        db.close()
+
+
+def _read_matches(result, reader, thread_id, sender):
+    from infra.database import get_db
+    from infra.project_fence import HistoryFence, thread_refusal
+
+    db = get_db()
+    fence = HistoryFence.for_reader(reader, db=db)
+    subject = fence.wholly_fenced(db, thread_id) if thread_id else None
+    if subject is not None:
+        return [], thread_refusal(subject, thread_id, caller=reader.thread_id), False
+    rows = hydrate_history_matches(db, result["matches"], reader, thread_id, sender, fence)
+    return rows, None, fence.any_walled and not thread_id
 
 
 class SearchHistoryTool(Tool):
@@ -126,9 +155,7 @@ class SearchHistoryTool(Tool):
         include_checkpoints: bool = False,
         **kwargs: Any,
     ) -> str:
-        from infra.database import get_db
-        from memory.checkpoint_search import search_checkpoints
-        from infra.project_fence import HISTORY_NOTICE, thread_refusal
+        from infra.project_fence import HISTORY_NOTICE
 
         if not query or not query.strip():
             return "Error: search_history requires a non-empty query. Provide 1-3 precise keywords."
@@ -144,41 +171,40 @@ class SearchHistoryTool(Tool):
         caller_resolved = reader.thread_id is not None
         search_checkpoints_here = include_checkpoints and caller_resolved
 
-        def _query():
-            db = get_db()
-            from infra.project_fence import HistoryFence
+        from infra import agent_pool, database, search_pool_route
+        from infra.agent_pool_search import search
+        from infra.db_async import bulk_worker_count
+        from infra.config import STATE_ROOT, WORKSPACE
+        import logging
 
-            fence = HistoryFence.for_reader(reader, db=db)
-            subject = fence.wholly_fenced(db, thread_id) if thread_id else None
-            if subject is not None:
-                db.close()
-                return [], [], thread_refusal(subject, thread_id, caller=reader.thread_id), False
-            rows = search_messages_fts(
-                db, query, thread_id=thread_id, sender=sender, limit=limit,
-                reader=reader, fence=fence,
+        pool_thread = reader.thread_id or "search_history"
+        pool_agent = kwargs.get("_agent_id")
+        if not isinstance(pool_agent, str) or not pool_agent:
+            pool_agent = pool_thread
+        payload = {
+            "db_path": str(database.DB_PATH), "workspace": str(WORKSPACE),
+            "state_root": str(STATE_ROOT), "reader_thread_id": reader.thread_id,
+            "query": query, "thread_id": thread_id, "sender": sender, "limit": limit,
+        }
+        use_pool, request_size, route = search_pool_route.eligible(payload, pool_agent, pool_thread)
+        if search_checkpoints_here:
+            # One shielded job keeps checkpoint outcome recording after cancellation.
+            rows, cp_rows, refusal, notice = await run_in_db(
+                lambda: _search_with_checkpoints(payload, reader, thread_id, sender)
             )
-            cp_rows = (
-                search_checkpoints(
-                    db,
-                    query,
-                    reader=reader,
-                    thread_id=thread_id,
-                    limit=limit,
+        else:
+            pool = agent_pool.start(limit=min(bulk_worker_count(), agent_pool.core_ceiling())) if use_pool else None
+            if pool is None:
+                logging.getLogger(__name__).info("SearchHistory route=bulk reason=%s request_bytes=%s", route, request_size)
+                result = await run_bulk(search, payload)
+            else:
+                logging.getLogger(__name__).info("SearchHistory route=pool request_bytes=%s", request_size)
+                result = await pool.call(
+                    "search_history", payload, agent_id=pool_agent, thread_id=pool_thread,
+                    queue_timeout=None, execution_timeout=None,
                 )
-                if search_checkpoints_here
-                else None
-            )
-            # One fixed line, never a count: what was left out is not for the caller
-            # to measure (R15). It stays on an empty result, which is the case where
-            # an agent would otherwise conclude there was nothing to find.
-            notice = fence.any_walled and not thread_id
-            db.close()
-            return rows, cp_rows, None, notice
-
-        # Checkpoint retrieval logs an outcome even if its caller is cancelled.
-        # Keep that job on the lane that completes queued work after cancellation.
-        run_query = run_in_db if search_checkpoints_here else run_bulk
-        rows, cp_rows, refusal, notice = await run_query(_query)
+            rows, refusal, notice = await run_read(_read_matches, result, reader, thread_id, sender)
+            cp_rows = None
         if refusal is not None:
             return refusal
         formatted = format_history_results(rows, query, thread_id, sender)
