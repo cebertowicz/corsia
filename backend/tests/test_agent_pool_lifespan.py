@@ -6,8 +6,13 @@ import pytest
 from fastapi import FastAPI
 
 import app_lifecycle
-from infra import agent_pool
+from infra import agent_pool, search_pool_route
 from tests.test_app_lifecycle_shutdown import _isolate_lifespan
+
+
+@pytest.fixture(autouse=True)
+def restore_search_route(monkeypatch):
+    monkeypatch.setattr(search_pool_route, "_use_pool", search_pool_route._use_pool)
 
 
 @pytest.mark.asyncio
