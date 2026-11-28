@@ -291,6 +291,12 @@ const SCENARIOS: Scenario[] = [
 		await expect(page.locator('[role="tab"]').filter({ hasText: 'north-trailhead-map.png' })).toBeVisible({ timeout: 10_000 });
 		await page.waitForTimeout(1500);
 	} },
+	{ name: '14-unavailable-failed-tap', doc: 'reply', context: (files) => reply({ attachments: attachments(files, [['north-trailhead-map.png', 412_000], ['volunteer-waiver.pdf', 1_840_000, true]]) }), act: async (page) => {
+		await page.route(/\/api\/email-drafts\/[^/]+\/attachments\/\d+$/, (route) => route.abort('failed'));
+		await toChips(page);
+		await page.getByRole('button', { name: 'Remove volunteer-waiver.pdf' }).tap();
+		await expect(page.getByRole('status').filter({ hasText: "Couldn't confirm volunteer-waiver.pdf was removed." })).toBeVisible();
+	} },
 	{ name: '14-attachment-unavailable', doc: 'reply', context: (files) => reply({ attachments: attachments(files, [['north-trailhead-map.png', 412_000], ['volunteer-waiver.pdf', 1_840_000, true]]) }), act: async (page) => {
 		await expect(page.getByRole('group', { name: /volunteer-waiver\.pdf.*Unavailable/ })).toBeVisible();
 		await toChips(page);
@@ -778,6 +784,53 @@ test.describe('@surface:email-draft-view attachment removal', () => {
 			await request.delete(`/api/threads/${threadId}`, { params: { token: TEST_TOKEN } });
 		});
 	}
+});
+
+test.describe('Activity email frames', () => {
+	test.beforeEach(async ({ request }) => { await setFocusMode(request, false); });
+	test.afterEach(async ({ request }) => { await setFocusMode(request, true); });
+	test('Activity unavailable attachment and failed removal frames', async ({ request, browser }, testInfo) => {
+		test.skip(!OUT, 'set EMAIL_FRAMES_OUT to capture');
+		test.setTimeout(180_000);
+		const tree = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
+		const workspace = (await tree.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path as string;
+		const scenario: Scenario = { ...SCENARIOS.find((item) => item.name === '14-attachment-unavailable')!, ask: true };
+		const { page, context, threadId } = await seedAndOpen(request, browser, testInfo, scenario, workspace, Date.now(), VIEWPORTS[1], 'light', false, true);
+		try {
+			await page.getByRole('button', { name: /^Chat(?: ·|$)/ }).click({ timeout: 15_000 });
+			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+			await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
+			const row = page.locator('[data-activity-row]');
+			await expect(row).toHaveCount(1, { timeout: 20_000 });
+			await expect(row).toBeVisible();
+			await row.click();
+			const bar = page.getByRole('group', { name: 'Send this email' });
+			await expect(bar).toContainText('volunteer-waiver.pdf is unavailable. Remove it to send.');
+			await expect(bar.getByRole('button')).toHaveText(['Send back', 'Don’t send', 'Send now']);
+			await toChips(page);
+			const remove = page.getByRole('button', { name: 'Remove volunteer-waiver.pdf' });
+			await expect(remove).toBeVisible();
+			await page.addStyleTag({ content: '.version-overlay { display: none !important; }' });
+			fs.mkdirSync(OUT, { recursive: true });
+			await page.screenshot({ path: path.join(OUT, 'activity-unavailable-393-light.png'), animations: 'disabled' });
+			await page.route(/\/api\/email-drafts\/[^/]+\/attachments\/\d+$/, (route) => route.abort('failed'));
+			await remove.tap();
+			await expect(bar).toContainText("Couldn't confirm volunteer-waiver.pdf was removed.");
+			await expect(remove).toBeVisible();
+			const overlap = await bar.evaluate((root) => {
+				const nodes = [...root.querySelectorAll('.bar-text, button')];
+				return nodes.flatMap((a, i) => nodes.slice(i + 1).filter((b) => {
+					const x = a.getBoundingClientRect(), y = b.getBoundingClientRect();
+					return x.width > 0 && y.width > 0 && x.left < y.right && y.left < x.right && x.top < y.bottom && y.top < x.bottom;
+				}).map((b) => [a.textContent?.trim(), b.textContent?.trim()]));
+			});
+			expect(overlap).toEqual([]);
+			await page.screenshot({ path: path.join(OUT, 'activity-failed-remove-393-light.png'), animations: 'disabled' });
+		} finally {
+			await context.close();
+			await request.delete(`/api/threads/${threadId}`, { params: { token: TEST_TOKEN } });
+		}
+	});
 });
 
 /** A flat-colour PNG with a lighter band, built with node's zlib; it stands in for the attached map. */
