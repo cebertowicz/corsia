@@ -72,6 +72,9 @@ def _isolate_lifespan(monkeypatch) -> None:
     monkeypatch.setattr(app_startup_runtime, "nightly_job_loop", _noop)
     monkeypatch.setattr(app_startup_runtime, "_start_current_corrections_classifier", lambda: None)
     monkeypatch.setattr(app_lifecycle, "shutdown_pool", lambda: None)
+    # The session app's lifespan holds its own agent pool; this lifespan starts and closes its own.
+    monkeypatch.setattr("infra.agent_pool._pool", None)
+    monkeypatch.setattr("infra.agent_pool._shutdown", False)
     monkeypatch.setattr("infra.key_store_providers.provider_keys", lambda: {})
     monkeypatch.setattr("llm.live_cost_map._refresh", _noop)
     monkeypatch.setattr("llm.lifecycle.get_local_providers", lambda: [])

@@ -90,6 +90,7 @@ async def pool(monkeypatch):
     started.calls = []
     monkeypatch.setattr(started, "call", counting)
     monkeypatch.setattr(agent_pool, "_pool", started)
+    monkeypatch.setattr(helper, "_enabled", True)
     yield started
     monkeypatch.setattr(agent_pool, "_pool", None)
     await started.close()
@@ -149,6 +150,48 @@ async def test_no_running_pool_runs_in_the_server_without_a_warning(seed, record
     assert not helper.available()
     assert (await _sweeps(recorded))["wakes"]
     assert recorded["fallback"] == []
+
+
+@pytest.mark.asyncio
+async def test_startup_starts_the_pool_history_search_shares_without_a_child(monkeypatch):
+    from infra.db_async import _bulk_pool
+
+    monkeypatch.setattr(agent_pool, "_pool", None)
+    monkeypatch.setattr(agent_pool, "_shutdown", False)
+    monkeypatch.setattr(agent_pool, "core_ceiling", lambda: 2)
+    helper.configure()
+    started = agent_pool._pool
+    try:
+        assert helper._enabled and helper.available()
+        assert started.limit == 2 and started._workers == {}
+        # History search's own start expression returns this pool and cannot raise.
+        assert agent_pool.start(limit=min(_bulk_pool._max_workers, agent_pool.core_ceiling())) is started
+    finally:
+        await started.close()
+
+
+@pytest.mark.asyncio
+async def test_one_slot_keeps_the_sweep_on_the_server_even_after_search_starts_a_pool(seed, recorded, monkeypatch):
+    monkeypatch.setattr(agent_pool, "_pool", None)
+    monkeypatch.setattr(agent_pool, "_shutdown", False)
+    monkeypatch.setattr(agent_pool, "core_ceiling", lambda: 1)
+    helper.configure()
+    assert not helper._enabled and agent_pool._pool is None
+    searched = agent_pool.start(limit=1)
+    calls = []
+    real_call = searched.call
+
+    async def counting(operation, payload, **kwargs):
+        calls.append(operation)
+        return await real_call(operation, payload, **kwargs)
+
+    monkeypatch.setattr(searched, "call", counting)
+    try:
+        assert not helper.available()
+        assert (await _sweeps(recorded))["wakes"]
+        assert calls == [] and recorded["fallback"] == []
+    finally:
+        await searched.close()
 
 
 def _kill(pool) -> None:

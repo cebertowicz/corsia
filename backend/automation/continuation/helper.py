@@ -29,10 +29,32 @@ class HelperUnavailable(RuntimeError):
     """The helper could not answer this step; the server must do it."""
 
 
+_enabled = False
+
+
+def configure() -> None:
+    """Start the shared pool at application startup and decide once whether the sweep reads in it.
+
+    Starting creates no child; the first call spawns one. The limit is the one history
+    search passes, so its start() returns this same pool.
+    """
+    global _enabled
+    import logging
+
+    from infra import agent_pool
+    from infra.db_async import _bulk_pool
+
+    limit = min(_bulk_pool._max_workers, agent_pool.core_ceiling())
+    # Below two slots the sweep would queue behind history search for its only slot;
+    # it keeps reading on the server's database lane instead.
+    _enabled = limit >= 2 and agent_pool.start(limit=limit) is not None
+    logging.getLogger(__name__).info("Continuation sweep reads: %s", "helper" if _enabled else "server")
+
+
 def available() -> bool:
     from infra import agent_pool
 
-    return agent_pool.current() is not None
+    return _enabled and agent_pool.current() is not None
 
 
 def _database_ref() -> dict:

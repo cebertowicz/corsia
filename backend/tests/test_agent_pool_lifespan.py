@@ -15,14 +15,17 @@ def restore_search_route(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_untouched_lifespan_does_not_start_pool(monkeypatch):
+async def test_untouched_lifespan_starts_the_pool_but_spawns_no_child(monkeypatch):
     _isolate_lifespan(monkeypatch)
+    monkeypatch.setattr(agent_pool, "core_ceiling", lambda: 2)
     async def unexpected_spawn(*args, **kwargs):
         pytest.fail("untouched lifespan spawned a child")
     monkeypatch.setattr(agent_pool.asyncio, "create_subprocess_exec", unexpected_spawn)
     assert agent_pool._pool is None
     async with app_lifecycle.lifespan(FastAPI()):
-        assert agent_pool._pool is None
+        # The continuation sweep's startup creates the pool object; children wait for a call.
+        pool = agent_pool._pool
+        assert pool is not None and not pool._workers and not pool._reserved
     assert agent_pool._pool is None
 
 

@@ -205,11 +205,13 @@ def _schedule_current_corrections_classifier() -> None:
 
 
 async def _start_runtime_services() -> None:
+    from automation.continuation.helper import configure as configure_continuation_helper
     from infra.agent_pool import activate as activate_agent_pool
     from infra.search_pool_route import configure as configure_search_pool_route
 
     activate_agent_pool()
     configure_search_pool_route()
+    configure_continuation_helper()
     # The database is initialized by now; capture already started in the
     # lifespan, before the first database write.
     await asyncio.to_thread(_apply_saved_cpu_profiler)
