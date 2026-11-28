@@ -328,7 +328,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 						['P', 'UL'], ['P', 'UL'], ['P', 'UL'],
 					]);
 					expect(writers[0].querySelector('li')?.textContent).toContain('a pull request is opened');
-					expect(writers[0].querySelector('.trigger-test')?.textContent).toContain('when the repository is example/widgets');
+					expect(writers[0].querySelector('.trigger-test')?.textContent?.replaceAll('\u200b', '')).toContain('when the repository is example/widgets');
 					expect(writers[1].querySelector('li')?.textContent).toContain('a pull request is opened');
 					expect(writers[2].querySelector('li')?.textContent).toContain('an issue gets a label');
 					expect(groups.find((group) => group.querySelector('strong')?.textContent === 'Outlook')
