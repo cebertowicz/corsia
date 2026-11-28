@@ -318,18 +318,13 @@ async def _shutdown_runtime_services(
     stop_watching_omlx()  # an oMLX exit during shutdown is never a crash
     from app_shutdown_runtime import shutdown_agent_pool, shutdown_listeners
 
-    pool_failure, pending_cancel = await shutdown_agent_pool(_log_shutdown, None, _run_cleanup_owner)
-    pending_cancel = await _shutdown_owned_tasks(startup_tasks, _log_shutdown) or pending_cancel
+    pending_cancel = await _shutdown_owned_tasks(startup_tasks, _log_shutdown)
     (devices_failure, otlp_failure), pending_cancel = await shutdown_listeners(
         _log_shutdown, pending_cancel, _run_cleanup_owner,
     )
-    host_access_failure, host_access_cancel = await _shutdown_host_access(
-        _log_shutdown,
-    )
+    host_access_failure, host_access_cancel = await _shutdown_host_access(_log_shutdown)
     pending_cancel = pending_cancel or host_access_cancel
-    fork_failure, fork_cancel = await _shutdown_forks(
-        _log_shutdown,
-    )
+    fork_failure, fork_cancel = await _shutdown_forks(_log_shutdown)
     pending_cancel = pending_cancel or fork_cancel
     (rollup_failure, refresh_failure), refresh_cancel = await shutdown_refresh_owners(
         _log_shutdown, _run_cleanup_owner,
@@ -345,15 +340,16 @@ async def _shutdown_runtime_services(
 
     pending_cancel = await fold_idle_checkpoint_shutdown(_log_shutdown, pending_cancel)
 
-    process_failure, process_cancel = await _shutdown_host_processes(
-        _log_shutdown,
-    )
+    process_failure, process_cancel = await _shutdown_host_processes(_log_shutdown)
     pending_cancel = pending_cancel or process_cancel
 
     handoff_failure, handoff_cancel = await _run_cleanup_owner(
         "awaited application handoffs", app_loop.drain_awaited(), _log_shutdown,
     )
     pending_cancel = pending_cancel or handoff_cancel
+
+    pool_failure, pending_cancel = await shutdown_agent_pool(_log_shutdown, pending_cancel, _run_cleanup_owner)
+    from infra.agent_pool import live_children as pool_live_children
 
     remaining_forks, fork_count_failure = count_shutdown_owner(
         "fork", _fork_task_count, _log_shutdown,
@@ -366,6 +362,7 @@ async def _shutdown_runtime_services(
     )
     _validate_shutdown_owners(
         {
+            "agent_pool_children": pool_live_children(),
             "native": remaining_native_owners(),
             "awaited_handoffs": app_loop.awaited_count(),
             "forks": remaining_forks,

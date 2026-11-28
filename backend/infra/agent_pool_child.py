@@ -2,15 +2,12 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import struct
 import sys
 import time
 
-# 1 MiB follows the default connector request-body limit in events.connectors.receiver.
-# This fixture-only bound is provisional until real worker payloads are measured.
-MAX_FRAME = 1024 * 1024
+from infra.transport_limits import DEFAULT_BODY_LIMIT as MAX_FRAME
 
 
 def lower_priority() -> str:
@@ -25,12 +22,8 @@ def lower_priority() -> str:
             os.nice(10)
         return "lowered"
     except OSError as exc:
-        detail = str(exc).replace("\n", " ").replace("\r", " ")[:512]
-        logging.getLogger(__name__).warning("Could not lower worker priority (errno=%s): %s", exc.errno, detail)
         return "permission_denied" if isinstance(exc, PermissionError) else "failed"
-    except Exception as exc:
-        detail = str(exc).replace("\n", " ").replace("\r", " ")[:512]
-        logging.getLogger(__name__).warning("Could not lower worker priority: %s", detail)
+    except Exception:
         return "failed"
 
 
@@ -61,7 +54,7 @@ def write_frame(stream, value):
 def main() -> None:
     try:
         priority = lower_priority()
-        # Keep work imports below the priority change. The only operation is a pure fixture.
+        # Keep operation imports below the priority change.
         write_frame(sys.stdout.buffer, {"version": 1, "type": "ready", "priority": priority})
         while True:
             message = read_frame(sys.stdin.buffer)
@@ -82,16 +75,20 @@ def main() -> None:
                 if payload.get("_test_delay"):
                     time.sleep(float(payload["_test_delay"]))
             if operation == "search_history":
+                # Resolve configuration before importing the search dependencies.
+                os.environ["CORSIA_WORKSPACE"] = payload["workspace"]
+                os.environ["CORSIA_STATE_DIR"] = payload["state_root"]
                 from infra.agent_pool_search import search
 
                 payload = search(payload)
             write_frame(sys.stdout.buffer, {"version": 1, "type": "result", "identity": identity, "payload": payload})
             # Wait for the next frame; the parent owns idle expiry.
     except (EOFError, OSError, ValueError, TypeError) as exc:
-        # One bounded line, even if an exception contains newlines or large data.
-        detail = str(exc).replace("\n", " ").replace("\r", " ")[:512]
+        # UTF-8 uses at most four bytes per character; reuse the frame budget.
+        prefix = f"worker error: {type(exc).__name__}: "
+        detail = str(exc).replace("\n", " ").replace("\r", " ")[:(MAX_FRAME - len(prefix.encode()) - 1) // 4]
         try:
-            sys.stderr.write(f"worker error: {type(exc).__name__}: {detail}\n")
+            sys.stderr.write(f"{prefix}{detail}\n")
             sys.stderr.flush()
         except OSError:
             pass

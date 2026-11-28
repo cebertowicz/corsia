@@ -10,9 +10,11 @@ import sys
 import time
 import uuid
 
+from automation.continuation.cadence import CONTINUATION_SWEEP_INTERVAL
 from infra.agent_pool_child import MAX_FRAME
 from infra.agent_pool_diagnostics import capture_stderr, worker_error_detail
 from infra.agent_pool_worker import Worker, WorkerState, worker_environment as _environment
+from infra.process_termination import CANCEL_GRACE_SECONDS, terminate_children
 
 
 class PoolError(RuntimeError):
@@ -28,9 +30,8 @@ class WorkerFailed(PoolError):
 
 
 def core_ceiling() -> int:
-    # The design calls for two workers on eight cores: one quarter of cores.
-    # Six broad-import workers at about 250 MiB USS each reserve about 1.5 GiB;
-    # this cap is provisional until the real operations' memory is measured.
+    # Approved on-demand pool sizing: two workers on eight cores, at most six
+    # on 32 cores (design suggestion 42cda07d).
     return max(1, min(6, (os.cpu_count() or 1) // 4))
 
 
@@ -58,20 +59,17 @@ async def _read_frame(stream: asyncio.StreamReader) -> dict:
 
 
 class AgentPool:
-    # A 1s idle window trades roughly 66ms cold vs 12ms warm calls against
-    # retained USS; the first caller must rederive it from measured call spacing.
-    # 0.2s grace and 2s shutdown are provisional until real call cancellation and
-    # application shutdown budgets are measured; failures retain ownership.
-    def __init__(self, *, limit: int | None = None, idle_seconds: float = 1, cancel_grace: float = 0.2, shutdown_timeout: float = 2):
+    # Two sweep intervals retain a child across a light continuation sweep.
+    # Reuse the installer's TERM-to-KILL grace for child termination.
+    def __init__(self, *, limit: int | None = None, idle_seconds: float = 2 * CONTINUATION_SWEEP_INTERVAL, cancel_grace: float = CANCEL_GRACE_SECONDS):
         ceiling = core_ceiling()
         if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= ceiling):
             raise ValueError("limit exceeds core ceiling")
-        if idle_seconds <= 0 or cancel_grace < 0 or shutdown_timeout <= 0:
+        if idle_seconds <= 0 or cancel_grace < 0:
             raise ValueError("invalid lifecycle duration")
         self.limit = limit or ceiling
         self.idle_seconds = idle_seconds
         self.cancel_grace = cancel_grace
-        self.shutdown_timeout = shutdown_timeout
         self._condition = asyncio.Condition()
         self._workers: dict[asyncio.subprocess.Process, Worker] = {}
         self._pending_cleanup: set[asyncio.Task] = set()
@@ -84,7 +82,7 @@ class AgentPool:
         worker.stderr = asyncio.create_task(capture_stderr(worker))
         return worker
 
-    async def _acquire(self, *, wait_on_abandon=False):
+    async def _acquire(self):
         async with self._condition:
             while True:
                 if self._closed:
@@ -114,10 +112,7 @@ class AgentPool:
                 self._condition.notify_all()
             raise WorkerFailed(f"worker spawn failed: {exc}") from exc
         except BaseException:
-            if wait_on_abandon:
-                await self._wait_cleanup(self._finish_abandoned_spawn(spawn))
-            else:
-                self._track_cleanup(self._finish_abandoned_spawn(spawn))
+            await self._wait_cleanup(self._finish_abandoned_spawn(spawn))
             raise
         self._reserved -= 1
         worker = self._register(proc)
@@ -129,27 +124,24 @@ class AgentPool:
             ready = await self._run_io(worker, _read_frame(proc.stdout))
             if set(ready) != {"version", "type", "priority"} or ready["version"] != 1 or ready["type"] != "ready" or ready["priority"] not in ("lowered", "permission_denied", "failed"):
                 raise WorkerFailed("invalid worker readiness frame")
+            if ready["priority"] != "lowered":
+                logging.getLogger(__name__).warning("Could not lower worker priority: %s", ready["priority"])
             if self._closed:
                 raise PoolClosed("pool closed")
             worker.state = WorkerState.BUSY
             return worker
         except asyncio.CancelledError as exc:
-            if wait_on_abandon:
-                await self._wait_cleanup(self._discard(worker))
-            else:
-                self._track_cleanup(self._discard(worker), reported=True)
+            await self._wait_cleanup(self._discard(worker))
             task = asyncio.current_task()
             if self._closed and task is not None and not task.cancelling():
                 raise PoolClosed("pool closed during startup") from exc
             raise
         except WorkerFailed as exc:
-            try:
-                detail = await worker_error_detail(worker)
-                raise WorkerFailed(f"{exc}: {detail}" if detail else str(exc)) from exc
-            finally:
-                self._track_cleanup(self._discard(worker), reported=True)
+            await self._wait_cleanup(self._discard(worker))
+            detail = await worker_error_detail(worker)
+            raise WorkerFailed(f"{exc}: {detail}" if detail else str(exc)) from exc
         except BaseException:
-            self._track_cleanup(self._discard(worker), reported=True)
+            await self._wait_cleanup(self._discard(worker))
             raise
 
     def _track_cleanup(self, coro, *, reported=False):
@@ -235,7 +227,7 @@ class AgentPool:
         if worker.io is not None:
             worker.io.cancel()
             await asyncio.gather(worker.io, return_exceptions=True)
-        if proc.returncode is None:
+        if proc.returncode is None and not self._closed:
             try:
                 proc.stdin.write(_encode({"version": 1, "type": "cancel"}))
                 await asyncio.wait_for(proc.stdin.drain(), self.cancel_grace)
@@ -248,26 +240,28 @@ class AgentPool:
                 pass
         drainer = asyncio.create_task(drain_output())
         try:
+            if proc.returncode is None and not self._closed:
+                try:
+                    await asyncio.wait_for(proc.wait(), self.cancel_grace)
+                except asyncio.TimeoutError:
+                    pass
             if proc.returncode is None:
+                try:
+                    proc.terminate()
+                except ProcessLookupError:
+                    pass
                 try:
                     await asyncio.wait_for(proc.wait(), self.cancel_grace)
                 except asyncio.TimeoutError:
                     try:
-                        proc.terminate()
+                        proc.kill()
                     except ProcessLookupError:
                         pass
-                    try:
-                        await asyncio.wait_for(proc.wait(), self.cancel_grace)
-                    except asyncio.TimeoutError:
-                        try:
-                            proc.kill()
-                        except ProcessLookupError:
-                            pass
-            await asyncio.wait_for(proc.wait(), self.shutdown_timeout)
-            await asyncio.wait_for(drainer, self.shutdown_timeout)
-            await asyncio.wait_for(asyncio.shield(worker.stderr), self.shutdown_timeout)
+            await proc.wait()
+            await drainer
+            await asyncio.shield(worker.stderr)
             try:
-                await asyncio.wait_for(proc.stdin.wait_closed(), self.shutdown_timeout)
+                await proc.stdin.wait_closed()
             except (BrokenPipeError, ConnectionError):
                 pass
         finally:
@@ -292,7 +286,7 @@ class AgentPool:
         started = time.monotonic()
         try:
             async with asyncio.timeout(queue_timeout):
-                worker = await self._acquire(wait_on_abandon=operation == "search_history")
+                worker = await self._acquire()
         except asyncio.CancelledError:
             record_worker_wait(time.monotonic() - started, "cancelled")
             raise
@@ -319,6 +313,7 @@ class AgentPool:
             reusable = True
             return value
         except (WorkerFailed, BrokenPipeError, ConnectionError) as exc:
+            await self._wait_cleanup(self._discard(worker))
             detail = await worker_error_detail(worker)
             raise WorkerFailed(f"{exc}: {detail}" if detail else str(exc)) from exc
         except asyncio.CancelledError as exc:
@@ -327,11 +322,10 @@ class AgentPool:
                 raise WorkerFailed("pool closed during call") from exc
             raise
         finally:
-            if operation == "search_history":
-                logging.getLogger(__name__).info(
-                    "SearchHistory pool queue_ms=%.3f execution_ms=%.3f",
-                    queue_seconds * 1000, (time.monotonic() - execution_started) * 1000,
-                )
+            logging.getLogger(__name__).info(
+                "Pool operation=%s queue_ms=%.3f execution_ms=%.3f",
+                operation, queue_seconds * 1000, (time.monotonic() - execution_started) * 1000,
+            )
             try:
                 async with self._condition:
                     if reusable and proc.returncode is None and not self._closed:
@@ -340,14 +334,11 @@ class AgentPool:
                         self._condition.notify_all()
                     else:
                         reusable = False
-                if not reusable:
-                    if operation == "search_history":
-                        await self._wait_cleanup(self._discard(worker))
-                    else:
-                        self._track_cleanup(self._discard(worker), reported=True)
             except BaseException:
-                self._track_cleanup(self._discard(worker), reported=True)
+                await self._wait_cleanup(self._discard(worker))
                 raise
+            if not reusable and worker.state is not WorkerState.REAP_FAILED:
+                await self._wait_cleanup(self._discard(worker))
 
     async def close(self):
         async with self._condition:
@@ -357,23 +348,36 @@ class AgentPool:
             for timer in timers:
                 timer.cancel()
             self._condition.notify_all()
-        try:
-            async with asyncio.timeout(self.shutdown_timeout):
-                await asyncio.gather(*timers, return_exceptions=True)
-                await asyncio.gather(*(self._discard(worker) for worker in workers))
-                async with self._condition:
-                    await self._condition.wait_for(lambda: self._reserved == 0 and not self._workers)
-                if self._pending_cleanup:
-                    await asyncio.gather(*(asyncio.shield(t) for t in list(self._pending_cleanup)))
-        except asyncio.TimeoutError as exc:
-            raise PoolError("pool shutdown timed out; cleanup remains pending") from exc
+        # Signal all children at once, including any already being reaped.
+        await terminate_children([worker.proc for worker in workers], self.cancel_grace)
+        await asyncio.gather(*timers, return_exceptions=True)
+        await asyncio.gather(*(self._discard(worker) for worker in workers))
+        async with self._condition:
+            await self._condition.wait_for(lambda: self._reserved == 0 and not self._workers)
+        if self._pending_cleanup:
+            await asyncio.gather(*(asyncio.shield(t) for t in list(self._pending_cleanup)))
 
 
 _pool: AgentPool | None = None
+_shutdown = False
 
 
-def start(*, limit: int | None = None) -> AgentPool:
+def activate() -> None:
+    """Open admission for a new application lifespan after all children were reaped."""
+    global _shutdown
+    if _pool is not None:
+        raise PoolError("previous pool has not completed shutdown")
+    _shutdown = False
+
+
+def live_children() -> int:
+    return len(_pool._workers) + _pool._reserved if _pool is not None else 0
+
+
+def start(*, limit: int | None = None) -> AgentPool | None:
     global _pool
+    if _shutdown:
+        return None
     if _pool is None:
         _pool = AgentPool(limit=limit)
     elif _pool._closed:
@@ -384,7 +388,8 @@ def start(*, limit: int | None = None) -> AgentPool:
 
 
 async def shutdown() -> None:
-    global _pool
+    global _pool, _shutdown
+    _shutdown = True
     pool = _pool
     if pool is not None:
         await pool.close()

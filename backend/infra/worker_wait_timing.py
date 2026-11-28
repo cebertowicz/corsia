@@ -10,13 +10,12 @@ import math
 from datetime import UTC, datetime
 
 from infra.product_events import analytics_disabled
-from infra.request_timing import Aggregate
+from infra.request_timing import Aggregate, CLIENT_TIMING_RETENTION_DAYS
 
 log = logging.getLogger(__name__)
 _OUTCOMES = frozenset({"assigned", "cancelled", "timed_out", "failed"})
-# Retain the boundary day and newer; request timing prunes nightly.
-RETENTION_DAYS = 90
-_MAX_PENDING_KEYS = 128
+# Use the request timing diagnostic retention; prune the boundary day nightly.
+RETENTION_DAYS = CLIENT_TIMING_RETENTION_DAYS
 _pending: dict[tuple[str, str], Aggregate] = {}
 flush_failures = 0
 
@@ -29,10 +28,6 @@ def record_worker_wait(wait_seconds: float, outcome: str) -> None:
         return
     key = (datetime.now(UTC).date().isoformat(), outcome)
     if key not in _pending:
-        if len(_pending) >= _MAX_PENDING_KEYS:
-            oldest = min(_pending)
-            del _pending[oldest]
-            log.warning("worker wait telemetry dropped an old pending aggregate")
         _pending[key] = Aggregate()
     _pending[key].add(max(0.0, wait_seconds * 1_000))
 
