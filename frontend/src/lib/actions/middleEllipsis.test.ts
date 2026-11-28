@@ -67,6 +67,37 @@ describe('fitMiddleEllipsis with fixed text', () => {
 	});
 });
 
+describe('shared caption budget', () => {
+	it('shows the same fitted name in the first line and caption', async () => {
+		const body = document.createElement('div');
+		body.className = 'decision-body';
+		const first = document.createElement('span');
+		const caption = document.createElement('span');
+		body.append(first, caption);
+		let measured: Node | null = null;
+		const range = { selectNodeContents: (text: Node) => { measured = text; },
+			getBoundingClientRect: () => ({ width: wide(measured?.textContent ?? '') }) };
+		const createRange = vi.spyOn(document, 'createRange').mockReturnValue(range as unknown as Range);
+		vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+		vi.spyOn(body, 'getBoundingClientRect').mockReturnValue({ width: 400 } as DOMRect);
+		vi.spyOn(caption, 'getBoundingClientRect').mockReturnValue({ width: 400 } as DOMRect);
+		const text = 'Northwind regional supply matching';
+		const prefix = 'Set up in the chat “';
+		const suffix = '”';
+		try {
+			const a = fitMiddleEllipsis(first, { text, wholeWords: true, measureAs: { prefix, suffix }, measureAgainst: '.decision-body' });
+			const b = fitMiddleEllipsis(caption, { text, wholeWords: true, prefix, suffix });
+			expect(first.textContent).toBe('Northwind…matching');
+			expect(caption.textContent).toBe(prefix + first.textContent + suffix);
+			await document.fonts?.ready;
+			a.destroy?.(); b.destroy?.();
+		} finally {
+			createRange.mockRestore();
+			vi.unstubAllGlobals();
+		}
+	});
+});
+
 describe('fitChatName', () => {
 	it('keeps complete first and last words when shortened and restores the full name as room grows', () => {
 		const name = 'Northwind regional supply cooperative vendor matching';

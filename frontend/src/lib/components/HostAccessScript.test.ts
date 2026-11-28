@@ -48,6 +48,7 @@ it('shows the script, trigger, purpose and request with approve and reject', asy
 	expect(target.querySelector('.head-label')?.textContent?.trim()).toBe('Script approval');
 	// The first body line says what every approved run gets, true whichever GitHub sign-in agents use.
 	expect(target.querySelector('.decision-body > :first-child')?.textContent).toBe('Each time it runs, it acts as the agent in the unnamed chat where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.');
+	expect(target.querySelector('.explainer .sr-only')).toBeNull();
 	expect(target.textContent).toContain('Agent’s request');
 	expect(target.textContent).toContain('Needs approval');
 	expect(target.textContent).toContain('When it runs');
@@ -364,7 +365,9 @@ it('lists the rules that can start a script after its saved items; with none, sa
 					expect(github?.querySelectorAll('ul.rules').length).toBe(3);
 					const caption = github!.querySelector('.named-chat')!;
 					expect(caption.getAttribute('title')).toBe('Release checks');
-					expect(target.querySelector('.explainer')?.textContent).toBe(`Each time it runs, it acts as the agent in the chat “${caption.getAttribute('title')}”, where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.`);
+					expect(target.querySelector('.explainer .sr-only')?.textContent).toBe(`Each time it runs, it acts as the agent in the chat “${caption.getAttribute('title')}”, where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.`);
+					expect(target.querySelector('.explainer > span:not(.sr-only)')?.getAttribute('aria-hidden')).toBe('true');
+					expect(target.querySelector('.explainer-chat')?.getAttribute('title')).toBe('Release checks');
 					expect(caption.querySelector('.sr-only')?.textContent).toBe('Set up in the chat “Release checks”');
 					for (const span of caption.querySelectorAll(':scope > span:not(.sr-only)')) {
 						expect(span.getAttribute('aria-hidden')).toBe('true');

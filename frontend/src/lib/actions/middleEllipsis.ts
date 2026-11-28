@@ -39,7 +39,7 @@ export function fitChatName(value: string, widthOf: (text: string) => number, av
  * lays the chip out with the whole start (the room it leaves is then known), then writes the longest start that fits with a
  * real "…" and no spare room. It runs again when the list the chip sits in changes width. Call it on the span holding the start.
  */
-type WholeWords = { text: string; wholeWords: true; prefix?: string; suffix?: string };
+type WholeWords = { text: string; wholeWords: true; prefix?: string; suffix?: string; measureAs?: { prefix: string; suffix: string }; measureAgainst?: string };
 
 export function fitMiddleEllipsis(node: HTMLElement, head: string | WholeWords) {
 	// In whole-word mode the action owns its text node, so a Svelte update cannot restore the uncut name after fitting.
@@ -58,18 +58,20 @@ export function fitMiddleEllipsis(node: HTMLElement, head: string | WholeWords) 
 		const prefix = typeof start === 'string' ? '' : start.prefix ?? '';
 		const suffix = typeof start === 'string' ? '' : start.suffix ?? '';
 		text.data = prefix + value + suffix;
-		const available = node.getBoundingClientRect().width;
+		const available = (typeof start !== 'string' && start.measureAgainst ? node.closest(start.measureAgainst) : node)?.getBoundingClientRect().width ?? 0;
 		if (available <= 0) return;
 		if (typeof start === 'string') {
 			text.data = fitPrefix(value, widthOf, available);
 		} else {
-			const fitted = fitChatName(value, (name) => widthOf(prefix + name + suffix), available);
+			const measurePrefix = start.measureAs?.prefix ?? prefix;
+			const measureSuffix = start.measureAs?.suffix ?? suffix;
+			const fitted = fitChatName(value, (name) => widthOf(measurePrefix + name + measureSuffix), available);
 			text.data = prefix + fitted + suffix;
 		}
 	};
 	// The list's width is what limits a chip; the chip's own width follows its text and must not be watched.
 	const observer = new ResizeObserver(fit);
-	observer.observe(typeof head === 'string' ? node.closest('ul') ?? document.documentElement : node.parentElement ?? document.documentElement);
+	observer.observe(typeof head === 'string' ? node.closest('ul') ?? document.documentElement : (head.measureAgainst ? node.closest(head.measureAgainst) : node.parentElement) ?? document.documentElement);
 	fit();
 	void document.fonts?.ready.then(fit);
 	return {
