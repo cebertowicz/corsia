@@ -82,8 +82,8 @@
 		{/if}
 		<section><span class="section-label">When it runs</span><p>{cadence(request.trigger?.cadence_seconds ?? null)}</p></section>
 		<section><span class="section-label">File</span><p class="file-path">{request.script_path.replace(/([/_])/g, '$1\u200b')}</p></section>
-		<section><span class="section-label">Request</span><p>{request.user_request}</p></section>
-		<section><span class="section-label">Review</span><p>{request.reviewer_reason}</p></section>
+		<section><span class="section-label">Agent’s request</span><p>{request.user_request}</p></section>
+		<section><span class="section-label">Reviewer’s reason</span><p>{request.reviewer_reason}</p></section>
 	</div>
 	<footer class="decision-actions">
 		<HostAccessBlockedLine {stale} incomplete={!ready} kind="script" rejectable={casReady(request)} {notice} {onRetry} />

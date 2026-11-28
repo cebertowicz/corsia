@@ -40,7 +40,7 @@ it('shows the script, trigger, purpose and request with approve and reject', asy
 	expect(target.querySelector('.head-label')?.textContent?.trim()).toBe('Script approval');
 	// The first body line says what every approved run gets, true whichever GitHub sign-in agents use.
 	expect(target.querySelector('.decision-body > :first-child')?.textContent).toBe('Each time it runs, it acts as the agent in the chat that set it up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.');
-	expect(target.textContent).toContain('Request');
+	expect(target.textContent).toContain('Agent’s request');
 	expect(target.textContent).toContain('Needs approval');
 	expect(target.textContent).toContain('When it runs');
 	expect(target.textContent).toContain('Every 10 minutes');
@@ -165,8 +165,8 @@ it('hides the Purpose label when the purpose is empty, in every state of the scr
 		} });
 		flushSync();
 		expect(labels(target)).toEqual(shown
-			? ['Purpose', 'Saved items', 'Triggers', 'When it runs', 'File', 'Request', 'Review']
-			: ['Saved items', 'Triggers', 'When it runs', 'File', 'Request', 'Review']);
+			? ['Purpose', 'Saved items', 'Triggers', 'When it runs', 'File', 'Agent’s request', 'Reviewer’s reason']
+			: ['Saved items', 'Triggers', 'When it runs', 'File', 'Agent’s request', 'Reviewer’s reason']);
 		expect(target.querySelector('.decision-body .purpose') !== null).toBe(shown);
 		await unmount(component);
 		target.remove();
