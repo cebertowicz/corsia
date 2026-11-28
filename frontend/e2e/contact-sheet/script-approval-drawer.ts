@@ -50,7 +50,7 @@ const MANY: Rule[] = [
   rule('worker', 'result', 'Forecast questions', [],
     { source_label: 'Agent started by a trigger', event_label: 'an agent started by a trigger finishes with a result' }),
   rule('worker', 'no_result', 'Forecast questions', [],
-    { source_label: 'Agent started by a trigger', event_label: 'it stops without a result' }),
+    { source_label: 'Agent started by a trigger', event_label: 'an agent started by a trigger stops without a result' }),
 ];
 
 const LONG_CHAT = 'Northwind regional supply cooperative: accounts payable quarter-end reconciliation and vendor statement matching';

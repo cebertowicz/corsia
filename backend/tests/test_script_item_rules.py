@@ -25,6 +25,9 @@ def test_worker_result_trigger_label_names_the_agent():
     assert readable(worker.NAMESPACE, worker.RESULT, [])['event_label'] == (
         'an agent started by a trigger finishes with a result'
     )
+    assert readable(worker.NAMESPACE, worker.NO_RESULT, [])['event_label'] == (
+        'an agent started by a trigger stops without a result'
+    )
 
 
 @dataclass
