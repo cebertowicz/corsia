@@ -126,7 +126,10 @@ def _require_tool_execution_admitted(live: _Live) -> None:
 
 async def _assistant_step_for_call(live: _Live, provider_call_id: str) -> str:
     """Wait for the durable CC Step that owns one exact loopback call."""
-    from core._tool_result_delivery_support import ToolResultBindingError
+    from core._tool_result_delivery_support import (
+        ToolResultBindingError,
+        ToolStepBindingTimeout,
+    )
 
     if not provider_call_id:
         raise ToolResultBindingError(
@@ -150,7 +153,9 @@ async def _assistant_step_for_call(live: _Live, provider_call_id: str) -> str:
             await asyncio.wait_for(live.tool_steps_ready.wait(), timeout=remaining)
         except TimeoutError:
             break
-    raise ToolResultBindingError(
+    # The Step's write is late (a stalled loop or a held write lock), not
+    # absent: the Turn ends, and its one re-run answers for it (#1853).
+    raise ToolStepBindingTimeout(
         "CC tool invocation lacks its exact provider Assistant Step"
     )
 
