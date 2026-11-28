@@ -14,6 +14,7 @@ def payload(query="needle", limit=20):
 
 
 def test_startup_selects_once_for_each_core_ceiling(monkeypatch, caplog):
+    monkeypatch.setattr(search_pool_route, "_use_pool", False)
     monkeypatch.setattr(agent_pool, "core_ceiling", lambda: 1)
     search_pool_route.configure()
     assert not search_pool_route.eligible(payload(), "a", "t")[0]
