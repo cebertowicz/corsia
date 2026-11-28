@@ -17,13 +17,17 @@ from tests.registry_helpers import make_session
 from tests.test_lesson_report_adapters import report_target  # noqa: F401 (fixture)
 
 
+@pytest.fixture(autouse=True)
+def route_restored(monkeypatch):
+    """Record the route's starting value first, so teardown restores it after any configure()."""
+    monkeypatch.setattr(agent_pool_route, "_use_pool", False)
+
+
 @pytest.fixture
 def pool_on(monkeypatch):
     monkeypatch.setattr(agent_pool, "core_ceiling", lambda: 2)
     agent_pool_route.configure()
     assert agent_pool_route.enabled()
-    yield
-    monkeypatch.setattr(agent_pool_route, "_use_pool", False)
 
 
 @pytest.fixture
