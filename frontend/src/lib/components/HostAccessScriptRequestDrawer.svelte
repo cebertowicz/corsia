@@ -38,6 +38,7 @@
 	const uid = $props.id();
 	const ready = $derived(approvalReady(request));
 	const groups = $derived(ruleGroups(request.rules ?? []));
+	const matchingCaption = $derived(groups.some(group => group.writers.some(writer => writer.chat === request.script_chat && !!writer.chat)));
 	/** What can start a script by trigger when none is listed: true after approval too. */
 	function noRules(script: HostAccessScript): string {
 		const later = script.trigger?.cadence_seconds != null
@@ -57,7 +58,7 @@
 		<!-- What every approved run gets (script_clients): its agent's tool channel, and GitHub through the sign-in agent
 		     shells use (the agents' account, or the computer's own login when there is none). Then what it does, what it
 		     uses and what starts it; the details the agent and review gave last. -->
-		<p class="explainer">{#if text(request.script_chat)}<span class="sr-only">Each time it runs, it acts as the agent in the chat “{request.script_chat}”, where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.</span><span aria-hidden="true">Each time it runs, it acts as the agent in the chat “<span class="explainer-chat" title={request.script_chat} use:fitMiddleEllipsis={{ text: request.script_chat!, wholeWords: true, measureAs: { prefix: 'Set up in the chat “', suffix: '”' }, measureAgainst: '.decision-body' }}></span>”, where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.</span>{:else}Each time it runs, it acts as the agent in the unnamed chat where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.{/if}</p>
+		<p class="explainer">{#if text(request.script_chat)}<span class="sr-only">Each time it runs, it acts as the agent in the chat “{request.script_chat}”, where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.</span><span aria-hidden="true">Each time it runs, it acts as the agent in the chat <span class="quoted-chat">“<span class="explainer-chat" title={request.script_chat} use:fitMiddleEllipsis={{ text: request.script_chat!, wholeWords: true, measureAs: matchingCaption ? { prefix: 'Set up in the chat “', suffix: '”' } : { prefix: '“', suffix: '”,' }, measureAgainst: '.decision-body' }}></span>”,</span> where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.</span>{:else}Each time it runs, it acts as the agent in the unnamed chat where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.{/if}</p>
 		{#if text(request.purpose)}
 			<section class="purpose" aria-labelledby="{uid}-purpose"><span id="{uid}-purpose" class="section-label">Purpose</span><p>{request.purpose}</p></section>
 		{/if}
@@ -110,6 +111,7 @@
 <style>
 	.decision-body { padding-bottom: var(--space-4); }
 	.explainer { margin: 0; }
+	.quoted-chat { display: inline-block; white-space: nowrap; }
 	.explainer-chat { white-space: pre; }
 	.section-label {
 		color: var(--text-tertiary);

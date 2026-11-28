@@ -68,7 +68,7 @@ const UNMAPPED: Rule[] = [
     { ...GITHUB, event_label: 'a pull request is opened', field_labels: { repo: 'the repository' } }),
 ];
 
-type State = { title: string; script?: string; rules: Rule[]; items: HostAccessScript['saved_items']; approving?: boolean; cadence_seconds?: number;
+type State = { title: string; script_chat?: string; script?: string; rules: Rule[]; items: HostAccessScript['saved_items']; approving?: boolean; cadence_seconds?: number;
   purpose: string; user_request: string; reviewer_reason: string };
 const STATES: Record<string, State> = {
   one: { title: 'Weather reports', rules: [PR_OPENED], items: [WEATHER_KEY], cadence_seconds: 86400,
@@ -101,27 +101,28 @@ const STATES: Record<string, State> = {
 export const states = Object.keys(STATES);
 export const scrollAnchor = '.pending-drawer .decision-body';
 
-function request(threadId: string, { title, script, rules, items, cadence_seconds, purpose, user_request, reviewer_reason }: State): HostAccessScript {
+function request(threadId: string, { title, script_chat, script, rules, items, cadence_seconds, purpose, user_request, reviewer_reason }: State): HostAccessScript {
   const name = script ?? 'weather_report.py';
   return {
     id: `script-${threadId}`, kind: 'script', state: 'awaiting_user', thread_id: threadId, root_thread_id: threadId,
     application_hash: 'a'.repeat(64), decision_capability: 'decision-contact-sheet', rules_hash: 'rules-contact-sheet',
-    saved_items: items, rules, script_name: name, script_path: `/workspace/scripts/${name}`, script_chat: title,
+    saved_items: items, rules, script_name: name, script_path: `/workspace/scripts/${name}`, script_chat: script_chat ?? title,
     trigger: { cadence_seconds: cadence_seconds ?? null }, purpose, user_request, reviewer_reason,
     created_at: '2026-07-18T16:00:00.000Z', updated_at: '2026-07-18T16:00:00.000Z',
   } as HostAccessScript;
 }
 
-export async function seed(page: Page, api: APIRequestContext) {
+export async function seed(page: Page, api: APIRequestContext, overrides: Record<string, Partial<State>> = {}) {
+  const scenarioStates = Object.fromEntries(Object.entries(STATES).map(([key, state]) => [key, { ...state, ...overrides[key] }]));
   // No build strip in any frame, whichever spec seeds this (the contact sheet, or a live or review run of the drawer),
   // by the means browser-save-offer.spec.ts uses.
   await setDebugVersionOverlay(api, false);
   const threads: Record<string, string> = {};
-  for (const [state, { title }] of Object.entries(STATES)) threads[state] = await createSession(api, title);
+  for (const [state, { title }] of Object.entries(scenarioStates)) threads[state] = await createSession(api, title);
   async function open(target: Page, state: string = states[0]) {
     const threadId = threads[state];
-    const { title, approving } = STATES[state];
-    const lease = request(threadId, STATES[state]);
+    const { title, approving } = scenarioStates[state];
+    const lease = request(threadId, scenarioStates[state]);
     await target.route('**/api/host-access/leases**', async (route) => {
       if (route.request().method() !== 'GET') return route.fallback();
       const root = new URL(route.request().url()).searchParams.get('root_thread_id');
