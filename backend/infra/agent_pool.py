@@ -10,7 +10,7 @@ import sys
 import time
 import uuid
 
-from infra.agent_pool_child import MAX_FRAME
+from infra.agent_pool_child import MAX_FRAME, OPERATIONS
 from infra.agent_pool_diagnostics import capture_stderr, worker_error_detail
 from infra.agent_pool_worker import Worker, WorkerState, worker_environment as _environment
 
@@ -25,6 +25,10 @@ class PoolClosed(PoolError):
 
 class WorkerFailed(PoolError):
     pass
+
+
+class PoolSaturated(PoolError):
+    """Every slot is busy and the caller asked not to wait for one."""
 
 
 def core_ceiling() -> int:
@@ -84,7 +88,7 @@ class AgentPool:
         worker.stderr = asyncio.create_task(capture_stderr(worker))
         return worker
 
-    async def _acquire(self, *, wait_on_abandon=False):
+    async def _acquire(self, *, wait_on_abandon=False, wait_for_slot=True):
         async with self._condition:
             while True:
                 if self._closed:
@@ -101,6 +105,8 @@ class AgentPool:
                 if len(self._workers) + self._reserved < self.limit:
                     self._reserved += 1
                     break
+                if not wait_for_slot:
+                    raise PoolSaturated("no free worker slot")
                 await self._condition.wait()
         spawn = asyncio.create_task(asyncio.create_subprocess_exec(
             sys.executable, "-m", "infra.agent_pool_child", stdin=asyncio.subprocess.PIPE,
@@ -279,8 +285,8 @@ class AgentPool:
             self._condition.notify_all()
 
     async def call(self, operation: str, payload, *, agent_id: str, thread_id: str,
-                   queue_timeout: float, execution_timeout: float):
-        if operation not in ("fixture.echo", "search_history"):
+                   queue_timeout: float, execution_timeout: float, wait_for_slot: bool = True):
+        if operation not in OPERATIONS:
             raise ValueError("unknown operation")
         if not all(isinstance(v, str) and v for v in (agent_id, thread_id)):
             raise ValueError("identity required")
@@ -292,7 +298,12 @@ class AgentPool:
         started = time.monotonic()
         try:
             async with asyncio.timeout(queue_timeout):
-                worker = await self._acquire(wait_on_abandon=operation == "search_history")
+                worker = await self._acquire(
+                    wait_on_abandon=operation != "fixture.echo", wait_for_slot=wait_for_slot,
+                )
+        except PoolSaturated:
+            record_worker_wait(time.monotonic() - started, "saturated")
+            raise
         except asyncio.CancelledError:
             record_worker_wait(time.monotonic() - started, "cancelled")
             raise
@@ -332,6 +343,11 @@ class AgentPool:
                     "SearchHistory pool queue_ms=%.3f execution_ms=%.3f",
                     queue_seconds * 1000, (time.monotonic() - execution_started) * 1000,
                 )
+            elif operation != "fixture.echo":
+                logging.getLogger(__name__).info(
+                    "Agent pool operation=%s queue_ms=%.3f execution_ms=%.3f", operation,
+                    queue_seconds * 1000, (time.monotonic() - execution_started) * 1000,
+                )
             try:
                 async with self._condition:
                     if reusable and proc.returncode is None and not self._closed:
@@ -341,7 +357,7 @@ class AgentPool:
                     else:
                         reusable = False
                 if not reusable:
-                    if operation == "search_history":
+                    if operation != "fixture.echo":
                         await self._wait_cleanup(self._discard(worker))
                     else:
                         self._track_cleanup(self._discard(worker), reported=True)

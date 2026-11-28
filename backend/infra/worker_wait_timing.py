@@ -13,7 +13,8 @@ from infra.product_events import analytics_disabled
 from infra.request_timing import Aggregate
 
 log = logging.getLogger(__name__)
-_OUTCOMES = frozenset({"assigned", "cancelled", "timed_out", "failed"})
+# "saturated": no slot was free and the caller ran on its existing path instead of waiting.
+_OUTCOMES = frozenset({"assigned", "cancelled", "timed_out", "failed", "saturated"})
 # Retain the boundary day and newer; request timing prunes nightly.
 RETENTION_DAYS = 90
 _MAX_PENDING_KEYS = 128

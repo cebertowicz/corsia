@@ -205,8 +205,10 @@ class SearchHistoryTool(Tool):
             rows, cp_rows, refusal, notice = await run_bulk(_query)
         else:
             logging.getLogger(__name__).info("SearchHistory route=pool request_bytes=%s", request_size)
-            # The bulk lane has two workers; this is the pool's only real caller.
-            result = await agent_pool.start(limit=2).call(
+            # The bulk lane has two workers; every pool caller shares this limit.
+            from infra.agent_pool_route import POOL_LIMIT
+
+            result = await agent_pool.start(limit=POOL_LIMIT).call(
                 "search_history", payload, agent_id=pool_agent, thread_id=pool_thread,
                 queue_timeout=None, execution_timeout=None,
             )

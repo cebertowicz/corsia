@@ -11,6 +11,9 @@ import time
 # 1 MiB follows the default connector request-body limit in events.connectors.receiver.
 # This fixture-only bound is provisional until real worker payloads are measured.
 MAX_FRAME = 1024 * 1024
+# Read-only agent tool bodies (infra.agent_pool_ops); each answers in one frame.
+TOOL_OPERATIONS = frozenset({"shared_write_scan", "lesson_report", "agent_kpis"})
+OPERATIONS = frozenset({"fixture.echo", "search_history"}) | TOOL_OPERATIONS
 
 
 def lower_priority() -> str:
@@ -50,19 +53,37 @@ def read_frame(stream):
     return value
 
 
-def write_frame(stream, value):
+def encode_frame(value) -> bytes:
     data = json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
     if len(data) > MAX_FRAME:
         raise ValueError("frame too large")
+    return data
+
+
+def write_frame(stream, value, data: bytes | None = None):
+    data = encode_frame(value) if data is None else data
     stream.write(struct.pack("!I", len(data)) + data)
     stream.flush()
 
 
+def tool_result_frame(identity, answer) -> bytes:
+    """A tool answer's frame, or a decline when it cannot be one frame (the server runs its own path)."""
+    try:
+        return encode_frame({"version": 1, "type": "result", "identity": identity, "payload": answer})
+    except ValueError as exc:  # too large, or a value JSON cannot carry exactly
+        reason = "result too large" if "frame too large" in str(exc) else "result not encodable"
+        return encode_frame({"version": 1, "type": "result", "identity": identity,
+                             "payload": {"declined": reason}})
+
+
 def main() -> None:
+    # Frames own the real stdout; anything an imported module prints goes to stderr instead.
+    frames = sys.stdout.buffer
+    sys.stdout = sys.stderr
     try:
         priority = lower_priority()
         # Keep work imports below the priority change. The only operation is a pure fixture.
-        write_frame(sys.stdout.buffer, {"version": 1, "type": "ready", "priority": priority})
+        write_frame(frames, {"version": 1, "type": "ready", "priority": priority})
         while True:
             message = read_frame(sys.stdin.buffer)
             if message.get("version") == 1 and message.get("type") == "cancel":
@@ -73,7 +94,7 @@ def main() -> None:
             if not isinstance(identity, dict) or not all(isinstance(identity.get(k), str) and identity[k] for k in ("call_id", "agent_id", "thread_id")):
                 raise ValueError("invalid identity")
             operation = message.get("operation")
-            if operation not in ("fixture.echo", "search_history"):
+            if operation not in OPERATIONS:
                 raise ValueError("unknown operation")
             payload = message.get("payload")
             if os.environ.get("CORSIA_TEST_MODE") == "1" and isinstance(payload, dict):
@@ -85,7 +106,12 @@ def main() -> None:
                 from infra.agent_pool_search import search
 
                 payload = search(payload)
-            write_frame(sys.stdout.buffer, {"version": 1, "type": "result", "identity": identity, "payload": payload})
+            elif operation in TOOL_OPERATIONS:
+                from infra.agent_pool_ops import run
+
+                write_frame(frames, None, tool_result_frame(identity, run(operation, payload)))
+                continue
+            write_frame(frames, {"version": 1, "type": "result", "identity": identity, "payload": payload})
             # Wait for the next frame; the parent owns idle expiry.
     except (EOFError, OSError, ValueError, TypeError) as exc:
         # One bounded line, even if an exception contains newlines or large data.

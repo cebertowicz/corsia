@@ -150,11 +150,21 @@ def render_collection(collection: ReportCollection, workspace: Path,
 _LOGGED_ARGUMENTS = ("scope", "project", "agent", "range", "state", "preview", "lesson_id", "version", "evidence")
 
 
-def _log_call(kwargs: dict[str, Any], phases: PhaseTimes, outcome: str, seconds: float,
-              collection: ReportCollection | None) -> None:
+def _collection_counts(collection: ReportCollection | None) -> dict[str, int] | None:
+    if collection is None:
+        return None
+    bodies = collection.collected["bodies"]
+    return {"threads": len(collection.scope.thread_ids),
+            "body_read_calls": len(bodies["reads"]) + sum(bodies["unavailable_reads"].values())}
+
+
+def _log_call(kwargs: dict[str, Any], phases: dict[str, float], outcome: str, seconds: float,
+              collection: ReportCollection | None, *, counts: dict[str, int] | None = None,
+              route: str | None = None) -> None:
     """One line per report call: who asked, with what, how it ended and where the time went.
 
     The ``collect`` stage includes the wait for a bulk-lane worker; the stages inside it do not.
+    A report run in a helper process logs ``route: pool`` and the helper's own stage times.
     """
     payload: dict[str, Any] = {
         "event": "lesson_report_call",
@@ -164,10 +174,12 @@ def _log_call(kwargs: dict[str, Any], phases: PhaseTimes, outcome: str, seconds:
         "outcome": outcome,
         "total_ms": round(seconds * 1_000, 3),
     }
-    if collection is not None:
-        bodies = collection.collected["bodies"]
-        payload["threads"] = len(collection.scope.thread_ids)
-        payload["body_read_calls"] = len(bodies["reads"]) + sum(bodies["unavailable_reads"].values())
+    if route is not None:
+        payload["route"] = route
+    counts = counts if counts is not None else _collection_counts(collection)
+    if counts is not None:
+        payload["threads"] = counts["threads"]
+        payload["body_read_calls"] = counts["body_read_calls"]
     payload["stages"] = {name: {"wall_ms": round(value * 1_000, 3)} for name, value in phases.items()}
     logger.info("lesson_report_call {}", json.dumps(payload, separators=(",", ":"), default=str))
 
