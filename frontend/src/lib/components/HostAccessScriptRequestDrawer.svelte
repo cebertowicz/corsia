@@ -127,7 +127,7 @@
 	.chat-name { min-width: 0; overflow: hidden; white-space: pre; }
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 	.trigger-test, .trigger-caption { color: var(--text-secondary); }
-	.trigger-test { margin-left: var(--space-3); }
+	.trigger-test { margin-left: var(--space-3); padding-left: var(--space-3); text-indent: calc(-1 * var(--space-3)); }
 	.rules {
 		margin: var(--space-1) 0 0;
 		padding-left: var(--space-5);
