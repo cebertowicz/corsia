@@ -108,9 +108,10 @@
 		font-weight: var(--fw-semibold);
 	}
 	:global(.pending-drawer .decision-body p.file-path) { overflow-wrap: normal; }
-	.trigger-group { margin-top: var(--space-2); }
+	.trigger-group { margin-top: var(--space-4); }
 	.trigger-group strong { color: var(--text-tertiary); font-size: var(--text-footnote); font-weight: normal; }
-	.trigger-writer { margin-top: var(--space-4); }
+	.trigger-writer { margin-top: var(--space-3); }
+	.trigger-group strong + .trigger-writer { margin-top: var(--space-1); }
 	:global(.pending-drawer .decision-body p.trigger-caption) { margin: 0; }
 	:global(.pending-drawer .decision-body p.named-chat) { display: flex; min-width: 0; white-space: nowrap; }
 	.named-chat > span:not(.chat-name):not(.sr-only) { flex: 0 0 auto; }
