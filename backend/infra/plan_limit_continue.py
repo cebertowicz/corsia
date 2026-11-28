@@ -2,10 +2,11 @@
 
 An error that leaves none withdraws the unread plan liveness reminder instead.
 
-Four causes share it: CORSIA's own plan-limit Stop (#2477 amendment 12), a
-vendor's usage-limit refusal, and two re-runs: a harness provider refusing the
-Turn for size, and Claude Code reporting its login failed while it still
-answers. Written inside the terminal transaction, before the successor claim,
+Five causes share it: CORSIA's own plan-limit Stop (#2477 amendment 12), a
+vendor's usage-limit refusal, and three re-runs: a harness provider refusing the
+Turn for size, Claude Code reporting its login failed while it still
+answers, and a fault of CORSIA's own ending a Claude Code Turn (#1853).
+Written inside the terminal transaction, before the successor claim,
 so the claim rolls it to a usable account or the held scope keeps it queued
 until the limit is lifted; a size refusal's successor starts in a fresh session
 whose boundary folds what no longer fits. A re-run answers for its Turn, so the
@@ -17,8 +18,8 @@ from __future__ import annotations
 import sqlite3
 
 from core.stop_causes import (
-    CLAUDE_LOGIN_RACE_REASON, CONTEXT_OVERFLOW_REASON, PLAN_LIMIT_REASON, VENDOR_LIMIT_REFUSAL_REASON,
-    ClaudeLoginRaceEnd, ContextOverflowEnd, PlanLimitStop,
+    CLAUDE_LOGIN_RACE_REASON, CONTEXT_OVERFLOW_REASON, CORSIA_FAULT_REASON, PLAN_LIMIT_REASON,
+    VENDOR_LIMIT_REFUSAL_REASON, ClaudeLoginRaceEnd, ContextOverflowEnd, CorsiaFaultEnd, PlanLimitStop,
 )
 
 #: The transcript chip line for the continue input (approved copy).
@@ -39,11 +40,16 @@ _LOGIN_RACE_CONTENT = (
     "Your previous turn ended when Claude Code briefly reported its login as failed; "
     "the login still works. Continue the work that turn was doing."
 )
+_CORSIA_FAULT_CONTENT = (
+    "CORSIA ended your previous turn on an internal error of its own. "
+    "Continue the work that turn was doing."
+)
 _CONTENT_BY_CAUSE = {
     PLAN_LIMIT_REASON: _CONTENT,
     VENDOR_LIMIT_REFUSAL_REASON: _VENDOR_CONTENT,
     CONTEXT_OVERFLOW_REASON: _OVERFLOW_CONTENT,
     CLAUDE_LOGIN_RACE_REASON: _LOGIN_RACE_CONTENT,
+    CORSIA_FAULT_REASON: _CORSIA_FAULT_CONTENT,
 }
 
 
@@ -52,6 +58,7 @@ _CONTINUE_ID_PREFIX = "overage-continue:"
 _RERUN_ID_PREFIX = {
     CONTEXT_OVERFLOW_REASON: "overflow-continue:",
     CLAUDE_LOGIN_RACE_REASON: "login-race-continue:",
+    CORSIA_FAULT_REASON: "corsia-fault-continue:",
 }
 _UNANSWERED_ID_PREFIX = "overflow-unanswered:"
 
@@ -234,6 +241,12 @@ def _held_notice_metadata(cause: str, model: str | None, error: str) -> dict:
             "type": "llm_error", "model": model,
             "cause": "context_window_exceeded", "cause_kind": cause_kind("context_window_exceeded"),
         }
+    if cause == CORSIA_FAULT_REASON:
+        # The process-exit notice ``surface_exit_error`` would have written.
+        return {
+            "cc": True, "type": "cc_error", "event_type": "harness.error", "harness": "claude-code",
+            **cause_fields("claude-code", "process_exited", error),
+        }
     return {
         "cc": True, "type": "cc_error", "event_type": "harness.error", "harness": "claude-code",
         **cause_fields("claude-code", None, error, model=model, login_answered=True),
@@ -304,7 +317,7 @@ def queue_continue_or_withdraw_wake(
         queue_plan_limit_continue(db, turn_id, thread_id)
     elif outcome == "error" and limit_recorded:
         queue_limit_refusal_continue(db, turn_id, thread_id)
-    elif outcome == "error" and isinstance(error, (ContextOverflowEnd, ClaudeLoginRaceEnd)):
+    elif outcome == "error" and isinstance(error, (ContextOverflowEnd, ClaudeLoginRaceEnd, CorsiaFaultEnd)):
         queue_rerun(db, turn_id, thread_id, error.cause)
     elif outcome == "error":
         from automation.plan_liveness_terminal import withdraw_unread_wake
