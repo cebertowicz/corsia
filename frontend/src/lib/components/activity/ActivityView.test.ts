@@ -159,6 +159,43 @@ describe('Activity browser steps', () => {
 		expect(buttonNamed('Done')).toBeDefined();
 	});
 
+	it('stays on the shared browser when its thread has no browser page yet, as a chat does', async () => {
+		class NoBrowserSocket {
+			static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+			readyState = 1;
+			onopen: (() => void) | null = null;
+			onmessage: ((event: { data: string }) => void) | null = null;
+			onclose: (() => void) | null = null;
+			onerror: (() => void) | null = null;
+			constructor() {
+				queueMicrotask(() => {
+					this.onopen?.();
+					this.onmessage?.({ data: JSON.stringify({ type: 'browser_state', state: 'no_browser_yet' }) });
+				});
+			}
+			send() {}
+			close() {}
+			addEventListener() {}
+			removeEventListener() {}
+		}
+		vi.stubGlobal('WebSocket', NoBrowserSocket);
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [{
+			...ordinary,
+			key: 'task:browser', external_id: 'browser', title: 'Continue in browser',
+			detail: { plan_id: 'p', node_id: 'browser', revision: 1, description: 'Enter your password.', browser_thread_id: 'browser-owner' },
+		}];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		const key = activityWorkspaceKey('project-1');
+		expect(get(threadWorkspaces)[key]?.tabs.some((tab) => tab.kind === 'browser' && tab.threadId === 'browser-owner')).toBe(true);
+		expect(pane().textContent).toContain('Type an address above');
+		expect(pane().textContent).toContain('Enter your password.');
+		expect(buttonNamed('Done')).toBeDefined();
+	});
+
 	it('closes the phone’s open-items sheet when its last tab closes, as a thread does', async () => {
 		mobile.store!.set(true);
 		const ordinary = served.find((item) => item.kind === 'task')!;
