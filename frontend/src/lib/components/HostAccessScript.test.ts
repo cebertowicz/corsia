@@ -45,12 +45,13 @@ it('shows the script, trigger, purpose and request with approve and reject', asy
 	} });
 	flushSync();
 	expect(target.textContent).toContain('task.py');
-	expect(target.querySelector('.head-label')?.textContent?.trim()).toBe('Script approval');
-	// The first body line says what every approved run gets, true whichever GitHub sign-in agents use.
-	expect(target.querySelector('.decision-body > :first-child')?.textContent).toBe('Each time it runs, it acts as the agent in the unnamed chat where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.');
+	expect(target.querySelector('.script-name')?.textContent).toBe(lease.script_name);
+	expect(target.querySelector('.script-stale')).toBeNull();
+	// The explainer says what every approved run gets, whichever GitHub sign-in agents use.
+	expect(target.querySelector('.explainer')?.textContent).toBe('Each time it runs, it acts as the agent in the unnamed chat where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.');
 	expect(target.querySelector('.explainer .sr-only')).toBeNull();
 	expect(target.textContent).toContain('Agent’s request');
-	expect(target.textContent).toContain('Needs approval');
+	expect(target.textContent).not.toContain('Needs approval');
 	expect(target.textContent).toContain('When it runs');
 	expect(target.textContent).toContain('Every 10 minutes');
 	expect(target.textContent).toContain('Check the result');
@@ -108,7 +109,7 @@ it('names a stale script request as the lease names it', async () => {
 		onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
 	} });
 	flushSync();
-	expect(target.textContent).toContain('Couldn’t check');
+	expect(target.querySelector('.script-stale')?.textContent).toBe('Couldn’t check');
 	expect(target.textContent).not.toContain('Needs refresh');
 	expect(target.textContent).toContain('Couldn’t check that this request is still current');
 	expect(target.querySelector('.pill')).toBeNull();

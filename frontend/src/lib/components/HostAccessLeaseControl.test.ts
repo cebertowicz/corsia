@@ -1456,6 +1456,19 @@ describe('HostAccessLeaseControl', () => {
 		return host.querySelector<HTMLElement>('[role="dialog"]')!;
 	}
 
+	it('uses the standard drawer head for script approval', async () => {
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ leases: [waitingScript] })));
+		component = mountControl();
+		flushSync();
+		const dialog = await openDrawerFor(waitingScript);
+		const head = dialog.querySelector('.drawer-head')!;
+		expect(head.querySelector('h2')?.textContent?.trim()).toBe('Script approval');
+		expect(press(head, 'Done')).toBeTruthy();
+		expect(dialog.querySelector('.decision-head')).toBeNull();
+		expect(dialog.querySelector('.script-name')?.textContent).toBe(waitingScript.script_name);
+		expect(dialog.querySelector('.script-stale')).toBeNull();
+	});
+
 	const presses = [
 		['Approve', waitingLease, 'Couldn’t approve the request. Try again.'],
 		['Reject', waitingLease, 'Couldn’t reject the request. Try again.'],

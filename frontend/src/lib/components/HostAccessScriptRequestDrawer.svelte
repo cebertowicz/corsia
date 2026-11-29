@@ -2,7 +2,6 @@
 	import { Button } from '$lib/components/ui';
 	import { fitMiddleEllipsis } from '$lib/actions/middleEllipsis';
 	import HostAccessBlockedLine from './HostAccessBlockedLine.svelte';
-	import HostAccessDrawerHead from './HostAccessDrawerHead.svelte';
 	import { cadence, approvalReady, casReady, ruleEvent, ruleGroups, ruleTests, text } from '$lib/hostAccess/leaseFormat';
 	import type { HostAccessScript } from '$lib/api/hostAccess';
 
@@ -21,7 +20,6 @@
 		onApprove,
 		onReject,
 		onRetry,
-		onClose,
 	}: {
 		request: HostAccessScript;
 		stale: boolean;
@@ -32,7 +30,6 @@
 		onApprove: (event: MouseEvent) => void;
 		onReject: (event: MouseEvent) => void;
 		onRetry: () => void;
-		onClose: () => void;
 	} = $props();
 
 	const uid = $props.id();
@@ -53,8 +50,8 @@
 {/snippet}
 
 <div class="pending-drawer">
-	<HostAccessDrawerHead label="Script approval" title={request.script_name} status={stale ? 'Couldn’t check' : 'Needs approval'} {stale} {onClose} />
 	<div class="decision-body">
+		<div class="script-heading"><div class="script-name">{@render breakable(request.script_name, /([/_.-])/)}</div>{#if stale}<div class="script-stale">Couldn’t check</div>{/if}</div>
 		<!-- What every approved run gets (script_clients): its agent's tool channel, and GitHub through the sign-in agent
 		     shells use (the agents' account, or the computer's own login when there is none). Then what it does, what it
 		     uses and what starts it; the details the agent and review gave last. -->
@@ -110,6 +107,8 @@
 
 <style>
 	.decision-body { padding-bottom: var(--space-4); }
+	.script-name { color: var(--text-primary); font-size: var(--text-title3); font-weight: var(--fw-semibold); letter-spacing: -0.02em; overflow-wrap: normal; }
+	.script-stale { margin-top: var(--space-1); color: var(--red-text); font-size: var(--text-footnote); font-weight: var(--fw-medium); }
 	.explainer { margin: 0; }
 	.quoted-chat { display: inline-block; white-space: nowrap; }
 	.explainer-chat { white-space: pre; }
