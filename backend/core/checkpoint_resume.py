@@ -59,6 +59,7 @@ class ProviderBoundary:
     #: The configured window when ``context_window`` is a live memory fit, which
     #: ends with this Turn; settlement compares configured windows only.
     configured_window: int | None = None
+    boundary_kind: str = "native"
 
     def unavailable(
         self, detail: str, *, limited_target: str | None = None,
@@ -115,6 +116,10 @@ async def _start_checkpoint(
     from core.fork_types import NothingNewerToFold
 
     checkpoint_id = str(uuid4())
+    logger.info(
+        "checkpoint.attempt thread={} turn={} checkpoint={} required={}",
+        boundary.thread_id, boundary.turn.turn_id, checkpoint_id, required,
+    )
     try:
         admission = await boundary.prepare_checkpoint(checkpoint_id, required)
         if admission is None:
@@ -284,6 +289,7 @@ async def maintain_before_provider_call(
         boundary.eager_checkpoint_id is not None
         and boundary.eager_checkpoint_id != boundary.adopted_checkpoint_id
     ):
+        _log_boundary_decision(boundary, "must_adopt" if must_adopt else "eager", current_tokens)
         return await _required_checkpoint_continuation(
             boundary, active, installed_record
         )
@@ -297,6 +303,7 @@ async def maintain_before_provider_call(
         assert installed_record is not None and installed is not None
         return await _adopt(boundary, installed_record.id, installed)
     if decision is BoundaryDecision.PROCEED_AND_FOLD:
+        _log_boundary_decision(boundary, "optional", current_tokens)
         started = await _start_checkpoint(boundary, required=False)
         return ProviderContinuation(
             decision if started else BoundaryDecision.PROCEED,
@@ -307,11 +314,21 @@ async def maintain_before_provider_call(
         raise boundary.unavailable(
             "the minimum provider continuation exceeds the context window"
         )
+    _log_boundary_decision(boundary, "hard_wall", current_tokens)
     if active is not None:
         return await _await_installed(boundary, active)
     started = await _start_checkpoint(boundary, required=True)
     assert started is not None
     return await _await_installed(boundary, started)
+
+
+def _log_boundary_decision(boundary: ProviderBoundary, reason: str, current_tokens: int) -> None:
+    logger.info(
+        "checkpoint.boundary thread={} turn={} boundary={} reason={} input_tokens={} window={} active_checkpoint={}",
+        boundary.thread_id, boundary.turn.turn_id, boundary.boundary_kind, reason,
+        current_tokens, boundary.context_window,
+        boundary.active_checkpoint.id if boundary.active_checkpoint else None,
+    )
 
 
 async def cancel_waiting_checkpoint(
