@@ -23,6 +23,10 @@ class ToolResultBindingError(RuntimeError):
     """An invocation cannot be bound to one authoritative Assistant Step."""
 
 
+class ToolStepBindingTimeout(ToolResultBindingError):
+    """The call named its provider call id, but its Assistant Step was not recorded in time."""
+
+
 @contextmanager
 def settled_or_debt(db, *, label: str) -> Iterator[None]:
     """Run ONE unit of settlement, or leave exactly that unit as visible debt.

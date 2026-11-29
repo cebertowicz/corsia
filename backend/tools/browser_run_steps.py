@@ -16,7 +16,7 @@ from infra import config
 from infra.database import get_db
 from infra.system_package import SYSTEM_VERSION
 from tools.base import Tool
-from tools.browser_runtime import BrowserOwnerError, _execution_context, _run_owned
+from tools.browser_runtime import BrowserOwnerError, _execution_context, _run_owned, _run_owned_checked
 
 _SAFE_NAME = re.compile(r"[a-z0-9-]+")
 _RETRY_PAUSE_S = 1.0  # between selector waits, so an instant error is not a tight loop of browser launches
@@ -38,8 +38,11 @@ async def _call(args: list[str], *, thread_id: str) -> str:
 
 
 def _allowed(url: str, domains: set[str]) -> bool:
-    parsed = urlparse(url)
-    return parsed.scheme in {"http", "https"} and registrable_domain(parsed.hostname or "") in domains
+    try:
+        parsed = urlparse(url)
+        return parsed.scheme in {"http", "https"} and registrable_domain(parsed.hostname or "") in domains
+    except ValueError:
+        return False
 
 
 def _load(steps: str, thread_id: str, project_id: str | None) -> tuple[dict[str, Any] | None, str | None]:
@@ -141,10 +144,10 @@ class BrowserRunStepsTool(Tool):
             identifier, says = step["id"], step["says"]
             expected = step.get("selector", "action")
             if step["action"] in {"click", "type"}:
-                saw, url, refusal = await _saw(thread_id, expected)
+                saw, allowed, refusal = await _saw(thread_id, expected, domains)
                 if refusal:
                     return _guard_result(identifier, says, refusal)
-                if not _allowed(url, domains):
+                if not allowed:
                     return _result(ok=False, step=identifier, says=says, saw=saw)
             deadline = time.monotonic() + step.get("timeout", 0)
             while True:
@@ -162,15 +165,15 @@ class BrowserRunStepsTool(Tool):
                 message = result.removeprefix("Error: ")
                 if message.startswith(_GUARD_REFUSALS):
                     return _guard_result(identifier, says, message)
-                return await _miss(thread_id, identifier, says, expected)
-            saw, url, refusal = await _saw(thread_id, expected)
+                return await _miss(thread_id, identifier, says, expected, domains)
+            saw, allowed, refusal = await _saw(thread_id, expected, domains)
             if refusal:
                 done.append(identifier)
                 if index + 1 == len(sequence):
                     return _result(ok=True, steps=done, message=refusal)
                 next_step = sequence[index + 1]
                 return _guard_result(next_step["id"], next_step["says"], refusal)
-            if not _allowed(url, domains):
+            if not allowed:
                 return _result(ok=False, step=identifier, says=says, saw=saw)
             done.append(identifier)
         return _result(ok=True, steps=done)
@@ -191,22 +194,34 @@ def _guard_result(identifier: str, says: str, message: str) -> str:
     return _result(ok=False, step=identifier, says=says, message=message, start_at=identifier)
 
 
-async def _saw(thread_id: str, expected: str) -> tuple[dict[str, str], str, str | None]:
+async def _saw(thread_id: str, expected: str, domains: set[str]) -> tuple[dict[str, str], bool, str | None]:
     title = await _call(["get", "title"], thread_id=thread_id)
     message = title.removeprefix("Error: ") if title.startswith("Error:") else ""
     if message.startswith(_GUARD_REFUSALS):
-        return {"title": "", "url_path": "", "missing": expected}, "", message
-    url = await _call(["get", "url"], thread_id=thread_id)
+        return {"title": "", "url_path": "", "missing": expected}, False, message
+    try:
+        url, allowed = await _run_owned_checked(
+            ["get", "url"], thread_id=thread_id,
+            trusted_check=lambda text: _allowed(browser_cli.rendered_field(text, "url") or "", domains),
+        )
+    except BrowserOwnerError as exc:
+        if exc.text.removeprefix("Error: ").startswith(_GUARD_REFUSALS):
+            return {"title": "", "url_path": "", "missing": expected}, False, exc.text.removeprefix("Error: ")
+        raise
     message = url.removeprefix("Error: ") if url.startswith("Error:") else ""
     if message.startswith(_GUARD_REFUSALS):
-        return {"title": "", "url_path": "", "missing": expected}, "", message
+        return {"title": "", "url_path": "", "missing": expected}, False, message
     safe_title = browser_cli.rendered_field(title, "title") or ""
     safe_url = browser_cli.rendered_field(url, "url") or ""
-    return {"title": safe_title, "url_path": urlparse(safe_url).path, "missing": expected}, safe_url, None
+    try:
+        path = urlparse(safe_url).path
+    except ValueError:
+        path = ""
+    return {"title": safe_title, "url_path": path, "missing": expected}, allowed, None
 
 
-async def _miss(thread_id: str, identifier: str, says: str, expected: str) -> str:
-    saw, _url, refusal = await _saw(thread_id, expected)
+async def _miss(thread_id: str, identifier: str, says: str, expected: str, domains: set[str]) -> str:
+    saw, _allowed_site, refusal = await _saw(thread_id, expected, domains)
     if refusal:
         return _guard_result(identifier, says, refusal)
     return _result(ok=False, step=identifier, says=says, saw=saw)

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from core.lesson_report_access import report_for_identity
+from core.lesson_report_pool import report_for_tool
 from tools.base import Tool
 
 
@@ -52,7 +52,7 @@ class LessonReportTool(Tool):
         kwargs.pop("_host_access_turn_identity", None)
 
         try:
-            result = await report_for_identity(workspace=self._workspace, caller_thread_id=thread, **kwargs)
+            result = await report_for_tool(workspace=self._workspace, caller_thread_id=thread, **kwargs)
         except (ValueError, PermissionError) as exc:
             if isinstance(exc, PermissionError):
                 next_step = "Caller identity comes from the runtime; restore the caller's existing thread identity."
