@@ -258,8 +258,7 @@ async def maintain_external_tool_boundary(
         render_installed=render,
         wait_scope=scope,
         eager_checkpoint_id=checkpoint_context.eager_checkpoint_id,
-        recovery_input_tokens=recovery_tokens,
-        boundary_kind=f"{harness}:tool",
+        recovery_input_tokens=recovery_tokens, boundary_kind=f"{harness}:tool",
     ), must_adopt=must_adopt)
     if continuation.payload is None:
         return False

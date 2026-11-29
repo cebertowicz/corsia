@@ -11,7 +11,7 @@ from loguru import logger
 from core.fork_fit import (
     BoundaryDecision, ColdFoldInputTooLarge, ProviderPayload, evaluate_boundary,
 )
-from core.checkpoint_wait import CheckpointWaitScope, await_checkpoint_or_stop
+from core.checkpoint_wait import CheckpointWaitScope, await_checkpoint_or_stop, cancel_waiting_checkpoint
 from core.checkpoint_warm_request import CheckpointAdmission
 from core.checkpoint_types import (
     CheckpointContinuationError,
@@ -116,10 +116,8 @@ async def _start_checkpoint(
     from core.fork_types import NothingNewerToFold
 
     checkpoint_id = str(uuid4())
-    logger.info(
-        "checkpoint.attempt thread={} turn={} checkpoint={} required={}",
-        boundary.thread_id, boundary.turn.turn_id, checkpoint_id, required,
-    )
+    logger.info("checkpoint.attempt thread={} turn={} checkpoint={} required={}",
+                boundary.thread_id, boundary.turn.turn_id, checkpoint_id, required)
     try:
         admission = await boundary.prepare_checkpoint(checkpoint_id, required)
         if admission is None:
@@ -290,9 +288,7 @@ async def maintain_before_provider_call(
         and boundary.eager_checkpoint_id != boundary.adopted_checkpoint_id
     ):
         _log_boundary_decision(boundary, "must_adopt" if must_adopt else "eager", current_tokens)
-        return await _required_checkpoint_continuation(
-            boundary, active, installed_record
-        )
+        return await _required_checkpoint_continuation(boundary, active, installed_record)
     installed = None
     if current_tokens > boundary.context_window:
         installed = await _installed_candidate(boundary, installed_record)
@@ -326,21 +322,8 @@ def _log_boundary_decision(boundary: ProviderBoundary, reason: str, current_toke
     logger.info(
         "checkpoint.boundary thread={} turn={} boundary={} reason={} input_tokens={} window={} active_checkpoint={}",
         boundary.thread_id, boundary.turn.turn_id, boundary.boundary_kind, reason,
-        current_tokens, boundary.context_window,
-        boundary.active_checkpoint.id if boundary.active_checkpoint else None,
+        current_tokens, boundary.context_window, boundary.active_checkpoint.id if boundary.active_checkpoint else None,
     )
-
-
-async def cancel_waiting_checkpoint(
-    scope: CheckpointWaitScope,
-) -> CheckpointRecord | None:
-    """Cancel only the hard-wall checkpoint synchronously owned by this scope."""
-    checkpoint_id = scope.checkpoint_id
-    if checkpoint_id is None:
-        return None
-    from core.checkpoint_runtime import cancel_checkpoint
-
-    return await cancel_checkpoint(checkpoint_id)
 
 
 def installed_replay(
