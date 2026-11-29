@@ -117,15 +117,26 @@ def _turn(db, turn_id: str) -> tuple[str, str | None]:
 
 
 @pytest.mark.asyncio
-async def test_restart_ended_worker_turn_wakes_its_parent(delegation, driven):
+@pytest.mark.parametrize("guard_skipped", [False, True])
+async def test_restart_ended_worker_turn_wakes_its_parent(delegation, driven, guard_skipped):
+    if guard_skipped:
+        delegation.execute(
+            "INSERT INTO messages (id,thread_id,role,content,created_at,active_turn_id,metadata,delivery_state) "
+            "VALUES ('previous-recovery','worker','system','input','t','turn-1',?,'delivered')",
+            ('{"kind":"restart_recovery"}',),
+        )
+        delegation.commit()
     recovered = await _restart()
 
     assert recovered.ended_turns == (("worker", "turn-1"),)
     assert _turn(delegation, "turn-1") == ("error", RESTART_TURN_ERROR)
     appended = wakes(delegation)
-    assert [str(row["id"]).split(":")[1] for row in appended] == ["child_turn_errored"]
-    assert RESTART_TURN_ERROR in str(appended[0]["content"])
-    assert "parent" in driven
+    assert [str(row["id"]).split(":")[1] for row in appended] == (
+        ["child_turn_errored"] if guard_skipped else []
+    )
+    if guard_skipped:
+        assert RESTART_TURN_ERROR in str(appended[0]["content"])
+    assert ("parent" in driven) is guard_skipped
 
     # The Turn is terminal, so no later pass ends or records it again.
     again = await asyncio.to_thread(
@@ -133,7 +144,7 @@ async def test_restart_ended_worker_turn_wakes_its_parent(delegation, driven):
         successor_id=lambda thread_id: f"next-{thread_id}",
     )
     assert again.ended_turns == ()
-    assert len(wakes(delegation)) == 1
+    assert len(wakes(delegation)) == int(guard_skipped)
 
 
 @pytest.mark.asyncio

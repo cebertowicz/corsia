@@ -51,6 +51,7 @@ class StartupRecovery:
     # the canonical turn-end hook, so the drive phase records it for them.
     ended_turns: tuple[tuple[str, str], ...] = ()
     recovered_wake_threads: tuple[str, ...] = ()
+    registered_recovery_turns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
