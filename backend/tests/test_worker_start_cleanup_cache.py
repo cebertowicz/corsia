@@ -30,6 +30,27 @@ def test_delete_cleanup_reuses_roots_for_siblings(monkeypatch, tmp_path):
     )]
 
 
+def test_start_records_are_read_in_bounded_batches():
+    from automation.worker_inputs import worker_start_records
+
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, spawned_by TEXT, project_id TEXT, "
+                   "confinement TEXT, confined_read_dirs TEXT)")
+        db.execute("INSERT INTO threads VALUES ('owner', NULL, 'project', NULL, NULL)")
+        ids = [f"worker{i}" for i in range(1001)]
+        db.executemany("INSERT INTO threads VALUES (?, 'owner', NULL, 'untrusted', '[]')", ((i,) for i in ids))
+        statements = []
+        db.set_trace_callback(statements.append)
+        records = worker_start_records(db, ids)
+        assert {row[0] for row in records} == set(ids)
+        assert len(statements) == 3
+        assert worker_start_records(db, []) == []
+        assert len(statements) == 3
+    finally:
+        db.close()
+
+
 def test_missing_root_is_looked_up_once_for_siblings(monkeypatch):
     from automation import worker_inputs
     from subagents.cc_runtime_helpers import CCWorkingDirMissing

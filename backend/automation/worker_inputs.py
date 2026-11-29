@@ -52,12 +52,24 @@ def remove_start_dir(root: Path, decision_id: int) -> None:
     shutil.rmtree(start_dir(root, decision_id), ignore_errors=True)
 
 
+def worker_start_records(db: sqlite3.Connection, workers: list[str]) -> list[sqlite3.Row]:
+    """Read raw parent and confinement fields in bounded batches, without resolving paths."""
+    records = []
+    for start in range(0, len(workers), 500):
+        batch = workers[start:start + 500]
+        marks = ",".join("?" for _ in batch)
+        records.extend(db.execute(
+            "SELECT child.id, parent.id, parent.project_id, child.confinement, child.confined_read_dirs "
+            f"FROM threads child JOIN threads parent ON parent.id=child.spawned_by WHERE child.id IN ({marks})",
+            batch,
+        ).fetchall())
+    return records
+
+
 def worker_start_record(db: sqlite3.Connection, worker: str):
-    """Read the raw parent and confinement fields without resolving paths."""
-    return db.execute(
-        "SELECT child.id, parent.id, parent.project_id, child.confinement, child.confined_read_dirs "
-        "FROM threads child JOIN threads parent ON parent.id=child.spawned_by WHERE child.id=?", (worker,),
-    ).fetchone()
+    """Read one worker's raw parent and confinement fields."""
+    records = worker_start_records(db, [worker])
+    return records[0] if records else None
 
 
 def worker_start_dirs_from_record(

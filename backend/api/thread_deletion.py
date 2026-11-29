@@ -82,9 +82,9 @@ def delete_thread_rows(
             for member_id in family_ids
         ):
             return "turn_raced", []
-        from automation.worker_inputs import worker_start_record
+        from automation.worker_inputs import worker_start_records
 
-        records = [row for member_id in family_ids if (row := worker_start_record(db, member_id)) is not None]
+        records = worker_start_records(db, family_ids)
         delete_thread_family(db, family_ids)
         return "ok", records
 
