@@ -69,6 +69,7 @@ class FailedInputBatch:
     thread_id: str
     message_ids: tuple[str, ...]
     error_text: str
+    admission_failure_notice: tuple[tuple[str, ...], bool] = ((), False)
 
 
 @dataclass(frozen=True, slots=True)

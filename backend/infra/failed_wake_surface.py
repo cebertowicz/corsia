@@ -39,6 +39,30 @@ REPORT_KEY = "wake_failure_report"
 CHAIN_KEY = "wake_failure_chain"
 
 
+def child_failure_reported(db, parent_plan_id: str, turn_id, message_ids) -> bool:
+    recipient = db.execute("SELECT owner_id FROM plans WHERE id=?", (parent_plan_id,)).fetchone()[0]
+    return failed_wake_reported_to(db, str(recipient), turn_id=turn_id, message_ids=message_ids)
+
+
+def failed_wake_reported_to(db, recipient: str, *, turn_id=None, message_ids=()) -> bool:
+    """Whether this failure already has a live report in this recipient's FIFO."""
+    if turn_id is not None:
+        message_ids = (*message_ids, *(str(row[0]) for row in db.execute(
+            "SELECT id FROM messages WHERE active_turn_id=? AND delivery_state='failed'", (turn_id,),
+        )))
+    for message_id in message_ids:
+        row = db.execute(
+            "SELECT delivery_revision FROM messages WHERE id=? AND delivery_state='failed'", (message_id,),
+        ).fetchone()
+        if row is not None and db.execute(
+            "SELECT 1 FROM messages WHERE thread_id=? AND id=? "
+            "AND delivery_state NOT IN ('failed','cancelled') LIMIT 1",
+            (recipient, f"wake-failed:{message_id}:{row[0]}"),
+        ).fetchone():
+            return True
+    return False
+
+
 def record_failed_wakes(db: sqlite3.Connection, message_ids: Iterable[str]) -> None:
     """Record, inside the caller's transaction, a report for each failed wake."""
     for message_id in message_ids:
