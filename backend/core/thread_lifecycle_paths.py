@@ -1,6 +1,26 @@
 """Resolve the workspace location of a lifecycle-managed thread."""
 
+import shutil
 from pathlib import Path
+
+
+def remove_worker_start_dirs(db, sid: str) -> None:
+    """Remove empty start paths when a worker is purged."""
+    from automation.worker_inputs import remove_empty_start_dirs, worker_start_dirs
+
+    remove_empty_start_dirs(worker_start_dirs(db, sid))
+
+
+def remove_tree(path: Path) -> None:
+    """Remove a purged tree or report the retained bytes without reopening it."""
+    if not path.exists() and not path.is_symlink():
+        return
+    try:
+        shutil.rmtree(path)
+    except FileNotFoundError:
+        pass  # Another remover reaching the same outcome is still success.
+    if path.exists() or path.is_symlink():
+        raise OSError(f"failed to remove lifecycle path: {path}")
 
 
 def thread_dir(db, sid: str, project_id: str | None, workspace: Path) -> Path | None:
