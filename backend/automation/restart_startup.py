@@ -6,7 +6,6 @@ import asyncio
 import json
 import time
 import uuid
-from dataclasses import replace
 
 from infra.db_async import run_in_db
 from infra.time import utc_now_iso
@@ -210,7 +209,12 @@ async def reconcile_startup_continuity(logger) -> tuple[object, tuple[str, ...],
     # The earlier pass still puts pre-existing hard-cap notices into the FIFO
     # before dead Turns are settled and their successor inputs are claimed.
     recovered_wake_threads = await run_in_db(materialize_pending_registrations)
-    recovered = replace(recovered, recovered_wake_threads=tuple(recovered_wake_threads))
+    from infra.thread_driver_types import StartupRecovery
+
+    recovered = StartupRecovery(
+        recovered.settlements, recovered.batches, recovered.ended_turns,
+        tuple(recovered_wake_threads),
+    )
     pending_switches = await run_in_db(_pending_switch_threads)
     writer_line_threads = await run_in_db(recover_line)
     rolled_back_operation = await run_in_db(_complete_restart_operation)
