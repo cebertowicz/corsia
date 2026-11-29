@@ -898,6 +898,9 @@ def test_genuine_deployed80_upgrades_to_fresh83_once_and_keeps_every_row(tmp_pat
         # 211 -> 212 adds Activity draft acknowledgements.
         from infra.migration_211_to_212_activity_draft_ack import migrate_211_to_212
         migrate_211_to_212(db)
+        # 212 -> 213 records saved item fills in the same history.
+        from infra.migration_212_to_213_saved_item_fill_audit import migrate_212_to_213
+        migrate_212_to_213(db)
         db.commit()
         with closing(sqlite3.connect(":memory:")) as fresh:
             initialize_schema(fresh)
@@ -1031,7 +1034,7 @@ def test_the_ladder_keeps_stored_names_at_78_and_the_account_steps_after_it() ->
     from infra.migration_82_to_83_account_rollover import migrate_82_to_83
     from infra.migration_166_to_167_uniform_signin import migrate_166_to_167
 
-    assert SCHEMA_VERSION == 212
+    assert SCHEMA_VERSION == 213
     assert MIGRATIONS[_LADDER_END] is migrate_166_to_167
     assert (MIGRATIONS[78], MIGRATIONS[79], MIGRATIONS[80], MIGRATIONS[81]) == (migrate_78_to_79, migrate_79_to_80, migrate_80_to_81, migrate_81_to_82)
     assert MIGRATIONS[82] is migrate_82_to_83
