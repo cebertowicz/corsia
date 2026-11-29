@@ -1,7 +1,8 @@
 """Importing llm.* or reading the CORSIA agent designation does not load litellm.
 
 A helper child pays for every module its first call imports; litellm alone is
-about two seconds. The package binds ``chat_completion`` on first use instead.
+about two seconds. Callers import ``chat_completion`` from ``llm.router``
+directly; the package does not re-export it.
 """
 
 from __future__ import annotations
@@ -36,22 +37,10 @@ def test_designation_and_resolution_do_not_load_litellm_or_fastapi():
     assert out == "False False False"
 
 
-def test_chat_completion_is_router_function_and_cached():
+def test_package_import_does_not_load_router_or_reexport_chat_completion():
     out = _modules_after(
-        "import llm, sys; before = 'llm.router' in sys.modules; "
-        "from llm import chat_completion; import llm.router as router; "
-        "print(before, chat_completion is router.chat_completion, "
-        "llm.__dict__['chat_completion'] is chat_completion)"
+        "import sys, llm; "
+        "print('llm.router' in sys.modules, 'litellm' in sys.modules, "
+        "hasattr(llm, 'chat_completion'))"
     )
-    assert out == "False True True"
-
-
-def test_unknown_package_attribute_still_raises():
-    import llm
-
-    try:
-        llm.not_a_real_name  # noqa: B018
-    except AttributeError as error:
-        assert "not_a_real_name" in str(error)
-    else:
-        raise AssertionError("expected AttributeError")
+    assert out == "False False False"

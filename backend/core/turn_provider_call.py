@@ -7,7 +7,7 @@ import asyncio
 from loguru import logger
 
 from infra import state
-from llm import chat_completion
+from llm.router import chat_completion
 from llm.tool_input_stream import tool_input_sink
 
 from core.turns_instrument import llm_span, set_attrs

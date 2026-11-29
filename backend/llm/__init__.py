@@ -7,10 +7,8 @@ through their defining modules by the handful of callers that need them —
 keeping them out of the package surface avoids pretending they're part of
 the external API.
 
-`chat_completion` is bound on first use rather than at package import, so
-importing any ``llm.*`` submodule does not load ``llm.router`` and litellm.
-The first read caches it on the package, so later reads return that same
-object.
+Callers import it from ``llm.router`` directly, so importing the package or
+any other ``llm.*`` submodule does not load ``llm.router`` and litellm.
 
 Sub-packages:
     llm.providers.*     — per-provider modules (anthropic, openai, llama, …)
@@ -20,21 +18,3 @@ Sub-packages:
     llm.base            — shared transport (sanitize, stream, retry, parse)
     llm.router          — chat_completion dispatch + shared types
 """
-
-from __future__ import annotations
-
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from llm.router import chat_completion  # noqa: F401
-
-__all__ = ["chat_completion"]
-
-
-def __getattr__(name: str) -> Any:
-    if name == "chat_completion":
-        from llm.router import chat_completion
-
-        globals()["chat_completion"] = chat_completion
-        return chat_completion
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
