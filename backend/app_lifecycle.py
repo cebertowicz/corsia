@@ -303,6 +303,12 @@ async def _start_otlp_listener() -> None:
     await listener.start()
 
 
+async def _shutdown_mcp_sessions(logger):
+    from tools.mcp_runtime import stop_mcp_runtime
+
+    return await _run_cleanup_owner("MCP sessions", stop_mcp_runtime(), logger)
+
+
 async def _shutdown_runtime_services(
     startup_tasks: list[asyncio.Task | None],
 ) -> None:
@@ -310,19 +316,15 @@ async def _shutdown_runtime_services(
     from loguru import logger as _log_shutdown
 
     stop_watching_omlx()  # an oMLX exit during shutdown is never a crash
-    pending_cancel = await _shutdown_owned_tasks(startup_tasks, _log_shutdown)
-    from app_shutdown_runtime import shutdown_listeners
+    from app_shutdown_runtime import shutdown_agent_pool, shutdown_listeners
 
+    pending_cancel = await _shutdown_owned_tasks(startup_tasks, _log_shutdown)
     (devices_failure, otlp_failure), pending_cancel = await shutdown_listeners(
         _log_shutdown, pending_cancel, _run_cleanup_owner,
     )
-    host_access_failure, host_access_cancel = await _shutdown_host_access(
-        _log_shutdown,
-    )
+    host_access_failure, host_access_cancel = await _shutdown_host_access(_log_shutdown)
     pending_cancel = pending_cancel or host_access_cancel
-    fork_failure, fork_cancel = await _shutdown_forks(
-        _log_shutdown,
-    )
+    fork_failure, fork_cancel = await _shutdown_forks(_log_shutdown)
     pending_cancel = pending_cancel or fork_cancel
     (rollup_failure, refresh_failure), refresh_cancel = await shutdown_refresh_owners(
         _log_shutdown, _run_cleanup_owner,
@@ -333,24 +335,21 @@ async def _shutdown_runtime_services(
     harness_failure, harness_cancel = await _shutdown_harnesses(_log_shutdown)
     pending_cancel = pending_cancel or harness_cancel
 
-    from tools.mcp_runtime import stop_mcp_runtime
-
-    mcp_failure, mcp_cancel = await _run_cleanup_owner(
-        "MCP sessions", stop_mcp_runtime(), _log_shutdown,
-    )
+    mcp_failure, mcp_cancel = await _shutdown_mcp_sessions(_log_shutdown)
     pending_cancel = pending_cancel or mcp_cancel
 
     pending_cancel = await fold_idle_checkpoint_shutdown(_log_shutdown, pending_cancel)
 
-    process_failure, process_cancel = await _shutdown_host_processes(
-        _log_shutdown,
-    )
+    process_failure, process_cancel = await _shutdown_host_processes(_log_shutdown)
     pending_cancel = pending_cancel or process_cancel
 
     handoff_failure, handoff_cancel = await _run_cleanup_owner(
         "awaited application handoffs", app_loop.drain_awaited(), _log_shutdown,
     )
     pending_cancel = pending_cancel or handoff_cancel
+
+    pool_failure, pending_cancel = await shutdown_agent_pool(_log_shutdown, pending_cancel, _run_cleanup_owner)
+    from infra.agent_pool import live_children as pool_live_children
 
     remaining_forks, fork_count_failure = count_shutdown_owner(
         "fork", _fork_task_count, _log_shutdown,
@@ -363,6 +362,7 @@ async def _shutdown_runtime_services(
     )
     _validate_shutdown_owners(
         {
+            "agent_pool_children": pool_live_children(),
             "native": remaining_native_owners(),
             "awaited_handoffs": app_loop.awaited_count(),
             "forks": remaining_forks,
@@ -374,6 +374,7 @@ async def _shutdown_runtime_services(
             fork_failure, fork_count_failure, host_access_count_failure,
             process_count_failure, rollup_failure, refresh_failure, harness_failure,
             process_failure, host_access_failure, devices_failure, otlp_failure, mcp_failure, handoff_failure,
+            pool_failure,
         ),
         process_failure=process_failure,
         pending_cancel=pending_cancel,
@@ -381,5 +382,6 @@ async def _shutdown_runtime_services(
     )
 
     from app_shutdown_storage import finish_storage_shutdown
-    await finish_storage_shutdown(_log_shutdown, pending_cancel,
-                                  run_cleanup_owner=_run_cleanup_owner, shutdown_pool=shutdown_pool)
+    await finish_storage_shutdown(
+        _log_shutdown, pending_cancel, run_cleanup_owner=_run_cleanup_owner, shutdown_pool=shutdown_pool,
+    )

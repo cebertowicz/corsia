@@ -36,21 +36,134 @@ async def collect_shell_shared_write_notices(
     *,
     runner,
 ) -> list[str]:
-    """Run the blocking detector and make an inspection failure visible."""
+    """Run the blocking detector and make an inspection failure visible.
+
+    The read-only scan (scope, walk, stats, command naming) runs in a helper
+    process when one is free; the server keeps everything after it, including
+    the owner reports, and runs it only when the scan found a named change.
+    Without a free helper, or on any helper failure, the whole detector runs
+    here as before.
+    """
     try:
-        return await runner(
-            detect_shell_shared_writes,
-            thread_id,
-            project_id,
-            command,
-            started_at_ns,
-            cwd,
-        ) or []
+        changed = await _scan_in_helper(thread_id, project_id, command, started_at_ns, cwd)
+        if changed is None:
+            return await runner(
+                detect_shell_shared_writes,
+                thread_id,
+                project_id,
+                command,
+                started_at_ns,
+                cwd,
+            ) or []
+        if not changed:
+            return []
+        return await runner(report_scanned_shared_writes, thread_id, project_id, changed) or []
     except ThreadUnavailableError:
         return []
     except Exception:
         log.exception("shared write detection failed in %s", thread_id)
         return ["Warning: CORSIA could not inspect this command's shared-file writes."]
+
+
+async def _scan_in_helper(
+    thread_id: str, project_id: str | None, command: str, started_at_ns: int, cwd: str | Path,
+) -> list[Path] | None:
+    """The named changed paths from a helper, or None to run the detector here."""
+    from infra import agent_pool_route
+
+    if not agent_pool_route.enabled():
+        return None
+    payload = agent_pool_route.target_payload(
+        thread_id=thread_id, project_id=project_id, command=command,
+        started_at_ns=started_at_ns, cwd=str(cwd),
+    )
+    result = await agent_pool_route.call(
+        "shared_write_scan", payload, agent_id=thread_id, thread_id=thread_id,
+    )
+    if result is agent_pool_route.FALLBACK:
+        return None
+    return [Path(path) for path in result["ok"]["changed"]]
+
+
+def scan_named_changes(
+    db, *, workspace: Path, thread_id: str, project_id: str | None,
+    command: str, started_at_ns: int, cwd: str | Path,
+) -> tuple[Path, list[Path]]:
+    """Read-only: the scope root, and the shared files changed since the command started that it names."""
+    scope_root, _ = _scope_root(
+        workspace=workspace,
+        thread_id=thread_id,
+        project_id=project_id,
+        direct_user=False,
+        db=db,
+    )
+    changed = [
+        path
+        for path in bounded_shared_files(scope_root / "shared")
+        if _changed_since(path, started_at_ns)
+    ]
+    if changed:
+        exact, patterns = _command_paths(command, Path(cwd))
+        changed = [path for path in changed if _named_by_command(path, exact, patterns)]
+    return scope_root, changed
+
+
+def _report_changes(db, *, workspace: Path, thread_id: str, scope_root: Path, changed: list[Path]) -> list[str]:
+    """Tell each changed file's owner, deciding the write like any other."""
+    if not changed:
+        return []
+    _, conductor = document_scope(changed[0], workspace=workspace, db=db)
+    reports: list[tuple[Path, dict, WriteAuthority]] = []
+    for path in changed:
+        artifact = service.find_file_identity(str(path), db=db)
+        if artifact is None:
+            continue
+        owner = artifact_owner(str(artifact["id"]), db=db)
+        if not owner:
+            continue
+        stored = last_written_sha256(artifact.get("metadata"))
+        if stored and sha256_file(path) == stored:
+            continue
+        authority = may_edit_document(
+            thread_id, False, owner=str(owner), conductor=conductor,
+            path_rel=scope_relative(path, scope_root), artifact_id=str(artifact["id"]), db=db,
+        )
+        if authority.reaches_owner:
+            reports.append((path, artifact, authority))
+    if not reports:
+        return []
+    with write_transaction(db, scope="detect_shell_shared_writes") as connection:
+        notices = [
+            report_owner_write(authority, artifact, path=path, before=None, after=None,
+                               thread_id=thread_id, db=connection, source="shell")
+            for path, artifact, authority in reports
+        ]
+    return [notice for notice in notices if notice]
+
+
+def report_scanned_shared_writes(thread_id: str, project_id: str | None, changed: list[Path]) -> list[str]:
+    """Server half after a helper scan: re-resolve the scope here, then report.
+
+    Scope resolution is repeated on the server so the thread's identity and
+    project stay decided here; a path outside that scope's shared folder is
+    dropped rather than trusted.
+    """
+    from infra.config import WORKSPACE
+
+    db = get_db()
+    try:
+        scope_root, _ = _scope_root(
+            workspace=WORKSPACE,
+            thread_id=thread_id,
+            project_id=project_id,
+            direct_user=False,
+            db=db,
+        )
+        shared = scope_root / "shared"
+        inside = [path for path in changed if path.is_relative_to(shared)]
+        return _report_changes(db, workspace=WORKSPACE, thread_id=thread_id, scope_root=scope_root, changed=inside)
+    finally:
+        db.close()
 
 
 def _changed_since(path: Path, started_at_ns: int) -> bool:
@@ -122,49 +235,10 @@ def detect_shell_shared_writes(
 
     db = get_db()
     try:
-        scope_root, authoritative_project = _scope_root(
-            workspace=WORKSPACE,
-            thread_id=thread_id,
-            project_id=project_id,
-            direct_user=False,
-            db=db,
+        scope_root, changed = scan_named_changes(
+            db, workspace=WORKSPACE, thread_id=thread_id, project_id=project_id,
+            command=command, started_at_ns=started_at_ns, cwd=cwd,
         )
-        changed = [
-            path
-            for path in bounded_shared_files(scope_root / "shared")
-            if _changed_since(path, started_at_ns)
-        ]
-        if changed:
-            exact, patterns = _command_paths(command, Path(cwd))
-            changed = [path for path in changed if _named_by_command(path, exact, patterns)]
-        if not changed:
-            return []
-        _, conductor = document_scope(changed[0], workspace=WORKSPACE, db=db)
-        reports: list[tuple[Path, dict, WriteAuthority]] = []
-        for path in changed:
-            artifact = service.find_file_identity(str(path), db=db)
-            if artifact is None:
-                continue
-            owner = artifact_owner(str(artifact["id"]), db=db)
-            if not owner:
-                continue
-            stored = last_written_sha256(artifact.get("metadata"))
-            if stored and sha256_file(path) == stored:
-                continue
-            authority = may_edit_document(
-                thread_id, False, owner=str(owner), conductor=conductor,
-                path_rel=scope_relative(path, scope_root), artifact_id=str(artifact["id"]), db=db,
-            )
-            if authority.reaches_owner:
-                reports.append((path, artifact, authority))
-        if not reports:
-            return []
-        with write_transaction(db, scope="detect_shell_shared_writes") as connection:
-            notices = [
-                report_owner_write(authority, artifact, path=path, before=None, after=None,
-                                   thread_id=thread_id, db=connection, source="shell")
-                for path, artifact, authority in reports
-            ]
-        return [notice for notice in notices if notice]
+        return _report_changes(db, workspace=WORKSPACE, thread_id=thread_id, scope_root=scope_root, changed=changed)
     finally:
         db.close()

@@ -12,7 +12,6 @@ import json
 from datetime import datetime, timezone
 
 from infra.database import get_db, write_transaction
-from infra.fresh_threads import create_fresh_thread
 from infra.queries import thread_is_openable
 
 SETTINGS_KEY = "corsia_agent_thread_id"
@@ -115,6 +114,10 @@ def ensure_corsia_agent(user_id: str, *, model: str | None, db=None) -> str | No
             existing = get_corsia_agent(db=conn)
             if existing and thread_is_openable(existing, db=conn):
                 return existing
+            # Imported here: thread creation pulls in the message-send and web
+            # layers, which readers of the designation never need.
+            from infra.fresh_threads import create_fresh_thread
+
             session = create_fresh_thread(
                 user_id=user_id,
                 title=THREAD_TITLE,
