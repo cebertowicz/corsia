@@ -236,18 +236,40 @@ cleanup() {
 # not finish closing outlives the run, and nothing else ever finds it: the boot
 # sweep skips a run whose daemon still answers, and a later launch reclaims only
 # its own profile path, which a fresh run root never repeats (#3517). So the run
-# stops what is still running on its own state root, the profile path every
-# browser it started carries in its argv. Discovery is by this run's own path,
-# never by port.
+# stops whatever is still running on its own saved-profile root - the profile
+# every browser it launched reports in its own argv. Discovery is by this run's
+# path, never by port.
+#
+# The pattern names the browser's own flag, not merely this run's path: a process
+# that only happens to carry that path in its argv is not a browser (the shell
+# that launched this run, a tail on a log under the root), and a sibling root like
+# "${STATE_ROOT}2" shares the prefix. The path is escaped because pkill reads its
+# pattern as a regular expression, and a path is never one.
+browser_profile_pattern() {
+  printf -- '--user-data-dir=%s/browser-profile' \
+    "$(printf '%s' "$STATE_ROOT" | sed 's/[][^$.*+?(){}|\\]/\\&/g')"
+}
+
 stop_run_browsers() {
-  # SIGTERM first: Chrome flushes the saved sign-in only on a clean exit. pkill
-  # reports no match when nothing of ours is left, which is every clean run, so
-  # the look costs nothing.
-  pkill -f "$STATE_ROOT" 2>/dev/null || return 0
-  # A browser wedged behind a hung renderer survives SIGTERM (#3517), so end
-  # whatever is still running on this run's root.
+  local pattern rc
+  pattern="$(browser_profile_pattern)"
+  # SIGTERM first: Chrome flushes the saved sign-in only on a clean exit. pkill exits
+  # 1 when nothing of ours is left, which is every clean run, so the look costs nothing.
+  rc=0
+  pkill -f -- "$pattern" 2>/dev/null || rc=$?
+  if [ "$rc" -eq 1 ]; then
+    return 0
+  fi
+  if [ "$rc" -gt 1 ]; then
+    # Any other code means pkill could not look at all, so nothing is known either way.
+    # Say so once and let the run's own result stand.
+    echo "e2e-local: could not look for leftover browsers under $STATE_ROOT; they were not checked" >&2
+    return 0
+  fi
+  # A browser wedged behind a hung renderer survives SIGTERM (#3517), so end whatever
+  # is still running on this run's profile root.
   sleep 2
-  pkill -KILL -f "$STATE_ROOT" 2>/dev/null || true
+  pkill -KILL -f -- "$pattern" 2>/dev/null || true
 }
 
 boot_backend() {
