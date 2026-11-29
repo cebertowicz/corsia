@@ -75,7 +75,9 @@ def _shim(directory: Path, state: Path, workspace: Path, home: str) -> Path:
 async def test_a_runs_corsia_event_emit_cannot_write_the_database(sandbox, monkeypatch, authenticated):
     from connections import github_agent
     from infra import database
+    from tools import sandbox_config
 
+    monkeypatch.setattr(sandbox_config, "_STATIC_ALLOWED_RO", [BACKEND.parent])
     if authenticated:
         _account(monkeypatch, "ready", Path(os.environ["HOME"]) / "agent-gh")
         monkeypatch.setattr(github_agent, "script_forwarder_credential", lambda view: "synthetic-secret")
@@ -103,6 +105,9 @@ async def test_a_runs_corsia_event_emit_cannot_write_the_database(sandbox, monke
         script = _script(sandbox, "emit.sh", f'export PATH="$PATH":{shlex.quote(str(bin_dir))}\n'
                                              f"corsia {argv}\n")
         before = _counts(db_path)
+        roots = [BACKEND.parent, Path("/tmp"), sandbox.parent.parent,
+                 *sandbox_config.get_allowed_dirs_rw(), *sandbox_config.get_sandbox_add_dirs_rw(THREAD_ID)]
+        assert all(not db_path.resolve().is_relative_to(root.resolve()) for root in roots), roots
         run = await run_script(THREAD_ID, None, script, run_id=uuid.uuid4().hex, timeout_seconds=60,
                                authenticated=authenticated)
         assert STARTED in run.stderr and READABLE in run.stderr, ("the run never reached CORSIA's code",
