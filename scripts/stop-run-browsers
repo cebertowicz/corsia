@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Stop a browser this run started and nobody closed (#3517).
+
+Usage:
+  stop-run-browsers <profile-path>
+
+Called by scripts/e2e-local once its backend has stopped. The run's backend is the
+only thing that closes the agents' browser, and it is launched in its own session,
+so a backend that is stopped before or during that close leaves the browser running
+on the run's own saved-profile path.
+
+Discovery and stopping are the ones the product already trusts, reused unchanged:
+host_access.browser_orphan.close_orphans stops only a verified headless Chrome group
+leader on this exact --user-data-dir, already reparented to launchd, running as this
+uid and leading its own process group, and it leaves a visible window open for the
+person. The grace and the escalation belong to processes.stop_orphan_group. Nothing
+here matches on a path prefix, a port or a substring of a command line.
+
+The profile arrives as an argument and is never interpolated into code. Exit 0 means
+the sweep ran to the end, whether or not anything matched. Any other exit means
+browsers were not checked, with the reason on stderr, so the caller can say so.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
+
+from host_access.browser_orphan import close_orphans  # noqa: E402
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2 or not argv[1].strip():
+        print("usage: stop-run-browsers <profile-path>", file=sys.stderr)
+        return 2
+    profile = argv[1]
+    try:
+        # Nothing of this run survives into the sweep, so no pid is owned by it.
+        close_orphans(profile, frozenset())
+    except BaseException as exc:  # noqa: BLE001 - the caller must be told it did not look
+        # Messages here are this project's own diagnostics; no browser state is echoed.
+        print(f"leftover browsers on {profile} were not checked: {type(exc).__name__}",
+              file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -211,8 +211,8 @@ cleanup() {
     fi
   fi
   # The backend is stopped, so its own shutdown had its chance to close the agents'
-  # browser. Anything still running on this run's state root is a browser this run
-  # started and nobody closed.
+  # browser. Anything still running on this run's saved-profile path is a browser
+  # this run started and nobody closed.
   stop_run_browsers
   # The boot log is deliberately NOT deleted: when boot fails it is the only
   # record of why. It is gitignored and overwritten by the next run.
@@ -223,53 +223,31 @@ cleanup() {
 
 # The agents' browser runs in its own session (backend/host_access/browser_chrome.py:
 # ChromeProcess.launch passes start_new_session=True), so no signal this run can
-# send reaches it: only its backend closes it, and that close is not dependable.
-# ChromeProcess.close signals the group with killpg and suppresses only
-# ProcessLookupError, so the EPERM macOS answers for a group whose remaining
-# members have exited and are not yet reaped (see group_probe.py's
-# live_group_members_after_eperm) escapes it before the SIGKILL sweeps, leaving
-# every helper running -- and a real install's shutdown log shows exactly that
-# PermissionError. Playwright also stops this run's backend on its own clock: a
-# SIGTERM to the backend's group with a 30 s grace, then a group SIGKILL
-# (frontend/playwright.config.ts webServer.gracefulShutdown), which can end the
-# backend in the middle of that same close. Either way a browser the backend did
-# not finish closing outlives the run, and nothing else ever finds it: the boot
-# sweep skips a run whose daemon still answers, and a later launch reclaims only
-# its own profile path, which a fresh run root never repeats (#3517). So the run
-# stops whatever is still running on its own saved-profile root - the profile
-# every browser it launched reports in its own argv. Discovery is by this run's
-# path, never by port.
-#
-# The pattern names the browser's own flag, not merely this run's path: a process
-# that only happens to carry that path in its argv is not a browser (the shell
-# that launched this run, a tail on a log under the root), and a sibling root like
-# "${STATE_ROOT}2" shares the prefix. The path is escaped because pkill reads its
-# pattern as a regular expression, and a path is never one.
-browser_profile_pattern() {
-  printf -- '--user-data-dir=%s/browser-profile' \
-    "$(printf '%s' "$STATE_ROOT" | sed 's/[][^$.*+?(){}|\\]/\\&/g')"
-}
-
+# send reaches it: only its backend closes it. And that backend stops on someone
+# else's clock - Playwright sends SIGTERM to its process group with a 30 s grace,
+# then SIGKILLs that group (frontend/playwright.config.ts
+# webServer.gracefulShutdown) - so the close can be cut short, leaving a browser
+# running on this run's own saved-profile path. Nothing else ever finds it: the boot
+# sweep skips a run whose daemon still answers, and a later launch reclaims only its
+# own profile path, which a fresh run root never repeats (#3517). So the run finishes
+# the job itself, through the browser owner's own orphan recovery.
 stop_run_browsers() {
-  local pattern rc
-  pattern="$(browser_profile_pattern)"
-  # SIGTERM first: Chrome flushes the saved sign-in only on a clean exit. pkill exits
-  # 1 when nothing of ours is left, which is every clean run, so the look costs nothing.
+  local profile rc reason
+  # Where the account this run provisions keeps its saved sign-in. The browser owner
+  # puts it under its state root, named for the user (browser_launch.profile_root
+  # then profile_dir), and provision_e2e_account creates and signs in as 'e2e' - the
+  # path the leaked browsers carried.
+  profile="$STATE_ROOT/browser-profile/e2e"
+  # The roots go in the environment that boot would have used, so the sweep's imports
+  # resolve to this run's disposable state and never to a real install's. A non-zero
+  # exit means it could not look, not that it found nothing, so it is never swallowed.
   rc=0
-  pkill -f -- "$pattern" 2>/dev/null || rc=$?
-  if [ "$rc" -eq 1 ]; then
-    return 0
+  reason="$(CORSIA_TEST_MODE=1 CORSIA_WORKSPACE="$WORKSPACE" CORSIA_STATE_DIR="$STATE_ROOT" \
+      "$VENV_PY" "${SCRIPT_DIR}/stop-run-browsers" "$profile" 2>&1 >/dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    # One line saying what was not checked, and the run's own result stands.
+    echo "e2e-local: leftover browsers on $profile were not checked (exit $rc): $(printf '%s' "${reason:-no reason given}" | tr '\n' ' ')" >&2
   fi
-  if [ "$rc" -gt 1 ]; then
-    # Any other code means pkill could not look at all, so nothing is known either way.
-    # Say so once and let the run's own result stand.
-    echo "e2e-local: could not look for leftover browsers under $STATE_ROOT; they were not checked" >&2
-    return 0
-  fi
-  # A browser wedged behind a hung renderer survives SIGTERM (#3517), so end whatever
-  # is still running on this run's profile root.
-  sleep 2
-  pkill -KILL -f -- "$pattern" 2>/dev/null || true
 }
 
 boot_backend() {
