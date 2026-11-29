@@ -16,6 +16,16 @@ def tool():
     return browser_run_steps.BrowserRunStepsTool()
 
 
+def mock_call(monkeypatch, fake_run):
+    monkeypatch.setattr(browser_run_steps, "_call", fake_run)
+
+    async def checked(args, *, trusted_check, **kwargs):
+        value = await fake_run(args, **kwargs)
+        return value, trusted_check(value)
+
+    monkeypatch.setattr(browser_run_steps, "_run_owned_checked", checked)
+
+
 async def invoke(tool, monkeypatch, responses, **kwargs):
     calls = []
 
@@ -23,7 +33,7 @@ async def invoke(tool, monkeypatch, responses, **kwargs):
         calls.append((args, run_kwargs))
         return responses.pop(0)
 
-    monkeypatch.setattr(browser_run_steps, "_call", fake_run)
+    mock_call(monkeypatch, fake_run)
     result = await tool.execute("google-setup/console-project", _thread_id="thread", **kwargs)
     return json.loads(result), calls
 
@@ -38,9 +48,47 @@ def page_at(url, calls):
 
 
 @pytest.mark.asyncio
+async def test_site_check_uses_real_url_but_only_returns_hidden_output(monkeypatch):
+    from host_access import browser_output_blanking
+
+    secret = "12345678"
+    address = f"https://{secret}.example.com/path/{secret}"
+    monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
+    monkeypatch.setattr(browser_output_blanking, "_saved_values", lambda: frozenset({secret}))
+    monkeypatch.setattr(browser_run_steps, "registrable_domain", lambda host: "example.com" if host.endswith(".example.com") else "")
+
+    async def run_browser(_thread_id, args, **_kwargs):
+        return json.dumps({"title": "Console"}) if args == ["get", "title"] else json.dumps({"url": address})
+
+    monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
+    saw, allowed, refusal = await browser_run_steps._saw("thread", "action", {"example.com"})
+    assert allowed and refusal is None
+    assert saw["url_path"] == ""  # the hidden host is not a parseable URL
+    assert address not in str(saw) and secret not in str(saw)
+    assert not browser_run_steps._allowed("https://[hidden].example.com/", {"example.com"})
+    def invalid_domain(_host):
+        raise ValueError(address)
+    monkeypatch.setattr(browser_run_steps, "registrable_domain", invalid_domain)
+    assert not browser_run_steps._allowed(address, {"example.com"})
+    saw, allowed, refusal = await browser_run_steps._saw("thread", "action", {"example.com"})
+    assert not allowed and refusal is None
+    assert address not in str(saw) and secret not in str(saw)
+
+    async def error(_thread_id, args, **_kwargs):
+        if args == ["get", "title"]:
+            return "Console"
+        raise BrowserSessionError(f"bad URL {address}")
+
+    monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", error)
+    with pytest.raises(browser_runtime.BrowserOwnerError) as exc:
+        await browser_run_steps._saw("thread", "action", {"example.com"})
+    assert address not in str(exc.value) and secret not in str(exc.value)
+
+
+@pytest.mark.asyncio
 async def test_runs_a_server_owned_file_successfully(tool, monkeypatch):
     calls = []
-    monkeypatch.setattr(browser_run_steps, "_call", page_at("https://console.cloud.google.com/one", calls))
+    mock_call(monkeypatch, page_at("https://console.cloud.google.com/one", calls))
 
     result = json.loads(await tool.execute("google-setup/console-project", _thread_id="thread"))
 
@@ -51,7 +99,7 @@ async def test_runs_a_server_owned_file_successfully(tool, monkeypatch):
 @pytest.mark.asyncio
 async def test_project_resume_stops_before_api_enablement(tool, monkeypatch):
     calls = []
-    monkeypatch.setattr(browser_run_steps, "_call", page_at("https://console.cloud.google.com/home", calls))
+    mock_call(monkeypatch, page_at("https://console.cloud.google.com/home", calls))
 
     result = json.loads(await tool.execute("google-setup/console-project", start_at="project-ready", _thread_id="thread"))
 
@@ -62,7 +110,7 @@ async def test_project_resume_stops_before_api_enablement(tool, monkeypatch):
 @pytest.mark.asyncio
 async def test_off_domain_page_never_receives_a_type_or_click(tool, monkeypatch):
     calls = []
-    monkeypatch.setattr(browser_run_steps, "_call", page_at("https://evil.example.test/login", calls))
+    mock_call(monkeypatch, page_at("https://evil.example.test/login", calls))
 
     result = json.loads(await tool.execute("google-setup/console-client", start_at="client-name", _thread_id="thread"))
 
@@ -183,7 +231,7 @@ async def test_action_timeouts(tool, monkeypatch):
     async def fake_run(args, **kwargs):
         calls.append((args, kwargs))
         return "Console" if args == ["get", "title"] else "https://console.cloud.google.com/home" if args == ["get", "url"] else "ok"
-    monkeypatch.setattr(browser_run_steps, "_call", fake_run)
+    mock_call(monkeypatch, fake_run)
     await tool.execute("google-setup/console-project", _thread_id="thread")
     await tool.execute("google-setup/console-client", start_at="download-wait", _thread_id="thread")
     commands = [(args, kwargs) for args, kwargs in calls if args[0] != "get"]
@@ -212,7 +260,7 @@ async def test_selector_wait_retries_until_success_or_deadline(tool, monkeypatch
         if args[0] == "wait":
             return responses.pop(0)
         return "Console" if args[1] == "title" else "https://console.cloud.google.com/home"
-    monkeypatch.setattr(browser_run_steps, "_call", fake_run)
+    mock_call(monkeypatch, fake_run)
     result = json.loads(await tool.execute("google-setup/console-project", start_at="project-ready", _thread_id="thread"))
     assert result["ok"] is success
     if not success:
@@ -230,7 +278,7 @@ async def test_start_at_resumes_from_named_step(tool, monkeypatch):
         calls.append(args)
         return "ok" if args[0] not in {"get"} else ("Console" if args[1] == "title" else "https://console.cloud.google.com/auth/clients")
 
-    monkeypatch.setattr(browser_run_steps, "_call", fake_run)
+    mock_call(monkeypatch, fake_run)
     result = json.loads(await tool.execute("google-setup/console-client", start_at="client-name", _thread_id="thread"))
 
     assert result["ok"] is True
@@ -357,7 +405,7 @@ async def test_installed_skill_runs_and_logs_origin(tmp_path, monkeypatch):
         {"id": "click", "says": "Click", "action": "click", "selector": "#go"}
     ]}), encoding="utf-8")
     calls = []
-    monkeypatch.setattr(browser_run_steps, "_call", page_at("https://example.com/", calls))
+    mock_call(monkeypatch, page_at("https://example.com/", calls))
     messages = []
     sink = browser_run_steps.logger.add(messages.append, format="{message}", level="INFO")
     try:
