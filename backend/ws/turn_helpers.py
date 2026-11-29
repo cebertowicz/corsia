@@ -89,6 +89,10 @@ async def settle_preadmitted_failure(
         terminal_failure = receipt_error
     try:
         await settle_owned_turn_terminal(identity.turn_id, outcome, detail, release=release)
+        if outcome == "error" and request.settle_delivery_terminal is not None:
+            from infra.failed_child_admission import notify_failed_child
+
+            await notify_failed_child(request.thread_id, detail, turn_id=identity.turn_id)
     except BaseException as settlement_error:
         terminal_failure = terminal_failure or settlement_error
     if terminal_failure is not None:

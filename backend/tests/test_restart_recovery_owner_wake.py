@@ -148,6 +148,142 @@ async def test_restart_ended_worker_notifies_parent_only_when_recovery_skipped(d
 
 
 @pytest.mark.asyncio
+async def test_failed_recovery_admission_tells_parent_once(delegation, monkeypatch):
+    from automation import restart_startup
+    from infra import thread_execution, unavailable_model_recovery
+    from infra.send_types import SendRejected
+    from plans import public
+
+    driven = []
+
+    async def drive_threads(thread_ids):
+        driven.extend(thread_ids)
+
+    async def resolve(_model, _batch):
+        return object()
+
+    async def refuse(*_args, **_kwargs):
+        raise SendRejected(409, "confinement refused")
+
+    async def replay():
+        return None
+
+    monkeypatch.setattr(public, "drive_threads", drive_threads)
+    monkeypatch.setattr(unavailable_model_recovery, "resolve_or_hold", resolve)
+    monkeypatch.setattr(thread_execution, "_prepare_batch", refuse)
+    monkeypatch.setattr(restart_startup, "_replay_held_webhooks", replay)
+    monkeypatch.setattr("infra.carry_in_drain.request_drain", lambda: None)
+
+    recovered = await _restart()
+
+    assert recovered.registered_recovery_turns == ("turn-1",)
+    notices = wakes(delegation)
+    assert len(notices) == 1
+    assert "child_turn_errored" in notices[0]["id"]
+    assert "confinement refused" in notices[0]["content"]
+    assert driven.count("parent") == 1
+    assert "worker" not in driven
+
+    from automation.turn_end_effects import record_external_turn_end
+
+    failed_turn = delegation.execute(
+        "SELECT id FROM active_turns WHERE thread_id='worker' ORDER BY turn_order DESC LIMIT 1"
+    ).fetchone()[0]
+    await record_external_turn_end("worker", outcome="error", error="confinement refused", turn_id=failed_turn)
+    assert len(wakes(delegation)) == 1
+
+
+@pytest.mark.asyncio
+async def test_plan_admission_failure_without_turn_tells_parent(seeded, monkeypatch):
+    from infra.thread_driver import admit_input
+    from infra.turn_admission_driver import drive_turn_admission
+    from plans import public, service
+
+    delegated(seeded)
+    driven = []
+
+    def refuse(*_args, **_kwargs):
+        raise service.PlanError("plan refusal")
+
+    async def drive(threads):
+        driven.extend(threads)
+
+    async def nothing(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(public, "snapshot_after_admission", refuse)
+    monkeypatch.setattr(public, "drive_threads", drive)
+    monkeypatch.setattr("infra.turn_admission_driver.broadcast_message_rows", nothing)
+    monkeypatch.setattr("thread.model_pending.drive_pending_model_switch", nothing)
+    admission = admit_input("worker", role="user", content="work", intent="apply_now",
+                            message_id="new-input", turn_id="no-turn", boot_epoch="boot",
+                            admitted_at="t", db=seeded)
+    seeded.commit()
+    await drive_turn_admission(admission.batch)
+    notices = wakes(seeded)
+    assert len(notices) == 1 and "child_turn_errored" in notices[0]["id"]
+    assert "Pause the active plan" in notices[0]["content"]
+    assert driven == ["parent"]
+    assert seeded.execute("SELECT 1 FROM active_turns WHERE id='no-turn'").fetchone() is None
+
+
+@pytest.mark.asyncio
+async def test_native_preacceptance_failure_tells_parent_after_terminal(seeded, monkeypatch):
+    from types import SimpleNamespace
+    from infra.thread_driver import admit_input
+    from plans import public
+    from ws.turn_helpers import settle_preadmitted_failure
+
+    delegated(seeded)
+    admitted = admit_input('worker', role='user', content='work', intent='apply_now',
+                           message_id='native-input', turn_id='native-turn', boot_epoch='boot',
+                           admitted_at='t', db=seeded)
+    seeded.commit()
+    driven = []
+
+    async def drive(threads):
+        assert seeded.execute("SELECT status FROM active_turns WHERE id='native-turn'").fetchone()[0] == 'error'
+        driven.extend(threads)
+
+    async def receipt(*_args):
+        return None
+
+    monkeypatch.setattr(public, 'drive_threads', drive)
+    request = SimpleNamespace(thread_id='worker', settle_delivery_terminal=receipt,
+                              provider_acceptance=None, start_ack=None)
+    await settle_preadmitted_failure(request, ValueError('native refused'), admitted.batch.identity)
+    assert len(wakes(seeded)) == 1 and 'native refused' in wakes(seeded)[0]['content']
+    assert driven == ['parent']
+
+
+@pytest.mark.asyncio
+async def test_failed_wake_report_to_parent_prevents_child_error_duplicate(seeded, monkeypatch):
+    from events.delivery import enqueue_event_wake
+    from infra.failed_child_admission import notify_failed_child
+    from infra.input_sequencing import sequence_attempt
+    from plans import public
+
+    delegated(seeded)
+    seeded.execute("UPDATE threads SET parent_thread_id='parent' WHERE id='worker'")
+    seeded.commit()
+    enqueue_event_wake('worker', 'system.restart.recovery', 'recover', message_id='failure-input')
+    rows = seeded.execute("SELECT * FROM messages WHERE id='failure-input'").fetchall()
+    sequence_attempt(seeded, rows, state='failed', outcome='proved_no_write', error='refused')
+    seeded.commit()
+    driven = []
+
+    async def drive(threads):
+        driven.extend(threads)
+
+    monkeypatch.setattr(public, 'drive_threads', drive)
+    await notify_failed_child('worker', 'refused', message_ids=('failure-input',))
+    public.notify_turn_error(seeded, 'worker', error='refused', message_ids=('failure-input',))
+    assert wakes(seeded) == [] and driven == []
+    reports = seeded.execute("SELECT content FROM messages WHERE thread_id='parent' AND id LIKE 'wake-failed:failure-input:%'").fetchall()
+    assert len(reports) == 1 and 'refused' in reports[0][0]
+
+
+@pytest.mark.asyncio
 async def test_unavailable_worker_with_unresolved_recovery_notifies_parent(delegation, driven):
     delegation.execute(
         "UPDATE threads SET lifecycle_state='archived', archived_reason='user' WHERE id='worker'"

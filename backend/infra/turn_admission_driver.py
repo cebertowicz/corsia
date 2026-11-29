@@ -25,6 +25,9 @@ async def drive_turn_admission(
         # Ending the source prefix may have made its destination runnable.
         await drive_pending_model_switch(admission.thread_id)
         await drive_failed_wake_owners(admission.message_ids)
+        from infra.failed_child_admission import notify_failed_child
+
+        await notify_failed_child(admission.thread_id, admission.error_text, message_ids=admission.message_ids)
         return None
     from infra.thread_execution import drive_claimed_batch
 
