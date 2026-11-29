@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from sqlite3 import Row
 
 from loguru import logger
@@ -93,9 +94,10 @@ def _remove_worker_start_records(records: list[Row]) -> None:
     from automation.worker_inputs import remove_empty_start_dirs, worker_start_dirs_from_record
 
     db = database.get_db()
+    roots: dict[tuple[str, str | None], Path | Exception] = {}
     try:
         for row in records:
-            remove_empty_start_dirs(worker_start_dirs_from_record(db, row))
+            remove_empty_start_dirs(worker_start_dirs_from_record(db, row, roots))
     finally:
         db.close()
 

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import core.thread_lifecycle as lifecycle
+import core.thread_lifecycle_paths as lifecycle_paths
 import core.thread_lifecycle_trims as lifecycle_trims
 from core.thread_lifecycle import (
     LifecycleConfig,
@@ -572,8 +573,8 @@ def test_failed_physical_purge_stays_purged_and_same_sweep_finishes_cleanup(tmp_
     )
     db.commit()
     root = _thread_root(tmp_path, "s1")
-    real_rmtree = lifecycle.shutil.rmtree
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", lambda *args, **kwargs: None)
+    real_rmtree = lifecycle_paths.shutil.rmtree
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", lambda *args, **kwargs: None)
 
     first = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
@@ -594,7 +595,7 @@ def test_failed_physical_purge_stays_purged_and_same_sweep_finishes_cleanup(tmp_
         set_user_archive_state(db, "s1", archived=False, now=NOW)
     db.rollback()
 
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", real_rmtree)
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", real_rmtree)
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
     assert report.purged == []  # Cleanup is not a second lifecycle transition.
@@ -620,13 +621,13 @@ def test_one_undeletable_purged_tree_does_not_stop_the_sweep(tmp_path, monkeypat
         )
     db.commit()
     stuck, freed = _thread_root(tmp_path, "s1"), _thread_root(tmp_path, "s2")
-    real_rmtree = lifecycle.shutil.rmtree
+    real_rmtree = lifecycle_paths.shutil.rmtree
 
     def rmtree(path, *args, **kwargs):
         if Path(path) != stuck:
             real_rmtree(path, *args, **kwargs)
 
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", rmtree)
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", rmtree)
 
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
@@ -698,7 +699,7 @@ def test_archive_never_attempts_physical_cleanup(
     def reject_cleanup(*args, **kwargs):
         raise AssertionError("archive must not remove files")
 
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", reject_cleanup)
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", reject_cleanup)
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
     row = db.execute(
@@ -755,7 +756,7 @@ def test_archive_preserves_owned_and_shared_files_and_identities(
     def reject_cleanup(*args, **kwargs):
         raise AssertionError("archive must not remove files")
 
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", reject_cleanup)
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", reject_cleanup)
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
     assert report.archived == ["s1"]
 

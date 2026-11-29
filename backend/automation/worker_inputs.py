@@ -60,8 +60,10 @@ def worker_start_record(db: sqlite3.Connection, worker: str):
     ).fetchone()
 
 
-def worker_start_dirs_from_record(db: sqlite3.Connection, row) -> list[Path]:
-    """Resolve a saved worker record after its deletion transaction commits."""
+def worker_start_dirs_from_record(
+    db: sqlite3.Connection, row, roots: dict[tuple[str, str | None], Path | Exception] | None = None,
+) -> list[Path]:
+    """Resolve a saved worker record, reusing roots within one cleanup when supplied."""
     from infra.thread_confinement import ConfinementRecordDamaged, parse
     from loguru import logger
     from subagents.cc_runtime_helpers import CCWorkingDirMissing
@@ -71,7 +73,19 @@ def worker_start_dirs_from_record(db: sqlite3.Connection, row) -> list[Path]:
         dirs = parse(mode, raw_dirs) or ()
         if not dirs:
             return []
-        folder = owner_root(owner, project_id, db) / "workers"
+        key = (owner, project_id)
+        if roots is None:
+            root = owner_root(owner, project_id, db)
+        else:
+            if key not in roots:
+                try:
+                    roots[key] = owner_root(owner, project_id, db)
+                except CCWorkingDirMissing as error:
+                    roots[key] = error
+            root = roots[key]
+            if isinstance(root, Exception):
+                raise root
+        folder = root / "workers"
     except (ConfinementRecordDamaged, CCWorkingDirMissing) as error:
         logger.warning("worker {} start directories unavailable: {}", worker, error)
         return []

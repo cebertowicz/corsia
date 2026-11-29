@@ -31,7 +31,6 @@ own state + timestamp and every effect is idempotent, re-running is safe.
 
 from __future__ import annotations
 
-import shutil  # noqa: F401 - retained for existing lifecycle test patches
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -131,8 +130,6 @@ def _row_get(row, key, default=None):
         return default
     return default
 
-
-# --- physical effects -------------------------------------------------------
 
 # --- transitions ------------------------------------------------------------
 
