@@ -242,8 +242,9 @@ stop_run_browsers() {
   reason="$(CORSIA_TEST_MODE=1 CORSIA_WORKSPACE="$WORKSPACE" CORSIA_STATE_DIR="$STATE_ROOT" \
       "$VENV_PY" "${SCRIPT_DIR}/stop-run-browsers" 2>&1 >/dev/null)" || rc=$?
   if [ "$rc" -ne 0 ]; then
-    # One line saying what was not checked, and the run's own result stands.
-    echo "e2e-local: ${reason:-leftover browsers under $STATE_ROOT/browser-profile were not checked} (exit $rc)" >&2
+    # The sweep names the resolved profile and what went wrong in its own one line; this says
+    # it only when the sweep said nothing at all. The run's own result stands either way.
+    printf '%s\n' "${reason:-stop-run-browsers: leftover browsers under $STATE_ROOT/browser-profile were not checked}" >&2
   fi
 }
 

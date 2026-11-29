@@ -325,26 +325,55 @@ def test_owned_mode_still_stops_its_own_browser_without_sweeping_a_listener(harn
 
 
 def test_the_sweep_resolves_a_symlinked_state_root_as_the_backend_does(harness: Harness):
-    """The leaked browsers carried /private/tmp profiles, so the path Chrome was given is
-    the one to match - not the string the caller typed, which /tmp aliases."""
+    """The leaked browsers carried /private/tmp profiles: the path Chrome is given has every
+    symlink resolved, so the sweep must look for that string and not the one typed in."""
     real = harness.tmp / "real" / "state"
     real.mkdir(parents=True)
     alias = harness.tmp / "tmpalias"  # stands in for the /tmp -> /private/tmp link
+    typed = alias / "state"
     alias.symlink_to(harness.tmp / "real", target_is_directory=True)
 
-    result = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "stop-run-browsers")],
-        env={"PATH": os.environ["PATH"], "HOME": str(harness.home),
-             "PYTHONDONTWRITEBYTECODE": "1", "CORSIA_TEST_MODE": "1",
-             "CORSIA_WORKSPACE": str(harness.tmp / "ws"),
-             "CORSIA_STATE_DIR": str(alias / "state")},
-        capture_output=True, text=True, timeout=120,
-    )
+    def run(*args: str) -> str:
+        done = subprocess.run(
+            [sys.executable, *args],
+            env={"PATH": os.environ["PATH"], "HOME": str(harness.home),
+                 "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(REPO_ROOT / "backend"),
+                 "CORSIA_TEST_MODE": "1", "CORSIA_WORKSPACE": str(harness.tmp / "ws"),
+                 "CORSIA_STATE_DIR": str(typed)},
+            capture_output=True, text=True, timeout=120,
+        )
+        assert done.returncode == 0, _output(done)
+        return done.stdout.strip()
 
-    assert result.returncode == 0, _output(result)
-    assert result.stdout == f"checked {real.resolve() / 'browser-profile' / 'e2e'} " \
-                            "for leftover browsers\n", result.stdout
-    assert str(alias) not in result.stdout, result.stdout
+    # The oracle is the value the backend itself boots with, and therefore the root of the
+    # --user-data-dir it hands Chrome - not a path this test assembles the way the sweep does.
+    backend_state_root = run("-c", "import infra.config as c; print(c.STATE_ROOT)")
+    checked = run(str(REPO_ROOT / "scripts" / "stop-run-browsers"))
+
+    assert backend_state_root != str(typed), backend_state_root
+    assert checked == (f"checked {backend_state_root}/browser-profile/e2e"
+                       " for leftover browsers"), checked
+
+
+def test_a_visible_window_left_on_purpose_is_not_reported_as_unchecked(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    """close_orphans leaves a browser the person can see. That checked, and chose."""
+    from host_access import browser_orphan
+
+    sweep = _load_sweep()
+
+    def leave_a_window(profile: str, owned: frozenset[int]) -> None:
+        raise browser_orphan.BrowserProfileInUse(4321, headed=True)
+
+    monkeypatch.setattr(sweep.browser_launch, "profile_root",
+                        lambda: tmp_path / "state" / "browser-profile")
+    monkeypatch.setattr(sweep, "close_orphans", leave_a_window)
+
+    assert sweep.main(["stop-run-browsers"]) == 0
+    printed = capsys.readouterr().err
+    assert "not checked" not in printed, printed
+    assert _profile(tmp_path / "state") in printed, printed
+    assert "visible browser window" in printed, printed
 
 
 def test_the_sweep_hands_the_browser_owner_exactly_that_profile(tmp_path: Path, monkeypatch):
