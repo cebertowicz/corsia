@@ -56,10 +56,11 @@
 		     shells use (the agents' account, or the computer's own login when there is none). Then what it does, what it
 		     uses and what starts it; the details the agent and review gave last. -->
 		<p class="explainer">{#if text(request.script_chat)}<span class="sr-only">Each time it runs, it acts as the agent in the chat “{request.script_chat}”, where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.</span><span aria-hidden="true">Each time it runs, it acts as the agent in the chat <span class="quoted-chat">“<span class="explainer-chat" title={request.script_chat} use:fitMiddleEllipsis={{ text: request.script_chat!, wholeWords: true, measureAs: matchingCaption ? { prefix: 'Set up in the chat “', suffix: '”' } : { prefix: '“', suffix: '”,' }, measureAgainst: '.decision-body' }}></span>”,</span> where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.</span>{:else}Each time it runs, it acts as the agent in the unnamed chat where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.{/if}</p>
-		{#if text(request.purpose)}
-			<section class="purpose" aria-labelledby="{uid}-purpose"><span id="{uid}-purpose" class="section-label">Purpose</span><p>{request.purpose}</p></section>
+		<section aria-labelledby="{uid}-file"><span id="{uid}-file" class="section-label">File</span><p class="file-path">{@render breakable(request.script_path, /([/_])/)}</p></section>
+		<section aria-labelledby="{uid}-cadence"><span id="{uid}-cadence" class="section-label">When it runs</span><p>{cadence(request.trigger?.cadence_seconds ?? null)}{request.trigger?.cadence_seconds != null && request.rules?.length ? ', and when a matching event arrives' : ''}</p></section>
+		{#if request.saved_items?.length}
+			<section aria-labelledby="{uid}-items"><span id="{uid}-items" class="section-label">Saved items it uses</span>{#each request.saved_items as item, index (index)}<p>{item.place ? `${item.label}, sent only to ${item.place}` : `${item.label}: the script gets its value and can send it to any site`}</p>{/each}</section>
 		{/if}
-		<section aria-labelledby="{uid}-items"><span id="{uid}-items" class="section-label">Saved items</span>{#each request.saved_items ?? [] as item, index (index)}<p>{item.place ? `${item.label}, sent only to ${item.place}` : `${item.label}: the script gets its value and can send it to any site`}</p>{:else}<p>None</p>{/each}</section>
 		{#if request.rules?.length}
 			<!-- Every rule stays listed, however many: each one can start the script with its saved items. -->
 			<section aria-labelledby="{uid}-triggers"><span id="{uid}-triggers" class="section-label">Triggers</span>
@@ -88,18 +89,17 @@
 			<!-- Its chat writes rules with no approval step; a rule the approval doesn't name starts a run without the items. -->
 			<section aria-labelledby="{uid}-triggers"><span id="{uid}-triggers" class="section-label">Triggers</span><p>{noRules(request)}</p></section>
 		{/if}
-		{#if request.trigger?.cadence_seconds != null || request.rules?.length}
-			<section aria-labelledby="{uid}-cadence"><span id="{uid}-cadence" class="section-label">When it runs</span><p>{cadence(request.trigger?.cadence_seconds ?? null)}{request.trigger?.cadence_seconds != null && request.rules?.length ? ', and when a matching event arrives' : ''}</p></section>
+		{#if text(request.purpose)}
+			<section class="purpose" aria-labelledby="{uid}-purpose"><span id="{uid}-purpose" class="section-label">Purpose</span><p>{request.purpose}</p></section>
 		{/if}
-		<section aria-labelledby="{uid}-file"><span id="{uid}-file" class="section-label">File</span><p class="file-path">{@render breakable(request.script_path, /([/_])/)}</p></section>
-		<section aria-labelledby="{uid}-request"><span id="{uid}-request" class="section-label">Agent’s request</span><p>{request.user_request}</p></section>
+		<section aria-labelledby="{uid}-request"><span id="{uid}-request" class="section-label">Request (as the agent quoted it)</span><p>{request.user_request}</p></section>
 		<section aria-labelledby="{uid}-reason"><span id="{uid}-reason" class="section-label">Reviewer’s reason</span><p>{request.reviewer_reason}</p></section>
 	</div>
 	<footer class="decision-actions">
 		<HostAccessBlockedLine {stale} incomplete={!ready} kind="script" rejectable={casReady(request)} {notice} {onRetry} />
 		<div class="decision-buttons">
 			<span class="decision-spacer"></span>
-			<Button variant="secondary" loading={deciding} disabled={rejectDisabled} onclick={onReject}>Reject</Button>
+			<Button variant="secondary" loading={deciding} disabled={rejectDisabled} onclick={onReject}>Deny</Button>
 			<Button variant="primary" loading={deciding} disabled={approveDisabled || !ready} onclick={onApprove}>Approve</Button>
 		</div>
 	</footer>

@@ -47,7 +47,7 @@ test('captures standard script head and unchanged fill head', async ({ page, req
           if (route.request().method() === 'GET') await route.fulfill({ status: 503, body: 'offline' });
           else await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: 'awaiting_user' }) });
         });
-        await dialog.getByRole('button', { name: 'Reject' }).click();
+        await dialog.getByRole('button', { name: 'Deny' }).click();
         await expect(dialog.locator('.script-stale')).toHaveText('Couldn’t check');
         await shown.screenshot({ path: path.join(out, 'stale-393-light-top.png'), animations: 'disabled' });
       }

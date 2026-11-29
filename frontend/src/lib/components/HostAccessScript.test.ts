@@ -50,7 +50,7 @@ it('shows the script, trigger, purpose and request with approve and reject', asy
 	// The explainer says what every approved run gets, whichever GitHub sign-in agents use.
 	expect(target.querySelector('.explainer')?.textContent).toBe('Each time it runs, it acts as the agent in the unnamed chat where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.');
 	expect(target.querySelector('.explainer .sr-only')).toBeNull();
-	expect(target.textContent).toContain('Agent’s request');
+	expect(target.textContent).toContain('Request (as the agent quoted it)');
 	expect(target.textContent).not.toContain('Needs approval');
 	expect(target.textContent).toContain('When it runs');
 	expect(target.textContent).toContain('Every 10 minutes');
@@ -62,7 +62,7 @@ it('shows the script, trigger, purpose and request with approve and reject', asy
 	expect(target.textContent).toContain('Matches the request');
 	const buttons = [...target.querySelectorAll('button')];
 	buttons.find((button) => button.textContent?.trim() === 'Approve')?.click();
-	buttons.find((button) => button.textContent?.trim() === 'Reject')?.click();
+	buttons.find((button) => button.textContent?.trim() === 'Deny')?.click();
 	expect(approve).toHaveBeenCalledOnce();
 	expect(reject).toHaveBeenCalledOnce();
 	await unmount(component);
@@ -117,7 +117,7 @@ it('names a stale script request as the lease names it', async () => {
 	target.remove();
 });
 
-it('says an incomplete script request cannot be approved, and names Reject', async () => {
+it('says an incomplete script request cannot be approved, and names Deny', async () => {
 	const base = {
 		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'decision',
@@ -127,10 +127,10 @@ it('says an incomplete script request cannot be approved, and names Reject', asy
 		created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
 	} satisfies HostAccessScript;
 	const cases = [
-		// Its decision fields are whole: Reject still works.
-		[{ ...base, purpose: '' }, false, 'This request is missing details CORSIA needs to check it, so you can’t approve it. Reject it and the agent can ask again.'],
-		// Without them neither decision can be sent; the control disables Reject too.
-		[{ ...base, decision_capability: '' }, true, 'This request is missing details CORSIA needs to check it, so you can’t approve or reject it. It stays here until the agent withdraws it or the agent is stopped.'],
+		// Its decision fields are whole: Deny still works.
+		[{ ...base, purpose: '' }, false, 'This request is missing details CORSIA needs to check it, so you can’t approve it. Deny it and the agent can ask again.'],
+		// Without them neither decision can be sent; the control disables Deny too.
+		[{ ...base, decision_capability: '' }, true, 'This request is missing details CORSIA needs to check it, so you can’t approve or deny it. It stays here until the agent withdraws it or the agent is stopped.'],
 	] as const;
 	for (const [lease, rejectDisabled, line] of cases) {
 		const target = document.createElement('div');
@@ -142,7 +142,7 @@ it('says an incomplete script request cannot be approved, and names Reject', asy
 		flushSync();
 		expect(target.querySelector('.blocked-line')?.textContent?.trim()).toBe(line);
 		const buttons = [...target.querySelectorAll<HTMLButtonElement>('.decision-buttons button')];
-		expect(buttons.map((button) => [button.textContent?.trim(), button.disabled])).toEqual([['Reject', rejectDisabled], ['Approve', true]]);
+		expect(buttons.map((button) => [button.textContent?.trim(), button.disabled])).toEqual([['Deny', rejectDisabled], ['Approve', true]]);
 		await unmount(component);
 		target.remove();
 	}
@@ -177,15 +177,15 @@ it('hides the Purpose label when the purpose is empty, in every state of the scr
 		} });
 		flushSync();
 		expect(labels(target)).toEqual(shown
-			? ['Purpose', 'Saved items', 'Triggers', 'When it runs', 'File', 'Agent’s request', 'Reviewer’s reason']
-			: ['Saved items', 'Triggers', 'When it runs', 'File', 'Agent’s request', 'Reviewer’s reason']);
+			? ['File', 'When it runs', 'Triggers', 'Purpose', 'Request (as the agent quoted it)', 'Reviewer’s reason']
+			: ['File', 'When it runs', 'Triggers', 'Request (as the agent quoted it)', 'Reviewer’s reason']);
 		expect(target.querySelector('.decision-body .purpose') !== null).toBe(shown);
 		await unmount(component);
 		target.remove();
 	}
 });
 
-it('lists the saved items a script uses after its purpose, each with where it is sent, and says None when there are none', async () => {
+it('lists named saved items after timing and hides the section when there are none', async () => {
 	const base = {
 		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'decision',
@@ -198,7 +198,7 @@ it('lists the saved items a script uses after its purpose, each with where it is
 		{ label: 'Weather key', place: 'api.weather.example' },
 		{ label: 'Bank login', place: null },
 	] };
-	for (const [lease, lines] of [[base, ['None']], [withItems, [
+	for (const [lease, lines] of [[base, []], [withItems, [
 		'Weather key, sent only to api.weather.example', 'Bank login: the script gets its value and can send it to any site',
 	]]] as const) {
 		const target = document.createElement('div');
@@ -210,15 +210,17 @@ it('lists the saved items a script uses after its purpose, each with where it is
 		flushSync();
 		const sections = [...target.querySelectorAll('.decision-body section')];
 		const labels = sections.map((section) => section.querySelector('.section-label')?.textContent?.trim());
-		const index = labels.indexOf('Saved items');
-		expect(labels[index - 1]).toBe('Purpose');
-		expect([...sections[index].querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual(lines);
+		const index = labels.indexOf('Saved items it uses');
+		if (lines.length) {
+			expect(labels[index - 1]).toBe('When it runs');
+			expect([...sections[index].querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual(lines);
+		} else expect(index).toBe(-1);
 		await unmount(component);
 		target.remove();
 	}
 });
 
-it('shows schedule and trigger starts together and hides the timing when neither exists', async () => {
+it('always shows timing and adds the event suffix when rules exist', async () => {
 	const base: HostAccessScript = {
 		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'decision', script_name: 'task.py', script_path: '/workspace/task.py',
@@ -229,7 +231,7 @@ it('shows schedule and trigger starts together and hides the timing when neither
 	for (const [seconds, rules, expected] of [
 		[86400, [rule], 'Every day, and when a matching event arrives'],
 		[7200, [rule], 'Every 2 hours, and when a matching event arrives'],
-		[86400, [], 'Every day'], [null, [rule], 'When a matching event arrives'], [null, [], null],
+		[86400, [], 'Every day'], [null, [rule], 'When a matching event arrives'], [null, [], 'When a matching event arrives'],
 	] as const) {
 		const target = document.createElement('div');
 		document.body.appendChild(target);
@@ -336,10 +338,9 @@ it('lists the rules that can start a script after its saved items; with none, sa
 		}
 		const index = labels.indexOf('Triggers');
 		{
-			expect(labels[index - 1]).toBe('Saved items');
+			expect(labels[index - 1]).toBe(lease.saved_items?.length ? 'Saved items it uses' : 'When it runs');
 			const rules = (lease as HostAccessScript).rules ?? [];
-			if (rules.length || lease.trigger?.cadence_seconds != null) expect(labels[index + 1]).toBe('When it runs');
-			else expect(labels).not.toContain('When it runs');
+			expect(labels).toContain('When it runs');
 			expect(sections[index].querySelectorAll('ul.rules li').length).toBe(rules.length);
 			if (!rules.length) expect(sections[index].querySelector('p')?.textContent?.trim()).toBe(lines[0]);
 			else {
@@ -401,7 +402,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 	}
 });
 
-it('puts Reject beside Approve as the other drawers do: a secondary button, no red, no spacer between', async () => {
+it('puts Deny beside Approve as the other drawers do: a secondary button, no red, no spacer between', async () => {
 	const lease: HostAccessScript = {
 		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'capability',
@@ -420,7 +421,7 @@ it('puts Reject beside Approve as the other drawers do: a secondary button, no r
 		flushSync();
 		const row = [...target.querySelector('.decision-buttons')!.children];
 		expect(row.map((child) => child.classList.contains('decision-spacer') ? 'spacer' : child.textContent?.trim()))
-			.toEqual(['spacer', 'Reject', 'Approve']);
+			.toEqual(['spacer', 'Deny', 'Approve']);
 		expect(row[1].classList.contains('secondary')).toBe(true);
 		expect(row[1].classList.contains('danger')).toBe(false);
 		expect((row[1] as HTMLButtonElement).disabled).toBe(rejectDisabled);

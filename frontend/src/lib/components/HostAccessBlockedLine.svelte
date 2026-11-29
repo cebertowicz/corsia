@@ -18,7 +18,7 @@
 		stale?: boolean;
 		/** The request lacks what CORSIA needs to check it: no Retry, since reading again won't change it. */
 		incomplete?: boolean;
-		/** Which request this is: each kind clears in its own way. */
+		/** Which request this is: a script's refusal is Deny, and each kind clears in its own way. */
 		kind?: 'lease' | 'fill' | 'script';
 		/** Whether an incomplete request can still be rejected (its decision fields are whole). */
 		rejectable?: boolean;
@@ -34,8 +34,8 @@
 	function incompleteLine(requestKind: 'lease' | 'fill' | 'script', canRefuse: boolean): string {
 		if (requestKind === 'script') {
 			return canRefuse
-				? 'This request is missing details CORSIA needs to check it, so you can’t approve it. Reject it and the agent can ask again.'
-				: 'This request is missing details CORSIA needs to check it, so you can’t approve or reject it. It stays here until the agent withdraws it or the agent is stopped.';
+				? 'This request is missing details CORSIA needs to check it, so you can’t approve it. Deny it and the agent can ask again.'
+				: 'This request is missing details CORSIA needs to check it, so you can’t approve or deny it. It stays here until the agent withdraws it or the agent is stopped.';
 		}
 		if (canRefuse) {
 			return 'This request is missing details CORSIA needs to check it, so you can’t approve it. Reject it and the agent can ask again.';
