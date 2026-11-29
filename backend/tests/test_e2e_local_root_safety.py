@@ -42,6 +42,11 @@ class Harness:
         self.shim("lsof", f'echo "lsof $*" >> "{self.port_log}"\necho 999999')
         self.shim("kill", f'echo "kill $*" >> "{self.port_log}"')
         self.shim("curl", f'echo "curl $*" >> "{self.port_log}"\nexit 0')
+        # Real pkill would signal processes outside the test. The shim answers "nothing of
+        # ours is left", which is every clean run, unless a case asks for a survivor.
+        self.pkill_log = tmp_path / "pkill-calls.log"
+        self.shim("pkill", f'echo "pkill $*" >> "{self.pkill_log}"\n'
+                           '[ -n "${E2E_PKILL_FOUND:-}" ] && exit 0\nexit 1')
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True, env=self.env())
 
     def shim(self, name: str, body: str) -> Path:
@@ -73,6 +78,9 @@ class Harness:
     def port_calls(self) -> str:
         return self.port_log.read_text(encoding="utf-8") if self.port_log.exists() else ""
 
+    def pkill_calls(self) -> list[str]:
+        return self.pkill_log.read_text(encoding="utf-8").splitlines() if self.pkill_log.exists() else []
+
 
 @pytest.fixture
 def harness(tmp_path: Path) -> Harness:
@@ -89,6 +97,7 @@ def _assert_refused(harness: Harness, result: subprocess.CompletedProcess[str]) 
     assert "refusing" in _output(result), _output(result)
     assert PREP_DONE not in _output(result)
     assert harness.port_calls() == ""
+    assert harness.pkill_calls() == []
 
 
 @pytest.mark.parametrize("variable", ["CORSIA_E2E_WORKSPACE", "CORSIA_E2E_STATE_DIR"])
@@ -212,6 +221,57 @@ if kill -0 "$child" 2>/dev/null; then exit 11; fi
             ), capture_output=True, text=True, timeout=15,
         )
         assert result.returncode == 0, _output(result)
+        assert harness.port_calls() == ""
+        with socket.create_connection(("127.0.0.1", port), timeout=2):
+            pass
+
+
+def test_an_accepted_run_stops_a_browser_still_running_on_its_own_state_root(harness: Harness):
+    """#3517: a browser this run started never outlives it, whoever failed to close it."""
+    workspace = harness.tmp / "workspace"
+    state = harness.tmp / "state"
+
+    result = harness.run(E2E_PKILL_FOUND="1", CORSIA_E2E_WORKSPACE=str(workspace),
+                         CORSIA_E2E_STATE_DIR=str(state))
+
+    assert PREP_DONE in _output(result), _output(result)
+    # Ordered first so Chrome flushes the saved sign-in, then the signal a browser wedged
+    # behind a hung renderer cannot ignore. Discovery names this run's own state root only.
+    assert harness.pkill_calls() == [f"pkill -f {state}", f"pkill -KILL -f {state}"]
+    assert workspace.name not in " ".join(harness.pkill_calls())
+
+
+def test_a_clean_run_stops_no_browser_and_waits_for_nothing(harness: Harness):
+    """The backend closed its own browser: the sweep looks once, finds nothing, and leaves."""
+    workspace = harness.tmp / "workspace"
+    state = harness.tmp / "state"
+
+    result = harness.run(CORSIA_E2E_WORKSPACE=str(workspace), CORSIA_E2E_STATE_DIR=str(state))
+
+    assert PREP_DONE in _output(result), _output(result)
+    assert harness.pkill_calls() == [f"pkill -f {state}"]
+
+
+def test_owned_mode_still_stops_its_own_browser_without_sweeping_a_listener(harness: Harness):
+    # Owned mode is the contact-sheet path that leaked nine browsers on Nov 28: it must
+    # sweep its own state root while still refusing to touch anything by port.
+    script = (harness.repo / "scripts" / "e2e-local").read_text(encoding="utf-8")
+    functions = script[script.index("cleanup() {"):script.index("\nREUSE=0")]
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        result = subprocess.run(
+            ["bash", "-c", functions + "\ncleanup\n"], env=harness.env(
+                OWNED_PROCESSES_ONLY="1", E2E_PKILL_FOUND="1", REPO_ROOT=str(harness.repo),
+                VENV_PY=sys.executable, WORKSPACE=str(harness.tmp / "ws"),
+                STATE_ROOT=str(harness.tmp / "state"), BOOT_PORT=str(port),
+                BOOT_LOG=str(harness.tmp / "boot.log"),
+            ), capture_output=True, text=True, timeout=15,
+        )
+        assert result.returncode == 0, _output(result)
+        assert harness.pkill_calls() == [f"pkill -f {harness.tmp / 'state'}",
+                                        f"pkill -KILL -f {harness.tmp / 'state'}"]
         assert harness.port_calls() == ""
         with socket.create_connection(("127.0.0.1", port), timeout=2):
             pass

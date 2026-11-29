@@ -210,12 +210,46 @@ cleanup() {
       sleep 1
     fi
   fi
+  # The backend is stopped, so its own shutdown had its chance to close the agents'
+  # browser. Anything still running on this run's state root is a browser this run
+  # started and nobody closed.
+  stop_run_browsers
   # The boot log is deliberately NOT deleted: when boot fails it is the only
   # record of why. It is gitignored and overwritten by the next run.
   if [ -s "$BOOT_LOG" ]; then
     echo "backend boot log: $BOOT_LOG"
   fi
 }
+
+# The agents' browser runs in its own session (backend/host_access/browser_chrome.py:
+# ChromeProcess.launch passes start_new_session=True), so no signal this run can
+# send reaches it: only its backend closes it, and that close is not dependable.
+# ChromeProcess.close signals the group with killpg and suppresses only
+# ProcessLookupError, so the EPERM macOS answers for a group whose remaining
+# members have exited and are not yet reaped (see group_probe.py's
+# live_group_members_after_eperm) escapes it before the SIGKILL sweeps, leaving
+# every helper running -- and a real install's shutdown log shows exactly that
+# PermissionError. Playwright also stops this run's backend on its own clock: a
+# SIGTERM to the backend's group with a 30 s grace, then a group SIGKILL
+# (frontend/playwright.config.ts webServer.gracefulShutdown), which can end the
+# backend in the middle of that same close. Either way a browser the backend did
+# not finish closing outlives the run, and nothing else ever finds it: the boot
+# sweep skips a run whose daemon still answers, and a later launch reclaims only
+# its own profile path, which a fresh run root never repeats (#3517). So the run
+# stops what is still running on its own state root, the profile path every
+# browser it started carries in its argv. Discovery is by this run's own path,
+# never by port.
+stop_run_browsers() {
+  # SIGTERM first: Chrome flushes the saved sign-in only on a clean exit. pkill
+  # reports no match when nothing of ours is left, which is every clean run, so
+  # the look costs nothing.
+  pkill -f "$STATE_ROOT" 2>/dev/null || return 0
+  # A browser wedged behind a hung renderer survives SIGTERM (#3517), so end
+  # whatever is still running on this run's root.
+  sleep 2
+  pkill -KILL -f "$STATE_ROOT" 2>/dev/null || true
+}
+
 boot_backend() {
   local workspace="$1"
   local log_file="$2"
