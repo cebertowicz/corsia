@@ -534,6 +534,10 @@ def test_long_values_are_hidden_inside_words_but_short_values_are_not():
     assert blanking.blank("tab ab", ["ab      "]) == "tab [hidden]"
 
 
+def test_short_value_option_skips_all_output_forms():
+    assert blanking.blank("123 1-2-3 short5", ["123", "short5"]) == "123 1-2-3 [hidden]"
+
+
 def test_snapshot_ref_attribute_only_is_exempt():
     text = ('- button "Save" [ref=e123] [disabled]\n'
             '- link "x [ref=e123]" [ref=e8]\n'

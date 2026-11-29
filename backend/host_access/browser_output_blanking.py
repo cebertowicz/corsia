@@ -159,7 +159,7 @@ def _escaped_before(text: str, start: int) -> bool:
 
 def blank(text: str, values: Iterable[str], *, snapshot: bool = False) -> str:
     """Hide saved forms, retaining structural references in parsed snapshot lines."""
-    values = tuple(values)
+    values = tuple(value for value in values if len(value) > 4)
     forms = {form for value in values for form in encodings(value)}
     patterns: dict[bool, set[tuple[int, str]]] = {True: set(), False: set()}
     numbers: dict[bool, set[tuple[int, str]]] = {True: set(), False: set()}
