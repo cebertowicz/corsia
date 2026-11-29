@@ -18,6 +18,7 @@ import os
 import pwd
 import shlex
 import shutil
+import site
 import sqlite3
 import subprocess
 import sys
@@ -57,11 +58,13 @@ def _shim(directory: Path, state: Path, workspace: Path, home: str) -> Path:
             "sys.stderr.write('probe: source readable\\n'); sys.stderr.flush(); "
             f"sys.path.insert(0, {str(BACKEND)!r}); import cli; sys.exit(cli.main(sys.argv[1:]))")
     shim = directory / "corsia"
+    interpreter = str(Path(sys.base_prefix, "bin", f"python{sys.version_info.major}.{sys.version_info.minor}").resolve())
+    pythonpath = os.pathsep.join([str(BACKEND), *site.getsitepackages()])
     shim.write_text(
         "#!/bin/sh\n"
         f"export CORSIA_STATE_DIR={shlex.quote(str(state))} CORSIA_WORKSPACE={shlex.quote(str(workspace))}\n"
-        f"export HOME={shlex.quote(home)} CORSIA_TEST_MODE=1\n"
-        f'exec {shlex.quote(sys.executable)} -c {shlex.quote(code)} "$@"\n'
+        f"export HOME={shlex.quote(home)} CORSIA_TEST_MODE=1 PYTHONPATH={shlex.quote(pythonpath)}\n"
+        f'exec {shlex.quote(interpreter)} -c {shlex.quote(code)} "$@"\n'
     )
     shim.chmod(0o755)
     return shim
