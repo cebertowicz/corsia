@@ -222,31 +222,28 @@ cleanup() {
 }
 
 # The agents' browser runs in its own session (backend/host_access/browser_chrome.py:
-# ChromeProcess.launch passes start_new_session=True), so no signal this run can
-# send reaches it: only its backend closes it. And that backend stops on someone
-# else's clock - Playwright sends SIGTERM to its process group with a 30 s grace,
-# then SIGKILLs that group (frontend/playwright.config.ts
-# webServer.gracefulShutdown) - so the close can be cut short, leaving a browser
-# running on this run's own saved-profile path. Nothing else ever finds it: the boot
-# sweep skips a run whose daemon still answers, and a later launch reclaims only its
-# own profile path, which a fresh run root never repeats (#3517). So the run finishes
-# the job itself, through the browser owner's own orphan recovery.
+# ChromeProcess.launch passes start_new_session=True), so no signal this run can send
+# reaches it: only its backend closes it. And that backend stops on someone else's clock -
+# Playwright sends SIGTERM to its process group with a 30 s grace, then SIGKILLs that group
+# (frontend/playwright.config.ts webServer.gracefulShutdown) - so the close can be cut
+# short, leaving a browser running on this run's own saved-profile path. Nothing else ever
+# finds it: the boot sweep skips a run whose daemon still answers, and a later launch
+# reclaims only its own profile path, which a fresh run root never repeats (#3517). So the
+# run finishes the job itself, through the browser owner's own orphan recovery.
 stop_run_browsers() {
-  local profile rc reason
-  # Where the account this run provisions keeps its saved sign-in. The browser owner
-  # puts it under its state root, named for the user (browser_launch.profile_root
-  # then profile_dir), and provision_e2e_account creates and signs in as 'e2e' - the
-  # path the leaked browsers carried.
-  profile="$STATE_ROOT/browser-profile/e2e"
-  # The roots go in the environment that boot would have used, so the sweep's imports
-  # resolve to this run's disposable state and never to a real install's. A non-zero
-  # exit means it could not look, not that it found nothing, so it is never swallowed.
+  local rc reason
+  # The profile is resolved inside the sweep, from the state root the backend booted with
+  # and not from this script's own path string: /tmp is a symlink to /private/tmp, and the
+  # backend hands Chrome the resolved one. The roots go in the environment that boot would
+  # have used, so the sweep's imports resolve to this run's disposable state and never to a
+  # real install's. A non-zero exit means it could not look, not that it found nothing, so
+  # it is never swallowed.
   rc=0
   reason="$(CORSIA_TEST_MODE=1 CORSIA_WORKSPACE="$WORKSPACE" CORSIA_STATE_DIR="$STATE_ROOT" \
-      "$VENV_PY" "${SCRIPT_DIR}/stop-run-browsers" "$profile" 2>&1 >/dev/null)" || rc=$?
+      "$VENV_PY" "${SCRIPT_DIR}/stop-run-browsers" 2>&1 >/dev/null)" || rc=$?
   if [ "$rc" -ne 0 ]; then
     # One line saying what was not checked, and the run's own result stands.
-    echo "e2e-local: leftover browsers on $profile were not checked (exit $rc): $(printf '%s' "${reason:-no reason given}" | tr '\n' ' ')" >&2
+    echo "e2e-local: ${reason:-leftover browsers under $STATE_ROOT/browser-profile were not checked} (exit $rc)" >&2
   fi
 }
 

@@ -105,6 +105,20 @@ def _profile(state: Path) -> str:
     return f"{state}/browser-profile/e2e"
 
 
+def _load_sweep():
+    """scripts/stop-run-browsers as a module: it has no .py extension by repo convention."""
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+
+    path = REPO_ROOT / "scripts" / "stop-run-browsers"
+    name = "stop_run_browsers"
+    loader = SourceFileLoader(name, str(path))
+    spec = spec_from_loader(name, loader)
+    module = module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
 def _assert_refused(harness: Harness, result: subprocess.CompletedProcess[str]) -> None:
     """A refused run stops before it looks for, or stops, anything on the port."""
     assert result.returncode != 0
@@ -255,7 +269,7 @@ def test_an_accepted_run_stops_a_browser_left_on_its_own_profile(harness: Harnes
     # The browser owner's own orphan recovery, named by this run's saved-profile path and
     # nothing else: not the state root, not a port, not a substring of a command line.
     assert harness.sweep_calls() == [
-        f"python {harness.repo / 'scripts' / 'stop-run-browsers'} {_profile(state)}"
+        f"python {harness.repo / 'scripts' / 'stop-run-browsers'}"
         f" roots=[test=1 workspace={workspace} state={state}]"]
     assert "were not checked" not in _output(result), _output(result)
 
@@ -270,9 +284,9 @@ def test_a_sweep_that_cannot_finish_says_the_browsers_were_not_checked(harness: 
 
     assert PREP_DONE in _output(failed), _output(failed)
     assert failed.stderr.count(
-        f"leftover browsers on {_profile(state)} were not checked") == 1, failed.stderr
+        f"leftover browsers under {state}/browser-profile were not checked") == 1, failed.stderr
     assert harness.sweep_calls() == [
-        f"python {harness.repo / 'scripts' / 'stop-run-browsers'} {_profile(state)}"
+        f"python {harness.repo / 'scripts' / 'stop-run-browsers'}"
         f" roots=[test=1 workspace={workspace} state={state}]"]
     # One line, and the run's own result is what it was without the failed sweep.
     assert failed.stderr.count("were not checked") == 1, failed.stderr
@@ -303,11 +317,66 @@ def test_owned_mode_still_stops_its_own_browser_without_sweeping_a_listener(harn
         )
         assert result.returncode == 0, _output(result)
         assert harness.sweep_calls() == [
-            f"python {harness.repo / 'scripts' / 'stop-run-browsers'} {_profile(state)}"
+            f"python {harness.repo / 'scripts' / 'stop-run-browsers'}"
             f" roots=[test=1 workspace={harness.tmp / 'ws'} state={state}]"]
         assert harness.port_calls() == ""
         with socket.create_connection(("127.0.0.1", port), timeout=2):
             pass
+
+
+def test_the_sweep_resolves_a_symlinked_state_root_as_the_backend_does(harness: Harness):
+    """The leaked browsers carried /private/tmp profiles, so the path Chrome was given is
+    the one to match - not the string the caller typed, which /tmp aliases."""
+    real = harness.tmp / "real" / "state"
+    real.mkdir(parents=True)
+    alias = harness.tmp / "tmpalias"  # stands in for the /tmp -> /private/tmp link
+    alias.symlink_to(harness.tmp / "real", target_is_directory=True)
+
+    result = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "stop-run-browsers")],
+        env={"PATH": os.environ["PATH"], "HOME": str(harness.home),
+             "PYTHONDONTWRITEBYTECODE": "1", "CORSIA_TEST_MODE": "1",
+             "CORSIA_WORKSPACE": str(harness.tmp / "ws"),
+             "CORSIA_STATE_DIR": str(alias / "state")},
+        capture_output=True, text=True, timeout=120,
+    )
+
+    assert result.returncode == 0, _output(result)
+    assert result.stdout == f"checked {real.resolve() / 'browser-profile' / 'e2e'} " \
+                            "for leftover browsers\n", result.stdout
+    assert str(alias) not in result.stdout, result.stdout
+
+
+def test_the_sweep_hands_the_browser_owner_exactly_that_profile(tmp_path: Path, monkeypatch):
+    """close_orphans is the discovery; it is asked for the e2e account's own profile."""
+    sweep = _load_sweep()
+    asked: list[tuple[str, frozenset[int]]] = []
+    monkeypatch.setattr(sweep.browser_launch, "profile_root",
+                        lambda: tmp_path / "state" / "browser-profile")
+    monkeypatch.setattr(sweep, "close_orphans",
+                        lambda profile, owned: asked.append((profile, owned)))
+
+    assert sweep.main(["stop-run-browsers"]) == 0
+    assert asked == [(str(tmp_path / "state" / "browser-profile" / "e2e"), frozenset())]
+
+
+def test_a_sweep_the_owner_refuses_reports_that_profile_once(tmp_path: Path, monkeypatch,
+                                                             capsys):
+    """No silent no-op: the refusal is one line naming the profile, and exit is non-zero."""
+    sweep = _load_sweep()
+
+    def refuse(profile: str, owned: frozenset[int]) -> None:
+        raise RuntimeError("a browser still holds the profile")
+
+    monkeypatch.setattr(sweep.browser_launch, "profile_root",
+                        lambda: tmp_path / "state" / "browser-profile")
+    monkeypatch.setattr(sweep, "close_orphans", refuse)
+
+    assert sweep.main(["stop-run-browsers"]) == 1
+    err = capsys.readouterr().err
+    assert err.count("were not checked") == 1, err
+    assert _profile(tmp_path / "state") in err, err
+    assert "RuntimeError" in err, err
 
 
 def test_owned_mode_prepares_free_port_without_sweeping(harness: Harness):

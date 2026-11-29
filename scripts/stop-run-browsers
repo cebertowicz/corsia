@@ -2,23 +2,31 @@
 """Stop a browser this run started and nobody closed (#3517).
 
 Usage:
-  stop-run-browsers <profile-path>
+  stop-run-browsers
 
-Called by scripts/e2e-local once its backend has stopped. The run's backend is the
-only thing that closes the agents' browser, and it is launched in its own session,
-so a backend that is stopped before or during that close leaves the browser running
-on the run's own saved-profile path.
+Called by scripts/e2e-local once its backend has stopped. The run's backend is the only
+thing that closes the agents' browser, and that browser is launched in its own session, so
+a backend stopped before or during its close leaves Chrome running on the run's own
+saved-profile path.
 
-Discovery and stopping are the ones the product already trusts, reused unchanged:
-host_access.browser_orphan.close_orphans stops only a verified headless Chrome group
-leader on this exact --user-data-dir, already reparented to launchd, running as this
-uid and leading its own process group, and it leaves a visible window open for the
-person. The grace and the escalation belong to processes.stop_orphan_group. Nothing
-here matches on a path prefix, a port or a substring of a command line.
+Three things are deliberately this module's job rather than the shell's:
 
-The profile arrives as an argument and is never interpolated into code. Exit 0 means
-the sweep ran to the end, whether or not anything matched. Any other exit means
-browsers were not checked, with the reason on stderr, so the caller can say so.
+* The profile is asked for from the browser owner, not built from a path string.
+  host_access.browser_launch.profile_root() reads infra.config.STATE_ROOT, which resolves
+  what the run passed in - a /tmp root is really /private/tmp - so this is the exact string
+  the backend handed Chrome. The Nov 28 leaks carried /private/tmp profiles for that reason.
+* Discovery and stopping are the product's own, reused unchanged: browser_orphan
+  .close_orphans stops only a verified headless Chrome group leader on this exact
+  --user-data-dir, reparented to launchd, running as this uid and leading its own process
+  group, and it leaves a visible window open for the person. The grace and the escalation
+  belong to processes.stop_orphan_group. Nothing here matches a path prefix, a port or a
+  substring of a command line.
+* The account whose profile this is is named once: 'e2e', the account
+  scripts/e2e-local's provision_e2e_account creates and signs the browser session as.
+
+Exit 0 means the sweep ran to the end, whether or not anything matched. Any other exit
+means browsers were not checked; the reason goes to stderr as one line, naming the profile
+when it could be resolved.
 """
 from __future__ import annotations
 
@@ -27,19 +35,31 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
+PROFILE_OWNER = "e2e"  # scripts/e2e-local: provision_e2e_account
+
+from host_access import browser_launch  # noqa: E402
 from host_access.browser_orphan import close_orphans  # noqa: E402
 
 
+def run_browsers_profile() -> Path:
+    """The saved-profile path of this instance's e2e account, exactly as the backend sees it."""
+    return browser_launch.profile_root() / PROFILE_OWNER
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or not argv[1].strip():
-        print("usage: stop-run-browsers <profile-path>", file=sys.stderr)
+    if len(argv) != 1:
+        print("usage: stop-run-browsers", file=sys.stderr)
         return 2
-    profile = argv[1]
+    try:
+        profile = run_browsers_profile()
+    except BaseException as exc:  # noqa: BLE001 - the caller must be told it did not look
+        print(f"leftover browsers were not checked: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    print(f"checked {profile} for leftover browsers")
     try:
         # Nothing of this run survives into the sweep, so no pid is owned by it.
-        close_orphans(profile, frozenset())
+        close_orphans(str(profile), frozenset())
     except BaseException as exc:  # noqa: BLE001 - the caller must be told it did not look
-        # Messages here are this project's own diagnostics; no browser state is echoed.
         print(f"leftover browsers on {profile} were not checked: {type(exc).__name__}",
               file=sys.stderr)
         return 1
