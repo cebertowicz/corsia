@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from sqlite3 import Row
 
+from loguru import logger
+
 from automation.managed_process_events import (
     abort_thread_close,
     finish_thread_close,
@@ -135,8 +137,11 @@ async def _stop_then_delete(
             await abort_thread_close(close_token)
             return status
         committed = True
-        await run_in_db(_remove_worker_start_records, records)
         await finish_thread_close(close_token)
+        try:
+            await run_in_db(_remove_worker_start_records, records)
+        except Exception as exc:
+            logger.warning("thread {} start directory cleanup failed: {}", thread_id, exc)
         return status
     except BaseException:
         if not committed:
