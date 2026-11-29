@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 
+from loguru import logger
+
 from infra.database import is_lock_refusal, write_transaction
 from infra.db_async import run_in_db
 from infra.lock_retry import LockRefused, retry_until_committed
@@ -16,8 +18,8 @@ async def settle_failed_batch(batch, error, *, notify=True):
     detail = terminal_error_detail(error) or None
     result = await settle_turn_terminal(batch.turn_id, outcome, detail)
     if notify and outcome == "error" and result is TerminalResult.APPLIED:
-        await notify_failed_child(batch.thread_id, detail, turn_id=batch.turn_id,
-                                  message_ids=tuple(item.message_id for item in batch.items))
+        await offer_failed_child_notice(batch.thread_id, detail, turn_id=batch.turn_id,
+                                        message_ids=tuple(item.message_id for item in batch.items))
 
 
 def _record(thread_id, error, turn_id, message_ids):
@@ -41,6 +43,14 @@ def _record(thread_id, error, turn_id, message_ids):
         if is_lock_refusal(exc):
             return LockRefused(exc)
         raise
+
+
+async def offer_failed_child_notice(thread_id, error, *, turn_id=None, message_ids=()):
+    """Keep a notice failure from changing the settlement it reports."""
+    try:
+        await notify_failed_child(thread_id, error, turn_id=turn_id, message_ids=message_ids)
+    except Exception:
+        logger.exception("Failed child admission notice: thread_id={} turn_id={}", thread_id, turn_id)
 
 
 async def notify_failed_child(thread_id, error, *, turn_id=None, message_ids=()):
