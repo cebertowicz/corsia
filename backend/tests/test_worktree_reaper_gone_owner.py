@@ -5,7 +5,7 @@ a day, uncommitted and unpublished work included, without a salvage copy. A
 temporary worker archived for any reason can come back, so its tree goes after
 a day too, but with its work copied out first. A gone owner's tree with
 nothing uncommitted takes the ordinary clean removal. Unmatched full UUIDs
-are salvaged by the nightly pass; unmatched short names keep ordinary checks.
+are treated as gone in both passes; unmatched short names keep ordinary checks.
 """
 
 from __future__ import annotations

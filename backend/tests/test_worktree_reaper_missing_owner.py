@@ -1,20 +1,23 @@
-"""Nightly removal of worktrees whose full owner ID is no longer in the database."""
+"""Removal of worktrees whose full owner ID is no longer in the database."""
 
 from pathlib import Path
 
+import pytest
+
 from infra import worktree_reaper, worktree_reaper_checks
 from tests.test_worktree_reaper import (  # noqa: F401
-    DAY, FakeProbe, _add, _admin, _age_all, _git, _reasons, _run, isolated, repo,
+    DAY, FakeProbe, _add, _admin, _age_all, _git, _policy, _reasons, _run, isolated, repo,
 )
 from tests.test_worktree_reaper_gone_owner import _unfinished
 
 MISSING = "aaaaaaaa-1111-2222-3333-444455556666"
 
 
-def test_missing_full_id_is_salvaged_after_one_day(repo):
+@pytest.mark.parametrize("mode", ["idle", "pr_terminal"])
+def test_missing_full_id_is_salvaged_after_one_day(repo, mode):
     wt = _unfinished(repo, f"{MISSING}-task")
     _age_all(repo, wt, 2 * DAY)
-    report = _run(repo)
+    report = worktree_reaper.reap(_policy(repo), mode=mode, probe=FakeProbe())
     assert report.removed == 1 and not wt.exists()
     assert len(report.salvaged) == 1
     saved = Path(report.salvaged[0].destination)
@@ -45,12 +48,43 @@ def test_ambiguous_prefix_with_only_purged_owners_keeps_discard_path(repo, monke
     assert report.discarded == [wt.name] and not wt.exists()
 
 
-def test_missing_owner_with_active_turn_is_kept(repo, monkeypatch):
-    wt = _unfinished(repo, f"{MISSING}-task")
+def test_missing_owner_clean_tree_takes_clean_removal(repo):
+    wt = _add(repo, f"{MISSING}-task")
     _age_all(repo, wt, 2 * DAY)
-    monkeypatch.setattr(worktree_reaper_checks, "_load_active_threads", lambda: {MISSING})
-    assert _reasons(_run(repo)) == {f"{MISSING}-task": "thread_active"}
-    assert wt.exists()
+    report = _run(repo)
+    assert report.removed == 1 and not wt.exists()
+    assert report.salvaged == []
+
+
+def test_ambiguous_archived_owners_are_salvaged_in_nightly_pass(repo, monkeypatch):
+    salvage = worktree_reaper_checks.RemovalVerdict.SALVAGE
+    monkeypatch.setattr(worktree_reaper_checks, "_load_thread_lifecycles", lambda: {
+        MISSING: salvage, "aaaaaaaa-2222-2222-3333-444455556666": salvage,
+    })
+    wt = _unfinished(repo, "aaaaaaaa-task")
+    _age_all(repo, wt, 2 * DAY)
+    report = _run(repo)
+    assert report.removed == 1 and not wt.exists()
+    assert [item.name for item in report.salvaged] == [wt.name]
+
+
+def test_archived_owner_with_submodule_has_salvage_verdict_in_nightly_pass(repo, monkeypatch):
+    salvage = worktree_reaper_checks.RemovalVerdict.SALVAGE
+    monkeypatch.setattr(worktree_reaper_checks, "_load_thread_lifecycles", lambda: {MISSING: salvage})
+    wt = _add(repo, f"{MISSING}-task")
+    sha = _git(wt, "rev-parse", "HEAD")
+    _git(wt, "update-index", "--add", "--cacheinfo", f"160000,{sha},module")
+    _age_all(repo, wt, 2 * DAY)
+    verdicts = []
+    original = worktree_reaper.candidate_verdict
+
+    def capture(*args, **kwargs):
+        verdicts.append(original(*args, **kwargs))
+        return "captured"
+
+    monkeypatch.setattr(worktree_reaper, "candidate_verdict", capture)
+    _run(repo)
+    assert verdicts == [salvage]
 
 
 def test_missing_owner_with_open_process_is_kept(repo):

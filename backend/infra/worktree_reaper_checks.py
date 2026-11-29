@@ -94,12 +94,12 @@ class CheckContext:
     _lifecycles_loaded: bool = field(default=False, init=False)
 
     def owner_verdict(
-        self, owner: str | None, *, fresh: bool = False, missing_is_gone: bool = False,
+        self, owner: str | None, *, fresh: bool = False,
     ) -> RemovalVerdict | None:
         """How a gone owner's worktree leaves, or None while any thread it can mean may return.
 
-        A short owner matches by prefix. Only the nightly pass treats an unmatched
-        full UUID as gone; an unreadable table and unmatched short names remain unknown.
+        A short owner matches by prefix. An unmatched full UUID is gone;
+        an unreadable table and unmatched short names remain unknown.
         """
         if owner is None:
             return None
@@ -119,16 +119,15 @@ class CheckContext:
                 full_uuid = str(UUID(owner)) == owner
             except ValueError:
                 full_uuid = False
-            return RemovalVerdict.SALVAGE if missing_is_gone and full_uuid else None
+            return RemovalVerdict.SALVAGE if full_uuid else None
         if all(verdict is RemovalVerdict.DISCARD for verdict in matches):
             return RemovalVerdict.DISCARD
-        if (missing_is_gone and len(matches) != 1) or None in matches:
+        if None in matches:
             return None
         return RemovalVerdict.SALVAGE
 
     def gone_owner_verdict(
         self, candidate: Candidate, idle: float, *, fresh: bool = False,
-        nightly: bool = False,
     ) -> str | RemovalVerdict | None:
         """DISCARD, SALVAGE or CLEAN for an idle worktree of a gone owner; None when the rule does not apply.
 
@@ -137,31 +136,24 @@ class CheckContext:
         nothing uncommitted is CLEAN for any owner: its branch keeps every commit,
         so it takes the ordinary clean removal, re-checked in the quarantine.
         """
-        if not nightly and self.now - idle < SHORT_IDLE_THRESHOLD_SECONDS:
+        if self.now - idle < SHORT_IDLE_THRESHOLD_SECONDS:
             return None
-        verdict = self.owner_verdict(candidate.owner_thread, fresh=fresh, missing_is_gone=nightly)
+        verdict = self.owner_verdict(candidate.owner_thread, fresh=fresh)
         if verdict is None:
             return None
-        if self.now - idle < SHORT_IDLE_THRESHOLD_SECONDS:
-            return "recent" if nightly else None
         newest = newest_tree_mtime(candidate.path)
         if newest is None:
             return "unreadable"
         if self.now - newest < SHORT_IDLE_THRESHOLD_SECONDS:
             return "recent"
         status = _status_reason(self, candidate, False)
-        if status == "status_error" or (nightly and status == "submodule"):
+        if status == "status_error":
             return status
-        missing_owner = nightly and self._lifecycles is not None and not any(
-            thread.startswith(candidate.owner_thread or "") for thread in self._lifecycles
-        )
-        if status is None and not missing_owner:
+        if status is None:
             verdict = RemovalVerdict.CLEAN
         if fresh:
             self.probe.refresh()
-        return (self.probe.skip_reason(candidate.path)
-                or (self.thread_skip_reason(candidate.owner_thread, fresh=fresh) if nightly else None)
-                or verdict)
+        return self.probe.skip_reason(candidate.path) or verdict
 
     def open_pr_branches(self, *, fresh: bool = False) -> set[str] | None:
         """Open-PR head branches, read once per pass; None when unknown.
@@ -276,7 +268,6 @@ def _status_verdict(
 def candidate_verdict(
     ctx: CheckContext, candidate: Candidate, threshold_seconds: float,
     *, merged: bool = False, short_threshold_seconds: float | None = None,
-    nightly: bool = False,
 ) -> str | RemovalVerdict | None:
     """Return a skip reason, salvage verdict, or clean removal verdict.
 
@@ -292,7 +283,7 @@ def candidate_verdict(
         return "git_lock"
     if has_worktree_config(candidate.admin):
         return "worktree_config"
-    gone = ctx.gone_owner_verdict(candidate, candidate.idle_since, nightly=nightly)
+    gone = ctx.gone_owner_verdict(candidate, candidate.idle_since)
     if gone is not None:
         return gone
     if not merged and ctx.is_recent(
@@ -316,7 +307,6 @@ def recheck_before_removal(
     threshold_seconds: float,
     expected_head: str | None = None,
     *, merged: bool = False, short_threshold_seconds: float | None = None,
-    nightly: bool = False,
 ) -> str | RemovalVerdict | None:
     """Repeat every check against live state just before acting.
 
@@ -345,7 +335,7 @@ def recheck_before_removal(
     if has_worktree_config(candidate.admin):
         return "worktree_config"
     idle = idle_since(candidate.path, candidate.admin)
-    gone = ctx.gone_owner_verdict(candidate, idle, fresh=True, nightly=nightly)
+    gone = ctx.gone_owner_verdict(candidate, idle, fresh=True)
     if gone is not None:
         return gone
     if not merged and ctx.is_recent(entry, idle, threshold_seconds, short_threshold_seconds):
