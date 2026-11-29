@@ -77,10 +77,4 @@ def orphan_skip_reason(
     if ctx.now - newest < threshold_seconds:
         return "recent", idle_days
     ctx.probe.refresh()
-    reason = ctx.probe.skip_reason(path)
-    if reason:
-        return reason, idle_days
-    if ctx.owner_verdict(owner_thread(orphan.name), fresh=True, missing_is_gone=True) is RemovalVerdict.SALVAGE:
-        # Git-based salvage cannot preserve a tree without a verified admin directory.
-        return "salvage_unavailable", idle_days
-    return None, idle_days
+    return ctx.probe.skip_reason(path), idle_days

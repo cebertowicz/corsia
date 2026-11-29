@@ -120,10 +120,10 @@ class CheckContext:
             except ValueError:
                 full_uuid = False
             return RemovalVerdict.SALVAGE if missing_is_gone and full_uuid else None
-        if (missing_is_gone and len(matches) != 1) or None in matches:
-            return None
         if all(verdict is RemovalVerdict.DISCARD for verdict in matches):
             return RemovalVerdict.DISCARD
+        if (missing_is_gone and len(matches) != 1) or None in matches:
+            return None
         return RemovalVerdict.SALVAGE
 
     def gone_owner_verdict(

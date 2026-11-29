@@ -34,6 +34,17 @@ def test_missing_short_id_is_not_assumed_gone(repo):
     assert _run(repo).removed == 0 and wt.exists()
 
 
+def test_ambiguous_prefix_with_only_purged_owners_keeps_discard_path(repo, monkeypatch):
+    discard = worktree_reaper_checks.RemovalVerdict.DISCARD
+    monkeypatch.setattr(worktree_reaper_checks, "_load_thread_lifecycles", lambda: {
+        MISSING: discard, "aaaaaaaa-2222-2222-3333-444455556666": discard,
+    })
+    wt = _unfinished(repo, "aaaaaaaa-task")
+    _age_all(repo, wt, 2 * DAY)
+    report = _run(repo)
+    assert report.discarded == [wt.name] and not wt.exists()
+
+
 def test_missing_owner_with_active_turn_is_kept(repo, monkeypatch):
     wt = _unfinished(repo, f"{MISSING}-task")
     _age_all(repo, wt, 2 * DAY)
@@ -64,15 +75,17 @@ def test_worktree_config_cannot_execute_a_filter(repo):
     assert wt.exists()
 
 
-def test_missing_owner_orphan_without_git_is_kept_when_salvage_is_unavailable(repo):
+def test_archived_worker_orphan_without_git_keeps_existing_removal(repo, monkeypatch):
+    monkeypatch.setattr(worktree_reaper_checks, "_load_thread_lifecycles", lambda: {
+        MISSING: worktree_reaper_checks.RemovalVerdict.SALVAGE,
+    })
     wt = repo / ".worktrees" / f"{MISSING}-task"
     wt.mkdir(parents=True)
     (wt / "work.txt").write_text("work")
     from tests.test_worktree_reaper import _age_tree
     _age_tree(wt, 8 * DAY)
     report = _run(repo)
-    assert wt.exists() and report.orphan_removed == 0
-    assert report.skips[0].detail == "salvage_unavailable"
+    assert not wt.exists() and report.orphan_removed == 1
 
 
 def test_budget_reason_is_recorded_when_candidates_are_not_reached(repo):
