@@ -371,7 +371,7 @@ class MigrationResult:
 #: build never inherits the ladder.
 MIGRATIONS: dict[int, MigrationStep] = {}
 
-ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211})
+ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212})
 """From-versions proven to only create tables or indexes, or add nullable columns
 without references, and never branch on data.
 

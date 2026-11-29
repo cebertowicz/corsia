@@ -61,6 +61,12 @@ _PINNED_BODIES = {
     def step(conn):
         conn.execute(ACTIVITY_DRAFT_ACK_SCHEMA_SQL)
     ''',
+    212: '''
+    def step(conn):
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(saved_login_fill_audit)")]
+        if columns and "item" not in columns:
+            conn.execute(ITEM_COLUMN_DDL)
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
@@ -207,6 +213,8 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
     for version, expected in _PINNED_BODIES.items():
         assert _body_ast(inspect.getsource(MIGRATIONS[version])) == _body_ast(expected)
     from infra.activity_draft_ack_schema import ACTIVITY_DRAFT_ACK_SCHEMA_SQL
+    from infra.migration_212_to_213_saved_item_fill_audit import ITEM_COLUMN_DDL
+    assert ITEM_COLUMN_DDL == "ALTER TABLE saved_login_fill_audit ADD COLUMN item TEXT"
     from infra.migration_210_to_211_queue_read_indexes import (
         ATTENTION_STATE_INDEX_SQL, USER_OPEN_TASK_INDEX_SQL,
     )
@@ -235,6 +243,7 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             CREATE TABLE plan_nodes (plan_id TEXT, assignee TEXT, kind TEXT, state TEXT, archived_at TEXT);
             CREATE TABLE artifact_identities (metadata TEXT, state TEXT);
             CREATE TABLE action_drafts (id TEXT PRIMARY KEY);
+            CREATE TABLE saved_login_fill_audit (login_id TEXT NOT NULL);
         """)
         for version in _PINNED_BODIES:
             events = []
@@ -246,4 +255,6 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             assert events
             assert all(_allowed(*event) or (
                 version == 209 and event[:3] == (sqlite3.SQLITE_ALTER_TABLE, 'main', 'plans')
+            ) or (
+                version == 212 and event[:3] == (sqlite3.SQLITE_ALTER_TABLE, 'main', 'saved_login_fill_audit')
             ) for event in events), events
