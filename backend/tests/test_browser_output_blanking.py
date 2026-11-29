@@ -166,9 +166,9 @@ def test_escape_between_saved_values_is_preserved_and_both_are_hidden():
     assert blanking.blank("hunter22pass%2520hunter22pass", ["hunter22pass"]) == "[hidden]%2520[hidden]"
 
 
-def test_encoded_prefix_of_saved_value_is_hidden_with_the_value():
-    assert blanking.blank("q=%2F0", ["/0"]) == "q=[hidden]"
-    assert blanking.blank("q=%20a%20b", [" a b"]) == "q=[hidden]"
+def test_encoded_forms_of_values_at_most_four_characters_are_not_hidden():
+    assert blanking.blank("q=%2F0", ["/0"]) == "q=%2F0"
+    assert blanking.blank("q=%20a%20b", [" a b"]) == "q=%20a%20b"
 
 
 @contextmanager
@@ -318,7 +318,8 @@ def test_each_whitespace_form_a_snapshot_shows_is_blanked(form, in_json):
 
 
 def test_punctuation_and_whitespace_values_keep_only_alphanumeric_derived_forms():
-    assert blanking.blank("one two + three   four", ["   "]) == "one two + three[hidden]four"
+    # Values of four characters or fewer are not matched across output.
+    assert blanking.blank("one two + three   four", ["   "]) == "one two + three   four"
     assert blanking.blank("before !@#$%^&* after", ["!@#$%^&*"]) == "before [hidden] after"
     assert blanking.blank("q=a+b+c+d", ["a b c d"]) == "q=[hidden]"
     assert "!" not in blanking.encodings("!!!")
@@ -502,8 +503,8 @@ def test_card_and_account_groupings(value, written):
 
 
 @pytest.mark.parametrize("written", ["١٢٣", "%D9%A1%20%D9%A2%D9%A3", r"\u0661-\u0662\u0663"])
-def test_encoded_unicode_digit_groupings(written):
-    assert blanking.blank(f"({written})", ["١-٢٣"]) == "([hidden])"
+def test_encoded_unicode_groupings_of_short_values_are_not_hidden(written):
+    assert blanking.blank(f"({written})", ["١-٢٣"]) == f"({written})"
 
 
 @pytest.mark.parametrize("text,expected", [
@@ -520,8 +521,8 @@ def test_number_boundaries_allow_letters_but_not_digits(text, expected):
 @pytest.mark.parametrize("text,values", [
     ("4111-1111-1111-1111", ["4111", "4111 1111 1111 1111"]),
     ("4111abcd", ["4111", "4111abcd"]),
-    ("!abc!", ["!abc", "abc!"]),
-    ("!a!!b!", ["!a!", "!b!"]),
+    ("!abcde!", ["!abcde", "abcde!"]),
+    ("!abcd!!efgh!", ["!abcd!", "!efgh!"]),
 ])
 def test_overlapping_and_touching_values_are_hidden_together(text, values):
     assert blanking.blank(text, values) == "[hidden]"
@@ -539,43 +540,43 @@ def test_short_value_option_skips_all_output_forms():
 
 
 def test_snapshot_ref_attribute_only_is_exempt():
-    text = ('- button "Save" [ref=e123] [disabled]\n'
-            '- link "x [ref=e123]" [ref=e8]\n'
-            '- link "x [ref=e123]"\n'
-            '- text: [ref=e123]\n'
-            '- textbox [ref=e7]: [ref=e123]\n'
-            '- button [ref=e123] trailing')
-    assert blanking.blank(text, ["123"], snapshot=True) == (
-        '- button "Save" [ref=e123] [disabled]\n'
+    text = ('- button "Save" [ref=e12345] [disabled]\n'
+            '- link "x [ref=e12345]" [ref=e8]\n'
+            '- link "x [ref=e12345]"\n'
+            '- text: [ref=e12345]\n'
+            '- textbox [ref=e7]: [ref=e12345]\n'
+            '- button [ref=e12345] trailing')
+    assert blanking.blank(text, ["12345"], snapshot=True) == (
+        '- button "Save" [ref=e12345] [disabled]\n'
         '- link "x [ref=e[hidden]]" [ref=e8]\n'
         '- link "x [ref=e[hidden]]"\n'
         '- text: [ref=e[hidden]]\n'
         '- textbox [ref=e7]: [ref=e[hidden]]\n'
         '- button [ref=e[hidden]] trailing')
-    assert blanking.blank('- button [ref=e123]', ["123"]) == '- button [ref=e[hidden]]'
+    assert blanking.blank('- button [ref=e12345]', ["12345"]) == '- button [ref=e[hidden]]'
 
 
 @pytest.mark.asyncio
 async def test_snapshot_ref_exemption_is_only_used_for_snapshot_commands(monkeypatch):
     monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
-    monkeypatch.setattr(blanking, "_saved_values", lambda: frozenset({"123"}))
+    monkeypatch.setattr(blanking, "_saved_values", lambda: frozenset({"12345"}))
     async def run_browser(*_args, **_kwargs):
-        return '- link "x [ref=e123]" [ref=e123]'
+        return '- link "x [ref=e12345]" [ref=e12345]'
     monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
-    assert await browser_runtime._run_owned(["snapshot"], thread_id="t") == '- link "x [ref=e[hidden]]" [ref=e123]'
+    assert await browser_runtime._run_owned(["snapshot"], thread_id="t") == '- link "x [ref=e[hidden]]" [ref=e12345]'
     assert await browser_runtime._run_owned(["get", "text"], thread_id="t") == '- link "x [ref=e[hidden]]" [ref=e[hidden]]'
 
 
 def test_token_boundaries_and_non_alphanumeric_edges():
-    assert blanking.blank("a1 xa1 a1x éa1 a1٣ _a1_ !a1!", ["a1"]) == (
-        "[hidden] xa1 a1x éa1 a1٣ _[hidden]_ ![hidden]!")
-    assert blanking.blank("x!a1!y", ["!a1!"]) == "x[hidden]y"
+    assert blanking.blank("abc12 xabc12 abc12x éabc12 abc12٣ _abc12_ !abc12!", ["abc12"]) == (
+        "[hidden] xabc12 abc12x éabc12 abc12٣ _[hidden]_ ![hidden]!")
+    assert blanking.blank("x!abc!y", ["!abc!"]) == "x[hidden]y"
     assert blanking.blank("1234567890 6789", ["123-45-6789"]) == "1234567890 6789"
 
 
 @pytest.mark.parametrize("value,written", [("a~b", "a%7Eb"), ("a\"b", r'a\"b'), ("a&b", "a&amp;b")])
-def test_short_encoded_values(value, written):
-    assert blanking.blank(f"({written})", [value]) == "([hidden])"
+def test_encoded_forms_of_short_values_are_not_hidden(value, written):
+    assert blanking.blank(f"({written})", [value]) == f"({written})"
 
 
 @pytest.mark.parametrize("base,value,written", [
@@ -589,14 +590,18 @@ def test_short_encoded_values(value, written):
     ("https://example.com/a#", "abcdef`gh", "abcdef%60gh"),
 ])
 def test_short_and_long_browser_url_forms(base, value, written):
-    assert blanking.blank(f"{base}{written}", [value]) == f"{base}[hidden]"
+    # The rule uses the original saved value's length, including for encoded forms.
+    expected = written if len(value) <= 4 else "[hidden]"
+    assert blanking.blank(f"{base}{written}", [value]) == f"{base}{expected}"
 
 
 @pytest.mark.parametrize("value,written", [("abc ", "abc"), ("abcdefgh ", "abcdefgh"),
                                            (" abc", "%20abc"), (" abcdefgh", "%20abcdefgh"),
                                            ("a b ", "a%20b")])
 def test_url_ending_with_a_value_whose_edge_space_is_serialized_or_trimmed(value, written):
-    assert blanking.blank(f"https://example.com/{written}", [value]) == "https://example.com/[hidden]"
+    # Short saved values are not matched, even when their serialized form is longer.
+    expected = written if len(value) <= 4 else "[hidden]"
+    assert blanking.blank(f"https://example.com/{written}", [value]) == f"https://example.com/{expected}"
 
 
 def test_blanking_large_page_with_many_values_is_fast():
