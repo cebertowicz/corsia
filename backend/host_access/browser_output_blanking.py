@@ -177,10 +177,10 @@ def blank(text: str, values: Iterable[str], *, snapshot: bool = False) -> str:
                     numbers[edge[0].isdigit()].add((len(digits), pattern + suffix))
     spans = []
     for entries, numeric in ((patterns, False), (numbers, True)):
-        for bounded, forms in entries.items():
-            if not forms:
+        for bounded, candidates in entries.items():
+            if not candidates:
                 continue
-            alternatives = "|".join(pattern for _, pattern in sorted(forms, reverse=True))
+            alternatives = "|".join(pattern for _, pattern in sorted(candidates, reverse=True))
             compiled = re.compile(rf"(?:{alternatives})")
             position = 0
             while match := compiled.search(text, position):
@@ -207,13 +207,14 @@ def blank(text: str, values: Iterable[str], *, snapshot: bool = False) -> str:
             spans = remaining
     if not spans:
         return text
-    merged = []
+    merged: list[tuple[int, int]] = []
     for start, end in sorted(spans):
         if merged and start <= merged[-1][1]:
             merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
         else:
             merged.append((start, end))
-    parts, end = [], 0
+    parts: list[str] = []
+    end = 0
     for start, stop in merged:
         parts.extend((text[end:start], BLANK))
         end = stop
