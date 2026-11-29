@@ -56,6 +56,13 @@ class RunBudget:
     def exhausted(self) -> bool:
         return self.removals_left <= 0 or time.monotonic() >= self.deadline
 
+    def reason(self) -> str | None:
+        if self.removals_left <= 0:
+            return "removals"
+        if time.monotonic() >= self.deadline:
+            return "deadline"
+        return None
+
 
 @dataclass
 class Skip:
@@ -88,6 +95,8 @@ class RepoReport:
     quarantine_entries: list[str] = field(default_factory=list)
     error: str | None = None
     skips: list[Skip] = field(default_factory=list)
+    elapsed: float = 0.0
+    budget_reason: str | None = None
 
     def skip(self, name: str, owner: str | None, reason: str,
              idle_days: float | None = None, detail: str | None = None) -> None:
@@ -138,16 +147,18 @@ def emit_report(report: RepoReport) -> None:
         "skipped": items,
         "skipped_truncated": max(len(report.skips) - METRIC_ITEM_CAP, 0),
     })
-    if report.error or report.remaining_count > REMAINING_WARNING or entries:
+    if report.error or report.remaining_count > REMAINING_WARNING or entries or report.budget_reason:
+        budget = f" budget={report.budget_reason}" if report.budget_reason else ""
         logger.warning(
-            "worktree_reaper: {} error={} remaining={} quarantine_entries={} skips={}",
+            "worktree_reaper: {} error={} remaining={} quarantine_entries={} skips={} removed={} orphan_removed={} elapsed={:.1f}{}",
             report.repo, report.error, report.remaining_count, len(entries), counts,
+            report.removed, report.orphan_removed, report.elapsed, budget,
         )
 
 
 def _remove_candidate(
     repo: Path, report: RepoReport, ctx: CheckContext, candidate: Candidate,
-    idle_days: float, expected_head: str | None, merged: bool,
+    idle_days: float, expected_head: str | None, merged: bool, nightly: bool,
 ) -> bool:
     """Recheck and remove one candidate under the repo lock; False on repo_busy."""
     owner = candidate.owner_thread
@@ -156,7 +167,7 @@ def _remove_candidate(
         with repo_lock(repo):
             verdict = recheck_before_removal(
                 ctx, candidate, IDLE_THRESHOLD_SECONDS, expected_head, merged=merged,
-                short_threshold_seconds=SHORT_IDLE_THRESHOLD_SECONDS,
+                short_threshold_seconds=SHORT_IDLE_THRESHOLD_SECONDS, nightly=nightly,
             )
             def clear(quarantined: Path) -> str | None:
                 if verdict is RemovalVerdict.DISCARD:  # the owner is purged; nothing is copied out
@@ -274,7 +285,7 @@ def _walk_candidates(
         expected_head = pr_sha if mode == "pr_terminal" else deferred.get(str(candidate.path))
         verdict = candidate_verdict(
             ctx, candidate, IDLE_THRESHOLD_SECONDS, merged=merged,
-            short_threshold_seconds=SHORT_IDLE_THRESHOLD_SECONDS,
+            short_threshold_seconds=SHORT_IDLE_THRESHOLD_SECONDS, nightly=mode == "idle",
         )
         if isinstance(verdict, str) and mode == "pr_terminal" and head is not None:
             # Blocked at merge time (a live process, a Git lock, uncommitted
@@ -287,7 +298,7 @@ def _walk_candidates(
             queue.append(_Queued(candidate, idle_days, expected_head, merged))
             continue
         removed_before = report.removed
-        if not _remove_candidate(repo, report, ctx, candidate, idle_days, expected_head, merged):
+        if not _remove_candidate(repo, report, ctx, candidate, idle_days, expected_head, merged, mode == "idle"):
             _skip_unchecked(report, unchecked, ctx.now, "repo_busy")
             return queue, True
         budget.removals_left -= report.removed - removed_before
@@ -297,6 +308,7 @@ def _walk_candidates(
 
 def _drain_salvage_queue(
     repo: Path, report: RepoReport, ctx: CheckContext, budget: RunBudget, queue: list[_Queued],
+    nightly: bool,
 ) -> None:
     """Spend what is left of the budget on the candidates that need a copy-out.
 
@@ -311,7 +323,7 @@ def _drain_salvage_queue(
         removed_before = report.removed
         if not _remove_candidate(
             repo, report, ctx, queued.candidate, queued.idle_days,
-            queued.expected_head, queued.merged,
+            queued.expected_head, queued.merged, nightly,
         ):
             _skip_queued(report, queue[index + 1:], "repo_busy")
             return
@@ -334,11 +346,13 @@ def reap(
     HEAD must still be contained in at removal time. The idle pass also
     sweeps quarantine and orphans. Every report lists what is still quarantined.
     """
+    started = time.monotonic()
     repo = policy.path.resolve(strict=False)
     report = RepoReport(repo=str(repo), trigger=mode)
     budget = budget or RunBudget()
     if (repo / ".git").is_symlink() or not (repo / ".git").is_dir():
         report.skip(repo.name, None, "repo_layout")
+        report.elapsed = time.monotonic() - started
         return report
     ctx = CheckContext(repo, probe or ProcessProbe(), time.time(), generated_trees(repo))
     found, orphans, _registrations = scan_repo(repo)
@@ -354,10 +368,13 @@ def reap(
     if halted:  # the repository lock is held elsewhere; nothing else can be removed
         _skip_queued(report, salvage_queue, "repo_busy")
     else:
-        _drain_salvage_queue(repo, report, ctx, budget, salvage_queue)
+        _drain_salvage_queue(repo, report, ctx, budget, salvage_queue, mode == "idle")
     if mode == "idle":
         _reap_orphans(repo, report, ctx, orphans, budget)
     report.quarantine_entries = quarantine_entries(repo)
+    report.elapsed = time.monotonic() - started
+    if any(item.reason == "cap_reached" or item.detail == "cap_reached" for item in report.skips):
+        report.budget_reason = budget.reason()
     return report
 
 
