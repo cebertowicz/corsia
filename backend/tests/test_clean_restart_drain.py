@@ -759,6 +759,7 @@ async def test_startup_claims_fifo_before_release_and_drives_after_release(
         "adopt_restart",
         "materialize_wakes",
         "recover_turns",
+        "materialize_wakes",
         "release_ingress",
         "drive_settlement",
         "drive_batch",

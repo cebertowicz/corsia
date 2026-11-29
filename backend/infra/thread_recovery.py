@@ -60,6 +60,20 @@ def recover_threads(
             turn_id = str(row["id"])
             if str(row["boot_epoch"]) == boot_epoch:
                 continue
+            # Check before settlement can release or reassign the Turn's inputs.
+            recovery_input = connection.execute(
+                "SELECT 1 FROM messages WHERE active_turn_id=? "
+                "AND json_valid(metadata) AND json_extract(metadata,'$.kind')='restart_recovery' LIMIT 1",
+                (turn_id,),
+            ).fetchone()
+            registered = connection.execute(
+                "SELECT 1 FROM restart_wake_registrations WHERE turn_id=? LIMIT 1",
+                (turn_id,),
+            ).fetchone()
+            if recovery_input is None and registered is None:
+                from automation.restart_wakes import register_hard_recovery
+
+                register_hard_recovery(str(row["thread_id"]), turn_id, db=connection)
             ambiguous_stale_writes(
                 connection, turn_id, error="backend restarted after provider dispatch",
             )

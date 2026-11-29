@@ -129,7 +129,7 @@ async def test_restart_ended_worker_turn_wakes_its_parent(delegation, driven):
     # The Turn is terminal, so no later pass ends or records it again.
     again = await asyncio.to_thread(
         recover_threads, boot_epoch="boot-3", recovered_at="t9",
-        successor_id=lambda _thread_id: "unused",
+        successor_id=lambda thread_id: f"next-{thread_id}",
     )
     assert again.ended_turns == ()
     assert len(wakes(delegation)) == 1

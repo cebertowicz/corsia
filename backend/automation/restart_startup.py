@@ -205,11 +205,15 @@ async def reconcile_startup_continuity(logger) -> tuple[object, tuple[str, ...],
         recovered_at=utc_now_iso(),
         successor_id=lambda _thread_id: str(uuid.uuid4()),
     )
+    # Dead Turns registered during recovery need their notice on this boot too.
+    # The earlier pass still puts pre-existing hard-cap notices into the FIFO
+    # before dead Turns are settled and their successor inputs are claimed.
+    recovered_wake_threads = await run_in_db(materialize_pending_registrations)
     pending_switches = await run_in_db(_pending_switch_threads)
     writer_line_threads = await run_in_db(recover_line)
     rolled_back_operation = await run_in_db(_complete_restart_operation)
     return recovered, tuple(
-        dict.fromkeys((*wake_threads, *process_threads, *pending_switches, *writer_line_threads))
+        dict.fromkeys((*wake_threads, *recovered_wake_threads, *process_threads, *pending_switches, *writer_line_threads))
     ), rolled_back_operation
 
 
