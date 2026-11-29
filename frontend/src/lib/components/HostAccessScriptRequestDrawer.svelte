@@ -119,14 +119,14 @@
 	}
 	:global(.pending-drawer .decision-body p.file-path) { overflow-wrap: normal; }
 	.trigger-group { margin-top: var(--space-3); }
-	.section-label + .trigger-group { margin-top: 5px; }
+	.section-label + .trigger-group { margin-top: var(--space-1); }
 	.trigger-group strong { color: var(--text-primary); font-size: var(--text-body); font-weight: var(--fw-semibold); }
 	.trigger-writer { margin-top: var(--space-3); }
 	.trigger-group strong + .trigger-writer { margin-top: var(--space-1); }
 	:global(.pending-drawer .decision-body p.trigger-caption) { margin: 0; color: var(--text-primary); }
 	:global(.pending-drawer .decision-body p.named-chat) { display: flex; min-width: 0; white-space: nowrap; }
 	.chat-name { min-width: 0; white-space: pre; }
-	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; user-select: none; }
+	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; user-select: none; }
 	.trigger-test { color: var(--text-secondary); }
 	.trigger-test { margin-left: var(--space-3); padding-left: var(--space-3); text-indent: calc(-1 * var(--space-3)); }
 	.rules {
