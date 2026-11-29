@@ -31,7 +31,7 @@ own state + timestamp and every effect is idempotent, re-running is safe.
 
 from __future__ import annotations
 
-import shutil
+import shutil  # noqa: F401 - retained for existing lifecycle test patches
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -60,7 +60,7 @@ from core.thread_lifecycle_workers import (  # noqa: F401 - this module is the o
     archive_settled_worker, archive_stopped_worker,
     reactivate_retired_worker,
 )
-from core.thread_lifecycle_paths import thread_dir as _thread_dir
+from core.thread_lifecycle_paths import remove_tree as _remove_tree, thread_dir as _thread_dir
 from core.thread_lifecycle_plans import (
     announce_lifecycle as _announce_lifecycle,
     wake_parent_of_ended_child as _wake_parent_of_ended_child,
@@ -133,18 +133,6 @@ def _row_get(row, key, default=None):
 
 
 # --- physical effects -------------------------------------------------------
-
-def _remove_tree(path: Path) -> None:
-    """Remove a purged tree or report the retained bytes without reopening it."""
-    if not path.exists() and not path.is_symlink():
-        return
-    try:
-        shutil.rmtree(path)
-    except FileNotFoundError:
-        pass  # Another remover reaching the same outcome is still success.
-    if path.exists() or path.is_symlink():
-        raise OSError(f"failed to remove lifecycle path: {path}")
-
 
 # --- transitions ------------------------------------------------------------
 
@@ -308,6 +296,7 @@ def _evaluate_thread(
         archived_reason = None
         report.reactivated.append(sid)
 
+    # active -> dormant (idle >= threshold). State only; nothing physical.
     if state == "active" and idle_days >= cfg.dormant_after_days:
         _set_dormant(db, sid, now)
         dormant_at = now
@@ -365,9 +354,10 @@ def _evaluate_candidate(
             state = _evaluate_thread(db, row, now, cfg, report)
 
     if state == "purged":
-        from automation.worker_inputs import remove_empty_start_dirs, worker_start_dirs
+        from core.thread_lifecycle_paths import remove_worker_start_dirs
         from registry import service as registry_service
-        remove_empty_start_dirs(worker_start_dirs(db, sid))
+
+        remove_worker_start_dirs(db, sid)
         thread_root = _thread_dir(db, sid, _row_get(row, "project_id"), workspace)
         if thread_root is None:
             return

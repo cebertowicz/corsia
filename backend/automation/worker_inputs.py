@@ -13,6 +13,7 @@ staging folder refuses the start with :class:`StartRefused`, whose text the owne
 
 from __future__ import annotations
 
+import errno
 import json
 import shutil
 import sqlite3
@@ -51,25 +52,40 @@ def remove_start_dir(root: Path, decision_id: int) -> None:
     shutil.rmtree(start_dir(root, decision_id), ignore_errors=True)
 
 
-def worker_start_dirs(db: sqlite3.Connection, worker: str) -> list[Path]:
-    """Find this child's stored start paths under its parent's workers directory."""
-    from infra.thread_confinement import ConfinementRecordDamaged, read_dirs
-
-    row = db.execute(
-        "SELECT parent.id, parent.project_id FROM threads child "
-        "JOIN threads parent ON parent.id=child.spawned_by WHERE child.id=?", (worker,),
+def worker_start_record(db: sqlite3.Connection, worker: str):
+    """Read the raw parent and confinement fields without resolving paths."""
+    return db.execute(
+        "SELECT child.id, parent.id, parent.project_id, child.confinement, child.confined_read_dirs "
+        "FROM threads child JOIN threads parent ON parent.id=child.spawned_by WHERE child.id=?", (worker,),
     ).fetchone()
-    if row is None:
-        return []
+
+
+def worker_start_dirs_from_record(db: sqlite3.Connection, row) -> list[Path]:
+    """Resolve a saved worker record after its deletion transaction commits."""
+    from infra.thread_confinement import ConfinementRecordDamaged, parse
+    from loguru import logger
     from subagents.cc_runtime_helpers import CCWorkingDirMissing
 
+    worker, owner, project_id, mode, raw_dirs = row
     try:
-        dirs = read_dirs(worker, db) or ()
+        dirs = parse(mode, raw_dirs) or ()
         if not dirs:
             return []
-        folder = owner_root(row[0], row[1], db) / "workers"
-    except (ConfinementRecordDamaged, CCWorkingDirMissing):
+        folder = owner_root(owner, project_id, db) / "workers"
+    except (ConfinementRecordDamaged, CCWorkingDirMissing) as error:
+        logger.warning("worker {} start directories unavailable: {}", worker, error)
         return []
+    return matching_start_dirs(folder, dirs)
+
+
+def worker_start_dirs(db: sqlite3.Connection, worker: str) -> list[Path]:
+    """Find this child's stored start paths under its parent's workers directory."""
+    row = worker_start_record(db, worker)
+    return worker_start_dirs_from_record(db, row) if row is not None else []
+
+
+def matching_start_dirs(folder: Path, dirs: tuple[str, ...]) -> list[Path]:
+    """Select only direct decimal-named children of the owner's workers folder."""
     return [path for raw in dirs if (path := Path(raw)).parent == folder and path.name.isdecimal()]
 
 
@@ -81,7 +97,10 @@ def remove_empty_start_dirs(paths: list[Path]) -> None:
         try:
             path.rmdir()
         except OSError as error:
-            logger.debug("worker start directory not removed: {}", error)
+            if error.errno in (errno.ENOENT, errno.ENOTEMPTY):
+                logger.debug("worker start directory not removed: {}", error)
+            else:
+                logger.warning("worker start directory {} not removed: {}", path, error)
 
 
 def remove_staging_dir(root: Path, value: Any) -> None:

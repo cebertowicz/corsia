@@ -165,7 +165,12 @@ async def test_deleting_worker_removes_only_empty_start_dirs(stopped, tmp_path, 
     for path in (empty, full, outside):
         path.mkdir(parents=True)
     (full / "data").write_text("keep")
-    monkeypatch.setattr(worker_inputs, "owner_root", lambda *_: tmp_path)
+    def root_after_commit(owner, project_id, db):
+        assert not db.in_transaction
+        assert db.execute("SELECT 1 FROM threads WHERE id='worker'").fetchone() is None
+        return tmp_path
+
+    monkeypatch.setattr(worker_inputs, "owner_root", root_after_commit)
     db = get_db()
     try:
         record(db, "worker", "untrusted", tuple(map(str, (empty, full, missing, outside))))
