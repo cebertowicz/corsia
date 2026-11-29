@@ -20,6 +20,7 @@ from loguru import logger
 from infra.product_events import emit_product_event
 from infra.project_repo_policy import RepoPolicy, list_registered_repo_policies
 from infra.repo_flock import RepoBusyError, repo_lock
+from infra.worktree_reaper_budget import RunBudget
 from infra.worktree_reaper_checks import (
     SHORT_IDLE_THRESHOLD_SECONDS,
     CheckContext,
@@ -37,24 +38,9 @@ from infra.worktree_reaper_store import forget_pr_terminal, pr_terminal_heads, r
 
 # No reading yet: needs how long worktrees sit idle before their owner returns to them.
 IDLE_THRESHOLD_SECONDS = 7 * 86400
-MAX_REMOVALS_PER_RUN = 100
-# RUN_BUDGET_SECONDS: hang guard, not a speed reading; expiry skips the rest as cap_reached for next pass.
-# METRIC_ITEM_CAP's counts are recorded in each worktree_reaper.run_completed event (skip_counts,
-# skipped_truncated, salvaged, quarantine_entry_count, remaining_count) but have not been read.
-RUN_BUDGET_SECONDS = 600.0
+# Metric item counts and truncation are recorded in each run_completed event.
 METRIC_ITEM_CAP = 50
 REMAINING_WARNING = 50
-
-
-@dataclass
-class RunBudget:
-    """Per-run caps shared by every repository in one trigger."""
-
-    removals_left: int = MAX_REMOVALS_PER_RUN
-    deadline: float = field(default_factory=lambda: time.monotonic() + RUN_BUDGET_SECONDS)
-
-    def exhausted(self) -> bool:
-        return self.removals_left <= 0 or time.monotonic() >= self.deadline
 
 
 @dataclass
@@ -88,6 +74,8 @@ class RepoReport:
     quarantine_entries: list[str] = field(default_factory=list)
     error: str | None = None
     skips: list[Skip] = field(default_factory=list)
+    elapsed: float = 0.0
+    budget_reason: str | None = None
 
     def skip(self, name: str, owner: str | None, reason: str,
              idle_days: float | None = None, detail: str | None = None) -> None:
@@ -138,10 +126,12 @@ def emit_report(report: RepoReport) -> None:
         "skipped": items,
         "skipped_truncated": max(len(report.skips) - METRIC_ITEM_CAP, 0),
     })
-    if report.error or report.remaining_count > REMAINING_WARNING or entries:
+    if report.error or report.remaining_count > REMAINING_WARNING or entries or report.budget_reason:
+        budget = f" budget={report.budget_reason}" if report.budget_reason else ""
         logger.warning(
-            "worktree_reaper: {} error={} remaining={} quarantine_entries={} skips={}",
+            "worktree_reaper: {} error={} remaining={} quarantine_entries={} skips={} removed={} orphan_removed={} elapsed={:.1f}{}",
             report.repo, report.error, report.remaining_count, len(entries), counts,
+            report.removed, report.orphan_removed, report.elapsed, budget,
         )
 
 
@@ -334,11 +324,13 @@ def reap(
     HEAD must still be contained in at removal time. The idle pass also
     sweeps quarantine and orphans. Every report lists what is still quarantined.
     """
+    started = time.monotonic()
     repo = policy.path.resolve(strict=False)
     report = RepoReport(repo=str(repo), trigger=mode)
     budget = budget or RunBudget()
     if (repo / ".git").is_symlink() or not (repo / ".git").is_dir():
         report.skip(repo.name, None, "repo_layout")
+        report.elapsed = time.monotonic() - started
         return report
     ctx = CheckContext(repo, probe or ProcessProbe(), time.time(), generated_trees(repo))
     found, orphans, _registrations = scan_repo(repo)
@@ -358,6 +350,9 @@ def reap(
     if mode == "idle":
         _reap_orphans(repo, report, ctx, orphans, budget)
     report.quarantine_entries = quarantine_entries(repo)
+    report.elapsed = time.monotonic() - started
+    if any(item.reason == "cap_reached" or item.detail == "cap_reached" for item in report.skips):
+        report.budget_reason = budget.reason()
     return report
 
 
