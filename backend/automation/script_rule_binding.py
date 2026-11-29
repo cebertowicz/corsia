@@ -19,11 +19,11 @@ import json
 import sqlite3
 from collections.abc import Iterable
 
-from events.connectors import readable
+from events.connectors import readable_many
 
 _COLUMNS = 'id, kind, scope, connector, event_type, "match", action, "to", created_by, script_id'
 #: The name of the chat that wrote the rule, for the panel only; never part of the fingerprint.
-_WRITER = ", (SELECT title FROM threads WHERE threads.id=event_rules.created_by)"
+_WRITER = ", writer.title"
 #: Each schedule's ``((rule_id, fingerprint), shown)`` pairs; ``shown`` is None unless the panel asked for it.
 _Read = dict[str, list[tuple[tuple[str, str], dict | None]]]
 
@@ -40,7 +40,7 @@ def bindings_for(schedule_ids: Iterable[str], db: sqlite3.Connection) -> dict[st
 
 def panel_rules(schedule_ids: Iterable[str], db: sqlite3.Connection) -> _Read:
     """Each schedule's bindings as :func:`bindings_for` reads them, each with what the panel shows of the rule:
-    its connector, event type, match tests and the name of the chat that wrote it. The same one query."""
+    its connector, event type, match tests and the name of the chat that wrote it. Sources batch their label reads."""
     return _read(schedule_ids, db, _WRITER)
 
 
@@ -49,16 +49,20 @@ def _read(schedule_ids: Iterable[str], db: sqlite3.Connection, extra: str) -> _R
     found: _Read = {schedule_id: [] for schedule_id in ids}
     if not ids:
         return found
+    columns = ', '.join(f'event_rules.{column.strip()}' for column in _COLUMNS.split(',')) if extra else _COLUMNS
+    join = ' LEFT JOIN threads AS writer ON writer.id=event_rules.created_by' if extra else ''
     rows = db.execute(
-        f"SELECT {_COLUMNS}{extra} FROM event_rules WHERE action='run_script' AND enabled=1 "
-        f"AND script_id IN ({','.join('?' * len(ids))}) ORDER BY id",
+        f"SELECT {columns}{extra} FROM event_rules{join} WHERE action='run_script' AND enabled=1 "
+        f"AND script_id IN ({','.join('?' * len(ids))}) ORDER BY event_rules.id",
         ids,
     ).fetchall()
-    for row in rows:
+    tests_by_row = [_tests(row[5]) for row in rows] if extra else []
+    labels = readable_many([(row[3], row[4], (test['field'] for test in tests), _values(tests))
+                            for row, tests in zip(rows, tests_by_row)], db) if extra else []
+    for index, row in enumerate(rows):
         stored = tuple(row)[:10]
-        tests = _tests(stored[5]) if extra else []
-        shown = {"connector": stored[3], "event_type": stored[4], "match": tests, "written_by": tuple(row)[10],
-                 **readable(stored[3], stored[4], (test["field"] for test in tests), _values(tests), db)} if extra else None
+        shown = {"connector": stored[3], "event_type": stored[4], "match": tests_by_row[index],
+                 "written_by": tuple(row)[10], **labels[index]} if extra else None
         found[stored[9]].append(((stored[0], _fingerprint(stored)), shown))
     return found
 

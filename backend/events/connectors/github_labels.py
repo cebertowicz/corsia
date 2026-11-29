@@ -6,6 +6,7 @@ Declared data for the GitHub manifest's ``label``, ``event_labels``, ``fact_labe
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 #: GitHub's ``author_association`` codes in words, after GitHub's own definitions (CommentAuthorAssociation in its
@@ -22,8 +23,10 @@ ROLES = {
 }
 
 
-def _role(value: Any, _db: Any) -> str | None:
-    return ROLES.get(value) if isinstance(value, str) else None
+def _roles(values: Mapping[str, list[Any]], _db: Any) -> dict[str, dict[str, str]]:
+    roles = {value: ROLES[value] for value in values.get('author_association', [])
+             if isinstance(value, str) and value in ROLES}
+    return {'author_association': roles} if roles else {}
 
 
 LABELS = {
@@ -71,5 +74,5 @@ LABELS = {
         "path": "the file",
     },
     "fact_phrases": {"draft": ("it’s a draft", "it isn’t a draft")},
-    "value_labels": {"author_association": _role},
+    "value_labels": _roles,
 }

@@ -120,9 +120,8 @@ class ConnectorManifest:
     fact_labels: Mapping[str, str] = field(default_factory=dict)
     # A true/false fact read as a phrase for each value ("it’s a draft", "it isn’t a draft").
     fact_phrases: Mapping[str, tuple[str, str]] = field(default_factory=dict)
-    # A fact whose stored value is a code or an id, in words: called with one value and an open database (a
-    # scope names its project or agent by id). None shows the value as stored.
-    value_labels: Mapping[str, Callable[[Any, Any], str | None]] = field(default_factory=dict)
+    # Resolve the source's tested values together; missing labels leave values as stored.
+    value_labels: Callable[[Mapping[str, list[Any]], Any], Mapping[str, Mapping[str, str]]] | None = None
 
     def routed_type(self, routed_event: str) -> str | None:
         """The declared type the router's ``routed_event`` is, if one declares it."""
@@ -180,20 +179,38 @@ def readable(connector: str, event_type: str, facts: Iterable[str],
     ``values`` are the values the rule tests each fact against; those the source names in words come back
     in ``value_labels``, keyed by the value as text.
     """
-    manifest = _REGISTRY.get(connector)
-    if manifest is None:
-        return {"source_label": None, "event_label": None, "field_labels": {}, "field_phrases": {}, "value_labels": {}}
-    facts = tuple(facts)
-    named: dict[str, dict[str, str]] = {}
-    for fact, tested in (values or {}).items():
-        if (label := manifest.value_labels.get(fact)) is not None:
-            words = {str(value): said for value in tested if (said := label(value, db)) is not None}
+    return readable_many([(connector, event_type, facts, values or {})], db)[0]
+
+
+def readable_many(rules: Iterable[tuple[str, str, Iterable[str], Mapping[str, Iterable[Any]]]],
+                  db: Any = None) -> list[dict[str, Any]]:
+    """Name all rules together, calling each source's value resolver once."""
+    items = [(source, event, tuple(facts), {k: list(v) for k, v in values.items()})
+             for source, event, facts, values in rules]
+    grouped: dict[str, dict[str, list[Any]]] = {}
+    for source, _, _, values in items:
+        for fact, tested in values.items():
+            grouped.setdefault(source, {}).setdefault(fact, []).extend(tested)
+    labels = {source: manifest.value_labels(values, db)
+              for source, values in grouped.items()
+              if (manifest := _REGISTRY.get(source)) is not None and manifest.value_labels is not None}
+    result = []
+    for source, event, facts, values in items:
+        manifest = _REGISTRY.get(source)
+        if manifest is None:
+            result.append({"source_label": None, "event_label": None, "field_labels": {}, "field_phrases": {}, "value_labels": {}})
+            continue
+        named = {}
+        for fact, tested in values.items():
+            available = labels.get(source, {}).get(fact, {})
+            words = {str(value): available[str(value)] for value in tested if str(value) in available}
             if words:
                 named[fact] = words
-    return {"source_label": manifest.label, "event_label": manifest.event_labels.get(event_type),
-            "field_labels": {fact: manifest.fact_labels[fact] for fact in facts if fact in manifest.fact_labels},
-            "field_phrases": {fact: list(manifest.fact_phrases[fact]) for fact in facts if fact in manifest.fact_phrases},
-            "value_labels": named}
+        result.append({"source_label": manifest.label, "event_label": manifest.event_labels.get(event),
+                       "field_labels": {fact: manifest.fact_labels[fact] for fact in facts if fact in manifest.fact_labels},
+                       "field_phrases": {fact: list(manifest.fact_phrases[fact]) for fact in facts if fact in manifest.fact_phrases},
+                       "value_labels": named})
+    return result
 
 
 def artifact_extractor(

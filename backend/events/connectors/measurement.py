@@ -9,6 +9,7 @@ delivery functions (``events/movement_report.py``, ``events/learning_report.py``
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from events.connectors import ConnectorManifest, EventTypeDecl, register
@@ -46,17 +47,20 @@ def _artifact_ref(event_type: str, facts: dict, raw: dict) -> dict | None:
             "external_id": key}
 
 
-def _scope_label(value: Any, db: Any) -> str | None:
-    """A scope in words: the workspace, or its project or agent by name. None when it names neither."""
-    if value == "workspace":
-        return "the workspace"
-    if not isinstance(value, str) or db is None:
-        return None
-    if value.startswith(AGENT_SCOPE_PREFIX):
-        row = db.execute("SELECT title FROM threads WHERE id=?", (value[len(AGENT_SCOPE_PREFIX):],)).fetchone()
-        return f"the agent “{row[0]}”" if row and row[0] else None
-    row = db.execute("SELECT name FROM projects WHERE id=?", (value,)).fetchone()
-    return f"the project “{row[0]}”" if row and row[0] else None
+def _scope_labels(values: Mapping[str, list[Any]], db: Any) -> dict[str, dict[str, str]]:
+    """Name all tested scopes with at most one read per table."""
+    scopes = values.get("scope", [])
+    labels = {"workspace": "the workspace"} if "workspace" in scopes else {}
+    if db is not None:
+        agents = {v[len(AGENT_SCOPE_PREFIX):] for v in scopes if isinstance(v, str) and v.startswith(AGENT_SCOPE_PREFIX)}
+        projects = {v for v in scopes if isinstance(v, str) and v != "workspace" and not v.startswith(AGENT_SCOPE_PREFIX)}
+        if agents:
+            rows = db.execute(f"SELECT id, title FROM threads WHERE id IN ({','.join('?' * len(agents))})", tuple(agents))
+            labels.update({AGENT_SCOPE_PREFIX + row[0]: f"the agent “{row[1]}”" for row in rows if row[1]})
+        if projects:
+            rows = db.execute(f"SELECT id, name FROM projects WHERE id IN ({','.join('?' * len(projects))})", tuple(projects))
+            labels.update({row[0]: f"the project “{row[1]}”" for row in rows if row[1]})
+    return {"scope": labels} if labels else {}
 
 
 MANIFEST = register(ConnectorManifest(
@@ -88,5 +92,5 @@ MANIFEST = register(ConnectorManifest(
     event_labels={MOVEMENT_DIGEST_EVENT: "a measure moves outside its normal range",
                   LEARNING_REPORT_EVENT: "a learning report is ready"},
     fact_labels={"scope": "the scope it measures"},
-    value_labels={"scope": _scope_label},
+    value_labels=_scope_labels,
 ))
