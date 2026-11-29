@@ -7,6 +7,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TypeVar
 
+from core.checkpoint_types import CheckpointRecord
+
 
 _T = TypeVar("_T")
 
@@ -30,6 +32,16 @@ class CheckpointWaitScope:
     async def wait_for_stop(self) -> None:
         """Return once Stop addresses this exact Turn scope."""
         await self._stop.wait()
+
+
+async def cancel_waiting_checkpoint(scope: CheckpointWaitScope) -> CheckpointRecord | None:
+    """Cancel only the hard-wall checkpoint synchronously owned by this scope."""
+    checkpoint_id = scope.checkpoint_id
+    if checkpoint_id is None:
+        return None
+    from core.checkpoint_runtime import cancel_checkpoint
+
+    return await cancel_checkpoint(checkpoint_id)
 
 
 async def await_checkpoint_or_stop(

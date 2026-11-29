@@ -1,7 +1,6 @@
-"""Who asks for a saved fill, and the refusals a fill request or decision raises.
+"""Who asks for a saved fill, how long a grant may last, and the refusals a fill request or decision raises.
 
-Shared by the saved-login and saved-item fill approvals, which re-export what
-they use, and by scripts that use saved items (``automation.script_items``):
+Shared by saved-login and saved-item fill approvals and scripts that use saved items:
 :func:`usable_login` is the one check both run on a saved login.
 
 Thread identity (C3): the thread id comes from the call's server-side context,
@@ -10,6 +9,15 @@ never a tool argument; inside an agent's turn any other thread is refused.
 
 from __future__ import annotations
 
+from infra.host_access_leases import MAX_LEASE_DURATION_SECONDS
+
+#: The longest grant: the host-access lease cap, the existing limit on any
+#: single approval the person gives an agent.
+MAX_GRANT_SECONDS = MAX_LEASE_DURATION_SECONDS
+#: The shortest grant, the same floor the host-access lease takes.
+MIN_GRANT_SECONDS = 1
+
+DURATION_REFUSAL = f"Pick a duration from {MIN_GRANT_SECONDS} to {MAX_GRANT_SECONDS} seconds."
 _NO_THREAD = "A fill request needs the agent's own thread."
 _OTHER_THREAD = "A fill request can only be made for the agent's own thread."
 _AGENT_FALLBACK = "An agent"
@@ -32,6 +40,13 @@ class FillApprovalNotTheirs(FillApprovalError):
 
 class FillDurationError(FillApprovalError):
     """The duration is not a whole number of seconds within the cap; nothing was granted."""
+
+
+def duration(seconds: object) -> int:
+    """A grant's duration: a whole number of seconds within the cap, refused (never clamped) otherwise."""
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or not MIN_GRANT_SECONDS <= seconds <= MAX_GRANT_SECONDS:
+        raise FillDurationError(DURATION_REFUSAL)
+    return seconds
 
 
 def context_thread() -> str | None:

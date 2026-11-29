@@ -2,14 +2,15 @@
 
 Every agent browser command's text comes back through ``tools.browser_runtime._run_owned``: its result,
 and the text of any error it raised. That one place calls :func:`blank_output` once per command, which reads
-the saved passwords once (``infra.saved_logins.blanking_values``: each saved password of 8 or more characters)
-and replaces each one wherever it appears, raw, URL-encoded, HTML-escaped or JSON-encoded, and with its
-whitespace as a snapshot or page text shows it, with :data:`BLANK`.
+the saved passwords once (``infra.saved_logins.blanking_values``) and replaces each form, raw, URL-encoded,
+HTML-escaped or JSON-encoded, and with its whitespace as a snapshot or page text shows it, with :data:`BLANK`.
+Short text forms match whole tokens; forms of at least eight characters also match inside words.
+Number-shaped values match other digit groupings with digit boundaries.
 That covers snapshots, page text, `get` results (get html too), eval and script results, console and network
 logs, and error text.
 
 A result that can't be checked, because the saved passwords couldn't be read, is withheld rather than returned
-unchecked. Nothing here logs, keeps or returns a password: the values live only in this call's locals.
+unchecked. Nothing here logs or returns a password: the values may remain in Python's regex cache.
 """
 from __future__ import annotations
 
@@ -42,6 +43,8 @@ _PERCENT = re.compile(r"%[0-9A-F]{2}")
 # Page text's collapsible whitespace: a run of these shows as one space.
 _COLLAPSIBLE = re.compile(r"[ \t\n\r\f]+")
 _ASCII_SPACE = " \t\n\r\f"
+_SNAPSHOT_LINE = re.compile(r'(?m)^[ \t]*- [\w-]+(?: "(?:\\.|[^"\\])*")?(?P<attrs>(?: \[[^\]\r\n]*\])+)(?=:[ \t]|$)')
+_SNAPSHOT_REF = re.compile(r"\[ref=e\d+\]")
 
 
 def _percent_encode(value: str, encoded: Callable[[str], bool]) -> str:
@@ -78,8 +81,15 @@ def _browser_url_forms(value: str) -> set[str]:
 def _url_forms(value: str) -> set[str]:
     forms = {quote(value, safe=safe) for safe in _URL_SAFE} | {quote_plus(value, safe=safe) for safe in _URL_SAFE}
     forms |= _browser_url_forms(value)
-    # A percent escape may be written in lowercase hex (%2f), as some encoders do.
-    return forms | {_PERCENT.sub(lambda match: match.group(0).lower(), form) for form in forms}
+    # Older encoders (RFC 2396 ones, Java's URLEncoder, Python before 3.7) also write "~" as %7E.
+    return forms | {form.replace("~", "%7E") for form in forms}
+
+
+def _literal(form: str) -> str:
+    """The form as a regex, with each percent escape's hex digits matched in either case (%2f, %7e, %7E), since
+    encoders differ and some mix cases."""
+    return _PERCENT.sub(lambda match: "%" + "".join(f"[{char}{char.lower()}]" if char.isalpha() else char
+                                                     for char in match.group(0)[1:]), re.escape(form))
 
 
 def _json_forms(value: str) -> set[str]:
@@ -109,8 +119,7 @@ def _html_forms(value: str) -> set[str]:
 def _whitespace_forms(value: str) -> set[str]:
     """The value as a snapshot or page text shows it (Chrome 152, checked on a real page): a snapshot's page text
     drops U+00A0; page text collapses a run of spaces to one and trims spaces at either end; a snapshot line's
-    end is trimmed of U+00A0 too. Any mix of these. A form shorter than a blanked value could be is left out,
-    so a value that is mostly spaces doesn't blank short ordinary text."""
+    end is trimmed of U+00A0 too. Any mix of these."""
     forms, todo = {value}, [value]
     while todo:
         text = todo.pop()
@@ -118,29 +127,105 @@ def _whitespace_forms(value: str) -> set[str]:
             if form not in forms:
                 forms.add(form)
                 todo.append(form)
-    return {form for form in forms if form == value or len(form) >= saved_logins.BLANKING_MIN}
+    return forms
 
 
 def encodings(value: str) -> set[str]:
     """Every written form of one saved value that is blanked: raw, URL-encoded, HTML-escaped, as a snapshot or
     page text shows its whitespace, and each of those JSON-encoded (get html and get text return theirs inside
-    JSON). URLs and markup keep whitespace as written; only rendered text changes it."""
-    plain = {value} | _url_forms(value) | _html_forms(value) | _whitespace_forms(value)
-    return {form for text in plain for form in {text} | _json_forms(text) if form}
+    JSON). URLs and markup keep whitespace as written; only rendered text changes it. Derived forms without a
+    letter or digit are omitted; the raw value is always retained."""
+    whitespace = _whitespace_forms(value)
+    plain = whitespace | {form for text in whitespace for form in _url_forms(text) | _html_forms(text)}
+    return {form for text in plain for form in {text} | _json_forms(text)
+            if form and (form == value or any(char.isalnum() for char in form))}
 
 
-def blank(text: str, values: Iterable[str]) -> str:
-    """The text with every form of each value replaced by BLANK, the longest forms first.
+def _bounded(form: str, pattern: str) -> str:
+    # Python's Unicode word characters except underscore are precisely letters and digits.
+    return pattern + (r"(?![^\W_])" if form[-1].isalnum() else "")
 
-    One str.replace per form, deliberately: measured on a 200 KB snapshot with 16-character passwords (Nov 25,
-    with every URL form), about 37 ms at 100 saved logins and 425 ms at 1000. A single compiled alternation was 4
-    to 8 times slower on the earlier, smaller form set, and a trie-shaped one is faster only when kept between
-    commands, which would hold every saved password's forms in memory.
-    """
-    forms = sorted({form for value in values for form in encodings(value)}, key=len, reverse=True)
+
+def _digit_forms(digits: str) -> set[tuple[str, ...]]:
+    transforms = (lambda char: char, lambda char: quote(char, safe=""),
+                  lambda char: quote(char, safe="").lower(), lambda char: json.dumps(char)[1:-1],
+                  lambda char: json.dumps(json.dumps(char)[1:-1])[1:-1])
+    return {tuple(transform(char) for char in digits) for transform in transforms}
+
+
+def _escaped_before(text: str, start: int) -> bool:
+    if re.search(r"\\(?:[nrtbfv0]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})\Z", text[max(0, start - 10):start]):
+        return True
+    if start < 3 or not all(char in "0123456789abcdefABCDEF" for char in text[start - 2:start]):
+        return False
+    pos = start - 2
+    while pos >= 2 and text[pos - 2:pos] == "25":
+        pos -= 2
+    return pos > 0 and text[pos - 1] == "%"
+
+
+def blank(text: str, values: Iterable[str], *, snapshot: bool = False) -> str:
+    """Hide saved forms, retaining structural references in parsed snapshot lines."""
+    values = tuple(value for value in values if len(value) > 4)
+    forms = {form for value in values for form in encodings(value)}
+    patterns: dict[bool, set[tuple[int, str]]] = {True: set(), False: set()}
+    numbers: dict[bool, set[tuple[int, str]]] = {True: set(), False: set()}
     for form in forms:
-        text = text.replace(form, BLANK)
-    return text
+        if len(form) >= 8:
+            patterns[False].add((len(form), _literal(form)))
+        patterns[form[0].isalnum()].add((len(form), _bounded(form, _literal(form))))
+        if all(char.isdigit() or char in " -./" for char in form):
+            digits = "".join(char for char in form if char.isdigit())
+            if digits:
+                for encoded in _digit_forms(digits):
+                    pattern = r"(?: *|[-./]|\++|(?:%20)+|%2[fF]|\\{1,2}/)".join(map(re.escape, encoded))
+                    edge = encoded[0] + encoded[-1]
+                    suffix = r"(?!\d)" if edge[-1].isdigit() else ""
+                    numbers[edge[0].isdigit()].add((len(digits), pattern + suffix))
+    spans = []
+    for entries, numeric in ((patterns, False), (numbers, True)):
+        for bounded, candidates in entries.items():
+            if not candidates:
+                continue
+            alternatives = "|".join(pattern for _, pattern in sorted(candidates, reverse=True))
+            compiled = re.compile(rf"(?:{alternatives})")
+            position = 0
+            while match := compiled.search(text, position):
+                start, end = match.span()
+                previous = text[start - 1] if start else ""
+                blocked = previous.isdecimal() if numeric else previous.isalnum()
+                if not bounded or not blocked or _escaped_before(text, start):
+                    spans.append((start, end))
+                position = start + 1
+    if snapshot and spans:
+        refs = [(line.start("attrs") + ref.start(), line.start("attrs") + ref.end())
+                for line in _SNAPSHOT_LINE.finditer(text)
+                for ref in _SNAPSHOT_REF.finditer(line.group("attrs"))]
+        for left, right in refs:
+            remaining = []
+            for start, end in spans:
+                if end <= left or start >= right:
+                    remaining.append((start, end))
+                else:
+                    if start < left:
+                        remaining.append((start, left))
+                    if end > right:
+                        remaining.append((right, end))
+            spans = remaining
+    if not spans:
+        return text
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    parts: list[str] = []
+    end = 0
+    for start, stop in merged:
+        parts.extend((text[end:start], BLANK))
+        end = stop
+    return "".join(parts) + text[end:]
 
 
 def saved_values() -> frozenset[str]:
@@ -158,11 +243,11 @@ def shows_saved_value(text: str) -> bool:
     return bool(values) and blank(text, values) != text
 
 
-def blank_output(text: str) -> str:
+def blank_output(text: str, *, snapshot: bool = False) -> str:
     """One command's text with every saved password blanked; withheld when the saved passwords can't be read."""
     try:
         values = saved_values()
     except Exception:  # noqa: BLE001 - any failure withholds the result; the text is fixed
         log.warning("browser output withheld: saved passwords couldn't be read for blanking")
         return UNCHECKED
-    return blank(text, values) if values else text
+    return blank(text, values, snapshot=snapshot) if values else text

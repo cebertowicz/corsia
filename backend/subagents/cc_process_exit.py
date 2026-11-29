@@ -6,7 +6,7 @@ import logging
 from typing import TypeAlias
 
 from core.plan_turn_end import settlement_with_turn_end
-from core.stop_causes import ClaudeLoginRaceEnd, PlanLimitStop, frame_cause
+from core.stop_causes import ClaudeLoginRaceEnd, CorsiaFaultEnd, PlanLimitStop, frame_cause, is_corsia_fault
 from core.turn_core import (
     TerminalSettlement,
     TurnIdentity,
@@ -109,12 +109,12 @@ async def _settle_process_exit(
             identity=identity, bcast=broadcast, db=db,
         )
         error = retained_error(pending.stderr, detail)
-        race = (verdict is not _UNCHECKED and not live.checkpoint_wait_scope.stop_requested
-                and login_race_answered(detail, verdict))
-        terminal = await claim_terminal(
-            live, "error", ClaudeLoginRaceEnd(str(error)) if race else error,
-            db=db, identity=identity, defer_drive=defer_drive,
-        )
+        stopped = live.checkpoint_wait_scope.stop_requested
+        if verdict is not _UNCHECKED and not stopped and login_race_answered(detail, verdict):
+            error = ClaudeLoginRaceEnd(str(error))
+        elif not stopped and is_corsia_fault(pending.stderr):  # ours: the one re-run answers (#1853)
+            error = CorsiaFaultEnd(str(error))
+        terminal = await claim_terminal(live, "error", error, db=db, identity=identity, defer_drive=defer_drive)
         result = terminal.result if isinstance(terminal, TerminalSettlement) else terminal
         resolved = result in {
             TurnTerminalResult.APPLIED,
@@ -146,7 +146,7 @@ async def _publish_process_exit(
     if verdict is _UNCHECKED:
         verdict = None if live.tool_boundary_marker_id else await claude_login_verdict(identity.turn_id, detail, db=db)
     account = await sign_out_on_verdict(verdict, db=db, include_account=True)
-    held = login_race_answered(detail, verdict) and rerun_queued(identity.turn_id, db=db)  # the re-run answers
+    held = rerun_queued(identity.turn_id, db=db)  # the re-run answers; its notice waits on that run
     marker_id = live.tool_boundary_marker_id or (None if held else surface_exit_error(
         child_thread_id, code, detail, broadcast, db, identity,
         insert_message_fn=insert_message, logger=log,

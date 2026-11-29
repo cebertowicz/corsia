@@ -17,6 +17,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Callable
 
 from infra.product_events import analytics_disabled
+from infra.request_timing_storage import write_batch
 
 log = logging.getLogger(__name__)
 
@@ -274,68 +275,48 @@ def _swap_pending() -> _Batch:
     return batch
 
 
-def write_batch(aggregates: dict[tuple[str, str, str, str], Aggregate],
-                slow: list[SlowRequest]) -> None:
-    """Persist one detached batch in a single DuckDB transaction; raise on failure."""
-    from infra.analytics_db import get_db
+_active_flush: asyncio.Task | None = None
 
-    cur = get_db().cursor()
-    try:
-        cur.sql("BEGIN")
-        if aggregates:
-            values = ", ".join("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" for _ in aggregates)
-            params = [
-                value
-                for (day, method, route, status_class), aggregate in aggregates.items()
-                for value in (day, method, route, status_class, aggregate.count, aggregate.sum_ms,
-                              aggregate.max_ms, aggregate.sum_bytes, aggregate.max_bytes, aggregate.buckets)
-            ]
-            cur.execute(
-                "INSERT INTO request_timing_daily (day, method, route, status_class, count, sum_ms, max_ms, "
-                "sum_bytes, max_bytes, buckets) VALUES " + values + " "
-                "ON CONFLICT (day, method, route, status_class) DO UPDATE SET "
-                "count = request_timing_daily.count + excluded.count, "
-                "sum_ms = request_timing_daily.sum_ms + excluded.sum_ms, "
-                "max_ms = GREATEST(request_timing_daily.max_ms, excluded.max_ms), "
-                "sum_bytes = CASE WHEN request_timing_daily.sum_bytes IS NULL OR excluded.sum_bytes IS NULL "
-                "THEN NULL ELSE request_timing_daily.sum_bytes + excluded.sum_bytes END, "
-                "max_bytes = CASE WHEN request_timing_daily.max_bytes IS NULL OR excluded.max_bytes IS NULL "
-                "THEN NULL ELSE GREATEST(request_timing_daily.max_bytes, excluded.max_bytes) END, "
-                "buckets = list_transform(list_zip(request_timing_daily.buckets, excluded.buckets), "
-                "bucket -> bucket[1] + bucket[2])",
-                params,
-            )
-        if slow:
-            values = ", ".join("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" for _ in slow)
-            slow_params = [
-                value
-                for row in slow
-                for value in (row.ts, row.method, row.route, row.status, row.duration_ms,
-                              row.dbq_ms, row.db_ms, row.response_bytes, row.dbq_read_ms, row.db_read_ms,
-                              row.dbq_bulk_ms, row.db_bulk_ms)
-            ]
-            cur.execute(
-                "INSERT INTO request_slow (ts, method, route, status, dur_ms, dbq_ms, db_ms, response_bytes, "
-                "dbq_read_ms, db_read_ms, dbq_bulk_ms, db_bulk_ms) VALUES " + values,
-                slow_params,
-            )
-        cur.sql("COMMIT")
-    finally:
-        cur.close()  # an uncommitted transaction rolls back on close
+
+def _write_timing_batches(aggregates, slow, waits) -> None:
+    global flush_failures
+    from infra import worker_wait_timing
+
+    if aggregates or slow:
+        try:
+            write_batch(aggregates, slow)
+        except Exception as error:
+            flush_failures += 1
+            log.warning("request timing flush failed; dropped %d aggregate keys and %d slow rows: %s",
+                        len(aggregates), len(slow), error)
+    worker_wait_timing.write_pending(waits)
 
 
 async def flush_pending() -> None:
-    """Swap the batch on the loop thread, then write it off-loop or drop it."""
-    global flush_failures
+    """Flush both timing batches off-loop, joining an earlier in-flight write."""
+    global _active_flush
+    from infra import worker_wait_timing
+
+    while _active_flush is not None:
+        await asyncio.shield(_active_flush)
+        if _active_flush is not None and _active_flush.done():
+            _active_flush = None
     aggregates, slow = _swap_pending()
-    if analytics_disabled() or not (aggregates or slow):
+    waits = worker_wait_timing._swap_pending()
+    if analytics_disabled() or not (aggregates or slow or waits):
         return
+
+    task = _active_flush = asyncio.create_task(
+        asyncio.to_thread(_write_timing_batches, aggregates, slow, waits)
+    )
     try:
-        await asyncio.to_thread(write_batch, aggregates, slow)
-    except Exception as error:  # analytics is intentionally non-load-bearing
-        flush_failures += 1
-        log.warning("request timing flush failed; dropped %d aggregate keys and %d slow rows: %s",
-                    len(aggregates), len(slow), error)
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.shield(task)
+        raise
+    finally:
+        if _active_flush is task and task.done():
+            _active_flush = None
 
 
 async def _flush_loop() -> None:
@@ -386,6 +367,9 @@ def prune_retention(now: datetime | None = None) -> None:
             "DELETE FROM client_request_timing_daily WHERE day < ?",
             ((now - timedelta(days=CLIENT_TIMING_RETENTION_DAYS)).date(),),
         )
+        from infra.worker_wait_timing import RETENTION_DAYS
+        cur.execute("DELETE FROM worker_wait_daily WHERE day < ?",
+                    ((now - timedelta(days=RETENTION_DAYS)).date(),))
     except Exception:
         log.exception("request timing analytics retention failed")
     finally:

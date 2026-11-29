@@ -1,4 +1,4 @@
-"""Schema 209 -> 210: the fill history records a saved item's fills too.
+"""Schema 212 -> 213: the fill history records a saved item's fills too.
 
 A saved item (a Settings › Keys entry, ``infra.saved_items``) is filled into a
 page through the same approval and record as a saved login. Its row names the
@@ -16,7 +16,7 @@ import sqlite3
 ITEM_COLUMN_DDL = "ALTER TABLE saved_login_fill_audit ADD COLUMN item TEXT"
 
 
-def migrate_209_to_210(conn: sqlite3.Connection) -> None:
+def migrate_212_to_213(conn: sqlite3.Connection) -> None:
     """Add the fill history's item column."""
     columns = [row[1] for row in conn.execute("PRAGMA table_info(saved_login_fill_audit)")]
     if columns and "item" not in columns:

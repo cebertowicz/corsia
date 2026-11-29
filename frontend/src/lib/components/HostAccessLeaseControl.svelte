@@ -1,17 +1,5 @@
-<script module lang="ts">
-	import { claimDecision, failureLeaseIds, hasNewLease, inFlightDecisionAttempts, isCurrentDecision, releaseDecision } from './hostAccessDecisionAttempts';
-
-	/*
-	 * "A lease is asking the user right now" is deliberately NOT a module
-	 * global. A module value outlives every mount by construction, so an
-	 * unmounted control — ended session, cleared thread, sign-out — would leave
-	 * its last value suppressing a live consumer with no way to clear it. It is
-	 * bound out per instance instead, and cleared on teardown.
-	 */
-
-</script>
-
 <script lang="ts">
+	import { claimDecision, failureLeaseIds, hasNewLease, inFlightDecisionAttempts, isCurrentDecision, releaseDecision } from './hostAccessDecisionAttempts';
 	import { get } from 'svelte/store';
 	import { onMount } from 'svelte';
 	import { Button, StatePill } from '$lib/components/ui';
