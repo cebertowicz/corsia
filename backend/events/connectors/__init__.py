@@ -194,7 +194,7 @@ def readable_many(rules: Iterable[tuple[str, str, Iterable[str], Mapping[str, It
     labels = {source: manifest.value_labels(values, db)
               for source, values in grouped.items()
               if (manifest := _REGISTRY.get(source)) is not None and manifest.value_labels is not None}
-    result = []
+    result: list[dict[str, Any]] = []
     for source, event, facts, values in items:
         manifest = _REGISTRY.get(source)
         if manifest is None:
