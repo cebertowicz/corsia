@@ -96,6 +96,7 @@ DOCUMENTED = {
     "LITELLM_LOCAL_MODEL_COST_MAP": "Controls the local LiteLLM model cost map.",
     "LOCALAPPDATA": "Provides the Windows local application data directory.",
     "PATH": "Provides executable search paths.",
+    "PYTHONPATH": "Provides Python import paths; helper processes keep it after the backend directory.",
     "SHELL": "Selects the user's shell.",
     "TIKTOKEN_CACHE_DIR": "Selects the tokenization cache directory.",
     "TZ": "Provides the timezone for provider usage limits.",
@@ -121,7 +122,7 @@ NOT_SETTINGS = {
     "CORSIA_REDACTED_VALUE", "CORSIA_TOOL_RESULT_PREVIEW",
 }
 
-STANDARD = {"PATH", "HOME", "SHELL", "TZ", "LANG", "LC_ALL", "APPDATA", "LOCALAPPDATA",
+STANDARD = {"PATH", "PYTHONPATH", "HOME", "SHELL", "TZ", "LANG", "LC_ALL", "APPDATA", "LOCALAPPDATA",
             "XDG_CONFIG_HOME", "GH_CONFIG_DIR", "TIKTOKEN_CACHE_DIR", "CUSTOM_TIKTOKEN_CACHE_DIR"}
 DEVELOPMENT = {"CORSIA_TEST_MODE", "CORSIA_ALLOW_HOME_WORKSPACE_IN_CI", "CI", "GITHUB_ACTIONS"}
 MODEL = {"CLAUDE_BIN", "CODEX_HOME"}
