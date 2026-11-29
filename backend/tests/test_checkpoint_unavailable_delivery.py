@@ -34,8 +34,13 @@ def _boundary(turn: TurnIdentity, *, tokens: int, prepare=None, active=None):
 
 
 @pytest.mark.asyncio
-async def test_optional_checkpoint_rejection_preserves_fitting_continuation():
+async def test_optional_checkpoint_rejection_preserves_fitting_continuation(monkeypatch):
     """A protected-source fit failure is not a foreground admission failure."""
+    from core import checkpoint_resume as resume
+
+    messages = []
+    monkeypatch.setattr(resume.logger, "info", lambda fmt, *args: messages.append(fmt.format(*args)))
+
     async def cannot_fit(_checkpoint_id, required):
         assert required is False
         raise ColdFoldInputTooLarge("protected checkpoint source cannot fit")
@@ -48,6 +53,34 @@ async def test_optional_checkpoint_rejection_preserves_fitting_continuation():
 
     assert continuation.decision is BoundaryDecision.PROCEED
     assert continuation.turn == boundary.turn
+    assert any("reason=optional input_tokens=95000 window=100000" in message for message in messages)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ("hard_wall", "must_adopt", "eager"))
+async def test_required_boundary_logs_reason_and_measured_input(monkeypatch, reason):
+    from core import checkpoint_resume as resume
+
+    turn = TurnIdentity("turn-unavailable", 1)
+    active = _checkpoint(turn)
+    tokens = 100_001 if reason == "hard_wall" else 80_000
+    boundary = replace(
+        _boundary(turn, tokens=tokens, active=active), boundary_kind="claude-code:tool",
+        eager_checkpoint_id="eager" if reason == "eager" else None,
+    )
+    messages = []
+    monkeypatch.setattr(resume.logger, "info", lambda fmt, *args: messages.append(fmt.format(*args)))
+
+    async def completed(_boundary, _record, **_kwargs):
+        return "continued"
+
+    monkeypatch.setattr(resume, "_await_installed", completed)
+    assert await maintain_before_provider_call(boundary, must_adopt=reason == "must_adopt") == "continued"
+    assert messages == [
+        f"checkpoint.boundary thread=thread-unavailable turn=turn-unavailable "
+        f"boundary=claude-code:tool reason={reason} input_tokens={tokens} "
+        "window=100000 active_checkpoint=checkpoint-unavailable"
+    ]
 
 
 def _checkpoint(turn: TurnIdentity) -> CheckpointRecord:

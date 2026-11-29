@@ -366,6 +366,34 @@ async def test_cc_silent_process_times_out_without_generating(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("respond", (True, False))
+async def test_cold_admission_logs_observed_timings_on_success_and_failure(monkeypatch, respond):
+    from core import fork_cc_cold as cold
+    from core.fork_types import ProviderForkRejected
+
+    messages = []
+    monkeypatch.setattr(cold.logger, "info", lambda fmt, *args: messages.append(fmt.format(*args)))
+    monkeypatch.setattr(cold, "_CONTEXT_ADMISSION_TIMEOUT_S", 0.01)
+    request = _admission(monkeypatch, "claude-code").provider_request
+    process = _ColdClaudeProcess(respond=respond, init_mcp_status="connected" if respond else None)
+    spawned_at = cold.time.monotonic()
+    if respond:
+        assert await cold._loaded_context(process, request, spawned_at, log_cold=True) == (25_685, 131_072)
+    else:
+        with pytest.raises(ProviderForkRejected, match="timed out"):
+            await cold._loaded_context(process, request, spawned_at, log_cold=True)
+    assert len(messages) == 1
+    assert "thread=cold-budget-thread checkpoint=cold-budget-checkpoint" in messages[0]
+    assert f"outcome={'success' if respond else 'failure'}" in messages[0]
+    if respond:
+        assert "init_status=connected" in messages[0]
+        assert "spawn_to_init_s=None" not in messages[0]
+        assert "spawn_to_context_s=None" not in messages[0]
+    else:
+        assert "init_status=not received spawn_to_init_s=None spawn_to_context_s=None" in messages[0]
+
+
+@pytest.mark.asyncio
 async def test_cc_context_timeout_starts_at_control_write_not_process_spawn(monkeypatch):
     from core import fork_cc_cold as cold
     from core.fork_types import ProviderForkRejected
