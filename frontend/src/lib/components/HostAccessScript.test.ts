@@ -220,7 +220,7 @@ it('lists named saved items after timing and hides the section when there are no
 	}
 });
 
-it('always shows timing and adds the event suffix when rules exist', async () => {
+it('shows timing when a schedule or rules exist and adds the event suffix', async () => {
 	const base: HostAccessScript = {
 		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
 		application_hash: 'a'.repeat(64), decision_capability: 'decision', script_name: 'task.py', script_path: '/workspace/task.py',
@@ -231,7 +231,7 @@ it('always shows timing and adds the event suffix when rules exist', async () =>
 	for (const [seconds, rules, expected] of [
 		[86400, [rule], 'Every day, and when a matching event arrives'],
 		[7200, [rule], 'Every 2 hours, and when a matching event arrives'],
-		[86400, [], 'Every day'], [null, [rule], 'When a matching event arrives'], [null, [], 'When a matching event arrives'],
+		[86400, [], 'Every day'], [null, [rule], 'When a matching event arrives'], [null, [], null],
 	] as const) {
 		const target = document.createElement('div');
 		document.body.appendChild(target);
@@ -243,6 +243,32 @@ it('always shows timing and adds the event suffix when rules exist', async () =>
 		flushSync();
 		const section = [...target.querySelectorAll('.decision-body section')].find((s) => s.querySelector('.section-label')?.textContent?.trim() === 'When it runs');
 		expect(section?.querySelector('p')?.textContent?.trim() ?? null).toBe(expected);
+		await unmount(component);
+		target.remove();
+	}
+});
+
+it('hides timing with no cadence or rules while showing the empty Triggers line', async () => {
+	const base: HostAccessScript = {
+		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
+		application_hash: 'a'.repeat(64), decision_capability: 'decision', script_name: 'task.py', script_path: '/workspace/task.py',
+		rules_hash: 'rules-1', saved_items: [], trigger: { cadence_seconds: null }, rules: [], purpose: 'Check',
+		user_request: 'Check', reviewer_reason: 'Fine', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+	};
+	for (const seconds of [null, 600]) {
+		const target = document.createElement('div');
+		document.body.appendChild(target);
+		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
+			lease: { ...base, trigger: { cadence_seconds: seconds } }, stale: false, deciding: false, rejectDisabled: false, approveDisabled: false,
+			onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+		} });
+		flushSync();
+		const sections = [...target.querySelectorAll('.decision-body section')];
+		const section = (name: string) => sections.find(s => s.querySelector('.section-label')?.textContent?.trim() === name);
+		expect(Boolean(section('When it runs'))).toBe(seconds != null);
+		expect(section('Triggers')?.textContent).toContain(seconds == null
+			? 'None, so it doesn’t run until one is added.'
+			: 'None. The chat that set it up');
 		await unmount(component);
 		target.remove();
 	}
@@ -338,9 +364,10 @@ it('lists the rules that can start a script after its saved items; with none, sa
 		}
 		const index = labels.indexOf('Triggers');
 		{
-			expect(labels[index - 1]).toBe(lease.saved_items?.length ? 'Saved items it uses' : 'When it runs');
 			const rules = (lease as HostAccessScript).rules ?? [];
-			expect(labels).toContain('When it runs');
+			const hasTiming = lease.trigger?.cadence_seconds != null || rules.length > 0;
+			expect(labels[index - 1]).toBe(lease.saved_items?.length ? 'Saved items it uses' : hasTiming ? 'When it runs' : 'File');
+			expect(labels.includes('When it runs')).toBe(hasTiming);
 			expect(sections[index].querySelectorAll('ul.rules li').length).toBe(rules.length);
 			if (!rules.length) expect(sections[index].querySelector('p')?.textContent?.trim()).toBe(lines[0]);
 			else {
