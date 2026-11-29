@@ -70,7 +70,12 @@ def recover_threads(
                 "SELECT 1 FROM restart_wake_registrations WHERE turn_id=? LIMIT 1",
                 (turn_id,),
             ).fetchone()
-            if recovery_input is None and registered is None:
+            unsettled_write = connection.execute(
+                "SELECT 1 FROM messages WHERE active_turn_id=? AND delivery_state='queued' "
+                "AND write_started_at IS NOT NULL AND write_outcome IS NULL LIMIT 1",
+                (turn_id,),
+            ).fetchone()
+            if recovery_input is None and registered is None and unsettled_write is None:
                 from automation.restart_wakes import register_hard_recovery
 
                 register_hard_recovery(str(row["thread_id"]), turn_id, db=connection)

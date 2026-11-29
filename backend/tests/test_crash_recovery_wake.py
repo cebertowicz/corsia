@@ -51,6 +51,23 @@ async def test_dead_turn_materializes_once_same_boot(isolated_db):
 
 
 @pytest.mark.asyncio
+async def test_unsettled_provider_write_is_quarantined_without_recovery(isolated_db):
+    db = get_db()
+    _dead(db)
+    db.execute(
+        "INSERT INTO messages (id,thread_id,role,content,created_at,delivery_state,input_order,"
+        "delivery_intent,active_turn_id,delivery_attempt_id,write_started_at,write_outcome) "
+        "VALUES ('input','crash-thread','user','input','t','queued',1,"
+        "'apply_now','dead-turn','attempt','t',NULL)"
+    )
+    db.commit()
+    await restart_startup.reconcile_startup_continuity(logger)
+    assert db.execute("SELECT write_outcome FROM messages WHERE id='input'").fetchone()[0] == 'ambiguous'
+    assert db.execute("SELECT COUNT(*) FROM restart_wake_registrations WHERE turn_id='dead-turn'").fetchone()[0] == 0
+    assert _notices(db) == []
+
+
+@pytest.mark.asyncio
 async def test_recovery_turn_does_not_start_another_recovery(isolated_db):
     db = get_db()
     _dead(db, metadata={'kind': 'restart_recovery'})
