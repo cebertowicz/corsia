@@ -28,7 +28,7 @@ def repair_worker_start_dirs() -> None:
     finally:
         db.close()
 
-    groups = {}
+    groups: dict[tuple[str, str | None, str | None, str | None], list[str]] = {}
     for owner, project_id, project_name, project_path, mode, raw_dirs in rows:
         try:
             dirs = parse(mode, raw_dirs)

@@ -94,9 +94,10 @@ def worker_start_dirs_from_record(
                     roots[key] = owner_root(owner, project_id, db)
                 except CCWorkingDirMissing as error:
                     roots[key] = error
-            root = roots[key]
-            if isinstance(root, Exception):
-                raise root
+            cached_root = roots[key]
+            if isinstance(cached_root, Exception):
+                raise cached_root
+            root = cached_root
         folder = root / "workers"
     except (ConfinementRecordDamaged, CCWorkingDirMissing) as error:
         logger.warning("worker {} start directories unavailable: {}", worker, error)
