@@ -98,6 +98,7 @@ def driven(monkeypatch):
         return None
 
     monkeypatch.setattr(public, "drive_threads", drive_threads)
+    monkeypatch.setattr("infra.thread_execution.drive_thread", lambda thread_id: replay())
     monkeypatch.setattr(restart_startup, "_replay_held_webhooks", replay)
     return threads
 

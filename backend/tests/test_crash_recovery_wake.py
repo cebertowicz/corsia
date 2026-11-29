@@ -60,6 +60,46 @@ async def test_recovery_turn_does_not_start_another_recovery(isolated_db):
 
 
 @pytest.mark.asyncio
+async def test_recovery_claimed_at_safe_boundary_also_suppresses_recovery(isolated_db):
+    from events.delivery import enqueue_event_wake
+    from infra.thread_driver import admit_input
+    from infra.thread_inputs import claim_safe_boundary
+
+    db = get_db()
+    db.execute("INSERT INTO threads (id,user_id,model,created_at,updated_at) "
+               "VALUES ('crash-thread','test-user','native/test','t','t')")
+    db.commit()
+    admission = admit_input('crash-thread', role='user', content='start', intent='apply_now',
+                            message_id='initial', turn_id='dead-turn', boot_epoch='old-boot',
+                            admitted_at='t', db=db)
+    assert admission.batch is not None
+    enqueue_event_wake('crash-thread', 'system.restart.recovery', 'recover',
+                       metadata={'kind': 'restart_recovery'}, message_id='later', db=db)
+    claimed = claim_safe_boundary('crash-thread', 'dead-turn', db=db)
+    assert claimed is not None and [item.message_id for item in claimed.items] == ['later']
+    await restart_startup.reconcile_startup_continuity(logger)
+    assert db.execute("SELECT COUNT(*) FROM restart_wake_registrations WHERE turn_id='dead-turn'").fetchone()[0] == 0
+    assert len(_notices(db)) == 1
+
+
+@pytest.mark.asyncio
+async def test_new_wake_is_driven_after_settlement_without_successor(isolated_db, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    db = get_db()
+    _dead(db)
+    recovered, wakes, _ = await restart_startup.reconcile_startup_continuity(logger)
+    assert recovered.settlements[0].successor is None
+    drive = AsyncMock()
+    monkeypatch.setattr('infra.thread_execution.drive_thread', drive)
+    monkeypatch.setattr(restart_startup, '_drive_recovered_settlement', AsyncMock())
+    monkeypatch.setattr(restart_startup, '_replay_held_webhooks', AsyncMock())
+    monkeypatch.setattr('infra.carry_in_drain.request_drain', lambda: None)
+    await restart_startup.drive_startup_continuity(recovered, wakes, logger)
+    drive.assert_awaited_once_with('crash-thread')
+
+
+@pytest.mark.asyncio
 async def test_existing_hard_cap_registration_is_not_doubled(isolated_db):
     db = get_db()
     _dead(db)

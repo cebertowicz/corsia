@@ -277,11 +277,19 @@ async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
     claimed_threads = {admission.thread_id for admission in recovered.batches}
     claimed_threads.update(item.thread_id for item in recovered.settlements)
     ended = dict(recovered.ended_turns)  # idx_active_turns_one_active: one per thread
+    async def drive_then_wake(thread_id, action):
+        # A wake materialized after recovery was absent from the claimed batch.
+        # Drive the existing admission first, then deliver the remaining FIFO head.
+        await action
+        if thread_id in wake_threads:
+            await drive_thread(thread_id)
+
     actions = [
         *((f"settlement for {item.thread_id}",
-           _drive_recovered_settlement(item, ended.get(item.thread_id)))
+           drive_then_wake(item.thread_id, _drive_recovered_settlement(item, ended.get(item.thread_id))))
           for item in recovered.settlements),
-        *((f"Turn admission for {item.thread_id}", drive_turn_admission(item))
+        *((f"Turn admission for {item.thread_id}",
+           drive_then_wake(item.thread_id, drive_turn_admission(item)))
           for item in recovered.batches),
         *((f"wake for {thread_id}", drive_thread(thread_id))
           for thread_id in wake_threads if thread_id not in claimed_threads),
