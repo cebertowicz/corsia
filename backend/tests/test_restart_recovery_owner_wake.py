@@ -174,23 +174,110 @@ async def test_failed_recovery_admission_tells_parent_once(delegation, monkeypat
     monkeypatch.setattr(restart_startup, "_replay_held_webhooks", replay)
     monkeypatch.setattr("infra.carry_in_drain.request_drain", lambda: None)
 
+    from infra import failed_wake_surface
+    original_drive = failed_wake_surface.drive_failed_wake_owners
+    committed_reports = []
+
+    async def observe_commit(ids):
+        reports = delegation.execute(
+            "SELECT id,delivery_state FROM messages WHERE thread_id='parent' AND id LIKE 'wake-failed:%'"
+        ).fetchall()
+        if reports and not committed_reports:
+            committed_reports.extend((row['id'], row['delivery_state']) for row in reports)
+            assert wakes(delegation) == []
+        await original_drive(ids)
+
+    monkeypatch.setattr('infra.thread_execution.drive_failed_wake_owners', observe_commit)
     recovered = await _restart()
 
     assert recovered.registered_recovery_turns == ("turn-1",)
-    notices = wakes(delegation)
-    assert len(notices) == 1
-    assert "child_turn_errored" in notices[0]["id"]
-    assert "confinement refused" in notices[0]["content"]
-    assert driven.count("parent") == 1
-    assert "worker" not in driven
+    assert len(committed_reports) == 1 and committed_reports[0][1] == 'queued'
+    report_id = committed_reports[0][0]
+    assert delegation.execute('SELECT delivery_state FROM messages WHERE id=?', (report_id,)).fetchone()[0] == 'failed'
+    assert wakes(delegation) == []
+    parked = delegation.execute(
+        "SELECT external_id FROM dead_letter_events WHERE reason='wake_failed_after_accept'"
+    ).fetchall()
+    assert any(report_id in str(row[0]) for row in parked)
 
-    from automation.turn_end_effects import record_external_turn_end
 
-    failed_turn = delegation.execute(
-        "SELECT id FROM active_turns WHERE thread_id='worker' ORDER BY turn_order DESC LIMIT 1"
-    ).fetchone()[0]
-    await record_external_turn_end("worker", outcome="error", error="confinement refused", turn_id=failed_turn)
-    assert len(wakes(delegation)) == 1
+@pytest.mark.asyncio
+async def test_failed_recovery_wake_is_admitted_by_parent_once(delegation, monkeypatch):
+    from automation import restart_startup
+    from infra import thread_execution, unavailable_model_recovery
+    from infra.send_types import SendRejected
+
+    accepted = []
+    original_driver = thread_execution.drive_turn_admission
+
+    async def capture_parent(admission):
+        if admission.thread_id == 'parent':
+            accepted.extend(item.message_id for item in admission.items)
+            return None
+        return await original_driver(admission)
+
+    async def resolve(*_args):
+        return object()
+
+    async def refuse(*_args, **_kwargs):
+        raise SendRejected(409, 'confinement refused')
+
+    async def nothing(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(unavailable_model_recovery, 'resolve_or_hold', resolve)
+    monkeypatch.setattr(thread_execution, '_prepare_batch', refuse)
+    monkeypatch.setattr(thread_execution, 'drive_turn_admission', capture_parent)
+    monkeypatch.setattr(restart_startup, '_replay_held_webhooks', nothing)
+    monkeypatch.setattr('infra.carry_in_drain.request_drain', lambda: None)
+    await _restart()
+    reports = [item for item in accepted if item.startswith('wake-failed:')]
+    assert len(reports) == 1
+    assert wakes(delegation) == []
+
+
+@pytest.mark.asyncio
+async def test_nonwake_failure_records_notice_in_terminal_transaction(seeded, monkeypatch):
+    from infra import thread_execution, unavailable_model_recovery
+    from infra.thread_driver import admit_input
+    from plans import public
+
+    delegated(seeded)
+    admission = admit_input('worker', role='user', content='work', intent='apply_now',
+                            message_id='ordinary-input', turn_id='ordinary-turn', boot_epoch='boot',
+                            admitted_at='t', db=seeded)
+    seeded.commit()
+    driven = []
+    original_notify = public.notify_turn_error
+    recorded = []
+
+    def check_transaction(db, *args, **kwargs):
+        assert db.in_transaction
+        assert db.execute("SELECT status FROM active_turns WHERE id='ordinary-turn'").fetchone()[0] == 'error'
+        original_notify(db, *args, **kwargs)
+        assert len(wakes(db)) == 1
+        recorded.append(True)
+
+    monkeypatch.setattr(public, 'notify_turn_error', check_transaction)
+
+    async def drive(threads):
+        assert seeded.execute("SELECT status FROM active_turns WHERE id='ordinary-turn'").fetchone()[0] == 'error'
+        assert len(wakes(seeded)) == 1
+        driven.extend(threads)
+
+    async def resolve(*_args):
+        return object()
+
+    async def refuse(*_args, **_kwargs):
+        raise ValueError('ordinary admission failed')
+
+    monkeypatch.setattr(public, 'drive_threads', drive)
+    monkeypatch.setattr(unavailable_model_recovery, 'resolve_or_hold', resolve)
+    monkeypatch.setattr(thread_execution, '_prepare_batch', refuse)
+    with pytest.raises(ValueError, match='ordinary admission failed'):
+        await thread_execution.drive_claimed_batch(admission.batch)
+    assert recorded == [True] and driven == ['parent']
+    assert 'ordinary admission failed' in wakes(seeded)[0]['content']
 
 
 @pytest.mark.asyncio
@@ -259,7 +346,7 @@ async def test_native_preacceptance_failure_tells_parent_after_terminal(seeded, 
 @pytest.mark.asyncio
 async def test_failed_wake_report_to_parent_prevents_child_error_duplicate(seeded, monkeypatch):
     from events.delivery import enqueue_event_wake
-    from infra.failed_child_admission import notify_failed_child
+    from infra.failed_child_admission import drive_failed_child, record_failed_child
     from infra.input_sequencing import sequence_attempt
     from plans import public
 
@@ -276,11 +363,44 @@ async def test_failed_wake_report_to_parent_prevents_child_error_duplicate(seede
         driven.extend(threads)
 
     monkeypatch.setattr(public, 'drive_threads', drive)
-    await notify_failed_child('worker', 'refused', message_ids=('failure-input',))
+    notice = record_failed_child(seeded, 'worker', 'refused', message_ids=('failure-input',))
+    seeded.commit()
+    await drive_failed_child(notice)
     public.notify_turn_error(seeded, 'worker', error='refused', message_ids=('failure-input',))
     assert wakes(seeded) == [] and driven == []
     reports = seeded.execute("SELECT content FROM messages WHERE thread_id='parent' AND id LIKE 'wake-failed:failure-input:%'").fetchall()
     assert len(reports) == 1 and 'refused' in reports[0][0]
+
+
+@pytest.mark.parametrize('kind', ['provider', 'account'])
+def test_generic_wake_report_does_not_hide_specific_refusal(seeded, monkeypatch, kind):
+    import json
+    from events.delivery import enqueue_event_wake
+    from infra.input_sequencing import sequence_attempt
+    from plans import delegation_child_lifecycle, wait_causes
+
+    delegated(seeded)
+    seeded.execute("UPDATE threads SET parent_thread_id='parent' WHERE id='worker'")
+    seeded.commit()
+    enqueue_event_wake('worker', 'system.restart.recovery', 'recover', message_id='specific-input')
+    rows = seeded.execute("SELECT * FROM messages WHERE id='specific-input'").fetchall()
+    sequence_attempt(seeded, rows, state='failed', outcome='proved_no_write', error='refused')
+    assert seeded.execute("SELECT 1 FROM messages WHERE thread_id='parent' AND id LIKE 'wake-failed:specific-input:%'").fetchone()
+    if kind == 'account':
+        monkeypatch.setattr(wait_causes, 'stalled_why', lambda *_args: 'account')
+        monkeypatch.setattr('connections.read_account_readiness', lambda *_args, **_kwargs: {
+            'worker': {'ready': False, 'cause': 'account_signed_out'},
+        })
+    delegation_child_lifecycle.notify_turn_error(
+        seeded, 'worker', error="You've hit your session limit.",
+        resumes_at='2099-01-01T12:00:00+00:00', message_ids=('specific-input',),
+    )
+    [notice] = wakes(seeded)
+    assert 'child_provider_refused' in notice['id']
+    if kind == 'account':
+        assert json.loads(notice['metadata'])['account_hold_state'] == 'unready'
+    else:
+        assert 'resumes on its own at 2099-01-01 12:00 UTC' in notice['content']
 
 
 @pytest.mark.asyncio

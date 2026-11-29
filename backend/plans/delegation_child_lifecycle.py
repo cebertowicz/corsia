@@ -21,8 +21,7 @@ def notify_turn_error(
     connection,
     thread_id: str,
     *,
-    turn_id: str | None = None,
-    error: str,
+    turn_id: str | None = None, error: str,
     resumes_at: str | None = None,
     message_ids: tuple[str, ...] = (),
 ) -> None:
@@ -48,7 +47,7 @@ def notify_turn_error(
     if plan is None:
         return
     delegation = delegation_turn_end.parent_waiting(connection, str(plan["id"]))
-    if delegation is None or child_failure_reported(connection, delegation[0], turn_id, message_ids):
+    if delegation is None:
         return
     parent_plan_id, worker = delegation
     provider_limit = is_provider_usage_or_quota_limit(error)
@@ -65,6 +64,8 @@ def notify_turn_error(
                        subject_id=error_episode(connection, parent_plan_id, worker, f'locality\n{refused_on}'))
         return
     if held_kind != 'account' and not held and not provider_limit:
+        if child_failure_reported(connection, parent_plan_id, turn_id, message_ids):
+            return
         if turn_id is not None and rerun_queued(turn_id, db=connection):
             return  # its one re-run is queued: the re-run answers
         _wake_parent(

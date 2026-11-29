@@ -39,6 +39,7 @@ class TerminalSettlement:
     # Set only by a process-exit terminal, which has no result event to record
     # it; driven with the settlement by ``turn_core.drive_turn_settlement``.
     turn_end_effects: TurnEndEffects | None = None
+    admission_failure_notice: tuple[tuple[str, ...], bool] = ((), False)
 
 
 @dataclass(frozen=True, slots=True)

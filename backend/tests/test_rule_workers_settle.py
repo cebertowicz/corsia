@@ -70,7 +70,7 @@ async def test_failed_admission_offers_rule_worker_once_with_classified_reason(w
     from automation import worker_runner
     from events import worker_starts
     from infra.database import write_transaction
-    from infra.failed_child_admission import notify_failed_child
+    from infra.failed_child_admission import drive_failed_child, record_failed_child
 
     rule = await make_rule()
     await request()
@@ -93,7 +93,9 @@ async def test_failed_admission_offers_rule_worker_once_with_classified_reason(w
             sequence_attempt(db, rows, state='failed', outcome='proved_no_write', error='private failure details')
     pokes = []
     monkeypatch.setattr(worker_runner, 'poke', lambda **kwargs: pokes.append(kwargs))
-    await notify_failed_child('failed-worker', 'private failure details', turn_id='failed-turn')
+    with write_transaction(None, scope='failed_child_notice_test') as db:
+        notice = record_failed_child(db, 'failed-worker', 'private failure details', turn_id='failed-turn')
+    await drive_failed_child(notice)
     assert pokes == [{}]
     await worker_runner.drive()
     await worker_runner.drive()

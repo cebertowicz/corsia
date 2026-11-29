@@ -87,18 +87,21 @@ async def settle_preadmitted_failure(
             await request.settle_delivery_terminal(outcome, detail)
     except BaseException as receipt_error:
         terminal_failure = receipt_error
+    hook = None
+    if outcome == "error" and request.settle_delivery_terminal is not None:
+        from infra.failed_child_admission import record_failed_child
+
+        def hook(db, thread_id, turn_id):
+            return record_failed_child(db, thread_id, detail, turn_id=turn_id)
     try:
-        await settle_owned_turn_terminal(identity.turn_id, outcome, detail, release=release)
+        await settle_owned_turn_terminal(identity.turn_id, outcome, detail, release=release,
+                                         admission_failure_hook=hook)
     except BaseException as settlement_error:
         terminal_failure = terminal_failure or settlement_error
     if terminal_failure is not None:
         resolve_future(request.provider_acceptance, False)
         reject_future(request.start_ack, error)
         raise terminal_failure from error
-    if outcome == "error" and request.settle_delivery_terminal is not None:
-        from infra.failed_child_admission import offer_failed_child_notice
-
-        await offer_failed_child_notice(request.thread_id, detail, turn_id=identity.turn_id)
 
 
 def make_deferred_send() -> tuple[
