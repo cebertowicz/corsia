@@ -4,6 +4,7 @@ import { createSession, loginByUrl, sidebarThread } from '../support/corsia';
 import { seed } from './script-approval-drawer';
 
 test.use({ seedPerTest: true });
+test.skip(!process.env.R20_EVIDENCE_OUT, 'Run with R20_EVIDENCE_OUT');
 test('captures standard script head and unchanged fill head', async ({ page, request }) => {
   test.setTimeout(240000);
   const out = process.env.R20_EVIDENCE_OUT!;
