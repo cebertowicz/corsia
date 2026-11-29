@@ -2,7 +2,7 @@
 """Stop a browser this run started and nobody closed (#3517).
 
 Usage:
-  stop-run-browsers
+  stop-run-browsers <account-name>
 
 Called by scripts/e2e-local once its backend has stopped. The run's backend is the only
 thing that closes the agents' browser, and that browser is launched in its own session, so
@@ -21,8 +21,7 @@ Three things are deliberately this module's job rather than the shell's:
   group, and it leaves a visible window open for the person. The grace and the escalation
   belong to processes.stop_orphan_group. Nothing here matches a path prefix, a port or a
   substring of a command line.
-* The account whose profile this is is named once: 'e2e', the account
-  scripts/e2e-local's provision_e2e_account creates and signs the browser session as.
+* The account name comes from scripts/e2e-local, which provisions the account.
 
 Exit 0 means the sweep ran to the end - including finding a visible window and leaving it,
 which is the product's rule. Any other exit means browsers were not checked; the reason
@@ -35,23 +34,23 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
-PROFILE_OWNER = "e2e"  # scripts/e2e-local: provision_e2e_account
+# The account is provided by the run that provisions it.
 
 from host_access import browser_launch  # noqa: E402
 from host_access.browser_orphan import HEADED_HOLDER, close_orphans  # noqa: E402
 
 
-def run_browsers_profile() -> Path:
-    """The saved-profile path of this instance's e2e account, exactly as the backend sees it."""
-    return browser_launch.profile_root() / PROFILE_OWNER
+def run_browsers_profile(owner: str) -> Path:
+    """The account's saved-profile path, exactly as the backend sees it."""
+    return browser_launch.profile_root() / owner
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 1:
-        print("usage: stop-run-browsers", file=sys.stderr)
+    if len(argv) != 2 or not argv[1].strip():
+        print("stop-run-browsers: leftover browsers were not checked: missing account name", file=sys.stderr)
         return 2
     try:
-        profile = run_browsers_profile()
+        profile = run_browsers_profile(argv[1])
     except BaseException as exc:  # noqa: BLE001 - the caller must be told it did not look
         print(f"stop-run-browsers: leftover browsers were not checked: {type(exc).__name__}",
               file=sys.stderr)
