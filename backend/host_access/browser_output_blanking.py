@@ -81,8 +81,15 @@ def _browser_url_forms(value: str) -> set[str]:
 def _url_forms(value: str) -> set[str]:
     forms = {quote(value, safe=safe) for safe in _URL_SAFE} | {quote_plus(value, safe=safe) for safe in _URL_SAFE}
     forms |= _browser_url_forms(value)
-    # A percent escape may be written in lowercase hex (%2f), as some encoders do.
-    return forms | {_PERCENT.sub(lambda match: match.group(0).lower(), form) for form in forms}
+    # Older encoders (RFC 2396 ones, Java's URLEncoder, Python before 3.7) also write "~" as %7E.
+    return forms | {form.replace("~", "%7E") for form in forms}
+
+
+def _literal(form: str) -> str:
+    """The form as a regex, with each percent escape's hex digits matched in either case (%2f, %7e, %7E), since
+    encoders differ and some mix cases."""
+    return _PERCENT.sub(lambda match: "%" + "".join(f"[{char}{char.lower()}]" if char.isalpha() else char
+                                                     for char in match.group(0)[1:]), re.escape(form))
 
 
 def _json_forms(value: str) -> set[str]:
@@ -165,8 +172,8 @@ def blank(text: str, values: Iterable[str], *, snapshot: bool = False) -> str:
     numbers: dict[bool, set[tuple[int, str]]] = {True: set(), False: set()}
     for form in forms:
         if len(form) >= 8:
-            patterns[False].add((len(form), re.escape(form)))
-        patterns[form[0].isalnum()].add((len(form), _bounded(form, re.escape(form))))
+            patterns[False].add((len(form), _literal(form)))
+        patterns[form[0].isalnum()].add((len(form), _bounded(form, _literal(form))))
         if all(char.isdigit() or char in " -./" for char in form):
             digits = "".join(char for char in form if char.isdigit())
             if digits:
