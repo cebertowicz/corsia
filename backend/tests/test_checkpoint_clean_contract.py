@@ -212,6 +212,7 @@ async def test_new_installed_generation_adopts_from_boundary_snapshot(
         active_checkpoint=None,
         installed_checkpoint=record,
         eager_checkpoint_id=record.id,
+        boundary_kind="native",
     )
 
     continuation = await checkpoint_resume.maintain_before_provider_call(boundary)
@@ -246,6 +247,7 @@ async def test_same_installed_generation_does_not_adopt_twice() -> None:
         active_checkpoint=None,
         installed_checkpoint=record,
         eager_checkpoint_id=record.id,
+        boundary_kind="native",
         recovery_input_tokens=None,
         fixed_input_tokens=0,
     )
