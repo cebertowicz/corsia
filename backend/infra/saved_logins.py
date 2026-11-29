@@ -89,10 +89,11 @@ def entry_name(login_id: str) -> str:
     return name
 
 
-def dns_name(host: str) -> bool:
-    """Whether ``host`` is a DNS name: lowercase labels of letters, digits and inner hyphens, within the
-    length limit. The one host-shape check for saved logins and the places saved items are sent to."""
-    return len(host) <= _HOST_MAX and all(_HOST_LABEL.fullmatch(label) for label in host.split("."))
+def dns_host_shape(host: str) -> tuple[bool, bool]:
+    """The shared DNS label check and whether every label is numeric; callers decide which hosts to allow."""
+    labels = host.split(".")
+    return len(host) <= _HOST_MAX and all(_HOST_LABEL.fullmatch(label) for label in labels), all(
+        label.isdigit() for label in labels)
 
 
 def _host(raw: str) -> str:
@@ -102,9 +103,10 @@ def _host(raw: str) -> str:
         except ValueError:
             raise KeyStoreError(_SITE_REFUSAL) from None
     host = raw.lower()
-    if not dns_name(host):
+    valid, numeric = dns_host_shape(host)
+    if not valid:
         raise KeyStoreError(_SITE_REFUSAL)
-    if all(label.isdigit() for label in host.split(".")):
+    if numeric:
         try:
             return str(ipaddress.IPv4Address(host))
         except ValueError:

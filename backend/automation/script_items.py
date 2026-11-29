@@ -90,8 +90,10 @@ def _is_address(place: str) -> bool:
 def valid_place(place: object) -> str:
     """The host, refused unless it is a lowercase DNS name (the saved-login check) with no scheme, port, path,
     IP address or trailing dot, and not ``localhost``."""
-    if (not isinstance(place, str) or not saved_logins.dns_name(place) or place == "localhost"
-            or all(label.isdigit() for label in place.split(".")) or _is_address(place)):
+    if not isinstance(place, str):
+        raise ValueError(_PLACE)
+    valid, numeric = saved_logins.dns_host_shape(place)
+    if not valid or numeric or place == "localhost" or _is_address(place):
         raise ValueError(_PLACE)
     return place
 
