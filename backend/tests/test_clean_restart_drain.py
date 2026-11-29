@@ -707,8 +707,10 @@ def _startup_recovery_probe(
         return ("wake-thread",)
 
     def recover(**_kwargs):
+        from infra.thread_driver_types import StartupRecovery
+
         events.append("recover_turns")
-        return SimpleNamespace(
+        return StartupRecovery(
             settlements=(SimpleNamespace(thread_id="settled-thread"),),
             ended_turns=(),
             batches=batches,
@@ -759,6 +761,7 @@ async def test_startup_claims_fifo_before_release_and_drives_after_release(
         "adopt_restart",
         "materialize_wakes",
         "recover_turns",
+        "materialize_wakes",
         "release_ingress",
         "drive_settlement",
         "drive_batch",

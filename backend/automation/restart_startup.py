@@ -6,6 +6,7 @@ import asyncio
 import json
 import time
 import uuid
+from dataclasses import replace
 
 from infra.db_async import run_in_db
 from infra.time import utc_now_iso
@@ -205,11 +206,25 @@ async def reconcile_startup_continuity(logger) -> tuple[object, tuple[str, ...],
         recovered_at=utc_now_iso(),
         successor_id=lambda _thread_id: str(uuid.uuid4()),
     )
+    # Dead Turns registered during recovery need their notice on this boot too.
+    # The earlier pass still puts pre-existing hard-cap notices into the FIFO
+    # before dead Turns are settled and their successor inputs are claimed.
+    recovered_wake_threads = await run_in_db(materialize_pending_registrations)
+    materialized_threads = set(recovered_wake_threads)
+    registered_turns = set(recovered.registered_recovery_turns)
+    recovered = replace(
+        recovered,
+        recovered_wake_threads=tuple(recovered_wake_threads),
+        registered_recovery_turns=tuple(
+            turn_id for thread_id, turn_id in recovered.ended_turns
+            if thread_id in materialized_threads and turn_id in registered_turns
+        ),
+    )
     pending_switches = await run_in_db(_pending_switch_threads)
     writer_line_threads = await run_in_db(recover_line)
     rolled_back_operation = await run_in_db(_complete_restart_operation)
     return recovered, tuple(
-        dict.fromkeys((*wake_threads, *process_threads, *pending_switches, *writer_line_threads))
+        dict.fromkeys((*wake_threads, *recovered_wake_threads, *process_threads, *pending_switches, *writer_line_threads))
     ), rolled_back_operation
 
 
@@ -240,7 +255,9 @@ async def _drive_recovered_item(label, action, logger):
         raise
 
 
-async def _drive_recovered_settlement(item, ended_turn_id: str | None) -> None:
+async def _drive_recovered_settlement(
+    item, ended_turn_id: str | None, registered_recovery_turns: tuple[str, ...],
+) -> None:
     """Record a recovery-ended Turn's end, then drive its settlement.
 
     Recovery committed the terminal before the bind, so it bypassed the turn-end
@@ -257,6 +274,7 @@ async def _drive_recovered_settlement(item, ended_turn_id: str | None) -> None:
             item.thread_id, "plan-liveness after a restart-ended Turn failed",
             "parent drive after a restart-ended Turn failed", level="ERROR",
             outcome="error", error=RESTART_TURN_ERROR, turn_id=ended_turn_id,
+            registered_recovery_turns=registered_recovery_turns,
         )
     await drive_terminal_settlement(item)
 
@@ -273,9 +291,17 @@ async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
     claimed_threads = {admission.thread_id for admission in recovered.batches}
     claimed_threads.update(item.thread_id for item in recovered.settlements)
     ended = dict(recovered.ended_turns)  # idx_active_turns_one_active: one per thread
+    async def drive_then_wake(thread_id, action):
+        # A wake materialized after recovery was absent from the claimed batch.
+        # Drive the existing admission first, then deliver the remaining FIFO head.
+        await action
+        if thread_id in recovered.recovered_wake_threads:
+            await drive_thread(thread_id)
+
     actions = [
         *((f"settlement for {item.thread_id}",
-           _drive_recovered_settlement(item, ended.get(item.thread_id)))
+           drive_then_wake(item.thread_id, _drive_recovered_settlement(
+               item, ended.get(item.thread_id), recovered.registered_recovery_turns)))
           for item in recovered.settlements),
         *((f"Turn admission for {item.thread_id}", drive_turn_admission(item))
           for item in recovered.batches),

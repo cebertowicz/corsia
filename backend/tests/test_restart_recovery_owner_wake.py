@@ -98,6 +98,7 @@ def driven(monkeypatch):
         return None
 
     monkeypatch.setattr(public, "drive_threads", drive_threads)
+    monkeypatch.setattr("infra.thread_execution.drive_thread", lambda thread_id: replay())
     monkeypatch.setattr(restart_startup, "_replay_held_webhooks", replay)
     return threads
 
@@ -116,23 +117,52 @@ def _turn(db, turn_id: str) -> tuple[str, str | None]:
 
 
 @pytest.mark.asyncio
-async def test_restart_ended_worker_turn_wakes_its_parent(delegation, driven):
+@pytest.mark.parametrize("guard_skipped", [False, True])
+async def test_restart_ended_worker_notifies_parent_only_when_recovery_skipped(delegation, driven, guard_skipped):
+    if guard_skipped:
+        delegation.execute(
+            "INSERT INTO messages (id,thread_id,role,content,created_at,active_turn_id,metadata,delivery_state) "
+            "VALUES ('previous-recovery','worker','system','input','t','turn-1',?,'delivered')",
+            ('{"kind":"restart_recovery"}',),
+        )
+        delegation.commit()
     recovered = await _restart()
 
     assert recovered.ended_turns == (("worker", "turn-1"),)
     assert _turn(delegation, "turn-1") == ("error", RESTART_TURN_ERROR)
     appended = wakes(delegation)
-    assert [str(row["id"]).split(":")[1] for row in appended] == ["child_turn_errored"]
-    assert RESTART_TURN_ERROR in str(appended[0]["content"])
-    assert "parent" in driven
+    assert [str(row["id"]).split(":")[1] for row in appended] == (
+        ["child_turn_errored"] if guard_skipped else []
+    )
+    if guard_skipped:
+        assert RESTART_TURN_ERROR in str(appended[0]["content"])
+    assert ("parent" in driven) is guard_skipped
 
     # The Turn is terminal, so no later pass ends or records it again.
     again = await asyncio.to_thread(
         recover_threads, boot_epoch="boot-3", recovered_at="t9",
-        successor_id=lambda _thread_id: "unused",
+        successor_id=lambda thread_id: f"next-{thread_id}",
     )
     assert again.ended_turns == ()
-    assert len(wakes(delegation)) == 1
+    assert len(wakes(delegation)) == int(guard_skipped)
+
+
+@pytest.mark.asyncio
+async def test_unavailable_worker_with_unresolved_recovery_notifies_parent(delegation, driven):
+    delegation.execute(
+        "UPDATE threads SET lifecycle_state='archived', archived_reason='user' WHERE id='worker'"
+    )
+    delegation.commit()
+
+    recovered = await _restart()
+
+    registration = delegation.execute(
+        "SELECT status FROM restart_wake_registrations WHERE turn_id='turn-1'"
+    ).fetchone()
+    assert registration[0] == 'unresolved'
+    assert recovered.registered_recovery_turns == ()
+    assert [str(row['id']).split(':')[1] for row in wakes(delegation)] == ['child_turn_errored']
+    assert 'parent' in driven
 
 
 @pytest.mark.asyncio
