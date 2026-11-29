@@ -33,8 +33,8 @@ def ambiguous_stale_writes(db: sqlite3.Connection, turn_id: str, *, error: str) 
         )
 
 
-def _recovery_is_safe(connection: sqlite3.Connection, turn_id: str) -> bool:
-    """Check before settlement releases or reassigns the Turn's inputs."""
+def _needs_recovery_registration(connection: sqlite3.Connection, turn_id: str) -> bool:
+    """Register only without a recovery input, registration, or unsettled write."""
     recovery_input = connection.execute(
         "SELECT 1 FROM messages WHERE active_turn_id=? "
         "AND json_valid(metadata) AND json_extract(metadata,'$.kind')='restart_recovery' LIMIT 1",
@@ -78,7 +78,7 @@ def recover_threads(
             turn_id = str(row["id"])
             if str(row["boot_epoch"]) == boot_epoch:
                 continue
-            if _recovery_is_safe(connection, turn_id):
+            if _needs_recovery_registration(connection, turn_id):
                 from automation.restart_wakes import register_hard_recovery
 
                 register_hard_recovery(str(row["thread_id"]), turn_id, db=connection)

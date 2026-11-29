@@ -210,7 +210,16 @@ async def reconcile_startup_continuity(logger) -> tuple[object, tuple[str, ...],
     # The earlier pass still puts pre-existing hard-cap notices into the FIFO
     # before dead Turns are settled and their successor inputs are claimed.
     recovered_wake_threads = await run_in_db(materialize_pending_registrations)
-    recovered = replace(recovered, recovered_wake_threads=tuple(recovered_wake_threads))
+    materialized_threads = set(recovered_wake_threads)
+    registered_turns = set(recovered.registered_recovery_turns)
+    recovered = replace(
+        recovered,
+        recovered_wake_threads=tuple(recovered_wake_threads),
+        registered_recovery_turns=tuple(
+            turn_id for thread_id, turn_id in recovered.ended_turns
+            if thread_id in materialized_threads and turn_id in registered_turns
+        ),
+    )
     pending_switches = await run_in_db(_pending_switch_threads)
     writer_line_threads = await run_in_db(recover_line)
     rolled_back_operation = await run_in_db(_complete_restart_operation)
