@@ -31,14 +31,15 @@ def test_delete_cleanup_reuses_roots_for_siblings(monkeypatch, tmp_path):
 
 
 def test_start_records_are_read_in_bounded_batches():
-    from automation.worker_inputs import worker_start_records
+    from automation.worker_inputs import _WORKER_ID_CHUNK, worker_start_records
 
+    assert 0 < _WORKER_ID_CHUNK < 999
     db = sqlite3.connect(":memory:")
     try:
         db.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, spawned_by TEXT, project_id TEXT, "
                    "confinement TEXT, confined_read_dirs TEXT)")
         db.execute("INSERT INTO threads VALUES ('owner', NULL, 'project', NULL, NULL)")
-        ids = [f"worker{i}" for i in range(1001)]
+        ids = [f"worker{i}" for i in range(2 * _WORKER_ID_CHUNK + 1)]
         db.executemany("INSERT INTO threads VALUES (?, 'owner', NULL, 'untrusted', '[]')", ((i,) for i in ids))
         statements = []
         db.set_trace_callback(statements.append)

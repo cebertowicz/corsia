@@ -25,6 +25,9 @@ from typing import Any
 STAGING_FACT = "staging_path"
 HEAD_SHA_FACT = "head_sha"
 
+# Below SQLite's oldest default host-parameter limit (999).
+_WORKER_ID_CHUNK = 500
+
 
 class StartRefused(Exception):
     """Why a start can't run; its text is what the owner is told."""
@@ -55,8 +58,8 @@ def remove_start_dir(root: Path, decision_id: int) -> None:
 def worker_start_records(db: sqlite3.Connection, workers: list[str]) -> list[sqlite3.Row]:
     """Read raw parent and confinement fields in bounded batches, without resolving paths."""
     records = []
-    for start in range(0, len(workers), 500):
-        batch = workers[start:start + 500]
+    for start in range(0, len(workers), _WORKER_ID_CHUNK):
+        batch = workers[start:start + _WORKER_ID_CHUNK]
         marks = ",".join("?" for _ in batch)
         records.extend(db.execute(
             "SELECT child.id, parent.id, parent.project_id, child.confinement, child.confined_read_dirs "
