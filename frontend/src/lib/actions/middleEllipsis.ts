@@ -22,6 +22,7 @@ export function fitPrefix(head: string, widthOf: (text: string) => number, avail
 	return `${prefix}…`;
 }
 
+/** Fit a chat name, keeping whole leading words and its last word when they fit. */
 export function fitChatName(value: string, widthOf: (text: string) => number, available: number): string {
 	if (widthOf(value) <= available) return value;
 	const words = value.trim().split(/\s+/);
@@ -33,14 +34,13 @@ export function fitChatName(value: string, widthOf: (text: string) => number, av
 		? fitted + tail : fitPrefix(value, widthOf, available);
 }
 
-/**
- * Sets the start of a file name that is cut in the middle so the "…" sits against the kept end with no gap. The browser's own
- * `text-overflow` draws the "…" after the last letter that fits and leaves up to a letter of empty room after it, so this
- * lays the chip out with the whole start (the room it leaves is then known), then writes the longest start that fits with a
- * real "…" and no spare room. It runs again when the list the chip sits in changes width. Call it on the span holding the start.
- */
 type WholeWords = { text: string; wholeWords: true; prefix?: string; suffix?: string; measureAs?: { prefix: string; suffix: string }; measureAgainst?: string };
 
+/**
+ * Fit the start of a file name against its retained end, or fit a chat name at whole-word boundaries.
+ * Whole-word mode can display a prefix and suffix, measure with different surrounding text, and use an ancestor's width.
+ * The action refits when its available width or fonts change.
+ */
 export function fitMiddleEllipsis(node: HTMLElement, head: string | WholeWords) {
 	// In whole-word mode the action owns its text node, so a Svelte update cannot restore the uncut name after fitting.
 	const text = typeof head === 'string' ? node.firstChild : node.appendChild(document.createTextNode((head.prefix ?? '') + head.text + (head.suffix ?? '')));
