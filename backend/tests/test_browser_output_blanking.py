@@ -431,6 +431,29 @@ HASH_FORMS = {
 }
 
 
+# A value with "~" as older encoders write it (RFC 2396 ones, Java's URLEncoder, Python before 3.7): "~" as %7E
+# beside %20 or "+", with the hex in either case, including mixed cases in one form. Written out by hand.
+TILDE_VALUE = "Hunter~22 pass/word?&x=1"
+TILDE_FORMS = {
+    "upper_space": "Hunter%7E22%20pass%2Fword%3F%26x%3D1",
+    "lower_space": "Hunter%7e22%20pass%2fword%3f%26x%3d1",
+    "mixed_space": "Hunter%7e22%20pass%2Fword%3F%26x%3D1",
+    "mixed_plus": "Hunter%7e22+pass%2Fword%3F%26x%3D1",
+    "upper_plus": "Hunter%7E22+pass%2Fword%3F%26x%3D1",
+}
+
+
+@pytest.mark.parametrize("encoder", sorted(TILDE_FORMS))
+def test_a_value_with_a_tilde_is_blanked_in_every_percent_encoding(encoder):
+    written = TILDE_FORMS[encoder]
+    assert blanking.blank(f"https://example.com/a?p={written}&next=1", [TILDE_VALUE]) == (
+        f"https://example.com/a?p={blanking.BLANK}&next=1")
+
+
+def test_a_tilde_escape_alone_is_left_alone():
+    assert blanking.blank("see /%7Ehome and Hunter~2", [TILDE_VALUE]) == "see /%7Ehome and Hunter~2"
+
+
 @pytest.mark.parametrize("where", sorted(HASH_FORMS))
 def test_a_value_with_a_hash_written_into_a_url_is_blanked_whole(where):
     base, written = HASH_FORMS[where]
