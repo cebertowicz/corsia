@@ -117,6 +117,25 @@ async def test_new_wake_is_driven_after_settlement_without_successor(isolated_db
 
 
 @pytest.mark.asyncio
+async def test_settlement_with_post_recovery_notice_drives_once(isolated_db, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    db = get_db()
+    _dead(db)
+    recovered, wakes, _ = await restart_startup.reconcile_startup_continuity(logger)
+    assert recovered.recovered_wake_threads == ('crash-thread',)
+    drive = AsyncMock()
+    settlement = AsyncMock()
+    monkeypatch.setattr('infra.thread_execution.drive_thread', drive)
+    monkeypatch.setattr(restart_startup, '_drive_recovered_settlement', settlement)
+    monkeypatch.setattr(restart_startup, '_replay_held_webhooks', AsyncMock())
+    monkeypatch.setattr('infra.carry_in_drain.request_drain', lambda: None)
+    await restart_startup.drive_startup_continuity(recovered, wakes, logger)
+    settlement.assert_awaited_once()
+    drive.assert_awaited_once_with('crash-thread')
+
+
+@pytest.mark.asyncio
 async def test_existing_hard_cap_registration_is_not_doubled(isolated_db):
     db = get_db()
     _dead(db)
