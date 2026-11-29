@@ -109,6 +109,7 @@ Generate it with `python scripts/docs/generate_config.py`; add `--check` to comp
 | `LC_ALL` | — | Provides locale information for region detection. | `backend/infra/os_region.py` |
 | `LOCALAPPDATA` | — | Provides the Windows local application data directory. | `backend/tools/mcp_import_agents.py` |
 | `PATH` | — | Provides executable search paths. | `backend/cli_github.py`, `backend/tools/mcp_local_transport.py`, `backend/tools/shell_sandbox.py` |
+| `PYTHONPATH` | — | Provides Python import paths; helper processes keep it after the backend directory. | `backend/infra/agent_pool_worker.py` |
 | `SHELL` | — | Selects the user's shell. | `backend/cli_location.py` |
 | `TIKTOKEN_CACHE_DIR` | — | Selects the tokenization cache directory. | `backend/core/token_estimation.py` |
 | `TZ` | — | Provides the timezone for provider usage limits. | `backend/subagents/provider_usage_limits.py` |
