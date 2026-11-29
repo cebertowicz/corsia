@@ -14,7 +14,7 @@ CORSIA is a free, open-source app that runs on your own computer. The agents run
 ![Built by its own agents](https://img.shields.io/badge/built_by-its_own_agents-7c3aed)
 ![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
-[![The Activity screen in the desktop app: the person works down a ranked list of tasks one at a time, asking three agents to review a page, accepting a suggested edit, sending an email, commenting on a design, picking a flight and marking a task done; then reads a reply on the Notifications tab and opens the Measurement screen](docs/readme/hero.gif)](docs/readme/measurement-dashboard.png)
+[![The Activity screen in the desktop app: the person works down a ranked list of tasks one at a time, sending an email, drawing a box on a homepage headline and tagging an agent, whose reply shows in the document's comments, approving the design and picking a flight; then reads a reply on the Notifications tab and opens the Measurement screen on the Weeks view](docs/readme/hero.gif)](docs/readme/measurement-dashboard.png)
 
 ## The problem
 
@@ -28,7 +28,7 @@ Each agent works toward a goal you can measure, such as how much of your time a 
 
 **Every piece of work has one accountable agent, and agents check each other.** Agents message each other and hand smaller tasks to helper agents, but one agent answers for each result. When two goals pull in different directions, such as shipping fast and shipping without bugs, separate agents hold each one and review each other's work.
 
-![On a phone, the plan shows its steps and one task's time, tokens and cost. On the desktop, the person asks three agents to review an email draft, accepts a suggested edit, reads their comments and sends the email with Send now](docs/readme/story-review.gif)
+![On the desktop, the person asks three agents to review a landing page; all three type their edits into the page at the same time, each with its own caret and name, while their suggestions arrive in the margin; the person accepts them and the comments end resolved. On a phone, a website-launch plan shows its steps and one task's time, tokens and cost](docs/readme/story-review.gif)
 
 **You steer from one ranked list, and changes have to prove themselves.** You set the plans and priorities. The Activity screen lists what is waiting on you in one list, ranked by your agents against the priorities you set, each item with a one-line reason; it works on your Mac, and in your phone's browser once you connect it. The agents' working detail stays folded unless you open it. You and your agents can edit the same document, and each comment goes to the agent responsible for that part.
 
