@@ -11,7 +11,8 @@ _use_pool = False
 def configure():
     """Choose the bulk executor once at application startup."""
     global _use_pool
-    _use_pool = agent_pool.core_ceiling() >= 2
+    # Cold helper startup costs seconds more; stay in-process until it is close.
+    _use_pool = False
     logging.getLogger(__name__).info("SearchHistory bulk route: %s", "pool" if _use_pool else "bulk")
 
 
