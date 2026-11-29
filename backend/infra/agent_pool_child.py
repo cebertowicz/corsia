@@ -10,6 +10,29 @@ import time
 from infra.transport_limits import DEFAULT_BODY_LIMIT as MAX_FRAME
 
 
+def _search(payload):
+    # Resolve configuration before importing the search dependencies.
+    os.environ["CORSIA_WORKSPACE"] = payload["workspace"]
+    os.environ["CORSIA_STATE_DIR"] = payload["state_root"]
+    from infra.agent_pool_search import search
+
+    return search(payload)
+
+
+def _tool(operation):
+    # Read-only agent tool bodies (infra.agent_pool_ops); each answers in one frame.
+    def run(payload):
+        from infra.agent_pool_ops import run as run_tool
+
+        return run_tool(operation, payload)
+    return run
+
+
+DISPATCH = {"fixture.echo": lambda payload: payload, "search_history": _search,
+            **{name: _tool(name) for name in ("shared_write_scan", "lesson_report", "agent_kpis")}}
+OPERATIONS = frozenset(DISPATCH)
+
+
 def lower_priority() -> str:
     try:
         if os.name == "nt":
@@ -43,19 +66,37 @@ def read_frame(stream):
     return value
 
 
-def write_frame(stream, value):
+def encode_frame(value) -> bytes:
     data = json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
     if len(data) > MAX_FRAME:
         raise ValueError("frame too large")
+    return data
+
+
+def write_frame(stream, value, data: bytes | None = None):
+    data = encode_frame(value) if data is None else data
     stream.write(struct.pack("!I", len(data)) + data)
     stream.flush()
 
 
+def result_frame(identity, answer) -> bytes:
+    """An answer's frame, or a decline when it cannot be one frame (the caller runs its own path)."""
+    try:
+        return encode_frame({"version": 1, "type": "result", "identity": identity, "payload": answer})
+    except (TypeError, ValueError) as exc:  # too large, not a JSON type, or a value JSON cannot carry exactly
+        reason = "result too large" if "frame too large" in str(exc) else "result not encodable"
+        return encode_frame({"version": 1, "type": "result", "identity": identity,
+                             "payload": {"declined": reason}})
+
+
 def main() -> None:
+    # Frames own the real stdout; anything an imported module prints goes to stderr instead.
+    frames = sys.stdout.buffer
+    sys.stdout = sys.stderr
     try:
         priority = lower_priority()
         # Keep operation imports below the priority change.
-        write_frame(sys.stdout.buffer, {"version": 1, "type": "ready", "priority": priority})
+        write_frame(frames, {"version": 1, "type": "ready", "priority": priority})
         while True:
             message = read_frame(sys.stdin.buffer)
             if message.get("version") == 1 and message.get("type") == "cancel":
@@ -66,7 +107,7 @@ def main() -> None:
             if not isinstance(identity, dict) or not all(isinstance(identity.get(k), str) and identity[k] for k in ("call_id", "agent_id", "thread_id")):
                 raise ValueError("invalid identity")
             operation = message.get("operation")
-            if operation not in ("fixture.echo", "search_history"):
+            if operation not in OPERATIONS:
                 raise ValueError("unknown operation")
             payload = message.get("payload")
             if os.environ.get("CORSIA_TEST_MODE") == "1" and isinstance(payload, dict):
@@ -74,14 +115,7 @@ def main() -> None:
                     os._exit(7)
                 if payload.get("_test_delay"):
                     time.sleep(float(payload["_test_delay"]))
-            if operation == "search_history":
-                # Resolve configuration before importing the search dependencies.
-                os.environ["CORSIA_WORKSPACE"] = payload["workspace"]
-                os.environ["CORSIA_STATE_DIR"] = payload["state_root"]
-                from infra.agent_pool_search import search
-
-                payload = search(payload)
-            write_frame(sys.stdout.buffer, {"version": 1, "type": "result", "identity": identity, "payload": payload})
+            write_frame(frames, None, result_frame(identity, DISPATCH[operation](payload)))
             # Wait for the next frame; the parent owns idle expiry.
     except (EOFError, OSError, ValueError, TypeError) as exc:
         # UTF-8 uses at most four bytes per character; reuse the frame budget.

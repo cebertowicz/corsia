@@ -10,23 +10,13 @@ import time
 import uuid
 
 from automation.continuation.cadence import CONTINUATION_SWEEP_INTERVAL
-from infra.agent_pool_child import MAX_FRAME
+from infra.agent_pool_child import MAX_FRAME, OPERATIONS
 from infra.agent_pool_diagnostics import capture_stderr, worker_error_detail
-from infra.agent_pool_worker import Worker, WorkerState, core_ceiling, worker_environment as _environment
+from infra.agent_pool_worker import (  # noqa: F401 (the pool's errors and core_ceiling are re-exported here)
+    PoolClosed, PoolError, PoolSaturated, Worker, WorkerFailed, WorkerState, core_ceiling,
+    worker_environment as _environment,
+)
 from infra.process_termination import CANCEL_GRACE_SECONDS, terminate_children
-
-
-class PoolError(RuntimeError):
-    pass
-
-
-class PoolClosed(PoolError):
-    pass
-
-
-class WorkerFailed(PoolError):
-    pass
-
 
 
 def _encode(value: dict) -> bytes:
@@ -69,6 +59,7 @@ class AgentPool:
         self._workers: dict[asyncio.subprocess.Process, Worker] = {}
         self._pending_cleanup: set[asyncio.Task] = set()
         self._reserved = 0
+        self._waiting = 0  # callers parked for a slot; a caller that won't wait never takes one ahead of them
         self._closed = False
 
     def _register(self, proc) -> Worker:
@@ -77,11 +68,13 @@ class AgentPool:
         worker.stderr = asyncio.create_task(capture_stderr(worker))
         return worker
 
-    async def _acquire(self):
+    async def _acquire(self, *, wait_for_slot=True):
         async with self._condition:
             while True:
                 if self._closed:
                     raise PoolClosed("pool closed")
+                if not wait_for_slot and self._waiting:
+                    raise PoolSaturated("a waiting caller is ahead")
                 for worker in list(self._workers.values()):
                     if worker.state is WorkerState.IDLE:
                         worker.timer.cancel()
@@ -94,7 +87,13 @@ class AgentPool:
                 if len(self._workers) + self._reserved < self.limit:
                     self._reserved += 1
                     break
-                await self._condition.wait()
+                if not wait_for_slot:
+                    raise PoolSaturated("no free worker slot")
+                self._waiting += 1
+                try:
+                    await self._condition.wait()
+                finally:
+                    self._waiting -= 1
         spawn = asyncio.create_task(asyncio.create_subprocess_exec(
             sys.executable, "-m", "infra.agent_pool_child", stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment(),
@@ -267,10 +266,10 @@ class AgentPool:
             self._condition.notify_all()
 
     async def call(self, operation: str, payload, *, agent_id: str, thread_id: str,
-                   queue_timeout: float, execution_timeout: float):
+                   queue_timeout: float, execution_timeout: float, wait_for_slot: bool = True):
         if asyncio.get_running_loop() is not self._loop:
             raise PoolError("pool call belongs to a different event loop")
-        if operation not in ("fixture.echo", "search_history"):
+        if operation not in OPERATIONS:
             raise ValueError("unknown operation")
         if not all(isinstance(v, str) and v for v in (agent_id, thread_id)):
             raise ValueError("identity required")
@@ -282,15 +281,15 @@ class AgentPool:
         started = time.monotonic()
         try:
             async with asyncio.timeout(queue_timeout):
-                worker = await self._acquire()
+                worker = await self._acquire(wait_for_slot=wait_for_slot)
         except asyncio.CancelledError:
             record_worker_wait(time.monotonic() - started, "cancelled")
             raise
         except asyncio.TimeoutError:
             record_worker_wait(time.monotonic() - started, "timed_out")
             raise
-        except BaseException:
-            record_worker_wait(time.monotonic() - started, "failed")
+        except BaseException as exc:
+            record_worker_wait(time.monotonic() - started, "saturated" if isinstance(exc, PoolSaturated) else "failed")
             raise
         queue_seconds = time.monotonic() - started
         record_worker_wait(queue_seconds, "assigned")

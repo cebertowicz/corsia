@@ -13,7 +13,8 @@ from infra.product_events import analytics_disabled
 from infra.request_timing import Aggregate, CLIENT_TIMING_RETENTION_DAYS
 
 log = logging.getLogger(__name__)
-_OUTCOMES = frozenset({"assigned", "cancelled", "timed_out", "failed"})
+# "saturated": no slot was free and the caller ran on its existing path instead of waiting.
+_OUTCOMES = frozenset({"assigned", "cancelled", "timed_out", "failed", "saturated"})
 # Use the request timing diagnostic retention; prune the boundary day nightly.
 RETENTION_DAYS = CLIENT_TIMING_RETENTION_DAYS
 _pending: dict[tuple[str, str], Aggregate] = {}

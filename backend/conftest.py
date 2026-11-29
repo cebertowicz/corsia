@@ -290,6 +290,20 @@ def _application_loop_per_test(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _agent_tool_route_per_test(request, monkeypatch):
+    """A test sends agent tool bodies to the helper pool only when it uses the app that chose to.
+
+    The session's integration app runs the real startup, which turns the route on
+    for the whole process. Left on, a later unit test would start helpers on its
+    own event loop that outlive it. Tests of the route turn it on themselves.
+    """
+    if "integration_client" not in request.fixturenames:
+        from infra import agent_pool_route
+
+        monkeypatch.setattr(agent_pool_route, "_use_pool", False)
+
+
+@pytest.fixture(autouse=True)
 def _search_pool_route_per_test(request, monkeypatch):
     """Only integration-app tests inherit its SearchHistory pool route.
 

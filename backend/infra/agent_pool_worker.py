@@ -1,4 +1,4 @@
-"""State owned by the parent for one pool worker."""
+"""State owned by the parent for one pool worker, and the pool's errors."""
 import asyncio
 import os
 from pathlib import Path
@@ -21,6 +21,22 @@ def worker_environment() -> dict[str, str]:
     if os.environ.get("CORSIA_TEST_MODE") == "1":
         env["CORSIA_TEST_MODE"] = "1"
     return env
+
+
+class PoolError(RuntimeError):
+    pass
+
+
+class PoolClosed(PoolError):
+    pass
+
+
+class WorkerFailed(PoolError):
+    pass
+
+
+class PoolSaturated(PoolError):  # every slot busy and the caller asked not to wait
+    pass
 
 
 class WorkerState(Enum):
