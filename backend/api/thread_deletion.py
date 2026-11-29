@@ -57,6 +57,7 @@ def delete_thread_rows(
     user_id: str,
     expected_versions: BoundaryVersions,
     drives: list[str] | None = None,
+    start_dirs: list | None = None,
 ) -> str:
     """Delete the family ``core.thread_family`` defines, or refuse it whole.
 
@@ -77,6 +78,11 @@ def delete_thread_rows(
             for member_id in family_ids
         ):
             return "turn_raced"
+        if start_dirs is not None:
+            from automation.worker_inputs import worker_start_dirs
+
+            for member_id in family_ids:
+                start_dirs.extend(worker_start_dirs(db, member_id))
         delete_thread_family(db, family_ids)
         return "ok"
 
@@ -107,17 +113,22 @@ async def _stop_then_delete(
     committed = False
     try:
         versions = await run_in_db(family_versions, family)
+        start_dirs: list = []
         status = await run_in_db(
             delete_thread_rows,
             thread_id,
             user_id,
             versions,
             drives,
+            start_dirs,
         )
         if status != "ok":
             await abort_thread_close(close_token)
             return status
         committed = True
+        from automation.worker_inputs import remove_empty_start_dirs
+
+        await run_in_db(remove_empty_start_dirs, start_dirs)
         await finish_thread_close(close_token)
         return status
     except BaseException:

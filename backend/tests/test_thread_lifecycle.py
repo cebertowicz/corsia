@@ -67,6 +67,8 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
             pinned INTEGER DEFAULT 0,
             agent_enabled INTEGER DEFAULT 0,
             spawned_by TEXT,
+            confinement TEXT,
+            confined_read_dirs TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             history_epoch INTEGER NOT NULL DEFAULT 0,
@@ -480,6 +482,32 @@ def test_user_archive_is_synchronous_and_sweep_keeps_working(tmp_path):
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
     assert report.archived == []
     assert (root / "working" / "x.txt").read_text() == "tmp"
+
+
+def test_purge_removes_only_empty_worker_start_dirs(tmp_path, monkeypatch):
+    from automation import worker_inputs
+    from infra.thread_confinement import record
+
+    db = _db()
+    _add_session(db, "owner", agent_enabled=1)
+    _add_session(db, "child", state="archived", archived_reason="user",
+                 archived_at=NOW - timedelta(days=181), spawned_by="owner")
+    empty = tmp_path / "workers" / "1"
+    full = tmp_path / "workers" / "2"
+    missing = tmp_path / "workers" / "3"
+    outside = tmp_path / "staging" / "4"
+    for path in (empty, full, outside):
+        path.mkdir(parents=True)
+    (full / "data").write_text("keep")
+    monkeypatch.setattr(worker_inputs, "owner_root", lambda *_: tmp_path)
+    record(db, "child", "untrusted", tuple(map(str, (empty, full, missing, outside))))
+    db.commit()
+
+    report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
+    assert report.purged == ["child"]
+    assert not empty.exists()
+    assert (full / "data").read_text() == "keep"
+    assert outside.is_dir()
 
 
 def test_archived_to_purged_removes_dir_and_history(tmp_path):

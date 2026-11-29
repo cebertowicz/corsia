@@ -152,6 +152,34 @@ async def _refused(thread_id: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_deleting_worker_removes_only_empty_start_dirs(stopped, tmp_path, monkeypatch):
+    from automation import worker_inputs
+    from infra.database import get_db
+    from infra.thread_confinement import record
+
+    _seed(("root", None, 0), ("worker", "root", 0))
+    empty = tmp_path / "workers" / "1"
+    full = tmp_path / "workers" / "2"
+    missing = tmp_path / "workers" / "3"
+    outside = tmp_path / "other" / "4"
+    for path in (empty, full, outside):
+        path.mkdir(parents=True)
+    (full / "data").write_text("keep")
+    monkeypatch.setattr(worker_inputs, "owner_root", lambda *_: tmp_path)
+    db = get_db()
+    try:
+        record(db, "worker", "untrusted", tuple(map(str, (empty, full, missing, outside))))
+        db.commit()
+    finally:
+        db.close()
+
+    await _delete("worker")
+    assert not empty.exists()
+    assert (full / "data").read_text() == "keep"
+    assert outside.is_dir()
+
+
+@pytest.mark.asyncio
 async def test_deleting_a_subagent_with_a_live_spawner_deletes_its_children(stopped):
     _seed(("root", None, 0), ("delegator", "root", 0), ("worker", "delegator", 0))
 

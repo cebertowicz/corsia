@@ -308,7 +308,6 @@ def _evaluate_thread(
         archived_reason = None
         report.reactivated.append(sid)
 
-    # active -> dormant (idle >= threshold). State only; nothing physical.
     if state == "active" and idle_days >= cfg.dormant_after_days:
         _set_dormant(db, sid, now)
         dormant_at = now
@@ -366,8 +365,9 @@ def _evaluate_candidate(
             state = _evaluate_thread(db, row, now, cfg, report)
 
     if state == "purged":
+        from automation.worker_inputs import remove_empty_start_dirs, worker_start_dirs
         from registry import service as registry_service
-
+        remove_empty_start_dirs(worker_start_dirs(db, sid))
         thread_root = _thread_dir(db, sid, _row_get(row, "project_id"), workspace)
         if thread_root is None:
             return
