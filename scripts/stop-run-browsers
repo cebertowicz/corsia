@@ -16,11 +16,11 @@ Three things are deliberately this module's job rather than the shell's:
   what the run passed in - a /tmp root is really /private/tmp - so this is the exact string
   the backend handed Chrome. The Nov 28 leaks carried /private/tmp profiles for that reason.
 * Discovery and stopping are the product's own, reused unchanged: browser_orphan
-  .close_orphans stops only a verified headless Chrome group leader on this exact
-  --user-data-dir, reparented to launchd, running as this uid and leading its own process
-  group, and it leaves a visible window open for the person. The grace and the escalation
-  belong to processes.stop_orphan_group. Nothing here matches a path prefix, a port or a
-  substring of a command line.
+  .close_orphans finds the Chrome the profile's own SingletonLock names (no process's
+  arguments are scanned) and stops it only when verified as a headless group leader,
+  reparented to launchd, running as this uid and leading its own process group. It leaves
+  a visible window open for the person. A read the sandbox refuses ends as "not checked",
+  never clean. The grace and the escalation belong to processes.stop_orphan_group.
 * The account name comes from scripts/e2e-local, which provisions the account.
 
 Exit 0 means the sweep ran to the end - including finding a visible window and leaving it,

@@ -422,6 +422,29 @@ def test_a_sweep_the_owner_refuses_reports_that_profile_once(tmp_path: Path, mon
     assert "RuntimeError" in err, err
 
 
+def test_a_needed_read_the_sandbox_refuses_is_reported_as_not_checked(tmp_path: Path, monkeypatch, capsys):
+    """The real sweep, not a stub: a lock it cannot interpret is never reported clean."""
+    sweep = _load_sweep()
+    profile = tmp_path / "state" / "browser-profile" / "e2e"
+    profile.mkdir(parents=True)
+    (profile / "SingletonLock").write_text("a regular file, not Chrome's symlink")
+    monkeypatch.setattr(sweep.browser_launch, "profile_root", lambda: tmp_path / "state" / "browser-profile")
+
+    assert sweep.main(["stop-run-browsers", "e2e"]) == 1
+    err = capsys.readouterr().err
+    assert err.count("were not checked") == 1, err
+    assert "BrowserProfileInUse" in err, err
+
+
+def test_a_profile_with_no_lock_is_clean(tmp_path: Path, monkeypatch, capsys):
+    sweep = _load_sweep()
+    (tmp_path / "state" / "browser-profile" / "e2e").mkdir(parents=True)
+    monkeypatch.setattr(sweep.browser_launch, "profile_root", lambda: tmp_path / "state" / "browser-profile")
+
+    assert sweep.main(["stop-run-browsers", "e2e"]) == 0
+    assert "not checked" not in capsys.readouterr().err
+
+
 def test_owned_mode_prepares_free_port_without_sweeping(harness: Harness):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))

@@ -46,6 +46,9 @@ class FakeProcess:
     def exe(self):
         return "/usr/bin/agent-browser"
 
+    def name(self):
+        return "chrome"
+
     def environ(self):
         return {"AGENT_BROWSER_DAEMON": "1", "AGENT_BROWSER_SESSION": SESSION,
                 "AGENT_BROWSER_SOCKET_DIR": str(self.directory)}
@@ -281,9 +284,12 @@ def test_a_helper_outliving_its_leader_is_unverified_on_both_paths(recovery, mon
         browser_orphan.close_dead_sessions(root / "own", root=root)
         assert "browser orphan could not be verified pid=102" in caplog.text
     else:
-        monkeypatch.setattr(browser_orphan.psutil, "process_iter", lambda *_: [leader])
+        profile = root / "profile"
+        profile.mkdir()
+        (profile / "SingletonLock").symlink_to(f"{socket.gethostname()}-102")
+        leader.profile = str(profile)
         with pytest.raises(browser_orphan.BrowserProfileInUse, match="102"):
-            browser_orphan.close_orphans("/tmp/profile", frozenset())
+            browser_orphan.close_orphans(str(profile), frozenset())
     assert sent == [signal.SIGTERM]
 
 
@@ -371,6 +377,9 @@ def test_a_dead_backends_starting_chrome_is_stopped_by_the_next_sweep(tmp_path, 
         _wait_for(lambda: psutil.Process(leaked).ppid() == 1, "launchd did not adopt the Chrome")
         assert not list(directory.glob("*.pid"))  # no session file: only the record names this Chrome
         monkeypatch.setattr(browser_ports, "SOCKET_ROOT", root)
+        real_name = psutil.Process.name  # the stand-in is a Python interpreter; only its name is faked
+        monkeypatch.setattr(psutil.Process, "name",
+                            lambda self: "Google Chrome" if self.pid == leaked else real_name(self))
         browser_orphan.close_dead_sessions(root / "own", root=root)
         _wait_for(lambda: not psutil.pid_exists(leaked), "the sweep left the Chrome running", timeout=5)
     finally:

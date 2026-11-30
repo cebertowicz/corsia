@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import stat
 import time
 from functools import partial
@@ -17,6 +18,7 @@ from host_access import browser_chrome, browser_identity as identity, browser_se
 logger = logging.getLogger(__name__)
 HEADED_HOLDER = "A CORSIA browser window left from before a restart is still open. Please close that window, then try again."
 UNVERIFIED_HOLDER = "CORSIA cannot verify or stop browser process {pid}. Please quit that process, then try again; agents cannot quit it."
+UNCHECKED_PROFILE = "CORSIA could not check whether a browser still holds its saved profile. Please quit any browser using it, then try again."
 _SAFE_STARTUP_MESSAGES = frozenset({
     browser_chrome.CHROME_EXITED, browser_chrome.CHROME_NOT_STARTED,
     browser_chrome.LISTENER_UNVERIFIED, browser_chrome.ENDPOINT_MISMATCH,
@@ -27,14 +29,37 @@ _SAFE_STARTUP_MESSAGES = frozenset({
 class BrowserProfileInUse(RuntimeError):
     """A live or unverified browser still holds the saved profile."""
 
-    def __init__(self, pid: int, *, headed: bool = False) -> None:
-        super().__init__(HEADED_HOLDER if headed else UNVERIFIED_HOLDER.format(pid=pid))
+    def __init__(self, pid: int | None, *, headed: bool = False) -> None:
+        super().__init__(HEADED_HOLDER if headed else UNVERIFIED_HOLDER.format(pid=pid) if pid else UNCHECKED_PROFILE)
 
 
 def startup_message(exc: BaseException) -> str:
     """Only known internal diagnostics are safe to put in the service log."""
     message = str(exc)
     return message if isinstance(exc, BrowserProfileInUse) or message in _SAFE_STARTUP_MESSAGES else "details withheld"
+
+
+def _is_chrome_main(process: psutil.Process) -> bool:
+    """The browser's main process by name; helpers (`Google Chrome Helper`) never hold a profile lock."""
+    name = process.name().lower()
+    return "chrome" in name and "helper" not in name
+
+
+def _headless_verdict(process: psutil.Process, profile: str) -> bool | None:
+    """Whether this one verified Chrome is headless on this profile: True, False (visible), None (not known).
+
+    The only read of another process's arguments, made for one pid already verified by reads the
+    agent shell allows. The agent-shell sandbox refuses it, and a refusal is None, never a guess.
+    The arguments can carry tokens: they are compared here and never logged, returned or raised.
+    """
+    try:
+        argv = process.cmdline()
+    except (psutil.Error, OSError):
+        return None
+    if (not argv or f"--user-data-dir={profile}" not in argv
+            or any(arg.startswith("--type=") for arg in argv)):
+        return None
+    return "--headless=new" in argv
 
 
 def _chrome_is_ours(pid: int, birth: float, profile: str) -> bool | None:
@@ -45,57 +70,72 @@ def _chrome_is_ours(pid: int, birth: float, profile: str) -> bool | None:
     """
     try:
         process = identity.process_for_identity(pid)
-        argv = process.cmdline()
         if not (process.is_running() and identity.process_create_time(process) == birth
                 and process.ppid() == 1 and process.uids().real == os.getuid() and os.getpgid(pid) == pid
-                and argv and "chrome" in os.path.basename(argv[0]).lower()
-                and f"--user-data-dir={profile}" in argv
-                and not any(arg.startswith("--type=") for arg in argv)):
+                and _is_chrome_main(process)):
             return None
-        if "--headless=new" not in argv:
+        verdict = _headless_verdict(process, profile)
+        if verdict is False:
             logger.info("left orphaned browser window pid=%s for the person", pid)
-            return False
-        return True
+        return verdict
     except (psutil.Error, OSError, identity.BrowserIdentityError, identity.BrowserPidAbsent):
         return None
 
 
+def _lock_holder(profile: str) -> int | None:
+    """The pid Chrome's SingletonLock names, or None when nothing live can hold the profile.
+
+    Chrome makes the lock a symlink to `<hostname>-<pid>` in the profile directory, so it is a file
+    read, not a process read. No lock, or a lock from another host, is clean; a lock this read cannot
+    interpret is not checked.
+    """
+    try:
+        target = os.readlink(os.path.join(profile, "SingletonLock"))
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise BrowserProfileInUse(None) from None
+    host, _, raw = target.rpartition("-")
+    if not host or not raw.isascii() or not raw.isdigit():
+        raise BrowserProfileInUse(None)
+    return int(raw) if host == socket.gethostname() else None
+
+
 def close_orphans(profile: str, owned_pids: frozenset[int]) -> None:
-    """Close only verified headless Chrome group leaders on this exact profile, off-loop."""
+    """Close only a verified headless Chrome group leader on this exact profile, off-loop.
+
+    The candidate is the pid in the profile's SingletonLock; no process's arguments are scanned.
+    Any read this needs and is refused ends in BrowserProfileInUse (not checked), never clean.
+    """
     from host_access.processes import stop_orphan_group
 
-    argument = f"--user-data-dir={profile}"
-    candidates = []
-    for process in psutil.process_iter(["pid"]):
-        matched = False
-        try:
-            pid = process.pid
-            argv = process.cmdline()
-            if (pid <= 1 or not argv or argument not in argv
-                    or "chrome" not in os.path.basename(argv[0]).lower()
-                    or any(arg.startswith("--type=") for arg in argv)):
-                continue
-            matched = True
-            if (pid in owned_pids or process.ppid() != 1 or process.uids().real != os.getuid()
-                    or os.getpgid(pid) != pid):
-                raise BrowserProfileInUse(pid)
-            if "--headless=new" not in argv:
-                raise BrowserProfileInUse(pid, headed=True)
-            candidates.append((process, identity.process_create_time(process)))
-        except (psutil.NoSuchProcess, psutil.ZombieProcess, ProcessLookupError, identity.BrowserPidAbsent):
-            continue
-        except (psutil.AccessDenied, PermissionError, identity.BrowserIdentityError):
-            if matched:
-                raise BrowserProfileInUse(pid) from None
-    for process, birth in candidates:
-        pid = process.pid
-        result = stop_orphan_group(
-            pid, partial(_chrome_is_ours, pid, birth, profile),
-            on_signal=lambda: logger.info("signalled orphaned Chrome pid=%s profile=%s", pid, Path(profile).name),
-            ignore_zombie_leader=True,
-        )
-        if result == "unverified":
+    pid = _lock_holder(profile)
+    if pid is None or pid <= 1:
+        return
+    try:
+        process = identity.process_for_identity(pid)
+        birth = identity.process_create_time(process)
+        if not process.is_running():
+            return  # a stale lock: its pid is gone
+        if (not _is_chrome_main(process) or pid in owned_pids or process.ppid() != 1 or process.uids().real != os.getuid()
+                or os.getpgid(pid) != pid):
             raise BrowserProfileInUse(pid)
+        verdict = _headless_verdict(process, profile)
+    except (psutil.NoSuchProcess, psutil.ZombieProcess, ProcessLookupError, identity.BrowserPidAbsent):
+        return
+    except (psutil.Error, OSError, identity.BrowserIdentityError):
+        raise BrowserProfileInUse(pid) from None
+    if verdict is None:
+        raise BrowserProfileInUse(pid)
+    if verdict is False:
+        raise BrowserProfileInUse(pid, headed=True)
+    result = stop_orphan_group(
+        pid, partial(_chrome_is_ours, pid, birth, profile),
+        on_signal=lambda: logger.info("signalled orphaned Chrome pid=%s profile=%s", pid, Path(profile).name),
+        ignore_zombie_leader=True,
+    )
+    if result == "unverified":
+        raise BrowserProfileInUse(pid)
 
 
 def _daemon_is_ours(pid: int, birth: float, directory: Path, session: str) -> bool | None:

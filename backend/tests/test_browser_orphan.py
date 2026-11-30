@@ -1,5 +1,7 @@
 """Saved-profile recovery never signals another browser."""
+import logging
 import os
+import socket
 import subprocess
 import threading
 from types import SimpleNamespace
@@ -21,6 +23,9 @@ class Process:
     def ppid(self):
         return self.parent
 
+    def name(self):
+        return 'Google Chrome'
+
     def cmdline(self):
         return ['/Applications/Google Chrome', f'--user-data-dir={self.profile}', *(['--headless=new'] if self.headless else [])]
 
@@ -34,13 +39,30 @@ class Process:
         return True
 
 
+def hold(monkeypatch, tmp_path, *processes, host=None):
+    """A profile whose SingletonLock names the first process, as Chrome writes it: `<host>-<pid>`."""
+    profile = tmp_path / 'profile'
+    profile.mkdir(exist_ok=True)
+    (profile / 'SingletonLock').symlink_to(f'{host or socket.gethostname()}-{processes[0].pid}')
+    by_pid = {process.pid: process for process in processes}
+    for process in processes:
+        process.profile = str(profile)
+
+    def lookup(pid):
+        if pid not in by_pid:
+            raise browser_orphan.identity.BrowserPidAbsent
+        return by_pid[pid]
+    monkeypatch.setattr(browser_orphan.identity, 'process_for_identity', lookup)
+    monkeypatch.setattr(psutil, 'process_iter', Mock(side_effect=AssertionError('scanned every process')))
+    return str(profile)
+
+
 async def test_sweep_closes_orphan_then_starts_and_preserves_other_holders(monkeypatch, caplog, tmp_path):
-    profile = '/saved/profile'
-    candidates = [Process(11, profile), Process(13, '/saved/profile-other')]
+    other = Process(13, '/saved/profile-other')
+    orphan = Process(11, '')
+    profile = hold(monkeypatch, tmp_path, orphan, other)
     events = []
-    monkeypatch.setattr(browser_orphan.psutil, 'process_iter', lambda *_: candidates)
     monkeypatch.setattr(os, 'getpgid', lambda pid: pid)
-    monkeypatch.setattr(browser_orphan.identity, 'process_for_identity', lambda pid: candidates[0])
     def stop(pid, still_ours, *, on_signal, ignore_zombie_leader):
         assert ignore_zombie_leader is True
         assert still_ours() is True
@@ -73,45 +95,45 @@ async def test_sweep_closes_orphan_then_starts_and_preserves_other_holders(monke
 
 
 @pytest.mark.parametrize('parent,owned', [(1, frozenset({12})), (999, frozenset()), (1, frozenset())])
-def test_live_or_unowned_holder_is_not_touched(monkeypatch, parent, owned):
-    process = Process(12, '/saved/profile', ppid=parent)
-    monkeypatch.setattr(psutil, 'process_iter', lambda *_: [process])
+def test_live_or_unowned_holder_is_not_touched(monkeypatch, tmp_path, parent, owned):
+    process = Process(12, '', ppid=parent)
+    profile = hold(monkeypatch, tmp_path, process)
     monkeypatch.setattr(os, 'getpgid', lambda pid: 200 if not owned and parent == 1 else pid)
     stop = Mock()
     monkeypatch.setattr(processes, 'stop_orphan_group', stop)
     with pytest.raises(browser_orphan.BrowserProfileInUse, match='process 12'):
-        browser_orphan.close_orphans('/saved/profile', owned)
+        browser_orphan.close_orphans(profile, owned)
     stop.assert_not_called()
 
 
-def test_live_holder_prevents_sweep_of_other_candidates(monkeypatch):
-    candidates = [Process(11, '/saved/profile'), Process(12, '/saved/profile', ppid=999)]
-    monkeypatch.setattr(psutil, 'process_iter', lambda *_: candidates)
+def test_other_users_chrome_is_not_touched(monkeypatch, tmp_path):
+    process = Process(12, '')
+    monkeypatch.setattr(process, 'uids', lambda: SimpleNamespace(real=os.getuid() + 1))
+    profile = hold(monkeypatch, tmp_path, process)
     monkeypatch.setattr(os, 'getpgid', lambda pid: pid)
     stop = Mock()
     monkeypatch.setattr(processes, 'stop_orphan_group', stop)
-    with pytest.raises(browser_orphan.BrowserProfileInUse):
-        browser_orphan.close_orphans('/saved/profile', frozenset())
+    with pytest.raises(browser_orphan.BrowserProfileInUse, match='process 12'):
+        browser_orphan.close_orphans(profile, frozenset())
     stop.assert_not_called()
 
 
-def test_headed_orphan_left_for_person(monkeypatch):
-    monkeypatch.setattr(psutil, 'process_iter', lambda *_: [Process(12, '/saved/profile', headless=False)])
+def test_headed_orphan_left_for_person(monkeypatch, tmp_path):
+    profile = hold(monkeypatch, tmp_path, Process(12, '', headless=False))
     monkeypatch.setattr(os, 'getpgid', lambda pid: pid)
     stop = Mock()
     monkeypatch.setattr(processes, 'stop_orphan_group', stop)
     with pytest.raises(browser_orphan.BrowserProfileInUse, match='Please close that window'):
-        browser_orphan.close_orphans('/saved/profile', frozenset())
+        browser_orphan.close_orphans(profile, frozenset())
     stop.assert_not_called()
 
 
 @pytest.mark.parametrize('changed', ['birth', 'parent'])
-def test_changed_identity_is_refused_before_signal(monkeypatch, changed):
-    process = Process(12, '/saved/profile')
-    monkeypatch.setattr(psutil, 'process_iter', lambda *_: [process])
+def test_changed_identity_is_refused_before_signal(monkeypatch, tmp_path, changed):
+    process = Process(12, '')
+    profile = hold(monkeypatch, tmp_path, process)
     monkeypatch.setattr(os, 'getpgid', lambda pid: pid)
     monkeypatch.setattr(processes, '_group_pids', lambda *_, **__: (12,))
-    monkeypatch.setattr(browser_orphan.identity, 'process_for_identity', lambda pid: process)
     signals = Mock()
     monkeypatch.setattr(os, 'killpg', signals)
     original = processes.stop_orphan_group
@@ -120,36 +142,148 @@ def test_changed_identity_is_refused_before_signal(monkeypatch, changed):
         return original(*args, **kwargs)
     monkeypatch.setattr(processes, 'stop_orphan_group', change_then_stop)
     with pytest.raises(browser_orphan.BrowserProfileInUse, match='process 12'):
-        browser_orphan.close_orphans('/saved/profile', frozenset())
+        browser_orphan.close_orphans(profile, frozenset())
     signals.assert_not_called()
 
 
-def test_reused_pid_uses_fresh_process_identity(monkeypatch):
-    original = Process(12, '/saved/profile')
-    replacement = Process(12, '/saved/profile')
+def test_reused_pid_uses_fresh_process_identity(monkeypatch, tmp_path):
+    original = Process(12, '')
+    profile = hold(monkeypatch, tmp_path, original)
+    replacement = Process(12, profile)
     replacement.birth = 999.0
-    monkeypatch.setattr(psutil, 'process_iter', lambda *_: [original])
     monkeypatch.setattr(os, 'getpgid', lambda pid: pid)
     monkeypatch.setattr(processes, '_group_pids', lambda *_, **__: (12,))
-    monkeypatch.setattr(browser_orphan.identity, 'process_for_identity', lambda pid: replacement)
+    real_stop = processes.stop_orphan_group
+    def stop(pid, still_ours, **kwargs):
+        monkeypatch.setattr(browser_orphan.identity, 'process_for_identity', lambda _: replacement)
+        return real_stop(pid, still_ours, **kwargs)
+    monkeypatch.setattr(processes, 'stop_orphan_group', stop)
     signals = Mock()
     monkeypatch.setattr(os, 'killpg', signals)
     with pytest.raises(browser_orphan.BrowserProfileInUse, match='process 12'):
-        browser_orphan.close_orphans('/saved/profile', frozenset())
+        browser_orphan.close_orphans(profile, frozenset())
     signals.assert_not_called()
 
 
-@pytest.mark.parametrize('method', ['uids', 'create_time'])
-def test_access_denied_after_match_is_refused(monkeypatch, method):
-    process = Process(12, '/saved/profile')
+@pytest.mark.parametrize('method', ['uids', 'create_time', 'name', 'ppid', 'is_running'])
+def test_access_denied_on_an_identity_read_is_not_checked(monkeypatch, tmp_path, method):
+    process = Process(12, '')
     monkeypatch.setattr(process, method, Mock(side_effect=psutil.AccessDenied(12)))
-    monkeypatch.setattr(psutil, 'process_iter', lambda *_: [process])
+    profile = hold(monkeypatch, tmp_path, process)
     monkeypatch.setattr(os, 'getpgid', lambda pid: pid)
     stop = Mock()
     monkeypatch.setattr(processes, 'stop_orphan_group', stop)
     with pytest.raises(browser_orphan.BrowserProfileInUse, match='process 12'):
-        browser_orphan.close_orphans('/saved/profile', frozenset())
+        browser_orphan.close_orphans(profile, frozenset())
     stop.assert_not_called()
+
+
+def test_denied_process_group_read_is_not_checked(monkeypatch, tmp_path):
+    profile = hold(monkeypatch, tmp_path, Process(12, ''))
+    monkeypatch.setattr(os, 'getpgid', Mock(side_effect=PermissionError()))
+    with pytest.raises(browser_orphan.BrowserProfileInUse, match='process 12'):
+        browser_orphan.close_orphans(profile, frozenset())
+
+
+def test_denied_identity_lookup_is_not_checked(monkeypatch, tmp_path):
+    profile = hold(monkeypatch, tmp_path, Process(12, ''))
+    monkeypatch.setattr(browser_orphan.identity, 'process_for_identity',
+                        Mock(side_effect=browser_orphan.identity.BrowserIdentityError('denied')))
+    with pytest.raises(browser_orphan.BrowserProfileInUse, match='process 12'):
+        browser_orphan.close_orphans(profile, frozenset())
+
+
+def sandbox(monkeypatch, process):
+    """The agent-shell envelope: every other process's arguments and environment are refused."""
+    def refused(*_):
+        raise psutil.AccessDenied(process.pid)
+    monkeypatch.setattr(process, 'cmdline', refused, raising=False)
+    monkeypatch.setattr(process, 'environ', refused, raising=False)
+    monkeypatch.setattr(psutil.Process, 'cmdline', refused)
+    monkeypatch.setattr(psutil.Process, 'environ', refused)
+
+
+def test_refused_arguments_are_not_checked_never_clean_or_guessed(monkeypatch, tmp_path):
+    process = Process(12, '')
+    profile = hold(monkeypatch, tmp_path, process)
+    sandbox(monkeypatch, process)
+    monkeypatch.setattr(os, 'getpgid', lambda pid: pid)
+    stop = Mock()
+    monkeypatch.setattr(processes, 'stop_orphan_group', stop)
+    with pytest.raises(browser_orphan.BrowserProfileInUse, match='process 12'):
+        browser_orphan.close_orphans(profile, frozenset())
+    stop.assert_not_called()
+    assert browser_orphan._chrome_is_ours(12, process.birth, profile) is None
+
+
+def test_no_lock_is_clean(monkeypatch, tmp_path):
+    monkeypatch.setattr(psutil, 'process_iter', Mock(side_effect=AssertionError('scanned')))
+    monkeypatch.setattr(browser_orphan.identity, 'process_for_identity', Mock(side_effect=AssertionError('read')))
+    browser_orphan.close_orphans(str(tmp_path), frozenset())
+
+
+@pytest.mark.parametrize('stale', ['dead', 'other_host', 'zombie'])
+def test_stale_lock_is_clean(monkeypatch, tmp_path, stale):
+    process = Process(12, '')
+    profile = hold(monkeypatch, tmp_path, process, host='another-host' if stale == 'other_host' else None)
+    if stale == 'dead':
+        monkeypatch.setattr(process, 'is_running', lambda: False)
+    if stale == 'zombie':
+        monkeypatch.setattr(process, 'create_time', Mock(side_effect=psutil.ZombieProcess(12)))
+    stop = Mock()
+    monkeypatch.setattr(processes, 'stop_orphan_group', stop)
+    browser_orphan.close_orphans(profile, frozenset())
+    stop.assert_not_called()
+
+
+@pytest.mark.parametrize('name', ['sleep', 'Google Chrome Helper'])
+def test_lock_pid_that_is_not_the_browser_is_not_checked(monkeypatch, tmp_path, name):
+    process = Process(12, '')
+    monkeypatch.setattr(process, 'name', lambda: name)
+    profile = hold(monkeypatch, tmp_path, process)
+    monkeypatch.setattr(os, 'getpgid', lambda pid: pid)
+    stop = Mock()
+    monkeypatch.setattr(processes, 'stop_orphan_group', stop)
+    with pytest.raises(browser_orphan.BrowserProfileInUse, match='process 12'):
+        browser_orphan.close_orphans(profile, frozenset())
+    stop.assert_not_called()
+
+
+@pytest.mark.parametrize('target', ['garbage', 'host-', 'host-12x', '-12'])
+def test_uninterpretable_lock_is_not_checked(tmp_path, target):
+    (tmp_path / 'SingletonLock').symlink_to(target)
+    with pytest.raises(browser_orphan.BrowserProfileInUse, match='could not check'):
+        browser_orphan.close_orphans(str(tmp_path), frozenset())
+
+
+def test_unreadable_lock_is_not_checked(tmp_path):
+    (tmp_path / 'SingletonLock').write_text('not a symlink')
+    with pytest.raises(browser_orphan.BrowserProfileInUse, match='could not check'):
+        browser_orphan.close_orphans(str(tmp_path), frozenset())
+
+
+@pytest.mark.parametrize('headless', [True, False])
+def test_arguments_never_reach_logs_or_exceptions(monkeypatch, tmp_path, caplog, headless):
+    canary = 'canary-value-9f3a'
+    process = Process(12, '', headless=headless)
+    profile = hold(monkeypatch, tmp_path, process)
+    plain = process.cmdline
+    monkeypatch.setattr(process, 'cmdline', lambda: [*plain(), f'--auth={canary}'])
+    monkeypatch.setattr(os, 'getpgid', lambda pid: pid)
+    monkeypatch.setattr(processes, 'stop_orphan_group',
+                        lambda pid, check, *, on_signal, **_: (check(), on_signal(), 'stopped')[2])
+    with caplog.at_level(logging.DEBUG):
+        try:
+            browser_orphan.close_orphans(profile, frozenset())
+        except browser_orphan.BrowserProfileInUse as error:
+            assert canary not in str(error) and canary not in repr(error)
+        sandbox(monkeypatch, process)
+        with pytest.raises(browser_orphan.BrowserProfileInUse) as raised:
+            browser_orphan.close_orphans(profile, frozenset())
+        assert canary not in str(raised.value) and raised.value.__cause__ is None
+        browser_orphan._chrome_is_ours(12, process.birth, profile)
+    assert canary not in caplog.text and '--auth' not in caplog.text
+    assert all(canary not in str(record.__dict__) for record in caplog.records)
 
 
 def test_shared_stop_closes_real_process_group():
