@@ -28,6 +28,7 @@ from infra.host_access_leases import (
     MAX_PURPOSE_CHARS,
     MAX_RISK_FIELD_CHARS,
     MAX_POLICY_EXCEPTIONS,
+    MAX_SAVED_ITEMS,
     LeaseError,
 )
 from tools.base import Tool
@@ -205,6 +206,7 @@ class RequestHostAccessTool(Tool):
                 },
                 "saved_items": {
                     "type": "array",
+                    "maxItems": MAX_SAVED_ITEMS,
                     "items": {"type": "string", "minLength": 1},
                     "description": (
                         "Short names of the Settings › Keys items the plan's commands use. "

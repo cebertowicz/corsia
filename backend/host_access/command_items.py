@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from infra.host_access_lease_types import MAX_SAVED_ITEMS
 from infra.key_store_names import NAME_PATTERN
 
 _NAME = NAME_PATTERN.pattern.removeprefix("^").removesuffix("$")
@@ -21,6 +22,7 @@ _QUOTED_RE = re.compile(r'"\$\(corsia item (' + _NAME + r')\)"')
 _ANY_USE_RE = re.compile(r"corsia\s+item\b")
 
 _SHAPE = "saved_items must be an array of Settings › Keys item names"
+_TOO_MANY = f"saved_items lists at most {MAX_SAVED_ITEMS} items."
 _NOT_HOST = ("Saved items reach only host-access commands. Ask for host access with {name} in saved_items, "
              "then run this command with host: true.")
 _FOREGROUND = ("A command that uses a saved item runs only in the foreground, so CORSIA can hide the value in "
@@ -78,8 +80,10 @@ def declared(thread_id: str, raw: object) -> list[dict[str, Any]]:
         return []
     if not isinstance(raw, list) or not all(isinstance(name, str) for name in raw):
         raise ValueError(_SHAPE)
+    if len(raw) > MAX_SAVED_ITEMS:
+        raise ValueError(_TOO_MANY)
     entries: dict[str, dict[str, Any]] = {}
-    for name in raw:
+    for name in dict.fromkeys(raw):
         try:
             item = saved_item_fills.usable_item(thread_id, name)
         except FillApprovalError as exc:

@@ -18,6 +18,8 @@ MAX_RISK_FIELD_CHARS = 2000
 MAX_POLICY_EXCEPTIONS = 8
 MAX_POLICY_EXCEPTION_REASON_CHARS = 1000
 MAX_POLICY_EXCEPTION_REPO_NAME_CHARS = 255
+#: Saved items one application may list; bounds the per-name checks and the list the person reads, as MAX_PLAN_STEPS does the plan.
+MAX_SAVED_ITEMS = 20
 POLICY_EXCEPTION_KINDS = (
     "branch_pinning",
     "protected_base_checkout",

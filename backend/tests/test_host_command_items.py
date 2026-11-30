@@ -158,6 +158,25 @@ def test_the_list_shape_is_checked(world, raw):
         command_items.declared(OWNER, raw)
 
 
+def test_more_than_the_cap_is_refused_before_any_lookup(world, monkeypatch):
+    from infra import saved_item_fills
+    from infra.host_access_lease_types import MAX_SAVED_ITEMS
+
+    looked_up: list[str] = []
+    real = saved_item_fills.usable_item
+
+    def counting(thread_id, name):
+        looked_up.append(name)
+        return real(thread_id, name)
+
+    monkeypatch.setattr(saved_item_fills, "usable_item", counting)
+    with pytest.raises(ValueError, match=r"^saved_items lists at most 20 items\.$"):
+        command_items.declared(OWNER, [NAME] * (MAX_SAVED_ITEMS + 1))
+    assert looked_up == []
+    assert command_items.declared(OWNER, [NAME] * MAX_SAVED_ITEMS) == [{"name": NAME, "label": "Billing key"}]
+    assert looked_up == [NAME]
+
+
 def test_an_item_the_thread_may_not_use_is_refused_with_the_fills_own_text(world):
     key_store.add_entry("unset-key", "Unset key", "", added_by_thread_id=None, added_by_name=None)
     with pytest.raises(ValueError, match="has no value yet"):
