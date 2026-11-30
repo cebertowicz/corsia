@@ -932,7 +932,7 @@ describe('HostAccessLeaseControl', () => {
 		expect(notice?.textContent).toBe('This request has new details. Review them, then approve or reject it.');
 		expect(dialog.textContent).not.toContain('Lease changed.');
 		expect(notice?.getAttribute('role')).toBe('alert');
-		expect(dialog.querySelector('.decision-head .status')?.textContent?.trim()).toBe('Needs approval');
+		expect(dialog.querySelector('.lease-stale')).toBeNull();
 		const approve = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
 			.find((button) => button.textContent?.trim() === 'Approve');
 		expect(approve?.disabled).toBe(false);
@@ -961,7 +961,7 @@ describe('HostAccessLeaseControl', () => {
 			.toBe('Couldn’t approve the request. Try again.'));
 		// Never the server's own words, and the person can try again straight away.
 		expect(dialog.textContent).not.toContain('Host access could not start');
-		expect(dialog.querySelector('.decision-head .status')?.textContent?.trim()).toBe('Needs approval');
+		expect(dialog.querySelector('.lease-stale')).toBeNull();
 		expect(button('Approve').disabled).toBe(false);
 		expect(fetchMock.mock.calls.map((call) => call[1]?.method ?? 'GET')).toEqual(['GET', 'POST']);
 
@@ -1011,10 +1011,8 @@ describe('HostAccessLeaseControl', () => {
 		const approve = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
 			.find((button) => button.textContent?.trim() === 'Approve');
 		expect(approve?.disabled).toBe(true);
-		// The drawer's status is coloured text, not a pill, and its Retry is a text action.
-		const status = dialog.querySelector('.decision-head .status');
-		expect(status?.textContent?.trim()).toBe('Couldn’t check');
-		expect(status?.classList.contains('stale')).toBe(true);
+		// The stale line is coloured text under the agent's name, not a pill, and its Retry is a text action.
+		expect(dialog.querySelector('.lease-heading .lease-stale')?.textContent).toBe('Couldn’t check');
 		expect(dialog.querySelector('.pill')).toBeNull();
 		const retry = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
 			.find((button) => button.textContent?.trim() === 'Retry');
@@ -1739,13 +1737,14 @@ describe('HostAccessLeaseControl — AdaptiveDrawer routing (#1123)', () => {
 			.find((button) => button.textContent?.trim() === 'Reject');
 		expect(reject).toBeTruthy();
 
-		// No chrome band above the sheet's own head: its title row is the top row, a drag handle, with Done on it.
-		expect(dialog!.querySelector('.drawer-head')).toBeNull();
-		const head = dialog!.querySelector('.decision-head')!;
-		expect(head.hasAttribute('data-drawer-handle')).toBe(true);
-		expect(head.querySelector('h2')?.textContent).toBe('Home Assistant');
-		const done = head.querySelector<HTMLButtonElement>('button.head-done')!;
+		// The sheet's standard head (title and Done), as every approval sheet uses; the agent heads the body.
+		expect(dialog!.querySelector('.decision-head')).toBeNull();
+		const head = dialog!.querySelector('.drawer-head')!;
+		expect(head.querySelector('h2')?.textContent).toBe('Host access approval');
+		expect(dialog!.querySelector('.decision-body > .lease-heading .lease-owner')?.textContent).toBe('Home Assistant');
+		const done = head.querySelector<HTMLButtonElement>('button.drawer-done')!;
 		expect(done.textContent?.trim()).toBe('Done');
+		expect(document.activeElement).toBe(done);
 		done.click();
 		flushSync();
 		await vi.waitFor(() => expect(host.querySelectorAll('[data-adaptive-drawer]')).toHaveLength(0));

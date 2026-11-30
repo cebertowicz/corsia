@@ -3,7 +3,6 @@
 	import HostAccessScriptRequestDrawer from './HostAccessScriptRequestDrawer.svelte';
 	import HostAccessFillRequestDrawer from './HostAccessFillRequestDrawer.svelte';
 	import HostAccessBlockedLine from './HostAccessBlockedLine.svelte';
-	import HostAccessDrawerHead from './HostAccessDrawerHead.svelte';
 	import { text, duration, policyLabel, approvalReady, casReady, owner } from '$lib/hostAccess/leaseFormat';
 	import type { FillChoice, HostAccessItem } from '$lib/api/hostAccess';
 	let {
@@ -39,6 +38,8 @@
 	const exceptions = $derived(lease.kind !== 'script' && lease.kind !== 'fill' && Array.isArray(lease.requested_policy_exceptions)
 		? lease.requested_policy_exceptions : []);
 	const external = $derived(exceptions.some((exception) => exception?.policy === 'external_agent'));
+	/** The saved items a command under this access gets, each by its label in full (host_access.command_items). */
+	const items = $derived(lease.kind !== 'script' && lease.kind !== 'fill' && Array.isArray(lease.saved_items) ? lease.saved_items : []);
 </script>
 
 {#snippet policyExceptions()}
@@ -86,9 +87,8 @@
 	<HostAccessFillRequestDrawer request={lease} {stale} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {onRetry} {onClose} />
 {:else}
 <div class="pending-drawer">
-	<HostAccessDrawerHead label="Temporary host access" title={owner(lease)} status={stale ? 'Couldn’t check' : 'Needs approval'} {stale} {onClose} />
-
 	<div class="decision-body">
+		<div class="lease-heading"><div class="lease-owner">{owner(lease)}</div>{#if stale}<div class="lease-stale">Couldn’t check</div>{/if}</div>
 		{#if !external}
 			{@render explainer()}
 		{/if}
@@ -116,6 +116,18 @@
 				<p>Unavailable</p>
 			{/if}
 		</section>
+
+		{#if items.length}
+			<section class="saved-items">
+				<span class="label">Saved items</span>
+				<p>{items.length === 1 ? 'The command gets the value of the saved item below and can send it to any site.' : 'The command gets the value of each saved item below and can send it to any site.'}</p>
+				<ul>
+					{#each items as item (item.name)}
+						<li>{item.label}</li>
+					{/each}
+				</ul>
+			</section>
+		{/if}
 
 		<div class="risk-grid">
 			<section><span class="label">Duration</span><p>{duration(lease.requested_duration_seconds)}</p></section>
@@ -244,7 +256,10 @@
 		font-weight: var(--fw-semibold);
 	}
 	.decision-body .explainer { margin: 0; }
-	ol {
+	/* The agent heads the body, as the script drawer's name does; the sheet's own head carries the title. */
+	.lease-owner { color: var(--text-primary); font-size: var(--text-title3); font-weight: var(--fw-semibold); letter-spacing: -0.02em; overflow-wrap: anywhere; }
+	.lease-stale { margin-top: var(--space-1); color: var(--red-text); font-size: var(--text-footnote); font-weight: var(--fw-medium); }
+	ol, .saved-items ul {
 		margin: 7px 0 0;
 		padding-left: 22px;
 		display: grid;
@@ -252,6 +267,7 @@
 		color: var(--text-secondary);
 		line-height: 1.45;
 	}
+	.saved-items li { overflow-wrap: anywhere; }
 	.risk-grid {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));

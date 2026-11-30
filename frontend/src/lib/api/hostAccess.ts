@@ -70,6 +70,8 @@ export interface HostAccessLease {
 	repo_policy_snapshot: HostAccessRepoPolicy[];
 	repo_policy_hash: string;
 	requested_policy_exceptions: HostAccessPolicyException[];
+	/** The saved items a command under this access gets: each one's short name and label. */
+	saved_items?: { name: string; label: string }[];
 	application_hash: string;
 	revision: number;
 	decision_capability?: string;

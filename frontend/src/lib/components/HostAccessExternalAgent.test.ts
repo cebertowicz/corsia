@@ -57,14 +57,14 @@ it('says what host access is before the request details', () => {
 	expect(explainer.nextElementSibling).toBe(host.querySelector('.purpose'));
 });
 
-it('keeps a long requesting-thread title available through the drawer heading', () => {
+it('shows a long requesting-thread title in full at the top of the body', () => {
 	const lease = externalLease();
 	lease.root_thread_title = 'External-agent lease mobile-chromium-desktop-1791378425112';
 	show(lease);
 
-	const heading = host.querySelector('.decision-head h2')!;
+	const heading = host.querySelector('.decision-body > .lease-heading .lease-owner')!;
 	expect(heading.textContent).toBe(lease.root_thread_title);
-	expect(heading.getAttribute('title')).toBe(lease.root_thread_title);
+	expect(host.querySelector('.decision-head')).toBeNull();
 });
 
 it('escapes launch text instead of rendering HTML', () => {
@@ -163,12 +163,14 @@ it('preserves the stale Approve guard for an otherwise complete external request
 	// Pinned in the footer, above the decision, so a disabled Approve always shows why.
 	expect(blocked.parentElement!.classList.contains('decision-actions')).toBe(true);
 	expect(blocked.nextElementSibling!.classList.contains('decision-buttons')).toBe(true);
-	expect(host.querySelector('.decision-head .status')!.textContent?.trim()).toBe('Couldn’t check');
+	expect(host.querySelector('.lease-heading .lease-stale')!.textContent).toBe('Couldn’t check');
 });
 
-it('names the state in the header and the asked duration in the body', () => {
+it('names the agent, with no state line, and the asked duration in the body', () => {
 	show(externalLease());
-	expect(host.querySelector('.decision-head .status')!.textContent?.trim()).toBe('Needs approval');
+	expect(host.querySelector('.lease-heading .lease-owner')).not.toBeNull();
+	expect(host.querySelector('.lease-stale')).toBeNull();
+	expect(host.textContent).not.toContain('Needs approval');
 	const durationSection = host.querySelector('.risk-grid section')!;
 	expect(durationSection.querySelector('.label')!.textContent).toBe('Duration');
 	expect(durationSection.querySelector('p')!.textContent).toBe(duration(externalLease().requested_duration_seconds));
