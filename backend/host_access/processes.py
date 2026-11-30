@@ -40,10 +40,7 @@ from host_access.process_launch import (
     gated_launch_spec,
     prepare_spawn,
 )
-from host_access.redaction import (
-    REDACTED,
-    redact_process_arguments as _redact_arguments,
-)
+from host_access.redaction import REDACTED
 
 
 PROCESS_OWNER_MARKER_ENV = "CORSIA_PROCESS_OWNER_MARKER"
@@ -175,7 +172,7 @@ class _OwnedMarkerProcess:
     creation_fingerprint: str
 
 
-def _executable_fingerprint(process: psutil.Process) -> tuple[str, str]:
+def fingerprint_executable(process: psutil.Process) -> tuple[str, str]:
     try:
         executable = process.exe()
     except (psutil.AccessDenied, psutil.NoSuchProcess, OSError) as exc:
@@ -254,29 +251,7 @@ def stop_orphan_group(pgid: int, still_ours: Callable[[], bool | None], *,
     return "unverified"
 
 
-def metadata_for_process(process: psutil.Process) -> ProcessMetadata:
-    try:
-        arguments = process.cmdline()
-        parent_pid = process.ppid()
-        name = process.name()
-        create_time = process.create_time()
-    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
-        raise ProcessBindingError("process metadata is unavailable") from exc
-    if not math.isfinite(create_time):
-        raise ProcessBindingError("process creation time is unavailable")
-    executable, executable_fingerprint = _executable_fingerprint(process)
-    return ProcessMetadata(
-        pid=process.pid,
-        parent_pid=parent_pid,
-        name=name[:200],
-        executable=executable[:1024],
-        arguments=_redact_arguments(arguments),
-        create_time=create_time,
-        executable_fingerprint=executable_fingerprint,
-    )
-
-
-def _validate_bound_process(
+def validate_bound_process(
     *,
     pid: int,
     create_time: float,
@@ -311,25 +286,10 @@ def _validate_bound_process(
         raise ProcessBindingError("bound process creation time is unavailable") from exc
     if abs(observed_create_time - float(create_time)) > 0.001:
         raise ProcessBindingError("bound process creation identity changed")
-    _executable, observed_fingerprint = _executable_fingerprint(process)
+    _executable, observed_fingerprint = fingerprint_executable(process)
     if observed_fingerprint != executable_fingerprint:
         raise ProcessBindingError("bound process executable identity changed")
     return process
-
-
-def describe_bound_process(
-    *,
-    pid: int,
-    create_time: float,
-    executable_fingerprint: str,
-) -> ProcessMetadata:
-    """Return sanitized metadata for one already identity-bound signal target."""
-    process = _validate_bound_process(
-        pid=pid,
-        create_time=create_time,
-        executable_fingerprint=executable_fingerprint,
-    )
-    return metadata_for_process(process)
 
 
 def signal_bound_process(
@@ -343,7 +303,7 @@ def signal_bound_process(
     selected = _SIGNALS.get(signal_name)
     if selected is None:
         raise ProcessBindingError("process signal is unsupported")
-    process = _validate_bound_process(
+    process = validate_bound_process(
         pid=pid,
         create_time=create_time,
         executable_fingerprint=executable_fingerprint,

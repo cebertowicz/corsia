@@ -1025,7 +1025,7 @@ def test_process_discovery_empties_arguments_when_saved_values_cant_be_read(monk
 
 
 def test_process_discovery_redacts_common_secret_argument_forms() -> None:
-    from host_access.processes import _redact_arguments
+    from host_access.redaction import redact_process_arguments as _redact_arguments
 
     redacted = _redact_arguments(
         (
@@ -1104,7 +1104,7 @@ def test_process_argument_redaction_covers_additional_credential_forms(
     arguments: tuple[str, ...],
     secret: str,
 ) -> None:
-    from host_access.processes import _redact_arguments
+    from host_access.redaction import redact_process_arguments as _redact_arguments
 
     rendered = " ".join(_redact_arguments(arguments))
 
@@ -1113,7 +1113,7 @@ def test_process_argument_redaction_covers_additional_credential_forms(
 
 
 def test_process_argument_redaction_fails_safe_on_malformed_url() -> None:
-    from host_access.processes import _redact_arguments
+    from host_access.redaction import redact_process_arguments as _redact_arguments
 
     assert _redact_arguments(("tool", "https://[invalid")) == (
         "tool",
@@ -1155,7 +1155,7 @@ def test_process_signal_uses_the_immediately_revalidated_process_object(
         events.append(("validate", result.label))
         return result
 
-    monkeypatch.setattr(processes, "_validate_bound_process", validate)
+    monkeypatch.setattr(processes, "validate_bound_process", validate)
     monkeypatch.setattr(
         processes.os,
         "kill",

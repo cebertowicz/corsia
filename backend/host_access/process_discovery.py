@@ -1,19 +1,27 @@
 """Process discovery for host-access tools: bounded metadata about running processes, never their environment.
 
-Every saved value is blanked out of the arguments it returns. ``host_access.processes`` keeps the metadata
-read itself and the exact-PID tools that act on a discovered process.
+Every saved value is blanked out of the arguments discovery returns. This module also holds the metadata read
+itself and the description of a bound signal target; ``host_access.processes`` keeps the exact-PID tools that
+validate and signal a discovered process.
 """
 
 from __future__ import annotations
 
 from dataclasses import replace
+import math
 from typing import Sequence
 
 import psutil
 
 from automation import script_blanking
 from host_access.group_probe import current_control_plane_pids
-from host_access.processes import ProcessBindingError, ProcessMetadata, metadata_for_process
+from host_access.processes import (
+    ProcessBindingError,
+    ProcessMetadata,
+    fingerprint_executable,
+    validate_bound_process,
+)
+from host_access.redaction import redact_process_arguments as _redact_arguments
 
 
 def discover_processes(
@@ -81,3 +89,40 @@ def discover_processes(
         if len(results) >= limit:
             break
     return tuple(results)
+
+
+def metadata_for_process(process: psutil.Process) -> ProcessMetadata:
+    try:
+        arguments = process.cmdline()
+        parent_pid = process.ppid()
+        name = process.name()
+        create_time = process.create_time()
+    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
+        raise ProcessBindingError("process metadata is unavailable") from exc
+    if not math.isfinite(create_time):
+        raise ProcessBindingError("process creation time is unavailable")
+    executable, executable_fingerprint = fingerprint_executable(process)
+    return ProcessMetadata(
+        pid=process.pid,
+        parent_pid=parent_pid,
+        name=name[:200],
+        executable=executable[:1024],
+        arguments=_redact_arguments(arguments),
+        create_time=create_time,
+        executable_fingerprint=executable_fingerprint,
+    )
+
+
+def describe_bound_process(
+    *,
+    pid: int,
+    create_time: float,
+    executable_fingerprint: str,
+) -> ProcessMetadata:
+    """Return sanitized metadata for one already identity-bound signal target."""
+    process = validate_bound_process(
+        pid=pid,
+        create_time=create_time,
+        executable_fingerprint=executable_fingerprint,
+    )
+    return metadata_for_process(process)

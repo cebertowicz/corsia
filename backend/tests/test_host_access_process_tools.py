@@ -17,7 +17,7 @@ from infra.backend_git import git_argv
 def test_process_action_descriptors_are_typed_and_fresh_permit_gated(
     monkeypatch,
 ) -> None:
-    from host_access import processes
+    from host_access import process_discovery, processes
     from tools import managed_processes
     from tools import host_access_gate
 
@@ -31,7 +31,7 @@ def test_process_action_descriptors_are_typed_and_fresh_permit_gated(
         executable_fingerprint="a" * 64,
     )
     monkeypatch.setattr(
-        processes,
+        process_discovery,
         "describe_bound_process",
         lambda **_kwargs: target,
     )

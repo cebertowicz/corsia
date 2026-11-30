@@ -404,10 +404,8 @@ def _process_action(
     selected_signal = params.get("signal")
     if selected_signal not in {"interrupt", "terminate", "kill"}:
         raise HostAccessBlocked("Host action signal is invalid.")
-    from host_access.processes import (
-        ProcessBindingError,
-        describe_bound_process,
-    )
+    from host_access.process_discovery import describe_bound_process
+    from host_access.processes import ProcessBindingError
 
     try:
         target = describe_bound_process(
