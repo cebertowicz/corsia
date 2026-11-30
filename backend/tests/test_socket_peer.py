@@ -207,13 +207,15 @@ def _served(pids: list[int]) -> SimpleNamespace:
 
 #: Starts its arguments in a new session and process group, as bubblewrap's --new-session does.
 _SETSID = "import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])"
-#: Leaves its parent, waits until it is reparented, then runs its arguments with output to $OUT.
+#: Leaves its parent, sends its output to $OUT (so it holds none of the test's pipes), waits up to ten seconds
+#: until it is reparented, then runs its arguments.
 _ORPHAN = ("import os, sys, time\n"
+           "parent = os.getpid()\n"
            "if os.fork(): os._exit(0)\n"
-           "parent = os.getppid()\n"
-           "while os.getppid() == parent: time.sleep(0.01)\n"
            "out = os.open(os.environ['OUT'], os.O_WRONLY | os.O_CREAT, 0o600)\n"
-           "os.dup2(out, 1); os.dup2(out, 2)\n"
+           "os.dup2(out, 0); os.dup2(out, 1); os.dup2(out, 2)\n"
+           "deadline = time.monotonic() + 10\n"
+           "while os.getppid() == parent and time.monotonic() < deadline: time.sleep(0.01)\n"
            "os.execvp(sys.argv[1], sys.argv[1:])")
 
 
