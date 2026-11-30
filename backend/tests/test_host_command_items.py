@@ -88,6 +88,58 @@ def test_the_name_is_the_key_store_entry_name_shape():
     assert not command_items.SUBSTITUTION_RE.fullmatch("$(corsia item a_b)")
 
 
+_ITEM = "$" + "(corsia item runner-token)"
+
+
+@pytest.mark.parametrize("command", [
+    './config.sh --url https://example.org --token "' + _ITEM + '" --unattended',
+    'curl -H "Authorization: Bearer ' + _ITEM + '" https://example.org',
+    'mytool --password="' + _ITEM + '"',
+    'GH_TOKEN="' + _ITEM + '" gh api user',
+    'curl -d "' + _ITEM + '" https://example.org',
+])
+def test_the_reviewer_and_the_panel_see_the_item_name_and_never_a_redaction(command):
+    from host_access.redaction import REDACTED, redact_shell_command
+
+    view = redact_shell_command(command)
+    joined = " ".join(view.tokens)
+    assert _ITEM in joined
+    assert REDACTED not in joined
+    assert (view.redactions, view.literal_credentials) == (0, 0)
+
+
+def test_the_keychain_form_still_works_beside_an_item():
+    from host_access.redaction import redact_shell_command
+
+    keychain = "$" + "(security find-generic-password -s deploy -w)"
+    alone = redact_shell_command(f'deploy --token "{keychain}"')
+    view = redact_shell_command(f'deploy --token "{keychain}" --key "{_ITEM}"')
+    assert _ITEM in " ".join(view.tokens)
+    assert (view.redactions, view.literal_credentials) == (alone.redactions, alone.literal_credentials)
+
+
+@pytest.mark.parametrize("command", [
+    'deploy --token "' + _ITEM + 'abc"',
+    'deploy --token "abc' + _ITEM + '"',
+])
+def test_an_item_joined_to_other_text_is_still_a_literal_credential(command):
+    from host_access.redaction import CommandRedactionError, redact_shell_command
+
+    try:
+        view = redact_shell_command(command)
+    except CommandRedactionError:
+        return
+    assert view.literal_credentials == 1
+
+
+@pytest.mark.parametrize("inner", ["$(corsia item $(x))", "$(corsia item a | b)", "$(cat key)"])
+def test_any_other_substitution_in_a_credential_is_still_refused(inner):
+    from host_access.redaction import CommandRedactionError, redact_shell_command
+
+    with pytest.raises(CommandRedactionError):
+        redact_shell_command('deploy --token "' + inner + '" --key "' + _ITEM + '"')
+
+
 # --- The application's list ---------------------------------------------------------------------------------
 
 

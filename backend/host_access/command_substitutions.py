@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from host_access.command_items import SUBSTITUTION_RE as _ITEM_SUBSTITUTION_RE
 
 _SIMPLE_PARAMETER_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _KEYCHAIN_SUBSTITUTION_RE = re.compile(
@@ -39,7 +40,9 @@ def _validate_credential_expansions(
             "credential parameter expansion cannot be safely represented"
         )
 
-    without_keychain = _KEYCHAIN_SUBSTITUTION_RE.sub("", command)
+    without_keychain = _ITEM_SUBSTITUTION_RE.sub(
+        "", _KEYCHAIN_SUBSTITUTION_RE.sub("", command)
+    )
     if "$(" in without_keychain:
         raise CommandRedactionError(
             "credential command substitution cannot be safely represented"

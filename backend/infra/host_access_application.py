@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from host_access import command_items
 from infra.host_access_exceptions import normalize_requested_policy_exceptions
 from infra.host_access_lease_types import (
     MAX_ACTION_DESCRIPTOR_CHARS,
@@ -136,9 +137,6 @@ def _with_saved_items(
     """The application plus its checked ``saved_items``, which it carries
     (and so hashes) only when it names any: a lease without them keeps the
     application, and the hash, it always had."""
-    # Imported here: the fills' check imports this module's lease limits.
-    from host_access import command_items
-
     try:
         entries = command_items.declared(thread_id, saved_items)
     except ValueError as exc:

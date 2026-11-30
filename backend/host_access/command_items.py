@@ -12,10 +12,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from infra import key_store, saved_item_fills
-from infra.saved_fill_identity import FillApprovalError
+from infra.key_store_names import NAME_PATTERN
 
-_NAME = key_store.NAME_PATTERN.pattern.removeprefix("^").removesuffix("$")
+_NAME = NAME_PATTERN.pattern.removeprefix("^").removesuffix("$")
 #: The substitution itself, as the command guard strips it before refusing any other ``$(``.
 SUBSTITUTION_RE = re.compile(r"\$\(corsia item (" + _NAME + r")\)")
 _QUOTED_RE = re.compile(r'"\$\(corsia item (' + _NAME + r')\)"')
@@ -40,6 +39,10 @@ def declared(thread_id: str, raw: object) -> list[dict[str, Any]]:
     Each name must be a saved item the thread may use now (the fills' own check, which also refuses a saved login).
     A refusal is a :class:`ValueError` whose text the agent sees.
     """
+    # Imported here: this module stays free of the database, as the command guard that uses its form is.
+    from infra import saved_item_fills
+    from infra.saved_fill_identity import FillApprovalError
+
     if raw is None or raw == []:
         return []
     if not isinstance(raw, list) or not all(isinstance(name, str) for name in raw):

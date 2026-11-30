@@ -9,6 +9,7 @@ import re
 from typing import Any, Mapping, Sequence
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from host_access.command_items import SUBSTITUTION_RE as _ITEM_SUBSTITUTION_RE
 from host_access.command_substitutions import CommandRedactionError
 from host_access.command_substitutions import _validate_credential_expansions
 from host_access.credential_text import has_literal_key_value, redact_url_text
@@ -95,11 +96,16 @@ def _is_indirect(value: str) -> bool:
         # The raw command validator admits this prefix only when the complete
         # substitution is one bounded macOS Keychain read.
         return True
-    return _INDIRECT_VALUE_RE.fullmatch(normalized) is not None
+    return _is_item(normalized) or _INDIRECT_VALUE_RE.fullmatch(normalized) is not None
+
+
+def _is_item(value: str) -> bool:
+    """A saved item's substitution: it names the item and holds no value."""
+    return _ITEM_SUBSTITUTION_RE.fullmatch(value.strip()) is not None
 
 
 def _secret_replacement(value: str) -> tuple[str, int, int]:
-    if value == REDACTED:
+    if value == REDACTED or _is_item(value):
         return value, 0, 0
     return REDACTED, 1, 0 if _is_indirect(value) else 1
 
