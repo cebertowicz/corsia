@@ -24,7 +24,10 @@ class Process:
         return self.parent
 
     def name(self):
-        return 'Google Chrome'
+        raise AssertionError('name() can read the arguments of an unverified pid')
+
+    def exe(self):
+        return '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
     def cmdline(self):
         return ['/Applications/Google Chrome', f'--user-data-dir={self.profile}', *(['--headless=new'] if self.headless else [])]
@@ -165,7 +168,7 @@ def test_reused_pid_uses_fresh_process_identity(monkeypatch, tmp_path):
     signals.assert_not_called()
 
 
-@pytest.mark.parametrize('method', ['uids', 'create_time', 'name', 'ppid', 'is_running'])
+@pytest.mark.parametrize('method', ['uids', 'create_time', 'exe', 'ppid', 'is_running'])
 def test_access_denied_on_an_identity_read_is_not_checked(monkeypatch, tmp_path, method):
     process = Process(12, '')
     monkeypatch.setattr(process, method, Mock(side_effect=psutil.AccessDenied(12)))
@@ -222,31 +225,88 @@ def test_no_lock_is_clean(monkeypatch, tmp_path):
     browser_orphan.close_orphans(str(tmp_path), frozenset())
 
 
-@pytest.mark.parametrize('stale', ['dead', 'other_host', 'zombie'])
+@pytest.mark.parametrize('stale', ['dead', 'zombie', 'exe_zombie'])
 def test_stale_lock_is_clean(monkeypatch, tmp_path, stale):
     process = Process(12, '')
-    profile = hold(monkeypatch, tmp_path, process, host='another-host' if stale == 'other_host' else None)
+    profile = hold(monkeypatch, tmp_path, process)
     if stale == 'dead':
         monkeypatch.setattr(process, 'is_running', lambda: False)
     if stale == 'zombie':
         monkeypatch.setattr(process, 'create_time', Mock(side_effect=psutil.ZombieProcess(12)))
+    if stale == 'exe_zombie':
+        monkeypatch.setattr(process, 'exe', Mock(side_effect=psutil.NoSuchProcess(12)))
     stop = Mock()
     monkeypatch.setattr(processes, 'stop_orphan_group', stop)
     browser_orphan.close_orphans(profile, frozenset())
     stop.assert_not_called()
 
 
-@pytest.mark.parametrize('name', ['sleep', 'Google Chrome Helper'])
-def test_lock_pid_that_is_not_the_browser_is_not_checked(monkeypatch, tmp_path, name):
-    process = Process(12, '')
-    monkeypatch.setattr(process, 'name', lambda: name)
+@pytest.mark.parametrize('executable', ['/bin/sleep', '/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper'])
+def test_lock_pid_readably_not_the_browser_is_stale_and_clean(monkeypatch, tmp_path, executable):
+    process = Process(12, '', ppid=999)  # would be refused if it were a browser
+    monkeypatch.setattr(process, 'exe', lambda: executable)
     profile = hold(monkeypatch, tmp_path, process)
+    monkeypatch.setattr(os, 'getpgid', lambda pid: pid)
+    monkeypatch.setattr(process, 'cmdline', Mock(side_effect=AssertionError('read')))
+    stop = Mock()
+    monkeypatch.setattr(processes, 'stop_orphan_group', stop)
+    browser_orphan.close_orphans(profile, frozenset())
+    stop.assert_not_called()
+
+
+@pytest.mark.parametrize('other', ['profile', 'type'])
+def test_readable_chrome_on_another_profile_is_stale_and_clean(monkeypatch, tmp_path, other):
+    process = Process(12, '')
+    profile = hold(monkeypatch, tmp_path, process)
+    base = process.cmdline()
+    argv = [base[0], '--user-data-dir=/the/persons/own/profile'] if other == 'profile' else [*base, '--type=renderer']
+    monkeypatch.setattr(process, 'cmdline', lambda: argv)
     monkeypatch.setattr(os, 'getpgid', lambda pid: pid)
     stop = Mock()
     monkeypatch.setattr(processes, 'stop_orphan_group', stop)
-    with pytest.raises(browser_orphan.BrowserProfileInUse, match='process 12'):
-        browser_orphan.close_orphans(profile, frozenset())
+    browser_orphan.close_orphans(profile, frozenset())
     stop.assert_not_called()
+    assert browser_orphan._chrome_is_ours(12, process.birth, profile) is None
+
+
+def test_lock_with_another_hostname_still_stops_a_verified_headless_chrome(monkeypatch, tmp_path):
+    process = Process(12, '')
+    profile = hold(monkeypatch, tmp_path, process, host='a-hostname-from-another-network')
+    monkeypatch.setattr(os, 'getpgid', lambda pid: pid)
+    stopped = []
+    monkeypatch.setattr(processes, 'stop_orphan_group',
+                        lambda pid, check, *, on_signal, **_: (stopped.append((pid, check())), 'stopped')[1])
+    browser_orphan.close_orphans(profile, frozenset())
+    assert stopped == [(12, True)]
+
+
+@pytest.mark.parametrize('failing', [None, 'ppid', 'uid', 'pgid', 'owned'])
+def test_arguments_are_read_at_most_once_and_only_after_identity_checks(monkeypatch, tmp_path, failing):
+    process = Process(12, '', ppid=999 if failing == 'ppid' else 1)
+    if failing == 'uid':
+        monkeypatch.setattr(process, 'uids', lambda: SimpleNamespace(real=os.getuid() + 1))
+    profile = hold(monkeypatch, tmp_path, process)
+    monkeypatch.setattr(os, 'getpgid', lambda pid: 200 if failing == 'pgid' else pid)
+    calls = []
+    plain = process.cmdline
+
+    def spy():
+        calls.append('cmdline')
+        return plain()
+    monkeypatch.setattr(process, 'cmdline', spy)
+    for method in ('ppid', 'uids', 'exe', 'create_time', 'is_running'):
+        real = getattr(process, method)
+        monkeypatch.setattr(process, method, lambda real=real, method=method: (calls.append(method), real())[1])
+    monkeypatch.setattr(processes, 'stop_orphan_group', lambda pid, check, **_: 'stopped')
+    owned = frozenset({12}) if failing == 'owned' else frozenset()
+    if failing:
+        with pytest.raises(browser_orphan.BrowserProfileInUse):
+            browser_orphan.close_orphans(profile, owned)
+        assert 'cmdline' not in calls
+    else:
+        browser_orphan.close_orphans(profile, owned)
+        assert calls.count('cmdline') == 1
+        assert calls.index('cmdline') > max(calls.index(m) for m in ('ppid', 'uids', 'exe'))
 
 
 @pytest.mark.parametrize('target', ['garbage', 'host-', 'host-12x', '-12'])

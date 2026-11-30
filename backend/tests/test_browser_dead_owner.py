@@ -44,10 +44,10 @@ class FakeProcess:
         return SimpleNamespace(real=os.getuid())
 
     def exe(self):
-        return "/usr/bin/agent-browser"
+        return "/usr/bin/chrome" if self.chrome else "/usr/bin/agent-browser"
 
     def name(self):
-        return "chrome"
+        raise AssertionError("name() can read the arguments of an unverified pid")
 
     def environ(self):
         return {"AGENT_BROWSER_DAEMON": "1", "AGENT_BROWSER_SESSION": SESSION,
@@ -377,9 +377,9 @@ def test_a_dead_backends_starting_chrome_is_stopped_by_the_next_sweep(tmp_path, 
         _wait_for(lambda: psutil.Process(leaked).ppid() == 1, "launchd did not adopt the Chrome")
         assert not list(directory.glob("*.pid"))  # no session file: only the record names this Chrome
         monkeypatch.setattr(browser_ports, "SOCKET_ROOT", root)
-        real_name = psutil.Process.name  # the stand-in is a Python interpreter; only its name is faked
-        monkeypatch.setattr(psutil.Process, "name",
-                            lambda self: "Google Chrome" if self.pid == leaked else real_name(self))
+        real_exe = psutil.Process.exe  # the stand-in is a Python interpreter; only its path is faked
+        monkeypatch.setattr(psutil.Process, "exe",
+                            lambda self: "/Applications/Google Chrome" if self.pid == leaked else real_exe(self))
         browser_orphan.close_dead_sessions(root / "own", root=root)
         _wait_for(lambda: not psutil.pid_exists(leaked), "the sweep left the Chrome running", timeout=5)
     finally:
