@@ -27,7 +27,7 @@
 		</div>
 	</div>
 	{#if notice}{@render notice()}{/if}
-	<div class="canvas">
+	<div class="canvas" class:pinned>
 		<div class="box">
 			<div class="scroll">
 				<div class="content" class:pinned>{@render body()}</div>
@@ -69,6 +69,7 @@
 	.scroll { height: 100%; overflow-y: auto; scroll-padding-bottom: var(--control-clearance); }
 	/* The docked control covers the canvas bottom; the content keeps its last lines clear of it. */
 	.content { max-width: 40rem; margin: var(--space-6) auto 0; padding: 0 var(--space-2) var(--control-clearance); }
+	.canvas.pinned { padding-bottom: 0; }
 	.content.pinned { display: flex; flex-direction: column; box-sizing: border-box; min-height: calc(100% - var(--space-6)); padding-bottom: 0; }
 	:global(.activity.phone) .canvas { --canvas-pad-inline: var(--space-3); }
 </style>

@@ -46,12 +46,13 @@
 <style>
 	/* The sheet in a pane, as the Decision pane beside it is drawn: the head and footer sit on the pane's own surface
 	   (still opaque, so scrolled text ends at the edge) with no hairline or band, Reject and Approve are pinned to the
-	   pane's bottom, and with no Done the status ends at the content's right edge. The chat's drawer keeps its own. */
+	   pane's bottom edge (the same 8px as the Decision pane's Answer row), and with no Done the status ends at the content's right edge. The chat's drawer keeps its own. */
 	.in-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 	.in-pane :global(.pending-drawer) { flex: 1; }
 	.in-pane :global(.decision-body) { flex: 1; align-content: start; }
 	.in-pane :global(.decision-head),
 	.in-pane :global(.decision-actions) { background: var(--bg-primary); border: 0; }
+	.in-pane :global(.decision-actions) { padding-bottom: max(var(--space-2), env(safe-area-inset-bottom, 0px)); }
 	.in-pane :global(.decision-head) {
 		grid-template-columns: minmax(0, 1fr) auto;
 		grid-template-areas: 'label label' 'title status';
