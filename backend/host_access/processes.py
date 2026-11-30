@@ -31,6 +31,7 @@ from host_access.managed_lifecycle import (
     LONG_RUNNING_TAIL_BYTES,
     ManagedLifecycleMixin,
 )
+from host_access.foreground_log import write_foreground_log
 from host_access.managed_runtime import read_log_tail
 from host_access.process_launch import (
     bind_process_launch,
@@ -736,18 +737,8 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             runtime, timeout_seconds=float(timeout_seconds),
         )
 
-    def _write_foreground_log(
-        self,
-        record: ProcessRecord,
-        stdout: bytes,
-        stderr: bytes,
-    ) -> None:
-        payload = stdout + (b"\nSTDERR:\n" + stderr if stderr else b"")
-        descriptor = os.open(
-            record.log_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600,
-        )
-        with os.fdopen(descriptor, "wb") as log_file:
-            log_file.write(payload[: self.max_log_bytes])
+    def _write_foreground_log(self, record: ProcessRecord, stdout: bytes, stderr: bytes) -> None:
+        write_foreground_log(record.log_path, stdout, stderr, max_bytes=self.max_log_bytes)
 
     async def _wait_foreground(
         self,
