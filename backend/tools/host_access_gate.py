@@ -22,6 +22,7 @@ from uuid import uuid4
 
 from loguru import logger
 
+from host_access import command_items
 from host_access.redaction import CommandRedactionError, redact_shell_command
 from host_access.refusal_messages import (
     LITERAL_CREDENTIAL_REFUSAL,
@@ -668,6 +669,21 @@ async def _review_action(
         ) from exc
 
 
+def _refuse_items(action: _PreparedAction, params: Mapping[str, Any], lease: dict[str, Any] | None = None) -> None:
+    """Refuse a bash call's saved-item use before it is reviewed or runs (``host_access.command_items``)."""
+    if action.tool_name != "bash":
+        return
+    command = action.literal_command or ""
+    refusal = command_items.refusal_before_lease(
+        command,
+        host=action.host_scope,
+        background=_boolean(params.get("background")),
+        long_running=_boolean(params.get("long_running")),
+    ) if lease is None else command_items.unlisted(command, lease)
+    if refusal:
+        raise HostAccessBlocked(refusal)
+
+
 async def authorize_host_action(
     *,
     thread_id: str,
@@ -692,6 +708,7 @@ async def authorize_host_action(
         return HostActionAuthorization(_parameter_overrides=tuple(overrides.items()))
     if action.parameter_overrides:
         overrides.update(dict(action.parameter_overrides))
+    _refuse_items(action, materialized)
     if action.tool_name == "bash" and action.literal_credentials:
         raise HostAccessBlocked(LITERAL_CREDENTIAL_REFUSAL)
     ordinary_action = action.tool_name != "bash" and not action.requires_elevation
@@ -722,6 +739,7 @@ async def authorize_host_action(
     lease = None if host_lease_disabled() else await _resolve_active_lease(thread_id)
     if lease is None:
         return await no_lease_authorization(action, ordinary_action, overrides, thread_id, fence=fence)
+    _refuse_items(action, materialized, lease)
     try:
         external_agent = classify_external_launch(
             lease,

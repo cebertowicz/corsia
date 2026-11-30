@@ -271,3 +271,111 @@ def test_the_reviewer_sees_the_items_only_when_the_lease_names_any(world):
     assert _application_payload(lease)["saved_items"] == [{"name": NAME, "label": "Billing key"}]
     assert "saved_items" not in _application_payload({**lease, "saved_items": []})
     db.close()
+
+
+# --- The gate -----------------------------------------------------------------------------------------------
+
+
+def _gate_lease(items=()):
+    return {"id": "lease-1", "revision": 4, "application_hash": "a" * 64, "state": "active",
+            "saved_items": [{"name": name, "label": name.title()} for name in items]}
+
+
+@pytest.fixture
+def gate(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from tools import host_access_gate
+
+    calls = SimpleNamespace(resolved=[], reviews=[], lease=_gate_lease([NAME]), tmp=tmp_path, module=host_access_gate)
+
+    async def resolve(thread_id):
+        calls.resolved.append(thread_id)
+        return calls.lease
+
+    async def review(lease_id, **kwargs):
+        calls.reviews.append(kwargs)
+        return {"lease": calls.lease, "review": {
+            "lease_id": lease_id, "lease_revision": 4, "thread_id": "thread-1", "tool_name": "bash",
+            "action_hash": kwargs["action_hash"], "verdict": "allow", "permit_id": "permit-1",
+            "permit_expires_at": "2026-07-18T12:00:10+00:00"}}
+
+    monkeypatch.setattr(host_access_gate, "_resolve_active_lease", resolve)
+    monkeypatch.setattr(host_access_gate, "_review_host_action", review)
+    return calls
+
+
+async def _authorize(gate, **params):
+    from types import SimpleNamespace
+
+    tool = SimpleNamespace(_workspace=None, _allowed_dir=None, working_dir=str(gate.tmp), default_timeout=120)
+    return await gate.module.authorize_host_action(
+        thread_id="thread-1", project_id=None, tool=tool, tool_name="bash", params=params)
+
+
+_DEPLOY = 'deploy --token "$' + '(corsia item ' + NAME + ')"'
+_S1 = ("Saved items reach only host-access commands. Ask for host access with billing-key in saved_items, "
+       "then run this command with host: true.")
+_S2 = ("A command that uses a saved item runs only in the foreground, so CORSIA can hide the value in its output. "
+       "Run it again without background or long_running.")
+_S3 = ('Use a saved item only as "$(corsia item NAME)", quoted, as the program\'s argument, with nothing else '
+       "inside the $( ). Other uses of corsia item are refused.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_lease", [False, True])
+async def test_an_ordinary_shell_is_refused_with_the_one_line(gate, with_lease):
+    gate.lease = _gate_lease([NAME]) if with_lease else None
+    with pytest.raises(gate.module.HostAccessBlocked) as refused:
+        await _authorize(gate, command=_DEPLOY)
+    assert str(refused.value) == _S1
+    assert gate.reviews == [] and gate.resolved == []
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_shell_without_an_item_is_unchanged(gate):
+    authorization = await _authorize(gate, command="git status")
+    assert authorization._permit is None and gate.resolved == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["background", "long_running"])
+async def test_a_host_command_with_an_item_runs_only_in_the_foreground(gate, flag):
+    with pytest.raises(gate.module.HostAccessBlocked) as refused:
+        await _authorize(gate, command=_DEPLOY, host=True, **{flag: True})
+    assert str(refused.value) == _S2
+    assert gate.reviews == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [
+    "corsia item billing-key > key.txt",
+    "deploy --token $" + "(corsia item billing-key)",
+    _DEPLOY + " && corsia item billing-key",
+])
+async def test_a_host_command_using_corsia_item_any_other_way_is_refused(gate, command):
+    with pytest.raises(gate.module.HostAccessBlocked) as refused:
+        await _authorize(gate, command=command, host=True)
+    assert str(refused.value) == _S3
+    assert gate.reviews == []
+
+
+@pytest.mark.asyncio
+async def test_a_host_command_naming_an_item_the_lease_does_not_list_is_refused_before_review(gate):
+    gate.lease = _gate_lease(["deploy-token"])
+    with pytest.raises(gate.module.HostAccessBlocked) as refused:
+        await _authorize(gate, command=_DEPLOY, host=True)
+    assert str(refused.value) == ("This host access doesn't list the saved item billing-key. "
+                                  "Ask for host access that lists it in saved_items.")
+    assert gate.reviews == []
+    gate.lease = _gate_lease()
+    with pytest.raises(gate.module.HostAccessBlocked, match="doesn't list the saved item billing-key"):
+        await _authorize(gate, command=_DEPLOY, host=True)
+
+
+@pytest.mark.asyncio
+async def test_a_listed_item_goes_to_review_with_its_name_visible(gate):
+    authorization = await _authorize(gate, command=_DEPLOY, host=True)
+    assert authorization._permit is not None
+    (review,) = gate.reviews
+    assert "$" + "(corsia item billing-key)" in review["redacted_descriptor"]["command"]["tokens"]
