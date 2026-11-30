@@ -1,13 +1,12 @@
 """Process discovery for host-access tools: bounded metadata about running processes, never their environment.
 
-Every saved value is blanked out of the arguments discovery returns. This module also holds the metadata read
-itself and the description of a bound signal target; ``host_access.processes`` keeps the exact-PID tools that
-validate and signal a discovered process.
+The one metadata read (``metadata_for_process``) blanks every saved value out of the arguments it returns, for
+discovery and for the description of a bound signal target alike; ``host_access.processes`` keeps the exact-PID
+tools that validate and signal a discovered process.
 """
 
 from __future__ import annotations
 
-from dataclasses import replace
 import math
 from typing import Sequence
 
@@ -32,9 +31,8 @@ def discover_processes(
 ) -> tuple[ProcessMetadata, ...]:
     """Return bounded process metadata without reading process environments.
 
-    Every saved value is blanked out of the arguments, as out of a command's output, so a running command
-    that holds one in its argv doesn't show it; the query matches the blanked arguments. The values are read
-    once per call; when they can't be read, every process's arguments come back empty.
+    The arguments come blanked from :func:`metadata_for_process`, and the query matches the blanked arguments.
+    The saved values are read once per call.
     """
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
         raise ProcessBindingError("process discovery limit is invalid")
@@ -49,10 +47,7 @@ def discover_processes(
     if len(normalized_query) > 200:
         raise ProcessBindingError("process discovery query is too long")
     protected_pids = current_control_plane_pids()
-    try:
-        values: frozenset[str] | None = script_blanking.saved_values()
-    except script_blanking.Unchecked:
-        values = None
+    values = saved_values()
 
     if pid is not None:
         if pid in protected_pids:
@@ -71,11 +66,9 @@ def discover_processes(
         if process.pid <= 1 or process.pid in protected_pids:
             continue
         try:
-            metadata = metadata_for_process(process)
+            metadata = metadata_for_process(process, values)
         except (ProcessBindingError, psutil.Error):
             continue
-        metadata = replace(metadata, arguments=() if values is None else tuple(
-            script_blanking.text(argument, values) for argument in metadata.arguments))
         searchable = " ".join(
             (
                 metadata.name,
@@ -91,7 +84,19 @@ def discover_processes(
     return tuple(results)
 
 
-def metadata_for_process(process: psutil.Process) -> ProcessMetadata:
+def saved_values() -> frozenset[str] | None:
+    """Every saved value to blank out of process arguments, or None when they can't be read."""
+    try:
+        return script_blanking.saved_values()
+    except script_blanking.Unchecked:
+        return None
+
+
+def metadata_for_process(process: psutil.Process, values: frozenset[str] | None) -> ProcessMetadata:
+    """One process's metadata, its arguments with every saved value blanked as out of a command's output.
+
+    ``values`` comes from :func:`saved_values`; when it is None (they couldn't be read) the arguments are empty.
+    """
     try:
         arguments = process.cmdline()
         parent_pid = process.ppid()
@@ -107,7 +112,8 @@ def metadata_for_process(process: psutil.Process) -> ProcessMetadata:
         parent_pid=parent_pid,
         name=name[:200],
         executable=executable[:1024],
-        arguments=_redact_arguments(arguments),
+        arguments=() if values is None else tuple(
+            script_blanking.text(argument, values) for argument in _redact_arguments(arguments)),
         create_time=create_time,
         executable_fingerprint=executable_fingerprint,
     )
@@ -125,4 +131,4 @@ def describe_bound_process(
         create_time=create_time,
         executable_fingerprint=executable_fingerprint,
     )
-    return metadata_for_process(process)
+    return metadata_for_process(process, saved_values())
