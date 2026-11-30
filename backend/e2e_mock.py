@@ -10,6 +10,7 @@ from unittest.mock import patch
 from fastapi import APIRouter, HTTPException
 from loguru import logger
 
+import e2e_email_draft_fixture as email_draft_fixture
 import e2e_mock_calls as mock_calls
 import e2e_pressure_fixture as pressure_fixture
 from e2e_mock_responses import _make_chunk, _make_non_streaming, _stream_tool_calls
@@ -209,6 +210,7 @@ def mock_engine():
 
 
 router = APIRouter(prefix="/api/test", tags=["test"])
+router.include_router(email_draft_fixture.router)
 router.include_router(pressure_fixture.router)
 
 

@@ -41,6 +41,19 @@ describe('email send bar', () => {
 		expect([...host.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Send back', 'Don’t send', 'Send now']);
 		press('Send back'); expect(requestChanges).toHaveBeenCalledTimes(1); expect(apiFetch).not.toHaveBeenCalled();
 	});
+	it('keeps removal feedback and the unavailable blocker with Activity review actions', () => {
+		const requestChanges = vi.fn();
+		component = mount(EmailSendBar, { target: host, context: new Map([[ACTIVITY_EMAIL_REVIEW, { enabled: true, noting: false, requestChanges, registerRequest: () => () => {}, focusRequest: () => {} }]]), props: { artifactId: 'a', text: () => '', blocker: 'file.pdf', externalMessage: 'Couldn’t confirm file.pdf was removed.' } }); flushSync();
+		expect(host.textContent).toContain('Couldn’t confirm file.pdf was removed.');
+		expect(host.textContent).toContain('file.pdf is unavailable.');
+		expect(button('Send now')?.getAttribute('aria-disabled')).toBe('true');
+		press('Send now'); expect(apiFetch).not.toHaveBeenCalled();
+		press('Send back'); expect(requestChanges).toHaveBeenCalledTimes(1);
+	});
+	it('hides the Activity email bar while writing a review note', () => {
+		component = mount(EmailSendBar, { target: host, context: new Map([[ACTIVITY_EMAIL_REVIEW, { enabled: false, noting: true, requestChanges: () => {}, registerRequest: () => () => {}, focusRequest: () => {} }]]), props: { artifactId: 'a', text: () => '', externalMessage: 'Removal failed' } }); flushSync();
+		expect(host.querySelector('.email-send-bar')?.classList.contains('review-noting')).toBe(true);
+	});
 	it('acknowledges an unconfirmed Activity draft and reloads only after 204', async () => {
 		const settled = vi.fn();
 		apiFetch.mockResolvedValue({ status: 204 });

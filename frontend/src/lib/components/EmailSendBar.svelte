@@ -6,8 +6,8 @@
 	import { EMAIL_DRAFT_SETTLED, type ConversationFailure, type EmailDraftState } from '$lib/emailDraft';
 	import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 
-	let { artifactId, draftId = null, text, targetVersion = null, readAt = null, initialState = 'open', readOnly = false, connected = true, blocker = null, ended = $bindable(false), flush = async () => true, readState = async () => null, onReread = () => {}, onRefused = () => {} }: {
-		artifactId: string; draftId?: string | null; text: () => string; targetVersion?: string | null; readAt?: string | null; initialState?: EmailDraftState;
+	let { artifactId, draftId = null, text, targetVersion = null, readAt = null, initialState = 'open', observedState, externalMessage = '', readOnly = false, connected = true, blocker = null, ended = $bindable(false), flush = async () => true, readState = async () => null, onReread = () => {}, onRefused = () => {} }: {
+		artifactId: string; draftId?: string | null; text: () => string; targetVersion?: string | null; readAt?: string | null; initialState?: EmailDraftState; observedState?: EmailDraftState; externalMessage?: string;
 		readOnly?: boolean; connected?: boolean; blocker?: string | null; ended?: boolean;
 		/** Saves every pending edit; false when the save failed. Send waits on it, so the text it carries is the saved text. */
 		flush?: () => Promise<boolean>;
@@ -43,6 +43,7 @@
 	const canSend = $derived(connected && !blocker && !readOnly);
 	// From the click on, the text on screen is what is being sent: no edit may follow it.
 	$effect(() => { ended = step === 'sending' || step === 'sent' || step === 'declined' || step === 'unconfirmed'; });
+	$effect(() => { if (observedState && observedState !== 'open') step = fromState(observedState); });
 	onDestroy(() => { ended = false; });
 
 	// A reconstructed bar must receive the state the server just confirmed.
@@ -105,10 +106,11 @@
 </script>
 
 <div class="email-send-bar" class:activity-email={!!onSettled} class:unconfirmed={step === 'unconfirmed'} class:sent={step === 'sent'} class:review-noting={review?.noting} role="group" aria-label="Send this email">
+	{#if externalMessage}<span class="bar-text" role="status">{externalMessage}</span>{/if}
 	{#if readOnly && step === 'draft'}
 		<span class="bar-text" role="status">Read-only. This draft can’t be sent from here.</span>
 	{:else if step === 'draft'}
-		{#if message}<span class="bar-text" role="status">{message}</span>{/if}
+		{#if !externalMessage && message}<span class="bar-text" role="status">{message}</span>{/if}
 		{#if !connected}
 			<span class="bar-text" id={reasonId} role="status">Offline. Send is available when you reconnect.</span>
 		{:else if blocker}
