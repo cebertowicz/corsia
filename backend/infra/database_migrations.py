@@ -374,8 +374,12 @@ class MigrationResult:
 MIGRATIONS: dict[int, MigrationStep] = {}
 
 ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214})
-"""From-versions proven to only create tables or indexes, or add nullable columns
-without references, and never branch on data.
+"""From-versions proven to only create tables or indexes, add nullable columns
+without references, or create triggers, and never branch on data.
+
+A trigger writes no row when it is created; one may only refuse a later change
+(214 refuses a change to ``host_access_leases.saved_items``), so it cannot add a
+foreign-key violation either.
 
 A table a step creates may declare a foreign key into an existing one: it is
 created empty, and the additive path checks foreign keys for newly created
