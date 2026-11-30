@@ -17,7 +17,8 @@ from host_access import browser_chrome, browser_identity as identity, browser_se
 logger = logging.getLogger(__name__)
 HEADED_HOLDER = "A CORSIA browser window left from before a restart is still open. Please close that window, then try again."
 UNVERIFIED_HOLDER = "CORSIA cannot verify or stop browser process {pid}. Please quit that process, then try again; agents cannot quit it."
-UNCHECKED_PROFILE = "CORSIA could not check whether a browser still holds its saved profile. Please quit any browser using it, then try again."
+UNCHECKED_PROFILE = ("CORSIA couldn't check whether a browser is still using the agents' saved browser profile. "
+                     "Quit any browser using that profile, then try again.")
 _SAFE_STARTUP_MESSAGES = frozenset({
     browser_chrome.CHROME_EXITED, browser_chrome.CHROME_NOT_STARTED,
     browser_chrome.LISTENER_UNVERIFIED, browser_chrome.ENDPOINT_MISMATCH,
@@ -111,6 +112,22 @@ def _lock_holder(profile: str) -> int | None:
     return int(raw)
 
 
+_LOCK_START_TOLERANCE = 2.0  # seconds; Chrome writes its lock a moment after it starts
+
+
+def _started_after_lock(birth: float, profile: str) -> bool:
+    """A process that began after the lock was written cannot be the browser that wrote it.
+
+    Chrome's lock is written after its own start, so a holder created clearly later is a reused pid
+    and the lock is stale. An unreadable lock time decides nothing: the identity reads still run.
+    """
+    try:
+        written = os.lstat(os.path.join(profile, "SingletonLock")).st_mtime
+    except OSError:
+        return False
+    return birth > written + _LOCK_START_TOLERANCE
+
+
 def close_orphans(profile: str, owned_pids: frozenset[int]) -> None:
     """Close only a verified headless Chrome group leader on this exact profile, off-loop.
 
@@ -126,7 +143,7 @@ def close_orphans(profile: str, owned_pids: frozenset[int]) -> None:
     try:
         process = identity.process_for_identity(pid)
         birth = identity.process_create_time(process)
-        if not process.is_running() or not _is_chrome_main(process):
+        if not process.is_running() or _started_after_lock(birth, profile) or not _is_chrome_main(process):
             return  # a stale lock: its pid is gone or now belongs to another program
         if (pid in owned_pids or process.ppid() != 1 or process.uids().real != os.getuid()
                 or os.getpgid(pid) != pid):

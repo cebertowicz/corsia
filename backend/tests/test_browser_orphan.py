@@ -241,6 +241,25 @@ def test_stale_lock_is_clean(monkeypatch, tmp_path, stale):
     stop.assert_not_called()
 
 
+@pytest.mark.parametrize('after', [3.0, 1.0])
+def test_holder_started_after_the_lock_was_written_is_a_reused_pid(monkeypatch, tmp_path, after):
+    process = Process(12, '', ppid=999)  # a refusal if it were the browser
+    profile = hold(monkeypatch, tmp_path, process)
+    written = os.lstat(os.path.join(profile, 'SingletonLock')).st_mtime
+    process.birth = written + after
+    monkeypatch.setattr(os, 'getpgid', lambda pid: pid)
+    monkeypatch.setattr(process, 'exe', Mock(side_effect=AssertionError('exe read')))
+    monkeypatch.setattr(process, 'cmdline', Mock(side_effect=AssertionError('argv read')))
+    stop = Mock()
+    monkeypatch.setattr(processes, 'stop_orphan_group', stop)
+    if after > browser_orphan._LOCK_START_TOLERANCE:
+        browser_orphan.close_orphans(profile, frozenset())
+    else:  # inside the tolerance it is still treated as the lock's browser, so the identity reads decide
+        with pytest.raises(AssertionError, match='exe read'):
+            browser_orphan.close_orphans(profile, frozenset())
+    stop.assert_not_called()
+
+
 @pytest.mark.parametrize('executable', ['/bin/sleep', '/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper'])
 def test_lock_pid_readably_not_the_browser_is_stale_and_clean(monkeypatch, tmp_path, executable):
     process = Process(12, '', ppid=999)  # would be refused if it were a browser
@@ -312,13 +331,13 @@ def test_arguments_are_read_at_most_once_and_only_after_identity_checks(monkeypa
 @pytest.mark.parametrize('target', ['garbage', 'host-', 'host-12x', '-12'])
 def test_uninterpretable_lock_is_not_checked(tmp_path, target):
     (tmp_path / 'SingletonLock').symlink_to(target)
-    with pytest.raises(browser_orphan.BrowserProfileInUse, match='could not check'):
+    with pytest.raises(browser_orphan.BrowserProfileInUse, match="couldn't check"):
         browser_orphan.close_orphans(str(tmp_path), frozenset())
 
 
 def test_unreadable_lock_is_not_checked(tmp_path):
     (tmp_path / 'SingletonLock').write_text('not a symlink')
-    with pytest.raises(browser_orphan.BrowserProfileInUse, match='could not check'):
+    with pytest.raises(browser_orphan.BrowserProfileInUse, match="couldn't check"):
         browser_orphan.close_orphans(str(tmp_path), frozenset())
 
 
