@@ -66,6 +66,8 @@
 	let lastOpen: ActivityQueueItem | null = null;
 	let refusedKeep = false;
 	let advancing: string | null = null;
+	/** An answered approval opens nothing by itself, so a second tap never answers another site's ask; held until a row is picked. */
+	let holdOpen = false;
 	const decisionDrafts = new Map<string, DecisionDraft>();
 
 	$effect(() => {
@@ -81,6 +83,7 @@
 			lastOpen = null;
 			refusedKeep = false;
 			advancing = null;
+			holdOpen = false;
 			decisionDrafts.clear();
 			paneInstance += 1;
 			arrived = false;
@@ -148,7 +151,7 @@
 					openKey = matches[0].key;
 					kept = null;
 				} else kept = lastOpen;
-			} else if (!openKey && lists[tab].length) openKey = lists[tab][0].key;
+			} else if (!openKey && lists[tab].length && !holdOpen) openKey = lists[tab][0].key;
 			else if (openKey && keys.includes(openKey)) kept = null;
 			const keptFor = (list: ActivityTab) => (kept && tabOf(kept) === list ? kept : null);
 			seen = {
@@ -176,6 +179,7 @@
 
 	/** Opening another row is moving on: a kept item is let go. */
 	function moveTo(key: string) {
+		holdOpen = false;
 		if (key !== openKey) {
 			advancing = null;
 			refusedKeep = false;
@@ -189,6 +193,7 @@
 	function advance(current: readonly ActivityQueueItem[], key: string) {
 		advancing = null;
 		kept = null;
+		if (lastOpen?.kind === 'approval') { holdOpen = true; openKey = null; phoneOpen = false; paneInstance += 1; return; }
 		const artifact = settledArtifact(lastOpen);
 		const document = artifact ? store.queue?.notifications.items.find((item) => documentDetailOf(item)?.artifact_id === artifact) : undefined;
 		if (document) { openKey = document.key; return; }
@@ -240,7 +245,7 @@
 		scrolls[tab] = listScroll?.scrollTop ?? 0;
 		tab = to;
 		const first = (to === 'tasks' ? tasks : notifications)[0];
-		if (!openKey && first) moveTo(first.key);
+		if (!openKey && first && !holdOpen) moveTo(first.key);
 		emitProductEvent('activity', 'tab_opened', { tab: to });
 		await tick();
 		if (listScroll) listScroll.scrollTop = scrolls[to];

@@ -25,7 +25,7 @@
 	const approval = $derived(approvalOf(item));
 </script>
 
-<ActivityKindPanel {notice} label="Approval">
+<ActivityKindPanel {notice} label="Approval" pinned>
 	{#snippet body()}
 		{#if approval}
 			<div class="in-pane">
@@ -44,8 +44,16 @@
 </ActivityKindPanel>
 
 <style>
-	/* The sheet's head and footer are filled bands in the chat's drawer. In a pane they sit on the pane's own surface,
-	   as the Decision pane beside it does: the same opaque colour so scrolled text still ends at the hairline, no band. */
+	/* The sheet in a pane, as the Decision pane beside it is drawn: the head and footer sit on the pane's own surface
+	   (still opaque, so scrolled text ends at the edge) with no hairline or band, Reject and Approve are pinned to the
+	   pane's bottom, and with no Done the status ends at the content's right edge. The chat's drawer keeps its own. */
+	.in-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+	.in-pane :global(.pending-drawer) { flex: 1; }
+	.in-pane :global(.decision-body) { flex: 1; align-content: start; }
 	.in-pane :global(.decision-head),
-	.in-pane :global(.decision-actions) { background: var(--bg-primary); }
+	.in-pane :global(.decision-actions) { background: var(--bg-primary); border: 0; }
+	.in-pane :global(.decision-head) {
+		grid-template-columns: minmax(0, 1fr) auto;
+		grid-template-areas: 'label label' 'title status';
+	}
 </style>

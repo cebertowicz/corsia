@@ -1,9 +1,14 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityQueueItem } from '$lib/api/activityQueue';
-import { activityFillApproval, activityItem, activityQueueBody } from '$lib/__tests__/fixtures/attentionQueue';
+import { activityFillApproval, activityItem, activityQueueBody, decisionDetail } from '$lib/__tests__/fixtures/attentionQueue';
 
-const { listeners } = vi.hoisted(() => ({ listeners: new Map<string, () => void>() }));
+const { listeners, mobile } = vi.hoisted(() => ({ listeners: new Map<string, () => void>(), mobile: { store: null as null | import('svelte/store').Writable<boolean> } }));
+vi.mock('$lib/stores/viewport', async (original) => {
+	const { writable } = await import('svelte/store');
+	mobile.store = writable(false);
+	return { ...(await original<typeof import('$lib/stores/viewport')>()), isMobile: mobile.store };
+});
 vi.mock('$lib/ws/events', () => ({ on: (event: string, handler: () => void) => { listeners.set(event, handler); return () => listeners.delete(event); } }));
 vi.mock('$lib/ws', () => ({ on: () => () => {} }));
 vi.mock('$lib/product_events', () => ({ emitProductEvent: vi.fn() }));
@@ -45,8 +50,12 @@ beforeEach(() => {
 		}
 		if (url.includes('/api/host-access/leases/fills/')) {
 			posts.push({ url, headers, body: JSON.parse(String(init?.body)) });
-			served = served.filter((item) => item.kind !== 'approval');
+			served = served.filter((item) => !url.includes(`/fills/${item.external_id}/`));
 			return respond(200, {});
+		}
+		if (url.includes('/api/plans/decisions/') && url.endsWith('/answer')) {
+			served = served.filter((item) => item.kind !== 'decision');
+			return respond(200, { status: 'success' });
 		}
 		return respond(404, {});
 	}));
@@ -98,6 +107,92 @@ describe('a fill approval in Activity', () => {
 		await vi.waitFor(() => expect(posts).toHaveLength(1));
 		expect(posts[0].url).toContain('/fills/fill-2/reject');
 		await vi.waitFor(() => expect(rows()).toHaveLength(0));
+	});
+
+	describe('after an answer', () => {
+		const second = () => activityFillApproval({ id: 'fill-3', domain: 'example.org', site: 'https://example.org', username: 'you@example.org' });
+		const openRow = () => host.querySelector('[data-activity-row][aria-current="true"]');
+		async function answerFirst(button: 'Approve' | 'Reject') {
+			served = [activityFillApproval(), second()];
+			component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
+			await settle();
+			rows().find((r) => r.textContent?.includes('sign in as me@example.com'))!.click();
+			await settle();
+			buttonNamed(button)!.click();
+			await vi.waitFor(() => expect(posts).toHaveLength(1));
+			await vi.waitFor(() => expect(rows()).toHaveLength(1));
+			await settle();
+		}
+		const nothingOpen = () => {
+			expect(openRow()).toBeNull();
+			expect(pane().textContent).not.toContain('Sign in with a saved login');
+			expect(buttonNamed('Approve')).toBeUndefined();
+			expect(pane().querySelector('.nothing')).not.toBeNull();
+		};
+
+		it('opens nothing after Approve, even with another approval below it, through the reload and later updates', async () => {
+			await answerFirst('Approve');
+			expect(posts[0].url).toContain('/fills/fill-1/approve');
+			nothingOpen();
+			listeners.get('host_access_changed')!();
+			await settle();
+			nothingOpen();
+			expect(rows()[0].textContent).toContain('sign in as you@example.org');
+		});
+
+		it('opens nothing after Reject, with the other approval still listed', async () => {
+			await answerFirst('Reject');
+			expect(posts[0].url).toContain('/fills/fill-1/reject');
+			nothingOpen();
+			listeners.get('host_access_changed')!();
+			await settle();
+			nothingOpen();
+		});
+
+		it('returns to the list on a phone after Approve, with no approval open', async () => {
+			mobile.store!.set(true);
+			try {
+				await answerFirst('Approve');
+				expect(host.querySelector('.activity.phone-item')).toBeNull();
+				nothingOpen();
+			} finally { mobile.store!.set(false); }
+		});
+
+		it('opens the approval the person then picks', async () => {
+			await answerFirst('Approve');
+			rows()[0].click();
+			await settle();
+			expect(pane().textContent).toContain('you@example.org');
+		});
+
+		it('keeps an approval that ends on its own open, with the notice, until another row is picked', async () => {
+			served = [activityFillApproval(), second()];
+			component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
+			await settle();
+			expect(pane().textContent).toContain('me@example.com');
+			served = [second()];
+			listeners.get('host_access_changed')!();
+			await vi.waitFor(() => expect(pane().textContent).toContain('No longer waiting on you.'));
+			expect(pane().textContent).toContain('me@example.com');
+			expect(openRow()?.textContent).toContain('sign in as me@example.com');
+		});
+
+		it('still advances to the next row after a decision is answered', async () => {
+			const decision = activityItem({
+				key: 'decision:d1', kind: 'decision', external_id: 'decision-1', title: 'Where should decision state live?',
+				detail: decisionDetail({ other_enabled: false }),
+			});
+			served = [decision, activityFillApproval()];
+			component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
+			await settle();
+			pane().querySelector<HTMLInputElement>('input[value="B"]')!.click();
+			await settle();
+			buttonNamed('Answer')!.click();
+			await vi.waitFor(() => expect(rows()).toHaveLength(1));
+			await settle();
+			expect(openRow()?.textContent).toContain('sign in as me@example.com');
+			expect(pane().textContent).toContain('Sign in with a saved login');
+		});
 	});
 
 	it('re-reads when the host-access nudge arrives', async () => {
