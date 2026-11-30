@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from automation import script_blanking, script_item_given
+from automation import script_blanking, script_clients, script_item_given
 from host_access import processes, socket_peer
 from infra.database import get_db
 from infra.host_access_lease_types import LeaseNotFoundError
@@ -42,7 +42,7 @@ def run(world, tmp_path, monkeypatch):  # noqa: F811 - the imported fixture
     monkeypatch.setattr(socket_peer, "PROCESS_OWNER", owner)
     # Where this test's shell may bind; the run uses the real roots.
     monkeypatch.setattr(shell_host_run, "corsia_temp_root", socket_parent)
-    monkeypatch.setattr(shell_host_run, "corsia_temp_root_for_bind", lambda _thread: socket_parent())
+    monkeypatch.setattr(script_clients, "corsia_temp_root_for_bind", lambda _thread: socket_parent())
     state = SimpleNamespace(
         owner=owner, out=tmp_path / "out", lease={
             "id": "lease-1", "revision": 3, "state": "active",

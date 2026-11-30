@@ -19,6 +19,7 @@ import time
 from typing import Any, AsyncIterator, Callable
 
 from automation import script_blanking
+from automation.script_clients import install_client
 from automation.script_item_given import SOCKET_ENV as GIVEN_SOCKET_ENV, given_items
 from automation.script_items import ItemUse, RunItems
 from host_access import command_items
@@ -27,7 +28,7 @@ from host_access.socket_peer import in_command
 from infra.host_access_lease_types import LeaseError
 from infra.host_access_leases import get_lease
 import tools.shell_sandbox as shell_sandbox
-from tools.unix_socket_policy import corsia_temp_root, corsia_temp_root_for_bind
+from tools.unix_socket_policy import corsia_temp_root
 from tools.shell_envelope import (
     execution_envelope_for_consumed_action,
     prepare_execution_envelope,
@@ -37,7 +38,6 @@ from tools.shell_envelope import (
 #: S8: a command that would use a saved item doesn't run when the values to hide can't be read.
 UNCHECKED = ("The command didn't run: it uses a saved item, and CORSIA couldn't read the saved values it hides "
              "from the command's output.")
-_CLIENT = Path(__file__).resolve().parents[1] / "cli_github.py"
 
 
 @asynccontextmanager
@@ -60,11 +60,7 @@ async def _item_socket(
         socket_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="r", dir=corsia_temp_root())))
         socket_path = socket_dir / "v"
         await stack.enter_async_context(given_items(socket_path, run, peer=in_command(consumed.permit_id)))
-        client_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(
-            prefix="command-client-", dir=corsia_temp_root_for_bind(thread_id))))
-        client = client_dir / "corsia"
-        client.write_bytes(_CLIENT.read_bytes())
-        client.chmod(0o700)
+        client_dir = install_client(stack, thread_id, "command-client-")
         yield {**env, GIVEN_SOCKET_ENV: str(socket_path), "PATH": os.pathsep.join(
             part for part in (str(client_dir), env.get("PATH", "")) if part)}
 

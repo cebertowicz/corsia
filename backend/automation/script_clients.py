@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from pathlib import Path
 
 from automation.script_github_channel import github_channel
@@ -30,6 +30,25 @@ class ScriptSandboxError(RuntimeError):
     """The run could not start; its message is shown to the owner."""
 
 
+_CLIENT = Path(__file__).resolve().parents[1] / "cli_github.py"
+
+
+def install_client(stack: ExitStack | AsyncExitStack, thread_id: str, prefix: str) -> Path:
+    """A fresh folder holding only the ``corsia`` client (mode 0700), removed when ``stack`` closes.
+
+    :class:`ScriptSandboxError` when it can't be made.
+    """
+    try:
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(
+            prefix=prefix, dir=corsia_temp_root_for_bind(thread_id))))
+        client = directory / "corsia"
+        client.write_bytes(_CLIENT.read_bytes())
+        client.chmod(0o700)
+    except OSError as exc:
+        raise ScriptSandboxError(f"the corsia client couldn't be installed: {type(exc).__name__}: {exc}") from exc
+    return directory
+
+
 @asynccontextmanager
 async def _legacy_github_client(thread_id: str, run_id: str, rule_id: str | None, repo: str):
     """The repository-scoped read channel for rule-started scripts that are not authenticated.
@@ -41,14 +60,13 @@ async def _legacy_github_client(thread_id: str, run_id: str, rule_id: str | None
     stack = AsyncExitStack()
     try:
         socket = await stack.enter_async_context(github_channel(thread_id, run_id, rule_id, repo=repo))
-        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(
-            prefix="github-client-", dir=corsia_temp_root_for_bind(thread_id))))
-        client = directory / "corsia"
-        client.write_bytes((Path(__file__).resolve().parents[1] / "cli_github.py").read_bytes())
-        client.chmod(0o700)
+        directory = install_client(stack, thread_id, "github-client-")
     except OSError as exc:
         await stack.aclose()
         raise ScriptSandboxError(f"script GitHub channel unavailable: {type(exc).__name__}: {exc}") from exc
+    except ScriptSandboxError:
+        await stack.aclose()
+        raise
     async with stack:
         yield socket, directory
 
@@ -67,11 +85,7 @@ async def _authenticated_client(
         socket_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="r", dir=corsia_temp_root())))
         tool_socket = socket_dir / "t"
         await stack.enter_async_context(tool_channel(tool_socket, thread_id))
-        client_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(
-            prefix="script-client-", dir=corsia_temp_root_for_bind(thread_id))))
-        client = client_dir / "corsia"
-        client.write_bytes((Path(__file__).resolve().parents[1] / "cli_github.py").read_bytes())
-        client.chmod(0o700)
+        client_dir = install_client(stack, thread_id, "script-client-")
         config_dir = None
         github_socket = None
         if view.ready or (view.absent and await asyncio.to_thread(_host_login_available)):
