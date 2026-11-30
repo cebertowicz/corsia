@@ -23,9 +23,9 @@ from host_access.redaction import (
 from host_access.review_records import encode_application_review
 from infra.database import get_db, write_transaction
 from infra.host_access_application import (
-    _normalize_application,
-    _text,
-    _with_saved_items,
+    normalize_application,
+    text,
+    with_saved_items,
 )
 from infra.host_access_exceptions import EXTERNAL_AGENT_POLICY
 from infra.project_repo_policy import (
@@ -302,7 +302,7 @@ def request_lease(
     if not isinstance(thread_id, str) or not thread_id.strip():
         raise LeaseValidationError("requesting session is required")
     thread_id = thread_id.strip()
-    application = _with_saved_items(thread_id, _normalize_application(
+    application = with_saved_items(thread_id, normalize_application(
         purpose=purpose,
         plan=plan,
         duration_seconds=duration_seconds,
@@ -455,7 +455,7 @@ def terminate_lease_projection(
     """
     if target_state not in {"blocked", "expired", "revoked"}:
         raise LeaseValidationError("terminal projection state is invalid")
-    terminal_reason = _text(
+    terminal_reason = text(
         reason,
         "reason",
         required=True,
@@ -561,25 +561,25 @@ def record_action_review(
     db: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Append one exact action-review audit row without granting authority."""
-    session = _text(
+    session = text(
         thread_id,
         "thread_id",
         required=True,
         max_chars=500,
     )
-    tool = _text(
+    tool = text(
         tool_name,
         "tool_name",
         required=True,
         max_chars=MAX_TOOL_NAME_CHARS,
     )
-    reviewer = _text(
+    reviewer = text(
         reviewer_model,
         "reviewer_model",
         required=True,
         max_chars=MAX_REVIEWER_MODEL_CHARS,
     )
-    review_reason = _text(
+    review_reason = text(
         reason,
         "reason",
         required=True,
@@ -617,7 +617,7 @@ def record_action_review(
 
     permit_deadline = None
     if verdict == "allow":
-        permit_deadline = _text(
+        permit_deadline = text(
             permit_expires_at,
             "permit_expires_at",
             required=True,
@@ -670,7 +670,7 @@ def mark_action_permit_consumed(
     db: sqlite3.Connection | None = None,
 ) -> bool:
     """Best-effort audit marker; process-private owner state is authority."""
-    permit = _text(
+    permit = text(
         permit_id,
         "permit_id",
         required=True,
@@ -706,7 +706,7 @@ def record_application_review(
         raise LeaseValidationError("automatic approval mode must be boolean")
     if not isinstance(isolation_failed, bool) or (isolation_failed and not allowed):
         raise LeaseValidationError("browser isolation failure requires an allowed review")
-    reviewer = _text(
+    reviewer = text(
         reviewer_model,
         "reviewer_model",
         required=True,
@@ -1050,7 +1050,7 @@ def block_lease(
     db: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Fail closed from any nonterminal state."""
-    terminal_reason = _text(
+    terminal_reason = text(
         reason,
         "reason",
         required=True,

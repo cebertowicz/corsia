@@ -1,7 +1,10 @@
-"""Normalization of one host-access lease application.
+"""Checks and normalizes the fields of one host-access lease application.
 
-Moved unchanged out of ``infra.host_access_leases``, which still owns hashing,
-storage and state; it calls these to validate an application's fields.
+``normalize_application`` turns the requested purpose, plan, duration, risk
+fields and policy exceptions into the stored application or raises
+``LeaseValidationError``; ``with_saved_items`` adds the checked saved items the
+application names; ``text`` checks one string field. ``infra.host_access_leases``
+calls these and owns hashing, storage and state.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from infra.host_access_lease_types import (
 )
 
 
-def _text(
+def text(
     value: Any,
     field: str,
     *,
@@ -50,7 +53,7 @@ def _text(
     return normalized
 
 
-def _normalize_application(
+def normalize_application(
     *,
     purpose: Any,
     plan: Any,
@@ -68,7 +71,7 @@ def _normalize_application(
             f"plan must not exceed {MAX_PLAN_STEPS} steps"
         )
     normalized_plan = [
-        _text(
+        text(
             step,
             "plan step",
             required=True,
@@ -93,7 +96,7 @@ def _normalize_application(
         validation_error=LeaseValidationError,
     )
     return {
-        "purpose": _text(
+        "purpose": text(
             purpose,
             "purpose",
             required=True,
@@ -101,25 +104,25 @@ def _normalize_application(
         ),
         "plan": normalized_plan,
         "duration_seconds": duration_seconds,
-        "expected_resources": _text(
+        "expected_resources": text(
             expected_resources,
             "expected_resources",
             required=False,
             max_chars=MAX_RISK_FIELD_CHARS,
         ),
-        "persistent_effects": _text(
+        "persistent_effects": text(
             persistent_effects,
             "persistent_effects",
             required=False,
             max_chars=MAX_RISK_FIELD_CHARS,
         ),
-        "rollback_plan": _text(
+        "rollback_plan": text(
             rollback_plan,
             "rollback_plan",
             required=False,
             max_chars=MAX_RISK_FIELD_CHARS,
         ),
-        "forbidden_effects": _text(
+        "forbidden_effects": text(
             forbidden_effects,
             "forbidden_effects",
             required=False,
@@ -129,7 +132,7 @@ def _normalize_application(
     }
 
 
-def _with_saved_items(
+def with_saved_items(
     thread_id: str,
     application: dict[str, Any],
     saved_items: Any,

@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from host_access.command_items import SUBSTITUTION_RE as _ITEM_SUBSTITUTION_RE
 from host_access.command_substitutions import CommandRedactionError
-from host_access.command_substitutions import _validate_credential_expansions
+from host_access.command_substitutions import validate_credential_expansions
 from host_access.credential_text import has_literal_key_value, redact_url_text
 from host_access.heredoc_redaction import redact_split_command, redacted_body
 from host_access.heredoc_redaction import verbatim_heredocs
@@ -579,7 +579,7 @@ def redact_shell_command(command: str) -> ShellCommandRedaction:
         split = redact_split_command(command, _redact_shell_tokens, REDACTED)
         if split is None:
             raise CommandRedactionError("command text is unparseable") from exc
-        _validate_credential_expansions(
+        validate_credential_expansions(
             command,
             has_credential_value=bool(split.redactions or split.literal_credentials),
         )
@@ -589,7 +589,7 @@ def redact_shell_command(command: str) -> ShellCommandRedaction:
     redacted = _redact_shell_tokens(
         tokens, plain_word_indices(command, tokens)
     )
-    _validate_credential_expansions(
+    validate_credential_expansions(
         command,
         has_credential_value=bool(redacted.redactions),
     )

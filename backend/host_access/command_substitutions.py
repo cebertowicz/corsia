@@ -18,7 +18,7 @@ class CommandRedactionError(ValueError):
     """A command cannot be represented safely for independent review."""
 
 
-def _validate_credential_expansions(
+def validate_credential_expansions(
     command: str,
     *,
     has_credential_value: bool,
