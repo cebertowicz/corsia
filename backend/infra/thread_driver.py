@@ -243,7 +243,9 @@ def finish_turn(
             fail_closed=limits.fail_closed, lift_account=lift_account,
         )
         notice = admission_failure_hook(connection, thread_id, turn_id) if admission_failure_hook else ((), False)
-    schedule_turn_login_check(turn_id, outcome)  # an error asks its account for one login check
+    # An error asks its account for one login check; a recorded limit refusal already is the vendor's
+    # answer for the login, and its own release path owns any later read.
+    schedule_turn_login_check(turn_id, "limited" if isinstance(limits.limit, Recorded) else outcome)
     _end_turn_process_state(turn_id, outcome)
     wakes = tuple(dict.fromkeys(((parent,) if parent is not None else ()) + line_wakes))
     return TerminalSettlement(
