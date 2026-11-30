@@ -134,8 +134,10 @@ async def test_the_socket_is_the_owners_only_and_goes_away_with_the_run(world):
 
 @pytest.mark.asyncio
 async def test_corsia_item_prints_the_value_exactly(world):
-    async def item(*args: str, socket: Path | None = world.socket) -> tuple[int, bytes, bytes]:
-        env = {"PATH": os.environ.get("PATH", ""), **({GIVEN_ENV: str(socket)} if socket else {})}
+    async def item(*args: str, socket: Path | None = world.socket, script: bool = True) -> tuple[int, bytes, bytes]:
+        env = {"PATH": os.environ.get("PATH", ""), **({GIVEN_ENV: str(socket)} if socket else {}),
+               # A script run always has its tool channel; a host command has none.
+               **({"CORSIA_SCRIPT_TOOL_SOCKET": str(world.socket.parent / "t")} if script else {})}
         process = await asyncio.create_subprocess_exec(
             sys.executable, "-I", str(BACKEND / "cli_github.py"), "item", *args, env=env,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -151,6 +153,9 @@ async def test_corsia_item_prints_the_value_exactly(world):
         assert code == 2 and b"Usage: corsia item" in err
     code, _, err = await item(GIVEN, socket=None)
     assert code == 1 and b"no saved item given to it" in err
+    code, out, err = await item(GIVEN, socket=None, script=False)
+    assert (code, out, err) == (
+        1, b"", b"corsia item works only inside an approved host-access command that lists the item.\n")
 
 
 def _fake_clients(monkeypatch, tmp_path):

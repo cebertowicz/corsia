@@ -59,12 +59,18 @@ class ItemUse:
 
 @dataclass(frozen=True)
 class RunItems:
-    """The saved items one run may use; ``withheld`` when the rule that started it isn't one the person approved."""
+    """The saved items one run may use; ``withheld`` when the rule that started it isn't one the person approved.
+
+    A script run names its script; a host-access command names none and carries the lease, and revision, its
+    approval is part of instead.
+    """
 
     owner: str
-    script_id: str
+    script_id: str | None
     uses: tuple[ItemUse, ...]
     withheld: bool = False
+    lease_id: str | None = None
+    lease_revision: int | None = None
 
     def sendable(self) -> tuple[ItemUse, ...]:
         return tuple(use for use in self.uses if use.place is not None)

@@ -610,8 +610,12 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         description: str | None = None,
         stall_after_seconds: float = DEFAULT_STALL_AFTER_SECONDS,
         max_lifetime_seconds: float = LONG_RUNNING_MAX_LIFETIME_SECONDS,
+        output_filter: Callable[[bytes], bytes] | None = None,
     ) -> ForegroundProcessResult | BackgroundProcessResult:
-        """Spawn one owned group; persist background identity before exec."""
+        """Spawn one owned group; persist background identity before exec.
+
+        ``output_filter`` rewrites a foreground group's output before its log is written or it is returned.
+        """
         spec = prepare_spawn(
             argv, cwd=cwd, cwd_fd=cwd_fd, cleanup_paths=cleanup_paths,
             error_type=ProcessOwnerError,
@@ -731,7 +735,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             )
 
         return await self._wait_foreground(
-            runtime, timeout_seconds=float(timeout_seconds),
+            runtime, timeout_seconds=float(timeout_seconds), output_filter=output_filter,
         )
 
     def _write_foreground_log(self, record: ProcessRecord, stdout: bytes, stderr: bytes) -> None:
@@ -742,6 +746,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         runtime: _RuntimeProcess,
         *,
         timeout_seconds: float,
+        output_filter: Callable[[bytes], bytes] | None = None,
     ) -> ForegroundProcessResult:
         communicate = runtime.communicate_task
         assert communicate is not None
@@ -771,6 +776,8 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
 
         stdout = self._redact_owner_marker(stdout, runtime.owner_marker)
         stderr = self._redact_owner_marker(stderr, runtime.owner_marker)
+        if output_filter is not None:
+            stdout, stderr = output_filter(stdout), output_filter(stderr)
         self._write_foreground_log(runtime.record, stdout, stderr)
         undeclared = False
         if not timed_out:
