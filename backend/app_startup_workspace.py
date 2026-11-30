@@ -44,6 +44,10 @@ def initialize_workspace(workspace: Path, logger) -> None:
             backfill.run_startup_backfill()
         except Exception:
             logger.exception("%s pane-row backfill failed; retrying next start", label)
+    # TEMPORARY: one count of file-list rows after the passes above; see the module.
+    from registry.pane_census import log_census
+
+    log_census()
     from plans.public import run_plan_cap_startup_spill
 
     try:
