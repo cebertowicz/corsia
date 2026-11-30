@@ -484,3 +484,82 @@ async def test_no_error_text_has_to_match_for_the_account_to_be_asked(claude, mo
     await asyncio.sleep(0.1)
 
     assert reads == [("claude-code", claude.first)]
+
+
+# ------------------------------------------------- a new login is checked at once, on sign-in
+
+def _signin_operation(account_id, *, duplicate_of=None):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(provider="claude-code", account_id=account_id, duplicate_of=duplicate_of, bind=None)
+
+
+def _discovery_ends(monkeypatch, status):
+    """Only the vendor's model read is substituted; ``finish_signin`` and the scheduler are real."""
+    from types import SimpleNamespace
+
+    from connections import harness_models
+
+    async def refresh(*_args, **_kwargs):
+        return SimpleNamespace(status=status, cause=None)
+
+    monkeypatch.setattr(harness_models, "refresh_provider", refresh)
+
+
+async def test_a_fresh_sign_in_schedules_exactly_one_check(claude, monkeypatch):
+    from connections.corsia_agent_account import finish_signin
+
+    reads = await _counting_reads(monkeypatch)
+    _discovery_ends(monkeypatch, "ready")
+    receipt = receipt_of("claude-code", claude.first, db=claude.db)
+
+    await finish_signin(_signin_operation(claude.first), receipt, "/bin/claude")
+    await asyncio.sleep(0.1)
+
+    assert reads == [("claude-code", claude.first)]
+
+
+async def test_a_second_sign_in_call_for_the_same_login_starts_no_second_concurrent_check(claude, monkeypatch):
+    from connections import harness_usage_check as checks
+    from connections.corsia_agent_account import finish_signin
+    from infra import app_loop
+
+    started, release, running = [], asyncio.Event(), []
+
+    async def held(_provider, account_id):
+        started.append(account_id)
+        running.append(account_id)
+        await release.wait()
+        running.remove(account_id)
+
+    monkeypatch.setattr(checks, "_check", held)
+    await _clean_flight(monkeypatch)
+    monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())
+    _discovery_ends(monkeypatch, "ready")
+    receipt = receipt_of("claude-code", claude.first, db=claude.db)
+
+    await finish_signin(_signin_operation(claude.first), receipt, "/bin/claude")
+    await asyncio.sleep(0.05)
+    assert running == [claude.first]
+    await finish_signin(_signin_operation(claude.first), receipt, "/bin/claude")  # the login repeated
+    await asyncio.sleep(0.05)
+
+    assert started == [claude.first] and running == [claude.first]  # one flight; the repeat joined it
+    release.set()
+    await asyncio.sleep(0.05)
+
+
+async def test_a_sign_in_that_is_a_repeat_or_whose_discovery_did_not_finish_schedules_no_check(claude, monkeypatch):
+    """Only a new login whose models were read ``ready`` is checked at once."""
+    from connections.corsia_agent_account import finish_signin
+
+    reads = await _counting_reads(monkeypatch)
+    receipt = receipt_of("claude-code", claude.first, db=claude.db)
+
+    _discovery_ends(monkeypatch, "failed")
+    await finish_signin(_signin_operation(claude.first), receipt, "/bin/claude")
+    _discovery_ends(monkeypatch, "ready")
+    await finish_signin(_signin_operation(claude.first, duplicate_of="another-account"), receipt, "/bin/claude")
+    await asyncio.sleep(0.1)
+
+    assert reads == []
