@@ -54,8 +54,8 @@ def hard_floor_rules(credential_roots: Iterable[Path], home: Path, sandbox_text:
 #: backend or another thread's jail. Seatbelt's ``process-info*`` does not
 #: mediate every route to another process: ``sysctl`` with ``KERN_PROCARGS2``
 #: answers any pid's own argv plus environment. A ``sysctl-read`` filter takes a
-#: name, not a target, so this refuses every pid - the caller's own children
-#: included - and the prefix carries the trailing pid component the hook sees.
+#: name, not a target, so this refuses every pid, the caller's own children too.
+#: On macOS 15 exact-name rules let a MIB read through; this prefix stops it.
 PROCESS_INSPECTION_RULES = "\n".join(
     (
         "(deny process-info*)",
