@@ -347,8 +347,12 @@ _S1 = ("Saved items reach only host-access commands. Ask for host access with bi
        "then run this command with host: true.")
 _S2 = ("A command that uses a saved item runs only in the foreground, so CORSIA can hide the value in its output. "
        "Run it again without background or long_running.")
-_S3 = ('Use a saved item only as "$(corsia item NAME)", quoted, as the program\'s argument, with nothing else '
-       "inside the $( ). Other uses of corsia item are refused.")
+_S3 = ('Write a saved item exactly as "$(corsia item NAME)", in its own double quotes with nothing else inside '
+       'them, for example --token "$(corsia item NAME)" or --password="$(corsia item NAME)". Any other use of '
+       "corsia item is refused.")
+_TO_FILE = ("A command that uses a saved item can't write its output to a file; CORSIA hides the value only in "
+            "what it returns to you. Drop the redirect.")
+_QUOTED = '"$' + '(corsia item ' + NAME + ')"'
 
 
 @pytest.mark.asyncio
@@ -408,3 +412,51 @@ async def test_a_listed_item_goes_to_review_with_its_name_visible(gate):
     assert authorization._permit is not None
     (review,) = gate.reviews
     assert "$" + "(corsia item billing-key)" in review["redacted_descriptor"]["command"]["tokens"]
+
+
+# The guard holds the exact quoted text anywhere, a word of its own or joined to text before it; a pipe, a
+# here-string or printing reaches the reviewer, whose rule refuses them.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [
+    "flyctl secrets set SMTP_PASSWORD=" + _QUOTED,
+    "printf 'V=%s\\n' " + _QUOTED + " | prog",
+    "prog <<< " + _QUOTED,
+])
+async def test_the_guard_passes_the_quoted_form_anywhere_and_leaves_its_use_to_the_reviewer(gate, command):
+    authorization = await _authorize(gate, command=command, host=True)
+    assert authorization._permit is not None and len(gate.reviews) == 1
+
+
+@pytest.mark.asyncio
+async def test_text_inside_the_same_quotes_is_refused(gate):
+    with pytest.raises(gate.module.HostAccessBlocked) as refused:
+        await _authorize(gate, command='"V=$' + '(corsia item ' + NAME + ')"', host=True)
+    assert str(refused.value) == _S3
+    assert gate.reviews == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redirect", [
+    "> out.txt", ">out.txt", ">> out.txt", "&> out.txt", "&>> out.txt", ">| out.txt", "1> out.txt",
+    "2> err.txt", "2>> err.txt", ">& out.txt", "1<> out.txt", "> >(tee out.txt)", '> "$OUT"',
+])
+async def test_a_command_with_an_item_cannot_write_its_output_to_a_file(gate, redirect):
+    with pytest.raises(gate.module.HostAccessBlocked) as refused:
+        await _authorize(gate, command=f"{_DEPLOY} {redirect}", host=True)
+    assert str(refused.value) == _TO_FILE
+    assert gate.reviews == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redirect", [
+    "2>&1", ">&2", "2>&-", ">/dev/null", "2> /dev/null", "&> /dev/null", "< input.txt",
+    '">" out.txt', "'>' out.txt", "a\\>b", "--sep='a>b'",
+])
+async def test_descriptors_dev_null_input_and_quoted_angle_brackets_are_not_file_writes(gate, redirect):
+    authorization = await _authorize(gate, command=f"{_DEPLOY} {redirect}", host=True)
+    assert authorization._permit is not None
+
+
+def test_a_redirect_without_an_item_is_not_this_guards_business():
+    assert command_items.refusal_before_lease("make > build.log", host=True, background=False,
+                                              long_running=False) is None

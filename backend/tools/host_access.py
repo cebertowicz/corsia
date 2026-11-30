@@ -210,8 +210,9 @@ class RequestHostAccessTool(Tool):
                     "items": {"type": "string", "minLength": 1},
                     "description": (
                         "Short names of the Settings › Keys items the plan's commands use. "
-                        "A command uses one only as \"$(corsia item NAME)\": quoted, as the "
-                        "program's argument, with host: true and in the foreground. The person "
+                        "A command uses one only as \"$(corsia item NAME)\" in its own double "
+                        "quotes, with host: true, in the foreground and with no output redirected "
+                        "to a file. The person "
                         "always decides a request that lists one, and CORSIA hides each value "
                         "in the command's output."
                     ),
