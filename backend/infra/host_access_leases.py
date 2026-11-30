@@ -22,10 +22,8 @@ from host_access.redaction import (
 )
 from host_access.review_records import encode_application_review
 from infra.database import get_db, write_transaction
-from infra.host_access_exceptions import (
-    EXTERNAL_AGENT_POLICY,
-    normalize_requested_policy_exceptions,
-)
+from infra.host_access_application import _normalize_application, _text
+from infra.host_access_exceptions import EXTERNAL_AGENT_POLICY
 from infra.project_repo_policy import (
     load_project_repo_policy_snapshot,
     RepoPolicyQueryError,
@@ -55,110 +53,6 @@ from infra.host_access_lease_types import (  # noqa: F401 - re-exported
     LeaseValidationError,
 )
 from infra.time import utc_now
-
-
-def _text(
-    value: Any,
-    field: str,
-    *,
-    required: bool,
-    max_chars: int,
-) -> str | None:
-    if value is None:
-        if required:
-            raise LeaseValidationError(f"{field} is required")
-        return None
-    if not isinstance(value, str):
-        raise LeaseValidationError(f"{field} must be a string")
-    normalized = value.strip()
-    if not normalized:
-        if required:
-            raise LeaseValidationError(f"{field} must not be blank")
-        return None
-    if len(normalized) > max_chars:
-        raise LeaseValidationError(
-            f"{field} must not exceed {max_chars} characters"
-        )
-    return normalized
-
-
-def _normalize_application(
-    *,
-    purpose: Any,
-    plan: Any,
-    duration_seconds: Any,
-    expected_resources: Any = None,
-    persistent_effects: Any = None,
-    rollback_plan: Any = None,
-    forbidden_effects: Any = None,
-    requested_policy_exceptions: Any = None,
-) -> dict[str, Any]:
-    if not isinstance(plan, list) or not plan:
-        raise LeaseValidationError("plan must be a nonempty ordered array")
-    if len(plan) > MAX_PLAN_STEPS:
-        raise LeaseValidationError(
-            f"plan must not exceed {MAX_PLAN_STEPS} steps"
-        )
-    normalized_plan = [
-        _text(
-            step,
-            "plan step",
-            required=True,
-            max_chars=MAX_PLAN_STEP_CHARS,
-        )
-        for step in plan
-    ]
-    if isinstance(duration_seconds, bool) or not isinstance(duration_seconds, int):
-        raise LeaseValidationError("duration_seconds must be an integer")
-    if not 1 <= duration_seconds <= MAX_LEASE_DURATION_SECONDS:
-        raise LeaseValidationError(
-            "duration_seconds must be from 1 through "
-            f"{MAX_LEASE_DURATION_SECONDS}"
-        )
-    normalized_exceptions = normalize_requested_policy_exceptions(
-        requested_policy_exceptions,
-        max_exceptions=MAX_POLICY_EXCEPTIONS,
-        max_repo_name_chars=MAX_POLICY_EXCEPTION_REPO_NAME_CHARS,
-        max_reason_chars=MAX_POLICY_EXCEPTION_REASON_CHARS,
-        max_command_chars=MAX_ACTION_DESCRIPTOR_CHARS,
-        repo_policy_kinds=POLICY_EXCEPTION_KINDS,
-        validation_error=LeaseValidationError,
-    )
-    return {
-        "purpose": _text(
-            purpose,
-            "purpose",
-            required=True,
-            max_chars=MAX_PURPOSE_CHARS,
-        ),
-        "plan": normalized_plan,
-        "duration_seconds": duration_seconds,
-        "expected_resources": _text(
-            expected_resources,
-            "expected_resources",
-            required=False,
-            max_chars=MAX_RISK_FIELD_CHARS,
-        ),
-        "persistent_effects": _text(
-            persistent_effects,
-            "persistent_effects",
-            required=False,
-            max_chars=MAX_RISK_FIELD_CHARS,
-        ),
-        "rollback_plan": _text(
-            rollback_plan,
-            "rollback_plan",
-            required=False,
-            max_chars=MAX_RISK_FIELD_CHARS,
-        ),
-        "forbidden_effects": _text(
-            forbidden_effects,
-            "forbidden_effects",
-            required=False,
-            max_chars=MAX_RISK_FIELD_CHARS,
-        ),
-        "requested_policy_exceptions": normalized_exceptions,
-    }
 
 
 def _validate_policy_exceptions(
