@@ -48,6 +48,8 @@ from tools.host_access_errors import HostAccessBlocked, HostAccessGateError, Hos
 from tools.host_action_admission import no_lease_authorization, host_lease_disabled
 from tools.host_action_types import ActionPermit as _ActionPermit, PreparedAction as _PreparedAction, HostActionAuthorization, ConsumedHostAction
 from tools.host_action_values import boolean as _boolean, integer as _integer, number as _number, text as _text, search_payload
+from tools.host_action_values import directory_identity as _directory_identity, path_payload as _path_payload
+from tools.host_action_values import sha256_text as _sha256_text
 from tools.host_access_external import (
     ExternalLaunchMismatch,
     classify_external_launch,
@@ -122,30 +124,6 @@ def _absolute_path(value: Any, *, base: Path) -> tuple[Path, Path]:
         raw = base / raw
     lexical = Path(os.path.abspath(str(raw)))
     return lexical, lexical.resolve(strict=False)
-
-
-def _path_payload(lexical: Path, resolved: Path) -> dict[str, str]:
-    return {"lexical": str(lexical), "resolved": str(resolved)}
-
-
-def _directory_identity(path: Path) -> tuple[int, int]:
-    try:
-        status = os.stat(path, follow_symlinks=False)
-    except OSError as exc:
-        raise HostAccessBlocked(
-            "Host action working directory is unavailable."
-        ) from exc
-    if not stat.S_ISDIR(status.st_mode):
-        raise HostAccessBlocked("Host action working directory is invalid.")
-    return int(status.st_dev), int(status.st_ino)
-
-
-def _sha256_text(value: str) -> dict[str, Any]:
-    encoded = value.encode("utf-8")
-    return {
-        "bytes": len(encoded),
-        "sha256": hashlib.sha256(encoded).hexdigest(),
-    }
 
 
 def _make_prepared(
