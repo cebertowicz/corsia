@@ -2,8 +2,8 @@
 
 A host-access command that uses a saved item (``"$(corsia item NAME)"``, ``host_access.command_items``) gets,
 for its foreground run only, the given-items socket built for scripts: it answers only the names that are both in
-the command and in the lease's approved list, and only to a process in the command's own process group. The
-``corsia`` client is put first on PATH; no value is ever in the environment. Every saved value is blanked out of
+the command and in the lease's approved list, and only to the command or a process it started
+(``host_access.socket_peer``). The ``corsia`` client is put first on PATH; no value is ever in the environment. Every saved value is blanked out of
 the command's output before its log is written or anything reads it; when the values can't be read, the
 command doesn't run.
 """

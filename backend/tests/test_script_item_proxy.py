@@ -296,8 +296,8 @@ async def _connect_and_send(path: Path) -> bytes:
         writer.close()
 
 
-def _peer_record(group: int):
-    return SimpleNamespace(pgid=group, permit_id=None, thread_id=OWNER, turn_id="script:run-1")
+def _peer_record(pid: int):
+    return SimpleNamespace(pid=pid, permit_id=None, thread_id=OWNER, turn_id="script:run-1")
 
 
 @pytest.mark.asyncio
@@ -314,7 +314,7 @@ async def test_a_process_outside_the_run_gets_no_answer_nothing_sent_and_no_row(
         # The real check for this run, with a peer whose pid the kernel can't give.
         monkeypatch.setattr(socket_peer, "peer_pid", lambda _sock: None)
         monkeypatch.setattr(socket_peer, "PROCESS_OWNER", SimpleNamespace(
-            running_records=lambda: (_peer_record(os.getpgid(0)),)))
+            running_records=lambda: (_peer_record(os.getpid()),)))
         peer = socket_peer.in_script_run(OWNER, "run-1")
     async with item_proxy(world.socket, world.run, github_socket=None, peer=peer,
                           transport=_transport(world, world.seen)):
@@ -327,22 +327,22 @@ async def test_a_process_outside_the_run_gets_no_answer_nothing_sent_and_no_row(
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform not in {"darwin", "linux"}, reason="needs a kernel peer pid")
 async def test_the_real_kernel_sends_for_the_scripts_child_and_refuses_one_outside(world, monkeypatch):
-    """``corsia send`` from a child of the script run's group is sent; this test process, outside it, isn't."""
+    """``corsia send`` from a child of the script run is sent; this test process, outside it, isn't."""
     from host_access import socket_peer
 
-    groups: list[int] = []
+    served: list[int] = []
     monkeypatch.setattr(socket_peer, "PROCESS_OWNER", SimpleNamespace(
-        running_records=lambda: tuple(_peer_record(group) for group in groups)))
+        running_records=lambda: tuple(_peer_record(pid) for pid in served)))
     env = {"PATH": os.environ.get("PATH", ""), "CORSIA_SCRIPT_SEND_SOCKET": str(world.socket)}
     command = (f'read _ && "{sys.executable}" -I "{BACKEND / "cli_github.py"}" send GET https://{PLACE}/x '
                "-H 'X-Key: {{corsia-item:billing-key}}'")
     async with item_proxy(world.socket, world.run, github_socket=None, peer=socket_peer.in_script_run(OWNER, "run-1"),
                           transport=_transport(world, world.seen)):
-        # A script run in its own group, as the process owner starts one, waits until its group is listed.
+        # A script run in its own group, as the process owner starts one, waits until its pid is listed.
         process = await asyncio.create_subprocess_exec(
             "/bin/bash", "-c", command, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, start_new_session=True)
-        groups.append(os.getpgid(process.pid))
+        served.append(process.pid)
         assert await _connect_and_send(world.socket) == b""
         assert world.seen == [] and _audit() == []
         out, _err = await asyncio.wait_for(process.communicate(b"go\n"), timeout=30)

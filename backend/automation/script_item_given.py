@@ -6,7 +6,8 @@ answer is length-prefixed JSON, ``{"value": ...}`` or ``{"error": <fixed text>}`
 run's approval lists as given, and only after the fills' own check for the owner passes again; a saved login is
 never given. Each value given records one row in the fills' history, with ``site`` "script". Never an
 environment variable. Logs carry ids, fixed reasons and exception type names only. A connection from a
-process the ``peer`` check doesn't pass is closed before its request is read, with no answer and no row.
+process the ``peer`` check doesn't pass (``host_access.socket_peer``: the run's process or one it started) is
+closed before its request is read, with no answer and no row.
 """
 
 from __future__ import annotations

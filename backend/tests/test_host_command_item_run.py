@@ -1,5 +1,5 @@
-"""A host-access command that uses a saved item, run for real: the value reaches only the command's own
-process group, never its environment or output, and the socket and client are gone once it returns.
+"""A host-access command that uses a saved item, run for real: the value reaches only the command and its
+descendants, never its environment or output, and the socket and client are gone once it returns.
 
 The command runs under a real process owner, without its sandbox envelope; the lease is a fixed record.
 """

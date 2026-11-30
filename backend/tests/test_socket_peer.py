@@ -1,7 +1,8 @@
-"""A socket that gives a saved value answers only a process in the group it serves.
+"""A socket that gives a saved value answers only a descendant of the process it serves.
 
-The kernel's peer pid (macOS LOCAL_PEERPID, Linux SO_PEERCRED) is read at connect time. A process outside the
-group, or one whose pid can't be read, is closed before its request is read, with no answer and no history row.
+The kernel's peer pid (macOS LOCAL_PEERPID, Linux SO_PEERCRED) is read at connect time and its parent chain walked.
+A process outside the tree, reparented out of it, or whose pid or parents can't be read, is closed before its
+request is read, with no answer and no history row.
 """
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import asyncio
 import json
 import logging
 import os
+import shlex
 import shutil
 import socket
 import struct
@@ -21,6 +23,8 @@ import pytest
 from automation.script_item_given import SOCKET_ENV as GIVEN_ENV, given_items
 from host_access import socket_peer
 from infra.database import get_db
+from tests.linux_sandbox_test_support import linux_sandbox_root  # noqa: F401 - the shared fixture
+from tests.test_linux_shell_sandbox_real import linux_box  # noqa: F401 - the shared fixture
 from tests.test_script_item_given import GIVEN, VALUE, world  # noqa: F401 - the shared fixture
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -74,21 +78,45 @@ def _owner(*records):
     return SimpleNamespace(running_records=lambda: records)
 
 
-def _record(pgid, **fields):
-    return SimpleNamespace(pgid=pgid, permit_id=fields.get("permit_id"), thread_id=fields.get("thread_id"),
+def _record(pid, **fields):
+    return SimpleNamespace(pid=pid, permit_id=fields.get("permit_id"), thread_id=fields.get("thread_id"),
                            turn_id=fields.get("turn_id"))
 
 
-def test_a_command_check_passes_only_its_own_permits_group(monkeypatch):
-    monkeypatch.setattr(socket_peer, "peer_group", lambda _sock: 700)
-    monkeypatch.setattr(socket_peer, "PROCESS_OWNER", _owner(_record(700, permit_id="other"), _record(800, permit_id="p")))
+class _Proc:
+    """A fake psutil process whose parent chain is given; ``fail`` raises at that pid."""
+
+    def __init__(self, pid, chain, fail=None):
+        self.pid, self._chain, self._fail = pid, chain, fail
+
+    def parent(self):
+        if self.pid == self._fail:
+            raise socket_peer.psutil.AccessDenied(self.pid)
+        parent = self._chain.get(self.pid)
+        return None if parent is None else _Proc(parent, self._chain, self._fail)
+
+
+def _tree(monkeypatch, chain, fail=None):
+    def process(pid):
+        if pid not in chain and pid not in chain.values():
+            raise socket_peer.psutil.NoSuchProcess(pid)
+        return _Proc(pid, chain, fail)
+
+    monkeypatch.setattr(socket_peer.psutil, "Process", process)
+
+
+def test_a_command_check_passes_only_a_descendant_of_its_own_permits_process(monkeypatch):
+    _tree(monkeypatch, {900: 800, 800: 700, 700: 1})
+    monkeypatch.setattr(socket_peer, "peer_pid", lambda _sock: 900)
+    monkeypatch.setattr(socket_peer, "PROCESS_OWNER", _owner(_record(700, permit_id="other"), _record(600, permit_id="p")))
     assert socket_peer.in_command("p")(object()) is False
     monkeypatch.setattr(socket_peer, "PROCESS_OWNER", _owner(_record(700, permit_id="p")))
     assert socket_peer.in_command("p")(object()) is True
 
 
-def test_a_script_check_passes_only_its_own_runs_group(monkeypatch):
-    monkeypatch.setattr(socket_peer, "peer_group", lambda _sock: 700)
+def test_a_script_check_passes_only_a_descendant_of_its_own_run(monkeypatch):
+    _tree(monkeypatch, {900: 700, 700: 1})
+    monkeypatch.setattr(socket_peer, "peer_pid", lambda _sock: 900)
     monkeypatch.setattr(socket_peer, "PROCESS_OWNER", _owner(
         _record(700, thread_id="other", turn_id="script:r1"), _record(700, thread_id="t", turn_id="script:r2")))
     assert socket_peer.in_script_run("t", "r1")(object()) is False
@@ -96,20 +124,34 @@ def test_a_script_check_passes_only_its_own_runs_group(monkeypatch):
     assert socket_peer.in_script_run("t", "r1")(object()) is True
 
 
-def test_a_peer_with_no_group_never_passes(monkeypatch):
-    monkeypatch.setattr(socket_peer, "peer_group", lambda _sock: None)
+def test_a_peer_with_no_pid_never_passes(monkeypatch):
+    monkeypatch.setattr(socket_peer, "peer_pid", lambda _sock: None)
     monkeypatch.setattr(socket_peer, "PROCESS_OWNER", _owner(_record(700, permit_id="p")))
     assert socket_peer.in_command("p")(object()) is False
 
 
-def test_a_peer_that_exited_has_no_group(monkeypatch):
-    monkeypatch.setattr(socket_peer, "peer_pid", lambda _sock: 4321)
+def test_a_peer_that_exited_is_refused(monkeypatch):
+    _tree(monkeypatch, {800: 700})
+    assert socket_peer.descends_from(4321, {700}) is False
 
-    def gone(_pid):
-        raise ProcessLookupError
 
-    monkeypatch.setattr(socket_peer.os, "getpgid", gone)
-    assert socket_peer.peer_group(object()) is None
+def test_a_parent_that_cant_be_read_refuses(monkeypatch):
+    _tree(monkeypatch, {900: 800, 800: 700}, fail=800)
+    assert socket_peer.descends_from(900, {700}) is False
+    assert socket_peer.descends_from(800, {800}) is True
+
+
+def test_a_chain_deeper_than_the_limit_refuses(monkeypatch):
+    depth = socket_peer._MAX_DEPTH
+    chain = {pid: pid - 1 for pid in range(2, depth + 3)}
+    _tree(monkeypatch, chain)
+    assert socket_peer.descends_from(depth, {1}) is True
+    assert socket_peer.descends_from(depth + 1, {1}) is False
+
+
+def test_no_served_process_refuses_without_reading(monkeypatch):
+    monkeypatch.setattr(socket_peer.psutil, "Process", lambda _pid: pytest.fail("nothing to serve"))
+    assert socket_peer.descends_from(900, set()) is False
 
 
 def _rows() -> int:
@@ -152,25 +194,99 @@ async def test_a_refused_peer_gets_no_answer_no_row_and_a_fixed_log(world, caplo
     assert VALUE not in caplog.text and "RuntimeError" not in caplog.text
 
 
+def _client(folder: Path) -> Path:
+    folder.mkdir()
+    shutil.copy(BACKEND / "cli_github.py", folder / "corsia")
+    (folder / "corsia").chmod(0o700)
+    return folder
+
+
+def _served(pids: list[int]) -> SimpleNamespace:
+    return SimpleNamespace(running_records=lambda: tuple(_record(pid, permit_id="p") for pid in pids))
+
+
+#: Starts its arguments in a new session and process group, as bubblewrap's --new-session does.
+_SETSID = "import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])"
+#: Leaves its parent, waits until it is reparented, then runs its arguments with output to $OUT.
+_ORPHAN = ("import os, sys, time\n"
+           "if os.fork(): os._exit(0)\n"
+           "parent = os.getppid()\n"
+           "while os.getppid() == parent: time.sleep(0.01)\n"
+           "out = os.open(os.environ['OUT'], os.O_WRONLY | os.O_CREAT, 0o600)\n"
+           "os.dup2(out, 1); os.dup2(out, 2)\n"
+           "os.execvp(sys.argv[1], sys.argv[1:])")
+
+
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform not in {"darwin", "linux"}, reason="needs a kernel peer pid")
-async def test_the_real_kernel_serves_a_child_in_the_group_and_refuses_one_outside(world, monkeypatch):  # noqa: F811
-    """A ``"$(corsia item …)"`` child of the served group gets the value; this test process, outside it, doesn't."""
-    groups: list[int] = []
-    monkeypatch.setattr(socket_peer, "PROCESS_OWNER", SimpleNamespace(
-        running_records=lambda: tuple(_record(group, permit_id="p") for group in groups)))
-    client = world.tmp / "bin"
-    client.mkdir()
-    shutil.copy(BACKEND / "cli_github.py", client / "corsia")
-    (client / "corsia").chmod(0o700)
+async def test_the_real_kernel_serves_a_grandchild_in_a_new_session_and_refuses_one_outside(world, monkeypatch):  # noqa: F811
+    """A ``"$(corsia item …)"`` grandchild that called ``setsid()`` gets the value; this test process doesn't."""
+    served: list[int] = []
+    monkeypatch.setattr(socket_peer, "PROCESS_OWNER", _served(served))
+    client = _client(world.tmp / "bin")
     env = {"PATH": f"{client}:{os.environ.get('PATH', '')}", GIVEN_ENV: str(world.socket)}
+    command = f'read _ && printf %s "$({shlex.quote(sys.executable)} -c {shlex.quote(_SETSID)} corsia item {GIVEN})"'
     async with given_items(world.socket, world.run, peer=socket_peer.in_command("p")):
-        # A command in its own group, as the process owner starts one, waits until its group is listed.
+        # A command in its own group, as the process owner starts one, waits until its pid is listed.
         process = await asyncio.create_subprocess_exec(
-            "/bin/bash", "-c", 'read _ && printf %s "$(corsia item ' + GIVEN + ')"', env=env,
+            "/bin/bash", "-c", command, env=env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             start_new_session=True)
-        groups.append(os.getpgid(process.pid))
+        served.append(process.pid)
         assert await _connect_and_ask(world.socket) == b""
-        out, _err = await asyncio.wait_for(process.communicate(b"go\n"), timeout=30)
-    assert process.returncode == 0 and out == VALUE.encode()
+        out, err = await asyncio.wait_for(process.communicate(b"go\n"), timeout=30)
+    assert process.returncode == 0 and out == VALUE.encode(), err
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform not in {"darwin", "linux"}, reason="needs a kernel peer pid")
+async def test_the_real_kernel_refuses_an_orphan_reparented_out_of_the_served_process(world, monkeypatch):  # noqa: F811
+    """A child the served command left behind, once reparented, no longer descends from it and gets nothing."""
+    served: list[int] = []
+    monkeypatch.setattr(socket_peer, "PROCESS_OWNER", _served(served))
+    client = _client(world.tmp / "bin")
+    out_file = world.tmp / "orphan.out"
+    env = {"PATH": f"{client}:{os.environ.get('PATH', '')}", GIVEN_ENV: str(world.socket), "OUT": str(out_file)}
+    command = (f'read _ && {shlex.quote(sys.executable)} -c {shlex.quote(_ORPHAN)} '
+               f'/bin/sh -c "corsia item {GIVEN}; echo exit=\\$?" && read _')
+    async with given_items(world.socket, world.run, peer=socket_peer.in_command("p")):
+        process = await asyncio.create_subprocess_exec(
+            "/bin/bash", "-c", command, env=env,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            start_new_session=True)
+        served.append(process.pid)
+        assert process.stdin is not None
+        process.stdin.write(b"go\n")
+        await process.stdin.drain()
+        for _ in range(300):
+            if "exit=" in (out_file.read_text() if out_file.exists() else ""):
+                break
+            await asyncio.sleep(0.1)
+        # The served command is still running while the orphan asks.
+        assert process.returncode is None
+        await asyncio.wait_for(process.communicate(b"done\n"), timeout=30)
+    text = out_file.read_text()
+    assert "exit=" in text and "exit=0" not in text and VALUE not in text, text
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("bwrap"), reason="Linux with bubblewrap required")
+async def test_a_client_inside_the_bubblewrap_envelope_is_served(linux_box, world, monkeypatch):  # noqa: F811
+    """bubblewrap's --new-session puts the client in a new group; it still descends from the spawned envelope."""
+    box = linux_box
+    served: list[int] = []
+    monkeypatch.setattr(socket_peer, "PROCESS_OWNER", _served(served))
+    folder = box.workspace / "s"
+    folder.mkdir()
+    sock = folder / "v"
+    client = _client(box.workspace / "bin")
+    command = (f'export PATH={shlex.quote(str(client))}:"$PATH" {GIVEN_ENV}={shlex.quote(str(sock))}; '
+               f'read _ && printf %s "$(corsia item {GIVEN})"')
+    async with given_items(sock, world.run, peer=socket_peer.in_command("p")):
+        process = await asyncio.create_subprocess_exec(
+            *box.argv_for(command),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            start_new_session=True)
+        served.append(process.pid)
+        out, err = await asyncio.wait_for(process.communicate(b"go\n"), timeout=30)
+    assert process.returncode == 0 and out == VALUE.encode(), err
