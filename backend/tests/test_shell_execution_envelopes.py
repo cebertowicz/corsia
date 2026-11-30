@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 
@@ -14,6 +16,56 @@ from core.turn_core import TurnIdentity
 
 
 _SHELL_TURN = TurnIdentity("shell-envelope-turn", 1)
+
+#: The deny that closes the sysctl route to another process's argv. The filter
+#: takes a name, not a target, so it refuses every pid.
+_PROCARGS_DENY_RULES = (
+    '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+)
+
+#: Runs one KERN_PROCARGS2 read per target inside the envelope and reports a
+#: status only: an errno, or a byte count plus whether our own marker token is
+#: one of the argv entries. It never prints argv or environment contents.
+_PROCARGS_PROBE = r'''
+import ctypes, ctypes.util, subprocess, sys, time
+
+MARKER = "corsia-procargs-probe-marker"
+libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+
+
+def read(pid):
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    size = ctypes.c_size_t(0)
+    if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
+        return "errno", ctypes.get_errno()
+    buffer = ctypes.create_string_buffer(size.value)
+    if libc.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) != 0:
+        return "errno", ctypes.get_errno()
+    entries = buffer.raw[: size.value].split(b"\x00")
+    return "bytes", size.value, MARKER.encode() in entries
+
+
+echoed = subprocess.run(["/bin/echo", "up"], capture_output=True, text=True)
+print("ECHO", echoed.returncode, echoed.stdout.strip(), flush=True)
+print("OUTSIDE", *read(int(sys.argv[1])), flush=True)
+
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", MARKER])
+try:
+    time.sleep(0.5)
+    print("SAME", *read(child.pid), flush=True)
+    try:
+        import psutil
+    except ImportError:
+        print("PSUTIL absent", flush=True)
+    else:
+        try:
+            print("PSUTIL ok", MARKER in psutil.Process(child.pid).cmdline(), flush=True)
+        except OSError as error:
+            print("PSUTIL", type(error).__name__, flush=True)
+finally:
+    child.kill()
+    child.wait()
+'''
 
 
 @pytest.fixture
@@ -308,6 +360,11 @@ def test_leased_execution_profile_contains_only_permanent_invariant_denials(
     assert str(Path("/tmp/corsia-restart").resolve(strict=False)) not in leased
     assert "(deny process-info*)" in leased
     assert "(allow process-info* (target same-sandbox))" in leased
+    # The same invariant has a second route: sysctl kern.procargs2 answers the
+    # kernel's argv plus environment for any pid. Both profiles deny the prefix.
+    for procargs_deny in _PROCARGS_DENY_RULES:
+        assert procargs_deny in protected
+        assert procargs_deny in leased
     assert '(regex #"^/dev/(r?disk|rdisk)' not in leased
     assert "(deny signal)" in leased
     # Browser listener and daemon boundaries remain closed in both profiles.
@@ -358,6 +415,7 @@ def test_leased_execution_profile_contains_only_permanent_invariant_denials(
         "(deny process-info*)",
         "(deny signal)",
         "(deny mach-priv-task-port)",
+        *_PROCARGS_DENY_RULES,
         keys_deny,
         browser_profile_deny,
         f'(deny file-read* file-write* (subpath "{state_root_text}"))',
@@ -1120,6 +1178,121 @@ def test_generated_execution_envelope_compiles_with_safehouse(
         assert result.stdout.rindex(shell_guard._NO_CLIPBOARD) > pasteboard_allow
     # Headless Chromium needs the power-management user client at startup.
     assert '(iokit-user-client-class "RootDomainUserClient")' in result.stdout
+
+
+@pytest.mark.parametrize("leased", [False, True])
+@pytest.mark.integration
+def test_safehouse_denies_procargs_of_a_process_outside_the_sandbox(
+    leased,
+    short_system_temp,
+    monkeypatch,
+) -> None:
+    """kern.procargs2 answers nothing about a pid outside the envelope (L3, macOS).
+
+    ``process-info*`` does not mediate that sysctl, so the profile denies the
+    name prefix. The same run proves an ordinary command still works and prints
+    what the read costs inside the sandbox: a ``sysctl-read`` filter takes a
+    name, not a target, so it refuses every pid and the caller's own children
+    go with them. CORSIA's own process binding reads arguments from the
+    backend, outside this envelope, so it is not affected.
+    """
+    from infra import config
+    from tools import sandbox_config, shell_guard
+
+    if os.environ.get("CORSIA_THREAD_ID"):
+        _safehouse_integration_unavailable("agent shells cannot nest Safehouse")
+    if shell_guard.shutil.which("safehouse") is None:
+        _safehouse_integration_unavailable("Agent Safehouse is unavailable")
+    workspace = (short_system_temp / "workspace").resolve()
+    home = (short_system_temp / "home").resolve()
+    state_root = (short_system_temp / "state").resolve()
+    workspace.mkdir()
+    (state_root / "keys").mkdir(parents=True)
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(config, "WORKSPACE", workspace)
+    monkeypatch.setattr(config, "STATE_ROOT", state_root)
+    monkeypatch.setattr(sandbox_config, "_STATIC_ALLOWED_RW", [workspace])
+    # The probe and the interpreter it starts need read access to this
+    # interpreter's own folders; the sysctl deny is appended after them.
+    monkeypatch.setattr(
+        shell_guard,
+        "get_allowed_dirs_ro",
+        lambda policies=None: [Path(sys.prefix), Path(sys.base_prefix)],
+    )
+    probe = workspace / "procargs_probe.py"
+    probe.write_text(_PROCARGS_PROBE, encoding="utf-8")
+    profile = workspace / "procargs.sb"
+
+    def run(command: str) -> subprocess.CompletedProcess[str]:
+        profile.write_text(
+            shell_guard.execution_envelope_profile(
+                command, workspace, profile, leased=leased,
+            ),
+            encoding="utf-8",
+        )
+        return subprocess.run(
+            shell_guard.safehouse_argv(command, workspace, profile, leased=leased),
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+            env=shell_guard.safehouse_subprocess_env(None),
+            timeout=60,
+        )
+
+    interpreter = shlex.quote(sys.executable)
+    # Control with no envelope at all: the same probe, on the same pid, does
+    # read it. Without this, a denial could be an inert probe or a pid whose
+    # arguments no read answers for.
+    plain = subprocess.run(
+        [sys.executable, str(probe), str(os.getpid())],
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    plain_states = {
+        line.split(" ", 1)[0]: line.split(" ", 1)[1]
+        for line in plain.stdout.splitlines()
+        if " " in line
+    }
+    assert plain_states.get("ECHO") == "0 up", (plain.stdout, plain.stderr)
+    assert plain_states.get("OUTSIDE", "").startswith("bytes"), (
+        f"the probe cannot read its target outside any sandbox: {plain_states}"
+    )
+
+    up_code = shlex.quote('print("up")')
+    control = run(f"{interpreter} -c {up_code}")
+    if control.returncode != 0 or control.stdout.strip() != "up":
+        _safehouse_integration_unavailable(
+            "this interpreter could not run inside the envelope: "
+            f"returncode={control.returncode} stderr={control.stderr.strip()[:300]}"
+        )
+
+    # The pytest process is outside the sandbox: safehouse starts the sandbox
+    # around the command, so its parent is the first process inside it.
+    result = run(f"{interpreter} {shlex.quote(str(probe))} {os.getpid()}")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    states = {
+        line.split(" ", 1)[0]: line.split(" ", 1)[1]
+        for line in result.stdout.splitlines()
+        if " " in line
+    }
+    assert states.get("ECHO") == "0 up", f"an ordinary command stopped working: {states}"
+
+    outside = states.get("OUTSIDE", "unread").split()
+    assert outside[0] == "errno", (
+        "kern.procargs2 still answered a pid outside the sandbox: "
+        f"{states.get('OUTSIDE')}"
+    )
+    assert int(outside[1]) in (errno.EPERM, errno.EINVAL), states
+
+    same = states.get("SAME", "unread")
+    read_with_psutil = states.get("PSUTIL", "unread")
+    # No assertion on those two: a sysctl filter has no same-sandbox target, so
+    # this rule costs the caller's own children too. The run records what it
+    # cost, in statuses only, and an ordinary command proves the profile runs.
+    print(f"procargs cost inside the envelope: SAME={same} PSUTIL={read_with_psutil}")
 
 
 @pytest.mark.parametrize(
