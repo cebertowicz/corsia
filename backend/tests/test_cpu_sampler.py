@@ -158,17 +158,16 @@ class _FakeFrame:
         self.f_back = back
 
 
-def test_sample_once_captures_each_stack_once_and_keeps_no_frame_reference() -> None:
+def test_sample_once_captures_each_stack_once_and_keeps_no_frame_reference(monkeypatch) -> None:
     current = threading.current_thread()
     capture_ticks: list[int] = []
-    alive_at_next_capture: list[bool] = []
+    frames_alive_at_accounting: list[bool] = []
     refs_from_last_capture: list = []
 
     def current_frames():
         capture_ticks.append(len(capture_ticks))
-        alive_at_next_capture.extend(ref() is not None for ref in refs_from_last_capture)
-        refs_from_last_capture.clear()
         frame = _FakeFrame("inner", _FakeFrame("outer"))
+        refs_from_last_capture.clear()
         refs_from_last_capture.extend([weakref.ref(frame), weakref.ref(frame.f_back)])
         return {current.ident: frame}
 
@@ -184,6 +183,15 @@ def test_sample_once_captures_each_stack_once_and_keeps_no_frame_reference() -> 
         threads=lambda: [current],
         current_frames=current_frames,
     )
+    account_cpu_seconds = sampler._add_cpu_seconds
+
+    def account_after_check(thread_label: str, signature: str, delta: float) -> None:
+        # Every frame the capture read, including the caller its f_back walk reached, must be
+        # unreferenced by the time this thread's CPU is attributed.
+        frames_alive_at_accounting.append(any(ref() is not None for ref in refs_from_last_capture))
+        account_cpu_seconds(thread_label, signature, delta)
+
+    monkeypatch.setattr(sampler, "_add_cpu_seconds", account_after_check)
 
     # The first snapshot only baselines CPU, so it must not look at any thread's frame.
     assert sampler.sample_once() == 0
@@ -192,13 +200,11 @@ def test_sample_once_captures_each_stack_once_and_keeps_no_frame_reference() -> 
     assert sampler.sample_once() == 1
 
     assert capture_ticks == [0, 1]
+    assert frames_alive_at_accounting == [False, False]
     assert list(sampler._stack_cpu_seconds) == [
         "thread_group=MainThread sample=active stack=work.py:inner:7 <- work.py:outer:7"
     ]
     assert sampler._thread_cpu_seconds["MainThread"] == pytest.approx(1.1)
-    # Neither a captured frame nor the caller its f_back walk reached may outlive the capture.
-    assert alive_at_next_capture == [False, False]
-    assert all(ref() is None for ref in refs_from_last_capture)
 
 
 def test_sample_once_reports_a_mapped_thread_without_a_frame_as_unavailable() -> None:

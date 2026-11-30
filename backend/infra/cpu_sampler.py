@@ -243,8 +243,8 @@ class CpuSampler:
             for thread in self._threads()
             if thread.native_id is not None and thread.ident is not None
         }
-        # Account for everything that needs no frame first, so the capture is the only work
-        # left between this thread and the GIL it releases when it next waits.
+        # Account for everything that needs no frame first: once _capture_signatures returns,
+        # no frame belonging to another thread is referenced anywhere below.
         groups: dict[int, str] = {}
         pending: list[tuple[int, float]] = []
         added = 0
