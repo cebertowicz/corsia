@@ -13,6 +13,8 @@ budget and the host allowlist; there the ``Authorization`` header is that forwar
 in it. Every other place is sent direct. The response is read uncompressed up to the limit, and every saved value
 in it is hidden before the script gets it. Each item a sent request used records one row in the fills' history
 (``saved_login_results.audit``), never the value. Logs carry ids, fixed reasons and exception type names only.
+A connection from a process the ``peer`` check doesn't pass is closed before its request is read, with no answer,
+nothing sent and no row.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from automation.script_github_proxy import (
 )
 from automation.script_items import ItemsUnavailable, ItemUse, RunItems, check_use
 from automation.script_schedules import DEFAULT_TIMEOUT_SECONDS
+from host_access.socket_peer import PeerCheck
 from infra import key_store, saved_items, saved_logins
 from infra.database import write_transaction
 from infra.key_store_values import KeyStoreError
@@ -238,11 +241,12 @@ async def _serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *, 
 
 
 @asynccontextmanager
-async def item_proxy(path: Path, run: RunItems, *, github_socket: Path | None,
+async def item_proxy(path: Path, run: RunItems, *, github_socket: Path | None, peer: PeerCheck,
                      transport: httpx.AsyncBaseTransport | None = None,
                      github_transport: httpx.AsyncBaseTransport | None = None):
-    """Serve this run's saved-item requests until it exits. One client for direct places and one for the GitHub
-    forwarder, each bounded by the run's own default timeout, are opened with the server and closed after it."""
+    """Serve this run's saved-item requests until it exits, only to a process ``peer`` passes. One client for direct
+    places and one for the GitHub forwarder, each bounded by the run's own default timeout, are opened with the
+    server and closed after it."""
     active: set[asyncio.Task] = set()
     async with AsyncExitStack() as stack:
         options = {"trust_env": False, "follow_redirects": False, "timeout": DEFAULT_TIMEOUT_SECONDS}
@@ -255,6 +259,14 @@ async def item_proxy(path: Path, run: RunItems, *, github_socket: Path | None,
             clients["github"] = await stack.enter_async_context(httpx.AsyncClient(transport=uds, **options))
 
         def connected(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            try:
+                allowed = peer(writer.get_extra_info("socket"))
+            except Exception:  # noqa: BLE001 - an unreadable peer is refused like any other
+                allowed = False
+            if not allowed:
+                logger.warning("script item forwarder for script %s refused a process outside the run", run.script_id)
+                writer.close()
+                return
             task = asyncio.create_task(_serve(reader, writer, run=run, clients=clients))
             active.add(task)
             task.add_done_callback(active.discard)

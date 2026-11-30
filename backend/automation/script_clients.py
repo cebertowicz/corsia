@@ -60,8 +60,8 @@ async def _authenticated_client(
     """Run-private sockets and a script-readable configuration containing no credential.
 
     ``items`` are the saved items this run may use; their sockets are entered after ``g``, so they close
-    first, and the environment naming them is yielded last. A withheld run gets neither socket. The
-    given-items socket answers only processes of the script run ``run_id``.
+    first, and the environment naming them is yielded last. A withheld run gets neither socket. Both item
+    sockets answer only processes of the script run ``run_id``.
     """
     async with AsyncExitStack() as stack:
         socket_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="r", dir=corsia_temp_root())))
@@ -94,13 +94,14 @@ async def _authenticated_client(
                 "github.com:\n    user: script\n    oauth_" + "token: placeholder\n"
             )
         item_env: dict[str, str] = {}
-        if items is not None and not items.withheld:
+        if items is not None and not items.withheld and (items.sendable() or items.given()):
+            if run_id is None:
+                raise ScriptSandboxError("a run that uses saved items needs its run id")
             if items.sendable():
-                await stack.enter_async_context(item_proxy(socket_dir / "s", items, github_socket=github_socket))
+                await stack.enter_async_context(item_proxy(
+                    socket_dir / "s", items, github_socket=github_socket, peer=in_script_run(thread_id, run_id)))
                 item_env[SEND_SOCKET_ENV] = str(socket_dir / "s")
             if items.given():
-                if run_id is None:
-                    raise ScriptSandboxError("a run that is given saved items needs its run id")
                 await stack.enter_async_context(given_items(
                     socket_dir / "v", items, peer=in_script_run(thread_id, run_id)))
                 item_env[GIVEN_SOCKET_ENV] = str(socket_dir / "v")

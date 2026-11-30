@@ -35,6 +35,8 @@ VALUE = 'Fake-billing-"value"-0123456789'  # gitleaks:allow - a test fixture, no
 PASSWORD = "Fake-login-password-0123456789"  # gitleaks:allow - a test fixture, not a credential
 PLACE = "api.example.com"
 BACKEND = Path(__file__).resolve().parents[1]
+#: These tests are about what the forwarder sends; which process may connect is test_socket_peer.py's.
+ANY_PEER = lambda _sock: True  # noqa: E731
 
 
 def socket_parent() -> Path:
@@ -89,7 +91,7 @@ def _transport(w, seen):
 
 async def _ask(w, raw: bytes, *, github=False) -> tuple[int, bytes]:
     """Send one raw HTTP/1.1 request to a fresh forwarder; the status and body that came back."""
-    async with item_proxy(w.socket, w.run, github_socket=w.socket.parent / "g" if github else None,
+    async with item_proxy(w.socket, w.run, github_socket=w.socket.parent / "g" if github else None, peer=ANY_PEER,
                           transport=_transport(w, w.seen), github_transport=_transport(w, w.github_seen)):
         reader, writer = await asyncio.open_unix_connection(str(w.socket))
         writer.write(raw)
@@ -225,7 +227,8 @@ async def test_a_refused_answer_still_records_filled_and_a_failed_send_records_u
 async def test_the_answer_comes_back_with_saved_values_hidden(world):
     world.answer = lambda request: httpx.Response(200, headers={"x-echo": request.headers["x-key"]},
                                                   json={"echo": request.headers["x-key"], "password": PASSWORD})
-    async with item_proxy(world.socket, world.run, github_socket=None, transport=_transport(world, world.seen)):
+    async with item_proxy(world.socket, world.run, github_socket=None, peer=ANY_PEER,
+                          transport=_transport(world, world.seen)):
         reader, writer = await asyncio.open_unix_connection(str(world.socket))
         writer.write(_get(f"https://{PLACE}/x", "X-Key: {{corsia-item:billing-key}}"))
         data = await reader.read()
@@ -245,7 +248,8 @@ async def test_an_answer_that_cannot_be_checked_is_withheld(world, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_socket_is_the_owners_only_and_goes_away_with_the_run(world):
-    async with item_proxy(world.socket, world.run, github_socket=None, transport=_transport(world, world.seen)):
+    async with item_proxy(world.socket, world.run, github_socket=None, peer=ANY_PEER,
+                          transport=_transport(world, world.seen)):
         assert world.socket.stat().st_mode & 0o777 == 0o600
     assert not world.socket.exists()
 
@@ -262,7 +266,8 @@ async def test_corsia_send_from_a_script(world):
         assert process.returncode is not None
         return process.returncode, out, err
 
-    async with item_proxy(world.socket, world.run, github_socket=None, transport=_transport(world, world.seen)):
+    async with item_proxy(world.socket, world.run, github_socket=None, peer=ANY_PEER,
+                          transport=_transport(world, world.seen)):
         code, out, err = await send("get", f"https://{PLACE}/v1", "-H", "X-Key: {{corsia-item:billing-key}}")
         assert (code, json.loads(out), err) == (0, {"ok": True}, b"")
         code, out, _ = await send("POST", f"https://{PLACE}/v1", "-H", "Content-Type: application/json",
@@ -273,3 +278,74 @@ async def test_corsia_send_from_a_script(world):
         code, _, err = await send("GET")
         assert code == 2 and b"Usage: corsia send" in err
     assert world.seen[0].headers["x-key"] == VALUE
+
+
+async def _connect_and_send(path: Path) -> bytes:
+    """A whole request naming the item; what came back, or nothing when the forwarder closed the connection."""
+    reader, writer = await asyncio.open_unix_connection(str(path))
+    try:
+        writer.write(_get(f"https://{PLACE}/x", "X-Key: {{corsia-item:billing-key}}"))
+        await writer.drain()
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    try:
+        return await asyncio.wait_for(reader.read(), timeout=5)
+    except ConnectionResetError:
+        return b""
+    finally:
+        writer.close()
+
+
+def _peer_record(group: int):
+    return SimpleNamespace(pgid=group, permit_id=None, thread_id=OWNER, turn_id="script:run-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("check", ["refuses", "raises", "unreadable"])
+async def test_a_process_outside_the_run_gets_no_answer_nothing_sent_and_no_row(world, monkeypatch, check):
+    from host_access import socket_peer
+
+    def peer(_sock):
+        if check == "raises":
+            raise RuntimeError(VALUE)
+        return False
+
+    if check == "unreadable":
+        # The real check for this run, with a peer whose pid the kernel can't give.
+        monkeypatch.setattr(socket_peer, "peer_pid", lambda _sock: None)
+        monkeypatch.setattr(socket_peer, "PROCESS_OWNER", SimpleNamespace(
+            running_records=lambda: (_peer_record(os.getpgid(0)),)))
+        peer = socket_peer.in_script_run(OWNER, "run-1")
+    async with item_proxy(world.socket, world.run, github_socket=None, peer=peer,
+                          transport=_transport(world, world.seen)):
+        assert await _connect_and_send(world.socket) == b""
+    assert world.seen == [] and _audit() == []
+    assert "script item forwarder for script script-1 refused a process outside the run" in world.caplog.text
+    assert VALUE not in world.caplog.text and "RuntimeError" not in world.caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform not in {"darwin", "linux"}, reason="needs a kernel peer pid")
+async def test_the_real_kernel_sends_for_the_scripts_child_and_refuses_one_outside(world, monkeypatch):
+    """``corsia send`` from a child of the script run's group is sent; this test process, outside it, isn't."""
+    from host_access import socket_peer
+
+    groups: list[int] = []
+    monkeypatch.setattr(socket_peer, "PROCESS_OWNER", SimpleNamespace(
+        running_records=lambda: tuple(_peer_record(group) for group in groups)))
+    env = {"PATH": os.environ.get("PATH", ""), "CORSIA_SCRIPT_SEND_SOCKET": str(world.socket)}
+    command = (f'read _ && "{sys.executable}" -I "{BACKEND / "cli_github.py"}" send GET https://{PLACE}/x '
+               "-H 'X-Key: {{corsia-item:billing-key}}'")
+    async with item_proxy(world.socket, world.run, github_socket=None, peer=socket_peer.in_script_run(OWNER, "run-1"),
+                          transport=_transport(world, world.seen)):
+        # A script run in its own group, as the process owner starts one, waits until its group is listed.
+        process = await asyncio.create_subprocess_exec(
+            "/bin/bash", "-c", command, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE, start_new_session=True)
+        groups.append(os.getpgid(process.pid))
+        assert await _connect_and_send(world.socket) == b""
+        assert world.seen == [] and _audit() == []
+        out, _err = await asyncio.wait_for(process.communicate(b"go\n"), timeout=30)
+    assert process.returncode == 0 and json.loads(out) == {"ok": True}
+    assert [request.headers["x-key"] for request in world.seen] == [VALUE]
+    assert [row[1] for row in _audit()] == [NAME]
