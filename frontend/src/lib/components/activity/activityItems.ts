@@ -1,3 +1,4 @@
+import type { HostAccessFill } from '$lib/api/hostAccess';
 import type {
 	ActivityDocumentDetail,
 	ActivityKind,
@@ -16,6 +17,7 @@ export const KIND_LABEL: Record<ActivityKind, string> = {
 	document: 'Document',
 	message: 'Message',
 	draft: 'Draft',
+	approval: 'Approval',
 };
 
 /** Activity's two lists. A document with unread replies is a notification; everything else is a task. */
@@ -156,6 +158,8 @@ export const decisionOf = (item: ActivityQueueItem) =>
 	item.kind === 'decision' ? (item.detail as DecisionDetail) : null;
 export const heldOf = (item: ActivityQueueItem) =>
 	item.kind === 'message' ? (item.detail as HeldReplyDetail) : null;
+export const approvalOf = (item: ActivityQueueItem) =>
+	item.kind === 'approval' ? (item.detail as HostAccessFill) : null;
 export const taskOf = (item: ActivityQueueItem) =>
 	item.kind === 'task' ? (item.detail as ActivityTaskDetail) : null;
 export const reviewOf = (item: ActivityQueueItem) =>

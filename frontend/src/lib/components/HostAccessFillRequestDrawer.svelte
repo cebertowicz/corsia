@@ -39,7 +39,7 @@
 		onApprove: (event: MouseEvent, durationSeconds?: FillChoice) => void;
 		onReject: (event: MouseEvent) => void;
 		onRetry: () => void;
-		onClose: () => void;
+		onClose?: () => void;
 	} = $props();
 
 	const ready = $derived(approvalReady(request));

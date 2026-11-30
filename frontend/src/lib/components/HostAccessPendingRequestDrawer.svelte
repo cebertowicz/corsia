@@ -32,7 +32,7 @@
 		onReject: (event: MouseEvent) => void;
 		onRetry: () => void;
 		/** Done, on the sheet's own head row. */
-		onClose: () => void;
+		onClose?: () => void;
 	} = $props();
 
 	const ready = $derived(approvalReady(lease));

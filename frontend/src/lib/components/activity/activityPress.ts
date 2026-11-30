@@ -1,11 +1,13 @@
 import type { ActivityTaskDetail } from '$lib/api/activityQueue';
 import type { AnswerOutcome } from '$lib/api/attentionQueue';
 import { decideHeldReply, type HeldOutcome, type HeldVerb } from '$lib/api/heldReplies';
+import { decideHostAccessLease, type FillChoice, type HostAccessFill, type HostAccessLeaseDecision } from '$lib/api/hostAccess';
+import { decisionFailure } from '$lib/hostAccess/decisionFailure';
 import { mutateUserTask, type PlanLifecycleMutationOutcome } from '$lib/api/plans';
 import { clearExpiredSession } from '$lib/stores/auth';
 
 /** The presses in Activity's band; a failed one's button reads Try again. */
-export type PressAction = 'answer' | 'send' | 'dont_send' | 'done';
+export type PressAction = 'answer' | 'send' | 'dont_send' | 'done' | 'approve' | 'reject';
 
 /**
  * What a press came to, in Activity's terms. `refused`: the server answered and pressing again can't change it, so it
@@ -77,5 +79,22 @@ export function taskPressed(outcome: PlanLifecycleMutationOutcome): Pressed {
 		default: return outcome.refused
 			? { outcome: 'refused', reason: 'rejected', text: outcome.message }
 			: { outcome: 'failed', text: 'Couldn’t mark this task done. Try again.' };
+	}
+}
+
+/**
+ * Approve or Reject on a fill approval, through the call the chat's approval panel makes. The panel shows the
+ * line; a request that changed shows its new details on the re-read, and one already gone leaves with the line.
+ */
+export async function decideFillPress(fill: HostAccessFill, decision: HostAccessLeaseDecision, choice?: FillChoice): Promise<Pressed> {
+	try {
+		await decideHostAccessLease(fill, decision, choice);
+		return SUCCEEDED;
+	} catch (caught) {
+		const failure = decisionFailure(caught, decision, 'fill');
+		const text = failure.notice ?? 'Couldn’t answer this request. Try again.';
+		if (failure.gone) return { outcome: 'refused', reason: 'gone', text, final: true };
+		if (failure.refresh) return { outcome: 'refused', reason: 'changed', text };
+		return { outcome: 'failed', text };
 	}
 }
