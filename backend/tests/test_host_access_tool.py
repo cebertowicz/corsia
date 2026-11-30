@@ -362,8 +362,8 @@ def test_request_host_access_public_schema_is_bounded():
         MAX_POLICY_EXCEPTION_REASON_CHARS,
         MAX_POLICY_EXCEPTION_REPO_NAME_CHARS,
         MAX_POLICY_EXCEPTIONS,
-        MAX_SAVED_ITEMS,
     )
+    from infra.host_access_lease_types import MAX_SAVED_ITEMS
     from tools.host_access import RequestHostAccessTool
 
     schema = RequestHostAccessTool().parameters

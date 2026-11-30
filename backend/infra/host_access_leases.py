@@ -45,7 +45,6 @@ from infra.host_access_lease_types import (  # noqa: F401 - re-exported
     MAX_PURPOSE_CHARS,
     MAX_REVIEWER_MODEL_CHARS,
     MAX_RISK_FIELD_CHARS,
-    MAX_SAVED_ITEMS,
     MAX_TERMINAL_REASON_CHARS,
     MAX_TOOL_NAME_CHARS,
     NONTERMINAL_STATES,

@@ -28,9 +28,9 @@ from infra.host_access_leases import (
     MAX_PURPOSE_CHARS,
     MAX_RISK_FIELD_CHARS,
     MAX_POLICY_EXCEPTIONS,
-    MAX_SAVED_ITEMS,
     LeaseError,
 )
+from infra.host_access_lease_types import MAX_SAVED_ITEMS
 from tools.base import Tool
 from tools.host_access_exception_schema import policy_exception_schema
 
