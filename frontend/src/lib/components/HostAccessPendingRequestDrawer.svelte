@@ -203,8 +203,8 @@
 		flex-direction: column;
 		min-height: 0;
 	}
-	/* The head (HostAccessDrawerHead) and the footer are sticky within AdaptiveDrawer's own .drawer-body
-	   scroll, not a second nested scroller: a flex height chain through .drawer-body's max-height-capped
+	/* The title sits in AdaptiveDrawer's own .drawer-head, outside the scroll; the footer is sticky within
+	   its .drawer-body scroll, not a second nested scroller: a flex height chain through .drawer-body's max-height-capped
 	   flex item does not reliably resolve, so sticky is the robust fix. */
 	:global(.pending-drawer .decision-body) {
 		display: grid;
