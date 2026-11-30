@@ -8,6 +8,7 @@ import queue
 import sys
 import threading
 import time
+import weakref
 
 import app_startup_runtime
 import pytest
@@ -141,6 +142,107 @@ def test_unmapped_native_thread_is_attributed_without_a_python_frame() -> None:
     assert sampler._stack_cpu_seconds[
         "thread_group=unmapped-native-N sample=unmapped stack=python-unmapped"
     ] == pytest.approx(0.4)
+
+
+class _FakeFrame:
+    """Stand-in for one sampled frame.
+
+    Instance attributes, not the per-call class the other tests build: a weakref to a
+    frame made here tracks exactly who still holds it, which is what the capture tests
+    assert. ``back`` is the caller the ``f_back`` walk reaches.
+    """
+
+    def __init__(self, name: str, back: "_FakeFrame | None" = None) -> None:
+        self.f_code = type("Code", (), {"co_filename": f"{cpu_sampler._BACKEND_PREFIX}work.py", "co_name": name})()
+        self.f_lineno = 7
+        self.f_back = back
+
+
+def test_sample_once_captures_each_stack_once_and_keeps_no_frame_reference() -> None:
+    current = threading.current_thread()
+    capture_ticks: list[int] = []
+    alive_at_next_capture: list[bool] = []
+    refs_from_last_capture: list = []
+
+    def current_frames():
+        capture_ticks.append(len(capture_ticks))
+        alive_at_next_capture.extend(ref() is not None for ref in refs_from_last_capture)
+        refs_from_last_capture.clear()
+        frame = _FakeFrame("inner", _FakeFrame("outer"))
+        refs_from_last_capture.extend([weakref.ref(frame), weakref.ref(frame.f_back)])
+        return {current.ident: frame}
+
+    snapshots = iter(
+        (
+            {current.native_id: 1.0},
+            {current.native_id: 1.4},
+            {current.native_id: 2.1},
+        )
+    )
+    sampler = cpu_sampler.CpuSampler(
+        thread_cpu_reader=lambda: next(snapshots),
+        threads=lambda: [current],
+        current_frames=current_frames,
+    )
+
+    # The first snapshot only baselines CPU, so it must not look at any thread's frame.
+    assert sampler.sample_once() == 0
+    assert capture_ticks == []
+    assert sampler.sample_once() == 1
+    assert sampler.sample_once() == 1
+
+    assert capture_ticks == [0, 1]
+    assert list(sampler._stack_cpu_seconds) == [
+        "thread_group=MainThread sample=active stack=work.py:inner:7 <- work.py:outer:7"
+    ]
+    assert sampler._thread_cpu_seconds["MainThread"] == pytest.approx(1.1)
+    # Neither a captured frame nor the caller its f_back walk reached may outlive the capture.
+    assert alive_at_next_capture == [False, False]
+    assert all(ref() is None for ref in refs_from_last_capture)
+
+
+def test_sample_once_reports_a_mapped_thread_without_a_frame_as_unavailable() -> None:
+    current = threading.current_thread()
+    snapshots = iter(({current.native_id: 1.0}, {current.native_id: 1.25}))
+    sampler = cpu_sampler.CpuSampler(
+        thread_cpu_reader=lambda: next(snapshots),
+        threads=lambda: [current],
+        current_frames=lambda: {},
+    )
+
+    assert sampler.sample_once() == 0
+    assert sampler.sample_once() == 1
+
+    assert sampler._thread_cpu_seconds["MainThread"] == pytest.approx(0.25)
+    assert sampler._stack_cpu_seconds[
+        "thread_group=unmapped-native-N sample=unmapped stack=python-frame-unavailable"
+    ] == pytest.approx(0.25)
+
+
+def test_sample_once_attributes_mapped_and_unmapped_threads_in_one_tick() -> None:
+    current = threading.current_thread()
+    snapshots = iter(
+        (
+            {current.native_id: 1.0, 999: 5.0},
+            {current.native_id: 1.3, 999: 5.6},
+        )
+    )
+    sampler = cpu_sampler.CpuSampler(
+        thread_cpu_reader=lambda: next(snapshots),
+        threads=lambda: [current],
+        current_frames=lambda: {current.ident: _FakeFrame("inner")},
+    )
+
+    assert sampler.sample_once() == 0
+    assert sampler.sample_once() == 2
+
+    assert sampler._thread_cpu_seconds["MainThread"] == pytest.approx(0.3)
+    assert sampler._thread_cpu_seconds["unmapped-native-N"] == pytest.approx(0.6)
+    assert sampler._process_cpu_seconds == pytest.approx(0.9)
+    assert set(sampler._stack_cpu_seconds) == {
+        "thread_group=MainThread sample=active stack=work.py:inner:7",
+        "thread_group=unmapped-native-N sample=unmapped stack=python-unmapped",
+    }
 
 
 def test_thread_groups_and_idle_samples_are_stable_and_visible() -> None:
