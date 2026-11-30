@@ -58,7 +58,7 @@ def test_a_raised_login_fill_is_a_row_until_approved(world):
     request = fills.request_fill(THREAD, world["login"])
     [row] = _rows()
     assert row["key"] == f"approval:fill:{request['id']}" and row["renderer"] == "approval"
-    assert row["title"] == "Bookkeeper wants to fill me@example.com on example.com"
+    assert row["title"] == "On example.com, sign in as me@example.com"
     assert row["raised_at"] == request["created_at"]
     assert row["source"] == {"thread_id": THREAD, "thread_label": "Bookkeeper", "project_id": "p1",
                              "project_label": "Books", "parent_reviewed": False}
@@ -79,7 +79,7 @@ def test_a_saved_item_fill_is_listed_by_its_label(world):
     request = saved_item_fills.request_item_fill(THREAD, "member-number", SITE)
     [row] = _rows()
     assert row["key"] == f"approval:fill:{request['id']}"
-    assert row["title"] == "Bookkeeper wants to fill Member number on example.org"
+    assert row["title"] == "On example.org, fill in Member number"
     assert row["detail"]["fill_kind"] == "item" and "item-sentinel" not in repr(row)
 
 
@@ -174,7 +174,7 @@ def test_the_agent_rank_read_lists_the_row_by_key_and_title_and_carries_no_capab
     text = _read("all", rows)
     [item] = [i for i in json.loads(text)["items"] if i["kind"] == "approval"]
     assert item["key"] == f"approval:fill:{request['id']}"
-    assert item["title"] == "Bookkeeper wants to fill me@example.com on example.com"
+    assert item["title"] == "On example.com, sign in as me@example.com"
     for secret in ("decision_capability", "application_hash", "revision", "detail"):
         assert secret not in text
     assert request["application_hash"] not in text

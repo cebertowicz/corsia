@@ -28,15 +28,24 @@
 <ActivityKindPanel {notice} label="Approval">
 	{#snippet body()}
 		{#if approval}
-			<HostAccessPendingRequestDrawer
-				lease={approval} stale={false} deciding={sending}
-				rejectDisabled={sending || settled || offline || !casReady(approval)}
-				approveDisabled={sending || settled || offline}
-				notice={failure ?? (offline ? 'Answering is paused until this reconnects.' : null)}
-				onApprove={(_event, choice) => void press('approve', 'approve this request', () => decideFillPress(approval, 'approve', choice))}
-				onReject={() => void press('reject', 'reject this request', () => decideFillPress(approval, 'reject'))}
-				onRetry={() => void onActed()}
-			/>
+			<div class="in-pane">
+				<HostAccessPendingRequestDrawer
+					lease={approval} stale={false} deciding={sending}
+					rejectDisabled={sending || settled || offline || !casReady(approval)}
+					approveDisabled={sending || settled || offline}
+					notice={failure ?? (offline ? 'Answering is paused until this reconnects.' : null)}
+					onApprove={(_event, choice) => void press('approve', 'approve this request', () => decideFillPress(approval, 'approve', choice))}
+					onReject={() => void press('reject', 'reject this request', () => decideFillPress(approval, 'reject'))}
+					onRetry={() => void onActed()}
+				/>
+			</div>
 		{/if}
 	{/snippet}
 </ActivityKindPanel>
+
+<style>
+	/* The sheet's head and footer are filled bands in the chat's drawer. In a pane they sit on the pane's own surface,
+	   as the Decision pane beside it does: the same opaque colour so scrolled text still ends at the hairline, no band. */
+	.in-pane :global(.decision-head),
+	.in-pane :global(.decision-actions) { background: var(--bg-primary); }
+</style>

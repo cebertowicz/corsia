@@ -63,7 +63,7 @@ describe('a fill approval in Activity', () => {
 	it('is listed as an Approval row among the other rows, and the queue read is the person’s own app', async () => {
 		component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
 		await settle();
-		const row = rows().find((r) => r.textContent?.includes('Bookkeeper wants to fill me@example.com on example.com'))!;
+		const row = rows().find((r) => r.textContent?.includes('On example.com, sign in as me@example.com'))!;
 		expect(row.textContent).toContain('Approval');
 		expect(rows()).toHaveLength(2);
 		expect(queueHeaders[0]['X-CORSIA-Interactive-UI']).toBe('1');
@@ -72,7 +72,7 @@ describe('a fill approval in Activity', () => {
 	it('opens the chat’s approval panel, whose Approve calls the host-access endpoint and then leaves the list', async () => {
 		component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
 		await settle();
-		rows().find((r) => r.textContent?.includes('wants to fill'))!.click();
+		rows().find((r) => r.textContent?.includes('sign in as'))!.click();
 		await settle();
 		expect(pane().textContent).toContain('Sign in with a saved login');
 		expect(pane().textContent).toContain('CORSIA fills in the password on this site for the agent. The agent never sees it.');
@@ -82,7 +82,7 @@ describe('a fill approval in Activity', () => {
 		expect(posts[0].url).toContain('/api/host-access/leases/fills/fill-1/approve');
 		expect(posts[0].headers['X-CORSIA-User-Decision']).toBe('cap-1');
 		expect(posts[0].body).toMatchObject({ revision: 1, application_hash: 'hash-1', duration_seconds: 900 });
-		await vi.waitFor(() => expect(rows().some((r) => r.textContent?.includes('wants to fill'))).toBe(false));
+		await vi.waitFor(() => expect(rows().some((r) => r.textContent?.includes('sign in as'))).toBe(false));
 	});
 
 	it('Reject uses the reject endpoint, and a saved item shows its label', async () => {
@@ -91,6 +91,7 @@ describe('a fill approval in Activity', () => {
 		await settle();
 		rows()[0].click();
 		await settle();
+		expect(rows()[0].textContent).toContain('On example.com, fill in Member number');
 		expect(pane().textContent).toContain('Use a saved item');
 		expect(pane().textContent).toContain('Member number');
 		buttonNamed('Reject')!.click();

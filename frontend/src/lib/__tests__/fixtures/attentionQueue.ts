@@ -298,10 +298,9 @@ export function activityFillApproval(over: Partial<HostAccessFill> = {}): Activi
 		requested_duration_seconds: 900, duration_seconds: null, standing: false, expires_at: null,
 		created_at: '2026-11-30T17:00:00Z', updated_at: '2026-11-30T17:00:00Z', decision_capability: 'cap-1', ...over,
 	};
-	const what = detail.fill_kind === 'item' ? detail.item_label : detail.username;
 	return activityItem({
 		key: `approval:fill:${id}`, kind: 'approval', external_id: id,
-		title: `${detail.agent} wants to fill ${what} on ${detail.domain}`,
+		title: detail.fill_kind === 'item' ? `On ${detail.domain}, fill in ${detail.item_label}` : `On ${detail.domain}, sign in as ${detail.username}`,
 		source: activitySource('Bookkeeper', detail.thread_id), detail,
 	});
 }

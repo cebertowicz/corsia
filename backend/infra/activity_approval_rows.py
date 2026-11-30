@@ -12,9 +12,14 @@ from infra.activity_queue_base import clip_title
 
 
 def fill_title(fill: dict) -> str:
-    """"<agent> wants to fill <login's username or item's label> on <domain>"."""
-    what = fill['item_label'] if fill['fill_kind'] == 'item' else fill['username']
-    return clip_title(f"{fill['agent']} wants to fill {what} on {fill['domain'] or fill['site']}")
+    """The site first, so a clipped title keeps the part a lookalike cannot fake; the agent is in the row's meta line.
+
+    A login: "On <domain>, sign in as <username>". An item: "On <domain>, fill in <item label>".
+    """
+    site = fill['domain'] or fill['site']
+    if fill['fill_kind'] == 'item':
+        return clip_title(f"On {site}, fill in {fill['item_label']}")
+    return clip_title(f"On {site}, sign in as {fill['username']}")
 
 
 def approval_rows(db, user_id: str) -> list[dict]:
