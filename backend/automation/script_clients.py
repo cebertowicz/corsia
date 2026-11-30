@@ -22,6 +22,7 @@ from automation.script_tool_channel import tool_channel
 from connections import github_agent
 from connections.github_agent import AgentAccountView
 from connections.github_person import person_forwarder_credential
+from host_access.socket_peer import in_script_run
 from tools.unix_socket_policy import corsia_temp_root, corsia_temp_root_for_bind
 
 
@@ -53,11 +54,14 @@ async def _legacy_github_client(thread_id: str, run_id: str, rule_id: str | None
 
 
 @asynccontextmanager
-async def _authenticated_client(thread_id: str, view: AgentAccountView, items: RunItems | None = None):
+async def _authenticated_client(
+    thread_id: str, view: AgentAccountView, items: RunItems | None = None, *, run_id: str | None = None,
+):
     """Run-private sockets and a script-readable configuration containing no credential.
 
     ``items`` are the saved items this run may use; their sockets are entered after ``g``, so they close
-    first, and the environment naming them is yielded last. A withheld run gets neither socket.
+    first, and the environment naming them is yielded last. A withheld run gets neither socket. The
+    given-items socket answers only processes of the script run ``run_id``.
     """
     async with AsyncExitStack() as stack:
         socket_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="r", dir=corsia_temp_root())))
@@ -95,7 +99,10 @@ async def _authenticated_client(thread_id: str, view: AgentAccountView, items: R
                 await stack.enter_async_context(item_proxy(socket_dir / "s", items, github_socket=github_socket))
                 item_env[SEND_SOCKET_ENV] = str(socket_dir / "s")
             if items.given():
-                await stack.enter_async_context(given_items(socket_dir / "v", items))
+                if run_id is None:
+                    raise ScriptSandboxError("a run that is given saved items needs its run id")
+                await stack.enter_async_context(given_items(
+                    socket_dir / "v", items, peer=in_script_run(thread_id, run_id)))
                 item_env[GIVEN_SOCKET_ENV] = str(socket_dir / "v")
         yield socket_dir, tool_socket, config_dir, client_dir, item_env
 

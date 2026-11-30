@@ -5,7 +5,8 @@ tool channel (``socket_dir/"v"``, mode 0600): a request is one line of JSON, ``{
 answer is length-prefixed JSON, ``{"value": ...}`` or ``{"error": <fixed text>}``. It answers only the items this
 run's approval lists as given, and only after the fills' own check for the owner passes again; a saved login is
 never given. Each value given records one row in the fills' history, with ``site`` "script". Never an
-environment variable. Logs carry ids, fixed reasons and exception type names only.
+environment variable. Logs carry ids, fixed reasons and exception type names only. A connection from a
+process the ``peer`` check doesn't pass is closed before its request is read, with no answer and no row.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from automation.script_items import ItemsUnavailable, RunItems, check_use
+from host_access.socket_peer import PeerCheck
 from infra import saved_items
 from infra.database import write_transaction
 from infra.key_store_values import KeyStoreError
@@ -67,11 +69,19 @@ async def _serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *, 
 
 
 @asynccontextmanager
-async def given_items(path: Path, run: RunItems):
-    """Answer this run's given items until it exits."""
+async def given_items(path: Path, run: RunItems, *, peer: PeerCheck):
+    """Answer this run's given items until it exits, only to a process ``peer`` passes."""
     active: set[asyncio.Task] = set()
 
     def connected(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            allowed = peer(writer.get_extra_info("socket"))
+        except Exception:  # noqa: BLE001 - an unreadable peer is refused like any other
+            allowed = False
+        if not allowed:
+            logger.warning("given-item socket for script %s refused a process outside the run", run.script_id)
+            writer.close()
+            return
         task = asyncio.create_task(_serve(reader, writer, run=run))
         active.add(task)
         task.add_done_callback(active.discard)

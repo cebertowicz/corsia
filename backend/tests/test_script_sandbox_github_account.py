@@ -120,7 +120,7 @@ def run(monkeypatch, tmp_path):
             from contextlib import asynccontextmanager
 
             @asynccontextmanager
-            async def client(_thread_id, client_view, _items=None):
+            async def client(_thread_id, client_view, _items=None, *, run_id=None):
                 # As the real client: a forwarder only on a ready account, or with no account and a host login.
                 forwarded = client_view.ready or (client_view.absent and host_login)
                 yield tmp_path, tmp_path / "socket", tmp_path / "placeholder" if forwarded else None, tmp_path, {}
