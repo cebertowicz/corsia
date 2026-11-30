@@ -897,11 +897,11 @@ def _spawn_sleeper(*extra_arguments: str) -> subprocess.Popen:
 
 
 def test_process_discovery_redacts_arguments_and_signal_revalidates_binding() -> None:
-    from host_access import processes
+    from host_access import process_discovery, processes
 
     child = _spawn_sleeper("--token", "literal-secret")
     try:
-        discovered = processes.discover_processes(pid=child.pid, limit=1)
+        discovered = process_discovery.discover_processes(pid=child.pid, limit=1)
         assert len(discovered) == 1
         metadata = discovered[0]
         assert metadata.pid == child.pid
@@ -945,7 +945,8 @@ def test_process_signal_structurally_rejects_control_plane_pids(pid) -> None:
 
 
 def test_process_discovery_structurally_rejects_pid_one_and_backend_pid() -> None:
-    from host_access.processes import ProcessBindingError, discover_processes
+    from host_access.process_discovery import discover_processes
+    from host_access.processes import ProcessBindingError
 
     with pytest.raises(ProcessBindingError, match="protected"):
         discover_processes(pid=1)
@@ -954,7 +955,8 @@ def test_process_discovery_structurally_rejects_pid_one_and_backend_pid() -> Non
 
 
 def test_identity_bound_backend_descendant_can_be_signaled() -> None:
-    from host_access.processes import discover_processes, signal_bound_process
+    from host_access.process_discovery import discover_processes
+    from host_access.processes import signal_bound_process
 
     child = _spawn_sleeper()
     try:
@@ -977,7 +979,7 @@ _SAVED = "Fake-saved-value-7d1c40"  # gitleaks:allow - a test value
 
 def test_process_discovery_blanks_every_saved_value_and_reads_them_once(monkeypatch) -> None:
     """A command holding a saved value in its argv doesn't show it, and a query can't find a process by it."""
-    from host_access import browser_output_blanking, processes
+    from host_access import browser_output_blanking, process_discovery
 
     reads: list[int] = []
 
@@ -988,15 +990,15 @@ def test_process_discovery_blanks_every_saved_value_and_reads_them_once(monkeypa
     monkeypatch.setattr(browser_output_blanking, "saved_values", saved_values)
     child = _spawn_sleeper("--note", _SAVED, f"--label={_SAVED}")
     try:
-        metadata = processes.discover_processes(pid=child.pid, limit=1)[0]
+        metadata = process_discovery.discover_processes(pid=child.pid, limit=1)[0]
         rendered = " ".join(metadata.arguments)
         assert _SAVED not in rendered
         assert metadata.arguments[-2:] == (browser_output_blanking.BLANK, f"--label={browser_output_blanking.BLANK}")
         assert reads == [1]
         reads.clear()
-        assert processes.discover_processes(query=_SAVED, limit=50) == ()
+        assert process_discovery.discover_processes(query=_SAVED, limit=50) == ()
         assert reads == [1]
-        found = processes.discover_processes(query=f"--label={browser_output_blanking.BLANK}", limit=50)
+        found = process_discovery.discover_processes(query=f"--label={browser_output_blanking.BLANK}", limit=50)
         assert child.pid in {entry.pid for entry in found}
         assert all(_SAVED not in " ".join(entry.arguments) for entry in found)
     finally:
@@ -1005,7 +1007,7 @@ def test_process_discovery_blanks_every_saved_value_and_reads_them_once(monkeypa
 
 
 def test_process_discovery_empties_arguments_when_saved_values_cant_be_read(monkeypatch) -> None:
-    from host_access import browser_output_blanking, processes
+    from host_access import browser_output_blanking, process_discovery
 
     def unreadable():
         raise RuntimeError(_SAVED)
@@ -1013,10 +1015,10 @@ def test_process_discovery_empties_arguments_when_saved_values_cant_be_read(monk
     monkeypatch.setattr(browser_output_blanking, "saved_values", unreadable)
     child = _spawn_sleeper("--note", _SAVED)
     try:
-        metadata = processes.discover_processes(pid=child.pid, limit=1)[0]
+        metadata = process_discovery.discover_processes(pid=child.pid, limit=1)[0]
         assert metadata.pid == child.pid and metadata.arguments == ()
         assert metadata.name and metadata.executable_fingerprint
-        assert processes.discover_processes(query=_SAVED, limit=50) == ()
+        assert process_discovery.discover_processes(query=_SAVED, limit=50) == ()
     finally:
         child.kill()
         child.wait(timeout=3)
