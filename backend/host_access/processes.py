@@ -35,6 +35,7 @@ from host_access.foreground_log import write_foreground_log
 from host_access.managed_runtime import read_log_tail
 from host_access.process_launch import (
     bind_process_launch,
+    check_spawn_request,
     close_fd,
     gated_launch_spec,
     prepare_spawn,
@@ -615,12 +616,8 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             argv, cwd=cwd, cwd_fd=cwd_fd, cleanup_paths=cleanup_paths,
             error_type=ProcessOwnerError,
         )
-        if not thread_id or not turn_id:
-            raise ProcessOwnerError("owned process requires exact session and turn")
-        if timeout_seconds <= 0:
-            raise ProcessOwnerError("owned process timeout is invalid")
-        if long_running and (not background or not (description or "").strip()):
-            raise ProcessOwnerError("a long-running process is background and described")
+        check_spawn_request(thread_id=thread_id, turn_id=turn_id, timeout_seconds=timeout_seconds, background=background,
+                            long_running=long_running, description=description, error_type=ProcessOwnerError)
         if background and self._transition_callback is None:
             raise ProcessOwnerError(
                 "durable background process persistence is unavailable"
