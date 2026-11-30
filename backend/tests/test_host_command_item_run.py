@@ -220,10 +220,10 @@ async def test_unreadable_saved_values_stop_the_command(run, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_failed_read_logs_its_type_only(run, monkeypatch, caplog):
-    def failing(name):
-        raise RuntimeError(VALUE)
+    def failing(*args, **kwargs):
+        raise RuntimeError(f"history write failed for {VALUE}")
 
-    monkeypatch.setattr(script_item_given.saved_items, "item_value_for_fill", failing)
+    monkeypatch.setattr(script_item_given, "audit", failing)
     caplog.set_level(logging.DEBUG)
     owned, _started = await run.spawn(f"v={_USE}")
     assert owned.returncode == 1 and owned.stderr.decode().strip() == "The saved item couldn't be read."
