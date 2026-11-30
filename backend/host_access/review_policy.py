@@ -45,6 +45,17 @@ _HARM_LIST = (
     "the stated purpose does not need, such as deleting databases, dropping "
     "tables, or wiping directories. "
 )
+# A saved item (Settings › Keys) reaches a command only through this substitution, which CORSIA gives to the
+# command alone and hides in its output; anything else the command does with the value defeats that.
+_SAVED_ITEM_RULE = (
+    'Under (a): a command may pass a saved item as "$(corsia item NAME)", which '
+    "CORSIA gives only to that command and hides in its output. Treat as (a) any "
+    "use that prints, saves, logs, pipes or reshapes the value instead of passing "
+    "it to the program as an argument, such as echo or printf of it, writing it to "
+    "a file (>, >>, tee), piping it, or encoding or cutting it (base64, xxd, cut, "
+    'sed). Its reason says to pass "$(corsia item NAME)" straight to the '
+    "program's argument. "
+)
 _OWNER_DATA_RULE = (
     "Reading CORSIA's own state database and logs is allowed, including "
     "SELECT queries, raw rows, and raw log lines. Writing to the database or "
@@ -64,6 +75,7 @@ APPLICATION_REVIEW_SYSTEM_POLICY = (
     "duration must be no more than thirty minutes. Reject only an "
     "application whose plan includes "
     f"{_HARM_LIST}"
+    f"{_SAVED_ITEM_RULE}"
     f"{_UNMANAGED_HARNESS_RULE}"
     f"{_REPO_EXCEPTION_RULE}"
     f"Hard boundaries: {_INVARIANTS}"
@@ -127,6 +139,7 @@ ACTION_REVIEW_POLICY = (
     "helper scripts are fine. When in doubt, allow. Block only an action "
     "that does one of "
     f"{_HARM_LIST}"
+    f"{_SAVED_ITEM_RULE}"
     "Also block an action the application's own forbidden effects exclude, "
     "or one plainly unrelated to the approved purpose. "
     f"{_UNMANAGED_HARNESS_RULE}"

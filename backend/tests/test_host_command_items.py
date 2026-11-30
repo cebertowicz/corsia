@@ -273,6 +273,16 @@ def test_the_reviewer_sees_the_items_only_when_the_lease_names_any(world):
     db.close()
 
 
+def test_both_reviewers_refuse_a_value_printed_saved_or_reshaped_and_name_the_fix():
+    from host_access.review_policy import ACTION_REVIEW_POLICY, APPLICATION_REVIEW_SYSTEM_POLICY
+
+    for policy in (ACTION_REVIEW_POLICY, APPLICATION_REVIEW_SYSTEM_POLICY):
+        assert "prints, saves, logs, pipes or reshapes the value" in policy
+        for example in ("echo", "tee", "base64", "xxd"):
+            assert example in policy
+        assert 'Its reason says to pass "$(corsia item NAME)" straight to the program\'s argument.' in policy
+
+
 # --- The gate -----------------------------------------------------------------------------------------------
 
 

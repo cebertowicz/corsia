@@ -207,3 +207,13 @@ async def test_a_failed_read_logs_its_type_only(run, monkeypatch, caplog):
     owned, _started = await run.spawn(f"v={_USE}")
     assert owned.returncode == 1 and owned.stderr.decode().strip() == "The saved item couldn't be read."
     assert "RuntimeError" in caplog.text and "lease-1" in caplog.text and VALUE not in caplog.text
+
+
+def test_a_saved_login_is_never_given_to_a_command(world):  # noqa: F811 - the imported fixture
+    from automation.script_items import ItemUse, RunItems
+
+    login = RunItems(owner=OWNER, script_id=None, uses=(ItemUse(None, "login-1", "Bank", None),),
+                     lease_id="lease-1", lease_revision=3)
+    assert script_item_given._give(login, None) == {"error": _S5}
+    assert script_item_given._give(login, "login-1") == {"error": _S5}
+    assert _audit_rows() == []
