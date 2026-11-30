@@ -148,3 +148,33 @@ def test_the_queue_route_carries_the_decision_capability_only_for_the_persons_ap
     assert done.status_code == 200, done.text
     after = client.get("/api/attention/queue?view=activity", headers={INTERACTIVE_UI_HEADER: "1"}).json()
     assert after["items"] == [] and after["count"] == 0
+
+
+def test_a_live_timed_grant_that_was_approved_is_not_a_row(world):
+    request = fills.request_fill(THREAD, world["login"])
+    assert len(_rows()) == 1
+    _decide("approve", request, duration_seconds=600)
+    live = [item for item in fills.listed(PERSON, None) if item["id"] == request["id"]]
+    assert live and live[0]["state"] != "awaiting_user"  # the grant is still running
+    assert _rows() == []
+
+
+def test_the_agent_rank_read_lists_the_row_by_key_and_title_and_carries_no_capability(world):
+    import json
+
+    from api.attention import activity_queue
+    from tools.attention_rank import _read
+
+    request = fills.request_fill(THREAD, world["login"])
+    db = get_db()
+    try:
+        rows, _, _ = activity_queue(db, PERSON, project_id=None, view="activity")
+    finally:
+        db.close()
+    text = _read("all", rows)
+    [item] = [i for i in json.loads(text)["items"] if i["kind"] == "approval"]
+    assert item["key"] == f"approval:fill:{request['id']}"
+    assert item["title"] == "Bookkeeper wants to fill me@example.com on example.com"
+    for secret in ("decision_capability", "application_hash", "revision", "detail"):
+        assert secret not in text
+    assert request["application_hash"] not in text
