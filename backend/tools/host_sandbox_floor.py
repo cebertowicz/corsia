@@ -48,3 +48,21 @@ def hard_floor_rules(credential_roots: Iterable[Path], home: Path, sandbox_text:
     paths = [f'(deny file-read* file-write* (subpath "{sandbox_text(path)}"))' for path in roots]
     pins = [f'(deny file-write* (literal "{sandbox_text(path)}"))' for path in credential_ancestor_pins(roots, home)]
     return "\n".join([*paths, *pins, sandbox_rules()])
+
+
+#: A command can manage its own subprocesses, but cannot inspect or control the
+#: backend or another thread's jail. Seatbelt's ``process-info*`` does not
+#: mediate every route to another process: ``sysctl`` with ``KERN_PROCARGS2``
+#: answers any pid's own argv plus environment, so that name is denied too.
+PROCESS_INSPECTION_RULES = "\n".join(
+    (
+        "(deny process-info*)",
+        "(deny signal)",
+        "(deny mach-priv-task-port)",
+        "(allow process-info* (target same-sandbox))",
+        "(allow signal (target same-sandbox))",
+        "(allow mach-priv-task-port (target same-sandbox))",
+        '(deny sysctl-read (sysctl-name "kern.procargs"))',
+        '(deny sysctl-read (sysctl-name "kern.procargs2"))',
+    )
+)
