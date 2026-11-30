@@ -984,7 +984,7 @@ async def request_reviewed_lease(
             try:
                 review_auto_approve = (
                     await run_in_db(get_host_access_auto_approve)
-                    and not lease["requested_policy_exceptions"]
+                    and not (lease["requested_policy_exceptions"] or lease["saved_items"])
                 )
                 target = await reviewer_target.resolve_reviewer_target(requester_thread_id=thread_id)
                 review = await _invoke_application_review(
