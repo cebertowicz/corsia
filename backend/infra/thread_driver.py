@@ -27,6 +27,7 @@ from infra.thread_input_types import ClaimedBatch, HeldAdmission, TurnAdmission
 from infra.terminal_usage_limits import Recorded, TerminalLimits, Unrecorded, settle_terminal_limits
 from infra.thread_inputs import fail_claimable_prefix, is_fenced, start_idle_turn
 from infra.turn_usage_receipts import project_thread_usage_before_turn_deletion
+from subagents.turn_account_error import schedule_turn_login_check
 
 log = logging.getLogger(__name__)
 
@@ -242,6 +243,7 @@ def finish_turn(
             fail_closed=limits.fail_closed, lift_account=lift_account,
         )
         notice = admission_failure_hook(connection, thread_id, turn_id) if admission_failure_hook else ((), False)
+    schedule_turn_login_check(turn_id, outcome)  # an error asks its account for one login check
     _end_turn_process_state(turn_id, outcome)
     wakes = tuple(dict.fromkeys(((parent,) if parent is not None else ()) + line_wakes))
     return TerminalSettlement(

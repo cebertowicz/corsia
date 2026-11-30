@@ -1166,7 +1166,7 @@ async def test_indeterminate_claude_recheck_keeps_limit_and_marks_failed(monkeyp
     (_usage_response({"rate_limits_available": True, "rate_limits": {"five_hour": {"utilization": 1}}}), "", "pass"),
     (_usage_response({"rate_limits_available": True, "rate_limits": {"five_hour": {"utilization": 100}}}), "", "pass"),
     (_usage_response({"rate_limits_available": True, "rate_limits": {}}), "", "fail"),
-    (None, "", "fail"),
+    (None, "", "error"),  # no reply frame: the vendor was not heard from, so there is no verdict
     (None, "bad", "error"),
     (None, "timeout", "error"),
 ], ids=("allowed", "limited", "unknown-usage", "no-answer", "cli-failed", "cli-timeout"))
@@ -1300,6 +1300,9 @@ async def test_a_new_login_during_the_prior_logins_read_is_read_when_it_ends(mon
             await release.wait()
         return {"verdict": "allowed"}
     monkeypatch.setattr(checks, "_check_claude", read)
+    async def settled(*_args, **_kwargs):  # the logins here are labels, not stored receipts: this test is about scheduling
+        return None
+    monkeypatch.setattr(checks, "_settle_check", settled)
     monkeypatch.setattr("infra.state.ws.notify_models_changed", lambda: None)
     submitted = []
     monkeypatch.setattr(app_loop, "submit", lambda coro: submitted.append(asyncio.ensure_future(coro)))

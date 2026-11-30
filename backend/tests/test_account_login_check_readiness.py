@@ -1,0 +1,486 @@
+"""Ready means ready: an account's login is ready only while its last check succeeded (#3566).
+
+Steve's rule, one rule, no edge cases: a failed or unknown check, or a Turn that ended in
+error, takes an account out of ready, out of selection and out of rollover destinations
+until a check passes. Nothing here reads an error string. The readiness evaluator, the
+catalog projection, the recheck scheduler, the Turn terminal and rollover are the real
+owners; only the vendor's control process, the binary lookup and the clock are substituted.
+"""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from connections import account_moves, account_rollover, harness_usage
+from connections.account_evidence import (
+    check_verdict, discovery_record, mark_check, mark_discovery, readiness_reason,
+)
+from connections.account_holds import model_account_hold, refresh_account_holds
+from connections.account_policy import select_account
+from connections.account_receipts import capture_receipt
+from connections.vendor_accounts import get_account
+from test_provider_sources import _err, _ok, _stream
+from vendor_account_fixtures import (  # noqa: F401
+    MODEL, THREAD, _accept, _ready, _row, _start, accounts, claude, receipt_of, set_legacy_policy,
+)
+
+pytestmark = pytest.mark.real_harness_cli
+
+RESET = "2099-01-01T00:00:00+00:00"
+UNVERIFIED = "account_login_unverified"
+CATALOG_ROW = {"id": "codex/test", "litellm_model": "codex/test", "connection": "codex",
+               "status": "ready", "context_window": 999, "capabilities": {},
+               "resolved_identity": "synthetic"}
+
+
+def _stored_check(db, account_id) -> dict | None:
+    """The account's stored login-check evidence, exactly as its evidence record holds it."""
+    return discovery_record(get_account(account_id, db=db)).get("check")
+
+
+def _mark_ready(db, provider, account_id):
+    receipt = capture_receipt(provider, account_id=account_id, db=db)
+    assert mark_discovery(account_id, receipt=receipt, status="ready",
+                          models={MODEL: {"available": True, "resolved_identity": "test-1"}}, db=db)
+    db.commit()
+    return receipt
+
+
+def _bound(claude):
+    """The Claude thread's own account: signed in, ready discovery, never checked.
+
+    The thread is already bound to it, so no test has to rebind while a Turn runs."""
+    db = claude.db
+    refresh_account_holds(claude.first, db=db)
+    db.commit()
+    return claude.first
+
+
+def _catalog_entry(db, thread_id, account_id, model=MODEL, provider="claude-code"):
+    from llm.account_catalog import project_accounts
+
+    row = dict(CATALOG_ROW, id=model, litellm_model=model, connection=provider)
+    entries = project_accounts([row], thread_id=thread_id, db=db)[0]["runs_on"]
+    return next(item for item in entries if item["account_id"] == account_id)
+
+
+async def _clean_flight(monkeypatch):
+    """No earlier test's single flight or throttle reaches this one, and none of this one's outlives it."""
+    from connections import harness_usage_check as checks
+
+    monkeypatch.setattr(checks, "_CHECKS", {})
+    monkeypatch.setattr(checks, "_LAST_STARTED", {})
+    monkeypatch.setattr(checks, "_NEW_LOGIN_PENDING", set())
+
+
+# ------------------------------------------------------------------- readiness evidence
+
+
+async def test_an_account_this_build_never_checked_reads_ready_and_is_asked(claude):
+    """Update safety: a signed-in account with no stored check keeps its old answer.
+
+    Every account signed in before this change, and every fresh sign-in, has no check on
+    record. It must read ready, hold nothing and say nothing, so agents on a working
+    account keep running across the update; the account is asked, not judged.
+    """
+    from connections.harness_usage_check import limited_accounts
+
+    db, subject = claude.db, _bound(claude)
+    account = get_account(claude.first, db=db)
+
+    assert _stored_check(db, subject) is None
+    assert check_verdict(account) is None
+    assert readiness_reason(account, model=MODEL) is None
+    assert model_account_hold(THREAD, MODEL, db=db) is None
+    assert db.execute("SELECT COUNT(*) FROM thread_vendor_account_holds").fetchone()[0] == 0
+    entry = _catalog_entry(db, THREAD, subject)
+    assert (entry["status"], entry["status_reason"], entry["selected"]) == ("ready", None, True)
+
+    _accept(db, "first-input")
+    refresh_account_holds(subject, db=db)
+    assert _row(db, "first-input")["delivery_error"] is None
+    # The first read after the update asks it, and a process's first check is never throttled.
+    assert ("claude-code", subject) in limited_accounts(db=db)
+
+
+async def test_a_failed_login_check_takes_the_account_out_of_ready_until_one_passes(claude):
+    """One failed check for the current login: not ready, not selected, held with the old notice."""
+    db, subject = claude.db, _bound(claude)
+    receipt = receipt_of("claude-code", subject, db=db)
+
+    assert mark_check(subject, receipt, ok=False, db=db)
+    db.commit()
+    refresh_account_holds(subject, db=db)
+    db.commit()
+
+    assert check_verdict(get_account(subject, db=db)) is False
+    assert readiness_reason(get_account(subject, db=db), model=MODEL) == UNVERIFIED
+    entry = _catalog_entry(db, THREAD, subject)
+    assert (entry["status"], entry["status_reason"]) == ("unavailable", UNVERIFIED)
+    assert model_account_hold(THREAD, MODEL, db=db) == UNVERIFIED
+    assert [tuple(row) for row in db.execute(
+        "SELECT provider,account_id,reason FROM thread_vendor_account_holds")] == [
+        ("claude-code", subject, UNVERIFIED)]
+
+    # The same read answering again is the only thing that clears it: no clearing code.
+    assert mark_check(subject, receipt, ok=True, db=db)
+    db.commit()
+    refresh_account_holds(subject, db=db)
+    db.commit()
+    assert check_verdict(get_account(subject, db=db)) is True
+    assert readiness_reason(get_account(subject, db=db), model=MODEL) is None
+    assert model_account_hold(THREAD, MODEL, db=db) is None
+
+
+async def test_a_new_sign_in_clears_a_failed_check(claude):
+    """A new login is a new receipt, so the old failure fences itself out."""
+    from connections.account_evidence import change_login
+
+    db, subject = claude.db, _bound(claude)
+    receipt = receipt_of("claude-code", subject, db=db)
+    assert mark_check(subject, receipt, ok=False, db=db)
+    db.commit()
+    assert readiness_reason(get_account(subject, db=db), model=MODEL) == UNVERIFIED
+
+    account = get_account(subject, db=db)
+    change_login(account, revision=account["revision"] + 1, db=db)
+    db.commit()
+    # The record stays for the login that failed and stops being evidence for this one.
+    assert _stored_check(db, subject)["ok"] is False
+    assert check_verdict(get_account(subject, db=db)) is None
+    _mark_ready(db, "claude-code", subject)
+    assert readiness_reason(get_account(subject, db=db), model=MODEL) is None
+    assert _catalog_entry(db, THREAD, subject)["status"] == "ready"
+
+
+# -------------------------------------------------------------- the real recheck (`_check`)
+
+
+async def _recheck(claude, monkeypatch, outcome):
+    """One canonical control read, with only the vendor's control process and binary faked."""
+    from connections import claude_discovery
+    from connections import harness_usage_check as checks
+
+    async def control(_binary, _frames, **_kwargs):
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    async def binary(_provider):
+        return "/synthetic/claude"
+
+    monkeypatch.setattr(claude_discovery, "run_claude_control", control)
+    monkeypatch.setattr(checks, "_binary_for", binary)
+    await _clean_flight(monkeypatch)
+    await checks._check("claude-code", claude.first)
+
+
+@pytest.mark.parametrize("prior", ["none", "passed", "failed"])
+@pytest.mark.parametrize("outcome", [
+    RuntimeError("Claude Code list_models timed out"),
+    RuntimeError("Claude Code list_models failed: exited 1"),
+    b"",
+], ids=("raised", "nonzero-exit", "no-reply"))
+async def test_a_check_that_cannot_finish_never_records_a_pass(claude, monkeypatch, prior, outcome):
+    """An unfinished check proves nothing: the stored verdict is unchanged, never ok.
+
+    Under host load a control read can time out or fail outright. That must never invent a
+    pass and must never turn "we could not look" into a stored verdict, so the account keeps
+    the answer it had — unready where a check had failed, ready where none had run — and is
+    asked again.
+    """
+    from connections import harness_usage_check as checks
+
+    db, subject = claude.db, _bound(claude)
+    receipt = receipt_of("claude-code", subject, db=db)
+    if prior != "none":
+        assert mark_check(subject, receipt, ok=prior == "passed", db=db)
+    db.commit()
+    before = _stored_check(db, subject)
+    ready_before = readiness_reason(get_account(subject, db=db), model=MODEL)
+
+    await _recheck(claude, monkeypatch, outcome)
+
+    assert _stored_check(db, subject) == before
+    assert readiness_reason(get_account(subject, db=db), model=MODEL) == ready_before
+    # What the account did learn is kept as the unknown it is, never as a verdict.
+    usage = harness_usage.stored_usage(provider="claude-code", account_id=subject, db=db)
+    assert usage["last_check"]["outcome"] == "unknown"
+    # An account with no verdict, or a failed one, is asked again; one that passed is left alone.
+    assert (("claude-code", subject) in checks.limited_accounts(db=db)) == (prior != "passed")
+
+
+async def test_the_whole_recheck_call_failing_records_no_verdict(claude, monkeypatch):
+    """When the recheck cannot even capture its login, no verdict of any kind is stored."""
+    from connections import harness_usage_check as checks
+
+    db, subject = claude.db, _bound(claude)
+    receipt = receipt_of("claude-code", subject, db=db)
+    assert mark_check(subject, receipt, ok=True, db=db)
+    db.commit()
+    before = _stored_check(db, subject)
+
+    def cannot_capture(_provider, _account_id, **_kwargs):
+        raise OSError("control process could not be started")
+
+    monkeypatch.setattr(checks, "_capture", cannot_capture)
+    await _clean_flight(monkeypatch)
+    await checks._check("claude-code", subject)
+
+    assert _stored_check(db, subject) == before
+    assert check_verdict(get_account(subject, db=db)) is True
+    assert readiness_reason(get_account(subject, db=db), model=MODEL) is None
+
+
+async def test_a_completed_read_that_does_not_answer_clears_ready(claude, monkeypatch):
+    """An unknown read proves nothing: the login stops being ready until a check passes."""
+    db, subject = claude.db, _bound(claude)
+    receipt = receipt_of("claude-code", subject, db=db)
+    assert mark_check(subject, receipt, ok=True, db=db)
+    db.commit()
+
+    await _recheck(claude, monkeypatch, _stream(_err("corsia-usage", "usage unavailable")))
+
+    assert _stored_check(db, subject)["ok"] is False
+    assert readiness_reason(get_account(subject, db=db), model=MODEL) == UNVERIFIED
+    assert _catalog_entry(db, THREAD, subject)["status"] == "unavailable"
+
+    # A limit is not an unverified login: the same read answering "limited" proves the login.
+    await _recheck(claude, monkeypatch, _stream(_ok("corsia-usage", {
+        "rate_limits_available": True, "rate_limits": {"five_hour": {"utilization": 100, "resets_at": RESET}},
+    })))
+    assert _stored_check(db, subject)["ok"] is True
+    assert readiness_reason(get_account(subject, db=db), model=MODEL) is None
+
+
+# ----------------------------------------------------------------- selection and moves
+
+
+def _unverified_pair(fixture, monkeypatch, *, rollover=True):
+    """A codex scope whose first account's login check failed and whose second is allowed."""
+    db, _default, first, second = fixture
+    for account in (first, second):
+        _ready(db, account)
+    set_legacy_policy("destination-project", "codex", allowlist=[first["id"], second["id"]],
+                      default_account_id=first["id"], switch_on_limit=rollover, db=db)
+    select_account("destination", "codex", db=db)
+    harness_usage.record_allowed(provider="codex", receipt=receipt_of("codex", second["id"], db=db),
+                                 source="discovery", db=db)
+    assert mark_check(first["id"], receipt_of("codex", first["id"], db=db), ok=False, db=db)
+    db.commit()
+    published = []
+    monkeypatch.setattr(account_moves, "_publish", published.append)
+    return db, first, second, published
+
+
+def _move(db):
+    from infra.thread_inputs import _claimable_prefix
+
+    prefix = _claimable_prefix(db, "destination", movable=True)
+    if prefix is None:
+        return None
+    return account_rollover.commit_rollover(
+        account_rollover.plan_rollover("destination", eligible_rows=prefix[2], db=db), db=db)
+
+
+async def test_an_unverified_account_is_never_a_rolled_onto_destination(accounts, monkeypatch):
+    """A failed login check keeps an account out of the destination scan, usage allowed or not."""
+    from llm.model_status import harness_base_row
+
+    db, first, second, _published = _unverified_pair(accounts, monkeypatch)
+    base = harness_base_row("codex/test", db=db)
+    probes = []
+    monkeypatch.setattr("connections.harness_usage_check.schedule_account_check", probes.append)
+
+    # The unverified account is the source: the ready one along the order is the destination.
+    assert account_rollover.rollover_destination("codex", first["id"], base, "destination-project", db=db) \
+        == second["id"]
+    # Turned round: the unverified account is the only candidate, and is not chosen or probed.
+    harness_usage.record_limited(provider="codex", receipt=receipt_of("codex", second["id"], db=db),
+                                 reason="five_hour_limit", resets_at=RESET, source="discovery", db=db)
+    db.commit()
+    assert account_rollover.rollover_destination("codex", second["id"], base, "destination-project", db=db) is None
+    assert probes == []
+    assert _catalog_entry(db, "destination", first["id"], model="codex/test", provider="codex")["status"] \
+        == "unavailable"
+
+
+async def test_a_thread_on_an_unverified_account_moves_when_rollover_is_on(accounts, monkeypatch):
+    """Rollover on: the person's queued input moves to a ready account of the same provider."""
+    db, first, second, published = _unverified_pair(accounts, monkeypatch)
+    _accept(db, "m")
+
+    batch = _start(db, "first")  # the real claim: it plans and commits the move, then claims the Turn
+
+    assert batch is not None
+    assert db.execute("SELECT account_id FROM thread_vendor_accounts WHERE thread_id='destination'"
+                      " AND provider='codex'").fetchone()[0] == second["id"]
+    # The move line is the one CORSIA already writes; no new copy for a failed login.
+    line = db.execute("SELECT content,metadata FROM messages WHERE thread_id='destination'"
+                      " AND metadata LIKE '%account_switch%'").fetchone()
+    assert line["content"].startswith("Moved to ")
+    assert UNVERIFIED in line["metadata"]
+    assert published and published[-1]["changed"] is True
+    assert published[-1]["account_id"] == second["id"]
+    assert model_account_hold("destination", "codex/test", db=db) is None
+
+
+async def test_a_thread_holds_with_the_existing_notice_when_rollover_is_off(accounts, monkeypatch):
+    """Rollover off: the input stays on its account and the person is told once, in old words."""
+    db, first, _second, _published = _unverified_pair(accounts, monkeypatch, rollover=False)
+    _accept(db, "m")
+
+    assert _move(db) is None
+    assert _start(db, "first") is None
+    held = _row(db, "m")
+    assert (held["delivery_state"], held["write_outcome"], held["delivery_error"]) == (
+        "queued", "proved_no_write", UNVERIFIED)
+    assert db.execute("SELECT account_id FROM thread_vendor_accounts WHERE thread_id='destination'"
+                      " AND provider='codex'").fetchone()[0] == first["id"]
+    assert db.execute("SELECT COUNT(*) FROM messages WHERE thread_id='destination'"
+                      " AND metadata LIKE '%account_switch%'").fetchone()[0] == 0
+
+
+# --------------------------------------------------------------------- recovery rechecks
+
+
+async def test_the_picker_and_the_release_sweep_both_recheck_it(claude):
+    """Recovery reuses the existing sweeps and their throttle: no new timer, poller or setting."""
+    from connections.harness_usage_check import limited_accounts
+
+    db, subject = claude.db, _bound(claude)
+    receipt = receipt_of("claude-code", subject, db=db)
+    others = [item for item in limited_accounts(db=db) if item[1] != subject]
+    del others  # only this account's membership matters here
+
+    # No check on record: the picker-open recheck asks it; the no-reset sweep leaves it.
+    assert ("claude-code", subject) in limited_accounts(db=db)
+    assert ("claude-code", subject) not in limited_accounts(no_reset_only=True, db=db)
+
+    # A failed check: both lists carry it, so the existing throttle rechecks it until it passes.
+    assert mark_check(subject, receipt, ok=False, db=db)
+    db.commit()
+    assert ("claude-code", subject) in limited_accounts(db=db)
+    assert ("claude-code", subject) in limited_accounts(no_reset_only=True, db=db)
+
+    # A passing check with nothing limited: it leaves both lists again.
+    harness_usage.record_allowed(provider="claude-code", receipt=receipt, source="discovery", db=db)
+    db.commit()
+    assert mark_check(subject, receipt, ok=True, db=db)
+    db.commit()
+    assert ("claude-code", subject) not in limited_accounts(db=db)
+    assert ("claude-code", subject) not in limited_accounts(no_reset_only=True, db=db)
+
+
+async def test_a_process_asks_an_account_once_and_the_next_ask_waits_the_throttle(claude, monkeypatch):
+    """The scheduling owner is the single flight plus the five-minute throttle."""
+    from connections import harness_usage_check as checks
+
+    started = []
+
+    async def counted(_provider, account_id):
+        started.append(account_id)
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(checks, "_check", counted)
+    await _clean_flight(monkeypatch)
+    checks._schedule("claude-code", claude.first)
+    assert checks.is_checking(claude.first)  # the first check in a process is never throttled
+    checks._schedule("claude-code", claude.first)
+    await asyncio.sleep(0.05)
+    assert started == [claude.first]
+
+    checks._CHECKS.clear()
+    checks._schedule("claude-code", claude.first)  # still inside the throttle window
+    await asyncio.sleep(0.05)
+    assert started == [claude.first]
+
+
+# ------------------------------------------------------------- a Turn error asks a check
+
+
+def _turns_on_one_account(db, account_id, count):
+    """N real claims, each a running Turn of the model on one account."""
+    turns = []
+    for index in range(count):
+        thread = f"burst-{index}"
+        db.execute("INSERT INTO threads(id,user_id,model,project_id,created_at,updated_at) "
+                   "VALUES (?,'user',?,'destination-project','t','t')", (thread, MODEL))
+        db.commit()
+        select_account(thread, "claude-code", account_id=account_id, db=db)
+        from infra.input_admission import accept_thread_input
+
+        accept_thread_input(thread, role="user", content=f"ask-{index}", intent="apply_now",
+                            message_id=f"ask-{index}", db=db)
+        from infra.thread_inputs import start_idle_turn
+
+        batch = start_idle_turn(thread, turn_id=f"burst-turn-{index}", boot_epoch="test",
+                                started_at="t", db=db)
+        assert batch is not None
+        turns.append(f"burst-turn-{index}")
+    db.commit()
+    return turns
+
+
+async def _counting_reads(monkeypatch):
+    """Replace only the control read; the scheduler and the Turn terminal stay real."""
+    from connections import harness_usage_check as checks
+    from infra import app_loop
+
+    reads = []
+
+    async def counted(_provider, account_id):
+        reads.append((_provider, account_id))
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(checks, "_check", counted)
+    await _clean_flight(monkeypatch)
+    monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())
+    return reads
+
+
+async def test_every_thread_in_an_error_burst_asks_one_check_for_its_account(claude, monkeypatch):
+    """One vendor check per account per error burst, never one per thread."""
+    from infra.thread_driver import finish_turn
+
+    reads = await _counting_reads(monkeypatch)
+    turns = _turns_on_one_account(claude.db, claude.first, 4)
+
+    for turn in turns:
+        finish_turn(turn, outcome="error", error="the model refused the input", ended_at="t",
+                    successor_turn_id=f"successor-{turn}", boot_epoch="test", db=claude.db)
+    await asyncio.sleep(0.1)
+
+    assert reads == [("claude-code", claude.first)]
+
+
+async def test_a_turn_the_person_stopped_asks_no_check(claude, monkeypatch):
+    from infra.thread_driver import finish_turn
+
+    reads = await _counting_reads(monkeypatch)
+    turn = _turns_on_one_account(claude.db, claude.first, 1)[0]
+
+    finish_turn(turn, outcome="cancelled", ended_at="t", successor_turn_id="successor",
+                boot_epoch="test", db=claude.db)
+    await asyncio.sleep(0.1)
+
+    assert reads == []
+
+
+async def test_no_error_text_has_to_match_for_the_account_to_be_asked(claude, monkeypatch):
+    """No error-string list: any Turn error asks, whatever its text says."""
+    from connections.auth_failure import auth_failure_kind
+    from infra.thread_driver import finish_turn
+
+    detail = "this login reached its time limit and cannot be renewed"
+    assert auth_failure_kind("claude-code", detail) is None  # the old exact-text gate misses this
+    reads = await _counting_reads(monkeypatch)
+    turns = _turns_on_one_account(claude.db, claude.first, 2)
+
+    for index, turn in enumerate(turns):
+        finish_turn(turn, outcome="error", error=f"an unrelated failure {index}", ended_at="t",
+                    successor_turn_id=f"successor-{index}", boot_epoch="test", db=claude.db)
+    await asyncio.sleep(0.1)
+
+    assert reads == [("claude-code", claude.first)]
