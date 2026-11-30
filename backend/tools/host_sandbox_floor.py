@@ -53,7 +53,9 @@ def hard_floor_rules(credential_roots: Iterable[Path], home: Path, sandbox_text:
 #: A command can manage its own subprocesses, but cannot inspect or control the
 #: backend or another thread's jail. Seatbelt's ``process-info*`` does not
 #: mediate every route to another process: ``sysctl`` with ``KERN_PROCARGS2``
-#: answers any pid's own argv plus environment, so that name is denied too.
+#: answers any pid's own argv plus environment. A ``sysctl-read`` filter takes a
+#: name, not a target, so this refuses every pid - the caller's own children
+#: included - and the prefix carries the trailing pid component the hook sees.
 PROCESS_INSPECTION_RULES = "\n".join(
     (
         "(deny process-info*)",
@@ -62,7 +64,6 @@ PROCESS_INSPECTION_RULES = "\n".join(
         "(allow process-info* (target same-sandbox))",
         "(allow signal (target same-sandbox))",
         "(allow mach-priv-task-port (target same-sandbox))",
-        '(deny sysctl-read (sysctl-name "kern.procargs"))',
-        '(deny sysctl-read (sysctl-name "kern.procargs2"))',
+        '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
     )
 )

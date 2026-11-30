@@ -6,6 +6,7 @@ from dataclasses import replace
 import os
 from pathlib import Path
 
+from tools.host_sandbox_floor import PROCESS_INSPECTION_RULES
 from tools.private_runtime_files import MCP_ENVELOPE_DIR, private_runtime_dir
 
 
@@ -106,11 +107,6 @@ def mcp_private_state_profile(
             "(allow default)",
             ";; Temporary MCP private-state floor block; remove after #154.",
             *path_rules,
-            "(deny process-info*)",
-            "(deny signal)",
-            "(deny mach-priv-task-port)",
-            "(allow process-info* (target same-sandbox))",
-            "(allow signal (target same-sandbox))",
-            "(allow mach-priv-task-port (target same-sandbox))",
+            PROCESS_INSPECTION_RULES,
         ]
     ) + "\n"
