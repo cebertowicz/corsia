@@ -1072,6 +1072,10 @@ def _terminal_boundary_profile(
             "(allow process-info* (target same-sandbox))",
             "(allow signal (target same-sandbox))",
             "(allow mach-priv-task-port (target same-sandbox))",
+            # Same invariant by another route: sysctl kern.procargs2 answers the
+            # kernel's own argv plus environment for any pid, unmediated by process-info.
+            '(deny sysctl-read (sysctl-name "kern.procargs"))',
+            '(deny sysctl-read (sysctl-name "kern.procargs2"))',
             *(
                 f'(deny process-exec (literal "{_sandbox_path(path)}"))'
                 for path in direct_denied_executables
