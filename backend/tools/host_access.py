@@ -203,6 +203,17 @@ class RequestHostAccessTool(Tool):
                         "working_directory, never repo_name; approval always awaits the human."
                     ),
                 },
+                "saved_items": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1},
+                    "description": (
+                        "Short names of the Settings › Keys items the plan's commands use. "
+                        "A command uses one only as \"$(corsia item NAME)\": quoted, as the "
+                        "program's argument, with host: true and in the foreground. The person "
+                        "always decides a request that lists one, and CORSIA hides each value "
+                        "in the command's output."
+                    ),
+                },
             },
         }
 

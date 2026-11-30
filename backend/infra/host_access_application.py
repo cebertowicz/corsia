@@ -126,3 +126,21 @@ def _normalize_application(
         ),
         "requested_policy_exceptions": normalized_exceptions,
     }
+
+
+def _with_saved_items(
+    thread_id: str,
+    application: dict[str, Any],
+    saved_items: Any,
+) -> dict[str, Any]:
+    """The application plus its checked ``saved_items``, which it carries
+    (and so hashes) only when it names any: a lease without them keeps the
+    application, and the hash, it always had."""
+    # Imported here: the fills' check imports this module's lease limits.
+    from host_access import command_items
+
+    try:
+        entries = command_items.declared(thread_id, saved_items)
+    except ValueError as exc:
+        raise LeaseValidationError(str(exc)) from None
+    return {**application, "saved_items": entries} if entries else application

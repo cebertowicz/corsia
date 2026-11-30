@@ -73,6 +73,14 @@ _PINNED_BODIES = {
         if columns and "script_id" not in columns:
             conn.execute(SCRIPT_COLUMN_DDL)
     ''',
+    214: '''
+    def step(conn):
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(host_access_leases)")]
+        if columns and "saved_items" not in columns:
+            conn.execute(SAVED_ITEMS_COLUMN_DDL)
+        if columns:
+            conn.execute(SAVED_ITEMS_TRIGGER_DDL)
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
@@ -223,6 +231,15 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
     from infra.migration_213_to_214_script_item_audit import SCRIPT_COLUMN_DDL
     assert ITEM_COLUMN_DDL == "ALTER TABLE saved_login_fill_audit ADD COLUMN item TEXT"
     assert SCRIPT_COLUMN_DDL == "ALTER TABLE saved_login_fill_audit ADD COLUMN script_id TEXT"
+    from infra.migration_214_to_215_host_command_items import SAVED_ITEMS_COLUMN_DDL, SAVED_ITEMS_TRIGGER_DDL
+    assert SAVED_ITEMS_COLUMN_DDL == "ALTER TABLE host_access_leases ADD COLUMN saved_items TEXT"
+    # A trigger writes no row; this one only refuses a change to the column.
+    assert ' '.join(SAVED_ITEMS_TRIGGER_DDL.split()) == (
+        "CREATE TRIGGER IF NOT EXISTS trg_host_access_lease_saved_items_immutable "
+        "BEFORE UPDATE OF saved_items ON host_access_leases "
+        "WHEN NOT (NEW.saved_items IS OLD.saved_items) "
+        "BEGIN SELECT RAISE(ABORT, 'host-access lease application is immutable'); END"
+    )
     from infra.migration_210_to_211_queue_read_indexes import (
         ATTENTION_STATE_INDEX_SQL, USER_OPEN_TASK_INDEX_SQL,
     )
@@ -252,6 +269,7 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             CREATE TABLE artifact_identities (metadata TEXT, state TEXT);
             CREATE TABLE action_drafts (id TEXT PRIMARY KEY);
             CREATE TABLE saved_login_fill_audit (login_id TEXT NOT NULL);
+            CREATE TABLE host_access_leases (id TEXT PRIMARY KEY);
         """)
         for version in _PINNED_BODIES:
             events = []
@@ -265,4 +283,10 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
                 version == 209 and event[:3] == (sqlite3.SQLITE_ALTER_TABLE, 'main', 'plans')
             ) or (
                 version in (212, 213) and event[:3] == (sqlite3.SQLITE_ALTER_TABLE, 'main', 'saved_login_fill_audit')
+            ) or (
+                version == 214 and event[:3] in {
+                    (sqlite3.SQLITE_ALTER_TABLE, 'main', 'host_access_leases'),
+                    (sqlite3.SQLITE_CREATE_TRIGGER, 'trg_host_access_lease_saved_items_immutable',
+                     'host_access_leases'),
+                }
             ) for event in events), events

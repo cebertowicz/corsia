@@ -22,7 +22,11 @@ from host_access.redaction import (
 )
 from host_access.review_records import encode_application_review
 from infra.database import get_db, write_transaction
-from infra.host_access_application import _normalize_application, _text
+from infra.host_access_application import (
+    _normalize_application,
+    _text,
+    _with_saved_items,
+)
 from infra.host_access_exceptions import EXTERNAL_AGENT_POLICY
 from infra.project_repo_policy import (
     load_project_repo_policy_snapshot,
@@ -174,6 +178,11 @@ def _public_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     if not isinstance(policy_exceptions, list):
         raise LeaseLineageError("stored policy exceptions are malformed")
     result["requested_policy_exceptions"] = policy_exceptions
+    stored_items = result.get("saved_items")
+    saved_items = [] if stored_items is None else _decode_json(stored_items)
+    if not isinstance(saved_items, list):
+        raise LeaseLineageError("stored saved items are malformed")
+    result["saved_items"] = saved_items
     result["application_review_result"] = _decode_json(
         result.get("application_review_result")
     )
@@ -188,6 +197,13 @@ def _public_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         else None
     )
     return result
+
+
+def _encode_saved_items(entries: list[dict[str, Any]] | None) -> str | None:
+    """The stored ``saved_items`` column: NULL when the lease names none."""
+    if not entries:
+        return None
+    return json.dumps(entries, ensure_ascii=False, separators=(",", ":"))
 
 
 _SELECT = (
@@ -278,6 +294,7 @@ def request_lease(
     rollback_plan: Any = None,
     forbidden_effects: Any = None,
     requested_policy_exceptions: Any = None,
+    saved_items: Any = None,
     now: datetime | None = None,
     db: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
@@ -285,7 +302,7 @@ def request_lease(
     if not isinstance(thread_id, str) or not thread_id.strip():
         raise LeaseValidationError("requesting session is required")
     thread_id = thread_id.strip()
-    application = _normalize_application(
+    application = _with_saved_items(thread_id, _normalize_application(
         purpose=purpose,
         plan=plan,
         duration_seconds=duration_seconds,
@@ -294,7 +311,7 @@ def request_lease(
         rollback_plan=rollback_plan,
         forbidden_effects=forbidden_effects,
         requested_policy_exceptions=requested_policy_exceptions,
-    )
+    ), saved_items)
     with _transaction(db) as connection:
         timestamp_value = _now(now)
         timestamp = timestamp_value.isoformat()
@@ -343,8 +360,8 @@ def request_lease(
             "rollback_plan,forbidden_effects,requesting_project_id,"
             "repo_policy_snapshot,repo_policy_hash,requested_policy_exceptions,"
             "application_hash,revision,"
-            "created_at,updated_at) "
-            "VALUES (?,?,?,'reviewing',?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
+            "created_at,updated_at,saved_items) "
+            "VALUES (?,?,?,'reviewing',?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
             (
                 lease_id,
                 thread_id,
@@ -371,6 +388,7 @@ def request_lease(
                 digest,
                 timestamp,
                 timestamp,
+                _encode_saved_items(application.get("saved_items")),
             ),
         )
         row = _lease_row(connection, lease_id)
