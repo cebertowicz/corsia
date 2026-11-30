@@ -149,7 +149,7 @@ async function assertInitialViewport(
 		dialog.getByRole('button', { name: 'Reject' }).boundingBox(),
 		dialog.getByRole('button', { name: 'Approve' }).boundingBox(),
 		dialog.locator('.decision-actions').boundingBox(),
-		dialog.locator('.decision-head').boundingBox(),
+		dialog.locator('.drawer-head').boundingBox(),
 	]);
 	await expect(warning).toHaveText(WARNING);
 	await expect(dialog.getByText('30 minutes', { exact: true })).toBeVisible();
@@ -190,7 +190,7 @@ async function scrollWorkingDirectoryAboveFooter(dialog: ReturnType<Page['getByR
 	]);
 	expect(directoryBox).toBeTruthy();
 	expect(footerBox).toBeTruthy();
-	const headBox = await dialog.locator('.decision-head').boundingBox();
+	const headBox = await dialog.locator('.drawer-head').boundingBox();
 	expect(directoryBox!.y).toBeGreaterThanOrEqual(headBox!.y + headBox!.height);
 	expect(directoryBox!.y + directoryBox!.height).toBeLessThanOrEqual(footerBox!.y);
 }
