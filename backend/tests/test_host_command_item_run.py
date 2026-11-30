@@ -115,6 +115,27 @@ async def test_the_command_gets_the_value_and_nothing_else_does(run, caplog):
 
 
 @pytest.mark.asyncio
+async def test_the_values_written_forms_are_hidden_in_both_streams(run):
+    from urllib.parse import quote
+
+    from infra import key_store
+
+    odd = 'Odd-value/"quoted"&more+42'  # gitleaks:allow - a test fixture, not a credential
+    key_store.add_entry("odd-key", "Odd key", "", added_by_thread_id=None, added_by_name=None)
+    key_store.set_value("odd-key", odd)
+    run.lease["saved_items"].append({"name": "odd-key", "label": "Odd key"})
+    forms = ("import sys,json,urllib.parse; v=sys.stdin.read(); "
+             "print(v); print(urllib.parse.quote(v, safe='')); print(json.dumps(v))")
+    use = '"$' + '(corsia item odd-key)"'
+    owned, _started = await run.spawn(
+        f"printf %s {use} | python3 -c \"{forms}\"; printf %s {use} | python3 -c \"{forms}\" >&2")
+    assert owned.returncode == 0 and owned.stdout.count(b"\n") == 3
+    for stream in (owned.stdout.decode(), owned.stderr.decode(), owned.record.log_path.read_text()):
+        for form in (odd, quote(odd, safe=""), json.dumps(odd)):
+            assert form not in stream
+
+
+@pytest.mark.asyncio
 async def test_a_command_without_an_item_gets_no_socket(run):
     owned, _started = await run.spawn('printf %s "${CORSIA_SCRIPT_GIVEN_SOCKET-none}"; command -v corsia || true')
     assert owned.stdout == b"none"
