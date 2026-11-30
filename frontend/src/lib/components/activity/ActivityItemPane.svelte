@@ -11,8 +11,7 @@
 	import ArtifactLeaf from '$lib/components/ArtifactLeaf.svelte';
 	import ReviewBarShell, { ASKER_AT_REST } from '$lib/components/ReviewBarShell.svelte';
 	import ActivityKindPanel from './ActivityKindPanel.svelte';
-	import HostAccessPendingRequestDrawer from '$lib/components/HostAccessPendingRequestDrawer.svelte';
-	import { casReady } from '$lib/hostAccess/leaseFormat';
+	import ActivityApprovalPanel from './ActivityApprovalPanel.svelte';
 	import ActivityDocumentBar from './ActivityDocumentBar.svelte';
 	import { isPickAny, OTHER_OPTION_ID, type DecisionDetail } from '$lib/api/attentionQueue';
 	import { markDocumentsRead, type ActivityQueueItem } from '$lib/api/activityQueue';
@@ -24,12 +23,10 @@
 	import { newMutationId, sendAnswer } from '$lib/stores/attentionAnswer.svelte';
 	import { emitProductEvent } from '$lib/product_events';
 	import {
-		agentsLabel, approvalOf, decisionOf, documentDetailOf, documentOf, heldOf, replyPosition, reviewOf, taskOf, taskSteps, answerIsReady,
+		agentsLabel, decisionOf, documentDetailOf, documentOf, heldOf, replyPosition, reviewOf, taskOf, taskSteps, answerIsReady,
 		type DecisionDraft, type DocumentLookup,
 	} from './activityItems';
-	import {
-		answerPressed, decideFillPress, decideHeldPress, markTaskDonePress, SUCCEEDED, type PressAction, type Pressed,
-	} from './activityPress';
+	import { answerPressed, decideHeldPress, markTaskDonePress, SUCCEEDED, type PressAction, type Pressed } from './activityPress';
 
 	/**
 	 * The open item, in the pane the chat uses for documents. A document opens in Activity's own workspace (never a
@@ -64,7 +61,6 @@
 	const decision = $derived(decisionOf(item));
 	const held = $derived(heldOf(item));
 	const task = $derived(taskOf(item));
-	const approval = $derived(approvalOf(item));
 	const document = $derived(documentDetailOf(item));
 	const doc = $derived(documentOf(item));
 	const sourceThread = $derived(item.source.thread_id);
@@ -328,21 +324,8 @@
 			{@render taskBand(true)}
 		{/snippet}
 	</ActivityKindPanel>
-{:else if approval}
-	<!-- The chat's own approval panel: the same sheet, words and Approve and Reject calls. -->
-	<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label="Approval">
-		{#snippet body()}
-			<HostAccessPendingRequestDrawer
-				lease={approval} stale={false} deciding={sending}
-				rejectDisabled={sending || settled || offline || !casReady(approval)}
-				approveDisabled={sending || settled || offline}
-				notice={failure?.text ?? (offline ? 'Answering is paused until this reconnects.' : null)}
-				onApprove={(_event, choice) => void press('approve', 'approve this request', () => decideFillPress(approval, 'approve', choice))}
-				onReject={() => void press('reject', 'reject this request', () => decideFillPress(approval, 'reject'))}
-				onRetry={() => void onActed()}
-			/>
-		{/snippet}
-	</ActivityKindPanel>
+{:else if item.kind === 'approval'}
+	<ActivityApprovalPanel {item} {press} {sending} {settled} {offline} failure={failure?.text} {onActed} notice={noLonger || stale ? itemNotice : undefined} />
 {:else if held}
 	<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label="Message">
 		{#snippet body()}
