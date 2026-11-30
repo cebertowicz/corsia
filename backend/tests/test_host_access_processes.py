@@ -972,6 +972,56 @@ def test_identity_bound_backend_descendant_can_be_signaled() -> None:
             child.wait(timeout=3)
 
 
+_SAVED = "Fake-saved-value-7d1c40"  # gitleaks:allow - a test value
+
+
+def test_process_discovery_blanks_every_saved_value_and_reads_them_once(monkeypatch) -> None:
+    """A command holding a saved value in its argv doesn't show it, and a query can't find a process by it."""
+    from host_access import browser_output_blanking, processes
+
+    reads: list[int] = []
+
+    def saved_values():
+        reads.append(1)
+        return frozenset({_SAVED})
+
+    monkeypatch.setattr(browser_output_blanking, "saved_values", saved_values)
+    child = _spawn_sleeper("--note", _SAVED, f"--label={_SAVED}")
+    try:
+        metadata = processes.discover_processes(pid=child.pid, limit=1)[0]
+        rendered = " ".join(metadata.arguments)
+        assert _SAVED not in rendered
+        assert metadata.arguments[-2:] == (browser_output_blanking.BLANK, f"--label={browser_output_blanking.BLANK}")
+        assert reads == [1]
+        reads.clear()
+        assert processes.discover_processes(query=_SAVED, limit=50) == ()
+        assert reads == [1]
+        found = processes.discover_processes(query=f"--label={browser_output_blanking.BLANK}", limit=50)
+        assert child.pid in {entry.pid for entry in found}
+        assert all(_SAVED not in " ".join(entry.arguments) for entry in found)
+    finally:
+        child.kill()
+        child.wait(timeout=3)
+
+
+def test_process_discovery_empties_arguments_when_saved_values_cant_be_read(monkeypatch) -> None:
+    from host_access import browser_output_blanking, processes
+
+    def unreadable():
+        raise RuntimeError(_SAVED)
+
+    monkeypatch.setattr(browser_output_blanking, "saved_values", unreadable)
+    child = _spawn_sleeper("--note", _SAVED)
+    try:
+        metadata = processes.discover_processes(pid=child.pid, limit=1)[0]
+        assert metadata.pid == child.pid and metadata.arguments == ()
+        assert metadata.name and metadata.executable_fingerprint
+        assert processes.discover_processes(query=_SAVED, limit=50) == ()
+    finally:
+        child.kill()
+        child.wait(timeout=3)
+
+
 def test_process_discovery_redacts_common_secret_argument_forms() -> None:
     from host_access.processes import _redact_arguments
 

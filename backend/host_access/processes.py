@@ -282,7 +282,14 @@ def discover_processes(
     query: str | None = None,
     limit: int = 20,
 ) -> tuple[ProcessMetadata, ...]:
-    """Return bounded process metadata without reading process environments."""
+    """Return bounded process metadata without reading process environments.
+
+    Every saved value is blanked out of the arguments, as out of a command's output, so a running command
+    that holds one in its argv doesn't show it; the query matches the blanked arguments. The values are read
+    once per call; when they can't be read, every process's arguments come back empty.
+    """
+    from automation import script_blanking
+
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
         raise ProcessBindingError("process discovery limit is invalid")
     if pid is not None:
@@ -296,6 +303,10 @@ def discover_processes(
     if len(normalized_query) > 200:
         raise ProcessBindingError("process discovery query is too long")
     protected_pids = _current_control_plane_pids()
+    try:
+        values: frozenset[str] | None = script_blanking.saved_values()
+    except script_blanking.Unchecked:
+        values = None
 
     if pid is not None:
         if pid in protected_pids:
@@ -317,6 +328,8 @@ def discover_processes(
             metadata = _metadata_for_process(process)
         except (ProcessBindingError, psutil.Error):
             continue
+        metadata = replace(metadata, arguments=() if values is None else tuple(
+            script_blanking.text(argument, values) for argument in metadata.arguments))
         searchable = " ".join(
             (
                 metadata.name,
