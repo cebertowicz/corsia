@@ -92,8 +92,10 @@ def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, 
             if provider not in counts_by_provider:
                 from connections.account_spread import assignment_counts
 
+                # A scope with one permitted account has nothing to rank, so it reads no assignments.
                 counts_by_provider[provider] = assignment_counts(
-                    provider, user_id=scope['user_id'] if scope else None, db=connection)
+                    provider, user_id=scope['user_id'] if scope else None, db=connection
+                ) if len(permitted) > 1 else {}
             for item in permitted:
                 if item["id"] not in usage_of:
                     usage_of[item["id"]] = stored_usage(provider=provider, account_id=item["id"], db=connection)

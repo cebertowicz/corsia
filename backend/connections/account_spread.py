@@ -29,6 +29,9 @@ def assignment_counts(provider: str, *, user_id: str | None, db) -> dict[str, in
 def ranked_accounts(accounts: list[dict], provider: str, *, user_id: str | None, db,
                     counts: dict[str, int] | None = None) -> list[dict]:
     """Rank admitted accounts by current assignments and immutable stable ties."""
+    if len(accounts) < 2:
+        # One candidate needs no ranking, so the assignment read is skipped.
+        return list(accounts)
     if counts is None:
         counts = assignment_counts(provider, user_id=user_id, db=db)
     return sorted(accounts, key=lambda item: (counts.get(item['id'], 0), item['created_at'], item['id']))

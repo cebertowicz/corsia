@@ -159,3 +159,11 @@ def test_a_stored_order_is_inert_for_lists_display_placement_and_writes(accounts
     set_policy(None, 'codex', rollover=False, disabled=[], expected_revision=1, db=db)
     assert db.execute("SELECT order_json FROM provider_policies WHERE project_id IS NULL AND provider_key='codex'"
                       ).fetchone()[0] == reversed_bytes
+
+
+def test_one_candidate_is_placed_without_reading_assignments():
+    from connections.account_spread import ranked_accounts
+
+    only = {'id': 'sole', 'created_at': 't'}
+    # A database that cannot be read proves the single-candidate path never queries it.
+    assert ranked_accounts([only], 'codex', user_id=None, db=None) == [only]
