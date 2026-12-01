@@ -13,6 +13,7 @@ from tests.registry_helpers import make_session
 
 _PROJECT = "workspace://ws-1/projects/alpha"
 _OLD = "2020-01-01T00:00:00"
+_AGES = (".<7d", ".7-30d", ".>=30d")
 
 
 @pytest.fixture()
@@ -89,7 +90,7 @@ def test_census_classes_every_visible_row_once_and_skips_hidden_rows(db):
     counts = pane_census.count(db)
 
     shown = len(view._artifacts_for_thread(db, chat)) + len(view._artifacts_for_thread(db, worker))
-    classed = sum(value for key, value in counts.items() if "." in key)
+    classed = sum(value for key, value in counts.items() if key.endswith(_AGES))
     assert classed == shown == 6
     assert counts["pinned.<7d"] == 1
     assert counts["taskless_chat.>=30d"] == 1
@@ -103,6 +104,31 @@ def test_census_classes_every_visible_row_once_and_skips_hidden_rows(db):
     # The open check stats hidden owner rows too, so it counts one more than the list shows.
     assert counts["reconcile_total"] == 7
     assert counts["reconcile_thread_max"] == 6
+
+
+def test_census_splits_unseen_threads_and_open_pull_requests_by_repository(db):
+    chat, _ = _seed(db)
+    gone = make_session(db, prefix="gone")
+    _row(db, gone, "left-behind.md")
+    db.execute("UPDATE threads SET lifecycle_state='archived' WHERE id=?", (gone,))
+    db.commit()
+    for number in (7, 8):
+        _row(db, chat, f"pr-{number}", integration="github", type="pull-request",
+             external_id=f"acme/app#{number}", path=None, metadata={})
+    _row(db, chat, "pr-9", integration="github", type="pull-request",
+         external_id="acme/site#9", path=None, metadata={})
+
+    counts = pane_census.count(db)
+
+    # The archived thread's row is counted in its class and again as unseen; nothing else is unseen.
+    assert counts["taskless_chat.<7d"] == 2
+    assert {key: value for key, value in counts.items() if key.startswith("unseen.")} == {
+        "unseen.taskless_chat": 1,
+    }
+    assert counts["open_pr.<7d"] == 3
+    assert {key: value for key, value in counts.items() if key.startswith("open_pr_repo.")} == {
+        "open_pr_repo.acme/app": 2, "open_pr_repo.acme/site": 1,
+    }
 
 
 def test_census_line_holds_counts_only(db):

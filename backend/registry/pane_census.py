@@ -6,7 +6,8 @@ running install's registry, and the repair for old rows that never leave a
 chat's file list needs to know which kind of row holds them there.
 
 It is read-only and SQL-only, so it does no disk work. It logs counts and
-labels only, never a name, path or id. Every row the file list shows falls
+labels only, never a path, id or file name; the one name it logs is a
+repository's ``owner/name`` (see ``open_pr_repo``). Every row the file list shows falls
 into exactly one class, checked in this order:
 
 * ``pinned``: the owner pinned it.
@@ -20,7 +21,10 @@ into exactly one class, checked in this order:
 * ``task_open``: its task is still open.
 
 Each class is also counted by age (``<7d``, ``7-30d``, ``>=30d`` since it was
-registered). There are also per-thread figures, and the count of files a
+registered), and again as ``unseen.<class>`` for rows on a thread that is
+archived, purged or gone, whose file list nobody opens. ``open_pr_repo.<owner/name>``
+splits ``open_pr`` by repository, to show where a pull request's end was never
+recorded. There are also per-thread figures, and the count of files a
 file-list open checks on disk (``reconcile_*``).
 """
 
@@ -64,6 +68,13 @@ _AGE = """CASE
 END"""
 
 
+#: A thread whose file list nobody opens any more.
+_UNSEEN = "(t.id IS NULL OR t.lifecycle_state IN ('archived','purged'))"
+
+#: The ``owner/name`` part of a pull request's ``owner/name#N`` id.
+_REPO = "substr(i.external_id, 1, instr(i.external_id, '#') - 1)"
+
+
 def _all_threads_where() -> tuple[str, list]:
     """The file list's own filter, with its one-thread condition taken off."""
     clause, params = _pane_visible_where()
@@ -89,6 +100,28 @@ def count(db) -> dict[str, int]:
         params,
     ):
         counts[f"{row['census_class']}.{row['census_age']}"] = row["rows"]
+    for row in db.execute(
+        f"""SELECT {_CLASS} AS census_class, COUNT(*) AS rows
+              FROM artifact_identities i
+              JOIN artifact_registrations r ON r.artifact_id = i.id
+              LEFT JOIN threads t ON t.id = r.parent_thread_id
+              LEFT JOIN plan_nodes n ON n.id = r.origin_plan_node_id
+             WHERE {where} AND {_UNSEEN}
+             GROUP BY 1""",
+        params,
+    ):
+        counts[f"unseen.{row['census_class']}"] = row["rows"]
+    for row in db.execute(
+        f"""SELECT {_REPO} AS repo, COUNT(*) AS rows
+              FROM artifact_identities i
+              JOIN artifact_registrations r ON r.artifact_id = i.id
+              LEFT JOIN threads t ON t.id = r.parent_thread_id
+              LEFT JOIN plan_nodes n ON n.id = r.origin_plan_node_id
+             WHERE {where} AND ({_CLASS})='open_pr'
+             GROUP BY 1""",
+        params,
+    ):
+        counts[f"open_pr_repo.{row['repo'] or 'unknown'}"] = row["rows"]
     per_thread = db.execute(
         f"""SELECT COUNT(*) AS threads, COALESCE(MAX(rows), 0) AS max_rows,
                    COALESCE(SUM(rows >= 50), 0) AS over_50,
