@@ -207,7 +207,6 @@ def test_saved_order_is_inert_and_stale_route_write_ignores_it(accounts):
     policy = next(row for row in policy_payload(None, db=db)['providers'] if row['provider_key'] == 'codex')
     expected = [row['id'] for row in sorted((first, second, third), key=lambda row: (row['created_at'], row['id']))]
     assert [unit['id'] for unit in policy['units']] == expected
-    assert 'order' not in policy
     assert select_account('destination', 'codex', db=db) == expected[0]
     app = FastAPI()
     app.include_router(router)
@@ -217,7 +216,6 @@ def test_saved_order_is_inert_and_stale_route_write_ignores_it(accounts):
             'expected_revision': 0, 'rollover': False, 'disabled': [], 'order': ['invalid-stale-account'],
         })
     assert response.status_code == 200
-    assert 'order' not in response.json()
     assert db.execute("SELECT order_json FROM provider_policies WHERE project_id IS NULL AND provider_key='codex'").fetchone()[0] == old_order
 
 

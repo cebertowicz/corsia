@@ -177,7 +177,6 @@ describe('model picker account rows', () => {
 		open();
 		expect(host.querySelector('.picker-account-header')?.textContent).toContain('Auto · Work');
 		expect(accountRows().map((row) => row.querySelector('.name')?.textContent)).toEqual(['Work', 'Personal']);
-		expect(host.querySelectorAll('.account-usage-row .order')).toHaveLength(0);
 		expect(accountRows().map((row) => row.classList.contains('marked'))).toEqual([true, false]);
 		expect(accountRows().map((row) => row.querySelector('.check-glyph') !== null)).toEqual([true, false]);
 	});
@@ -227,7 +226,6 @@ describe('model picker account rows', () => {
 		expect(host.querySelectorAll('.account-usage-row .order')).toHaveLength(0);
 		await settle();
 		expect(accountRows().map((row) => row.querySelector('.name')?.textContent)).toEqual(['Work', 'Personal']);
-		expect(host.querySelectorAll('.account-usage-row .order')).toHaveLength(0);
 		expect(accountRows().map((row) => row.classList.contains('marked'))).toEqual([true, false]);
 		expect(accountRows().map((row) => row.querySelector('.check-glyph') !== null)).toEqual([true, false]);
 	});

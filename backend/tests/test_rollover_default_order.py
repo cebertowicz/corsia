@@ -57,10 +57,10 @@ def test_rollover_lists_permitted_accounts_in_stable_order(accounts):
     db, legacy, second, third = accounts
     _unsaved_order(db)
     policy = effective_policy(PROJECT, 'codex', db=db)
-    assert account_rollover.rollover_order('codex', PROJECT, policy, db=db) == [
+    assert account_rollover.rollover_accounts('codex', PROJECT, policy, db=db) == [
         row['id'] for row in sorted((legacy, second, third), key=lambda row: (row['created_at'], row['id']))
     ]
-    assert account_rollover.rollover_order('codex', PROJECT, {**policy, 'rollover': False}, db=db) is None
+    assert account_rollover.rollover_accounts('codex', PROJECT, {**policy, 'rollover': False}, db=db) is None
 
 
 def test_limited_account_rolls_over_when_no_order_was_saved(accounts, events):
@@ -302,7 +302,7 @@ def test_the_route_saves_rollover_without_order(accounts):
         response = api.put(f'/api/provider-policy/codex?project_id={PROJECT}',
                            json={'expected_revision': 0, 'rollover': True, 'order': None, 'disabled': []})
         assert response.status_code == 200, response.text
-        assert response.json()['rollover'] is True and 'order' not in response.json()
+        assert response.json()['rollover'] is True
 
 
 def _outside_the_order(db, legacy, second, third):

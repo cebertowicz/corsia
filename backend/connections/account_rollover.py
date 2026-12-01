@@ -39,7 +39,7 @@ def _decision(account, base, project, *, db) -> dict | None:
     return account_model_status(account, base, project_ids=[project], db=db, move=True)
 
 
-def rollover_order(provider: str, project: str | None, policy: dict, *, db) -> list[str] | None:
+def rollover_accounts(provider: str, project: str | None, policy: dict, *, db) -> list[str] | None:
     """The permitted signed-in accounts, or ``None`` when rollover is off."""
     if not policy['rollover']:
         return None
@@ -88,10 +88,10 @@ def _scan(provider, source_id, base, project, *, db, thread_id=None, counts=None
     from llm.model_status import USAGE_LIMITED
 
     policy = effective_policy(project, provider, db=db)
-    order = rollover_order(provider, project, policy, db=db)
-    if base is None or not order or source_id is None:
+    permitted = rollover_accounts(provider, project, policy, db=db)
+    if base is None or not permitted or source_id is None:
         return None, []
-    if source_id in order:
+    if source_id in permitted:
         source = get_account(source_id, db=db)
         from llm.account_catalog import account_model_status
 
@@ -99,9 +99,9 @@ def _scan(provider, source_id, base, project, *, db, thread_id=None, counts=None
         # A login whose own check failed has no reset to wait for either: its threads move too.
         if reason != USAGE_LIMITED and not check_failed_account(source, reason):
             return None, []
-        candidates = [identity for identity in order if identity != source_id]
+        candidates = [identity for identity in permitted if identity != source_id]
     else:
-        candidates = order
+        candidates = permitted
     unread: list[str] = []
     eligible = []
     for identity in candidates:
@@ -243,8 +243,8 @@ def offer_destination(provider: str, account_id: str, *, db) -> None:
     projects = [None, *[str(row['id']) for row in db.execute("SELECT id FROM projects").fetchall()]]
     for project_id in projects:
         policy = effective_policy(project_id, provider, db=db)
-        order = rollover_order(provider, project_id, policy, db=db)
-        if account_id not in (order or []):
+        permitted = rollover_accounts(provider, project_id, policy, db=db)
+        if account_id not in (permitted or []):
             continue
         if project_id is None:
             limited = limited_workspace_threads(provider, db=db)

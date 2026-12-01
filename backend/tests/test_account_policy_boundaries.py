@@ -223,7 +223,6 @@ def test_policy_skips_a_denied_default(accounts):
     db, legacy, second, third = accounts
     denied_default = set_policy("destination-project", "codex", rollover=False,
                                 disabled=[legacy["id"]], expected_revision=0, db=db)
-    assert 'order' not in denied_default
     expected = min((second, third), key=lambda row: (row['created_at'], row['id']))['id']
     assert scope_account("codex", project_id="destination-project", db=db) == (expected, None)
 

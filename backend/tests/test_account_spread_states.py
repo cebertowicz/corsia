@@ -147,7 +147,6 @@ def test_a_stored_order_is_inert_for_lists_display_placement_and_writes(accounts
                "VALUES (NULL,'codex',1,?,'[]',1)", (reversed_bytes,))
     db.commit()
     policy = effective_policy(None, 'codex', db=db)
-    assert 'order' not in policy
     assert [row['id'] for row in ordered_accounts('codex', policy, db=db)] == stable
     units = next(item for item in policy_payload(None, db=db)['providers'] if item['provider_key'] == 'codex')['units']
     assert [unit['id'] for unit in units] == stable

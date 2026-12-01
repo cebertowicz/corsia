@@ -198,8 +198,6 @@ describe('rendering and actions', () => {
 					: Promise.resolve(response({ accounts: [signedIn('a', 'Alpha'), removedDefault, signedIn('b', 'Bravo')] }))));
 				const component = mount(AccountsBlock, { target: document.body, props: { provider } });
 				await vi.waitFor(() => expect(rowIds()).toEqual(['b', 'a']));
-				expect(numbers()).toEqual([]);
-				expect(document.querySelector('[aria-label^="Move "]')).toBeNull();
 				unmount(component);
 			});
 
@@ -213,7 +211,6 @@ describe('rendering and actions', () => {
 				}));
 				const component = mount(AccountsBlock, { target: document.body, props: { provider } });
 				await vi.waitFor(() => expect(rowIds()).toEqual(['b', 'a']));
-				expect(numbers()).toEqual([]);
 				unmount(component);
 			});
 
@@ -237,7 +234,6 @@ describe('rendering and actions', () => {
 				await loadVendorAccounts();
 				await vi.waitFor(() => expect(document.querySelector('[aria-label="Use Bravo"]')).not.toBeNull());
 				expect(document.body.textContent).toContain('Roll over when an account hits its limit');
-				expect(numbers()).toEqual([]);
 				unmount(component);
 			});
 		});

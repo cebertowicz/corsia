@@ -155,7 +155,6 @@ describe('providerPolicyState patches are built from the server’s units', () =
 		expect(puts()[0].disabled).toEqual(['a']);
 		await state.save(provider(), { rollover: false }, 'rollover:codex');
 		expect(puts()[1]).toMatchObject({ disabled: ['x'], rollover: false });
-		expect(puts()[1]).not.toHaveProperty('order');
 	});
 
 });

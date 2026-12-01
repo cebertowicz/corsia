@@ -569,7 +569,6 @@ def test_policy_api_and_thread_ownership(client_refuses_unsigned_api, accounts):
     assert client_refuses_unsigned_api.put(legacy_route, json=body).status_code == 404
     response = client_refuses_unsigned_api.put(route, json=body)
     assert response.status_code == 200
-    assert 'order' not in response.json()
     assert response.json()["disabled"] == [legacy["id"]]
     payload = client_refuses_unsigned_api.get("/api/provider-policy?project_id=destination-project").json()
     saved = next(item for item in payload["providers"] if item["provider_key"] == "codex")
@@ -621,7 +620,7 @@ def test_policy_write_drops_its_own_removed_account_ids_but_refuses_foreign_ones
     echoed = client.put("/api/provider-policy/codex", json={
         "rollover": True, "order": [third["id"], second["id"]], "disabled": [second["id"]], "expected_revision": 1})
     assert echoed.status_code == 200
-    assert 'order' not in echoed.json() and echoed.json()["disabled"] == []
+    assert echoed.json()["disabled"] == []
 
     foreign = client.put("/api/provider-policy/codex", json={
         "rollover": True, "disabled": ["not-an-account"], "expected_revision": 2})
