@@ -32,6 +32,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - Activity shows instructions for tasks assigned to you.
 - An account whose last sign-in check failed no longer reads as ready or gets chosen for chats until a check passes, and an account you just signed in is checked at once.
 - A plan step waiting on a delegated worker whose input is held for its account no longer says "Its account is ready" when the account has only been signed in; it now says the account is signed in.
+- An agent can now move an idle chat or agent to another account it is allowed to use, with the model switch tool's account choice, including one held on an account at its limit; before, every such move was refused as if the thread were busy. A thread with a running turn or a message mid-write is still refused, and the refusal says why.
 - An unsent chat comment or reply now comes back after a reload, a quit and relaunch, or an update restart, the same as document comment drafts; before, it was lost.
 - An update whose database steps only add tables or indexes no longer checks every table for broken links and re-reads its safety copy afterwards; on one large database that held the update for 298 seconds.
 - An update that leaves too little room for its safety copy after preparing now explains that it needs more room before CORSIA restarts.

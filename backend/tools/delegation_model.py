@@ -32,7 +32,7 @@ class DelegateSetModelTool(Tool):
         return _tool_schema({
             "thread_id": {"type": "string", "description": "Target thread id"},
             "model": {"type": "string", "description": "Explicit dispatchable target model"},
-            "account_id": {"type": ["string", "null"], "description": "Optional permitted vendor account; changing an existing binding requires the idle account control."},
+            "account_id": {"type": ["string", "null"], "description": "Optional permitted vendor account. An idle thread moves to it; a thread with a running turn is refused."},
             "reason": {"type": ["string", "null"], "description": "Audit reason"},
             "checkpoint_model": {
                 "type": ["string", "null"], "enum": ["target", None],

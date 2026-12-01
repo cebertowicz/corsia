@@ -43,6 +43,15 @@ def _bind_model_account(thread_id, model, *, account_id, actor_thread_id, defer_
                                     reason=_move_reason(existing['account_id'], provider, project, db=db),
                                     defer_receipt=defer_receipt, db=db)
                 return destination
+    if account_id is not None and existing is not None and existing['pending_account_id'] is None \
+            and str(existing['account_id']) != account_id:
+        # An explicit choice for a thread already bound elsewhere moves it through the one mover, which
+        # refuses a thread with a running turn or an in-flight write as account_change_requires_idle.
+        context = db.execute("SELECT user_id,runtime_context_epoch FROM threads WHERE id=?", (thread_id,)).fetchone()
+        if context is not None:
+            rebind_idle_account(thread_id, account_id, expected_runtime_epoch=context['runtime_context_epoch'],
+                                user_id=context['user_id'], provider=provider, defer_receipt=defer_receipt, db=db)
+            return account_id
     return select_account(thread_id, provider, account_id=account_id, actor_thread_id=actor_thread_id,
                           model=model, db=db)
 
