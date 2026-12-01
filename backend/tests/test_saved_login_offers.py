@@ -505,6 +505,18 @@ async def test_delete_with_no_body_keeps_the_login(client, sessions):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("raw", [b"[]", b'"text"', b"{not json", b'{"password": "' + b"a" * 9000 + b'"}'])
+async def test_delete_with_an_oversize_or_non_object_body_is_refused_and_keeps_the_login(client, sessions, raw):
+    login_id = saved_logins.save_login(site=SITE, username="me", password="a-saved-password-0123", saved_by=OWNER_USER)
+    refused = await client.request(
+        "DELETE", f"/api/saved-logins/{login_id}", headers={**_person(), "Content-Type": "application/json"}, content=raw,
+    )
+    assert refused.status_code == 400 and refused.json()["detail"]["code"] == "invalid_request"
+    assert TEST_PASSWORD not in refused.text
+    assert [row.id for row in saved_logins.list_logins()] == [login_id]
+
+
+@pytest.mark.asyncio
 async def test_three_wrong_passwords_on_delete_end_that_session_only(client, sessions):
     login_id = saved_logins.save_login(site=SITE, username="me", password="pw one 1", saved_by=OWNER_USER)
     wrong = [await _delete(client, login_id, "not-the-password-0123") for _ in range(3)]

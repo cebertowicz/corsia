@@ -79,7 +79,7 @@
 		.btn.sm::after { inset: -9px; }
 	}
 
-	.btn.md { height: 32px; padding: 0 13px; font-size: var(--text-subhead); }
+	.btn.md { height: 32px; padding: 0 var(--button-pad-x-md); font-size: var(--text-subhead); }
 	.btn.sm { height: 28px; padding: 0 var(--button-pad-x-sm); font-size: var(--text-footnote); }
 
 	.btn.secondary {

@@ -27,7 +27,6 @@
 
 	// Rows sort by site, as Chrome Password Manager's list does; no filter in this slice.
 	const sorted = $derived([...logins].sort((a, b) => siteHost(a.site).localeCompare(siteHost(b.site))));
-	const removingLogin = $derived(logins.find((login) => login.id === removing) ?? null);
 
 	async function load() {
 		failed = false;
@@ -91,9 +90,12 @@
 		try {
 			await removeSavedLogin(id, typed);
 		} catch (error) {
-			formError = error instanceof KeyWriteError ? error.message : KEYS_NOT_SAVED;
-			busy = false;
-			return;
+			// Not found means it is already gone: nothing left to remove, so no error line.
+			if (!(error instanceof KeyWriteError && error.status === 404)) {
+				formError = error instanceof KeyWriteError ? error.message : KEYS_NOT_SAVED;
+				busy = false;
+				return;
+			}
 		}
 		// The login is gone for agents now; drop it at once so a failed reload can never list it again.
 		logins = logins.filter((login) => login.id !== id);
@@ -133,7 +135,7 @@
 				<span class="line who" use:watchWrap><span class="who-user"><span class="user" title={login.username}><span class="ustart" use:fitMiddleEllipsis={who.head}>{who.head}</span>{#if who.tail}<span class="uend">{who.tail}</span>{/if}</span><span class="sep">{' · '}</span></span><span class="rest">{`All agents · ${usedAgo(login.last_used_at)}`}</span></span>
 			{/snippet}
 			{#if login.status === 'out_of_date'}<p class="note stale">Out of date. It updates the next time you sign in there.</p>{/if}
-			{#if removing === login.id && removingLogin}
+			{#if removing === login.id}
 				<form class="key-form" use:showForm onsubmit={(event) => submit(event, login.id)}>
 					<Field label="CORSIA password">
 						<input type="password" aria-label="CORSIA password" autocomplete="current-password" bind:value={password} />
@@ -182,8 +184,8 @@
 	/* The password field is not the form's last child (the effect line follows), so Field's row divider would show under it. */
 	.key-form :global(.field) { border-bottom: 0; }
 	.danger-text :global(.btn.ghost), .danger-text :global(.btn.ghost:hover:not(:disabled)) { color: var(--red-text); }
-	/* The medium Button pads its text; pull Remove back so the field label, the effect line and the word start on one left edge. */
-	.danger-text > :global(.btn.ghost) { margin-left: calc(-1 * (var(--space-3) + var(--space-px-2))); }
+	/* The medium Button pads its text by its own token; pull Remove back by it so the field label, the effect line and the word start on one left edge. */
+	.danger-text > :global(.btn.ghost) { margin-left: calc(-1 * var(--button-text-inset-md)); }
 	.form-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-3); }
 	/* At the Button's touch breakpoint a whole target separates two actions with different effects. */
 	@media (max-width: 48em) {

@@ -634,6 +634,22 @@ describe('Settings › Keys', () => {
 			expect(host.querySelector('[data-login="b2"]')).not.toBeNull();
 		});
 
+		it('treats a 404 on Remove as already gone: the row leaves, the form closes and no error line shows', async () => {
+			savedLogins = [github, linear];
+			await mountLogins(2);
+			[...loginRow('a1').querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove')!.click();
+			flushSync();
+			savedLogins = [linear];
+			writeAnswer = { status: 404, body: { detail: 'There’s no saved login to delete.' } };
+			type(loginRow('a1').querySelector<HTMLInputElement>('input[aria-label="CORSIA password"]')!, PASSWORD);
+			loginRow('a1').querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+			await vi.waitFor(() => expect(host.querySelector('[data-login="a1"]')).toBeNull());
+			expect(host.querySelector('form')).toBeNull();
+			expect(host.textContent).not.toContain('no saved login to delete');
+			expect(host.textContent).not.toContain('Couldn’t load your logins.');
+			expect(host.querySelector('[data-login="b2"]')).not.toBeNull();
+		});
+
 		it('closes the form with Cancel and removes nothing', async () => {
 			savedLogins = [github];
 			await mountLogins();

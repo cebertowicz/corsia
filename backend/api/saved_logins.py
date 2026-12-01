@@ -20,8 +20,8 @@ from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from api.key_write_guard import NOT_SAVED, PASSWORD_MAX, refusal, verified_write
-from api.keys import _human_session
+from api.key_write_guard import verified_write
+from api.keys import _body, _human_session
 from infra import saved_login_fills, saved_login_offers, saved_logins
 from infra.auth import require_human_user, require_user_header_only
 from infra.db_async import run_in_db
@@ -40,8 +40,6 @@ _NO_LOGIN_TO_DELETE = "There’s no saved login to delete."
 _SAVE_FAILED = "Couldn’t save the login. Try again."
 #: Largest body read: a JSON object holding one thread id, which is a 36-character UUID, with ample room.
 MAX_BODY_BYTES = 1024
-#: Largest Delete body read: a JSON object holding the account password, which may be ``PASSWORD_MAX`` characters.
-MAX_DELETE_BODY_BYTES = PASSWORD_MAX * 4 + 64
 
 
 def require_person_write(user: dict = Depends(require_user_header_only)) -> dict:
@@ -61,20 +59,6 @@ async def _thread_id(request: Request) -> str:
     if not isinstance(thread_id, str) or not thread_id:
         raise HTTPException(400, _BAD_BODY)
     return thread_id
-
-
-async def _password(request: Request) -> object:
-    """The ``password`` from a small JSON body; any other shape is a fixed refusal that never echoes the body."""
-    raw = await request.body()
-    try:
-        if len(raw) > MAX_DELETE_BODY_BYTES:
-            raise ValueError
-        body = json.loads(raw) if raw else {}
-        if not isinstance(body, dict):
-            raise ValueError
-    except ValueError:
-        raise refusal(400, "invalid_request", NOT_SAVED) from None
-    return body.get("password")
 
 
 async def _session_key(thread_id: str, user: dict) -> str | None:
@@ -139,9 +123,9 @@ async def delete_saved_login(
     session cannot remove a login with the session alone.
     """
     user, token = session
-    password = await _password(request)
+    body = await _body(request)
     try:
-        await verified_write(token, user["id"], password, lambda: saved_logins.delete_login(login_id))
+        await verified_write(token, user["id"], body.get("password"), lambda: saved_logins.delete_login(login_id))
     except KeyStoreError:
         raise HTTPException(404, _NO_LOGIN_TO_DELETE) from None
     # A worker thread: ending them records product events, a blocking write.
