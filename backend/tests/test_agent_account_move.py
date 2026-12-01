@@ -64,3 +64,34 @@ def test_an_account_the_project_does_not_permit_is_refused(accounts, monkeypatch
     with pytest.raises(AccountAdmissionError):
         _choose(db, outside['id'])
     assert (_bound(db), _moves(db)) == (first['id'], 0)
+
+
+def test_the_moved_thread_takes_its_next_turn_on_the_new_account(accounts, monkeypatch):
+    from infra.thread_inputs import start_idle_turn
+
+    db, _first, second, _events = _configured(accounts, monkeypatch, enabled=False)
+    _accept(db, 'held-input')
+    held = start_idle_turn('destination', turn_id='before', boot_epoch='test', started_at='t', db=db)
+    assert getattr(held, 'reason', None) == 'usage_limit'  # held on the limited account
+    _choose(db, second['id'])
+    assert start_idle_turn('destination', turn_id='after', boot_epoch='test', started_at='t', db=db) is not None
+    assert db.execute("SELECT vendor_account_id FROM active_turns WHERE id='after'").fetchone()[0] == second['id']
+
+
+@pytest.mark.asyncio
+async def test_the_tool_reports_the_account_it_moved_the_thread_to(accounts, monkeypatch):
+    from tools import delegation
+    from tools.delegation_model import DelegateSetModelTool
+
+    db, _first, second, _events = _configured(accounts, monkeypatch, enabled=False)
+
+    async def in_db(func, *args, **kwargs):
+        return func(*args, **kwargs)
+
+    monkeypatch.setattr(delegation, '_require_context', lambda _kwargs: ('actor', {'user_id': 'user'}))
+    monkeypatch.setattr(delegation, 'eligible_delegation_model', lambda model, **_kwargs: (model, None))
+    monkeypatch.setattr('tools.delegation_model.run_in_db', in_db)
+    monkeypatch.setattr('infra.db_async.run_in_db', in_db)
+    result = await DelegateSetModelTool().execute('destination', 'codex/test', account_id=second['id'], _thread_id='actor')
+    assert '"ok": true' in result and f'"account_id": "{second["id"]}"' in result
+    assert _bound(db) == second['id']

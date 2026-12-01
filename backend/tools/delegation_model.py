@@ -77,5 +77,6 @@ class DelegateSetModelTool(Tool):
         except (LocalityRefused, ModelSwitchPreparationError) as exc:
             return f"Error: model switch rejected: {exc}"
         if not isinstance(result, ModelSwitchOutcome):
-            return delegation._delegate_pending_switch(thread_id, new_model, checkpoint_override, result)
-        return delegation._delegate_committed_switch(thread_id, result)
+            return delegation._delegate_pending_switch(thread_id, new_model, checkpoint_override, result,
+                                                       account_id=kwargs.get("account_id"))
+        return delegation._delegate_committed_switch(thread_id, result, account_id=kwargs.get("account_id"))

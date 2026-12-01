@@ -404,11 +404,13 @@ def _delegate_pending_switch(
     model: str,
     checkpoint_override,
     result,
+    account_id: str | None = None,
 ) -> str:
     from infra.model_switch_types import SwitchRequest
 
     return _json(
         {
+            **({"account_id": account_id} if account_id is not None else {}),
             "accepted": True,
             "thread_id": thread_id,
             "target_model": model,
@@ -428,7 +430,7 @@ def _delegate_pending_switch(
     )
 
 
-def _delegate_committed_switch(thread_id: str, outcome) -> str:
+def _delegate_committed_switch(thread_id: str, outcome, account_id: str | None = None) -> str:
     from thread.model_row import continuity_note
 
     projection_mode = (
@@ -443,6 +445,9 @@ def _delegate_committed_switch(thread_id: str, outcome) -> str:
         "model_updated_at": outcome.committed_at,
         "continuity": continuity_note(projection_mode=projection_mode),
     }
+    if account_id is not None:
+        # ``changed`` is the model; the account the thread now runs on is the caller's explicit choice.
+        response["account_id"] = account_id
     if outcome.post_effects_error:
         response["warning"] = (
             "model switch committed, but post-switch cleanup or "
