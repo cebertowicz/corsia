@@ -28,7 +28,7 @@ from registry.document_supervisor import is_multi_person
 router = APIRouter(prefix="/api/files", tags=["files"])
 
 
-def _writable(path: Path, bases: list[Path], *, db=None) -> bool:
+def _writable(path: Path, bases: list[Path]) -> bool:
     """Whether the doc API would accept a write here.
 
     Mirrors the two refusals ``PUT /content`` enforces: the generated System
@@ -91,7 +91,7 @@ async def revision(
                 "revision": stat_revision(st) if media_type else None,
                 "media_type": media_type,
                 "size": st.st_size,
-                "writable": _writable(candidate, bases, db=db),
+                "writable": _writable(candidate, bases),
                 "artifact_id": resolved_artifact_id,
                 "artifact": art,
                 "freshness": artifact_freshness(art, candidate, db=db, multi_person=is_multi_person(db), user_id=user["id"]),
