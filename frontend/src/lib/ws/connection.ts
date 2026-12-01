@@ -14,9 +14,13 @@ const MAX_RECONNECT_DELAY = 30000;
 let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
 let heartbeatDueAt = 0;
 const HEARTBEAT_TIMEOUT_MS = 45000;
-// How long a page back from the background waits for the server to answer its
-// ping before it gives the socket up. Between the server's own pings, a socket
-// that died while the page was away still reads OPEN.
+// How long a page back from the background waits for any frame on its socket
+// before it gives the socket up. Between the server's own pings, a socket that
+// died while the page was away still reads OPEN. The bound is set by the
+// recovery target: a reply posted while away should show within about 5 s,
+// which is this wait, the first 1.5 s backoff and the reconnect. A live socket
+// is only given up after this long with no frame at all, and that costs one
+// ordinary reconnect (auth, resend of unconfirmed frames, restore), never a frame.
 const RESUME_PROBE_TIMEOUT_MS = 3000;
 /** The live owner's check that its socket still carries frames; null without one. */
 let probeOwner: (() => void) | null = null;
@@ -117,7 +121,7 @@ function openOwner(session: string) {
 		if (!owns()) return;
 		armHeartbeat(HEARTBEAT_TIMEOUT_MS);
 	};
-	// Only an authenticated owner has a heartbeat running; any frame back re-arms it in full.
+	// Only an authenticated owner has a heartbeat running; onmessage re-arms it in full on any frame.
 	probeOwner = () => {
 		if (!owns() || heartbeatTimer === null) return;
 		socket.send(JSON.stringify({ type: 'ping' }));
@@ -138,6 +142,8 @@ function openOwner(session: string) {
 		const data = JSON.parse(event.data);
 		// A socket the server authenticated got through: the next drop starts the backoff over, not from where the last outage left it.
 		if (data.type === 'auth_ok') reconnectAttempts = 0;
+		// Any frame on an authenticated socket shows it still carries frames.
+		if (heartbeatTimer !== null) resetHeartbeat();
 		handleMessage(data, resetHeartbeat, owns);
 	};
 

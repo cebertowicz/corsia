@@ -502,6 +502,22 @@ describe('stale frames and recovery (Turn & Delivery controls)', () => {
 });
 
 describe('a socket that died unseen', () => {
+	it('back in the foreground, frames queued ahead of the answer keep the socket', () => {
+		const a = authenticated('session-a', 'user-a');
+		comeBack();
+		// The server's answer is still behind writes that queued while the page was away.
+		vi.advanceTimersByTime(2_500);
+		a.receive({ type: 'plans_changed' });
+		vi.advanceTimersByTime(2_500);
+		a.receive({ type: 'plans_changed' });
+		vi.advanceTimersByTime(2_500);
+		a.receive({ type: 'ping' });
+		vi.advanceTimersByTime(44_000);
+		expect(sockets()).toEqual([a]);
+		expect(a.closeCalls).toBe(0);
+		expect(get(connectionState)).toBe('connected');
+	});
+
 	it('a heartbeat timeout reconnects after its backoff even when the socket never reports closed', () => {
 		const a = authenticated('session-a', 'user-a');
 		vi.advanceTimersByTime(45_000);
