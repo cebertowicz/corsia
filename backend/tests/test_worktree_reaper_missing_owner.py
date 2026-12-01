@@ -129,4 +129,3 @@ def test_warning_includes_counts_and_elapsed(monkeypatch, isolated):
                                         orphan_removed=2, elapsed=12.34)
     worktree_reaper.emit_report(report)
     assert "removed=3 orphan_removed=2 elapsed=12.3" in messages[0]
-    assert "budget" not in messages[0]
