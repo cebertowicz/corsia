@@ -94,12 +94,13 @@ def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, 
 
                 counts_by_provider[provider] = assignment_counts(
                     provider, user_id=scope['user_id'] if scope else None, db=connection)
-            selected, selection_reason = scoped_turn_account(
-                provider, thread_id=thread_id, project=project, account_id=explicit,
-                model=row["litellm_model"], db=connection, counts=counts_by_provider[provider], **owned)
             for item in permitted:
                 if item["id"] not in usage_of:
                     usage_of[item["id"]] = stored_usage(provider=provider, account_id=item["id"], db=connection)
+            selected, selection_reason = scoped_turn_account(
+                provider, thread_id=thread_id, project=project, account_id=explicit,
+                model=row["litellm_model"], db=connection, counts=counts_by_provider[provider],
+                known={"base": row, "usage": usage_of}, **owned)
             row["runs_on"] = [_runs_on(item, row, project, selected, connection, usage_of[item["id"]])
                               for item in permitted]
             pending = owned.get("binding") and owned["binding"]["pending_account_id"]

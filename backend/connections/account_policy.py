@@ -120,10 +120,11 @@ def account_reason(account: dict, *, provider: str, project_ids: list, execution
     return reason
 
 
-def _candidate(thread_id, provider, account_id, projects, *, db, model=None, counts=None, advisory=False):
+def _candidate(thread_id, provider, account_id, projects, *, db, model=None, counts=None, advisory=False, known=None,
+               binding_read=False):
     if account_id is not None:
         return resolve_account_id(provider, account_id, db=db)
-    if thread_id:
+    if thread_id and not binding_read:
         binding = db.execute("SELECT account_id FROM thread_vendor_accounts WHERE thread_id=? AND provider=?",
                              (thread_id, provider)).fetchone()
         if binding:
@@ -139,9 +140,12 @@ def _candidate(thread_id, provider, account_id, projects, *, db, model=None, cou
         from llm.account_catalog import account_model_status
         from llm.model_status import harness_base_row
 
-        base = harness_base_row(model, db=db)
+        # A catalog read already holds this model's row and each account's stored usage; it passes them in.
+        base = known['base'] if known else harness_base_row(model, db=db)
         if base is not None:
-            decisions = [(item, account_model_status(item, base, project_ids=projects, db=db)) for item in candidates]
+            usage = known['usage'] if known else {}
+            decisions = [(item, account_model_status(item, base, project_ids=projects, db=db, **(
+                {'stored': usage[item['id']]} if item['id'] in usage else {}))) for item in candidates]
             guarded = any(item['state'] == 'signed_out' or decision['usage']['state'] == 'limited'
                           for item, decision in decisions)
             admitted = [item for item, decision in decisions if decision['status'] == 'ready'
@@ -157,7 +161,7 @@ def _candidate(thread_id, provider, account_id, projects, *, db, model=None, cou
     if admitted:
         from connections.account_spread import ranked_accounts
 
-        user_id = thread_scope(thread_id, db=db)['user_id'] if thread_id else None
+        user_id = thread_scope(thread_id, db=db)['user_id'] if thread_id and counts is None else None
         return ranked_accounts(admitted, provider, user_id=user_id, db=db, counts=counts)[0]['id']
     # Keep an attributable identity for the existing admission refusal.
     return candidates[0]['id'] if candidates else resolve_account_id(provider, db=db)
@@ -173,7 +177,8 @@ _READ = object()
 
 
 def _turn_identity(provider: str, *, thread_id: str | None, project_id: str | None,
-                   account_id: str | None, model: str | None, db, binding=_READ, counts=None, advisory=False) -> str | None:
+                   account_id: str | None, model: str | None, db, binding=_READ, counts=None, advisory=False,
+                   known=None) -> str | None:
     """The account a new turn of ``model`` runs on, before any usability reason.
 
     The thread's binding, else an eligible least-assigned account.
@@ -189,7 +194,8 @@ def _turn_identity(provider: str, *, thread_id: str | None, project_id: str | No
         # A person's choice made during a running turn: the next claim moves to it, and it never rolls over.
         return str(binding["pending_account_id"])
     if binding is None:
-        return _candidate(thread_id, provider, account_id, [project_id], db=db, model=model, counts=counts, advisory=advisory)
+        return _candidate(thread_id, provider, account_id, [project_id], db=db, model=model, counts=counts,
+                          advisory=advisory, known=known, binding_read=True)
     source = str(binding["account_id"])
     if account_id is not None or model is None or source is None:
         return source
@@ -231,14 +237,14 @@ def turn_account(provider: str, *, thread_id: str | None = None, project_id: str
 
 def scoped_turn_account(provider: str, *, thread_id: str | None, project: str | None,
                          account_id: str | None, model: str | None, db,
-                         binding=_READ, counts=None, advisory=False) -> tuple[str | None, str | None]:
+                         binding=_READ, counts=None, advisory=False, known=None) -> tuple[str | None, str | None]:
     """``turn_account`` for a caller that already holds the thread's project, and optionally its binding."""
     projects = [project] if project is not None else []
     for item in projects:
         if not project_exists(item, db=db):
             return None, PROJECT_POLICY_MISSING
     identity = _turn_identity(provider, thread_id=thread_id, project_id=project, account_id=account_id,
-                              model=model, db=db, binding=binding, counts=counts, advisory=advisory)
+                              model=model, db=db, binding=binding, counts=counts, advisory=advisory, known=known)
     if identity is None:
         policies = _policies(provider, projects, db=db)
         return None, "account_project_denied" if any(policy["disabled"] for policy in policies) else NOT_CONFIGURED
@@ -305,7 +311,7 @@ def chosen_account_id(thread_id: str, provider: str, *, db) -> str | None:
     return _candidate(thread_id, provider, None, projects, db=db)
 
 
-def _write_choice(provider, thread_id, account_id, turn_id, actor_thread_id, frozen, *, db):
+def _write_choice(provider, thread_id, account_id, turn_id, actor_thread_id, frozen, *, db, model=None):
     require_inference(provider)
     projects = thread_project_scopes(thread_id, actor_thread_id, db=db)
     if turn_id is not None:
@@ -317,7 +323,7 @@ def _write_choice(provider, thread_id, account_id, turn_id, actor_thread_id, fro
         if (frozen or account_id is not None) and identity != account_id:
             raise AccountAdmissionError("account_turn_mismatch")
     else:
-        identity = account_id if frozen else _candidate(thread_id, provider, account_id, projects, db=db)
+        identity = account_id if frozen else _candidate(thread_id, provider, account_id, projects, db=db, model=model)
     return identity, projects
 
 
@@ -327,7 +333,7 @@ def require_claim(provider: str, *, thread_id: str | None, model: str,
     """Admit durable current choice or a frozen Turn without constructing any home."""
     connection = db or get_db()
     try:
-        identity, projects = _write_choice(provider, thread_id, account_id, turn_id, actor_thread_id, frozen, db=connection)
+        identity, projects = _write_choice(provider, thread_id, account_id, turn_id, actor_thread_id, frozen, db=connection, model=model)
         return admit_account(provider, identity, projects, execution=True, model=model, db=connection)
     finally:
         if db is None:
@@ -340,7 +346,7 @@ def require_launch(provider: str, *, thread_id: str | None = None, account_id: s
     """Policy/lifecycle first, then concrete frozen home and lifecycle/login evidence."""
     connection = db or get_db()
     try:
-        identity, projects = _write_choice(provider, thread_id, account_id, turn_id, actor_thread_id, frozen, db=connection)
+        identity, projects = _write_choice(provider, thread_id, account_id, turn_id, actor_thread_id, frozen, db=connection, model=model)
         admit_account(provider, identity, projects, execution=False, db=connection)
         account = get_account(identity, db=connection) if identity is not None else None
         if account is not None and launch is None:
