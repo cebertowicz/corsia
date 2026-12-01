@@ -85,6 +85,8 @@ Source: `backend/infra/vendor_policy_schema.py`.
 
 Indexes: `idx_provider_policies_scope` (expression, provider_key, unique).
 
+`order_json` is no longer read or written; existing databases keep its stored bytes, which have no effect. Accounts are placed by fewest assigned threads, then creation time.
+
 ### `settings`
 
 Source: `backend/infra/settings_schema.py`.
