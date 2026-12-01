@@ -109,7 +109,7 @@ test('renders approved M1–M8 model-first picker states with live-shaped compon
 	const base = (claude: Account[], codex: Account[], claudeEntries = claude.map((item, index) => entry(item, index === 0)), codexEntries = codex.map((item, index) => entry(item, index === 0))) => ({ rows: [...models('claude-code', claude, claudeEntries), ...models('codex', codex, codexEntries), ...external(), ...local()], accounts: [...claude, ...codex], policy: undefined });
 	const show = async (id: string, next: typeof fixture, openClaude = false, afterOpen?: () => Promise<void>) => {
 		fixture = next;
-		const threadBound = ['M2', 'M3', 'M4a', 'M4b', 'M5', 'M7', 'M7-open', 'M9'].includes(id);
+		const threadBound = ['M2', 'M3', 'M4a', 'M4b', 'M5', 'M7', 'M7-open', 'M8-bound', 'M9'].includes(id);
 		const title = threadBound ? `picker ${id} ${Date.now()}` : undefined;
 		if (title) {
 			const created = await request.post(authed('/api/threads'), { data: { title, model: 'claude-code/opus' } });
@@ -126,6 +126,12 @@ test('renders approved M1–M8 model-first picker states with live-shaped compon
 			expect(await page.locator('section[aria-label="Claude Code"] .picker-account-header').textContent()).toContain('first back');
 			await expect(page.locator('section[aria-label="Claude Code"] button.picker-account-title')).toHaveAttribute('aria-expanded', 'false');
 			await expect(page.locator('section[aria-label="Claude Code"] .account-usage-row')).toHaveCount(0);
+		}
+		if (id === 'M8-bound') {
+			// The thread's only account for its model is not ready: the row and the chat must say so, never ready.
+			await expect(page.locator('section[aria-label="Claude Code"] .model-list-item.active.blocked')).toBeVisible();
+			await expect(page.locator('section[aria-label="Claude Code"] .model-list-item.active:not(.blocked)')).toHaveCount(0);
+			await expect(page.locator('section[aria-label="Claude Code"]')).toContainText('signed out');
 		}
 		if (id === 'M9') {
 			for (const vendor of ['Claude Code', 'Codex']) await expect(page.locator(`section[aria-label="${vendor}"] button.picker-account-title`)).toHaveAttribute('aria-expanded', 'false');
@@ -189,6 +195,10 @@ test('renders approved M1–M8 model-first picker states with live-shaped compon
 	const signedOut = base([], [codexA, codexB]);
 	signedOut.rows = [...models('claude-code', [claudeA], [entry(claudeA, true, { status: 'unavailable', status_reason: 'connection_unavailable' })]), ...models('codex', [codexA, codexB]), ...external(), ...local()];
 	await show('M8', signedOut);
+	await show('M8-bound', signedOut);
+	await page.keyboard.press('Escape');
+	await page.getByRole('textbox', { name: /^Message / }).fill('hello');
+	await expect(page.getByRole('button', { name: 'Send message' })).toBeDisabled();
 });
 
 test('renders six anonymous account recovery states in the actual picker', async ({ page }) => {
