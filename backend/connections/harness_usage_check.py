@@ -216,7 +216,7 @@ async def _read(provider: str, account_id: str) -> tuple[str, object]:
             return "fail", None  # No current login to read for: the next sign-in schedules its own check.
         receipt = context.receipt
         if provider != "claude-code":
-            verdict = "pass" if await _check_codex(provider, receipt) else "fail"
+            verdict = await _check_codex(provider, receipt)
         else:
             binary = await _binary_for(provider)
             if binary is None:
@@ -291,8 +291,8 @@ async def _check_failed(provider: str, receipt, error: str) -> None:
     await run_in_db(harness_usage.record_check_failed, error=error, provider=provider, receipt=receipt)
 
 
-async def _check_codex(provider: str, receipt) -> bool:
-    """A Codex account's usage is read by its own refresh, in its own home and login; whether it read."""
+async def _check_codex(provider: str, receipt) -> str:
+    """A Codex account's usage is read by its own refresh, in its own home and login: ``pass``, ``fail`` or ``error``."""
     from connections import harness_models
 
     result = await harness_models.refresh_provider(provider, reason="usage-recheck", account_id=receipt.account_id,
@@ -304,7 +304,13 @@ async def _check_codex(provider: str, receipt) -> bool:
         failed, cause = result.status != "ready", result.cause
     if failed and cause != "account_refresh_superseded":
         await _check_failed(provider, receipt, f"{provider} usage read failed: {cause or 'refresh did not finish'}")
-    return not failed
+    if not failed:
+        return "pass"
+    # A harness that is not connected never started, as for Claude Code: the vendor was not heard from.
+    return "error" if cause in _NO_HARNESS else "fail"
+
+
+_NO_HARNESS = frozenset({"connection_not_found", "connection_unavailable"})
 
 
 async def _check_claude(binary: str, receipt, *, context=None) -> dict:

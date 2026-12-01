@@ -211,6 +211,31 @@ async def test_a_check_that_cannot_finish_never_records_a_pass(claude, monkeypat
     assert (("claude-code", subject) in checks.limited_accounts(db=db)) == (prior != "passed")
 
 
+@pytest.mark.parametrize(("status", "cause", "verdict"), [
+    ("ready", None, "pass"),
+    ("failed", "account_discovery_failed", "fail"),
+    ("failed", "connection_unavailable", "error"),
+    ("failed", "connection_not_found", "error"),
+])
+async def test_a_codex_check_that_never_started_its_harness_is_no_answer(monkeypatch, status, cause, verdict):
+    """Only a refresh that reached the vendor can fail the login; a harness that is not connected is no answer."""
+    from types import SimpleNamespace
+
+    from connections import harness_models
+    from connections import harness_usage_check as checks
+
+    async def refresh(*_args, **_kwargs):
+        return SimpleNamespace(status=status, cause=cause)
+
+    async def note(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(harness_models, "refresh_provider", refresh)
+    monkeypatch.setattr(checks, "_check_failed", note)
+
+    assert await checks._check_codex("codex", SimpleNamespace(account_id="a")) == verdict
+
+
 async def test_the_whole_recheck_call_failing_records_no_verdict(claude, monkeypatch):
     """When the recheck cannot even capture its login, no verdict of any kind is stored."""
     from connections import harness_usage_check as checks
