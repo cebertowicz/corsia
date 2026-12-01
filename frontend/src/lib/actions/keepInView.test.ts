@@ -70,6 +70,30 @@ describe('keepInView', () => {
 		expect(clearance(30)).toBe(70);
 	});
 
+	it('gives up the end margin the field\'s own CSS asks for the same way, so a field that fits is never cut at its top', () => {
+		const clearance = (room: number) => {
+			height = room;
+			const { field } = sheet();
+			// jsdom computes no scroll margins, so the field's stylesheet margin (ReplyField's 4px) is read through a stub.
+			const computed = window.getComputedStyle;
+			const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+				const real = computed(element, pseudo);
+				return element === field ? new Proxy(real, { get: (target, key) => key === 'scrollMarginBlockEnd' ? '4px' : Reflect.get(target, key) }) : real;
+			});
+			const action = keepInView(field, { enabled: false });
+			spy.mockRestore();
+			action.update({ enabled: true });
+			const margin = parseFloat(field.style.scrollMarginBlockEnd);
+			action.destroy();
+			document.body.replaceChildren();
+			return margin;
+		};
+		// A 40px field in 41.5px of room keeps one whole pixel under it, not four.
+		expect(clearance(41.5)).toBe(1);
+		expect(clearance(497)).toBe(4);
+		expect(clearance(30)).toBe(4);
+	});
+
 	it('keeps a picked card in view while its sheet shrinks, though its own scroll is read only after a further shrink', () => {
 		const { owner, card, field, reveals, shrink } = sheet();
 		const action = keepInView(field, { enabled: false, whole: card });
