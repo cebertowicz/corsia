@@ -1,4 +1,4 @@
-"""Rollover over every permitted account when no order is saved, and for a thread outside the saved order."""
+""Rollover across permitted accounts and from a binding denied by policy."""
 from __future__ import annotations
 
 import json
@@ -53,11 +53,13 @@ def events(monkeypatch):
     return sent
 
 
-def test_unsaved_order_is_every_permitted_account_default_first(accounts):
+def test_rollover_lists_permitted_accounts_in_stable_order(accounts):
     db, legacy, second, third = accounts
     _unsaved_order(db)
     policy = effective_policy(PROJECT, 'codex', db=db)
-    assert account_rollover.rollover_order('codex', PROJECT, policy, db=db) == [legacy['id'], second['id'], third['id']]
+    assert account_rollover.rollover_order('codex', PROJECT, policy, db=db) == [
+        row['id'] for row in sorted((legacy, second, third), key=lambda row: (row['created_at'], row['id']))
+    ]
     assert account_rollover.rollover_order('codex', PROJECT, {**policy, 'rollover': False}, db=db) is None
 
 
@@ -100,7 +102,7 @@ async def test_host_access_reviewer_fails_without_project_rollover_opt_in(accoun
     set_legacy_policy(
         PROJECT,
         'codex',
-        allowlist=[second['id'], third['id']],
+        allowlist=[second['id']],
         default_account_id=second['id'],
         switch_on_limit=False,
         db=db,
@@ -137,7 +139,7 @@ async def test_reviewer_and_host_access_share_account_unavailable_reason(account
     set_legacy_policy(
         PROJECT,
         'codex',
-        allowlist=[second['id'], third['id']],
+        allowlist=[second['id']],
         default_account_id=second['id'],
         switch_on_limit=False,
         db=db,
@@ -289,7 +291,7 @@ def test_a_queued_head_outside_the_order_stays_held_without_rollover_or_a_usable
     assert chosen_account_id('destination', 'codex', db=db) == legacy['id']
 
 
-def test_the_route_saves_rollover_on_with_no_saved_order(accounts):
+def test_the_route_saves_rollover_without_order(accounts):
     from api.provider_policy import router
     from infra.auth import require_user
 
@@ -300,7 +302,7 @@ def test_the_route_saves_rollover_on_with_no_saved_order(accounts):
         response = api.put(f'/api/provider-policy/codex?project_id={PROJECT}',
                            json={'expected_revision': 0, 'rollover': True, 'order': None, 'disabled': []})
         assert response.status_code == 200, response.text
-        assert response.json()['rollover'] is True and response.json()['order'] is None
+        assert response.json()['rollover'] is True and 'order' not in response.json()
 
 
 def _outside_the_order(db, legacy, second, third):

@@ -599,29 +599,25 @@ def test_upgrade_rolls_back_column_version_and_existing_policy(monkeypatch):
         assert db.execute('PRAGMA user_version').fetchone()[0] == 82
 
 
-def test_optin_accepts_no_saved_order_preserves_on_unrelated_save_and_is_strict(accounts):
+def test_rollover_policy_is_strict_and_preserves_unrelated_choices(accounts):
     from connections.provider_policy import effective_policy, set_policy
     from connections.vendor_accounts import AccountError
 
-    db, _, first, second = accounts
+    db, _, first, _ = accounts
     assert effective_policy('destination-project', 'codex', db=db)['rollover'] is False
-    order = [second['id'], first['id']]
-    enabled = set_policy('destination-project', 'codex', rollover=True, order=order, disabled=[],
+    enabled = set_policy('destination-project', 'codex', rollover=True, disabled=[first['id']],
                          expected_revision=0, db=db)
-    assert enabled['rollover'] is True and enabled['order'] == order
-    unchanged = set_policy('destination-project', 'codex', rollover=True, order=order, disabled=[],
+    assert enabled['rollover'] is True and enabled['disabled'] == [first['id']]
+    unchanged = set_policy('destination-project', 'codex', rollover=True, disabled=[first['id']],
                            expected_revision=1, db=db)
-    assert unchanged['rollover'] is True and unchanged['order'] == order
+    assert unchanged['rollover'] is True and unchanged['disabled'] == [first['id']]
     for invalid in (0, 1, 'true'):
         with pytest.raises(AccountError, match='boolean'):
-            set_policy('destination-project', 'codex', rollover=invalid, order=order, disabled=[],
+            set_policy('destination-project', 'codex', rollover=invalid, disabled=[first['id']],
                        expected_revision=2, db=db)
-    unsaved = set_policy('destination-project', 'codex', rollover=True, order=None, disabled=[],
-                         expected_revision=2, db=db)
-    assert unsaved['rollover'] is True and unsaved['order'] is None
-    disabled = set_policy('destination-project', 'codex', rollover=False, order=None, disabled=[],
-                          expected_revision=3, db=db)
-    assert disabled['rollover'] is False and disabled['order'] is None
+    disabled = set_policy('destination-project', 'codex', rollover=False, disabled=[first['id']],
+                          expected_revision=2, db=db)
+    assert disabled['rollover'] is False and disabled['disabled'] == [first['id']]
 
 
 def test_genuine_frozen_canonical78_startup_matches_every_fresh81_table(tmp_path):

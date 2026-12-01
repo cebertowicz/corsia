@@ -40,12 +40,7 @@ def _decision(account, base, project, *, db) -> dict | None:
 
 
 def rollover_order(provider: str, project: str | None, policy: dict, *, db) -> list[str] | None:
-    """The one ordered list rollover moves along, or ``None`` when rollover is off.
-
-    A saved order is used as saved. With none saved (every account permitted),
-    the order is every signed-in account, the built-in Default first,
-    then the rest by creation.
-    """
+    """The permitted signed-in accounts, or ``None`` when rollover is off."""
     if not policy['rollover']:
         return None
     from connections.provider_policy import ordered_accounts
@@ -61,20 +56,16 @@ def rollover_destination(
     project: str | None,
     *,
     db,
+    thread_id: str | None = None,
+    counts: dict[str, int] | None = None,
 ) -> str | None:
-    """Return the ordered opt-in destination when this model's source is limited.
+    """Return the least-assigned eligible destination for an opt-in rollover.
 
-    This is the shared availability decision for the catalog, model binding, and
-    an already-held input. An account explicitly named by a caller is not
-    passed here: project rollover is for the account a thread would resolve to.
-    Candidates are the order read from the top without the source (the order is
-    a preference), so an account that has reset is reachable again. A source left
-    out of a saved order is denied by the project and moves to the first usable
-    account in it. With no destination, each candidate skipped only because its
-    usage is unread gets its vendor's usage read; one that reads allowed offers
-    the held heads again (``offer_destination``) and is the destination from then on.
+    Explicit choices do not reach this path. When no destination qualifies,
+    schedule usage reads for otherwise-ready unread accounts; an allowed read
+    offers held heads again through ``offer_destination``.
     """
-    destination, unread = _scan(provider, source_id, base, project, db=db)
+    destination, unread = _scan(provider, source_id, base, project, db=db, thread_id=thread_id, counts=counts)
     if destination is None:
         from connections.harness_usage_check import schedule_account_check
 
@@ -92,8 +83,8 @@ def awaits_usage_read(provider: str, source_id: str | None, base: dict | None, p
     return destination is None and bool(unread)
 
 
-def _scan(provider, source_id, base, project, *, db) -> tuple[str | None, list[str]]:
-    """The destination along the order, and the ready candidates before it whose usage is unread."""
+def _scan(provider, source_id, base, project, *, db, thread_id=None, counts=None) -> tuple[str | None, list[str]]:
+    """The least-assigned destination and otherwise-ready unread candidates."""
     from llm.model_status import USAGE_LIMITED
 
     policy = effective_policy(project, provider, db=db)
@@ -112,14 +103,22 @@ def _scan(provider, source_id, base, project, *, db) -> tuple[str | None, list[s
     else:
         candidates = order
     unread: list[str] = []
+    eligible = []
     for identity in candidates:
-        decision = _decision(get_account(identity, db=db), base, project, db=db)
+        account = get_account(identity, db=db)
+        decision = _decision(account, base, project, db=db)
         if decision is None or decision['status'] != 'ready':
             continue
         if decision['usage']['state'] == 'allowed':
-            return identity, unread
-        unread.append(identity)
-    return None, unread
+            eligible.append(account)
+        else:
+            unread.append(identity)
+    if not eligible:
+        return None, unread
+    from connections.account_spread import ranked_accounts
+
+    user_id = thread_scope(thread_id, db=db)['user_id'] if thread_id else None
+    return ranked_accounts(eligible, provider, user_id=user_id, db=db, counts=counts)[0]['id'], unread
 
 
 def movable_hold(thread_id: str, model: str, reason: str | None, *, db) -> bool:
@@ -176,7 +175,8 @@ def plan_rollover(thread_id: str, *, eligible_rows, db) -> dict | None:
     source_id = chosen_account_id(thread_id, provider, db=db)
     from llm.model_status import harness_base_row
 
-    destination_id = rollover_destination(provider, source_id, harness_base_row(str(model), db=db), project, db=db)
+    destination_id = rollover_destination(provider, source_id, harness_base_row(str(model), db=db), project, db=db,
+                                          thread_id=thread_id)
     if destination_id is None:
         return None
     source = get_account(source_id, db=db)
@@ -185,7 +185,7 @@ def plan_rollover(thread_id: str, *, eligible_rows, db) -> dict | None:
         return None
     reason = account_reason(source, provider=provider, project_ids=[project], execution=True, model=model, db=db)
     if reason == NOT_PERMITTED:
-        # Left out of the saved order: no usage limit to anchor on, so the policy revision does.
+        # Policy denial has no usage limit to anchor on, so the policy revision does.
         limit = {'resets_at': None}
         observation = {'reason': reason, 'policy_revision': effective_policy(project, provider, db=db)['revision']}
         move_reason = 'account_not_permitted'
@@ -232,7 +232,7 @@ def commit_rollover(plan: dict | None, *, db) -> dict | None:
 def offer_destination(provider: str, account_id: str, *, db) -> None:
     """After an account may have become usable, offer every head it could now take over.
 
-    Each project whose rollover order holds ``account_id`` offers its limit-held heads;
+    Each project that permits ``account_id`` offers its limit-held heads;
     ``plan_rollover`` alone decides a move.
     """
     from connections.provider_policy import effective_policy

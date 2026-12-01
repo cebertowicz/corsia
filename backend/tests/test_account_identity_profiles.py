@@ -560,7 +560,7 @@ def test_api_and_delegation_share_the_s8_label_after_an_earlier_removal(client_r
     assert api_label == _account_label(third["id"]) == "Third"
 
 
-def test_ordered_policy_api_and_thread_ownership(client_refuses_unsigned_api, accounts):
+def test_policy_api_and_thread_ownership(client_refuses_unsigned_api, accounts):
     db, legacy, second, third = accounts
     legacy_route = "/api/projects/destination-project/vendor-accounts/codex"
     route = "/api/provider-policy/codex?project_id=destination-project"
@@ -569,7 +569,7 @@ def test_ordered_policy_api_and_thread_ownership(client_refuses_unsigned_api, ac
     assert client_refuses_unsigned_api.put(legacy_route, json=body).status_code == 404
     response = client_refuses_unsigned_api.put(route, json=body)
     assert response.status_code == 200
-    assert response.json()["order"] == ordered
+    assert 'order' not in response.json()
     assert response.json()["disabled"] == [legacy["id"]]
     payload = client_refuses_unsigned_api.get("/api/provider-policy?project_id=destination-project").json()
     saved = next(item for item in payload["providers"] if item["provider_key"] == "codex")
@@ -621,10 +621,10 @@ def test_policy_write_drops_its_own_removed_account_ids_but_refuses_foreign_ones
     echoed = client.put("/api/provider-policy/codex", json={
         "rollover": True, "order": [third["id"], second["id"]], "disabled": [second["id"]], "expected_revision": 1})
     assert echoed.status_code == 200
-    assert echoed.json()["order"] == [third["id"]] and echoed.json()["disabled"] == []
+    assert 'order' not in echoed.json() and echoed.json()["disabled"] == []
 
     foreign = client.put("/api/provider-policy/codex", json={
-        "rollover": True, "order": [third["id"], "not-an-account"], "disabled": [], "expected_revision": 2})
+        "rollover": True, "disabled": ["not-an-account"], "expected_revision": 2})
     assert foreign.status_code == 422 and foreign.json()["code"] == "account_conflict"
     assert "belong to this provider" in foreign.json()["detail"]
 
@@ -691,14 +691,14 @@ def test_person_account_pin_ignores_the_runtime_epoch_holds_a_busy_choice_and_ke
                             "WHERE thread_id='destination' AND provider='codex'").fetchone()) == (second["id"], third["id"])
 
 
-def test_catalog_order_and_custom_unknown_evidence_keeps_display_capabilities(accounts):
+def test_catalog_stable_order_and_custom_unknown_evidence_keeps_display_capabilities(accounts):
     from connections.account_policy import select_account
     from connections.provider_policy import ordered_accounts, set_policy
     from llm.account_catalog import project_accounts
 
     db, legacy, second, third = accounts
-    ordered = [third["id"], second["id"]]
-    policy = set_policy("destination-project", "codex", rollover=False, order=ordered,
+    ordered = [row['id'] for row in sorted((second, third), key=lambda row: (row['created_at'], row['id']))]
+    policy = set_policy("destination-project", "codex", rollover=False,
                         disabled=[legacy["id"]], expected_revision=0, db=db)
     assert [account["id"] for account in ordered_accounts("codex", policy, db=db)] == ordered
     select_account("destination", "codex", db=db)
@@ -707,10 +707,10 @@ def test_catalog_order_and_custom_unknown_evidence_keeps_display_capabilities(ac
            "cache_marker": "Cached"}
     raw = project_accounts([row], thread_id="destination", db=db)[0]
     assert [item["account_id"] for item in raw["runs_on"]] == ordered
-    assert [item["account_id"] for item in raw["runs_on"] if item["selected"]] == [third["id"]]
+    assert [item["account_id"] for item in raw["runs_on"] if item["selected"]] == [ordered[0]]
     assert raw["status"] == "ready"
     selected = next(item for item in raw["runs_on"] if item["selected"])
-    assert selected["account_id"] == third["id"]
+    assert selected["account_id"] == ordered[0]
     assert selected["status"] == "unavailable"
     assert selected["status_reason"] == "account_model_not_discovered"
     assert raw["resolved_identity"] is None
@@ -1164,29 +1164,31 @@ def test_scope_account_resolves_without_a_thread_or_a_write(accounts):
     upsert_connection(type="cli", provider="claude-code", status="available", config={"binary": "/bin/test"})
     claude = add_account("claude-code", "Claude")
     set_account_state(claude["id"], "signed_in", expected_revision=claude["revision"])
-    assert scope_account("codex", project_id=None, db=db) == (legacy["id"], None)
-    assert scope_account("codex", project_id="destination-project", db=db) == (legacy["id"], None)
+    expected = min((legacy, accounts[2], third), key=lambda row: (row['created_at'], row['id']))['id']
+    assert scope_account("codex", project_id=None, db=db) == (expected, None)
+    assert scope_account("codex", project_id="destination-project", db=db) == (expected, None)
     assert scope_account("codex", project_id="missing", db=db) == (None, "project_policy_missing")
     # Without a provider Default, an unordered policy selects the first enabled account.
     db.execute("UPDATE vendor_accounts SET is_default=0 WHERE connection_id IN "
                "(SELECT id FROM connections WHERE provider='claude-code')")
     db.commit()
-    claude_ids = [account["id"] for account in list_accounts(provider="claude-code", db=db)]
+    claude_ids = [account['id'] for account in sorted(list_accounts(provider='claude-code', db=db),
+                                                      key=lambda row: (row['created_at'], row['id']))]
     assert scope_account("claude-code", project_id="destination-project", db=db) == (claude_ids[0], None)
-    set_policy("destination-project", "claude-code", rollover=False, order=None, disabled=claude_ids,
+    set_policy("destination-project", "claude-code", rollover=False, disabled=claude_ids,
                expected_revision=0, db=db)
     assert scope_account("claude-code", project_id="destination-project", db=db) == (None, "account_project_denied")
     assert scope_account("claude-code", project_id=None, db=db) == (claude_ids[0], None)
     # Ordered and unordered scope policies both select their first permitted account.
     disabled = [legacy["id"], third["id"]]
-    set_policy("destination-project", "codex", rollover=False, order=[second], disabled=disabled,
+    set_policy("destination-project", "codex", rollover=False, disabled=disabled,
                expected_revision=0, db=db)
     assert scope_account("codex", project_id="destination-project", db=db) == (second, None)
-    assert scope_account("codex", project_id="actor-project", db=db) == (legacy["id"], None)
-    set_policy("destination-project", "codex", rollover=False, order=None, disabled=disabled,
+    assert scope_account("codex", project_id="actor-project", db=db) == (expected, None)
+    set_policy("destination-project", "codex", rollover=False, disabled=disabled,
                expected_revision=1, db=db)
     assert scope_account("codex", project_id="destination-project", db=db) == (second, None)
-    set_policy("destination-project", "codex", rollover=False, order=[second], disabled=disabled,
+    set_policy("destination-project", "codex", rollover=False, disabled=disabled,
                expected_revision=2, db=db)
     set_account_state(second, "signed_out", expected_revision=1)
     assert scope_account("codex", project_id="destination-project", db=db) == (second, "account_signed_out")

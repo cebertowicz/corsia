@@ -579,8 +579,10 @@ def test_null_ambient_allowlist_denial_and_missing_project(accounts):
 
 def test_exact_target_wins_and_ambiguous_native_missing_are_omitted(accounts):
     from connections import read_account_readiness
+    from connections.account_policy import select_account
     db, default, *_ = accounts
     _known_default(db, default)
+    select_account('destination', 'codex', account_id=default['id'], db=db)
     db.execute("INSERT INTO models(id,display_name,litellm_model,provider,provider_model_id,harness,created_at,updated_at) "
                "VALUES ('alias','Alias','codex/test','native','alias','native','t','t')")
     db.commit()
@@ -1058,8 +1060,10 @@ def test_shared_kind_uses_actual_head_and_current_saved_selector(accounts, cause
 
 
 def test_earlier_plain_or_unproved_head_never_selects_later_hold(accounts):
+    from connections.account_policy import select_account
     db, default, _, _ = accounts
     _known_default(db, default)
+    select_account('destination', 'codex', account_id=default['id'], db=db)
     _accept(db, 'first')
     _accept(db, 'later')
     _held(db, 'later')

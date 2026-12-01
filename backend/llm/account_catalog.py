@@ -74,6 +74,7 @@ def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, 
         # What one account or thread says about every model is read once per scope, never per row.
         bindings: dict[str, Any] = {}
         usage_of: dict[str, dict | None] = {}
+        counts_by_provider: dict[str, dict[str, int]] = {}
         for original in rows:
             row = dict(original)
             provider = row.get("connection")
@@ -88,9 +89,14 @@ def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, 
                 if provider not in bindings:
                     bindings[provider] = thread_binding(thread_id, provider, db=connection)
                 owned["binding"] = bindings[provider]
+            if provider not in counts_by_provider:
+                from connections.account_spread import assignment_counts
+
+                counts_by_provider[provider] = assignment_counts(
+                    provider, user_id=scope['user_id'] if scope else None, db=connection)
             selected, selection_reason = scoped_turn_account(
                 provider, thread_id=thread_id, project=project, account_id=explicit,
-                model=row["litellm_model"], db=connection, **owned)
+                model=row["litellm_model"], db=connection, counts=counts_by_provider[provider], **owned)
             for item in permitted:
                 if item["id"] not in usage_of:
                     usage_of[item["id"]] = stored_usage(provider=provider, account_id=item["id"], db=connection)
