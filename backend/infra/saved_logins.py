@@ -89,6 +89,13 @@ def entry_name(login_id: str) -> str:
     return name
 
 
+def dns_host_shape(host: str) -> tuple[bool, bool]:
+    """The shared DNS label check and whether every label is numeric; callers decide which hosts to allow."""
+    labels = host.split(".")
+    return len(host) <= _HOST_MAX and all(_HOST_LABEL.fullmatch(label) for label in labels), all(
+        label.isdigit() for label in labels)
+
+
 def _host(raw: str) -> str:
     if raw.startswith("["):
         try:
@@ -96,10 +103,10 @@ def _host(raw: str) -> str:
         except ValueError:
             raise KeyStoreError(_SITE_REFUSAL) from None
     host = raw.lower()
-    labels = host.split(".")
-    if len(host) > _HOST_MAX or not all(_HOST_LABEL.fullmatch(label) for label in labels):
+    valid, numeric = dns_host_shape(host)
+    if not valid:
         raise KeyStoreError(_SITE_REFUSAL)
-    if all(label.isdigit() for label in labels):
+    if numeric:
         try:
             return str(ipaddress.IPv4Address(host))
         except ValueError:

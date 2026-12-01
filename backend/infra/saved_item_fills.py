@@ -6,7 +6,8 @@ durations, "Until I turn it off" (the person's alone), events and restart
 behaviour, all in ``infra.saved_login_fills``. Only what names the item lives
 here: :func:`request_item_fill` raises its request, :func:`granted_site` reads
 its grant, and :func:`end_for_item` ends its approvals when its value is
-cleared or its entry removed.
+cleared or its entry removed. :func:`usable_item` checks an item for a script
+that uses it (``automation.script_items``).
 
 A login is filled only on the site it was saved for. An item has no site of
 its own, so its request carries the https origin of the frame holding the
@@ -33,6 +34,18 @@ _UNSET = 'The saved item "{label}" has no value yet. The person sets it in Setti
 
 def _same(name: str):
     return lambda approval: approval.kind == ITEM and approval.item == name
+
+
+def usable_item(thread_id: str, name: str) -> saved_items.SavedItem:
+    """The saved item the thread may use, refused when it isn't the person's own saved item or has no value."""
+    own_thread(thread_id)
+    try:
+        item = saved_items.get_item(name)
+    except KeyStoreError as exc:
+        raise FillApprovalError(str(exc)) from None
+    if not item.is_set:
+        raise FillApprovalError(_UNSET.format(label=item.label))
+    return item
 
 
 def request_item_fill(thread_id: str, name: str, site: str, *, requested_seconds: object = None) -> dict[str, Any]:

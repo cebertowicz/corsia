@@ -77,7 +77,7 @@
 {/snippet}
 
 {#if lease.kind === 'script'}
-	<HostAccessScriptRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {onClose} />
+	<HostAccessScriptRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} />
 {:else if lease.kind === 'fill'}
 	<HostAccessFillRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {onClose} />
 {:else}

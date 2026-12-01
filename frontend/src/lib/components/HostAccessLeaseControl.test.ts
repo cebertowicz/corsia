@@ -1424,13 +1424,13 @@ describe('HostAccessLeaseControl', () => {
 	});
 
 	const waitingScript: HostAccessScript = {
-		id: 'script-1', kind: 'script', state: 'awaiting_user', thread_id: 'thread-1', root_thread_id: 'thread-1',
+		id: 'script-1', kind: 'script', state: 'awaiting_user', thread_id: 'thread-1', root_thread_id: 'thread-1', script_chat: null,
 		application_hash: 'script-hash', decision_capability: 'script-decision',
-		script_name: 'task.py', script_path: '/workspace/task.py', trigger: { cadence_seconds: 600 },
+		script_name: 'task.py', script_path: '/workspace/task.py', rules_hash: 'rules-1', saved_items: [], trigger: { cadence_seconds: 600 },
 		purpose: 'Check the result', user_request: 'Please check the result', reviewer_reason: 'Matches the request',
 		created_at: '2026-07-18T16:00:00Z', updated_at: '2026-07-18T16:00:00Z',
 	};
-	const SCRIPT_TRIGGER = 'Review permission for this script to act as your agent and use the agents’ GitHub account';
+	const SCRIPT_TRIGGER = 'Script approval';
 	const press = (dialog: Element, name: string) => Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
 		.find((button) => button.textContent?.trim() === name)!;
 	const FILL_TRIGGER = 'Review a request to sign in with a saved login';
@@ -1450,6 +1450,18 @@ describe('HostAccessLeaseControl', () => {
 		await tick();
 		return host.querySelector<HTMLElement>('[role="dialog"]')!;
 	}
+
+	it('uses the standard drawer head for script approval', async () => {
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ leases: [waitingScript] })));
+		component = mountControl();
+		flushSync();
+		const dialog = await openDrawerFor(waitingScript);
+		const head = dialog.querySelector('.drawer-head')!;
+		expect(head.querySelector('h2')?.textContent?.trim()).toBe('Script approval');
+		expect(press(head, 'Done')).toBeTruthy();
+		expect(dialog.querySelector('.decision-head')).toBeNull();
+		expect(dialog.querySelector('.script-name')?.textContent).toBe(waitingScript.script_name);
+	});
 
 	it('keeps the fill request and decisions available when refresh fails', async () => {
 		const fetchMock = vi.fn()

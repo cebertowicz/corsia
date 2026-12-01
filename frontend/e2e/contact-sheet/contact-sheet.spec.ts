@@ -10,11 +10,15 @@ async function scrollScreen(page: Page, selector: string, scroll: 'top' | 'botto
     const anchor = document.querySelector(selector);
     if (!anchor) throw new Error('Scenario content is missing');
     let current: HTMLElement | null = anchor as HTMLElement;
+    let nearest: HTMLElement | null = null;
     while (current) {
       const overflow = getComputedStyle(current).overflowY;
+      if (overflow === 'auto' || overflow === 'scroll') nearest ??= current;
       if ((overflow === 'auto' || overflow === 'scroll') && current.scrollHeight > current.clientHeight) break;
       current = current.parentElement;
     }
+    // Content that fits its scroller at this width (a short drawer on a tall screen) has the same top and bottom.
+    current ??= nearest;
     if (!current) throw new Error('Scenario has no scrollable content');
     // Scroll as a reader does: their wheel ends the document's reading-line hold, which otherwise puts a bare scrollTop back.
     current.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: scroll === 'top' ? -1 : 1 }));
@@ -47,10 +51,11 @@ async function settle(page: Page) {
 
 // Where the Workspace panel covers the canvas instead of docking beside it, the screen with it open and with it
 // closed are different layouts, so both are shot. Switches to the state not yet shot and returns its file suffix and
-// caption, or returns undefined, with the page unchanged, where the panel does not overlay.
+// caption, or returns undefined, with the page unchanged, where the panel does not overlay. Under a modal dialog (a
+// drawer over the app) the panel can't change, since the dialog covers its toggle, so that screen has one layout.
 async function togglePanelOverlay(page: Page): Promise<{ suffix: string; caption: string } | undefined> {
   const toggle = page.getByRole('button', { name: 'Toggle panel', exact: true });
-  if (!(await toggle.isVisible())) return undefined;
+  if (!(await toggle.isVisible()) || (await page.locator('[role="dialog"][aria-modal="true"]').count())) return undefined;
   const wasOverlaid = (await overlaidPanel(page).count()) > 0;
   await toggle.click();
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));

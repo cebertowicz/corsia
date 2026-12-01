@@ -91,6 +91,7 @@ export interface HostAccessScript {
 	application_hash: string;
 	script_name: string;
 	script_path: string;
+	script_chat: string | null;
 	trigger: { cadence_seconds: number | null };
 	purpose: string;
 	user_request: string;
@@ -98,6 +99,27 @@ export interface HostAccessScript {
 	created_at: string;
 	updated_at: string;
 	decision_capability?: string;
+	/** The rules that may start the script, as loaded; an approval holds only while they still match. */
+	rules_hash: string;
+	/** The saved items the script uses: each one's label, and the only place it is sent, or null when given to the script. */
+	saved_items: { label: string; place: string | null }[];
+	/** The rules that may start the script, as stored: what starts it, and the chat that set it up when known. */
+	rules?: HostAccessScriptRule[];
+}
+
+export interface HostAccessScriptRule {
+	connector: string;
+	event_type: string;
+	match: { field: string; op: string; value: unknown }[];
+	written_by: string | null;
+	/** What a person reads for the source, the event and each tested field, where the source declares it. */
+	source_label?: string | null;
+	event_label?: string | null;
+	field_labels?: Record<string, string>;
+	/** A true/false field read as a phrase for each value: [when true, when false]. */
+	field_phrases?: Record<string, [string, string]>;
+	/** A tested value the source names in words (a role code, a project's id), by field, then by the value as text. */
+	value_labels?: Record<string, Record<string, string>>;
 }
 
 /**
@@ -216,7 +238,7 @@ export async function decideHostAccessLease(
 				'X-CORSIA-User-Decision': lease.decision_capability ?? '',
 			},
 			body: JSON.stringify({
-				...(lease.kind === 'script' ? {} : { revision: lease.revision }),
+				...(lease.kind === 'script' ? { rules_hash: lease.rules_hash } : { revision: lease.revision }),
 				application_hash: lease.application_hash,
 				...(lease.kind === 'fill' && decision === 'approve'
 					? (durationSeconds === 'until_revoked' ? { until_revoked: true } : { duration_seconds: durationSeconds })

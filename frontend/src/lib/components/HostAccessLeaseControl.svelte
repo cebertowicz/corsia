@@ -337,7 +337,9 @@
 			/>
 			{#key currentPending.id}
 				<AdaptiveDrawer
-					ariaLabel={pendingLabel(currentPending)} flushBottom opaque headless
+					ariaLabel={pendingLabel(currentPending)} flushBottom opaque
+					headless={currentPending.kind !== 'script'} heading={currentPending.kind === 'script' ? 'Script approval' : undefined}
+					initialFocusSelector={currentPending.kind === 'script' ? '.drawer-done' : '[data-drawer-autofocus]'}
 					open={pendingOpen}
 					onClose={closePendingDrawer}
 				>

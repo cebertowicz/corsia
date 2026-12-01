@@ -318,12 +318,14 @@ def test_mixed_additive_and_nonadditive_steps_take_full_path(tmp_path, ladder, b
     from infra.migration_211_to_212_activity_draft_ack import migrate_211_to_212
 
     _register_209_and_210(ladder)
-    # 212 is declared additive, so the data-changing step in this range is 213:
+    # 213 is declared additive, so the data-changing step in this range is 214:
     # a range that mixes the two kinds still takes the whole-database path.
     ladder[211] = migrate_211_to_212
     from infra.migration_212_to_213_saved_item_fill_audit import migrate_212_to_213
     ladder[212] = migrate_212_to_213
-    ladder[213] = lambda conn: conn.execute(
+    from infra.migration_213_to_214_script_item_audit import migrate_213_to_214
+    ladder[213] = migrate_213_to_214
+    ladder[214] = lambda conn: conn.execute(
         "DELETE FROM parent WHERE id=1" if breaks_fk else "INSERT INTO parent VALUES (2, 'new')"
     )
     path = _database(tmp_path, 209)
@@ -332,10 +334,10 @@ def test_mixed_additive_and_nonadditive_steps_take_full_path(tmp_path, ladder, b
     with closing(sqlite3.connect(path, factory=CountingConnection)) as conn:
         if breaks_fk:
             with pytest.raises(MigrationError, match="foreign_key_check failed"):
-                migrate_to_current(conn, 214)
+                migrate_to_current(conn, 215)
             assert conn.execute("PRAGMA user_version").fetchone()[0] == 209
         else:
-            assert migrate_to_current(conn, 214).migrated
+            assert migrate_to_current(conn, 215).migrated
         assert conn.whole_fk_checks == 1
 
 

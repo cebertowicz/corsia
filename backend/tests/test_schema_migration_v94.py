@@ -44,7 +44,7 @@ def _state(db) -> dict[str, tuple]:
 
 
 def test_v94_is_registered():
-    assert SCHEMA_VERSION == 213
+    assert SCHEMA_VERSION == 214
     assert MIGRATIONS[93] is migrate_93_to_94
 
 

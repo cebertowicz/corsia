@@ -12,6 +12,7 @@ def _artifact_ref(event_type: str, facts: dict, raw: dict) -> dict | None:
 MANIFEST = register(replace(
     gmail.MANIFEST,
     connector="microsoft",
+    label="Outlook",
     namespace="microsoft",
     event_types={
         key: replace(value, artifact_integration="microsoft")

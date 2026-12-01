@@ -54,7 +54,7 @@ async def test_site_check_uses_real_url_but_only_returns_hidden_output(monkeypat
     secret = "12345678"
     address = f"https://{secret}.example.com/path/{secret}"
     monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
-    monkeypatch.setattr(browser_output_blanking, "_saved_values", lambda: frozenset({secret}))
+    monkeypatch.setattr(browser_output_blanking, "saved_values", lambda: frozenset({secret}))
     monkeypatch.setattr(browser_run_steps, "registrable_domain", lambda host: "example.com" if host.endswith(".example.com") else "")
 
     async def run_browser(_thread_id, args, **_kwargs):
