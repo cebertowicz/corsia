@@ -38,7 +38,7 @@
 					lease={approval} stale={false} deciding={sending}
 					rejectDisabled={sending || settled || offline || !casReady(approval)}
 					approveDisabled={sending || settled || offline}
-					notice={failure ?? (offline ? 'Answering is paused until this reconnects.' : null)}
+					notice={failure ?? (offline ? 'Approving and rejecting are paused until this reconnects.' : null)}
 					onApprove={(_event, choice) => void press('approve', 'approve this request', () => decideFillPress(approval, 'approve', choice))}
 					onReject={() => void press('reject', 'reject this request', () => decideFillPress(approval, 'reject'))}
 					onRetry={() => void onActed()}

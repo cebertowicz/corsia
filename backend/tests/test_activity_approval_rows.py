@@ -83,6 +83,22 @@ def test_a_saved_item_fill_is_listed_by_its_label(world):
     assert row["detail"]["fill_kind"] == "item" and "item-sentinel" not in repr(row)
 
 
+def test_a_long_title_is_kept_whole_never_cut_with_an_ellipsis(world):
+    from infra.activity_approval_rows import fill_title
+
+    username = "accounts.payable.regional.office." + "x" * 180 + "@international-trade-association-example.org"
+    login = saved_logins.save_login(site="https://example.com", username=username, password="pw-sentinel", saved_by=PERSON)
+    fills.request_fill(THREAD, login)
+    [row] = _rows()
+    assert len(row["title"]) > 200
+    assert row["title"] == f"On example.com, sign in as {username}"
+    assert "…" not in row["title"]
+    longest = "u" * saved_logins.USERNAME_MAX
+    whole = fill_title({"domain": "d" * 253, "site": "", "fill_kind": "login", "username": longest})
+    assert whole == f"On {'d' * 253}, sign in as {longest}"
+    assert fill_title({"domain": "example.com", "site": "", "fill_kind": "item", "item_label": "A  label\n here"}) == "On example.com, fill in A label here"
+
+
 def test_another_persons_request_is_never_listed(world):
     fills.open_request(THEIR_THREAD, (OTHER_PERSON, THEIR_THREAD, "Theirs"), None, lambda item: False,
                        login_id="x", site="https://example.net", username="them")

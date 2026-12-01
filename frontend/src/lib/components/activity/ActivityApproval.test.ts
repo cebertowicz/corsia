@@ -156,6 +156,58 @@ describe('a fill approval in Activity', () => {
 		await vi.waitFor(() => expect(rows()).toHaveLength(0));
 	});
 
+	it('names Approve and Reject in the paused line while offline, and disables both, as the Decision pane names Answer', async () => {
+		component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
+		await settle();
+		rows().find((r) => r.textContent?.includes('sign in as'))!.click();
+		await settle();
+		expect(buttonNamed('Approve')!.disabled).toBe(false);
+		connectionState.set('disconnected');
+		await settle();
+		expect(pane().textContent).toContain('Approving and rejecting are paused until this reconnects.');
+		expect(pane().textContent).not.toContain('Answering is paused');
+		expect(buttonNamed('Approve')!.disabled).toBe(true);
+		expect(buttonNamed('Reject')!.disabled).toBe(true);
+		connectionState.set('connected');
+		await settle();
+		expect(pane().textContent).not.toContain('paused until this reconnects');
+		expect(buttonNamed('Approve')!.disabled).toBe(false);
+	});
+
+	it('breaks a long site, username or saved item in the panel only before a dot or after an at-sign, and leaves ordinary values whole', async () => {
+		const username = 'accounts.payable.regional.office@international-trade-association-example.org';
+		const label = 'Regional.office.payables.portal.membership.number.for.the.trade.association';
+		const longSite = 'https://international-trade-association-example.org';
+		served = [
+			activityFillApproval({ id: 'fill-long', site: longSite, username }),
+			activityFillApproval({ id: 'fill-item', fill_kind: 'item', item_label: label, username: '', site: 'https://example.net', domain: 'example.net' }),
+		];
+		component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
+		await settle();
+		const values = () => [...pane().querySelectorAll<HTMLElement>('p.value')];
+		const check = (value: HTMLElement, whole: string) => {
+			expect(value.textContent).toBe(whole);
+			const nodes = [...value.childNodes];
+			let before = '';
+			nodes.forEach((node, at) => {
+				if (node.nodeName !== 'WBR') { before += node.textContent ?? ''; return; }
+				const after = nodes.slice(at + 1).map((n) => n.textContent ?? '').join('');
+				expect(before.endsWith('@') || after.startsWith('.')).toBe(true);
+			});
+			return nodes.filter((node) => node.nodeName === 'WBR').length;
+		};
+		rows().find((r) => r.textContent?.includes('accounts.payable'))!.click();
+		await settle();
+		const [site, user] = values();
+		expect(check(site, longSite)).toBe(1);
+		expect(check(user, username)).toBe(5);
+		rows().find((r) => r.textContent?.includes('Regional.office'))!.click();
+		await settle();
+		const [itemSite, item] = values();
+		expect(check(itemSite, 'https://example.net')).toBe(0);
+		expect(check(item, label)).toBeGreaterThan(5);
+	});
+
 	describe('after an answer', () => {
 		const second = () => activityFillApproval({ id: 'fill-3', domain: 'example.org', site: 'https://example.org', username: 'you@example.org' });
 		const openRow = () => host.querySelector('[data-activity-row][aria-current="true"]');

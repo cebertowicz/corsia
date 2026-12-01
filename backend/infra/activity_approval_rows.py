@@ -8,18 +8,21 @@ denied, or ended with its login or item, so nothing here keeps its own state.
 from __future__ import annotations
 
 from infra import saved_login_fills
-from infra.activity_queue_base import clip_title
+from infra.activity_queue_base import flat
 
 
 def fill_title(fill: dict) -> str:
-    """The site first, so a clipped title keeps the part a lookalike cannot fake; the agent is in the row's meta line.
+    """The title of a waiting fill, whole: what the person approves is never shortened, so two asks never read alike.
 
-    A login: "On <domain>, sign in as <username>". An item: "On <domain>, fill in <item label>".
+    A login: "On <domain>, sign in as <username>". An item: "On <domain>, fill in <item label>". Whitespace is
+    flattened and nothing is cut: a domain is at most 253 characters, a username 320 (``saved_logins.USERNAME_MAX``)
+    and an item label 80 (``key_store.LABEL_MAX``), each checked when it is saved, so the title is bounded where its
+    parts are. The agent is in the row's meta line.
     """
     site = fill['domain'] or fill['site']
     if fill['fill_kind'] == 'item':
-        return clip_title(f"On {site}, fill in {fill['item_label']}")
-    return clip_title(f"On {site}, sign in as {fill['username']}")
+        return flat(f"On {site}, fill in {fill['item_label']}")
+    return flat(f"On {site}, sign in as {fill['username']}")
 
 
 def approval_rows(db, user_id: str) -> list[dict]:

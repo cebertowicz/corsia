@@ -157,22 +157,7 @@ export function answerIsReady(decision: DecisionDetail | null, selected: string 
 	return selected !== OTHER_OPTION_ID || other.trim().length > 0;
 }
 
-/** The longest run without spaces that wraps whole; a longer one may also break before a dot and after an at-sign. */
-const WHOLE_RUN = 32;
-
-/**
- * A title's pieces, to break between. Only inside a run with no spaces longer than 32 characters: before each dot and
- * after each at-sign, so a line that starts with a dot shows the address goes on. Shorter runs wrap whole.
- */
-export function titleBreaks(title: string): string[] {
-	const pieces: string[] = [''];
-	for (const run of title.split(/( +)/)) {
-		const parts = run.length > WHOLE_RUN ? run.split(/(?=\.)|(?<=@)/).filter(Boolean) : [run];
-		pieces[pieces.length - 1] += parts[0] ?? '';
-		pieces.push(...parts.slice(1));
-	}
-	return pieces;
-}
+export { titleBreaks } from '$lib/hostAccess/leaseFormat';
 
 export const decisionOf = (item: ActivityQueueItem) =>
 	item.kind === 'decision' ? (item.detail as DecisionDetail) : null;
