@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { keepInPlace, taskSteps } from './activityItems';
+import { keepInPlace, paneLine, taskSteps } from './activityItems';
 import { activityFrameItems } from '$lib/__tests__/fixtures/attentionQueue';
 
 describe('taskSteps', () => {
@@ -46,5 +46,17 @@ describe('keepInPlace', () => {
 		const short = all.slice(0, 2);
 		expect(keepInPlace(short, kept, keys).at(-1)).toBe(kept);
 		expect(keepInPlace(short, kept, []).at(-1)).toBe(kept);
+	});
+});
+
+describe('paneLine', () => {
+	it('keeps the empty lines for an empty list', () => {
+		expect(paneLine('tasks', 0)).toBe('Nothing needs you.');
+		expect(paneLine('notifications', 0)).toBe('No unread replies.');
+	});
+
+	it('asks for a pick when the list has rows and nothing is open', () => {
+		expect(paneLine('tasks', 3)).toBe('Select a task to open it.');
+		expect(paneLine('notifications', 1)).toBe('Select a notification to open it.');
 	});
 });

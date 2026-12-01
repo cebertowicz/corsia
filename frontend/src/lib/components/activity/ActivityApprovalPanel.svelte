@@ -11,7 +11,7 @@
 	 * An agent's saved-login or saved-item fill waiting on the person: the chat's own approval panel (the same sheet,
 	 * words and Approve and Reject calls). The pane owns the press (its outcome, failure and re-read); this only asks for it.
 	 */
-	let { item, press, sending, settled, offline, failure, onActed, notice }: {
+	let { item, press, sending, settled, offline, failure, onActed, notice, noLonger = false }: {
 		item: ActivityQueueItem;
 		press: (action: PressAction, verb: string, run: () => Promise<Pressed>) => Promise<void>;
 		sending: boolean;
@@ -20,6 +20,8 @@
 		failure?: string;
 		onActed: () => Promise<void> | void;
 		notice?: Snippet;
+		/** The server let the ask go: the pane says so and offers nothing to press. */
+		noLonger?: boolean;
 	} = $props();
 
 	const approval = $derived(approvalOf(item));
@@ -27,7 +29,7 @@
 
 <ActivityKindPanel {notice} label="Approval" pinned>
 	{#snippet body()}
-		{#if approval}
+		{#if approval && !noLonger}
 			<div class="in-pane">
 				<HostAccessPendingRequestDrawer
 					lease={approval} stale={false} deciding={sending}

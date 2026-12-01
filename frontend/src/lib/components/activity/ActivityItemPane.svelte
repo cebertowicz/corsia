@@ -325,7 +325,7 @@
 		{/snippet}
 	</ActivityKindPanel>
 {:else if item.kind === 'approval'}
-	<ActivityApprovalPanel {item} {press} {sending} {settled} {offline} failure={failure?.text} {onActed} notice={noLonger || stale ? itemNotice : undefined} />
+	<ActivityApprovalPanel {item} {press} {sending} {settled} {offline} failure={failure?.text} {onActed} {noLonger} notice={noLonger || stale ? itemNotice : undefined} />
 {:else if held}
 	<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label="Message">
 		{#snippet body()}

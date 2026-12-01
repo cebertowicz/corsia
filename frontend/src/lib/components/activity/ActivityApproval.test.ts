@@ -127,7 +127,7 @@ describe('a fill approval in Activity', () => {
 			expect(openRow()).toBeNull();
 			expect(pane().textContent).not.toContain('Sign in with a saved login');
 			expect(buttonNamed('Approve')).toBeUndefined();
-			expect(pane().querySelector('.nothing')).not.toBeNull();
+			expect(pane().querySelector('.nothing')?.textContent).toBe('Select a task to open it.');
 		};
 
 		it('opens nothing after Approve, even with another approval below it, through the reload and later updates', async () => {
@@ -165,7 +165,7 @@ describe('a fill approval in Activity', () => {
 			expect(pane().textContent).toContain('you@example.org');
 		});
 
-		it('keeps an approval that ends on its own open, with the notice, until another row is picked', async () => {
+		it('keeps an approval that ends on its own open as the notice alone, with nothing to press, until another row is picked', async () => {
 			served = [activityFillApproval(), second()];
 			component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
 			await settle();
@@ -173,8 +173,18 @@ describe('a fill approval in Activity', () => {
 			served = [second()];
 			listeners.get('host_access_changed')!();
 			await vi.waitFor(() => expect(pane().textContent).toContain('No longer waiting on you.'));
-			expect(pane().textContent).toContain('me@example.com');
 			expect(openRow()?.textContent).toContain('sign in as me@example.com');
+			expect(pane().textContent).not.toContain('Needs approval');
+			expect(pane().textContent).not.toContain('Sign in with a saved login');
+			expect(buttonNamed('Approve')).toBeUndefined();
+			expect(buttonNamed('Reject')).toBeUndefined();
+		});
+
+		it('says an empty list is empty, not that a row is to be picked', async () => {
+			served = [];
+			component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
+			await settle();
+			expect(pane().querySelector('.nothing')?.textContent).toBe('Nothing needs you.');
 		});
 
 		it('still advances to the next row after a decision is answered', async () => {
