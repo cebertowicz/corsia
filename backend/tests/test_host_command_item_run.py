@@ -219,7 +219,8 @@ async def test_an_item_no_longer_available_is_refused_mid_run(run, monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_a_process_outside_the_command_is_not_answered(run):
+async def test_a_process_outside_the_command_is_not_answered(run, caplog):
+    caplog.set_level(logging.WARNING)
     command = f'v={_USE}; printf %s "$CORSIA_SCRIPT_GIVEN_SOCKET" > socket; sleep 3; printf %s "$v" > given'
     task = asyncio.create_task(run.spawn(command))
     for _ in range(100):
@@ -227,13 +228,21 @@ async def test_a_process_outside_the_command_is_not_answered(run):
             break
         await asyncio.sleep(0.05)
     reader, writer = await asyncio.open_unix_connection((run.out / "socket").read_text())
-    writer.write(json.dumps({"name": NAME}).encode() + b"\n")
-    await writer.drain()
-    assert await asyncio.wait_for(reader.read(), timeout=5) == b""
+    # The socket closes a refused peer without reading its line. On Linux, closing with unread data sends a reset
+    # instead of end-of-file, and a reset that lands before the write breaks the pipe; each is the same refusal.
+    received = b""
+    try:
+        writer.write(json.dumps({"name": NAME}).encode() + b"\n")
+        await writer.drain()
+        received = await asyncio.wait_for(reader.read(), timeout=5)
+    except (ConnectionResetError, BrokenPipeError):
+        pass
+    assert received == b"" and VALUE.encode() not in received
     writer.close()
     owned, _started = await task
     assert owned.returncode == 0 and (run.out / "given").read_text() == VALUE
     assert len(_audit_rows()) == 1
+    assert "refused a process outside the run" in caplog.text
 
 
 @pytest.mark.asyncio
