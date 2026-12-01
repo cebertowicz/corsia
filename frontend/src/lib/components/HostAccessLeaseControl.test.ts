@@ -1451,6 +1451,23 @@ describe('HostAccessLeaseControl', () => {
 		return host.querySelector<HTMLElement>('[role="dialog"]')!;
 	}
 
+	it('keeps the fill request and decisions available when refresh fails', async () => {
+		const fetchMock = vi.fn()
+			.mockResolvedValueOnce(response({ leases: [fillRequest] }))
+			.mockResolvedValueOnce(response({ detail: 'offline' }, false, 503));
+		vi.stubGlobal('fetch', fetchMock);
+		component = mountControl();
+		flushSync();
+		const dialog = await openDrawerFor(fillRequest);
+		emit('host_access_changed', { lease_id: fillRequest.id });
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
+		expect(host.textContent).not.toContain('Couldn’t check');
+		expect(dialog.textContent).toContain('Needs approval');
+		expect(press(dialog, 'Reject').disabled).toBe(false);
+		expect(press(dialog, 'Approve').disabled).toBe(false);
+	});
+
 	it('keeps the script trigger and decisions available when refresh fails', async () => {
 		const fetchMock = vi.fn()
 			.mockResolvedValueOnce(response({ leases: [waitingScript] }))
