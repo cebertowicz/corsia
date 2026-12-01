@@ -181,7 +181,7 @@
 <style>
 	.entry { display: flex; flex-direction: column; }
 	/* Results and forms sit under a row at its inset, as in Keys (§0.1). */
-	.note { margin: 0 0 var(--space-1); padding: 0 var(--space-2); font-size: var(--text-caption); line-height: 1.45; color: var(--text-tertiary); }
+	.note { margin: 0 0 var(--space-1); padding: 0 var(--space-2); font-size: var(--text-caption); line-height: 1.45; color: var(--text-tertiary); overflow-wrap: anywhere; }
 	.note.failed { color: var(--red-text); }
 	.retry { padding: 0 var(--space-2); }
 	/* The ghost Button carries its own horizontal padding; pull it back so the word starts where the line above it does. */
