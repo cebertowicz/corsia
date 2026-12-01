@@ -362,7 +362,7 @@ def test_thread_delete_journals_removed_visible_owner(isolated_db):
     _insert_project("project")
     _insert_thread("owner", project_id="project")
 
-    assert delete_thread_rows("owner", "user", family_versions(["owner"])) == "ok"
+    assert delete_thread_rows("owner", "user", family_versions(["owner"]))[0] == "ok"
     assert [change["object_id"] for change in _roster_changes()] == [
         "user:user:project:project"
     ]

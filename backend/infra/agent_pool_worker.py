@@ -16,7 +16,9 @@ def worker_environment() -> dict[str, str]:
     """Pass only the environment a worker needs, never bearer credentials."""
     allowed = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL")
     env = {key: os.environ[key] for key in allowed if key in os.environ}
-    env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+    backend = str(Path(__file__).resolve().parent.parent)
+    paths = [backend, *os.environ.get("PYTHONPATH", "").split(os.pathsep)]
+    env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(path for path in paths if path))
     env["PYTHONUNBUFFERED"] = "1"
     if os.environ.get("CORSIA_TEST_MODE") == "1":
         env["CORSIA_TEST_MODE"] = "1"

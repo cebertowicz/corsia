@@ -3,7 +3,7 @@
 	import type { ActivityQueueItem, ActivityRanker } from '$lib/api/activityQueue';
 	import { formatTime } from '$lib/time';
 	import {
-		EMPTY_LINE, KIND_LABEL, ageLabel, documentDetailOf, latestLabel, rankedAt, reviewOf, unreadRepliesLabel, type ActivityTab,
+		EMPTY_LINE, KIND_LABEL, ageLabel, documentDetailOf, latestLabel, rankedAt, reviewOf, titleBreaks, unreadRepliesLabel, type ActivityTab,
 	} from './activityItems';
 
 	/**
@@ -205,7 +205,7 @@
 								{:else}
 									<span class="itemtop">
 										<span class="rank">{index + 1}</span>
-										<strong class:one={!open}>{item.title}</strong>
+										<strong class:one={!open && item.kind !== 'approval'} class:whole={item.kind === 'approval'}>{#if item.kind === 'approval'}{#each titleBreaks(item.title) as part, at (at)}{#if at}<wbr />{/if}{part}{/each}{:else}{item.title}{/if}</strong>
 									</span>
 									<span class="sub indent">{item.source.thread_label} · {item.kind === 'draft' && 'missing' in item.detail && item.detail.missing && !item.detail.unconfirmed ? 'File missing' : KIND_LABEL[item.kind]}{item.raised_at ? ` · ${ageLabel(item.raised_at)}` : ''}{replies ? ` · ${unreadRepliesLabel(replies)}` : ''}</span>
 									{#if open}
@@ -276,6 +276,7 @@
 		font-size: var(--text-footnote); font-variant-numeric: tabular-nums;
 	}
 	strong { display: block; min-width: 0; overflow-wrap: anywhere; font-size: var(--text-subhead); line-height: 1.28; font-weight: var(--fw-medium); }
+	strong.whole { overflow-wrap: break-word; }
 	strong.one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.sub { display: block; padding: var(--space-px-3) 0 0; color: var(--text-tertiary); font-size: var(--text-caption); }
 	.sub.indent { padding-left: var(--title-indent); }

@@ -1,0 +1,131 @@
+"""TEMPORARY with registry/pane_census.py: the census counts exactly the rows file lists show."""
+
+from __future__ import annotations
+
+import pytest
+
+from infra import config
+from infra.database import get_db
+from infra.platform_paths import WorkspaceSelection
+from plans import service as plans
+from registry import models, pane_census, pinning, view
+from tests.registry_helpers import make_session
+
+_PROJECT = "workspace://ws-1/projects/alpha"
+_OLD = "2020-01-01T00:00:00"
+
+
+@pytest.fixture()
+def db(isolated_db, tmp_path, monkeypatch):
+    workspace = (tmp_path / "workspace").resolve()
+    (workspace / "projects" / "alpha").mkdir(parents=True)
+    monkeypatch.setattr(config, "WORKSPACE", workspace)
+    monkeypatch.setattr(
+        config, "WORKSPACE_SELECTION",
+        WorkspaceSelection(workspace_id="ws-1", root=workspace, name="Test workspace"),
+    )
+    connection = get_db()
+    connection.execute(
+        "INSERT INTO projects (id,name,path,created_at,updated_at) VALUES (?,?,?,'t0','t0')",
+        ("alpha", "alpha", _PROJECT),
+    )
+    connection.commit()
+    return connection
+
+
+def _row(db, thread_id: str, name: str, *, node_id: str | None = None,
+         created: str | None = None, **identity) -> dict:
+    fields = {
+        "integration": "workspace", "type": "document",
+        "external_id": f"{_PROJECT}/.threads/{thread_id}/{name}",
+        "path": f"/tmp/{thread_id}/{name}",
+        "retention": "durable", "metadata": {"zone": "workspace"},
+    }
+    fields.update(identity)
+    artifact = models.register_artifact(parent_thread_id=thread_id, title=name, db=db, **fields)
+    if node_id is not None:
+        db.execute(
+            "UPDATE artifact_registrations SET origin_plan_node_id=? "
+            "WHERE artifact_id=? AND parent_thread_id=?",
+            (node_id, artifact["id"], thread_id),
+        )
+    if created is not None:
+        db.execute(
+            "UPDATE artifact_registrations SET created_at=? "
+            "WHERE artifact_id=? AND parent_thread_id=?",
+            (created, artifact["id"], thread_id),
+        )
+    db.commit()
+    return artifact
+
+
+def _seed(db) -> tuple[str, str]:
+    chat = make_session(db, prefix="chat")
+    worker = make_session(db, prefix="worker")
+    db.execute("UPDATE threads SET parent_thread_id=? WHERE id=?", (chat, worker))
+    db.commit()
+    plan = plans.ensure_plan("thread", chat, db=db)
+    open_node = plans.add_node(plan.id, kind="task", title="Write", acceptance_criteria="Done", db=db)
+
+    pinned = _row(db, chat, "pinned.md")
+    pinning.update_pinned(pinned["id"], pinned=True, parent_thread_id=chat, db=db)
+    _row(db, chat, "old-taskless.md", created=_OLD)
+    _row(db, chat, "new-taskless.md")
+    _row(db, chat, "open-task.md", node_id=open_node.id)
+    _row(db, chat, "gone-task.md", node_id="node-that-was-deleted", created=_OLD)
+    hidden = _row(db, chat, "hidden.md")
+    db.execute(
+        "UPDATE artifact_registrations SET surfacing='settled' WHERE artifact_id=?",
+        (hidden["id"],),
+    )
+    db.commit()
+    _row(db, worker, "worker-taskless.md")
+    return chat, worker
+
+
+def test_census_classes_every_visible_row_once_and_skips_hidden_rows(db):
+    chat, worker = _seed(db)
+
+    counts = pane_census.count(db)
+
+    shown = len(view._artifacts_for_thread(db, chat)) + len(view._artifacts_for_thread(db, worker))
+    classed = sum(value for key, value in counts.items() if "." in key)
+    assert classed == shown == 6
+    assert counts["pinned.<7d"] == 1
+    assert counts["taskless_chat.>=30d"] == 1
+    assert counts["taskless_chat.<7d"] == 1
+    assert counts["task_open.<7d"] == 1
+    assert counts["task_ended.>=30d"] == 1
+    assert counts["taskless_worker.<7d"] == 1
+    assert counts["threads"] == 2
+    assert counts["thread_max"] == 5
+    assert counts["threads_ge_50"] == 0
+    # The open check stats hidden owner rows too, so it counts one more than the list shows.
+    assert counts["reconcile_total"] == 7
+    assert counts["reconcile_thread_max"] == 6
+
+
+def test_census_line_holds_counts_only(db):
+    from loguru import logger
+
+    chat, _ = _seed(db)
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="INFO", format="{name} {message}")
+    try:
+        pane_census.log_census()
+    finally:
+        logger.remove(sink)
+
+    census = [line for line in lines if "pane_census:" in line]
+    assert len(census) == 1
+    assert census[0].startswith("registry.pane_census pane_census: elapsed_ms=")
+    assert chat not in census[0]
+    assert ".md" not in census[0]
+
+
+def test_census_failure_never_stops_startup(db, monkeypatch):
+    def broken(_db):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(pane_census, "count", broken)
+    pane_census.log_census()

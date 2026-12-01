@@ -7,18 +7,15 @@
 	import type { FillChoice, HostAccessItem } from '$lib/api/hostAccess';
 	let {
 		lease,
-		stale,
 		deciding,
 		rejectDisabled,
 		approveDisabled,
 		notice = null,
 		onApprove,
 		onReject,
-		onRetry,
 		onClose,
 	}: {
 		lease: HostAccessItem;
-		stale: boolean;
 		/** Whether this lease's own decision is in flight, vs. another lease's. */
 		deciding: boolean;
 		/** Mirrors the parent decide() guard so a visibly-enabled control never silently no-ops. */
@@ -29,9 +26,8 @@
 		/** A fill approval passes the duration the person picked; nothing else does. */
 		onApprove: (event: MouseEvent, durationSeconds?: FillChoice) => void;
 		onReject: (event: MouseEvent) => void;
-		onRetry: () => void;
 		/** Done, on the sheet's own head row. */
-		onClose: () => void;
+		onClose?: () => void;
 	} = $props();
 
 	const ready = $derived(approvalReady(lease));
@@ -82,13 +78,13 @@
 {/snippet}
 
 {#if lease.kind === 'script'}
-	<HostAccessScriptRequestDrawer request={lease} {stale} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {onRetry} />
+	<HostAccessScriptRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} />
 {:else if lease.kind === 'fill'}
-	<HostAccessFillRequestDrawer request={lease} {stale} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {onRetry} {onClose} />
+	<HostAccessFillRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {onClose} />
 {:else}
 <div class="pending-drawer">
 	<div class="decision-body">
-		<div class="lease-heading"><div class="lease-owner">{owner(lease)}</div>{#if stale}<div class="lease-stale">Couldn’t check</div>{/if}</div>
+		<div class="lease-heading"><div class="lease-owner">{owner(lease)}</div></div>
 		{#if !external}
 			{@render explainer()}
 		{/if}
@@ -184,7 +180,7 @@
 	</div>
 
 	<footer class="decision-actions">
-		<HostAccessBlockedLine {stale} incomplete={!ready} kind="lease" rejectable={casReady(lease)} {notice} {onRetry} />
+		<HostAccessBlockedLine incomplete={!ready} kind="lease" rejectable={casReady(lease)} {notice} />
 		<!-- Approve is always there, disabled when it can't be used, so Reject never moves. -->
 		<div class="decision-buttons">
 			<span class="decision-spacer"></span>
@@ -258,7 +254,6 @@
 	.decision-body .explainer { margin: 0; }
 	/* The agent heads the body, as the script drawer's name does; the sheet's own head carries the title. */
 	.lease-owner { color: var(--text-primary); font-size: var(--text-title3); font-weight: var(--fw-semibold); letter-spacing: -0.02em; overflow-wrap: anywhere; }
-	.lease-stale { margin-top: var(--space-1); color: var(--red-text); font-size: var(--text-footnote); font-weight: var(--fw-medium); }
 	ol, .saved-items ul {
 		margin: 7px 0 0;
 		padding-left: 22px;

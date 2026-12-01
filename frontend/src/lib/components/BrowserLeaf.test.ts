@@ -507,6 +507,31 @@ describe('BrowserLeaf toolbar', () => {
 		expect(toolbar().querySelector('button[type=button]:not([aria-label])')).toBeNull();
 	});
 
+	it('shows one notice on a password page: the stream status and its action replace the password notice', async () => {
+		const notice = () => host.querySelector('.password-notice');
+		const { socket } = render();
+		socket.receive({ type: 'browser_password_page', visible: true });
+		flushSync();
+		expect(notice()!.textContent).toContain('Enter your password to continue');
+		expect(page().querySelector('.page-status')).toBeNull();
+		socket.receive({ type: 'pane_error', source: 'clipboard', error: 'Paste failed' });
+		flushSync();
+		// The notice fades out, so it leaves the page once its transition ends.
+		await vi.waitFor(() => expect(notice()).toBeNull());
+		expect(page().textContent).toContain('Paste failed');
+		socket.receive({ type: 'pane_error', source: 'clipboard', error: null });
+		flushSync();
+		expect(notice()).not.toBeNull();
+		// A phone that leaves the app (to copy a password, say) can end the stream: Reconnect must stay in view (#3579).
+		socket.close();
+		flushSync();
+		// The notice fades out, so it leaves the page once its transition ends.
+		await vi.waitFor(() => expect(notice()).toBeNull());
+		expect(page().querySelectorAll('.page-status')).toHaveLength(1);
+		expect(page().textContent).toContain('Browser stream ended');
+		expect([...page().querySelectorAll('button')].map((button) => button.textContent?.trim())).toContain('Reconnect');
+	});
+
 	it('shows opening, errors and an unavailable stream in the page area with Retry', () => {
 		const { socket } = render();
 		socket.receive({ type: 'navigate_result', error: 'blocked' });

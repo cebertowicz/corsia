@@ -24,6 +24,7 @@ from tools.host_access_external import external_agent_sandbox_rules
 from tools.base_git_paths import base_branch_selector_paths, base_git_control_paths, base_git_identity_paths
 from tools.host_path_policy import current_protected_host_path_policy
 from tools.protected_path_rules import DENIED_EXECUTABLES
+from tools.host_sandbox_floor import PROCESS_INSPECTION_RULES
 from tools.repo_worktree_guidance import branch_pinned_worktree_guidance
 from tools.shell_argv import command_tokens, direct_argv
 from tools.shell_control_plane import runs_control_plane_operation
@@ -1066,12 +1067,7 @@ def _terminal_boundary_profile(
         [
             # Invariants 1 and 2: the command can manage its own subprocesses,
             # but cannot inspect/control the backend or another thread's jail.
-            "(deny process-info*)",
-            "(deny signal)",
-            "(deny mach-priv-task-port)",
-            "(allow process-info* (target same-sandbox))",
-            "(allow signal (target same-sandbox))",
-            "(allow mach-priv-task-port (target same-sandbox))",
+            PROCESS_INSPECTION_RULES,
             *(
                 f'(deny process-exec (literal "{_sandbox_path(path)}"))'
                 for path in direct_denied_executables

@@ -24,11 +24,11 @@ function lease(items: { name: string; label: string }[] | undefined): HostAccess
 	return request;
 }
 
-function show(request: HostAccessLease, stale = false) {
+function show(request: HostAccessLease) {
 	component = mount(HostAccessPendingRequestDrawer, { target: host, props: {
-		lease: request, stale, deciding: false, rejectDisabled: false,
-		approveDisabled: stale || !approvalReady(request),
-		onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+		lease: request, deciding: false, rejectDisabled: false,
+		approveDisabled: !approvalReady(request),
+		onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 	} });
 	flushSync();
 }
@@ -67,8 +67,8 @@ it.each([undefined, []])('has no saved-items section when the access lists none 
 	expect(host.textContent).not.toContain('Saved items');
 });
 
-it('keeps the stale line under the agent name with items listed', () => {
-	show(lease([{ name: 'billing-key', label: 'Billing key' }]), true);
-	expect(host.querySelector('.lease-heading .lease-stale')!.textContent).toBe('Couldn’t check');
+it('names the agent above the listed items', () => {
+	show(lease([{ name: 'billing-key', label: 'Billing key' }]));
+	expect(host.querySelector('.lease-heading .lease-owner')).not.toBeNull();
 	expect(host.querySelector('.saved-items li')!.textContent).toBe('Billing key');
 });

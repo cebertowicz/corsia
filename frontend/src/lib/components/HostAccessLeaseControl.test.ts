@@ -921,7 +921,8 @@ describe('HostAccessLeaseControl', () => {
 		flushSync();
 		await vi.waitFor(() => expect(host.textContent).toContain('Home Assistant'));
 		emit('host_access_changed', { lease_id: 'lease-1' });
-		await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t check'));
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
 		const dialog = await openPendingDrawer();
 		Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
 			.find((button) => button.textContent?.trim() === 'Reject')!.click();
@@ -932,7 +933,6 @@ describe('HostAccessLeaseControl', () => {
 		expect(notice?.textContent).toBe('This request has new details. Review them, then approve or reject it.');
 		expect(dialog.textContent).not.toContain('Lease changed.');
 		expect(notice?.getAttribute('role')).toBe('alert');
-		expect(dialog.querySelector('.lease-stale')).toBeNull();
 		const approve = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
 			.find((button) => button.textContent?.trim() === 'Approve');
 		expect(approve?.disabled).toBe(false);
@@ -961,7 +961,6 @@ describe('HostAccessLeaseControl', () => {
 			.toBe('Couldn’t approve the request. Try again.'));
 		// Never the server's own words, and the person can try again straight away.
 		expect(dialog.textContent).not.toContain('Host access could not start');
-		expect(dialog.querySelector('.lease-stale')).toBeNull();
 		expect(button('Approve').disabled).toBe(false);
 		expect(fetchMock.mock.calls.map((call) => call[1]?.method ?? 'GET')).toEqual(['GET', 'POST']);
 
@@ -995,7 +994,7 @@ describe('HostAccessLeaseControl', () => {
 		expect(fetchMock.mock.calls.map((call) => call[1]?.method ?? 'GET')).toEqual(['GET', 'POST', 'GET']);
 	});
 
-	it('disables approval when the selected thread truth becomes stale', async () => {
+	it('keeps the lease request and its buttons available when refresh fails', async () => {
 		const fetchMock = vi.fn()
 			.mockResolvedValueOnce(response({ leases: [waitingLease] }))
 			.mockResolvedValueOnce(response({ detail: 'offline' }, false, 503));
@@ -1006,25 +1005,18 @@ describe('HostAccessLeaseControl', () => {
 		await vi.waitFor(() => expect(host.textContent).toContain('Home Assistant'));
 
 		emit('host_access_changed', { lease_id: 'lease-1' });
-		await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t check'));
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
+		expect(host.textContent).not.toContain('Couldn’t check');
 		const dialog = await openPendingDrawer();
-		const approve = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
-			.find((button) => button.textContent?.trim() === 'Approve');
-		expect(approve?.disabled).toBe(true);
-		// The stale line is coloured text under the agent's name, not a pill, and its Retry is a text action.
-		expect(dialog.querySelector('.lease-heading .lease-stale')?.textContent).toBe('Couldn’t check');
-		expect(dialog.querySelector('.pill')).toBeNull();
-		const retry = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
-			.find((button) => button.textContent?.trim() === 'Retry');
-		expect(retry?.className).toContain('ghost');
+		const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'));
+		expect(buttons.find((button) => button.textContent?.trim() === 'Approve')?.disabled).toBe(false);
+		expect(buttons.find((button) => button.textContent?.trim() === 'Reject')?.disabled).toBe(false);
+		expect(dialog.textContent).not.toContain('Couldn’t check');
+		expect(dialog.querySelector('.lease-heading .lease-owner')).not.toBeNull();
 	});
 
-	it('takes the full mobile band for the stale notice, not the narrow chip slot', async () => {
-		// The stale notice is prose and outranks the transitional row, so it is a
-		// wide shape in its own right. `wide` is what ChatAttentionStack styles as
-		// a full-band occupant; without it this text lands in a ~94px track.
-		// The lease is active, not awaiting: the only other content is the compact
-		// chip, so `wide` here can only be coming from the stale notice itself.
+	it('keeps Revoke available when refresh fails', async () => {
 		const fetchMock = vi.fn()
 			.mockResolvedValueOnce(response({ leases: [activeLease()] }))
 			.mockResolvedValueOnce(response({ detail: 'offline' }, false, 503));
@@ -1035,14 +1027,13 @@ describe('HostAccessLeaseControl', () => {
 		await vi.waitFor(() => expect(host.querySelector('.active-chip')).toBeTruthy());
 
 		emit('host_access_changed', { lease_id: 'lease-1' });
-		await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t check host access.'));
-
-		expect(host.querySelector('.thread-host-access')!.classList).toContain('wide');
-		// With only a countdown on screen the row is the sentence and Retry: no pill, no server words.
-		const row = host.querySelector('.status-row.stale')!;
-		expect(row.querySelector('.dotmark')).toBeNull();
-		expect(row.textContent?.replace(/\s+/g, ' ').trim()).toBe('Couldn’t check host access. Retry');
-		expect(host.textContent).not.toContain('offline');
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
+		expect(host.textContent).not.toContain('Couldn’t check');
+		const dialog = await openActiveDrawer();
+		const revoke = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
+			.find((button) => button.textContent?.trim() === 'Revoke host access');
+		expect(revoke?.disabled).toBe(false);
 	});
 
 	it('does not fetch or render without a selected thread', async () => {
@@ -1293,7 +1284,7 @@ describe('HostAccessLeaseControl', () => {
 
 	it('keeps Reject enabled when the selected thread truth becomes stale, and sends the last view', async () => {
 		// The server checks the revision and hash it is sent, so a Reject from the last view either ends
-		// that same request or comes back refused as changed; Approve stays disabled.
+		// that same request or comes back refused as changed.
 		const fetchMock = vi.fn()
 			.mockResolvedValueOnce(response({ leases: [waitingLease] }))
 			.mockResolvedValueOnce(response({ detail: 'offline' }, false, 503))
@@ -1306,10 +1297,11 @@ describe('HostAccessLeaseControl', () => {
 		await vi.waitFor(() => expect(host.textContent).toContain('Home Assistant'));
 
 		emit('host_access_changed', { lease_id: 'lease-1' });
-		await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t check'));
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
 		const dialog = await openPendingDrawer();
 		const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'));
-		expect(buttons.find((button) => button.textContent?.trim() === 'Approve')?.disabled).toBe(true);
+		expect(buttons.find((button) => button.textContent?.trim() === 'Approve')?.disabled).toBe(false);
 		const reject = buttons.find((button) => button.textContent?.trim() === 'Reject');
 		expect(reject?.disabled).toBe(false);
 		reject!.click();
@@ -1343,13 +1335,16 @@ describe('HostAccessLeaseControl', () => {
 			return found!;
 		});
 		emit('host_access_changed', { lease_id: 'fill-1' });
-		await vi.waitFor(() => expect(trigger.textContent).toContain('Couldn’t check'));
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
+		expect(trigger.textContent).not.toContain('Couldn’t check');
 		trigger.click();
 		flushSync();
 		await tick();
 		const dialog = host.querySelector('[role="dialog"]')!;
 		const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'));
-		expect(buttons.find((button) => button.textContent?.trim() === 'Approve')?.disabled).toBe(true);
+		expect(dialog.textContent).not.toContain('Couldn’t check');
+		expect(buttons.find((button) => button.textContent?.trim() === 'Approve')?.disabled).toBe(false);
 		const reject = buttons.find((button) => button.textContent?.trim() === 'Reject')!;
 		expect(reject.disabled).toBe(false);
 		reject.click();
@@ -1464,7 +1459,41 @@ describe('HostAccessLeaseControl', () => {
 		expect(press(head, 'Done')).toBeTruthy();
 		expect(dialog.querySelector('.decision-head')).toBeNull();
 		expect(dialog.querySelector('.script-name')?.textContent).toBe(waitingScript.script_name);
-		expect(dialog.querySelector('.script-stale')).toBeNull();
+	});
+
+	it('keeps the fill request and decisions available when refresh fails', async () => {
+		const fetchMock = vi.fn()
+			.mockResolvedValueOnce(response({ leases: [fillRequest] }))
+			.mockResolvedValueOnce(response({ detail: 'offline' }, false, 503));
+		vi.stubGlobal('fetch', fetchMock);
+		component = mountControl();
+		flushSync();
+		const dialog = await openDrawerFor(fillRequest);
+		emit('host_access_changed', { lease_id: fillRequest.id });
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
+		expect(host.textContent).not.toContain('Couldn’t check');
+		expect(dialog.textContent).toContain('Needs approval');
+		expect(press(dialog, 'Reject').disabled).toBe(false);
+		expect(press(dialog, 'Approve').disabled).toBe(false);
+	});
+
+	it('keeps the script trigger and decisions available when refresh fails', async () => {
+		const fetchMock = vi.fn()
+			.mockResolvedValueOnce(response({ leases: [waitingScript] }))
+			.mockResolvedValueOnce(response({ detail: 'offline' }, false, 503));
+		vi.stubGlobal('fetch', fetchMock);
+		component = mountControl();
+		flushSync();
+		await vi.waitFor(() => expect(host.querySelector(`[aria-label="${SCRIPT_TRIGGER}"]`)).toBeTruthy());
+		emit('host_access_changed', { lease_id: waitingScript.id });
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
+		expect(host.textContent).not.toContain('Couldn’t check');
+		const dialog = await openDrawerFor(waitingScript);
+		expect(press(dialog, 'Approve').disabled).toBe(false);
+		expect(press(dialog, 'Deny').disabled).toBe(false);
+		expect(dialog.textContent).not.toContain('Couldn’t check');
 	});
 
 	const presses = [
@@ -1502,7 +1531,7 @@ describe('HostAccessLeaseControl', () => {
 		});
 	}
 
-	it('says a script request has new details when Deny is refused (409)', async () => {
+	it('says a script request has new details in its own words when Deny is refused (409)', async () => {
 		let getCount = 0;
 		vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
 			if (init?.method === 'POST') return response({ detail: 'Script request changed.' }, false, 409);
@@ -1835,11 +1864,7 @@ describe('HostAccessLeaseControl — AdaptiveDrawer routing (#1123)', () => {
 });
 
 describe('HostAccessLeaseControl — fixed sentences, never raw errors', () => {
-	const STALE = 'Couldn’t check host access.';
-	const labelCount = (label: string) => Array.from(document.body.querySelectorAll('*'))
-		.filter((element) => element.children.length === 0 && element.textContent?.trim() === label).length;
-
-	it('shows the fixed sentence when the re-read fails, logs the raw error, and labels the request once', async () => {
+	it('logs a failed re-read without displaying the raw error', async () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const fetchMock = vi.fn()
 			.mockResolvedValueOnce(response({ leases: [waitingLease] }))
@@ -1850,12 +1875,9 @@ describe('HostAccessLeaseControl — fixed sentences, never raw errors', () => {
 		flushSync();
 		await vi.waitFor(() => expect(host.textContent).toContain('Home Assistant'));
 		emit('host_access_changed', { lease_id: 'lease-1' });
-		await vi.waitFor(() => expect(document.body.textContent).toContain(STALE));
-
+		await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('Could not refresh host access', expect.any(TypeError)));
 		expect(document.body.textContent).not.toContain('Failed to fetch');
-		expect(labelCount('Couldn’t check')).toBe(1);
-		expect(host.querySelector('.status-row.stale .dotmark')).toBeNull();
-		expect(warn).toHaveBeenCalledWith('Could not refresh host access', expect.any(TypeError));
+		expect(document.body.textContent).not.toContain('Couldn’t check');
 	});
 	// A decision that fails (no connection, a refusal, a 409) shows its one drawer line from decisionFailure;
 	// those cases are pinned by the decision-failure tests above.
@@ -1875,8 +1897,8 @@ it('offers Until I turn it off on a saved-login request only, never on a host-ac
 		const target = document.createElement('div');
 		document.body.appendChild(target);
 		const drawer = mount(HostAccessPendingRequestDrawer, { target, props: {
-			lease, stale: false, deciding: false, rejectDisabled: false, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+			lease, deciding: false, rejectDisabled: false, approveDisabled: false,
+			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 		} });
 		flushSync();
 		seen[lease.kind ?? 'lease'] = target.textContent ?? '';

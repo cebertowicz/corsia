@@ -197,13 +197,9 @@ async def execute_claimed_batch(
     except BaseException as error:
         if evidence.turn_owned:
             raise
-        from core.turn_core import settle_turn_terminal, terminal_error_detail
+        from infra.failed_child_admission import settle_failed_batch
 
-        outcome = "cancelled" if isinstance(error, asyncio.CancelledError) else "error"
-        await settle_turn_terminal(
-            batch.turn_id, outcome,
-            terminal_error_detail(error) or None,
-        )
+        await settle_failed_batch(batch, error, notify=not (evidence.ambiguous or evidence.accepted))
         raise
     finally:
         if not evidence.turn_owned:
@@ -291,13 +287,9 @@ async def drive_claimed_batch(
         thread_row = await run_in_db(_load_thread, batch.thread_id)
         resolved = await resolve_or_hold(batch.target_model, batch)
     except BaseException as error:
-        from core.turn_core import settle_turn_terminal, terminal_error_detail
+        from infra.failed_child_admission import settle_failed_batch
 
-        outcome = "cancelled" if isinstance(error, asyncio.CancelledError) else "error"
-        await settle_turn_terminal(
-            batch.turn_id, outcome,
-            terminal_error_detail(error) or None,
-        )
+        await settle_failed_batch(batch, error)
         raise
     if isinstance(resolved, InboxQueuedInput):
         return resolved

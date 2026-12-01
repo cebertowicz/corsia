@@ -19,12 +19,16 @@ async def drive_turn_admission(
         await drive_pending_model_switch(admission.thread_id)
         return None
     if isinstance(admission, FailedInputBatch):
-        await broadcast_message_rows(admission.thread_id, admission.message_ids)
+        from infra.failed_child_admission import drive_failed_child
         from thread.model_pending import drive_pending_model_switch
 
-        # Ending the source prefix may have made its destination runnable.
-        await drive_pending_model_switch(admission.thread_id)
-        await drive_failed_wake_owners(admission.message_ids)
+        try:
+            await broadcast_message_rows(admission.thread_id, admission.message_ids)
+            # Ending the source prefix may have made its destination runnable.
+            await drive_pending_model_switch(admission.thread_id)
+            await drive_failed_wake_owners(admission.message_ids)
+        finally:
+            await drive_failed_child(admission.admission_failure_notice)
         return None
     from infra.thread_execution import drive_claimed_batch
 

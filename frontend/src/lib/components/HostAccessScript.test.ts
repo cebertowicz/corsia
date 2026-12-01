@@ -40,13 +40,12 @@ it('shows the script, trigger, purpose and request with approve and reject', asy
 	const target = document.createElement('div');
 	document.body.appendChild(target);
 	const component = mount(HostAccessPendingRequestDrawer, { target, props: {
-		lease, stale: false, deciding: false, rejectDisabled: false,
-		approveDisabled: !approvalReady(lease), onApprove: approve, onReject: reject, onRetry: vi.fn(), onClose: vi.fn(),
+		lease, deciding: false, rejectDisabled: false,
+		approveDisabled: !approvalReady(lease), onApprove: approve, onReject: reject, onClose: vi.fn(),
 	} });
 	flushSync();
 	expect(target.textContent).toContain('task.py');
 	expect(target.querySelector('.script-name')?.textContent).toBe(lease.script_name);
-	expect(target.querySelector('.script-stale')).toBeNull();
 	// The explainer says what every approved run gets, whichever GitHub sign-in agents use.
 	expect(target.querySelector('.explainer')?.textContent).toBe('Each time it runs, it acts as the agent in the unnamed chat where it was set up, with the same actions as that agent. When it uses GitHub, it signs in with the agents’ account, or with yours if they don’t have one.');
 	expect(target.querySelector('.explainer .sr-only')).toBeNull();
@@ -81,38 +80,14 @@ it('shows the empty triggers and cadence for a scheduled script with saved items
 	const target = document.createElement('div');
 	document.body.appendChild(target);
 	const component = mount(HostAccessPendingRequestDrawer, { target, props: {
-		lease, stale: false, deciding: false, rejectDisabled: false, approveDisabled: false,
-		onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+		lease, deciding: false, rejectDisabled: false, approveDisabled: false,
+		onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 	} });
 	flushSync();
 	const sections = [...target.querySelectorAll('.decision-body section')];
 	const section = (label: string) => sections.find((item) => item.querySelector('.section-label')?.textContent === label);
 	expect(section('Triggers')?.querySelector('p')?.textContent).toBe('None. The chat that set it up can add one without asking you. Runs started by a trigger added later don’t get the saved items.');
 	expect(section('When it runs')?.querySelector('p')?.textContent).toBe('Every 10 minutes');
-	await unmount(component);
-	target.remove();
-});
-
-it('names a stale script request as the lease names it', async () => {
-	const lease: HostAccessScript = {
-		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner', script_chat: null,
-		application_hash: 'a'.repeat(64), decision_capability: 'capability',
-		script_name: 'task.py', script_path: '/workspace/task.py', rules_hash: 'rules-1', saved_items: [],
-		trigger: { cadence_seconds: 600 }, purpose: 'Check the result',
-		user_request: 'Please check the result', reviewer_reason: 'Matches the request',
-		created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
-	};
-	const target = document.createElement('div');
-	document.body.appendChild(target);
-	const component = mount(HostAccessPendingRequestDrawer, { target, props: {
-		lease, stale: true, deciding: false, rejectDisabled: false, approveDisabled: true,
-		onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
-	} });
-	flushSync();
-	expect(target.querySelector('.script-stale')?.textContent).toBe('Couldn’t check');
-	expect(target.textContent).not.toContain('Needs refresh');
-	expect(target.textContent).toContain('Couldn’t check that this request is still current');
-	expect(target.querySelector('.pill')).toBeNull();
 	await unmount(component);
 	target.remove();
 });
@@ -136,8 +111,8 @@ it('says an incomplete script request cannot be approved, and names Deny', async
 		const target = document.createElement('div');
 		document.body.appendChild(target);
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
-			lease, stale: false, deciding: false, rejectDisabled, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+			lease, deciding: false, rejectDisabled, approveDisabled: false,
+			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 		} });
 		flushSync();
 		expect(target.querySelector('.blocked-line')?.textContent?.trim()).toBe(line);
@@ -160,20 +135,18 @@ it('hides the Purpose label when the purpose is empty, in every state of the scr
 	const labels = (target: HTMLElement) =>
 		[...target.querySelectorAll('.decision-body .section-label')].map((label) => label.textContent?.trim());
 	const cases = [
-		// [request, stale, rejectDisabled, Purpose label shown]
-		[base, false, false, true],
-		[base, true, false, true],
-		[{ ...base, purpose: '' }, false, false, false],
-		[{ ...base, purpose: '   ' }, false, false, false],
-		[{ ...base, purpose: '' }, true, false, false],
-		[{ ...base, purpose: '', decision_capability: '' }, false, true, false],
+		// [request, rejectDisabled, Purpose label shown]
+		[base, false, true],
+		[{ ...base, purpose: '' }, false, false],
+		[{ ...base, purpose: '   ' }, false, false],
+		[{ ...base, purpose: '', decision_capability: '' }, true, false],
 	] as const;
-	for (const [lease, stale, rejectDisabled, shown] of cases) {
+	for (const [lease, rejectDisabled, shown] of cases) {
 		const target = document.createElement('div');
 		document.body.appendChild(target);
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
-			lease, stale, deciding: false, rejectDisabled, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+			lease, deciding: false, rejectDisabled, approveDisabled: false,
+			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 		} });
 		flushSync();
 		expect(labels(target)).toEqual(shown
@@ -204,8 +177,8 @@ it('lists named saved items after timing and hides the section when there are no
 		const target = document.createElement('div');
 		document.body.appendChild(target);
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
-			lease, stale: false, deciding: false, rejectDisabled: false, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+			lease, deciding: false, rejectDisabled: false, approveDisabled: false,
+			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 		} });
 		flushSync();
 		const sections = [...target.querySelectorAll('.decision-body section')];
@@ -237,8 +210,8 @@ it('shows timing when a schedule or rules exist and adds the event suffix', asyn
 		document.body.appendChild(target);
 		const lease = { ...base, trigger: { cadence_seconds: seconds }, rules: [...rules] };
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
-			lease, stale: false, deciding: false, rejectDisabled: false, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+			lease, deciding: false, rejectDisabled: false, approveDisabled: false,
+			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 		} });
 		flushSync();
 		const section = [...target.querySelectorAll('.decision-body section')].find((s) => s.querySelector('.section-label')?.textContent?.trim() === 'When it runs');
@@ -259,8 +232,8 @@ it('hides timing with no cadence or rules while showing the empty Triggers line'
 		const target = document.createElement('div');
 		document.body.appendChild(target);
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
-			lease: { ...base, trigger: { cadence_seconds: seconds } }, stale: false, deciding: false, rejectDisabled: false, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+			lease: { ...base, trigger: { cadence_seconds: seconds } }, deciding: false, rejectDisabled: false, approveDisabled: false,
+			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 		} });
 		flushSync();
 		const sections = [...target.querySelectorAll('.decision-body section')];
@@ -350,8 +323,8 @@ it('lists the rules that can start a script after its saved items; with none, sa
 		const target = document.createElement('div');
 		document.body.appendChild(target);
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
-			lease, stale: false, deciding: false, rejectDisabled: false, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+			lease, deciding: false, rejectDisabled: false, approveDisabled: false,
+			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 		} });
 		flushSync();
 		const sections = [...target.querySelectorAll('.decision-body section')];
@@ -442,8 +415,8 @@ it('puts Deny beside Approve as the other drawers do: a secondary button, no red
 		const target = document.createElement('div');
 		document.body.appendChild(target);
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
-			lease, stale: false, deciding: false, rejectDisabled, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+			lease, deciding: false, rejectDisabled, approveDisabled: false,
+			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 		} });
 		flushSync();
 		const row = [...target.querySelector('.decision-buttons')!.children];
@@ -475,7 +448,7 @@ it('shows a script chip status as text, not a pill', async () => {
 	const onclick = vi.fn();
 	const target = document.createElement('div');
 	document.body.appendChild(target);
-	const component = mount(HostAccessPendingTrigger, { target, props: { request, stale: false, open: false, onclick } });
+	const component = mount(HostAccessPendingTrigger, { target, props: { request, open: false, onclick } });
 	flushSync();
 	const button = target.querySelector('button')!;
 	expect(button.getAttribute('aria-label')).toBe('Script approval');
@@ -501,7 +474,7 @@ it('keeps a submitted script decision visible on the closed chip', async () => {
 	const target = document.createElement('div');
 	document.body.appendChild(target);
 	const component = mount(HostAccessPendingTrigger, { target, props: {
-		request, stale: false, deciding: true, open: false, onclick: vi.fn(),
+		request, deciding: true, open: false, onclick: vi.fn(),
 	} });
 	flushSync();
 	const button = target.querySelector('button')!;

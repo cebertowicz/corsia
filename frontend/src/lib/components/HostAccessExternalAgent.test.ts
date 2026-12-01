@@ -17,12 +17,11 @@ afterEach(async () => {
 	host.remove();
 });
 
-function show(lease: HostAccessLease, stale = false) {
+function show(lease: HostAccessLease) {
 	component = mount(HostAccessPendingRequestDrawer, { target: host, props: {
-		// As the control passes them: a stale read blocks Approve, never Reject.
-		lease, stale, deciding: false, rejectDisabled: false,
-		approveDisabled: stale || !approvalReady(lease),
-		onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+		lease, deciding: false, rejectDisabled: false,
+		approveDisabled: !approvalReady(lease),
+		onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 	} });
 	flushSync();
 }
@@ -150,26 +149,9 @@ it('rejects malformed directory, duplicate launch, extra repo field and excessiv
 	expect(duration(1_801)).toBe('Invalid duration');
 });
 
-it('preserves the stale Approve guard for an otherwise complete external request', () => {
-	show(externalLease(), true);
-	expect(button('Approve')?.disabled).toBe(true);
-	expect(button('Reject')?.disabled).toBe(false);
-	const blocked = host.querySelector('.blocked-line')!;
-	expect(blocked.querySelector('span')!.textContent)
-		.toBe('Couldn’t check that this request is still current, so you can’t approve it.');
-	expect(blocked.querySelector('button')!.textContent?.trim()).toBe('Retry');
-	expect(blocked.querySelector('button')!.classList.contains('ghost')).toBe(true);
-	expect(host.textContent).not.toContain('Approval is blocked');
-	// Pinned in the footer, above the decision, so a disabled Approve always shows why.
-	expect(blocked.parentElement!.classList.contains('decision-actions')).toBe(true);
-	expect(blocked.nextElementSibling!.classList.contains('decision-buttons')).toBe(true);
-	expect(host.querySelector('.lease-heading .lease-stale')!.textContent).toBe('Couldn’t check');
-});
-
 it('names the agent, with no state line, and the asked duration in the body', () => {
 	show(externalLease());
 	expect(host.querySelector('.lease-heading .lease-owner')).not.toBeNull();
-	expect(host.querySelector('.lease-stale')).toBeNull();
 	expect(host.textContent).not.toContain('Needs approval');
 	const durationSection = host.querySelector('.risk-grid section')!;
 	expect(durationSection.querySelector('.label')!.textContent).toBe('Duration');

@@ -1,3 +1,4 @@
+import type { HostAccessFill } from '$lib/api/hostAccess';
 import type {
 	ActivityDocumentDetail,
 	ActivityKind,
@@ -16,11 +17,15 @@ export const KIND_LABEL: Record<ActivityKind, string> = {
 	document: 'Document',
 	message: 'Message',
 	draft: 'Draft',
+	approval: 'Approval',
 };
 
 /** Activity's two lists. A document with unread replies is a notification; everything else is a task. */
 export type ActivityTab = 'tasks' | 'notifications';
 export const EMPTY_LINE: Record<ActivityTab, string> = { tasks: 'Nothing needs you.', notifications: 'No unread replies.' };
+/** The pane's line when nothing is open: an empty list says so; a list with rows asks for a pick. */
+export const paneLine = (tab: ActivityTab, rows: number) => (rows === 0 ? EMPTY_LINE[tab]
+	: tab === 'tasks' ? 'Select a task to open it.' : 'Select a notification to open it.');
 export type DecisionDraft = { selected: string | null; picked: string[]; other: string };
 export const tabOf = (item: ActivityQueueItem): ActivityTab => (item.kind === 'document' ? 'notifications' : 'tasks');
 
@@ -152,10 +157,14 @@ export function answerIsReady(decision: DecisionDetail | null, selected: string 
 	return selected !== OTHER_OPTION_ID || other.trim().length > 0;
 }
 
+export { titleBreaks } from '$lib/hostAccess/leaseFormat';
+
 export const decisionOf = (item: ActivityQueueItem) =>
 	item.kind === 'decision' ? (item.detail as DecisionDetail) : null;
 export const heldOf = (item: ActivityQueueItem) =>
 	item.kind === 'message' ? (item.detail as HeldReplyDetail) : null;
+export const approvalOf = (item: ActivityQueueItem) =>
+	item.kind === 'approval' ? (item.detail as HostAccessFill) : null;
 export const taskOf = (item: ActivityQueueItem) =>
 	item.kind === 'task' ? (item.detail as ActivityTaskDetail) : null;
 export const reviewOf = (item: ActivityQueueItem) =>

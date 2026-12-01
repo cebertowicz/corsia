@@ -12,24 +12,20 @@
 	 */
 	let {
 		request,
-		stale,
 		deciding,
 		rejectDisabled,
 		approveDisabled,
 		notice = null,
 		onApprove,
 		onReject,
-		onRetry,
 	}: {
 		request: HostAccessScript;
-		stale: boolean;
 		deciding: boolean;
 		rejectDisabled: boolean;
 		approveDisabled: boolean;
 		notice?: string | null;
 		onApprove: (event: MouseEvent) => void;
 		onReject: (event: MouseEvent) => void;
-		onRetry: () => void;
 	} = $props();
 
 	const uid = $props.id();
@@ -51,7 +47,7 @@
 
 <div class="pending-drawer">
 	<div class="decision-body">
-		<div class="script-heading"><div class="script-name">{@render breakable(request.script_name, /([/_.-])/)}</div>{#if stale}<div class="script-stale">Couldn’t check</div>{/if}</div>
+		<div class="script-heading"><div class="script-name">{@render breakable(request.script_name, /([/_.-])/)}</div></div>
 		<!-- What every approved run gets (script_clients): its agent's tool channel, and GitHub through the sign-in agent
 		     shells use (the agents' account, or the computer's own login when there is none). Then what it does, what it
 		     uses and what starts it; the details the agent and review gave last. -->
@@ -98,7 +94,7 @@
 		<section aria-labelledby="{uid}-reason"><span id="{uid}-reason" class="section-label">Reviewer’s reason</span><p>{request.reviewer_reason}</p></section>
 	</div>
 	<footer class="decision-actions">
-		<HostAccessBlockedLine {stale} incomplete={!ready} kind="script" rejectable={casReady(request)} {notice} {onRetry} />
+		<HostAccessBlockedLine incomplete={!ready} kind="script" rejectable={casReady(request)} {notice} />
 		<div class="decision-buttons">
 			<span class="decision-spacer"></span>
 			<Button variant="secondary" loading={deciding} disabled={rejectDisabled} onclick={onReject}>Deny</Button>
@@ -110,7 +106,6 @@
 <style>
 	.decision-body { padding-bottom: var(--space-4); }
 	.script-name { color: var(--text-primary); font-size: var(--text-title3); font-weight: var(--fw-semibold); letter-spacing: -0.02em; overflow-wrap: normal; }
-	.script-stale { margin-top: var(--space-1); color: var(--red-text); font-size: var(--text-footnote); font-weight: var(--fw-medium); }
 	.explainer { margin: 0; }
 	.quoted-chat { display: inline-block; white-space: nowrap; }
 	.explainer-chat { white-space: pre; }

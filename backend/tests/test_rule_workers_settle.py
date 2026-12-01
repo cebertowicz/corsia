@@ -64,6 +64,54 @@ async def test_unreachable_intake_keeps_worker_result_for_next_pass(world, monke
     assert json.loads(recovered[0]["facts"]["result"])["findings"][0]["title"] == "Off by one"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('generic_report', [False, True])
+async def test_failed_admission_offers_rule_worker_once_with_classified_reason(world, monkeypatch, generic_report):
+    from automation import worker_runner
+    from events import worker_starts
+    from infra.database import write_transaction
+    from infra.failed_child_admission import drive_failed_child, record_failed_child
+
+    rule = await make_rule()
+    await request()
+    with write_transaction(None, scope="rule_worker_failed_admission") as db:
+        decision = db.execute("SELECT id FROM event_route_decisions WHERE rule_id=?", (rule,)).fetchone()[0]
+        worker_starts.claim(db, decision)
+        db.execute("INSERT INTO threads (id,user_id,model,project_id,spawned_by,created_at,updated_at) "
+                   "VALUES ('failed-worker','user-1','claude-code/sonnet',?,?,'t','t')", (world['project'], OWNER))
+        worker_starts.made(db, decision, 'failed-worker', '{}')
+        db.execute("INSERT INTO active_turns (id,thread_id,status,started_at,ended_at,boot_epoch,execution_epoch,model,error) "
+                   "VALUES ('failed-turn','failed-worker','error','t','t','boot',0,'claude-code/sonnet','private failure details')")
+    if generic_report:
+        from events.delivery import enqueue_event_wake
+        from infra.input_sequencing import sequence_attempt
+
+        enqueue_event_wake('failed-worker', 'system.restart.recovery', 'recover', message_id='failed-wake')
+        with write_transaction(None, scope='rule_worker_failed_wake') as db:
+            db.execute("UPDATE messages SET active_turn_id='failed-turn' WHERE thread_id='failed-worker' AND delivery_state='queued'")
+            rows = db.execute("SELECT * FROM messages WHERE thread_id='failed-worker' AND delivery_state='queued' ORDER BY input_order").fetchall()
+            sequence_attempt(db, rows, state='failed', outcome='proved_no_write', error='private failure details')
+    pokes = []
+    monkeypatch.setattr(worker_runner, 'poke', lambda **kwargs: pokes.append(kwargs))
+    with write_transaction(None, scope='failed_child_notice_test') as db:
+        notice = record_failed_child(db, 'failed-worker', 'private failure details', turn_id='failed-turn')
+    await drive_failed_child(notice)
+    assert pokes == [{}]
+    await worker_runner.drive()
+    await worker_runner.drive()
+    from infra.database import get_db
+
+    assert starts(rule)[0][:2] == ('no_result', "the agent's turn failed"), [tuple(row) for row in get_db().execute("SELECT id,delivery_state FROM messages WHERE thread_id='failed-worker'")]
+    assert [kind for kind, _ in worker_events()] == ['worker.no_result']
+    if generic_report:
+        from infra.database import get_db
+
+        reports = get_db().execute("SELECT id FROM messages WHERE thread_id=? AND id LIKE 'wake-failed:failed-wake:%'", (OWNER,)).fetchall()
+        assert len(reports) == 1 and owner_wakes() == []
+    else:
+        assert len(owner_wakes()) == 1 and 'private failure details' not in owner_wakes()[0]
+
+
 # 3 -- a worker killed mid-run: worker.no_result, the identity released, a re-request starts one.
 @pytest.mark.asyncio
 async def test_a_killed_worker_returns_no_result_and_releases_its_request(world):

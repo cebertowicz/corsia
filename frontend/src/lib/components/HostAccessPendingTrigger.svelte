@@ -7,18 +7,16 @@
 	/**
 	 * The strip chip that opens a pending request's drawer. A saved-login request is one more request in
 	 * the same card: its kind, the agent and the site. It asks for no duration (the person picks one), so it
-	 * shows no duration badge; out of date, it shows the same error badge as any request.
+	 * shows no duration badge.
 	 */
 	let {
 		request,
-		stale,
 		deciding = false,
 		open,
 		onclick,
 		element = $bindable(null),
 	}: {
 		request: HostAccessItem;
-		stale: boolean;
 		/** This request's decision is in flight; a closed drawer must still show it. */
 		deciding?: boolean;
 		open: boolean;
@@ -42,16 +40,15 @@
 	{#if request.kind === 'script'}
 		<span class="eyebrow sentence">Script approval</span>
 		<span class="pending-owner">{request.script_name}</span>
-		<span class="pending-status" class:stale class:deciding>{stale ? 'Couldn’t check' : deciding ? 'Saving…' : 'Needs approval'}</span>
+		<span class="pending-status" class:deciding>{deciding ? 'Saving…' : 'Needs approval'}</span>
 	{:else if request.kind === 'fill'}
 		<span class="eyebrow">{request.fill_kind === 'item' ? 'Saved item' : 'Saved login'}</span>
 		<span class="pending-owner fill">{owner(request)}</span>
 		<span class="pending-site" title={request.site} use:fitLabel={siteLabels(request.site, request.domain)}></span>
-		{#if stale}<StatePill state="error" label="Couldn’t check" size="sm" />{/if}
 	{:else}
 		<span class="eyebrow">Temporary host access</span>
 		<span class="pending-owner">{owner(request)}</span>
-		<StatePill state={stale ? 'error' : 'warning'} label={stale ? 'Couldn’t check' : duration(request.requested_duration_seconds)} size="sm" />
+		<StatePill state="warning" label={duration(request.requested_duration_seconds)} size="sm" />
 	{/if}
 	<span class="pending-action">Review →</span>
 </button>
@@ -131,7 +128,6 @@
 		font-size: var(--text-footnote);
 		font-weight: var(--fw-medium);
 	}
-	.pending-status.stale { color: var(--red-text); }
 	.pending-status.deciding { color: var(--text-secondary); }
 	.pending-action {
 		flex: none;

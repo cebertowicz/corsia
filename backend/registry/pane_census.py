@@ -1,0 +1,136 @@
+"""TEMPORARY: one startup log line that counts the rows file lists show, by why each stays.
+
+Remove this module and its call in ``app_startup_workspace`` once the counts
+have been read from a running install. It exists because no route reads a
+running install's registry, and the repair for old rows that never leave a
+chat's file list needs to know which kind of row holds them there.
+
+It is read-only and SQL-only, so it does no disk work. It logs counts and
+labels only, never a name, path or id. Every row the file list shows falls
+into exactly one class, checked in this order:
+
+* ``pinned``: the owner pinned it.
+* ``subscriber``: a recent subscriber row (another thread's file).
+* ``commented_doc``: a durable workspace document the person commented on.
+* ``open_pr`` / ``ended_pr``: a pull request, still open or merged/closed.
+* ``taskless``: registered with no task. Settlement reaches it only once its
+  thread accepts a later task, so ``taskless_worker`` and ``taskless_chat``
+  split it by whether the thread is a worker (it has a parent thread) or not.
+* ``task_ended``: its task is finished, archived or gone, yet the row stays.
+* ``task_open``: its task is still open.
+
+Each class is also counted by age (``<7d``, ``7-30d``, ``>=30d`` since it was
+registered). There are also per-thread figures, and the count of files a
+file-list open checks on disk (``reconcile_*``).
+"""
+
+from __future__ import annotations
+
+import time
+
+from loguru import logger
+
+from infra.database import get_db
+from plans.public import TERMINAL_STATES
+from registry.identity_bridge import OWNER_REGISTRATION_STATES
+from registry.retirement_predicate import (
+    ENDED_PULL_REQUEST,
+    PULL_REQUEST_EXEMPT,
+    USER_COMMENTED_DOCUMENT_EXEMPT,
+)
+from registry.view import _pane_visible_where
+
+_THREAD_SCOPE = "r.parent_thread_id=? AND "
+_TERMINAL_SQL = ", ".join(f"'{state}'" for state in sorted(TERMINAL_STATES))
+
+_CLASS = f"""CASE
+    WHEN r.relationship_state='owner-pinned' THEN 'pinned'
+    WHEN r.relationship_state='subscriber-recent' THEN 'subscriber'
+    WHEN {USER_COMMENTED_DOCUMENT_EXEMPT} THEN 'commented_doc'
+    WHEN {PULL_REQUEST_EXEMPT} THEN 'open_pr'
+    WHEN {ENDED_PULL_REQUEST} THEN 'ended_pr'
+    WHEN r.origin_plan_node_id IS NULL AND t.parent_thread_id IS NOT NULL
+        THEN 'taskless_worker'
+    WHEN r.origin_plan_node_id IS NULL THEN 'taskless_chat'
+    WHEN n.id IS NULL OR n.archived_at IS NOT NULL
+         OR n.state IN ({_TERMINAL_SQL}) THEN 'task_ended'
+    ELSE 'task_open'
+END"""
+
+_AGE = """CASE
+    WHEN julianday('now') - julianday(r.created_at) < 7 THEN '<7d'
+    WHEN julianday('now') - julianday(r.created_at) < 30 THEN '7-30d'
+    ELSE '>=30d'
+END"""
+
+
+def _all_threads_where() -> tuple[str, list]:
+    """The file list's own filter, with its one-thread condition taken off."""
+    clause, params = _pane_visible_where()
+    if not clause.startswith(_THREAD_SCOPE):
+        raise RuntimeError("the file list's filter no longer starts with its thread")
+    return clause[len(_THREAD_SCOPE):], params
+
+
+def count(db) -> dict[str, int]:
+    """Return labeled counts of every row file lists show; no names, paths or ids."""
+    where, params = _all_threads_where()
+    counts: dict[str, int] = {}
+    for row in db.execute(
+        # Grouped by position: a bare alias such as ``kind`` would bind to a
+        # joined table's column of that name instead (plan_nodes has one).
+        f"""SELECT {_CLASS} AS census_class, {_AGE} AS census_age, COUNT(*) AS rows
+              FROM artifact_identities i
+              JOIN artifact_registrations r ON r.artifact_id = i.id
+              LEFT JOIN threads t ON t.id = r.parent_thread_id
+              LEFT JOIN plan_nodes n ON n.id = r.origin_plan_node_id
+             WHERE {where}
+             GROUP BY 1, 2""",
+        params,
+    ):
+        counts[f"{row['census_class']}.{row['census_age']}"] = row["rows"]
+    per_thread = db.execute(
+        f"""SELECT COUNT(*) AS threads, COALESCE(MAX(rows), 0) AS max_rows,
+                   COALESCE(SUM(rows >= 50), 0) AS over_50,
+                   COALESCE(SUM(rows >= 200), 0) AS over_200
+              FROM (SELECT r.parent_thread_id, COUNT(*) AS rows
+                      FROM artifact_identities i
+                      JOIN artifact_registrations r ON r.artifact_id = i.id
+                     WHERE {where}
+                     GROUP BY r.parent_thread_id)""",
+        params,
+    ).fetchone()
+    counts.update({
+        "threads": per_thread["threads"],
+        "thread_max": per_thread["max_rows"],
+        "threads_ge_50": per_thread["over_50"],
+        "threads_ge_200": per_thread["over_200"],
+    })
+    placeholders = ",".join("?" for _ in OWNER_REGISTRATION_STATES)
+    reconcile = db.execute(
+        f"""SELECT COALESCE(SUM(rows), 0) AS total, COALESCE(MAX(rows), 0) AS max_rows
+              FROM (SELECT COUNT(*) AS rows
+                      FROM artifact_identities i
+                      JOIN artifact_registrations r ON r.artifact_id = i.id
+                     WHERE i.state='active'
+                       AND r.relationship_state IN ({placeholders})
+                       AND i.path IS NOT NULL AND i.path != ''
+                     GROUP BY r.parent_thread_id)""",
+        OWNER_REGISTRATION_STATES,
+    ).fetchone()
+    counts["reconcile_total"] = reconcile["total"]
+    counts["reconcile_thread_max"] = reconcile["max_rows"]
+    return counts
+
+
+def log_census() -> None:
+    """Log the counts as one INFO line; a failure logs and never stops startup."""
+    started = time.monotonic()
+    try:
+        counts = count(get_db())
+    except Exception:
+        logger.exception("pane_census failed")
+        return
+    elapsed_ms = round((time.monotonic() - started) * 1000)
+    fields = " ".join(f"{key}={value}" for key, value in sorted(counts.items()))
+    logger.info("pane_census: elapsed_ms={} {}", elapsed_ms, fields)
