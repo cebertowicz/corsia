@@ -104,7 +104,7 @@
 	.input-wrap { display: flex; flex-direction: column; flex: 1 1 auto; min-height: var(--space-7); }
 	.input-wrap :global(.field) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; align-items: stretch; }
 	.input-wrap :global(.c) { flex: 1 1 auto; flex-direction: column; min-height: 0; align-items: stretch; }
-	.input-wrap textarea { flex: 1 1 auto; min-height: 0; overflow-y: auto !important; }
+	.input-wrap textarea { flex: 1 1 auto; min-height: 0; }
 	.actions { flex: none; display: flex; justify-content: flex-end; gap: 8px; }
 	button { font-family: inherit; font-size: var(--text-footnote); font-weight: var(--fw-medium); cursor: pointer; }
 	.cancel { padding: 5px 8px; border: none; background: none; color: var(--text-secondary); }
