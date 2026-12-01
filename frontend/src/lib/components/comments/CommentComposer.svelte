@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { keepTyped } from '$lib/actions/keepTyped';
+	import { keepInView } from '$lib/actions/keepInView';
 	import { untrack } from 'svelte';
 	import { autosize } from '$lib/actions/autosize';
 	import Field from '$lib/components/ui/Field.svelte';
@@ -13,8 +14,10 @@
 	import { SENDING } from '$lib/stores/unsentComments.svelte';
 	let input = $state<HTMLTextAreaElement>();
 	let picker = $state<MentionPicker>();
+	let actions = $state<HTMLDivElement>();
+	let focused = $state(false);
 
-	let { quote, label = '', body = '', fieldLabel = 'Comment', placeholder = 'Comment, or @ to tag an agent', disabledReason = '', submitLabel = 'Comment', submittingLabel = 'Posting…', pending = false, sending = false, error = '', retryable = true, retainText = false, onBody, onSubmit, onCancel, mentions = true, goesTo = undefined, onRetry, selectedTags = createMentionSelection(), onEscape, selection = null, onSelection, shownKey = '' }: {
+	let { quote, label = '', body = '', fieldLabel = 'Comment', placeholder = 'Comment, or @ to tag an agent', disabledReason = '', submitLabel = 'Comment', submittingLabel = 'Posting…', pending = false, sending = false, error = '', retryable = true, retainText = false, onBody, onSubmit, onCancel, mentions = true, goesTo = undefined, onRetry, selectedTags = createMentionSelection(), onEscape, selection = null, onSelection, shownKey = '', keepActionsVisible = false }: {
 		quote: string;
 		/** What the comment is on when it is not text, such as a box on an image; shown in place of the quote. */
 		label?: string;
@@ -46,6 +49,8 @@
 		onSelection?: (selection: [number, number]) => void;
 		/** The kept draft this box shows (`keptCommentDrafts`): a failed post says why in it, not in a toast, while it is on screen. */
 		shownKey?: string;
+		/** A phone draft sheet keeps the action row visible while its field has focus. */
+		keepActionsVisible?: boolean;
 	} = $props();
 	let text = $state(untrack(() => body));
 	$effect(() => { const field = input; if (field) untrack(() => { if (selection) field.setSelectionRange(...selection); }); });
@@ -83,11 +88,11 @@
 	{#if mentions}<MentionPicker bind:this={picker} {input} {selectedTags} />{/if}
 	<div class="input-wrap">
 		<Field variant="nested" hideLabel label={fieldLabel} labelFor={`${explanationId}-body`}>
-			<textarea use:keepTyped bind:this={input} id={`${explanationId}-body`} data-drawer-autofocus rows="1" {placeholder} readonly={pending} bind:value={text} use:autosize={text} onkeydown={onKey} oninput={saveSelection} onselect={saveSelection} onkeyup={saveSelection} onpointerup={saveSelection}></textarea>
+			<textarea use:keepTyped bind:this={input} id={`${explanationId}-body`} data-drawer-autofocus rows="1" {placeholder} readonly={pending} bind:value={text} use:autosize={text} use:keepInView={{ enabled: keepActionsVisible && focused && !!actions, after: actions }} onfocus={() => focused = true} onblur={() => focused = false} onkeydown={onKey} oninput={saveSelection} onselect={saveSelection} onkeyup={saveSelection} onpointerup={saveSelection}></textarea>
 		</Field>
 	</div>
 	{#if goesTo}<RecipientLine {names} none="No agent gets this comment." notice={goesTo.state === 'loading' || goesTo.state === 'error' ? goesTo.state : null} {onRetry} />{/if}
-	<div class="actions">
+	<div class="actions" bind:this={actions}>
 		<button class="cancel" onclick={() => { selectedTags.clear(); onCancel(); }}>Cancel</button>
 		{#if !error || retryable}<button class="submit" disabled={!text.trim() || posting || pending || sending || !!disabledReason} aria-describedby={disabledReason ? explanationId : undefined} onclick={() => void submit()}>{posting || pending ? submittingLabel : sending ? SENDING : error ? 'Retry' : submitLabel}</button>{/if}
 	</div>

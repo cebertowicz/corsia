@@ -49,6 +49,9 @@ function pinnedBottom(owner: HTMLElement | null): number {
  * scroll margin, given up as far as the node needs the room: a node that fits the scroller on its own is shown whole, and
  * only what is left over after it stays clear; a node taller than the room keeps the whole margin, so its end and what sits under it show.
  *
+ * `after` reveals that element while the node is focused and both fit, by moving the nearest scroller alone. If they no longer fit,
+ * the field takes priority and the usual reveal applies. Other callers keep their usual reveal behavior.
+ *
  * A sticky row pinned to the scroller's bottom (`[data-pin-bottom]`) is room the field must not land under: while the node is revealed alone the
  * scroller carries that row's height as scroll padding, so the browser's own caret reveal after each typed character leaves it clear too, and
  * a reveal that still ends under the row (the browser does not always honour the padding for a field taller than the room above the row)
@@ -70,8 +73,10 @@ function pinnedBottom(owner: HTMLElement | null): number {
  * over it: while the field has focus and the viewport got shorter, a field now outside the scroller's visible band is
  * scrolled back by the least that shows it. The person tapped to type, so that move is theirs.
  */
-export function keepInView(node: HTMLElement, options: { enabled: boolean; whole?: HTMLElement; clearAfter?: number }) {
-	let { enabled, whole, clearAfter } = options;
+type Options = { enabled: boolean; whole?: HTMLElement; clearAfter?: number; after?: HTMLElement };
+
+export function keepInView(node: HTMLElement, options: Options) {
+	let { enabled, whole, clearAfter, after } = options;
 	let frame = 0;
 	const owner = scroller(node);
 	const reading = owner?.matches('[data-reading-scroller]') ?? false;
@@ -91,6 +96,28 @@ export function keepInView(node: HTMLElement, options: { enabled: boolean; whole
 	};
 	const reveal = () => {
 		if (!enabled) return;
+		// A draft action row is revealed inside its sheet only; never scroll the page around it.
+		if (after) {
+			if (!owner || document.activeElement !== node) return;
+			const box = owner.getBoundingClientRect(), rect = after.getBoundingClientRect();
+			const viewport = window.visualViewport;
+			const top = Math.max(box.top + owner.clientTop, viewport?.offsetTop ?? 0);
+			const bottom = Math.min(box.top + owner.clientTop + owner.clientHeight, (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight));
+			const span = rect.bottom - node.getBoundingClientRect().top;
+			const room = bottom - top;
+			if (span <= room) {
+				const shift = rect.bottom > bottom ? rect.bottom - bottom : rect.top < top ? rect.top - top : 0;
+				if (shift) owner.scrollTop += shift;
+				return;
+			}
+			// A little of the field's top padding may sit above the clip without hiding any text.
+			const style = getComputedStyle(node);
+			const topInset = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.paddingTop) || 0);
+			if (span - room <= topInset) {
+				owner.scrollTop += rect.bottom - bottom;
+				return;
+			}
+		}
 		const room = owner ? roomOf(owner) + held : window.visualViewport?.height ?? window.innerHeight;
 		const fits = whole !== undefined && owner !== null && whole.getBoundingClientRect().height + scrollMargins(whole) <= room;
 		const target = fits ? whole! : node;
@@ -123,7 +150,7 @@ export function keepInView(node: HTMLElement, options: { enabled: boolean; whole
 	const resized = () => { if (endShown || document.activeElement === node) schedule(); };
 	const typed = () => {
 		if (node instanceof HTMLTextAreaElement || node instanceof HTMLInputElement) {
-			if (node.selectionEnd === node.value.length) schedule();
+			if (after || node.selectionEnd === node.value.length) schedule();
 		}
 	};
 	const viewport = reading ? null : window.visualViewport;
@@ -164,8 +191,8 @@ export function keepInView(node: HTMLElement, options: { enabled: boolean; whole
 	queueMicrotask(reveal);
 
 	return {
-		update(next: { enabled: boolean; whole?: HTMLElement; clearAfter?: number }) {
-			({ enabled, whole, clearAfter } = next);
+		update(next: Options) {
+			({ enabled, whole, clearAfter, after } = next);
 			reveal();
 		},
 		destroy() {
