@@ -38,7 +38,14 @@ export class BrowserPaneTouch {
   input.autocapitalize = 'off';
   input.setAttribute('autocorrect', 'off');
   input.spellcheck = false;
-  Object.assign(input.style, { position: 'absolute', left: `${canvas.offsetLeft + placement.left + field.x * placement.scale}px`, top: `${canvas.offsetTop + placement.top + field.y * placement.scale}px`, width: `${field.width * placement.scale}px`, height: `${field.height * placement.scale}px`, opacity: '0', color: 'transparent', caretColor: 'transparent', fontSize: 'var(--text-input, 16px)'  });
+  // Hidden by transparent paint, never opacity 0: iOS treats a fully transparent field as hidden and
+  // offers no Paste menu on it, so a phone could type into the page but never paste (#3578).
+  Object.assign(input.style, {
+   position: 'absolute', left: `${canvas.offsetLeft + placement.left + field.x * placement.scale}px`, top: `${canvas.offsetTop + placement.top + field.y * placement.scale}px`,
+   width: `${field.width * placement.scale}px`, height: `${field.height * placement.scale}px`, boxSizing: 'border-box', margin: '0', padding: '0',
+   border: '0', outline: 'none', boxShadow: 'none', background: 'transparent', appearance: 'none', webkitAppearance: 'none',
+   color: 'transparent', webkitTextFillColor: 'transparent', caretColor: 'transparent', webkitTapHighlightColor: 'transparent', fontSize: 'var(--text-input, 16px)'
+  });
   const forward = () => {
    const text = input.value;
    input.value = '';

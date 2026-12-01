@@ -49,6 +49,23 @@ describe('touch keyboard target', () => {
   expect(input.value).toBe('');
  });
 
+ it.each(['password', 'text', 'textarea'] satisfies TextFieldKind[])('keeps the %s target paintless but not opacity 0, so iOS offers Paste, and forwards the paste', kind => {
+  const wrapper = document.createElement('div');
+  const canvas = document.createElement('canvas'); wrapper.append(canvas); document.body.append(wrapper);
+  const send = vi.fn();
+  const touch = new BrowserPaneTouch(send);
+  touch.setFields([{ x: 0, y: 0, width: 100, height: 50, kind }]);
+  touch.tap({ x: 5, y: 5 }, canvas, { left: 0, top: 0, scale: 1 });
+  const input = wrapper.querySelector<HTMLInputElement | HTMLTextAreaElement>('[data-pane-field]')!;
+  // iOS gives a field with opacity 0 no Paste menu (#3578); transparent paint hides it instead.
+  expect(input.style.opacity).toBe('');
+  expect([input.style.color, input.style.caretColor, input.style.backgroundColor, input.style.outline]).toEqual(['transparent', 'transparent', 'transparent', 'none']);
+  expect(input.style.borderTopWidth || input.style.border).toMatch(/^0/);
+  input.value = 'pasted value'; input.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste' }));
+  expect(send.mock.calls.map(([message]) => message)).toEqual([{ type: 'clipboard_paste', text: 'pasted value' }]);
+  expect(input.value).toBe('');
+ });
+
  it('forwards a completed composition once and clears the target', () => {
   const wrapper = document.createElement('div');
   const canvas = document.createElement('canvas'); wrapper.append(canvas); document.body.append(wrapper);
