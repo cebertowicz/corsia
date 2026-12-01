@@ -128,7 +128,7 @@ async function openActivity(page: Page) {
 		await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	}
 	await page.getByRole('button', { name: 'Activity', exact: true }).click();
-	await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible();
+	await expect(page.getByRole('region', { name: 'Activity', exact: true })).toBeVisible();
 }
 
 async function waitForModalToSettle(modal: Locator) {
