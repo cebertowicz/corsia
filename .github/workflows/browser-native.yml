@@ -87,6 +87,9 @@ jobs:
             backend/tests/test_browser_login_capture_e2e.py \
             -m integration -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/login-capture.log"
           grep -q " 6 passed" "$RUNNER_TEMP/login-capture.log"
+      - name: Verify the cross-site saved-login journey
+        run: |
+          set -o pipefail
           mkdir -p "$RUNNER_TEMP/login-journey-logs"
           PATH="$RUNNER_TEMP/browser-bin:$PATH" CORSIA_BROWSER_E2E=1 \
             CORSIA_JOURNEY_EVIDENCE_DIR="$RUNNER_TEMP/login-journey-evidence" \
@@ -94,6 +97,7 @@ jobs:
             .venv/bin/python -m pytest -c backend/pytest.ini \
             backend/tests/test_browser_saved_login_journey_e2e.py -m integration \
             -vv --tb=short --show-capture=no -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/login-journey-logs/run.log"
+          # The integration journey must run once; a skip is not a pass.
           grep -q " 1 passed" "$RUNNER_TEMP/login-journey-logs/run.log"
       - name: Upload saved-login journey evidence
         if: always()

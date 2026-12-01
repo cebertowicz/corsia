@@ -11,8 +11,7 @@ import subprocess
 import urllib.parse
 import urllib.request
 from contextlib import contextmanager
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -22,6 +21,7 @@ import pytest
 from host_access import browser_cdp
 
 USERNAME = "person@example.test"
+SENTINEL = "é"
 
 
 @contextmanager
@@ -99,17 +99,42 @@ class JourneyEvidence:
         async with browser_cdp.CdpClient(endpoint) as client:
             result = await client.call("Page.captureScreenshot", format="png")
         (self.folder / f"{number:02d}.png").write_bytes(base64.b64decode(result["data"]))
-        now = datetime.now(ZoneInfo("America/Los_Angeles")).isoformat()
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         self.steps.append(f"- {number:02d}.png — {now} — {description}")
 
     def write(self) -> None:
+        import shutil
+
+        video = "video: not made (no frames)"
+        if self.steps and not shutil.which("ffmpeg"):
+            video = "video: not made (ffmpeg not found)"
+        elif self.steps:
+            try:
+                result = subprocess.run(
+                    ["ffmpeg", "-loglevel", "error", "-framerate", "1", "-i", str(self.folder / "%02d.png"),
+                     "-pix_fmt", "yuv420p", str(self.folder / "journey.mp4")], check=False,
+                )
+                video = "video: made" if result.returncode == 0 else f"video: not made (ffmpeg exit {result.returncode})"
+            except OSError:
+                video = "video: not made (ffmpeg could not start)"
         (self.folder / "journey.md").write_text(
             "# Saved-login journey\n\n"
             "The private key-store values file contains the saved test password. "
             "All other scanned state, workspace and log files must exclude it. "
             "The images show the browser page; the save and approval are exercised through their application routes.\n\n"
-            + "\n".join(self.steps) + "\n", encoding="utf-8",
+            + "\n".join(self.steps) + "\n\n" + video + "\n", encoding="utf-8",
         )
+
+
+def test_failed_video_encoder_does_not_fail_journey(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    evidence = JourneyEvidence(tmp_path / "evidence")
+    evidence.steps.append("frame")
+    monkeypatch.setattr("shutil.which", lambda _: "/fake/ffmpeg")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=7))
+    evidence.write()
+    assert "video: not made (ffmpeg exit 7)" in (evidence.folder / "journey.md").read_text()
 
 
 def test_https_fixture_distinguishes_sites_and_accepts_only_the_test_login(tmp_path):
@@ -132,10 +157,11 @@ def scan_secrets(roots: list[Path], allowed: Path, password: str) -> None:
     allowed = allowed.resolve(strict=True)
     assert stat.S_IMODE(allowed.parent.stat().st_mode) == 0o700
     assert stat.S_IMODE(allowed.stat().st_mode) == 0o600
-    if password.encode() not in allowed.read_bytes():
+    if password not in json.loads(allowed.read_bytes()).values():
         pytest.fail("Password missing from the key store", pytrace=False)
     variants = {password.encode(), urllib.parse.quote_plus(password).encode(),
-                json.dumps(password, ensure_ascii=True)[1:-1].encode()}
+                json.dumps(password, ensure_ascii=True)[1:-1].encode(), SENTINEL.encode(),
+                json.dumps(SENTINEL, ensure_ascii=True)[1:-1].encode()}
     for root in roots:
         assert root.is_dir(), "A required scan root is missing"
         for directory, subdirs, files in os.walk(root, followlinks=False,
@@ -157,16 +183,19 @@ def test_scan_checks_all_password_encodings_and_file_permissions(tmp_path):
     folder.mkdir(mode=0o700)
     allowed = folder / "values.json"
     password = secrets.token_hex(12) + '+/"'
+    password += SENTINEL
     allowed.write_text(json.dumps({"test": password}), encoding="utf-8")
     allowed.chmod(0o600)
-    # The key store escapes JSON, so the raw-value test uses an ASCII-safe marker.
-    safe = secrets.token_hex(20)
-    allowed.write_text(json.dumps({"test": safe}), encoding="utf-8")
-    scan_secrets([tmp_path], allowed, safe)
-    for form in (safe, urllib.parse.quote_plus(password), json.dumps(password)[1:-1]):
-        # For encoded variants use the matching password, but keep the raw value in the key store.
-        allowed.write_bytes(password.encode())
-        (tmp_path / "log").write_text(form if form != safe else password, encoding="utf-8")
+    scan_secrets([tmp_path], allowed, password)
+    variants = {
+        "raw password": password,
+        "URL-encoded password": urllib.parse.quote_plus(password),
+        "JSON-escaped password": json.dumps(password)[1:-1],
+        "single keystroke": SENTINEL,
+        "JSON-escaped keystroke": json.dumps(SENTINEL)[1:-1],
+    }
+    for form in variants.values():
+        (tmp_path / "log").write_text(form, encoding="utf-8")
         with pytest.raises(pytest.fail.Exception, match="outside the key store"):
             scan_secrets([tmp_path], allowed, password)
     (tmp_path / "log").unlink()
@@ -339,7 +368,6 @@ async def agent_signs_in(owner, thread, db_path, top, origin, client, headers, e
 async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch, caplog):
     """Person saves through the pane; a fresh scripted agent requests and uses the saved login."""
     import logging
-    import shutil
     from uuid import uuid4
 
     import httpx
@@ -368,6 +396,7 @@ async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
     password = secrets.token_hex(16) + "+/"
+    password += SENTINEL
     person_thread = f"journey-person-{uuid4().hex}"
     agent_thread = f"journey-agent-{uuid4().hex}"
     db = get_db()
@@ -403,8 +432,10 @@ async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch
                 assert any(row["role"] == "tool" for row in messages)
                 await owner.shutdown()
                 owner_stopped = True
-                variants = (password, urllib.parse.quote_plus(password), json.dumps(password)[1:-1])
-                visible = json.dumps({"outputs": outputs, "messages": messages, "logs": caplog.text})
+                variants = (password, urllib.parse.quote_plus(password), json.dumps(password)[1:-1],
+                            SENTINEL, json.dumps(SENTINEL)[1:-1])
+                visible = json.dumps({"outputs": outputs, "messages": messages, "logs": caplog.text,
+                                      "records": [repr(record.__dict__) for record in caplog.records]}, ensure_ascii=False)
                 if any(value in visible for value in variants):
                     pytest.fail("Password found in agent output, transcript or captured logs", pytrace=False)
                 scan_secrets([root, workspace, logs, tmp_path, *inherited_roots],
@@ -414,6 +445,3 @@ async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch
         if not owner_stopped:
             await owner.shutdown()
         evidence.write()
-        if shutil.which("ffmpeg") and evidence.steps:
-            subprocess.run(["ffmpeg", "-loglevel", "error", "-framerate", "1", "-i", str(evidence.folder / "%02d.png"),
-                            "-pix_fmt", "yuv420p", str(evidence.folder / "journey.mp4")], check=True)
