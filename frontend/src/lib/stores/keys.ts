@@ -113,7 +113,7 @@ export function ignoredEnvironmentNote(variable: string): string {
 }
 
 /** A person-only write behind the CORSIA password (the same guard as the key writes). Throws `KeyWriteError`. */
-export async function write(path: string, method: 'PUT' | 'POST', body: Record<string, string>): Promise<void> {
+export async function write(path: string, method: 'PUT' | 'POST' | 'DELETE', body: Record<string, string>): Promise<void> {
 	const res = await apiFetch(path, { method, headers: headers(true), body: JSON.stringify(body) });
 	if (!res.ok) throw await refusal(res);
 }

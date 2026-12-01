@@ -9,6 +9,7 @@ allowlist pins which modules may make or confirm an offer.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import logging
 import re
@@ -19,11 +20,12 @@ from urllib.parse import parse_qsl
 
 import httpx
 import pytest
-from auth_fixtures import OTHER_USER, OWNER_SESSION_TOKEN, OWNER_TOKEN, OWNER_USER
+from auth_fixtures import OTHER_USER, OWNER_SESSION_TOKEN, OWNER_TOKEN, OWNER_USER, TEST_PASSWORD
 from fastapi import FastAPI
 
 import infra.saved_login_offers as offers
 import infra.saved_logins as saved_logins
+from api import key_write_guard
 from api import saved_logins as saved_logins_api
 from host_access import browser_control, browser_pane
 from infra.database import get_db
@@ -71,7 +73,10 @@ def sessions(isolated_db, tmp_path, monkeypatch) -> dict[str, str]:
 
 
 @pytest.fixture
-def client(sessions):
+def client(sessions, monkeypatch):
+    # A lock binds to the first loop that waits on it; each test has its own loop.
+    monkeypatch.setattr(key_write_guard, "_key_write_lock", asyncio.Lock())
+    monkeypatch.setattr(key_write_guard, "_pending", {})
     app = FastAPI()
     app.include_router(saved_logins_api.router)
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
@@ -465,17 +470,55 @@ async def test_list_and_delete(client, sessions):
     assert listed.status_code == 200
     assert [(row["id"], row["site"], row["username"]) for row in listed.json()["logins"]] == [(login_id, SITE, "me")]
     assert "pw one 1" not in listed.text
-    deleted = await client.delete(f"/api/saved-logins/{login_id}", headers=_person())
+    deleted = await _delete(client, login_id)
     assert deleted.status_code == 200 and deleted.json() == {"deleted": login_id}
     assert saved_logins.list_logins() == []
-    missing = await client.delete(f"/api/saved-logins/{login_id}", headers=_person())
+    missing = await _delete(client, login_id)
     assert missing.status_code == 404
+
+
+async def _delete(client, login_id: str, password: str | None = TEST_PASSWORD, token: str = OWNER_SESSION_TOKEN):
+    """Delete as the person does in Settings: the session in the header, the account password in the body."""
+    return await client.request(
+        "DELETE", f"/api/saved-logins/{login_id}", headers=_person(token),
+        json={} if password is None else {"password": password},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("password,status,code", [(None, 400, "password_required"), ("not-the-password-0123", 403, "password_mismatch")])
+async def test_delete_without_the_right_password_keeps_the_login(client, sessions, password, status, code):
+    login_id = saved_logins.save_login(site=SITE, username="me", password="pw one 1", saved_by=OWNER_USER)
+    refused = await _delete(client, login_id, password)
+    assert refused.status_code == status
+    assert refused.json()["detail"]["code"] == code
+    assert "not-the-password-0123" not in refused.text and TEST_PASSWORD not in refused.text
+    assert [row.id for row in saved_logins.list_logins()] == [login_id]
+
+
+@pytest.mark.asyncio
+async def test_delete_with_no_body_keeps_the_login(client, sessions):
+    login_id = saved_logins.save_login(site=SITE, username="me", password="pw one 1", saved_by=OWNER_USER)
+    refused = await client.delete(f"/api/saved-logins/{login_id}", headers=_person())
+    assert refused.status_code == 400 and refused.json()["detail"]["code"] == "password_required"
+    assert [row.id for row in saved_logins.list_logins()] == [login_id]
+
+
+@pytest.mark.asyncio
+async def test_three_wrong_passwords_on_delete_end_that_session_only(client, sessions):
+    login_id = saved_logins.save_login(site=SITE, username="me", password="pw one 1", saved_by=OWNER_USER)
+    wrong = [await _delete(client, login_id, "not-the-password-0123") for _ in range(3)]
+    assert [r.status_code for r in wrong] == [403, 403, 401]
+    assert wrong[2].json()["detail"]["code"] == "signed_out"
+    after = await _delete(client, login_id)
+    assert after.status_code == 401
+    assert [row.id for row in saved_logins.list_logins()] == [login_id]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("login_id", ["0" * 32, "not-an-id"])
 async def test_deleting_a_login_that_is_not_there_says_so(client, sessions, login_id):
-    missing = await client.delete(f"/api/saved-logins/{login_id}", headers=_person())
+    missing = await _delete(client, login_id)
     assert missing.status_code == 404
     assert missing.json() == {"detail": "There’s no saved login to delete."}
 
@@ -521,5 +564,10 @@ def test_every_route_is_the_persons_alone():
     routes = [route for route in saved_logins_api.router.routes if route.path.startswith("/api/saved-logins")]
     assert len(routes) == len(_ROUTES)
     for route in routes:
-        expected = require_human_user if route.methods == {"GET"} else saved_logins_api.require_person_write
+        if route.methods == {"GET"}:
+            expected = require_human_user
+        elif route.methods == {"DELETE"}:
+            expected = saved_logins_api._human_session  # the session and the account password, as Keys' writes
+        else:
+            expected = saved_logins_api.require_person_write
         assert any(dep.call is expected for dep in route.dependant.dependencies), route.path
