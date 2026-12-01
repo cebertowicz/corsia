@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { usedAgo } from './savedLogins';
+import { splitEnd, splitUsername, usedAgo } from './savedLogins';
+
+describe('login name splitting', () => {
+	it('keeps the approved 14-character end for long site and non-address names', () => {
+		expect(splitEnd('12345678901234')).toEqual({ head: '12345678901234', tail: '' });
+		expect(splitEnd('123456789012345')).toEqual({ head: '1', tail: '23456789012345' });
+		expect(splitUsername('123456789012345')).toEqual(splitEnd('123456789012345'));
+	});
+
+	it('retains the entire address domain even when it is long', () => {
+		const domain = '@login.sso.eng.platform.internal.emea.corp.bigcompany.example.com';
+		expect(splitUsername(`person${domain}`)).toEqual({ head: 'person', tail: domain });
+	});
+});
 
 describe('usedAgo', () => {
 	const now = Date.UTC(2026, 0, 2);

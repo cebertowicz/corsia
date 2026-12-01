@@ -543,6 +543,15 @@ describe('Settings › Keys', () => {
 			expect(loginRow('c3').querySelector('.user')?.getAttribute('title')).toBe(long.username);
 		});
 
+		it('keeps a long address domain intact in the rendered username', async () => {
+			const domain = '@login.sso.eng.platform.internal.emea.corp.bigcompany.example.com';
+			savedLogins = [{ ...github, username: `person${domain}` }];
+			await mountLogins();
+			expect(loginRow('a1').querySelector('.ustart')?.textContent).toBe('person');
+			expect(loginRow('a1').querySelector('.uend')?.textContent).toBe(domain);
+			expect(loginRow('a1').querySelector('.user')?.getAttribute('title')).toBe(`person${domain}`);
+		});
+
 		it('says Loading logins… on the first load, then shows the empty group with the hint only and no add button', async () => {
 			component = mount(SettingsKeys, { target: host });
 			expect(host.textContent).toContain('Loading logins…');

@@ -43,15 +43,17 @@ export function usedAgo(iso: string | null, now = Date.now()): string {
 	return `Used ${days} ${days === 1 ? 'day' : 'days'} ago`;
 }
 
-/** Splits a long name so its start can shorten in the middle and the last `keep` characters always stay. */
-export function splitEnd(text: string, keep = 14): { head: string; tail: string } {
-	return text.length <= keep + 4 ? { head: text, tail: '' } : { head: text.slice(0, text.length - keep), tail: text.slice(text.length - keep) };
+// The approved middle-shortened phone-width list retains the last 14 characters (re-approved 2026-12-01).
+const KEPT_NAME_END = 14;
+
+/** Splits a name so its start can shorten in the middle and the retained end stays. */
+export function splitEnd(text: string): { head: string; tail: string } {
+	return text.length <= KEPT_NAME_END ? { head: text, tail: '' } : { head: text.slice(0, -KEPT_NAME_END), tail: text.slice(-KEPT_NAME_END) };
 }
 
-/** Splits a username so an address keeps its domain (the last 24 characters at most). */
+/** The approved address design retains its domain. */
 export function splitUsername(username: string): { head: string; tail: string } {
 	const at = username.lastIndexOf('@');
-	if (at <= 0) return splitEnd(username, 8);
-	const tail = username.length - at > 24 ? username.slice(-24) : username.slice(at);
-	return { head: username.slice(0, username.length - tail.length), tail };
+	if (at <= 0) return splitEnd(username);
+	return { head: username.slice(0, at), tail: username.slice(at) };
 }
