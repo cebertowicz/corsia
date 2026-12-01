@@ -225,7 +225,7 @@ def test_thread_delete_removes_presence_and_pane_view_rows(pdb):
     _seen_in_pane(pdb, thread)
     version = destructive_boundary_version(pdb, thread)
 
-    assert delete_thread_rows(thread, "presence-user", {thread: version}) == "ok"
+    assert delete_thread_rows(thread, "presence-user", {thread: version})[0] == "ok"
     assert row(pdb, thread) is None
     assert visits(pdb, thread) == []
     assert _pane_views(pdb, thread) == 0

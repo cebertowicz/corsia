@@ -1,6 +1,7 @@
 /** Shared fixtures matching the production `/api/attention/queue` contract. */
 import { vi } from 'vitest';
 
+import type { HostAccessFill } from '$lib/api/hostAccess';
 import type { ActivityDocumentDetail, ActivityQueue, ActivityQueueItem, ActivityRank } from '$lib/api/activityQueue';
 import type {
 	AttentionQueue,
@@ -151,7 +152,7 @@ function rank(position: number, reason: string): ActivityRank {
 	return { position, reason, ranked_by: 'thread-conductor', ranked_at: '2026-11-24T04:10:00Z' };
 }
 
-const RENDERER = { review: 'review', decision: 'decision', task: 'task', document: 'document', message: 'held-reply', draft: 'draft' } as const;
+const RENDERER = { review: 'review', decision: 'decision', task: 'task', document: 'document', message: 'held-reply', draft: 'draft', approval: 'approval' } as const;
 
 export function activityItem(
 	over: Partial<ActivityQueueItem> & Pick<ActivityQueueItem, 'key' | 'kind'>,
@@ -285,4 +286,21 @@ export function activityQueueBody(
 		count: items.length, items, ranker: { thread_id: 'thread-conductor', label: 'CORSIA Conductor' },
 		notifications: { count: notifications.length, items: notifications },
 	};
+}
+
+/** A person's waiting saved-login (or saved-item) fill approval, as Activity lists it: the host-access fill with its decision capability. */
+export function activityFillApproval(over: Partial<HostAccessFill> = {}): ActivityQueueItem {
+	const id = over.id ?? 'fill-1';
+	const detail: HostAccessFill = {
+		id, kind: 'fill', state: 'awaiting_user', thread_id: 'thread-bookkeeper', root_thread_id: 'thread-bookkeeper',
+		agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', fill_kind: 'login',
+		username: 'me@example.com', item_label: null, revision: 1, application_hash: 'hash-1', max_duration_seconds: 3600,
+		requested_duration_seconds: 900, duration_seconds: null, standing: false, expires_at: null,
+		created_at: '2026-11-30T17:00:00Z', updated_at: '2026-11-30T17:00:00Z', decision_capability: 'cap-1', ...over,
+	};
+	return activityItem({
+		key: `approval:fill:${id}`, kind: 'approval', external_id: id,
+		title: detail.fill_kind === 'item' ? `On ${detail.domain}, fill in ${detail.item_label}` : `On ${detail.domain}, sign in as ${detail.username}`,
+		source: activitySource('Bookkeeper', detail.thread_id), detail,
+	});
 }

@@ -224,6 +224,7 @@ def on_thread_turn_complete(
     error: str | None = None,
     turn_id: str | None = None,
     clears_at: str | None = None,
+    registered_recovery_turns: tuple[str, ...] = (),
     db=None,
     effects: PendingTurnEndEffects,
 ):
@@ -255,7 +256,9 @@ def on_thread_turn_complete(
                 if reset is not None and turn_id is not None
                 else None
             )
-            runs_again = _runs_again(connection, thread_id, turn_id, error or "")
+            runs_again = turn_id in registered_recovery_turns or _runs_again(
+                connection, thread_id, turn_id, error or "",
+            )
             if wake is None:
                 wake = _error_without_reset(
                     connection, thread_id, turn_id, error or "", runs_again=runs_again,

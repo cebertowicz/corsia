@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from uuid import UUID
 
 from loguru import logger
 
@@ -92,12 +93,13 @@ class CheckContext:
     _lifecycles: dict[str, RemovalVerdict | None] | None = field(default=None, init=False)
     _lifecycles_loaded: bool = field(default=False, init=False)
 
-    def owner_verdict(self, owner: str | None, *, fresh: bool = False) -> RemovalVerdict | None:
+    def owner_verdict(
+        self, owner: str | None, *, fresh: bool = False,
+    ) -> RemovalVerdict | None:
         """How a gone owner's worktree leaves, or None while any thread it can mean may return.
 
-        A short owner matches by prefix. A name no thread row matches, or an unreadable
-        thread table, answers None, so the worktree keeps the ordinary checks: a tree made
-        by hand, or a database restored from before its owner existed, is never discarded.
+        A short owner matches by prefix. An unmatched full UUID is gone;
+        an unreadable table and unmatched short names remain unknown.
         """
         if owner is None:
             return None
@@ -112,10 +114,16 @@ class CheckContext:
             return None
         matches = [verdict for thread, verdict in self._lifecycles.items()
                    if thread == owner or thread.startswith(owner)]
-        if not matches or None in matches:
-            return None
+        if not matches:
+            try:
+                full_uuid = str(UUID(owner)) == owner
+            except ValueError:
+                full_uuid = False
+            return RemovalVerdict.SALVAGE if full_uuid else None
         if all(verdict is RemovalVerdict.DISCARD for verdict in matches):
             return RemovalVerdict.DISCARD
+        if None in matches:
+            return None
         return RemovalVerdict.SALVAGE
 
     def gone_owner_verdict(

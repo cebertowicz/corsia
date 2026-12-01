@@ -1,13 +1,25 @@
-<script lang="ts">
+<script module lang="ts">
 	import { claimDecision, failureLeaseIds, hasNewLease, inFlightDecisionAttempts, isCurrentDecision, releaseDecision } from './hostAccessDecisionAttempts';
+
+	/*
+	 * "A lease is asking the user right now" is deliberately NOT a module
+	 * global. A module value outlives every mount by construction, so an
+	 * unmounted control — ended session, cleared thread, sign-out — would leave
+	 * its last value suppressing a live consumer with no way to clear it. It is
+	 * bound out per instance instead, and cleared on teardown.
+	 */
+
+</script>
+
+<script lang="ts">
 	import { get } from 'svelte/store';
 	import { onMount } from 'svelte';
-	import { Button, StatePill } from '$lib/components/ui';
+	import { StatePill } from '$lib/components/ui';
 	import AdaptiveDrawer from '$lib/components/ui/AdaptiveDrawer.svelte';
 	import HostAccessPendingRequestDrawer from './HostAccessPendingRequestDrawer.svelte';
 	import HostAccessActiveLeaseChip from './HostAccessActiveLeaseChip.svelte';
 	import HostAccessPendingTrigger from './HostAccessPendingTrigger.svelte';
-	import { decisionBlocked, owner, pendingLabel, staleBlocks, text } from '$lib/hostAccess/leaseFormat';
+	import { decisionBlocked, owner, pendingLabel, text } from '$lib/hostAccess/leaseFormat';
 	import {
 		decisionTargets, focusRestoreIntentForDecision, refocusAfterFailedDecision,
 		restoreComposerFocusAfterLeaseRemoval,
@@ -24,7 +36,6 @@
 	import { on } from '$lib/ws/events';
 
 	const EXPIRY_REFRESH_BACKOFF_MS = [2_000, 4_000, 30_000] as const;
-	const STALE = 'Couldn’t check host access.';
 	const REVIEWER_UNAVAILABLE_MESSAGE = 'Host access couldn’t start because its reviewer model can’t run. Choose another reviewer model in Settings › System, then ask the agent to request access again.';
 	const ACTIVATION_FAILED_MESSAGE = 'Host access couldn’t start. Ask the agent to request access again.';
 
@@ -39,7 +50,6 @@
 	} = $props();
 
 	let leases = $state<HostAccessItem[]>([]);
-	let stale = $state(false);
 	/** The one line for a failed decision, kept on that request's drawer after the re-read while it is listed. */
 	let decisionNotice = $state<{ leaseId: string; message: string } | null>(null);
 	let activationFailure = $state('');
@@ -83,11 +93,8 @@
 	 * what the template puts on screen. Prose in the rail's one-third-width
 	 * track is unreadable: at 393px it wraps into a ~94px column.
 	 */
-	const staleNotice = $derived(
-		stale ? STALE : activationFailure || null,
-	);
-	const transitionalStatus = $derived(stale ? null : (transitional[0] ?? null));
-	const wide = $derived(!!staleNotice || !!transitionalStatus || !!currentPending);
+	const transitionalStatus = $derived(transitional[0] ?? null);
+	const wide = $derived(!!activationFailure || !!transitionalStatus || !!currentPending);
 	const decidingLeaseId = $derived(
 		leases.find((lease) => inFlightDecisionIds.has(lease.id))?.id ?? null,
 	);
@@ -136,7 +143,6 @@
 			activeRequest = null;
 			focusRestoreIntent = null;
 			leases = [];
-			stale = false;
 			return;
 		}
 		const requestGeneration = ++generation;
@@ -154,16 +160,11 @@
 			if (requestGeneration !== generation || threadId !== requestedThreadId) return;
 			const nextLeases = Array.isArray(response.leases) ? response.leases : [];
 			await reconcileAuthoritativeLeases(nextLeases, requestedThreadId);
-			stale = false;
 		} catch (caught) {
 			if (requestGeneration !== generation || threadId !== requestedThreadId) return;
 			if (caught instanceof DOMException && caught.name === 'AbortError') return;
-			if (leases.length === 0) {
-				stale = false;
-				return;
-			}
+			if (leases.length === 0) return;
 			console.warn('Could not refresh host access', caught); // the raw error goes to the log, never the screen
-			stale = true;
 		} finally {
 			if (requestGeneration === generation && threadId === requestedThreadId) {
 				if (activeRequest === controller) activeRequest = null;
@@ -177,7 +178,7 @@
 		event: MouseEvent | null = null, durationSeconds?: FillChoice,
 	): Promise<void> {
 		const currentToken = get(token);
-		if (!currentToken || decisionBlocked(lease, staleBlocks(stale, decision), decidingLeaseId)) return;
+		if (!currentToken || decisionBlocked(lease, decidingLeaseId)) return;
 		const decisionThreadId = lease.root_thread_id;
 		const decisionAttempt = claimDecision(lease.id);
 		if (!decisionAttempt) return;
@@ -219,7 +220,6 @@
 		const selectedThreadId = threadId;
 		activationFailure = '';
 		leases = [];
-		stale = false;
 		decisionNotice = null;
 		focusRestoreIntent = null;
 		openActiveLeaseId = null;
@@ -292,14 +292,13 @@
 	});
 </script>
 
-{#if staleNotice || transitionalStatus || active.length || currentPending}
+{#if activationFailure || transitionalStatus || active.length || currentPending}
 	<div class="thread-host-access" class:stacked class:wide>
-		{#if staleNotice || transitionalStatus || active.length}
+		{#if activationFailure || transitionalStatus || active.length}
 			<section class="host-access-status" aria-label="Host access status">
-				{#if staleNotice}
+				{#if activationFailure}
 					<div class="status-row stale" role="status">
-						<span>{staleNotice}</span>
-						{#if stale}<Button size="sm" onclick={() => { void refresh(); }}>Retry</Button>{/if}
+						<span>{activationFailure}</span>
 					</div>
 				{:else if transitionalStatus}
 					<div class="status-row" role="status">
@@ -316,7 +315,7 @@
 								{nowMs}
 								open={openActiveLeaseId === lease.id}
 								deciding={decidingLeaseId === lease.id}
-								disabled={decisionBlocked(lease, stale, decidingLeaseId)}
+								disabled={decisionBlocked(lease, decidingLeaseId)}
 								notice={decisionNotice?.leaseId === lease.id ? decisionNotice.message : null}
 								onOpen={(event) => { openActiveDrawer(lease, event); }}
 								onClose={closeActiveDrawer}
@@ -331,7 +330,7 @@
 		{#if currentPending}
 			<HostAccessPendingTrigger
 				request={currentPending}
-				{stale} deciding={decidingLeaseId === currentPending.id}
+				deciding={decidingLeaseId === currentPending.id}
 				open={pendingOpen}
 				bind:element={pendingTriggerEl}
 				onclick={() => { pendingOpen = true; }}
@@ -346,14 +345,12 @@
 				>
 					<HostAccessPendingRequestDrawer
 						lease={currentPending}
-						{stale}
 						deciding={decidingLeaseId === currentPending.id}
-						rejectDisabled={decisionBlocked(currentPending, staleBlocks(stale, 'reject'), decidingLeaseId)}
-						approveDisabled={stale || decidingLeaseId !== null}
+						rejectDisabled={decisionBlocked(currentPending, decidingLeaseId)}
+						approveDisabled={decidingLeaseId !== null}
 						notice={decisionNotice?.leaseId === currentPending.id ? decisionNotice.message : null}
 						onApprove={(event, durationSeconds) => { void decide(currentPending, 'approve', event, durationSeconds); }}
 						onReject={(event) => { void decide(currentPending, 'reject', event); }}
-						onRetry={() => { void refresh(); }}
 						onClose={closePendingDrawer}
 					/>
 				</AdaptiveDrawer>

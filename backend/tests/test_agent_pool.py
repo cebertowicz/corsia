@@ -7,11 +7,13 @@ import os
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from infra import agent_pool, agent_pool_child
+from infra import agent_pool, agent_pool_child, agent_pool_worker
 
 
 class FramingTests(unittest.TestCase):
@@ -28,6 +30,28 @@ class FramingTests(unittest.TestCase):
                 self.assertEqual(agent_pool.core_ceiling(), expected)
         with patch.dict(os.environ, {'SECRET_BEARER_TOKEN': 'secret'}):
             self.assertNotIn('SECRET_BEARER_TOKEN', agent_pool._environment())
+
+    def test_worker_pythonpath_preserves_inherited_entries(self):
+        backend = str(Path(agent_pool_worker.__file__).resolve().parent.parent)
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            inherited = os.pathsep.join([first, '', backend, second, first])
+            with patch.dict(os.environ, {'PYTHONPATH': inherited}):
+                self.assertEqual(agent_pool_worker.worker_environment()['PYTHONPATH'],
+                                 os.pathsep.join([backend, first, second]))
+        with patch.dict(os.environ):
+            os.environ.pop('PYTHONPATH', None)
+            self.assertEqual(agent_pool_worker.worker_environment()['PYTHONPATH'], backend)
+
+    def test_worker_environment_allows_child_to_import_inherited_module(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, 'pool_path_probe.py').write_text('value = 42\n')
+            with patch.dict(os.environ, {'PYTHONPATH': directory}):
+                result = subprocess.run(
+                    [sys.executable, '-c', 'import pool_path_probe; print(pool_path_probe.value)'],
+                    env=agent_pool_worker.worker_environment(), capture_output=True, text=True,
+                    check=True,
+                )
+            self.assertEqual(result.stdout.strip(), '42')
 
     def test_unix_priority_success(self):
         if os.name == 'nt':

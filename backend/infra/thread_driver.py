@@ -185,6 +185,7 @@ def finish_turn(
     db: sqlite3.Connection | None = None,
     mark_idle_checkpoint: bool = True,
     hold_expired_limit_at_startup: bool = False,
+    admission_failure_hook=None,
 ) -> TerminalSettlement:
     """Settle one exact Turn and claim its successor in the same transaction.
 
@@ -233,17 +234,14 @@ def finish_turn(
             connection, turn_id, thread_id, outcome=outcome, error=error,
             limit_recorded=isinstance(limits.limit, Recorded))
         successor, switch_transition, switch_request, idle = _claim_after_terminal(
-            connection,
-            thread_id=thread_id,
-            turn_id=turn_id,
-            outcome=outcome,
-            ended_at=ended_at,
-            successor_turn_id=successor_turn_id,
-            boot_epoch=boot_epoch,
+            connection, thread_id=thread_id, turn_id=turn_id,
+            outcome=outcome, ended_at=ended_at,
+            successor_turn_id=successor_turn_id, boot_epoch=boot_epoch,
             mark_idle_checkpoint=mark_idle_checkpoint,
             hold_expired_limit_at_startup=hold_expired_limit_at_startup,
             fail_closed=limits.fail_closed, lift_account=lift_account,
         )
+        notice = admission_failure_hook(connection, thread_id, turn_id) if admission_failure_hook else ((), False)
     _end_turn_process_state(turn_id, outcome)
     wakes = tuple(dict.fromkeys(((parent,) if parent is not None else ()) + line_wakes))
     return TerminalSettlement(
@@ -257,6 +255,7 @@ def finish_turn(
         idle,
         failed_message_ids,
         "limited" if isinstance(limits.limit, Recorded) else outcome,
+        admission_failure_notice=notice,
     )
 
 
