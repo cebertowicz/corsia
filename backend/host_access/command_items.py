@@ -12,7 +12,10 @@ format, and ``|`` straight into the program. The builtin runs inside the shell a
 form the value never enters any process's argument list. A part that carries an item and names ``printf`` any
 other way (a path, ``command``, ``env``, ``builtin``, a prefix assignment, more arguments, no pipe, ``|&``, a pipe
 into ``tee``, ``xargs`` or a second ``printf``) is refused. So that ``printf`` stays the builtin, a command that
-carries an item can't run ``enable`` or ``alias`` or define a function named ``printf``.
+carries an item is also refused when a part's command word is ``enable`` or ``alias`` or defines a function named
+``printf``. That check reads simple command words; it doesn't parse all of bash, so a rebinding it misses (after
+``time -p``, inside a ``case`` arm, in ``eval`` or ``bash -c`` text) is left to the reviewer rule. At worst such a
+rebinding puts the value in a process's argument list, as the argument form already does.
 
 A command that uses an item can't redirect output to a file (descriptor duplication such as ``2>&1`` and
 ``/dev/null`` are fine), since CORSIA hides the value only in what the command returns. Anything else it does with
@@ -143,11 +146,11 @@ def _command_words(part: tuple[str, ...]) -> list[tuple[int, str]]:
 
 
 def rebinds_printf(command: str) -> bool:
-    """Whether the command runs ``enable`` or ``alias``, or defines a function named ``printf``.
+    """Whether a part's command word runs ``enable`` or ``alias``, or defines a function named ``printf``.
 
-    Read from each part's command words, so an argument that only contains the text (``--feature enable``) doesn't
-    count. Text that doesn't split as shell counts when it holds ``enable``, ``alias`` or ``printf`` followed by
-    ``(`` or preceded by ``function``.
+    Best effort, not a bash parser (see the module docstring). Read from each part's command words, so an argument
+    that only contains the text (``--feature enable``) doesn't count. Text that doesn't split as shell counts when
+    it holds ``enable``, ``alias`` or ``printf`` followed by ``(`` or preceded by ``function``.
     """
     split = split_heredocs(command)
     shell = split[0] if split else command
