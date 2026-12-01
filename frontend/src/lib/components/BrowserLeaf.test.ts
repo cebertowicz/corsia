@@ -682,6 +682,18 @@ describe('BrowserLeaf reconnect', () => {
 		expect(FakeSocket.instances).toHaveLength(2);
 	});
 
+	it('opens no connection after the pane is closed while a return waits for the stream to end', async () => {
+		const { socket } = render();
+		setVisible(false);
+		setVisible(true);
+		unmount(component!);
+		component = null;
+		// The pane's own close of its connection is reported afterwards.
+		expect(socket.readyState).toBe(FakeSocket.CLOSED);
+		await Promise.resolve();
+		expect(FakeSocket.instances).toHaveLength(1);
+	});
+
 	it('does not reconnect while the person is away, or for a stream that failed rather than ended', () => {
 		const { socket } = render();
 		setVisible(false);

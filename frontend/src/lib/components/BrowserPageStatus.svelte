@@ -1,6 +1,6 @@
 <script module lang="ts">
-	/** How the pane's stream stopped: it ended and can be reconnected, or it failed (or the person opened something else since). */
-	export type StreamEnd = false | 'ended' | 'failed';
+	/** How the pane's stream stopped: it ended and can be reconnected, it failed, or the person has since opened an address in its place. */
+	export type StreamEnd = false | 'ended' | 'failed' | 'replaced';
 </script>
 
 <script lang="ts">
@@ -12,7 +12,7 @@
 		status: string;
 		/** A live page is on the canvas, so the status sits over its edge instead of replacing it. */
 		streaming: boolean;
-		/** The stream ended or failed, leaving its last frame dimmed on the canvas; only an ended one offers Reconnect. */
+		/** The stream stopped, leaving its last frame dimmed on the canvas; only an ended one offers Reconnect. */
 		ended: StreamEnd;
 		onreconnect: () => void;
 		onretry: () => void;
@@ -23,7 +23,7 @@
 	const noBrowser = $derived(status === 'No browser yet');
 	const streamEnded = $derived(ended === 'ended');
 	const unavailable = $derived(status.startsWith('Browser stream unavailable'));
-	// Over a live page, or the stale frame an ended or failed stream leaves behind.
+	// Over a live page, or the stale frame a stopped stream leaves behind.
 	const overPage = $derived(streaming || ended !== false);
 	const retryable = $derived(unavailable || status.startsWith('Browser could not open'));
 </script>

@@ -294,7 +294,7 @@
 		}
 		opening = true;
 		// The last frame stays dimmed, but the person's own open replaces the ended stream's Reconnect.
-		if (ended) ended = 'failed';
+		if (ended) ended = 'replaced';
 		status = 'Opening';
 		try {
 			await openBrowserUrl(threadId, targetUrl);
@@ -358,7 +358,9 @@
 			unsubscribe();
 			unlisten();
 			viewport?.removeEventListener('resize', updateKeyboard);
-			socket?.close();
+			// The torn-down pane has no stream, so its connection's close, reported afterwards, neither ends nor reconnects one.
+			socket?.close(); socket = null;
+			resetInput();
 		};
 	});
 </script>
