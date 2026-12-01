@@ -111,6 +111,9 @@
   --scrollbar-size: 6px;
   --list-row-min-height: 38px;
   --button-pad-x-sm: 10px;
+  --button-pad-x-md: 13px;
+  /* From a medium Button's outer edge to its text: its padding plus its 1px border. A control that must start its word on a line above pulls back by this. */
+  --button-text-inset-md: calc(var(--button-pad-x-md) + 1px);
   /* Inset between a segmented radiogroup's track and its options (Settings Theme, Add model Sort). */
   --segment-inset: 2px;
   /* Shared notice geometry preserves the established toast treatment without raw component values. */
