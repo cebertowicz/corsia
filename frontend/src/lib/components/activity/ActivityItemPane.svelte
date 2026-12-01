@@ -11,6 +11,7 @@
 	import ArtifactLeaf from '$lib/components/ArtifactLeaf.svelte';
 	import ReviewBarShell, { ASKER_AT_REST } from '$lib/components/ReviewBarShell.svelte';
 	import ActivityKindPanel from './ActivityKindPanel.svelte';
+	import ActivityApprovalPanel from './ActivityApprovalPanel.svelte';
 	import ActivityDocumentBar from './ActivityDocumentBar.svelte';
 	import { isPickAny, OTHER_OPTION_ID, type DecisionDetail } from '$lib/api/attentionQueue';
 	import { markDocumentsRead, type ActivityQueueItem } from '$lib/api/activityQueue';
@@ -25,9 +26,7 @@
 		agentsLabel, decisionOf, documentDetailOf, documentOf, heldOf, replyPosition, reviewOf, taskOf, taskSteps, answerIsReady,
 		type DecisionDraft, type DocumentLookup,
 	} from './activityItems';
-	import {
-		answerPressed, decideHeldPress, markTaskDonePress, SUCCEEDED, type PressAction, type Pressed,
-	} from './activityPress';
+	import { answerPressed, decideHeldPress, markTaskDonePress, SUCCEEDED, type PressAction, type Pressed } from './activityPress';
 
 	/**
 	 * The open item, in the pane the chat uses for documents. A document opens in Activity's own workspace (never a
@@ -325,6 +324,8 @@
 			{@render taskBand(true)}
 		{/snippet}
 	</ActivityKindPanel>
+{:else if item.kind === 'approval'}
+	<ActivityApprovalPanel {item} {press} {sending} {settled} {offline} failure={failure?.text} {onActed} {noLonger} notice={noLonger || stale ? itemNotice : undefined} />
 {:else if held}
 	<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label="Message">
 		{#snippet body()}

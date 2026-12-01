@@ -15,7 +15,7 @@
 	import { markDocumentsRead, type ActivityQueueItem } from '$lib/api/activityQueue';
 	import ActivityList from './ActivityList.svelte';
 	import ActivityItemPane from './ActivityItemPane.svelte';
-	import { EMPTY_LINE, documentDetailOf, documentOf, followerOf, keepInPlace, matchingDocumentRows, readThrough, settledArtifact, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
+	import { documentDetailOf, documentOf, followerOf, keepInPlace, matchingDocumentRows, paneLine, readThrough, settledArtifact, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
 	/**
 	 * Activity: two lists beside the pane the chat uses. Your tasks holds everything waiting on the person, ranked by
 	 * the scope's conductor (CORSIA in the workspace); Notifications holds documents where agents answered the person's
@@ -64,7 +64,7 @@
 	let listScroll: HTMLElement;
 	let paneInstance = $state(0);
 	let lastOpen: ActivityQueueItem | null = null;
-	let refusedKeep = false;
+	let refusedKeep = false, holdOpen = false; // holdOpen: after an approval is answered nothing opens until a row is picked
 	let advancing: string | null = null;
 	const decisionDrafts = new Map<string, DecisionDraft>();
 
@@ -80,7 +80,7 @@
 			kept = null;
 			lastOpen = null;
 			refusedKeep = false;
-			advancing = null;
+			advancing = null; holdOpen = false;
 			decisionDrafts.clear();
 			paneInstance += 1;
 			arrived = false;
@@ -148,7 +148,7 @@
 					openKey = matches[0].key;
 					kept = null;
 				} else kept = lastOpen;
-			} else if (!openKey && lists[tab].length) openKey = lists[tab][0].key;
+			} else if (!openKey && lists[tab].length && !holdOpen) openKey = lists[tab][0].key;
 			else if (openKey && keys.includes(openKey)) kept = null;
 			const keptFor = (list: ActivityTab) => (kept && tabOf(kept) === list ? kept : null);
 			seen = {
@@ -177,7 +177,7 @@
 	/** Opening another row is moving on: a kept item is let go. */
 	function moveTo(key: string) {
 		if (key !== openKey) {
-			advancing = null;
+			advancing = null; holdOpen = false;
 			refusedKeep = false;
 			kept = null;
 			paneInstance += 1;
@@ -193,9 +193,9 @@
 		const document = artifact ? store.queue?.notifications.items.find((item) => documentDetailOf(item)?.artifact_id === artifact) : undefined;
 		if (document) { openKey = document.key; return; }
 		const list = lastOpen ? tabOf(lastOpen) : tab;
-		const following = followerOf(seen[list], key, current);
+		const following = lastOpen?.kind === 'approval' ? null : followerOf(seen[list], key, current);
 		if (following) moveTo(following);
-		else { openKey = null; phoneOpen = false; paneInstance += 1; }
+		else { holdOpen = lastOpen?.kind === 'approval'; openKey = null; phoneOpen = false; paneInstance += 1; }
 		void refocus();
 	}
 
@@ -240,7 +240,7 @@
 		scrolls[tab] = listScroll?.scrollTop ?? 0;
 		tab = to;
 		const first = (to === 'tasks' ? tasks : notifications)[0];
-		if (!openKey && first) moveTo(first.key);
+		if (!openKey && first && !holdOpen) moveTo(first.key);
 		emitProductEvent('activity', 'tab_opened', { tab: to });
 		await tick();
 		if (listScroll) listScroll.scrollTop = scrolls[to];
@@ -361,7 +361,7 @@
 				<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(mountedKey)} onDraft={(draft) => decisionDrafts.set(mountedKey, draft)} onClearDraft={() => decisionDrafts.delete(mountedKey)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
 			{/key}
 		{:else if !loading && store.status === 'ready'}
-			<div class="nothing">{EMPTY_LINE[tab]}</div>
+			<div class="nothing">{paneLine(tab, (tab === 'tasks' ? tasks : notifications).length)}</div>
 		{/if}
 	</section>
 </div>

@@ -9,10 +9,11 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from api.attention_action_models import ClearBody, DisposeBody
 
-from infra.auth import authenticate, may_access_artifact, owns_thread, require_user
+from host_access.decision_capability import INTERACTIVE_UI_HEADER, attach_user_decision_capability
+from infra.auth import authenticate, is_person_session, may_access_artifact, owns_thread, require_user
 from infra.database import get_db
 from infra.db_async import run_in_db, run_read
 from parent_review import disposition as D
@@ -207,10 +208,12 @@ def activity_lists(db, user_id: str, *, project_id: str | None = None, view: str
     notifications: list[dict] = []
     if view == 'activity':
         from doceditor.activity_reply_rows import document_rows
+        from infra.activity_approval_rows import approval_rows
         from infra.activity_draft_rows import draft_rows, merge_draft_reviews
         projected = mark_activity_browser_steps(db, public.activity_plan_rows(db, user_id, annotated))
         documents = document_rows(db, user_id)
         rows.extend(public.dedupe_activity_comment_tasks(db, user_id, projected, documents))
+        rows.extend(approval_rows(db, user_id))
         rows, draft_reviews = merge_draft_reviews(rows, draft_rows(db, user_id, subjects=draft_subjects, project_id=project_id))
         # A reviewed document's replies ride on its review row; Approve ends the review and
         # the next read lists the document in Notifications.
@@ -240,13 +243,18 @@ def activity_lists(db, user_id: str, *, project_id: str | None = None, view: str
     return rows, notifications, ranker, scope
 
 
-def _queue_response(user_id: str, project_id: str | None, view: str | None):
+def _queue_response(user_id: str, project_id: str | None, view: str | None, *, decidable: bool = False):
+    """``decidable``: the caller is the person's own app, so an approval row carries what its Approve needs."""
     db = get_db()
     try:
         try:
             rows, notifications, ranker, _ = activity_lists(db, user_id, project_id=project_id, view=view)
         except public.OperatorNotFound as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if decidable:
+            for row in rows:
+                if row['kind'] == 'approval':
+                    row['detail'] = attach_user_decision_capability(row['detail'], user_id=user_id)
         response = {'current': rows[0] if rows else None, 'count': len(rows),
                     'items': rows[:QUEUE_ITEMS_CAP], 'ranker': ranker}
         if view == 'activity':
@@ -263,12 +271,17 @@ def _queue_response(user_id: str, project_id: str | None, view: str | None):
 
 @router.get("/queue")
 async def get_queue(user: dict = Depends(require_user), project_id: str | None = None,
-                    view: Literal['activity'] | None = None):
+                    view: Literal['activity'] | None = None,
+                    interactive_ui: str | None = Header(None, alias=INTERACTIVE_UI_HEADER)):
     """Read the selected view of the person's ordered queue; no view is the dock's.
+
+    A fill approval row carries its decision capability only for the person's own app (the interactive
+    header on a person session), as the host-access list does; any other caller reads the row without it.
 
     An unknown view is refused (422), never served as the dock's list. Read lane: it never holds a write-pool worker.
     """
-    return await run_read(lambda: _queue_response(user['id'], project_id, view))
+    decidable = interactive_ui == '1' and is_person_session(user)
+    return await run_read(lambda: _queue_response(user['id'], project_id, view, decidable=decidable))
 
 
 @router.get("/rollup")

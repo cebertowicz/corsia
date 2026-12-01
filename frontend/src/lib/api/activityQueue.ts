@@ -1,13 +1,15 @@
 import { apiFetch } from './request';
+import type { HostAccessFill } from './hostAccess';
 import type { AttentionRenderer, AttentionSource, DecisionDetail, HeldReplyDetail } from './attentionQueue';
 
 /**
  * Activity's view of the same queue (`view=activity`): two lists. Your tasks holds every kind waiting on the person,
  * in the order the scope's ranker set; Notifications holds one row per document with unread replies to the person's
  * comments, newest reply first, never ranked. Only Activity reads this view; the plan pane reads the default view,
- * whose rows and renderers are unchanged.
+ * whose rows and renderers are unchanged. A person's waiting saved-login or saved-item fill approval is a task row of
+ * kind `approval`; its detail is the host-access fill the chat's approval panel draws.
  */
-export type ActivityKind = 'review' | 'decision' | 'task' | 'document' | 'message' | 'draft';
+export type ActivityKind = 'review' | 'decision' | 'task' | 'document' | 'message' | 'draft' | 'approval';
 
 /** What the pane opens: a document (at a comment), or nothing (the kind's own panel). */
 export type ActivityOpen = { artifact_id: string; comment_id?: string } | { path: string; artifact_id: string | null } | null;
@@ -61,7 +63,7 @@ export interface ActivityQueueItem {
 	/** Stable across reads; what the ranker writes. */
 	key: string;
 	external_id: string;
-	renderer: AttentionRenderer | 'review' | 'task' | 'document' | 'draft';
+	renderer: AttentionRenderer | 'review' | 'task' | 'document' | 'draft' | 'approval';
 	kind: ActivityKind;
 	title: string;
 	raised_at: string | null;
@@ -74,6 +76,7 @@ export interface ActivityQueueItem {
 		| ActivityReviewDetail
 		| ActivityTaskDetail
 		| ActivityDocumentDetail
+		| HostAccessFill
 		| { artifact_id: string | null; missing?: boolean; unconfirmed?: boolean; unread_replies?: number };
 }
 
@@ -128,7 +131,8 @@ export async function fetchActivityQueue(projectId: string | null, signal?: Abor
 	const query = new URLSearchParams({ view: 'activity' });
 	if (projectId) query.set('project_id', projectId);
 	const url = `/api/attention/queue?${query.toString()}`;
-	const res = await (signal ? apiFetch(url, { signal }) : apiFetch(url));
+	// The person's own app: an approval row carries what its Approve needs only for this caller.
+	const res = await apiFetch(url, { headers: { 'X-CORSIA-Interactive-UI': '1' }, ...(signal ? { signal } : {}) });
 	if (!res.ok) throw new ActivityQueueError(res.status);
 	const data: unknown = await res.json().catch(() => null);
 	// Anything else is not this view (an older server's queue, or a broken body): it shows as a failed read, never as
