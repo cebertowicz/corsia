@@ -71,10 +71,12 @@ def login_answered(verdict) -> bool:
     return verdict is not None and verdict[1]
 
 
-def schedule_turn_login_check(turn_id: str, outcome: str, *, limited: bool = False, db) -> None:
-    """Ask the account an errored Turn ran on for one bounded login check, without waiting on it.
+def settle_turn_login(turn_id: str, outcome: str, *, limited: bool = False, db) -> None:
+    """What a Turn's end says about the login it ran on: a completed one vouches for it, an errored one asks.
 
-    Only an ``error`` outcome asks; a stopped or completed Turn says nothing about the login. A
+    A completed Turn is a real use that succeeded, so it clears a failed check on that login (see
+    ``_vouch_for_login``). An errored Turn asks for one bounded login check, without waiting on it.
+    A stopped Turn says nothing about the login. A
     Turn that recorded a usage-limit refusal (``limited``) asks nothing: the vendor already answered
     for the login, and the limit's own release path owns any later read.
     ``db`` is the terminal transaction's own connection: the account is read inside it, and the
@@ -86,6 +88,9 @@ def schedule_turn_login_check(turn_id: str, outcome: str, *, limited: bool = Fal
     throttle are what keep one error burst to one read per account, whatever the number of
     threads; nothing here reads the error text.
     """
+    if outcome == "completed":
+        _vouch_for_login(turn_id, db=db)
+        return
     if outcome != "error" or limited:
         return
     from connections.harness_usage_check import schedule_account_check
@@ -100,6 +105,33 @@ def schedule_turn_login_check(turn_id: str, outcome: str, *, limited: bool = Fal
         return
     provider, checked_id = account['provider'], account['id']
     after_commit(db, lambda: schedule_account_check(provider, checked_id))
+
+
+def _vouch_for_login(turn_id: str, *, db) -> None:
+    """A Turn that completed on an account whose login has a failed check proves the login answers.
+
+    Ready means the last real use or check succeeded, so the use clears the failure the same way a
+    passing check does, through the one check writer. The Turn's own receipt is the fence: a Turn
+    that ran on an older login says nothing about a newer one. Accounts with no failed check are
+    untouched, so an ordinary Turn costs one record read.
+    """
+    from connections.account_evidence import check_verdict, mark_check
+    from connections.account_holds import refresh_account_holds
+    from connections.account_rollover import offer_destination
+    from connections.vendor_accounts import get_account
+    from infra.state.ws import notify_models_changed
+    from infra.vendor_login import read_turn_receipt
+    from infra.write_effects import after_commit
+
+    receipt = read_turn_receipt(turn_id, db=db)
+    account = get_account(receipt.account_id, db=db) if receipt is not None else None
+    if account is None or check_verdict(account) is not False:
+        return
+    if not mark_check(receipt.account_id, receipt, ok=True, db=db):
+        return
+    refresh_account_holds(receipt.account_id, db=db)
+    offer_destination(account['provider'], receipt.account_id, db=db)
+    after_commit(db, notify_models_changed)
 
 
 async def sign_out_on_verdict(verdict, *, db=None, include_account: bool = False):

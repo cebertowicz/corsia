@@ -537,6 +537,65 @@ async def test_an_error_inside_an_outer_transaction_keeps_its_work_and_asks_afte
     assert reads == [("claude-code", claude.first)]
 
 
+def _claim_stamp(db, turn, message_id):
+    """A Turn whose input the vendor took: delivered, with the login anchor its claim's own stamper wrote.
+
+    A completed Turn releases an input it never delivered, and the anchor goes with it."""
+    from infra.vendor_login import stamp_initial_claim
+
+    db.execute("UPDATE messages SET active_turn_id=?,delivery_state='delivered',write_outcome='accepted' "
+               "WHERE id=?", (turn, message_id))
+    assert stamp_initial_claim(db, turn, message_id) is not None
+    db.commit()
+
+
+async def test_a_completed_turn_on_an_unready_account_clears_it_like_a_passing_check(claude, monkeypatch):
+    """Ready means the last real use or check succeeded: a Turn that completed is a use that did."""
+    from infra.thread_driver import finish_turn
+
+    reads = await _counting_reads(monkeypatch)
+    db, subject = claude.db, claude.first
+    turn = _turns_on_one_account(db, subject, 1)[0]
+    _claim_stamp(db, turn, "ask-0")
+    receipt = receipt_of("claude-code", subject, db=db)
+    assert mark_check(subject, receipt, ok=False, db=db)
+    db.commit()
+    refresh_account_holds(subject, db=db)
+    db.commit()
+    assert readiness_reason(get_account(subject, db=db), model=MODEL) == UNVERIFIED
+
+    finish_turn(turn, outcome="completed", ended_at="t", successor_turn_id="successor-done",
+                boot_epoch="test", db=db)
+    await asyncio.sleep(0.1)
+
+    assert _stored_check(db, subject)["ok"] is True
+    assert readiness_reason(get_account(subject, db=db), model=MODEL) is None
+    assert [tuple(row) for row in db.execute("SELECT 1 FROM thread_vendor_account_holds")] == []
+    assert reads == []  # a success asks the vendor nothing
+
+
+@pytest.mark.parametrize("outcome", ["completed", "cancelled"])
+async def test_a_turn_end_that_is_not_a_success_on_a_failed_account_leaves_it_unready(claude, monkeypatch, outcome):
+    """Only a completed Turn vouches; a stopped one says nothing about the login. No check, no record."""
+    from infra.thread_driver import finish_turn
+
+    await _counting_reads(monkeypatch)
+    db, subject = claude.db, claude.first
+    turn = _turns_on_one_account(db, subject, 1)[0]
+    if outcome == "cancelled":
+        receipt = receipt_of("claude-code", subject, db=db)
+        assert mark_check(subject, receipt, ok=False, db=db)
+        db.commit()
+    before = _stored_check(db, subject)
+
+    finish_turn(turn, outcome=outcome, ended_at="t", successor_turn_id="successor-x",
+                boot_epoch="test", db=db)
+
+    assert _stored_check(db, subject) == before
+    if outcome == "completed":
+        assert before is None  # an account never checked gains no record from an ordinary Turn
+
+
 async def test_a_turn_the_person_stopped_asks_no_check(claude, monkeypatch):
     from infra.thread_driver import finish_turn
 
