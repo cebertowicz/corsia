@@ -174,7 +174,7 @@ async def test_a_browser_that_never_answers_the_page_read_leaves_the_list_out_wi
 
     class Silent:
         def __init__(self, _endpoint):
-            pass
+            self.attached, self.session_id, self.parents = [], None, {}
 
         async def __aenter__(self):
             return self
@@ -182,7 +182,7 @@ async def test_a_browser_that_never_answers_the_page_read_leaves_the_list_out_wi
         async def __aexit__(self, *_):
             return None
 
-        async def call(self, _method):
+        async def call(self, _method, **_params):
             await asyncio.Event().wait()
 
     async def yes(_thread_id):
@@ -196,6 +196,49 @@ async def test_a_browser_that_never_answers_the_page_read_leaves_the_list_out_wi
     monkeypatch.setattr(browser_cdp, "CdpClient", Silent)
     monkeypatch.setattr(browser_cdp, "BROWSER_CALL_TIMEOUT", 0.05)
     assert await asyncio.wait_for(REAL_PAGE_URL(THREAD), 2) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("listed", "expected"), [
+    # The sign-in field is in a frame: its frame's origin chooses the list, never the page's address.
+    ("https://id.example.com", "https://id.example.com"),
+    ("page", "https://shop.example.net/checkout"),
+    # Fields in more than one frame, or a frame that isn't https: nothing is listed.
+    (None, None),
+])
+async def test_the_list_is_chosen_by_the_sign_in_fields_frame_then_the_page_address(monkeypatch, listed, expected):
+    from types import SimpleNamespace
+
+    from host_access import browser_cdp, browser_login_page, processes
+
+    class Page:
+        def __init__(self, _endpoint):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def call(self, method, **_params):
+            assert method == "Target.getTargetInfo"
+            return {"targetInfo": {"url": "https://shop.example.net/checkout"}}
+
+    async def yes(_thread_id):
+        return True
+
+    async def endpoint(_thread_id):
+        return "ws://page.test/current"
+
+    async def listing_origin(_cdp):
+        return listed
+
+    sessions = SimpleNamespace(has_session=yes, page_endpoint=endpoint)
+    monkeypatch.setattr(processes, "PROCESS_OWNER", SimpleNamespace(browser_sessions=lambda: sessions))
+    monkeypatch.setattr(browser_cdp, "CdpClient", Page)
+    monkeypatch.setattr(browser_login_page, "listing_origin", listing_origin)
+    assert await REAL_PAGE_URL(THREAD) == expected
 
 
 def _never_shown(w, caplog, *texts: str) -> None:

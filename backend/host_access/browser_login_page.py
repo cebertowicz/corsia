@@ -13,21 +13,20 @@ the form's action. Everything this module returns is a fixed status, never page 
 """
 from __future__ import annotations
 
-import asyncio
-import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 from urllib.parse import urlsplit
 
-import websockets
-
+from host_access import browser_login_frames
 from host_access.browser_cdp import CdpClient
 from host_access.browser_domain import registrable_domain
+from host_access.browser_login_requests import Requests  # noqa: F401 - the fill's request watch, named here
 from host_access.browser_session_state import BrowserSessionError
 
 PAGE_CHECK_FAILED = "This page couldn't be checked"
 _WORLD = "corsia-saved-login"
-# Request kinds that carry a sign-in; the rest (images, styles, long-lived streams) don't decide when it settled.
-_SIGN_IN_REQUESTS = frozenset({"Document", "XHR", "Fetch", "Other"})
+# listing_origin's answer when the page's own address chooses the usernames listed.
+PAGE_ADDRESS = "page"
 
 
 # Shared by every script below: the prototypes' own getters, and the submit button, action and method of a form
@@ -61,11 +60,12 @@ const inputs = root => { const found = [...root.querySelectorAll('input')];
   return found; };
 globalThis.__corsiaFill = null;
 const passwords = inputs(document).filter(el => type.call(el) === 'password' && shown(el));
-if (passwords.length !== 1) return {passwords: passwords.length};
+const named = el => /(^|\s)username(\s|$)/i.test(el.getAttribute('autocomplete') || '');
+if (passwords.length !== 1) return {passwords: passwords.length,
+  users: inputs(document).filter(el => shown(el) && (type.call(el) === 'email' || named(el))).length};
 const field = passwords[0], form = owner.call(field);
 const scope = form ? [...elements.call(form)].filter(el => el instanceof HTMLInputElement) : inputs(field.getRootNode());
 const usable = scope.filter(el => ['text', 'email'].includes(type.call(el)) && shown(el) && !el.disabled && !el.readOnly);
-const named = el => /(^|\s)username(\s|$)/i.test(el.getAttribute('autocomplete') || '');
 const before = usable.filter(el => field.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING);
 const user = usable.find(named) || usable.find(el => type.call(el) === 'email') || before[before.length - 1] || null;
 globalThis.__corsiaFill = {field, form, user, action: action(form), method: method(form)};
@@ -104,10 +104,12 @@ return 'unsubmitted';
 
 @dataclass(frozen=True)
 class SignInForm:
-    """Where the checked field is: its frame's isolated world, and whether that frame is the top one."""
+    """Where the checked field is: its frame's isolated world, whether that frame is the top one, and the session
+    that reaches the frame (None: the page's own; a frame of another site is reached only through its own)."""
 
     context: int
     top: bool
+    session: Any = field(default=None, repr=False, compare=False)
 
 
 def frames(tree: dict) -> list[tuple[dict, bool]]:
@@ -125,23 +127,17 @@ def frames(tree: dict) -> list[tuple[dict, bool]]:
 async def find_form(cdp: CdpClient, site_origin: str, normalize) -> SignInForm | str:
     """The one visible password field on the page, checked for C5 and C7; a refusal key when there isn't one.
 
-    `normalize` is saved_logins.normalized_site; the field's frame origin comes from Page.getFrameTree.
+    Every frame counts, in the page's process or another's; the field's own frame must show up its whole chain and
+    be on exactly the saved origin. `normalize` is saved_logins.normalized_site; the field's frame origin is its
+    security origin from Page.getFrameTree.
     """
-    found: list[tuple[dict, bool, int, dict]] = []
-    for frame, top in frames(await cdp.call("Page.getFrameTree")):
-        try:
-            world = await cdp.call("Page.createIsolatedWorld", frameId=frame.get("id"), worldName=_WORLD,
-                                   grantUniveralAccess=False)
-            context = world.get("executionContextId")
-            answer = await _value(cdp, "Runtime.evaluate", expression=_FIND, contextId=context, returnByValue=True)
-        except BrowserSessionError:
-            continue  # A frame in another process isn't reached from this page; its field isn't filled.
-        if isinstance(answer, dict) and isinstance(answer.get("passwords"), int) and answer["passwords"]:
-            found.append((frame, top, context, answer))
+    found = [entry for entry in await _frame_answers(cdp) if entry[2]["passwords"]]
     if sum(answer["passwords"] for *_, answer in found) != 1:
         return "no_field"
-    frame, top, context, answer = found[0]
-    origin = https_url(frame.get("securityOrigin"))
+    frame, context, answer = found[0]
+    if not frame.shown:
+        return "hidden_frame"
+    origin = https_url(frame.origin)
     if origin is None:
         return "http_frame"
     try:
@@ -154,7 +150,45 @@ async def find_form(cdp: CdpClient, site_origin: str, normalize) -> SignInForm |
     # A GET form would put the password in the page address, and so in history and the server's logs.
     if answer.get("form") and answer.get("method") == "get":
         return "get_form"
-    return SignInForm(context, top)
+    return SignInForm(context, frame.top, frame.session)
+
+
+async def _frame_answers(cdp: CdpClient) -> list[tuple[browser_login_frames.Frame, int, dict]]:
+    """_FIND's answer in each frame, each frame once, through the session whose isolated world reaches it."""
+    found: list[tuple[browser_login_frames.Frame, int, dict]] = []
+    reached: set[str] = set()
+    for frame in await browser_login_frames.page_frames(cdp):
+        if frame.id in reached:
+            continue
+        try:
+            world = await frame.session.call("Page.createIsolatedWorld", frameId=frame.id, worldName=_WORLD,
+                                             grantUniveralAccess=False)
+            context = world.get("executionContextId")
+            answer = await _value(frame.session, "Runtime.evaluate", expression=_FIND, contextId=context,
+                                  returnByValue=True)
+        except BrowserSessionError:
+            continue  # Another process renders this frame; its own session reaches it.
+        reached.add(frame.id)
+        if isinstance(answer, dict) and isinstance(answer.get("passwords"), int) and isinstance(context, int):
+            found.append((frame, context, answer))
+    return found
+
+
+async def listing_origin(cdp: CdpClient) -> str | None:
+    """Whose saved logins an agent is shown on this page: the https origin of the one frame holding its visible
+    password fields; with none, of the one frame holding its visible username fields.
+
+    PAGE_ADDRESS when the page's own address chooses (those fields are in the top document, or none were found);
+    None when nothing may be listed (that frame isn't https, or they are in more than one frame). A frame's field
+    never lists the page's site.
+    """
+    answers = await _frame_answers(cdp)
+    holding = [entry for entry in answers if entry[2]["passwords"]]
+    if not holding:
+        holding = [entry for entry in answers if isinstance(entry[2].get("users"), int) and entry[2]["users"]]
+    if not holding or all(frame.top for frame, *_ in holding):
+        return PAGE_ADDRESS
+    return https_url(holding[0][0].origin) if len(holding) == 1 else None
 
 
 def https_url(url: object) -> str | None:
@@ -177,14 +211,14 @@ def _action_refusal(action: object, site_origin: str) -> str | None:
 
 async def type_values(cdp: CdpClient, form: SignInForm, username: str | None, text: str) -> str:
     """Type the username and the saved value into the checked fields: 'typed', or 'changed' when they moved."""
-    status = await _value(cdp, "Runtime.callFunctionOn", functionDeclaration=_TYPE, executionContextId=form.context,
-                          arguments=[{"value": username}, {"value": text}], returnByValue=True)
+    status = await _value(form.session or cdp, "Runtime.callFunctionOn", functionDeclaration=_TYPE,
+                          executionContextId=form.context, arguments=[{"value": username}, {"value": text}], returnByValue=True)
     return status if status in {"typed", "changed"} else "changed"
 
 
 async def submit(cdp: CdpClient, form: SignInForm) -> str:
     """Submit the form the way it submits: 'enter', 'clicked', 'changed' or 'unsubmitted'."""
-    status = await _value(cdp, "Runtime.callFunctionOn", functionDeclaration=_SUBMIT,
+    status = await _value(form.session or cdp, "Runtime.callFunctionOn", functionDeclaration=_SUBMIT,
                           executionContextId=form.context, returnByValue=True)
     if status == "enter" and not form.top:
         status = "unsubmitted"
@@ -275,7 +309,7 @@ async def fill_item(cdp, field: ItemField, text: str) -> str:
     return status if status in {"typed", "changed"} else "changed"
 
 
-async def _value(cdp: CdpClient, method: str, **params: object) -> object:
+async def _value(cdp: Any, method: str, **params: object) -> object:
     result = await cdp.call(method, **params)
     if result.get("exceptionDetails") is not None:
         raise BrowserSessionError(PAGE_CHECK_FAILED)
@@ -288,76 +322,3 @@ async def linked_windows(browser: CdpClient, target_id: str) -> bool:
     pages = [info for info in targets if isinstance(info, dict) and info.get("type") == "page"]
     return any(info.get("targetId") == target_id and info.get("canAccessOpener") or
                info.get("openerId") == target_id and info.get("canAccessOpener") for info in pages)
-
-
-class Requests:
-    """The page's sign-in requests, by id and start time only, never URL or body. Only those started at or after
-    the submit count: one the page started before it (its own polling or a stream) neither holds nor makes the
-    result. `seen` is how many started after the submit.
-
-    A sign-in request is a POST to the saved site's registrable domain: the form sends nowhere else (find_form
-    refuses another site and a GET form). Analytics, captcha and other sites' calls, and the page's own reads,
-    neither hold the result nor make it 'rejected'. Only that comparison is kept from a request's URL.
-    """
-
-    def __init__(self, site_domain: str) -> None:
-        self.site_domain = site_domain
-        self.seen = 0
-        self._open: dict[str, float] = {}
-        self._submitted: float | None = None
-        self._task: asyncio.Task | None = None
-        self._cdp: CdpClient | None = None
-
-    def submitted(self, now: float) -> None:
-        """The form is submitted now (the event loop's clock, as `note` is given)."""
-        self._submitted = now
-
-    def _since_submit(self, started: float) -> bool:
-        return self._submitted is not None and started >= self._submitted
-
-    def open_since_submit(self) -> bool:
-        """Whether a sign-in request started at or after the submit is still open."""
-        return any(self._since_submit(started) for started in self._open.values())
-
-    def note(self, message: dict, now: float) -> None:
-        method, params = message.get("method"), message.get("params") or {}
-        request = params.get("requestId") if isinstance(params, dict) else None
-        if not isinstance(request, str):
-            return
-        if method == "Network.requestWillBeSent" and params.get("type") in _SIGN_IN_REQUESTS and self._to_site(params):
-            self.seen += self._since_submit(now)
-            self._open[request] = now
-        elif method in {"Network.loadingFinished", "Network.loadingFailed"}:
-            self._open.pop(request, None)
-
-    def _to_site(self, params: dict) -> bool:
-        sent = params.get("request")
-        if not isinstance(sent, dict) or not isinstance(sent.get("url"), str) or sent.get("method") != "POST":
-            return False
-        try:
-            host = urlsplit(sent["url"]).hostname
-        except ValueError:
-            return False
-        return host is not None and host != "" and registrable_domain(host) == self.site_domain
-
-    async def start(self, endpoint: str) -> None:
-        self._cdp = await CdpClient(endpoint).__aenter__()
-        await self._cdp.call("Network.enable", maxPostDataSize=0, maxResourceBufferSize=0, maxTotalBufferSize=0)
-        self._task = asyncio.create_task(self._read(self._cdp))
-
-    async def _read(self, cdp: CdpClient) -> None:
-        clock = asyncio.get_running_loop().time
-        try:
-            async for frame in cdp.socket:
-                message = json.loads(frame)
-                self.note(message, clock())
-                del message, frame
-        except (websockets.WebSocketException, OSError, ValueError):
-            return
-
-    async def stop(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
-        if self._cdp is not None:
-            await self._cdp.__aexit__()
