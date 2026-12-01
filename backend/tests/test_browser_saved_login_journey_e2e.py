@@ -1,6 +1,7 @@
 """Cross-site saved-login journey on the isolated native-browser runner."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -8,6 +9,7 @@ import secrets
 import ssl
 import stat
 import subprocess
+import time
 import urllib.parse
 import urllib.request
 from contextlib import contextmanager
@@ -24,6 +26,28 @@ USERNAME = "person@example.test"
 SENTINEL = "é"
 
 
+def record_step(message: str) -> None:
+    log_dir = os.environ.get("CORSIA_JOURNEY_LOG_DIR")
+    if log_dir:
+        with (Path(log_dir) / "steps.log").open("a", encoding="utf-8") as log:
+            log.write(message + "\n")
+
+
+async def bounded(step: str, operation, seconds: float = 20):
+    started = time.monotonic()
+    record_step(f"started: {step}")
+    try:
+        result = await asyncio.wait_for(operation, timeout=seconds)
+    except TimeoutError:
+        record_step(f"timed out: {step}")
+        pytest.fail(f"Journey timed out: {step}", pytrace=False)
+    except AssertionError as exc:
+        record_step(f"failed: {step}")
+        raise AssertionError(f"Journey step failed: {step}") from exc
+    record_step(f"completed: {step} ({time.monotonic() - started:.2f}s)")
+    return result
+
+
 @contextmanager
 def https_site(tmp_path: Path, password: str):
     """An HTTPS page at 127.0.0.1 with its form on the distinct localhost site."""
@@ -32,7 +56,7 @@ def https_site(tmp_path: Path, password: str):
         ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
          "-keyout", str(key), "-out", str(cert), "-subj", "/CN=localhost",
          "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"],
-        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
     )
     attempts: list[bool] = []
 
@@ -55,8 +79,9 @@ def https_site(tmp_path: Path, password: str):
 
         def do_POST(self):  # noqa: N802
             fields = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
-            valid = self.path == "/login" and fields.get("user") == [USERNAME] and fields.get("pw") == [password]
-            attempts.append(valid)
+            password_matches = fields.get("pw") == [password]
+            attempts.append(password_matches)
+            valid = self.path == "/login" and fields.get("user") == [USERNAME] and password_matches
             self._send("<!doctype html><title>Signed in</title><p>Signed in</p>" if valid else
                        "<!doctype html><title>Failed</title><p>Sign-in failed</p>")
 
@@ -112,9 +137,11 @@ class JourneyEvidence:
             try:
                 result = subprocess.run(
                     ["ffmpeg", "-loglevel", "error", "-framerate", "1", "-i", str(self.folder / "%02d.png"),
-                     "-pix_fmt", "yuv420p", str(self.folder / "journey.mp4")], check=False,
+                     "-pix_fmt", "yuv420p", str(self.folder / "journey.mp4")], check=False, timeout=20,
                 )
                 video = "video: made" if result.returncode == 0 else f"video: not made (ffmpeg exit {result.returncode})"
+            except subprocess.TimeoutExpired:
+                video = "video: not made (ffmpeg timed out)"
             except OSError:
                 video = "video: not made (ffmpeg could not start)"
         (self.folder / "journey.md").write_text(
@@ -150,6 +177,17 @@ def test_https_fixture_distinguishes_sites_and_accepts_only_the_test_login(tmp_p
         with urllib.request.urlopen(request, context=context, timeout=5) as response:  # nosec B310
             assert b"Signed in" in response.read()
         assert attempts == [True]
+        body = urllib.parse.urlencode({"user": USERNAME, "pw": "wrong"}).encode()
+        request = urllib.request.Request(f"{frame}/login", data=body)
+        with urllib.request.urlopen(request, context=context, timeout=5) as response:  # nosec B310
+            assert b"Sign-in failed" in response.read()
+        assert attempts == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_bounded_wait_names_the_stalled_step():
+    with pytest.raises(pytest.fail.Exception, match="Journey timed out: test step"):
+        await bounded("test step", asyncio.sleep(1), seconds=0.01)
 
 
 def scan_secrets(roots: list[Path], allowed: Path, password: str) -> None:
@@ -209,9 +247,9 @@ def trust_for_browser(home: Path, cert: Path) -> None:
     for nss in (home / ".pki" / "nssdb", home / ".local" / "share" / "pki" / "nssdb"):
         nss.mkdir(parents=True)
         db = f"sql:{nss}"
-        subprocess.run(["certutil", "-N", "-d", db, "--empty-password"], check=True, capture_output=True)
+        subprocess.run(["certutil", "-N", "-d", db, "--empty-password"], check=True, capture_output=True, timeout=20)
         subprocess.run(["certutil", "-A", "-d", db, "-n", "journey fixture", "-t", "C,,", "-i", str(cert)],
-                       check=True, capture_output=True)
+                       check=True, capture_output=True, timeout=20)
 
 
 def seed_scripted_turn(db_path: Path, thread: str, person: str):
@@ -283,41 +321,50 @@ async def frame_signed_in(endpoint: str, origin: str) -> bool | None:
         return None
 
 
-async def person_saves(owner, thread, top, origin, password, client, headers, evidence):
-    import asyncio
+async def person_saves(owner, thread, top, origin, password, client, headers, evidence, attempts):
     from host_access import browser_login_capture, browser_steps
     from tests.test_browser_frame_password_real import _until
     from tests.test_browser_login_capture_e2e import Person, _open_sign_in
     from tests.test_browser_login_frames_real import _ready
 
-    endpoint = await _open_sign_in(owner, thread, top)
-    await _until(lambda: _ready(endpoint, origin))
-    await evidence.frame(endpoint, "Cross-site sign-in form before the person's input")
+    endpoint = await bounded("open person browser", _open_sign_in(owner, thread, top))
+    await bounded("person sign-in frame ready", _until(lambda: _ready(endpoint, origin)))
+    await bounded("capture sign-in frame", evidence.frame(endpoint, "Cross-site sign-in form before the person's input"))
     person = Person(owner, thread, endpoint)
-    await person_click_frame(person, endpoint, origin, "#user")
-    await person.type(USERNAME)
-    await person_click_frame(person, endpoint, origin, "#pw")
-    await person.type(password)
-    await evidence.frame(endpoint, "Person entered a username and a masked password")
-    await person.enter()
-    await _until(lambda: frame_signed_in(endpoint, origin))
-    await owner.run(thread, ("snapshot",), session="existing")
-    while browser_login_capture._tasks:
-        await asyncio.gather(*list(browser_login_capture._tasks))
+    await bounded("focus username", person_click_frame(person, endpoint, origin, "#user"))
+    await bounded("type username", person.type(USERNAME))
+    await bounded("focus password", person_click_frame(person, endpoint, origin, "#pw"))
+    await bounded("type password", person.type(password))
+    await bounded("capture entered credentials", evidence.frame(endpoint, "Person entered a username and a masked password"))
+    await bounded("person submits sign-in", person.enter())
+
+    async def submitted():
+        return True if attempts else None
+
+    await bounded("person sign-in submission", _until(submitted))
+    if not attempts[-1]:
+        pytest.fail("sign-in rejected: typed password differs", pytrace=False)
+    await bounded("person sign-in result", _until(lambda: frame_signed_in(endpoint, origin)))
+    await bounded("snapshot after sign-in", owner.run(thread, ("snapshot",), session="existing"))
+    async def drain_capture():
+        while browser_login_capture._tasks:
+            await asyncio.gather(*list(browser_login_capture._tasks))
+
+    await bounded("save capture tasks", drain_capture())
     assert browser_steps.password_step(thread) is None
-    offer = await client.get("/api/saved-logins/offer", params={"thread_id": thread}, headers=headers)
+    offer = await bounded("read save offer", client.get("/api/saved-logins/offer", params={"thread_id": thread}, headers=headers))
     assert offer.status_code == 200
     assert offer.json()["offer"]["site"] == origin
     assert offer.json()["offer"]["username"] == USERNAME
-    await evidence.frame(endpoint, "Person signed in; the backend exposed the save offer")
-    saved = await client.post("/api/saved-logins/offer/save", json={"thread_id": thread}, headers=headers)
+    await bounded("capture save offer", evidence.frame(endpoint, "Person signed in; the backend exposed the save offer"))
+    saved = await bounded("save login", client.post("/api/saved-logins/offer/save", json={"thread_id": thread}, headers=headers))
     assert saved.status_code == 200 and saved.json() == {"saved": True}
-    listing = await client.get("/api/saved-logins", headers=headers)
+    listing = await bounded("list saved logins", client.get("/api/saved-logins", headers=headers))
     assert listing.status_code == 200
     logins = listing.json()["logins"]
     assert len(logins) == 1 and logins[0]["site"] == origin and logins[0]["username"] == USERNAME
     assert "password" not in logins[0] and "value" not in logins[0]
-    await evidence.frame(endpoint, "Save accepted and the logins list returned site and username")
+    await bounded("capture saved login", evidence.frame(endpoint, "Save accepted and the logins list returned site and username"))
 
 
 async def agent_signs_in(owner, thread, db_path, top, origin, client, headers, evidence):
@@ -334,31 +381,31 @@ async def agent_signs_in(owner, thread, db_path, top, origin, client, headers, e
     registry = ToolRegistry()
     registry.register(BrowserOpenTool())
     registry.register(BrowserFillTool())
-    outputs = [await scripted_call(registry, thread, identity, "browser_open", {"url": top}, 1)]
-    endpoint = await owner.page_endpoint(thread)
-    await _until(lambda: _ready(endpoint, origin))
-    await evidence.frame(endpoint, "Fresh agent opened the cross-site sign-in page")
+    outputs = [await bounded("agent opens browser", scripted_call(registry, thread, identity, "browser_open", {"url": top}, 1))]
+    endpoint = await bounded("get agent page", owner.page_endpoint(thread))
+    await bounded("agent sign-in frame ready", _until(lambda: _ready(endpoint, origin)))
+    await bounded("capture agent sign-in", evidence.frame(endpoint, "Fresh agent opened the cross-site sign-in page"))
     login = {"site": origin, "username": USERNAME}
-    outputs.append(await scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 2))
+    outputs.append(await bounded("agent requests fill", scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 2)))
     if origin not in outputs[-1] or USERNAME not in outputs[-1]:
         pytest.fail("The fill request did not identify its site and username", pytrace=False)
-    pending = await client.get("/api/host-access/leases", params={"root_thread_id": thread},
-                               headers={**headers, INTERACTIVE_UI_HEADER: "1"})
+    pending = await bounded("read fill request", client.get("/api/host-access/leases", params={"root_thread_id": thread},
+                               headers={**headers, INTERACTIVE_UI_HEADER: "1"}))
     assert pending.status_code == 200
     fills = [row for row in pending.json()["leases"] if row["kind"] == "fill"]
     assert len(fills) == 1 and fills[0]["state"] == "awaiting_user"
     request = fills[0]
     assert request["site"] == origin and request["username"] == USERNAME
-    await evidence.frame(endpoint, "Fill is pending; the approval is on the Activity route")
-    approved = await client.post(f'/api/host-access/leases/fills/{request["id"]}/approve',
+    await bounded("capture pending fill", evidence.frame(endpoint, "Fill is pending; the approval is on the Activity route"))
+    approved = await bounded("approve fill", client.post(f'/api/host-access/leases/fills/{request["id"]}/approve',
                                  json={"revision": request["revision"], "application_hash": request["application_hash"],
                                        "duration_seconds": 600},
-                                 headers={**headers, USER_DECISION_HEADER: request["decision_capability"]})
+                                 headers={**headers, USER_DECISION_HEADER: request["decision_capability"]}))
     assert approved.status_code == 200
-    outputs.append(await scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 3))
-    await _until(lambda: frame_signed_in(endpoint, origin))
-    assert await page_value(endpoint, "document.querySelector('#top-field').value") == ""
-    await evidence.frame(endpoint, "Approved fill submitted the frame and it shows Signed in")
+    outputs.append(await bounded("agent fills login", scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 3)))
+    await bounded("agent sign-in result", _until(lambda: frame_signed_in(endpoint, origin)))
+    assert await bounded("check top frame", page_value(endpoint, "document.querySelector('#top-field').value")) == ""
+    await bounded("capture filled sign-in", evidence.frame(endpoint, "Approved fill submitted the frame and it shows Signed in"))
     return outputs
 
 
@@ -418,7 +465,7 @@ async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch
         with https_site(tmp_path, password) as (top, origin, cert, attempts):
             trust_for_browser(home, cert)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-                await person_saves(owner, person_thread, top, origin, password, client, headers, evidence)
+                await person_saves(owner, person_thread, top, origin, password, client, headers, evidence, attempts)
 
                 outputs = await agent_signs_in(owner, agent_thread, isolated_db, top, origin, client, headers, evidence)
                 assert attempts == [True, True]
@@ -430,7 +477,7 @@ async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch
                 assert len(rows) == 1 and rows[0]["thread_id"] == agent_thread and rows[0]["site"] == origin
                 assert rows[0]["created_at"] and rows[0]["result"] == "filled"
                 assert any(row["role"] == "tool" for row in messages)
-                await owner.shutdown()
+                await bounded("browser shutdown", owner.shutdown())
                 owner_stopped = True
                 variants = (password, urllib.parse.quote_plus(password), json.dumps(password)[1:-1],
                             SENTINEL, json.dumps(SENTINEL)[1:-1])
@@ -443,5 +490,5 @@ async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch
     finally:
         browser_control.pane_disconnected(person_thread, "pane")
         if not owner_stopped:
-            await owner.shutdown()
+            await bounded("browser cleanup", owner.shutdown())
         evidence.write()

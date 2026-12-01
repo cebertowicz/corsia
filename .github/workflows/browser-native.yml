@@ -94,7 +94,7 @@ jobs:
           PATH="$RUNNER_TEMP/browser-bin:$PATH" CORSIA_BROWSER_E2E=1 \
             CORSIA_JOURNEY_EVIDENCE_DIR="$RUNNER_TEMP/login-journey-evidence" \
             CORSIA_JOURNEY_LOG_DIR="$RUNNER_TEMP/login-journey-logs" env -u CI \
-            .venv/bin/python -m pytest -c backend/pytest.ini \
+            timeout --kill-after=10s 180s .venv/bin/python -m pytest -c backend/pytest.ini \
             backend/tests/test_browser_saved_login_journey_e2e.py -m integration \
             -vv --tb=short --show-capture=no -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/login-journey-logs/run.log"
           # The integration journey must run once; a skip is not a pass.
@@ -105,7 +105,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: saved-login-journey
-          path: ${{ runner.temp }}/login-journey-evidence/
+          path: |
+            ${{ runner.temp }}/login-journey-evidence/
+            ${{ runner.temp }}/login-journey-logs/
           retention-days: 7
           if-no-files-found: warn
       - name: Verify setup steps run in the native browser
