@@ -181,7 +181,7 @@ describe('a fill approval in Activity', () => {
 			expect(pane().textContent).toContain('you@example.org');
 		});
 
-		it('keeps an approval that ends on its own open as the notice alone, with nothing to press, until another row is picked', async () => {
+		it('keeps an approval that ends on its own open as the notice and the ask’s title and agent, with nothing to press, until another row is picked', async () => {
 			served = [activityFillApproval(), second()];
 			component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
 			await settle();
@@ -194,6 +194,11 @@ describe('a fill approval in Activity', () => {
 			expect(pane().textContent).not.toContain('Sign in with a saved login');
 			expect(buttonNamed('Approve')).toBeUndefined();
 			expect(buttonNamed('Reject')).toBeUndefined();
+			// It still says which ask ended: the ask's title as the heading and the agent's name, read-only.
+			expect(pane().querySelector('h1')?.textContent).toBe('On example.com, sign in as me@example.com');
+			expect(pane().textContent).toContain('Bookkeeper');
+			expect(pane().querySelectorAll('button, select, input')).toHaveLength(0);
+			expect(pane().textContent).not.toContain('Duration');
 		});
 
 		it('says an empty list is empty, not that a row is to be picked', async () => {

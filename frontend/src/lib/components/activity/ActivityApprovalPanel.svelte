@@ -20,7 +20,7 @@
 		failure?: string;
 		onActed: () => Promise<void> | void;
 		notice?: Snippet;
-		/** The server let the ask go: the pane says so and offers nothing to press. */
+		/** The server let the ask go: the pane says so (in the notice) and names the ask, with nothing to press. */
 		noLonger?: boolean;
 	} = $props();
 
@@ -29,7 +29,10 @@
 
 <ActivityKindPanel {notice} label="Approval" pinned>
 	{#snippet body()}
-		{#if approval && !noLonger}
+		{#if noLonger}
+			<h1 class="dh">{item.title}</h1>
+			<p class="dctx">{item.source.thread_label}</p>
+		{:else if approval}
 			<div class="in-pane">
 				<HostAccessPendingRequestDrawer
 					lease={approval} stale={false} deciding={sending}
@@ -46,6 +49,10 @@
 </ActivityKindPanel>
 
 <style>
+	/* The ended ask's heading and agent line are the Decision and Task panes' (ActivityItemPane .dh and .dctx). */
+	.dh { margin: 0 0 var(--space-3); font-size: var(--text-title3); line-height: 1.35; color: var(--text-primary); }
+	.dctx { margin: 0 0 var(--space-3); color: var(--text-secondary); font-size: var(--text-body); line-height: var(--lh-relaxed); }
+	:global(.activity.phone) .dctx { font-size: var(--text-input); }
 	/* The sheet in a pane, as the Decision pane beside it is drawn: the head and footer sit on the pane's own surface
 	   (still opaque, so scrolled text ends at the edge) with no hairline or band, Reject and Approve are pinned to the
 	   pane's bottom edge (the same 8px as the Decision pane's Answer row), and with no Done the status ends at the content's right edge. The chat's drawer keeps its own. */
