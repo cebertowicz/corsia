@@ -71,10 +71,12 @@ def login_answered(verdict) -> bool:
     return verdict is not None and verdict[1]
 
 
-def schedule_turn_login_check(turn_id: str, outcome: str, *, db) -> None:
+def schedule_turn_login_check(turn_id: str, outcome: str, *, limited: bool = False, db) -> None:
     """Ask the account an errored Turn ran on for one bounded login check, without waiting on it.
 
-    Only an ``error`` outcome asks; a stopped or completed Turn says nothing about the login.
+    Only an ``error`` outcome asks; a stopped or completed Turn says nothing about the login. A
+    Turn that recorded a usage-limit refusal (``limited``) asks nothing: the vendor already answered
+    for the login, and the limit's own release path owns any later read.
     ``db`` is the terminal transaction's own connection: the account is read inside it, and the
     request itself is sent only once that transaction commits, so nothing here closes or rolls back
     a connection another frame owns (a pooled connection's ``close()`` rolls back).
@@ -84,7 +86,7 @@ def schedule_turn_login_check(turn_id: str, outcome: str, *, db) -> None:
     throttle are what keep one error burst to one read per account, whatever the number of
     threads; nothing here reads the error text.
     """
-    if outcome != "error":
+    if outcome != "error" or limited:
         return
     from connections.harness_usage_check import schedule_account_check
     from connections.vendor_accounts import VENDORS, get_account
