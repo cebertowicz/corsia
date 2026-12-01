@@ -13,7 +13,10 @@ class FakeSocket {
 	sent: Record<string, unknown>[] = [];
 	constructor(_url: string) { FakeSocket.instances.push(this); }
 	send(raw: string) { this.sent.push(JSON.parse(raw)); }
-	close() { this.readyState = 3; this.onclose?.(); }
+	// Like a WebSocket: a close the page asks for is reported once, after the code that asked has run.
+	close() { if (this.readyState === 3) return; this.readyState = 3; queueMicrotask(() => this.onclose?.()); }
+	// The server or the network ends the connection.
+	drop() { this.readyState = 3; this.onclose?.(); }
 	open() { this.readyState = 1; this.onopen?.(); }
 	receive(message: Record<string, unknown>) { this.onmessage?.({ data: JSON.stringify(message) }); }
 }
@@ -101,7 +104,7 @@ describe('BrowserLeaf stream stats', () => {
 		vi.advanceTimersByTime(10_000);
 		const before = reports(socket).length;
 		expect(before).toBe(1);
-		socket.close();
+		socket.drop();
 		vi.advanceTimersByTime(60_000);
 		expect(reports(socket)).toHaveLength(before);
 		unmount(component!);

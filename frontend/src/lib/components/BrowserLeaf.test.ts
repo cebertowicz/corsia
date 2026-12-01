@@ -20,7 +20,10 @@ class FakeSocket {
 	sent: Record<string, unknown>[] = [];
 	constructor(_url: string) { FakeSocket.instances.push(this); }
 	send(raw: string) { this.sent.push(JSON.parse(raw)); }
-	close() { this.readyState = FakeSocket.CLOSED; this.onclose?.(); }
+	// Like a WebSocket: a close the page asks for is reported once, after the code that asked has run.
+	close() { if (this.readyState === FakeSocket.CLOSED) return; this.readyState = FakeSocket.CLOSED; queueMicrotask(() => this.onclose?.()); }
+	// The server or the network ends the connection.
+	drop() { this.readyState = FakeSocket.CLOSED; this.onclose?.(); }
 	open() { this.readyState = FakeSocket.OPEN; this.onopen?.(); }
 	receive(message: Record<string, unknown>) { this.onmessage?.({ data: JSON.stringify(message) }); }
 }
@@ -498,7 +501,7 @@ describe('BrowserLeaf toolbar', () => {
 
 	it('offers Reconnect only once the stream has ended', () => {
 		const { socket } = render();
-		socket.close();
+		socket.drop();
 		flushSync();
 		expect(page().textContent).toContain('Browser stream ended');
 		expect(toolbar().textContent).not.toContain('Browser stream ended');
@@ -523,7 +526,7 @@ describe('BrowserLeaf toolbar', () => {
 		flushSync();
 		expect(notice()).not.toBeNull();
 		// A phone that leaves the app (to copy a password, say) can end the stream: Reconnect must stay in view (#3579).
-		socket.close();
+		socket.drop();
 		flushSync();
 		// The notice fades out, so it leaves the page once its transition ends.
 		await vi.waitFor(() => expect(notice()).toBeNull());
@@ -564,7 +567,7 @@ describe('BrowserLeaf keyboard relay', () => {
 describe('BrowserLeaf reconnect', () => {
 	it('reconnects an ended stream when the agent opens its browser again', () => {
 		const { socket } = render();
-		socket.close();
+		socket.drop();
 		emit('browser_opened', { thread_id: 'thread' });
 		expect(FakeSocket.instances).toHaveLength(2);
 		emit('browser_opened', { thread_id: 'thread' });
@@ -601,7 +604,7 @@ describe('BrowserLeaf reconnect', () => {
 	it('runs the Reconnect action once when the person comes back to an ended stream, and shows what it shows', () => {
 		const { socket } = render();
 		setVisible(false);
-		socket.close();
+		socket.drop();
 		flushSync();
 		expect(buttons()).toEqual(['Reconnect']);
 		setVisible(true);
@@ -619,12 +622,13 @@ describe('BrowserLeaf reconnect', () => {
 	it('follows the person\'s own navigation when they submit an address while the return reconnect is starting', async () => {
 		const { socket } = render();
 		setVisible(false);
-		socket.close();
+		socket.drop();
 		setVisible(true);
 		submit('https://example.test/next');
 		await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(3));
-		// The return's connection is replaced, so its close says nothing.
-		FakeSocket.instances[1].close();
+		// The pane closed the return's connection when it replaced it; that close, reported afterwards, says nothing.
+		expect(FakeSocket.instances[1].readyState).toBe(FakeSocket.CLOSED);
+		await Promise.resolve();
 		flushSync();
 		expect(status()).toContain('Opening');
 		confirmPage(FakeSocket.instances[2]);
@@ -634,12 +638,12 @@ describe('BrowserLeaf reconnect', () => {
 
 	it('offers Reconnect again when the Reconnect action\'s own connection closes before the server answers', () => {
 		const { socket } = render();
-		socket.close();
+		socket.drop();
 		flushSync();
 		(host.querySelector('.page-status button') as HTMLButtonElement).click();
 		flushSync();
 		expect(FakeSocket.instances).toHaveLength(2);
-		FakeSocket.instances[1].close();
+		FakeSocket.instances[1].drop();
 		flushSync();
 		expect(status()).toContain('Browser stream ended');
 		expect(buttons()).toEqual(['Reconnect']);
@@ -649,7 +653,7 @@ describe('BrowserLeaf reconnect', () => {
 		const { socket } = render();
 		setVisible(false);
 		setVisible(true);
-		socket.close();
+		socket.drop();
 		flushSync();
 		expect(FakeSocket.instances).toHaveLength(2);
 		expect(buttons()).toEqual([]);
@@ -660,7 +664,7 @@ describe('BrowserLeaf reconnect', () => {
 		setVisible(false);
 		setVisible(true);
 		socket.receive({ type: 'frame', metadata: { deviceWidth: 100, deviceHeight: 50 }, data: '' });
-		socket.close();
+		socket.drop();
 		flushSync();
 		expect(FakeSocket.instances).toHaveLength(1);
 		expect(buttons()).toEqual(['Reconnect']);
@@ -669,9 +673,9 @@ describe('BrowserLeaf reconnect', () => {
 	it('shows the Reconnect line when the return reconnect fails, and does not try again by itself', () => {
 		const { socket } = render();
 		setVisible(false);
-		socket.close();
+		socket.drop();
 		setVisible(true);
-		FakeSocket.instances[1].close();
+		FakeSocket.instances[1].drop();
 		flushSync();
 		expect(status()).toContain('Browser stream ended');
 		expect(buttons()).toEqual(['Reconnect']);
@@ -682,12 +686,29 @@ describe('BrowserLeaf reconnect', () => {
 		const { socket } = render();
 		setVisible(false);
 		socket.receive({ type: 'browser_state', state: 'error', reason: 'gone' });
-		socket.close();
+		socket.drop();
 		flushSync();
 		expect(FakeSocket.instances).toHaveLength(1);
 		setVisible(true);
 		expect(FakeSocket.instances).toHaveLength(1);
 		expect(buttons()).toEqual(['Retry']);
+	});
+
+	it('stops offering Reconnect, and reconnecting on return, once the person opens an address after the stream ended', async () => {
+		const { socket } = render();
+		setVisible(false);
+		socket.drop();
+		flushSync();
+		expect(buttons()).toEqual(['Reconnect']);
+		vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 502, text: async () => 'no page' } as Response);
+		submit('https://example.test/next');
+		flushSync();
+		expect(buttons()).toEqual([]);
+		await vi.waitFor(() => expect(status()).toContain('Browser could not open this URL'));
+		expect(buttons()).toEqual(['Retry']);
+		expect(host.querySelector('.browser-page.ended')).not.toBeNull();
+		setVisible(true);
+		expect(FakeSocket.instances).toHaveLength(1);
 	});
 });
 

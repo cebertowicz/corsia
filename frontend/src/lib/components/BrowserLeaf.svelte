@@ -19,7 +19,7 @@
 	import { setBrowserPaneLabel } from '$lib/stores/artifactWorkspace';
 	import Avatar from '$lib/components/ui/Avatar.svelte';
 	import BrowserToolbar from '$lib/components/BrowserToolbar.svelte';
-	import BrowserPageStatus from '$lib/components/BrowserPageStatus.svelte';
+	import BrowserPageStatus, { type StreamEnd } from '$lib/components/BrowserPageStatus.svelte';
 	import BrowserSaveOffer from '$lib/components/BrowserSaveOffer.svelte';
 	import BrowserPasswordNotice from '$lib/components/BrowserPasswordNotice.svelte';
 	import { threads } from '$lib/stores/threads';
@@ -37,9 +37,9 @@
 	let keyboardOpen = $state(false);
 	let status = $state('');
 	const paneErrors = new BrowserPaneErrors();
-	let ended = $state(false);
+	let ended = $state<StreamEnd>(false);
 	let streaming = $state(false);
-	const streamEnded = $derived(ended && status === 'Browser stream ended');
+	const streamEnded = $derived(ended === 'ended');
 	let announcement = $state('');
 	const agent = new BrowserAgentPresence();
 	// Kept after the mark clears, so the marker fades out where it was.
@@ -101,8 +101,6 @@
 		// Until the server answers, this connection is the pane's reconnect of an ended stream.
 		let resuming = streamEnded;
 		resetInput();
-		// A connection the pane replaces itself has nothing to say about the stream.
-		if (socket) socket.onclose = null;
 		socket?.close();
 		ended = false;
 		if (status.startsWith('Browser stream')) status = '';
@@ -133,7 +131,7 @@
 			const dropped = streaming;
 			if (dropped || resuming) {
 				status = 'Browser stream ended';
-				ended = true;
+				ended = 'ended';
 			}
 			streaming = false;
 			resetInput();
@@ -206,7 +204,7 @@
 			if (message.state === 'no_browser_yet') status = 'No browser yet';
 			else if (message.state === 'error') {
 				status = `Browser stream unavailable: ${message.reason ?? 'unknown error'}`;
-				ended = true;
+				ended = 'failed';
 			}
 			return;
 		}
@@ -295,6 +293,8 @@
 			return;
 		}
 		opening = true;
+		// The last frame stays dimmed, but the person's own open replaces the ended stream's Reconnect.
+		if (ended) ended = 'failed';
 		status = 'Opening';
 		try {
 			await openBrowserUrl(threadId, targetUrl);

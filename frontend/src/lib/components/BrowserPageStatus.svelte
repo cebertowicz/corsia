@@ -1,3 +1,8 @@
+<script module lang="ts">
+	/** How the pane's stream stopped: it ended and can be reconnected, or it failed (or the person opened something else since). */
+	export type StreamEnd = false | 'ended' | 'failed';
+</script>
+
 <script lang="ts">
 	import Button from '$lib/components/ui/Button.svelte';
 	import Spinner from '$lib/components/ui/Spinner.svelte';
@@ -7,8 +12,8 @@
 		status: string;
 		/** A live page is on the canvas, so the status sits over its edge instead of replacing it. */
 		streaming: boolean;
-		/** The stream ended or failed, leaving its last frame dimmed on the canvas. */
-		ended: boolean;
+		/** The stream ended or failed, leaving its last frame dimmed on the canvas; only an ended one offers Reconnect. */
+		ended: StreamEnd;
 		onreconnect: () => void;
 		onretry: () => void;
 		onundo?: () => void;
@@ -16,10 +21,10 @@
 
 	const opening = $derived(status === 'Opening');
 	const noBrowser = $derived(status === 'No browser yet');
-	const streamEnded = $derived(status === 'Browser stream ended');
+	const streamEnded = $derived(ended === 'ended');
 	const unavailable = $derived(status.startsWith('Browser stream unavailable'));
 	// Over a live page, or the stale frame an ended or failed stream leaves behind.
-	const overPage = $derived(streaming || ended);
+	const overPage = $derived(streaming || ended !== false);
 	const retryable = $derived(unavailable || status.startsWith('Browser could not open'));
 </script>
 
