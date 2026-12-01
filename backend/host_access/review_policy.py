@@ -54,11 +54,15 @@ _SAVED_ITEM_RULE = (
     "printf '%s' \"$(corsia item NAME)\" | PROGRAM (also '%s\\n'), where the bare "
     "printf builtin runs inside the shell, so the value never enters any process's "
     "argument list. CORSIA itself refuses other spellings of corsia item, any other "
-    "printf of one, and output redirected to a file. "
+    "printf of one, enable, alias, a function named printf, a pipe into xargs, and "
+    "output redirected to a file. "
     "Treat as (a) any other use that prints, saves, logs, pipes or reshapes the "
     "value instead of giving it to the program in one of those two ways, such as "
     "echo of it, piping it any other way (into tee or any other program), a here-string (<<<), "
-    "or encoding or cutting it (base64, xxd, cut, sed). Its reason says to pass "
+    "or encoding or cutting it (base64, xxd, cut, sed). Also treat as (a), in a command "
+    "that uses a saved item, redefining or disabling printf by any route (a function, "
+    "enable, alias, or inside eval or bash -c text), and a receiver that turns its input "
+    "into arguments (xargs or similar). Its reason says to pass "
     '"$(corsia item NAME)" straight to the program\'s argument, or through that one printf pipe. '
 )
 _OWNER_DATA_RULE = (

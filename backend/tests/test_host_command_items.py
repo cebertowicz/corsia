@@ -301,6 +301,8 @@ def test_both_reviewers_refuse_a_value_printed_saved_or_reshaped_and_name_the_fi
             assert example in policy
         assert "into the program's input as exactly printf '%s' \"$(corsia item NAME)\" | PROGRAM" in policy
         assert "so the value never enters any process's argument list" in policy
+        assert ("redefining or disabling printf by any route (a function, enable, alias, or inside eval or "
+                "bash -c text), and a receiver that turns its input into arguments (xargs or similar)") in policy
         assert ('Its reason says to pass "$(corsia item NAME)" straight to the program\'s argument, '
                 "or through that one printf pipe.") in policy
 
@@ -519,6 +521,47 @@ async def test_any_other_printf_of_an_item_is_refused_before_review(gate, comman
         await _authorize(gate, command=command, host=True)
     assert str(refused.value) == _S3
     assert gate.reviews == []
+
+
+_WRAP = '{ /usr/bin/printf "$@"; }'
+
+
+# Each of these would put the value in a process's argument list: a printf function or alias that runs the
+# program, printf turned off as a builtin so PATH finds the program, or a receiver that makes its input arguments.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [
+    "printf() " + _WRAP + "; " + _INPUT + " | cat",
+    "printf () " + _WRAP + "; " + _INPUT + " | cat",
+    "function printf " + _WRAP + "; " + _INPUT + " | cat",
+    "function  printf() " + _WRAP + "; " + _INPUT + " | cat",
+    "printf() " + _WRAP + "\n" + _INPUT + " | cat",
+    "enable -n printf; " + _INPUT + " | cat",
+    "builtin enable -n printf; " + _INPUT + " | cat",
+    "alias printf=/usr/bin/printf\n" + _INPUT + " | cat",
+    _INPUT + " | xargs echo",
+    _INPUT + " | /usr/bin/xargs -0 prog",
+])
+async def test_a_printf_that_would_not_be_the_builtin_or_a_receiver_that_makes_arguments_is_refused(gate, command):
+    with pytest.raises(gate.module.HostAccessBlocked) as refused:
+        await _authorize(gate, command=command, host=True)
+    assert str(refused.value) == _S3
+    assert gate.reviews == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [
+    _DEPLOY + " --feature enable",
+    _DEPLOY + " --alias prod",
+    "tool 'printf(x)' --token " + _QUOTED,
+])
+async def test_the_words_only_as_arguments_are_not_refused(gate, command):
+    authorization = await _authorize(gate, command=command, host=True)
+    assert authorization._permit is not None and len(gate.reviews) == 1
+
+
+def test_enable_or_a_printf_function_without_an_item_is_not_this_guards_business():
+    for command in ("enable -n printf; printf hi", "printf() { :; }; printf x"):
+        assert command_items.refusal_before_lease(command, host=True, background=False, long_running=False) is None
 
 
 @pytest.mark.asyncio

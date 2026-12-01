@@ -11,7 +11,8 @@ The one other form gives the value to a program's input: exactly ``printf '%s' "
 format, and ``|`` straight into the program. The builtin runs inside the shell and starts no program, so in this
 form the value never enters any process's argument list. A part that carries an item and names ``printf`` any
 other way (a path, ``command``, ``env``, ``builtin``, a prefix assignment, more arguments, no pipe, ``|&``, a pipe
-into ``tee`` or a second ``printf``) is refused.
+into ``tee``, ``xargs`` or a second ``printf``) is refused. So that ``printf`` stays the builtin, a command that
+carries an item can't run ``enable`` or ``alias`` or define a function named ``printf``.
 
 A command that uses an item can't redirect output to a file (descriptor duplication such as ``2>&1`` and
 ``/dev/null`` are fine), since CORSIA hides the value only in what the command returns. Anything else it does with
@@ -45,7 +46,13 @@ _DISCARD = "/dev/null"
 #: The input form: ``printf FORMAT ITEM |``, FORMAT as written.
 _FORMATS = frozenset({"'%s'", "'%s\\n'"})
 _PIPES = frozenset({"|", "|&"})
-_NOT_RECEIVER = frozenset({"printf", "tee"})
+_NOT_RECEIVER = frozenset({"printf", "tee", "xargs"})
+#: Commands that would make ``printf`` something other than the builtin.
+_REBINDS = frozenset({"enable", "alias"})
+#: Words that may come before a part's command word: grouping, keywords, and the builtins that run the next word.
+_LEADING = frozenset({"(", "{", "!", "if", "then", "else", "elif", "while", "until", "do", "time"})
+_RUNNERS = frozenset({"builtin", "command"})
+_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=")
 
 _SHAPE = "saved_items must be an array of Settings › Keys item names"
 _TOO_MANY = f"saved_items lists at most {MAX_SAVED_ITEMS} items."
@@ -114,6 +121,53 @@ def _parts(written: tuple[str, ...]) -> list[tuple[int, int]]:
     return spans
 
 
+def _command_words(part: tuple[str, ...]) -> list[tuple[int, str]]:
+    """The ``(index, name)`` of each word in a part that bash would run as a command.
+
+    That is the first word after any grouping, keyword or prefix assignment, and, when it is ``builtin`` or
+    ``command``, the first word after it and its options too.
+    """
+    found: list[tuple[int, str]] = []
+    index = 0
+    while index < len(part) and (part[index] in _LEADING or _ASSIGNMENT_RE.match(part[index])):
+        index += 1
+    while index < len(part):
+        name = _name(part[index])
+        found.append((index, name))
+        if name not in _RUNNERS:
+            break
+        index += 1
+        while index < len(part) and part[index].startswith("-"):
+            index += 1
+    return found
+
+
+def rebinds_printf(command: str) -> bool:
+    """Whether the command runs ``enable`` or ``alias``, or defines a function named ``printf``.
+
+    Read from each part's command words, so an argument that only contains the text (``--feature enable``) doesn't
+    count. Text that doesn't split as shell counts when it holds ``enable``, ``alias`` or ``printf`` followed by
+    ``(`` or preceded by ``function``.
+    """
+    split = split_heredocs(command)
+    shell = split[0] if split else command
+    try:
+        written, read = shell_words(shell, posix=False), shell_words(shell)
+    except ValueError:
+        return re.search(r"\b(enable|alias)\b|\bprintf\s*\(|\bfunction\s+printf\b", shell) is not None
+    if len(written) != len(read):
+        read = written
+    for start, end in _parts(written):
+        part = read[start:end]
+        for index, name in _command_words(part):
+            following = part[index + 1] if index + 1 < len(part) else ""
+            if name in _REBINDS or name.startswith("printf(") or (name == "printf" and following.startswith("(")):
+                return True
+            if name == "function" and re.fullmatch(r"printf(\(.*|\{.*)?", _name(following)):
+                return True
+    return False
+
+
 def loose_input_form(command: str) -> bool:
     """Whether a part that carries an item names ``printf`` in anything but the exact input form.
 
@@ -156,7 +210,7 @@ def refusal_before_lease(command: str, *, host: bool, background: bool, long_run
     names = substitutions(command)
     if not host:
         return _NOT_HOST.format(name=names[0]) if names else None
-    if stray_use(command) or (names and loose_input_form(command)):
+    if stray_use(command) or (names and (loose_input_form(command) or rebinds_printf(command))):
         return _FORM
     if names and (background or long_running):
         return _FOREGROUND
