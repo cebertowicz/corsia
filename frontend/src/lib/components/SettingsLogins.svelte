@@ -176,7 +176,7 @@
 	.danger-text > :global(.btn.ghost) { margin-left: calc(-1 * var(--space-3)); }
 	.form-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-3); }
 	/* At the Button's touch breakpoint a whole target separates two actions with different effects. */
-	@media (max-width: 768px) {
+	@media (max-width: 48em) {
 		.form-actions { gap: var(--touch-target); }
 	}
 </style>
