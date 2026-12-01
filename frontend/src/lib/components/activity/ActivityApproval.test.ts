@@ -78,6 +78,22 @@ describe('a fill approval in Activity', () => {
 		expect(queueHeaders[0]['X-CORSIA-Interactive-UI']).toBe('1');
 	});
 
+	it('wraps an approval row’s title whole while closed, and cuts a decision row’s to one line', async () => {
+		served = [
+			activityItem({ key: 'task:plain', kind: 'task', title: 'A plain task', detail: { plan_id: 'p', node_id: 'n', revision: 1 } }),
+			activityItem({ key: 'decision:d1', kind: 'decision', external_id: 'decision-1', title: 'Where should decision state live?', detail: decisionDetail({ other_enabled: false }) }),
+			activityFillApproval(),
+		];
+		component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
+		await settle();
+		rows().find((r) => r.textContent?.includes('A plain task'))!.click();
+		await settle();
+		const closed = rows().filter((r) => r.getAttribute('aria-current') !== 'true');
+		const titleOf = (text: string) => closed.find((r) => r.textContent?.includes(text))!.querySelector('strong')!;
+		expect(titleOf('sign in as me@example.com').classList.contains('one')).toBe(false);
+		expect(titleOf('Where should decision state live?').classList.contains('one')).toBe(true);
+	});
+
 	it('opens the chat’s approval panel, whose Approve calls the host-access endpoint and then leaves the list', async () => {
 		component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
 		await settle();
