@@ -41,9 +41,9 @@ jobs:
           node-version: '20'
       - name: Install isolated pinned dependencies
         run: |
-          if ! command -v xwininfo >/dev/null 2>&1; then
+          if ! command -v xwininfo >/dev/null 2>&1 || ! command -v certutil >/dev/null 2>&1; then
             sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends x11-utils
+            sudo apt-get install -y --no-install-recommends x11-utils libnss3-tools
           fi
           python -m venv .venv
           .venv/bin/python -m pip install -r backend/requirements.lock
@@ -87,6 +87,23 @@ jobs:
             backend/tests/test_browser_login_capture_e2e.py \
             -m integration -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/login-capture.log"
           grep -q " 6 passed" "$RUNNER_TEMP/login-capture.log"
+          mkdir -p "$RUNNER_TEMP/login-journey-logs"
+          PATH="$RUNNER_TEMP/browser-bin:$PATH" CORSIA_BROWSER_E2E=1 \
+            CORSIA_JOURNEY_EVIDENCE_DIR="$RUNNER_TEMP/login-journey-evidence" \
+            CORSIA_JOURNEY_LOG_DIR="$RUNNER_TEMP/login-journey-logs" env -u CI \
+            .venv/bin/python -m pytest -c backend/pytest.ini \
+            backend/tests/test_browser_saved_login_journey_e2e.py -m integration \
+            -vv --tb=short --show-capture=no -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/login-journey-logs/run.log"
+          grep -q " 1 passed" "$RUNNER_TEMP/login-journey-logs/run.log"
+      - name: Upload saved-login journey evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: saved-login-journey
+          path: ${{ runner.temp }}/login-journey-evidence/
+          retention-days: 7
+          if-no-files-found: warn
       - name: Verify setup steps run in the native browser
         env:
           CORSIA_BROWSER_E2E: '1'
