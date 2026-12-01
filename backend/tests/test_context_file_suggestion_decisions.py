@@ -109,6 +109,43 @@ async def test_an_agent_suggests_on_the_persons_context_file_and_its_accept_is_r
     assert "Replies are brief." in context_file.read_text()
 
 
+async def _in_process_put(actor, path, text):
+    """PUT /api/files/content the way an agent's corsia_api call runs it: in process, as the person."""
+    from auth_fixtures import OWNER_USER
+    from main import app
+    from tools.corsia_api import _scope, call_application
+
+    scope, payload = _scope("PUT", "/api/files/content", {}, {"path": str(path), "text": text}, actor=actor)
+    return await call_application(app, scope, payload, OWNER_USER, actor)
+
+
+@pytest.mark.asyncio
+async def test_an_in_process_agent_request_never_saves_a_workspace_context_file(
+    integration_client, context_file,
+):
+    """corsia_api authenticates as the person, so ownership can't tell it apart; that path stays refused."""
+    agent = _mk_thread(integration_client, _OWNER, title="Workspace agent")
+    result = await _in_process_put(agent, context_file, BODY + "Overwritten.\n")
+    assert result["status"] == 403, result
+    assert context_file.read_text() == BODY
+
+
+@pytest.mark.asyncio
+async def test_an_in_process_agent_request_still_saves_an_ordinary_document(
+    integration_client, integration_workspace,
+):
+    """The refusal is for workspace context files only; other documents save on this path as before."""
+    agent = _mk_thread(integration_client, _OWNER, title="Workspace agent")
+    path = integration_workspace / f"in-process-{uuid.uuid4().hex[:8]}.md"
+    path.write_text("# Notes\n")
+    try:
+        result = await _in_process_put(agent, path, "# Notes\n\nSaved in process.\n")
+        assert result["status"] == 200, result
+        assert path.read_text() == "# Notes\n\nSaved in process.\n"
+    finally:
+        path.unlink(missing_ok=True)
+
+
 def test_agents_cannot_reach_the_person_decision_routes():
     from tools.conductor_api_policy import off_limits
 
