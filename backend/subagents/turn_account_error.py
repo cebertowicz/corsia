@@ -71,10 +71,13 @@ def login_answered(verdict) -> bool:
     return verdict is not None and verdict[1]
 
 
-def schedule_turn_login_check(turn_id: str, outcome: str = "error", *, db=None) -> None:
+def schedule_turn_login_check(turn_id: str, outcome: str, *, db) -> None:
     """Ask the account an errored Turn ran on for one bounded login check, without waiting on it.
 
     Only an ``error`` outcome asks; a stopped or completed Turn says nothing about the login.
+    ``db`` is the terminal transaction's own connection: the account is read inside it, and the
+    request itself is sent only once that transaction commits, so nothing here closes or rolls back
+    a connection another frame owns (a pooled connection's ``close()`` rolls back).
 
     A Turn that ended in error is a real use that did not succeed, and only the account's own
     control read says whether its login still answers. The read owner's single flight and
@@ -85,20 +88,16 @@ def schedule_turn_login_check(turn_id: str, outcome: str = "error", *, db=None) 
         return
     from connections.harness_usage_check import schedule_account_check
     from connections.vendor_accounts import VENDORS, get_account
-    from infra.database import get_db
+    from infra.write_effects import after_commit
 
-    connection = db or get_db()
-    try:
-        row = connection.execute('SELECT vendor_account_id FROM active_turns WHERE id=?', (turn_id,)).fetchone()
-        account_id = None if row is None or row['vendor_account_id'] is None else str(row['vendor_account_id'])
-        account = get_account(account_id, db=connection) if account_id is not None else None
-    finally:
-        if db is None:
-            connection.close()
+    row = db.execute('SELECT vendor_account_id FROM active_turns WHERE id=?', (turn_id,)).fetchone()
+    account_id = None if row is None or row['vendor_account_id'] is None else str(row['vendor_account_id'])
+    account = get_account(account_id, db=db) if account_id is not None else None
     # No added account with a home of ours ran this Turn: there is no login of ours to ask.
     if account is None or account['provider'] not in VENDORS or account['source_home'] is None:
         return
-    schedule_account_check(account['provider'], account['id'])
+    provider, checked_id = account['provider'], account['id']
+    after_commit(db, lambda: schedule_account_check(provider, checked_id))
 
 
 async def sign_out_on_verdict(verdict, *, db=None, include_account: bool = False):

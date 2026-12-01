@@ -455,6 +455,28 @@ async def test_every_thread_in_an_error_burst_asks_one_check_for_its_account(cla
     assert reads == [("claude-code", claude.first)]
 
 
+async def test_an_error_inside_an_outer_transaction_keeps_its_work_and_asks_after_the_commit(claude, monkeypatch):
+    """Boot recovery ends dead Turns inside its own transaction: asking must not disturb it."""
+    from infra.database import write_transaction
+    from infra.thread_driver import finish_turn
+
+    reads = await _counting_reads(monkeypatch)
+    turn = _turns_on_one_account(claude.db, claude.first, 1)[0]
+
+    with write_transaction(claude.db, scope="outer_recovery") as connection:
+        connection.execute("INSERT INTO threads(id,user_id,model,project_id,created_at,updated_at) "
+                           "VALUES ('outer-work','user',?,'destination-project','t','t')", (MODEL,))
+        finish_turn(turn, outcome="error", error="restart", ended_at="t",
+                    successor_turn_id="successor-outer", boot_epoch="test", db=connection)
+        assert connection.in_transaction  # the outer frame still owns its transaction
+        await asyncio.sleep(0.1)
+        assert reads == []  # nothing is asked while the transaction is uncommitted
+    await asyncio.sleep(0.1)
+
+    assert claude.db.execute("SELECT 1 FROM threads WHERE id='outer-work'").fetchone() is not None
+    assert reads == [("claude-code", claude.first)]
+
+
 async def test_a_turn_the_person_stopped_asks_no_check(claude, monkeypatch):
     from infra.thread_driver import finish_turn
 
