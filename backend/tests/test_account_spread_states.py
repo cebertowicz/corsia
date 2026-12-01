@@ -130,3 +130,32 @@ def test_sole_account_readiness_and_placement_agree(accounts, signed_out):
             select_account('destination', 'codex', model='codex/test', db=db)
     else:
         assert select_account('destination', 'codex', model='codex/test', db=db) == default['id']
+
+
+def test_a_stored_order_is_inert_for_lists_display_placement_and_writes(accounts):
+    from connections.account_policy import select_account
+    from connections.provider_policy import effective_policy, ordered_accounts, policy_payload, set_policy
+    from vendor_account_fixtures import _known_default, ready
+
+    db, default, second, third = accounts
+    _known_default(db, default)
+    ready(db, second)
+    ready(db, third)
+    stable = [row['id'] for row in sorted((default, second, third), key=lambda row: (row['created_at'], row['id']))]
+    reversed_bytes = '["%s", "%s", "%s"]' % (stable[2], stable[1], stable[0])
+    db.execute("INSERT INTO provider_policies(project_id,provider_key,rollover,order_json,disabled_json,revision) "
+               "VALUES (NULL,'codex',1,?,'[]',1)", (reversed_bytes,))
+    db.commit()
+    policy = effective_policy(None, 'codex', db=db)
+    assert 'order' not in policy
+    assert [row['id'] for row in ordered_accounts('codex', policy, db=db)] == stable
+    units = next(item for item in policy_payload(None, db=db)['providers'] if item['provider_key'] == 'codex')['units']
+    assert [unit['id'] for unit in units] == stable
+    db.execute("INSERT INTO threads(id,user_id,model,created_at,updated_at) VALUES ('occupied','user','codex/test','t','t')")
+    db.execute("INSERT INTO thread_vendor_accounts(thread_id,provider,account_id) VALUES ('occupied','codex',?)",
+               (stable[0],))
+    db.commit()
+    assert select_account('destination', 'codex', model='codex/test', db=db) == stable[1]
+    set_policy(None, 'codex', rollover=False, disabled=[], expected_revision=1, db=db)
+    assert db.execute("SELECT order_json FROM provider_policies WHERE project_id IS NULL AND provider_key='codex'"
+                      ).fetchone()[0] == reversed_bytes
