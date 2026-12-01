@@ -133,3 +133,36 @@ for (const { size, holder } of LEGS) {
 		}
 	}
 }
+
+// A kept draft longer than the room, opened again with nothing typed: its last line, who gets it and Comment show at once.
+// The fixture's `text` stands in for the draft the unsent-comments keep hands back. Word counts run from just over the box's
+// room at 320 to well past its cap.
+for (const size of PHONE.slice(1)) {
+	for (const subject of ['text', 'image'] as const) {
+		for (const count of [26, 32, 38, 90]) {
+			test(`kept ${count}-word draft on ${subject}, sheet at ${size.name}: its last line shows on open`, async ({ page }, info) => {
+				test.skip(info.project.name === 'chromium-mobile', 'each leg sets its own phone size');
+				await page.setViewportSize({ width: size.width, height: size.height });
+				await page.goto(`/_design?frame=comment-sheet&kind=draft&subject=${subject}&holder=sheet&text=${encodeURIComponent(WORDS.slice(0, count).join(' '))}`);
+				const field = page.locator('.composer textarea').first();
+				await expect(field).toBeVisible();
+				await settle(field);
+				const at = await measure(field, 'draft');
+				const state = JSON.stringify(at);
+				const frames = process.env.CORSIA_CARET_FRAMES;
+				if (frames) await page.screenshot({ path: `${frames}/reopen-${count}-${subject}-${size.width}x${size.height}.png` });
+				expect(at.bottom, state).toBeLessThanOrEqual(at.visibleBottom + 1);
+				expect(at.top, state).toBeGreaterThanOrEqual(at.visibleTop - 1);
+				if (!at.ownScrolls && at.boxBottom - at.boxTop <= at.room) {
+					expect(at.boxTop, state).toBeGreaterThanOrEqual(at.clipTop - 1);
+					expect(at.boxBottom, state).toBeLessThanOrEqual(at.clipBottom + 1);
+				}
+				for (const control of [at.send, at.recipients]) {
+					if (!control) continue;
+					expect(control.top, state).toBeGreaterThanOrEqual(at.clipTop - 1);
+					expect(control.bottom, state).toBeLessThanOrEqual(at.clipBottom + 1);
+				}
+			});
+		}
+	}
+}

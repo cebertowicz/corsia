@@ -106,6 +106,54 @@ describe('autosize', () => {
 		expect(node.scrollTop).toBe(240);
 	});
 
+	it('shows the end of a kept draft nobody is typing in when a refit finds it scrolling', () => {
+		// A sheet opened again on a long draft: the field is not focused, so no caret to follow, and its last line is shown.
+		let room = Infinity;
+		const node = field(() => 112, '155.953px', () => room);
+		node.value = 'a kept draft longer than the room';
+		const action = autosize(node, node.value);
+		node.scrollTop = 0;
+		room = 105;
+		action.update(node.value);
+		expect(node.style.overflowY).toBe('auto');
+		expect(node.scrollTop).toBe(112);
+	});
+
+	it('leaves a caret the person put mid-text where it is when a refit finds the field scrolling', () => {
+		const node = field(() => 240);
+		node.value = 'a long draft with the caret in the middle';
+		const action = autosize(node, node.value);
+		node.focus();
+		node.setSelectionRange(6, 6);
+		node.scrollTop = 30;
+		action.update(node.value);
+		expect(node.scrollTop).toBe(30);
+		expect(node.selectionStart).toBe(6);
+	});
+
+	it('shows the whole last line when focus is given with the caret at the end', () => {
+		// The browser's own reveal stops at the caret, a few pixels short of the line; a sheet's autofocus or a Tab gets the rest.
+		const node = field(() => 240);
+		node.value = 'a kept draft longer than the field';
+		autosize(node, node.value);
+		node.setSelectionRange(node.value.length, node.value.length);
+		node.scrollTop = 5;
+		node.focus();
+		expect(node.scrollTop).toBe(240);
+	});
+
+	it('leaves the scroll alone when the focus comes from a press on the field', () => {
+		// The selection still holds its old end when a tap focuses the field; the browser then puts the caret under the finger.
+		const node = field(() => 240);
+		node.value = 'a kept draft longer than the field';
+		autosize(node, node.value);
+		node.setSelectionRange(node.value.length, node.value.length);
+		node.scrollTop = 5;
+		node.dispatchEvent(new Event('pointerdown'));
+		node.focus();
+		expect(node.scrollTop).toBe(5);
+	});
+
 	it('refits when the value changes, and leaves the transition to CSS', () => {
 		let tall = 54;
 		const node = field(() => tall);
