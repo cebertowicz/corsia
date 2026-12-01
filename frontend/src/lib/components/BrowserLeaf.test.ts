@@ -649,7 +649,7 @@ describe('BrowserLeaf reconnect', () => {
 		expect(buttons()).toEqual(['Reconnect']);
 	});
 
-	it('reconnects when the end of the stream reaches the pane just after the return', () => {
+	it('reconnects once when the end of the stream reaches the pane just after the return, and never again for that return', () => {
 		const { socket } = render();
 		setVisible(false);
 		setVisible(true);
@@ -657,6 +657,23 @@ describe('BrowserLeaf reconnect', () => {
 		flushSync();
 		expect(FakeSocket.instances).toHaveLength(2);
 		expect(buttons()).toEqual([]);
+		// The return is spent: a later drop of the reconnected stream is left to the Reconnect action.
+		confirmPage(FakeSocket.instances[1]);
+		FakeSocket.instances[1].drop();
+		flushSync();
+		expect(FakeSocket.instances).toHaveLength(2);
+		expect(buttons()).toEqual(['Reconnect']);
+	});
+
+	it('does not try again by itself when the reconnect after a late drop closes before the server answers', () => {
+		const { socket } = render();
+		setVisible(false);
+		setVisible(true);
+		socket.drop();
+		FakeSocket.instances[1].drop();
+		flushSync();
+		expect(FakeSocket.instances).toHaveLength(2);
+		expect(buttons()).toEqual(['Reconnect']);
 	});
 
 	it('leaves a later drop to the Reconnect action once the returned stream has been heard from', () => {
