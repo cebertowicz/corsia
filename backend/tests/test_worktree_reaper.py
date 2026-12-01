@@ -1244,8 +1244,10 @@ async def test_nightly_reaper_failure_leaves_retention_status_ok(run_db, monkeyp
         raise RuntimeError("reaper exploded")
 
     monkeypatch.setattr(worktree_reaper, "reap_all_idle", _broken)
+    monkeypatch.setattr(nightly, "_REAPER_TASK", None)
 
     await nightly._run_job_safely()
+    await nightly._REAPER_TASK
 
     assert calls == ["retention", "reaper"]
     with sqlite3.connect(run_db) as db:
@@ -1408,8 +1410,10 @@ async def test_nightly_pass_failure_still_emits_the_metric(run_db, monkeypatch, 
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(worktree_reaper, "list_registered_repo_policies", _policies_unreadable)
+    monkeypatch.setattr(nightly, "_REAPER_TASK", None)
 
     await nightly._run_job_safely()
+    await nightly._REAPER_TASK
 
     assert len(isolated) == 1
     event = isolated[0]
