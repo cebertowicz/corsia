@@ -38,7 +38,6 @@
 			variant="picker"
 			marked={row.marked}
 			pending={row.pending}
-			order={row.order}
 			choosable={row.choosable}
 			onselect={() => choose(row)}
 		/>

@@ -147,6 +147,15 @@ describe('model picker account rows', () => {
 		expect(host.querySelector('button.picker-account-title')).toBeNull();
 	});
 
+	it('shows a sole selected unavailable account as unavailable in the picker', () => {
+		vendorAccounts.set([account('work', 'Work')]);
+		const unavailable = entry('work', { selected: true, status: 'unavailable', status_reason: 'account_model_not_discovered' });
+		models.set([model('opus', 'Opus', [unavailable], { runnable: { status: 'unavailable', status_reason: 'account_model_not_discovered' } })]);
+		open(false);
+		expect(host.querySelector('.model-group')?.getAttribute('data-state')).toBe('unavailable');
+		expect(host.querySelector<HTMLButtonElement>('.model-list-item')?.disabled).toBe(true);
+	});
+
 	it('starts several accounts collapsed and reveals every row only from the vendor header', () => {
 		open(false);
 		const header = host.querySelector<HTMLButtonElement>('button.picker-account-title')!;
@@ -158,22 +167,23 @@ describe('model picker account rows', () => {
 		expect(accountRows()).toHaveLength(2);
 	});
 
-	it('keeps the selected rollover account in the header, and marks that same account current in the ordered list', () => {
+	it('keeps the selected rollover account in the header, and marks that same account current in the list', () => {
 		open();
 		expect(host.querySelectorAll('.account-usage-row .order')).toHaveLength(0);
 		unmount(component!);
 		component = null;
-		pickerPolicy.set({ 'claude-code': { rollover: true, order: ['work', 'personal'] } });
+		pickerPolicy.set({ 'claude-code': { rollover: true } });
 		pickerPolicyProject.set(null);
 		open();
 		expect(host.querySelector('.picker-account-header')?.textContent).toContain('Auto · Work');
-		expect(accountRows().map((row) => [row.querySelector('.name')?.textContent, row.querySelector('.order')?.textContent])).toEqual([['Work', '1'], ['Personal', '2']]);
+		expect(accountRows().map((row) => row.querySelector('.name')?.textContent)).toEqual(['Work', 'Personal']);
+		expect(host.querySelectorAll('.account-usage-row .order')).toHaveLength(0);
 		expect(accountRows().map((row) => row.classList.contains('marked'))).toEqual([true, false]);
 		expect(accountRows().map((row) => row.querySelector('.check-glyph') !== null)).toEqual([true, false]);
 	});
 
-	it('opens Settings at the workspace account order from the rollover footer and closes the picker', () => {
-		pickerPolicy.set({ 'claude-code': { rollover: true, order: ['work', 'personal'] } });
+	it('opens workspace Settings from the rollover footer and closes the picker', () => {
+		pickerPolicy.set({ 'claude-code': { rollover: true } });
 		pickerPolicyProject.set(null);
 		threadSettingsOpen.set(true);
 		const onclose = vi.fn();
@@ -189,9 +199,9 @@ describe('model picker account rows', () => {
 		expect(onclose).toHaveBeenCalledOnce();
 	});
 
-	it('opens the project\'s Settings page at its account order when the thread belongs to a project', () => {
+	it('opens the project\'s Settings page when the thread belongs to a project', () => {
 		threads.set([{ id: 'thread-1', model: 'claude-code/opus', updated_at: '2026-10-05T10:00:00Z', project_id: 'project-1', account_id: 'work', runtime_context_epoch: 7 } as never]);
-		pickerPolicy.set({ 'claude-code': { rollover: true, order: ['work', 'personal'] } });
+		pickerPolicy.set({ 'claude-code': { rollover: true } });
 		pickerPolicyProject.set('project-1');
 		open(false);
 		host.querySelector<HTMLButtonElement>('button.picker-account-title')!.click();
@@ -203,20 +213,21 @@ describe('model picker account rows', () => {
 		expect(get(settingsNavigation).anchor).toBe('project-provider-policy');
 	});
 
-	it('shows no order from another project\'s policy, and the thread\'s own once its read lands', async () => {
+	it('keeps account rows stable when the thread\'s policy read lands', async () => {
 		threads.set([{ id: 'thread-1', model: 'claude-code/opus', updated_at: '2026-10-05T10:00:00Z', project_id: 'project-1', account_id: 'work', runtime_context_epoch: 7 } as never]);
-		pickerPolicy.set({ 'claude-code': { rollover: true, order: ['personal', 'work'] } });
+		pickerPolicy.set({ 'claude-code': { rollover: true } });
 		pickerPolicyProject.set('project-x');
 		fetchMock.mockImplementation(async (url: string) => String(url).startsWith('/api/provider-policy')
 			? json(200, { providers: [{
 				provider_key: 'claude-code', capabilities: { units: 'accounts', rollover: true },
-				rollover: true, order: ['work', 'personal'], units: [],
+				rollover: true, units: [],
 			}] })
 			: String(url).includes('/api/vendor-accounts') ? json(200, { accounts: get(vendorAccounts) }) : json(200, {}));
 		open();
 		expect(host.querySelectorAll('.account-usage-row .order')).toHaveLength(0);
 		await settle();
-		expect(accountRows().map((row) => [row.querySelector('.name')?.textContent, row.querySelector('.order')?.textContent])).toEqual([['Work', '1'], ['Personal', '2']]);
+		expect(accountRows().map((row) => row.querySelector('.name')?.textContent)).toEqual(['Work', 'Personal']);
+		expect(host.querySelectorAll('.account-usage-row .order')).toHaveLength(0);
 		expect(accountRows().map((row) => row.classList.contains('marked'))).toEqual([true, false]);
 		expect(accountRows().map((row) => row.querySelector('.check-glyph') !== null)).toEqual([true, false]);
 	});

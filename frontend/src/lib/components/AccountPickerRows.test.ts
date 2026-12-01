@@ -23,7 +23,7 @@ import type { PickerAccount } from '$lib/stores/accountPicker';
 
 const ROW = {
 	account: { id: 'acc-2', provider: 'claude-code', name: 'Personal', is_default: false, state: 'signed_in', revision: 1, identity: {}, label: { name: 'Personal', email: 'me@example.com', text: 'me@example.com', custom: null } },
-	marked: false, pending: false, order: null, choosable: true,
+	marked: false, pending: false, choosable: true,
 } as unknown as PickerAccount;
 
 const fetchMock = vi.fn();
