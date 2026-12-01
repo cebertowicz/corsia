@@ -4,7 +4,6 @@ import type {
 	HostAccessTimed,
 	HostAccessPolicyException,
 	HostAccessRepoPolicy,
-	HostAccessLeaseDecision,
 } from '$lib/api/hostAccess';
 
 export function text(value: unknown): value is string {
@@ -100,19 +99,9 @@ export function casReady(lease: HostAccessItem | null): boolean {
  */
 export function decisionBlocked(
 	lease: HostAccessItem | null,
-	stale: boolean,
 	blockingLeaseId: string | null,
 ): boolean {
-	return stale || blockingLeaseId !== null || !casReady(lease);
-}
-
-/**
- * Whether a failed read blocks this decision: Approve and Revoke, never Reject. Every reject route checks
- * the request's revision and hash on the server, so a Reject sent from the last view either ends that same
- * request or is refused as changed, and the person can always say no.
- */
-export function staleBlocks(stale: boolean, decision: HostAccessLeaseDecision): boolean {
-	return stale && decision !== 'reject';
+	return blockingLeaseId !== null || !casReady(lease);
 }
 
 export function approvalReady(lease: HostAccessItem | null): boolean {

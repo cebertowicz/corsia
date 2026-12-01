@@ -12,25 +12,21 @@
 	 */
 	let {
 		request,
-		stale,
 		deciding,
 		rejectDisabled,
 		approveDisabled,
 		notice = null,
 		onApprove,
 		onReject,
-		onRetry,
 		onClose,
 	}: {
 		request: HostAccessScript;
-		stale: boolean;
 		deciding: boolean;
 		rejectDisabled: boolean;
 		approveDisabled: boolean;
 		notice?: string | null;
 		onApprove: (event: MouseEvent) => void;
 		onReject: (event: MouseEvent) => void;
-		onRetry: () => void;
 		onClose?: () => void;
 	} = $props();
 
@@ -38,7 +34,7 @@
 </script>
 
 <div class="pending-drawer">
-	<HostAccessDrawerHead label="Allow this script to act as your agent and use the agents’ GitHub account" title={request.script_name} status={stale ? 'Couldn’t check' : 'Needs approval'} {stale} {onClose} />
+	<HostAccessDrawerHead label="Allow this script to act as your agent and use the agents’ GitHub account" title={request.script_name} status="Needs approval" {onClose} />
 	<div class="decision-body">
 		<section><span class="section-label">File</span><p>{request.script_path}</p></section>
 		<section><span class="section-label">When it runs</span><p>{cadence(request.trigger?.cadence_seconds ?? null)}</p></section>
@@ -49,7 +45,7 @@
 		<section><span class="section-label">Reviewer’s reason</span><p>{request.reviewer_reason}</p></section>
 	</div>
 	<footer class="decision-actions">
-		<HostAccessBlockedLine {stale} incomplete={!ready} kind="script" rejectable={casReady(request)} {notice} {onRetry} />
+		<HostAccessBlockedLine incomplete={!ready} kind="script" rejectable={casReady(request)} {notice} />
 		<div class="decision-buttons">
 			<span class="decision-spacer"></span>
 			<Button variant="secondary" loading={deciding} disabled={rejectDisabled} onclick={onReject}>Deny</Button>

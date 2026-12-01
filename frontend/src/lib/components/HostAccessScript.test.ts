@@ -19,8 +19,8 @@ it('shows the script, trigger, purpose and request with approve and deny', async
 	const target = document.createElement('div');
 	document.body.appendChild(target);
 	const component = mount(HostAccessPendingRequestDrawer, { target, props: {
-		lease, stale: false, deciding: false, rejectDisabled: false,
-		approveDisabled: !approvalReady(lease), onApprove: approve, onReject: deny, onRetry: vi.fn(), onClose: vi.fn(),
+		lease, deciding: false, rejectDisabled: false,
+		approveDisabled: !approvalReady(lease), onApprove: approve, onReject: deny, onClose: vi.fn(),
 	} });
 	flushSync();
 	expect(target.textContent).toContain('task.py');
@@ -38,30 +38,6 @@ it('shows the script, trigger, purpose and request with approve and deny', async
 	buttons.find((button) => button.textContent?.trim() === 'Deny')?.click();
 	expect(approve).toHaveBeenCalledOnce();
 	expect(deny).toHaveBeenCalledOnce();
-	await unmount(component);
-	target.remove();
-});
-
-it('names a stale script request as the lease names it', async () => {
-	const lease: HostAccessScript = {
-		id: 'script', kind: 'script', state: 'awaiting_user', thread_id: 'owner', root_thread_id: 'owner',
-		application_hash: 'a'.repeat(64), decision_capability: 'capability',
-		script_name: 'task.py', script_path: '/workspace/task.py',
-		trigger: { cadence_seconds: 600 }, purpose: 'Check the result',
-		user_request: 'Please check the result', reviewer_reason: 'Matches the request',
-		created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
-	};
-	const target = document.createElement('div');
-	document.body.appendChild(target);
-	const component = mount(HostAccessPendingRequestDrawer, { target, props: {
-		lease, stale: true, deciding: false, rejectDisabled: false, approveDisabled: true,
-		onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
-	} });
-	flushSync();
-	expect(target.textContent).toContain('Couldn’t check');
-	expect(target.textContent).not.toContain('Needs refresh');
-	expect(target.textContent).toContain('Couldn’t check that this request is still current');
-	expect(target.querySelector('.pill')).toBeNull();
 	await unmount(component);
 	target.remove();
 });
@@ -85,8 +61,8 @@ it('says an incomplete script request cannot be approved, and names Deny', async
 		const target = document.createElement('div');
 		document.body.appendChild(target);
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
-			lease, stale: false, deciding: false, rejectDisabled, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+			lease, deciding: false, rejectDisabled, approveDisabled: false,
+			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 		} });
 		flushSync();
 		expect(target.querySelector('.blocked-line')?.textContent?.trim()).toBe(line);
@@ -109,20 +85,18 @@ it('hides the Purpose label when the purpose is empty, in every state of the scr
 	const labels = (target: HTMLElement) =>
 		[...target.querySelectorAll('.decision-body .section-label')].map((label) => label.textContent?.trim());
 	const cases = [
-		// [request, stale, rejectDisabled, Purpose label shown]
-		[base, false, false, true],
-		[base, true, false, true],
-		[{ ...base, purpose: '' }, false, false, false],
-		[{ ...base, purpose: '   ' }, false, false, false],
-		[{ ...base, purpose: '' }, true, false, false],
-		[{ ...base, purpose: '', decision_capability: '' }, false, true, false],
+		// [request, rejectDisabled, Purpose label shown]
+		[base, false, true],
+		[{ ...base, purpose: '' }, false, false],
+		[{ ...base, purpose: '   ' }, false, false],
+		[{ ...base, purpose: '', decision_capability: '' }, true, false],
 	] as const;
-	for (const [lease, stale, rejectDisabled, shown] of cases) {
+	for (const [lease, rejectDisabled, shown] of cases) {
 		const target = document.createElement('div');
 		document.body.appendChild(target);
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
-			lease, stale, deciding: false, rejectDisabled, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+			lease, deciding: false, rejectDisabled, approveDisabled: false,
+			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 		} });
 		flushSync();
 		expect(labels(target)).toEqual(shown
@@ -147,8 +121,8 @@ it('puts Deny beside Approve as Reject sits in the other drawers: a secondary bu
 		const target = document.createElement('div');
 		document.body.appendChild(target);
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
-			lease, stale: false, deciding: false, rejectDisabled, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+			lease, deciding: false, rejectDisabled, approveDisabled: false,
+			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 		} });
 		flushSync();
 		const row = [...target.querySelector('.decision-buttons')!.children];
@@ -180,7 +154,7 @@ it('shows a script chip status as text, not a pill', async () => {
 	const onclick = vi.fn();
 	const target = document.createElement('div');
 	document.body.appendChild(target);
-	const component = mount(HostAccessPendingTrigger, { target, props: { request, stale: false, open: false, onclick } });
+	const component = mount(HostAccessPendingTrigger, { target, props: { request, open: false, onclick } });
 	flushSync();
 	const button = target.querySelector('button')!;
 	expect(button.getAttribute('aria-label')).toBe('Review permission for this script to act as your agent and use the agents\u2019 GitHub account');
@@ -206,7 +180,7 @@ it('keeps a submitted script decision visible on the closed chip', async () => {
 	const target = document.createElement('div');
 	document.body.appendChild(target);
 	const component = mount(HostAccessPendingTrigger, { target, props: {
-		request, stale: false, deciding: true, open: false, onclick: vi.fn(),
+		request, deciding: true, open: false, onclick: vi.fn(),
 	} });
 	flushSync();
 	const button = target.querySelector('button')!;

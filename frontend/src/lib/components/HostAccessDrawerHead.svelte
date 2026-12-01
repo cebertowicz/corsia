@@ -8,13 +8,11 @@
 		label,
 		title,
 		status = null,
-		stale = false,
 		onClose,
 	}: {
 		label: string;
 		title: string;
 		status?: string | null;
-		stale?: boolean;
 		/** Absent where the sheet is a pane's body, which closes by its own list. */
 		onClose?: () => void;
 	} = $props();
@@ -23,7 +21,7 @@
 <header class="decision-head" data-drawer-handle>
 	<div class="head-label">{label}</div>
 	<h2 title={title}>{title}</h2>
-	{#if status}<span class="status" class:stale>{status}</span>{/if}
+	{#if status}<span class="status">{status}</span>{/if}
 	{#if onClose}<button class="head-done" type="button" onclick={onClose}>Done</button>{/if}
 </header>
 
@@ -73,7 +71,6 @@
 		font-weight: var(--fw-medium);
 		white-space: nowrap;
 	}
-	.status.stale { color: var(--red-text); }
 	/* The drawer's own Done (AdaptiveDrawer .drawer-done), moved onto the title's row. */
 	.head-done {
 		grid-area: done;
