@@ -4,7 +4,7 @@
 	import { token } from '$lib/stores/auth';
 	import { theme } from '$lib/stores/theme';
 	import { drawFrame, FrameScrollShift } from '$lib/browserPane';
-	import { paneCoordinates, panePlacement } from '$lib/browserPaneGeometry';
+	import { paneCoordinates, panePlacement, watchKeyboard } from '$lib/browserPaneGeometry';
 	import { PaneAppearance } from '$lib/browserPaneAppearance';
 	import { agentColor } from '$lib/docPresence';
 	import { BrowserPaneInput, isPersonText, keyMessage, wheelPixels } from '$lib/browserPaneInput';
@@ -345,10 +345,7 @@
 
 	$effect(() => {
 		if (!browser || !streamThreadId) return;
-		const viewport = window.visualViewport;
-		const updateKeyboard = () => { keyboardOpen = !!viewport && window.innerHeight - viewport.height > 160; };
-		updateKeyboard();
-		viewport?.addEventListener('resize', updateKeyboard);
+		const unwatchKeyboard = watchKeyboard(open => { keyboardOpen = open; });
 		untrack(connect);
 		const unlisten = paneReturn.listen();
 		const unsubscribe = on('browser_opened', (data: { thread_id?: string }) => {
@@ -357,9 +354,10 @@
 		return () => {
 			unsubscribe();
 			unlisten();
-			viewport?.removeEventListener('resize', updateKeyboard);
+			unwatchKeyboard();
 			// The torn-down pane has no stream, so its connection's close, reported afterwards, neither ends nor reconnects one.
-			socket?.close(); socket = null;
+			socket?.close();
+			socket = null;
 			resetInput();
 		};
 	});
