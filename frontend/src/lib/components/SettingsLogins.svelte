@@ -65,6 +65,15 @@
 		node.scrollIntoView?.({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
 	}
 
+	function showError(node: HTMLElement) {
+		let active = true;
+		void tick().then(() => {
+			const form = node.closest('form');
+			if (active && form) showForm(form);
+		});
+		return { destroy() { active = false; } };
+	}
+
 	function openRemove(id: string) {
 		removing = id;
 		password = '';
@@ -157,7 +166,7 @@
 					</Field>
 					<p class="note effect">Agents won’t be able to use the {host} login.</p>
 					{#if formError}
-						<p class="note failed" role="alert">{formError}</p>
+						<p class="note failed" role="alert" use:showError>{formError}</p>
 					{/if}
 					<div class="form-actions">
 						<span class="danger-text"><Button type="submit" variant="ghost" loading={busy} ariaLabel={`Remove ${host} login`}>Remove</Button></span>
