@@ -172,9 +172,11 @@
 	/* The password field is not the form's last child (the effect line follows), so Field's row divider would show under it. */
 	.key-form :global(.field) { border-bottom: 0; }
 	.danger-text :global(.btn.ghost), .danger-text :global(.btn.ghost:hover:not(:disabled)) { color: var(--red-text); }
-	/* The medium Button pads its text by 13px; pull Remove back so the field label, the effect line and the word start on one left edge. */
-	.danger-text > :global(.btn.ghost) { margin-left: -13px; }
+	/* The medium Button pads its text; pull Remove back so the field label, the effect line and the word start on one left edge. */
+	.danger-text > :global(.btn.ghost) { margin-left: calc(-1 * var(--space-3)); }
 	.form-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-3); }
 	/* At the Button's touch breakpoint a whole target separates two actions with different effects. */
-	@media (max-width: 768px) { .form-actions { gap: var(--touch-target); } }
+	@media (max-width: 768px) {
+		.form-actions { gap: var(--touch-target); }
+	}
 </style>
