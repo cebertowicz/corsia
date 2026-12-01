@@ -112,6 +112,7 @@ async function openPane(page: Page, request: Parameters<typeof createSession>[0]
 async function signIn(page: Page, canvas: ReturnType<Page['locator']>, send: (message: object) => void, touch = false) {
 	send({ type: 'browser_password_page', visible: true });
 	await expect(page.locator('.password-notice')).toBeVisible();
+	await expectNoticeInPane(page, canvas);
 	if (touch) {
 		// One field covering the whole page, so a tap in the middle of the canvas, where the page is drawn, lands in it.
 		send({ type: 'text_fields', fields: [{ x: 0, y: 0, width: view.width, height: view.height, kind: 'password' }] });
@@ -151,6 +152,17 @@ async function shot(page: Page, size: string, scheme: string, state: string) {
 	// A frame shows the dock at rest: its arrival and its error line are animated.
 	await page.waitForTimeout(350);
 	await page.screenshot({ path: path.join(OUT, `${state}-${size}-${scheme}.png`) });
+}
+
+/** The your-step notice sits centred over the pane, inside its edges, with nothing running past its own (#3579). Returns its box. */
+async function expectNoticeInPane(page: Page, canvas: ReturnType<Page['locator']>) {
+	const notice = page.locator('.password-notice');
+	const [box, pane] = await Promise.all([notice.boundingBox(), canvas.boundingBox()]);
+	expect(box!.x).toBeGreaterThanOrEqual(pane!.x);
+	expect(box!.x + box!.width).toBeLessThanOrEqual(pane!.x + pane!.width);
+	expect(Math.abs(box!.x + box!.width / 2 - (pane!.x + pane!.width / 2))).toBeLessThanOrEqual(1);
+	expect(await notice.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+	return box!;
 }
 
 test.describe('the pane save-login offer', () => {
@@ -451,6 +463,21 @@ test.describe('the pane save-login offer', () => {
 		expect(during.notNow.x).toBeCloseTo(before.notNow.x, 0);
 		release();
 		await expect(dock(page)).toContainText('Saved');
+	});
+
+	test('the password notice is one 44 px line when it fits and wraps inside the pane when it does not', async ({ page, request }, testInfo) => {
+		test.skip(testInfo.project.name !== 'chromium-desktop', 'This test sets its own viewport; the phone walks run on both projects.');
+		await page.setViewportSize({ width: 393, height: 852 });
+		const { canvas, send } = await openPane(page, request, 'light');
+		send({ type: 'browser_password_page', visible: true });
+		await expect(page.locator('.password-notice')).toBeVisible();
+		expect((await expectNoticeInPane(page, canvas)).height).toBeCloseTo(44, 0);
+		if (OUT) await page.screenshot({ path: path.join(OUT, 'password-notice-393.png') });
+		// A pane narrower than the line: the notice takes more rows, never more width.
+		await page.setViewportSize({ width: 260, height: 852 });
+		await page.waitForTimeout(400);
+		expect((await expectNoticeInPane(page, canvas)).height).toBeGreaterThan(44);
+		if (OUT) await page.screenshot({ path: path.join(OUT, 'password-notice-260.png') });
 	});
 
 	test('a window that narrows while Saved shows grows the dock instead of clipping the line', async ({ page, request }, testInfo) => {
