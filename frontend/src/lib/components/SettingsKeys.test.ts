@@ -598,6 +598,18 @@ describe('Settings › Keys', () => {
 			expect(host.querySelectorAll('[data-login]')).toHaveLength(1);
 		});
 
+		it('names the login and next step when removal fails', async () => {
+			savedLogins = [github];
+			await mountLogins();
+			loginRow('a1').querySelector<HTMLButtonElement>('button')!.click();
+			flushSync();
+			writeAnswer = { status: 500, body: {} };
+			const form = loginRow('a1').querySelector('form')!;
+			type(form.querySelector<HTMLInputElement>('input')!, PASSWORD);
+			form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+			await vi.waitFor(() => expect(form.textContent).toContain('Couldn’t remove the github.com login. Nothing was changed. Try again.'));
+		});
+
 		it('names each row\'s buttons by its site, so two rows are told apart', async () => {
 			savedLogins = [github, linear];
 			await mountLogins(2);

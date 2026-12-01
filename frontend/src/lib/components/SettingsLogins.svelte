@@ -4,7 +4,7 @@
 	import SettingsGroup from './SettingsGroup.svelte';
 	import SettingsRow from './SettingsRow.svelte';
 	import { fitMiddleEllipsis } from '$lib/actions/middleEllipsis';
-	import { KEYS_NOT_SAVED, KeyWriteError } from '$lib/stores/keys';
+	import { KeyWriteError } from '$lib/stores/keys';
 	import {
 		listSavedLogins,
 		removeSavedLogin,
@@ -92,7 +92,9 @@
 		} catch (error) {
 			// Not found means it is already gone: nothing left to remove, so no error line.
 			if (!(error instanceof KeyWriteError && error.status === 404)) {
-				formError = error instanceof KeyWriteError ? error.message : KEYS_NOT_SAVED;
+				const host = siteHost(logins.find((login) => login.id === id)?.site ?? '');
+				formError = error instanceof KeyWriteError && error.status < 500
+					? error.message : `Couldn’t remove the ${host} login. Nothing was changed. Try again.`;
 				busy = false;
 				return;
 			}
