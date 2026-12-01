@@ -94,23 +94,33 @@ describe('a fill approval in Activity', () => {
 		expect(titleOf('Where should decision state live?').classList.contains('one')).toBe(true);
 	});
 
-	it('lets a long approval title break only after a dot, an at-sign or a hyphen, and leaves other titles as they are', async () => {
+	it('lets a run over 32 characters in an approval title break only before a dot or after an at-sign, and leaves other titles whole', async () => {
 		const long = activityFillApproval({ id: 'fill-long', domain: 'international-trade-association-example.org', username: 'accounts.payable.regional.office@international-trade-association-example.org' });
 		served = [
 			activityItem({ key: 'decision:d1', kind: 'decision', external_id: 'decision-1', title: 'Ship the saved-login change this week?', detail: decisionDetail({ other_enabled: false }) }),
 			long,
+			activityFillApproval({ id: 'fill-short' }),
 		];
 		component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
 		await settle();
 		const titleOf = (text: string) => rows().find((r) => r.textContent?.includes(text))!.querySelector('strong')!;
 		const approval = titleOf('accounts.payable');
 		expect(approval.textContent).toBe(long.title);
+		// Six break points: one in the site and five in the address, each before a dot or after an at-sign, none at a hyphen.
+		const nodes = [...approval.childNodes];
 		let before = '';
 		let breaks = 0;
-		for (const node of approval.childNodes) {
-			if (node.nodeName === 'WBR') { breaks += 1; expect(before).toMatch(/[.@-]$/); } else before += node.textContent ?? '';
-		}
-		expect(breaks).toBeGreaterThan(5);
+		nodes.forEach((node, at) => {
+			if (node.nodeName !== 'WBR') { before += node.textContent ?? ''; return; }
+			breaks += 1;
+			const after = nodes.slice(at + 1).map((n) => n.textContent ?? '').join('');
+			expect(before.endsWith('@') || after.startsWith('.')).toBe(true);
+		});
+		expect(breaks).toBe(6);
+		// A short address is one run: no break point, so it wraps whole at the spaces.
+		const short = titleOf('On example.com, sign in as me@example.com');
+		expect(short.textContent).toBe('On example.com, sign in as me@example.com');
+		expect(short.querySelector('wbr')).toBeNull();
 		expect(titleOf('Ship the saved-login').querySelector('wbr')).toBeNull();
 		expect(titleOf('Ship the saved-login').textContent).toBe('Ship the saved-login change this week?');
 	});
