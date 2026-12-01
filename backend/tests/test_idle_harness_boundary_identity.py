@@ -290,6 +290,10 @@ async def test_pool_warm_boundary_matches_in_process(isolated_db, monkeypatch) -
     expected = _durable_warm_boundary(thread_id, cut, "codex")
     monkeypatch.setattr(agent_pool_route, "_use_pool", True)
     monkeypatch.setattr(agent_pool_route, "pool_limit", lambda: 1)
+    environment = agent_pool._environment
+    monkeypatch.setattr(agent_pool, "_environment", lambda: {
+        **environment(), "CORSIA_ALLOW_HOME_WORKSPACE_IN_CI": "1",
+    })
     call = agent_pool_route.call
 
     async def require_helper(*args, **kwargs):
