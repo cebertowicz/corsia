@@ -34,12 +34,12 @@ export function siteHost(site: string): string {
 /** "Used 2 hours ago", or "Not used yet". */
 export function usedAgo(iso: string | null, now = Date.now()): string {
 	if (!iso) return 'Not used yet';
-	const minutes = Math.max(0, Math.round((now - new Date(iso).getTime()) / 60_000));
+	const minutes = Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60_000));
 	if (minutes < 1) return 'Used just now';
 	if (minutes < 60) return `Used ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} ago`;
-	const hours = Math.round(minutes / 60);
+	const hours = Math.floor(minutes / 60);
 	if (hours < 24) return `Used ${hours} ${hours === 1 ? 'hour' : 'hours'} ago`;
-	const days = Math.round(hours / 24);
+	const days = Math.floor(hours / 24);
 	return `Used ${days} ${days === 1 ? 'day' : 'days'} ago`;
 }
 
