@@ -83,6 +83,26 @@ async def _apply(fn, **kwargs) -> None:
         thread_updates.notify_changed(user_id, list(dict.fromkeys(thread_ids)))
 
 
+def _keep_visible_artifact(thread_id: str, user_id: str, artifact_id: str) -> dict | None:
+    from infra.auth import may_access_artifact
+    from infra.queries import get_thread_for_user
+    from registry import models
+    from registry.keep_store import keep_artifact
+
+    db = get_db()
+    try:
+        if get_thread_for_user(thread_id, user_id, db=db) is None:
+            return None
+        artifact = models.get_artifact(artifact_id, db=db)
+        if artifact is None or not may_access_artifact(artifact["parent_thread_id"], user_id, db=db):
+            return None
+        if not keep_artifact(artifact_id, kind="shown", by_id=user_id, source="pane_open", db=db):
+            return None
+        return artifact
+    finally:
+        db.close()
+
+
 async def handle_presence(ws: WebSocket, user: dict, data: dict, *, owned_thread_fn) -> None:
     """Apply one presence frame from ``ws``; never raises."""
     thread_id = data.get("thread_id")
@@ -97,10 +117,16 @@ async def handle_presence(ws: WebSocket, user: dict, data: dict, *, owned_thread
             if capability is None:
                 logger.debug(f"presence: ignored malformed frame {data!r}")
                 return
-            presence.update_document_open_capability(
+            changed = presence.update_document_open_capability(
                 user_id=user["id"], thread_id=thread_id, session=session_id(ws),
                 can_show=capability[0], visible_artifact_id=capability[1],
             )
+            if changed and capability[1]:
+                artifact = await run_in_db(_keep_visible_artifact, thread_id, user["id"], capability[1])
+                if artifact is not None:
+                    from registry.service import notify_changed
+
+                    notify_changed(artifact)
             return
         if data.get("state") == "foreground":
             focused = data.get("focused") if isinstance(data.get("focused"), bool) else None

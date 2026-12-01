@@ -19,7 +19,7 @@
     "/api/threads/{thread_id}/messages?limit=50&view=focus"
   ],
   "progress_every": 1,
-  "reason": "The attention queue, raised and rollup reads reach open person tasks, raised identities and identity keys through indexes (schema 211) instead of scanning plan nodes and identities: steps 35,059 to 5,703 on the queue and 30,187 to 1,165 on raised and rollup; only these steps counts are re-recorded.",
+  "reason": "The attention queue, raised and rollup reads reach open person tasks, raised identities and identity keys through indexes (schema 211) instead of scanning plan nodes and identities: steps 35,059 to 5,703 on the queue and 30,187 to 1,165 on raised and rollup. Keep facts, rollout, removals and refresh add 13 constant statements to the thread artifacts route; the 200-row warm measurement rose from 26.5ms to 61.7ms. Reconcile batching grows equally on dev and remains a pre-existing limit.",
   "route_ceilings": {
     "/api/threads/{thread_id}/messages?limit=50&view=focus": {
       "bytes": 131072
@@ -343,7 +343,7 @@
     },
     "/api/threads/{thread_id}/artifacts": {
       "bytes": 5725,
-      "statements": 8,
+      "statements": 21,
       "steps": 2812
     },
     "/api/threads/{thread_id}/artifacts/reconcile": {

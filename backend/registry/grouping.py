@@ -15,6 +15,7 @@ from typing import Protocol
 
 from infra.project_repo_policy import RepoPolicy
 from tools.sandbox_config import (
+    _resolved_path,
     registered_repo_for_path,
     repo_worktree_branch,
     repo_worktree_root,
@@ -95,6 +96,15 @@ def registered_providers() -> list[GroupingProvider]:
 def register_provider(provider: GroupingProvider) -> None:
     """Register an additional grouping provider (e.g. a future connector)."""
     _PROVIDERS.append(provider)
+
+
+def group_and_resolved_path(
+    path: str | None, *, policies: list[RepoPolicy], cache: dict
+) -> tuple[GroupAssignment | None, Path | None]:
+    """Share the grouping path resolution with other pane projections."""
+    assignment = group_for_path(path, policies=policies, cache=cache)
+    resolved = _resolved_path(Path(path), cache) if path and '://' not in path else None
+    return assignment, resolved
 
 
 def group_for_path(

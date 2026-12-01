@@ -1,0 +1,106 @@
+"""One Keep reader and leave-date calculation for a cleanup entry."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+
+from registry.identity_bridge import OWNER_REGISTRATION_STATES
+from registry.keep_areas import WorkAreas, entry_ancestors
+from registry.keep_walk import entry_facts
+
+
+def _date(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def collect_marks(db, locations: list[tuple[Path, Path]]) -> dict[Path, list[tuple[datetime, str]]]:
+    """Read marks and durable registrations once per bounded batch of entries."""
+    unique = list(dict.fromkeys(locations))
+    result: dict[Path, list[tuple[datetime, str]]] = {entry: [] for _, entry in unique}
+    if not unique:
+        return result
+    ancestors = sorted(frozenset().union(*(entry_ancestors(root, entry) for root, entry in unique)))
+    ancestor_json = json.dumps(ancestors)
+    entry_json = json.dumps([str(entry) for _, entry in unique])
+    keep_rows = db.execute(
+        '''SELECT path,kept_at,source FROM file_keeps WHERE path IN (SELECT value FROM json_each(?))
+           OR path IN (SELECT k.path FROM json_each(?) e JOIN file_keeps k
+                       ON k.path>=e.value||'/' AND k.path<e.value||'0')''',
+        (ancestor_json, entry_json),
+    ).fetchall()
+    states = ','.join('?' for _ in OWNER_REGISTRATION_STATES)
+    registration_rows = db.execute(
+        f"""SELECT i.path,r.created_at FROM artifact_identities i
+            JOIN artifact_registrations r ON r.artifact_id=i.id
+            WHERE i.state='active' AND i.retention='durable' AND r.retired_at IS NULL
+              AND r.relationship_state IN ({states}) AND
+              (i.path IN (SELECT value FROM json_each(?)) OR i.path IN
+                (SELECT x.path FROM json_each(?) e JOIN artifact_identities x
+                 ON x.path>=e.value||'/' AND x.path<e.value||'0' WHERE x.state='active'))""",
+        (*OWNER_REGISTRATION_STATES, ancestor_json, entry_json),
+    ).fetchall()
+    records = [(row[0], row[1], row[2]) for row in keep_rows]
+    records += [(row[0], row[1], 'registration') for row in registration_rows
+                if 'working' not in Path(row[0]).parts]
+    for path, at, source in records:
+        mark = Path(path)
+        for root, entry in unique:
+            if mark == entry or entry in mark.parents or (mark in entry.parents and (mark == root or root in mark.parents)):
+                result[entry].append((_date(at), source))
+    return result
+
+
+def keep_state(path: str | Path, db, now: datetime, *, areas: WorkAreas | None = None,
+               cache: dict | None = None, location: tuple[Path, Path] | None = None,
+               marks: dict | None = None, facts: dict | None = None) -> dict | None:
+    """Return entry facts and latest mark, or None for a path outside work areas."""
+    areas = areas or WorkAreas(db)
+    location = location or areas.entry_for(path)
+    if location is None:
+        return None
+    root, entry = location
+    if cache is not None and entry in cache:
+        return cache[entry]
+    newest, marker = facts[entry] if facts is not None and entry in facts else entry_facts(entry)
+    ancestors = entry_ancestors(root, entry) - {str(entry)}
+    for parent_path in ancestors:
+        parent = Path(parent_path)
+        try:
+            info = (parent / ".corsia-keep").lstat()
+        except FileNotFoundError:
+            continue
+        from registry.keep_walk import _entry_time
+
+        value = _entry_time(info)
+        marker = max(marker or value, value)
+    candidates: list[tuple[datetime, str]] = []
+    if marker is not None:
+        candidates.append((datetime.fromtimestamp(marker, timezone.utc), "migrated_marker"))
+    if marks is None:
+        marks = collect_marks(db, [location])
+    candidates.extend(marks.get(entry, ()))
+    latest = max(candidates, default=None, key=lambda item: item[0])
+    result = {"kept": latest is not None, "kept_at": latest[0] if latest else None,
+              "source": latest[1] if latest else None, "last_change": datetime.fromtimestamp(newest, timezone.utc),
+              "entry": entry}
+    if cache is not None:
+        cache[entry] = result
+    return result
+
+
+def leave_date(state: dict, db, now: datetime, *, rollout: str | None = None) -> tuple[datetime, bool]:
+    """Return the entry's leave instant and whether its pane date is visible."""
+    if state["kept"]:
+        leave = max(state["last_change"], state["kept_at"]) + timedelta(days=90)
+    else:
+        leave = state["last_change"] + timedelta(days=7)
+    if rollout is None:
+        row = db.execute("SELECT rolled_out_at FROM file_cleanup_rollout WHERE singleton=1").fetchone()
+        if row is None:
+            raise RuntimeError("cleanup rollout date is missing")
+        rollout = row[0]
+    leave = max(leave, _date(rollout) + timedelta(days=14))
+    return leave, not state["kept"] or leave <= now + timedelta(days=14)

@@ -49,6 +49,11 @@ EXCLUDED: dict[str, str] = {
     "outcome_event_counters": _small(1),
     "users": _small(1),
     "feedback_recipient_migration_journal": "populated only by migration of legacy feedback; fresh fixtures have none",
+    "file_cleanup_rollout": "singleton initialized by the schema; no production census for this new table",
+    "file_keep_generation": "singleton initialized by the schema; no production census for this new table",
+    **{table: NOT_IN_CENSUS for table in (
+        "file_keep_entry_facts", "file_keep_paths", "file_keeps", "file_removal_panes", "file_removals")},
+
     "comment_identity_moves": ("written once by schema step 199 -> 200 and read only by its reverse script; "
                                "no request path reads it"),
     **{table: NOT_IN_CENSUS for table in (
