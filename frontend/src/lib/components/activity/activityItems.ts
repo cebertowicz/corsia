@@ -157,6 +157,9 @@ export function answerIsReady(decision: DecisionDetail | null, selected: string 
 	return selected !== OTHER_OPTION_ID || other.trim().length > 0;
 }
 
+/** A title's pieces, to break between: after a dot, an at-sign or a hyphen, never inside a word. */
+export const titleBreaks = (title: string): string[] => title.split(/(?<=[.@-])(?=.)/);
+
 export const decisionOf = (item: ActivityQueueItem) =>
 	item.kind === 'decision' ? (item.detail as DecisionDetail) : null;
 export const heldOf = (item: ActivityQueueItem) =>

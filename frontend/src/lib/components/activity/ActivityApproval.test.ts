@@ -94,6 +94,27 @@ describe('a fill approval in Activity', () => {
 		expect(titleOf('Where should decision state live?').classList.contains('one')).toBe(true);
 	});
 
+	it('lets a long approval title break only after a dot, an at-sign or a hyphen, and leaves other titles as they are', async () => {
+		const long = activityFillApproval({ id: 'fill-long', domain: 'international-trade-association-example.org', username: 'accounts.payable.regional.office@international-trade-association-example.org' });
+		served = [
+			activityItem({ key: 'decision:d1', kind: 'decision', external_id: 'decision-1', title: 'Ship the saved-login change this week?', detail: decisionDetail({ other_enabled: false }) }),
+			long,
+		];
+		component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
+		await settle();
+		const titleOf = (text: string) => rows().find((r) => r.textContent?.includes(text))!.querySelector('strong')!;
+		const approval = titleOf('accounts.payable');
+		expect(approval.textContent).toBe(long.title);
+		let before = '';
+		let breaks = 0;
+		for (const node of approval.childNodes) {
+			if (node.nodeName === 'WBR') { breaks += 1; expect(before).toMatch(/[.@-]$/); } else before += node.textContent ?? '';
+		}
+		expect(breaks).toBeGreaterThan(5);
+		expect(titleOf('Ship the saved-login').querySelector('wbr')).toBeNull();
+		expect(titleOf('Ship the saved-login').textContent).toBe('Ship the saved-login change this week?');
+	});
+
 	it('opens the chat’s approval panel, whose Approve calls the host-access endpoint and then leaves the list', async () => {
 		component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
 		await settle();
