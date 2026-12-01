@@ -79,9 +79,9 @@ def https_site(tmp_path: Path, password: str):
 
         def do_POST(self):  # noqa: N802
             fields = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
-            password_matches = fields.get("pw") == [password]
-            attempts.append(password_matches)
-            valid = self.path == "/login" and fields.get("user") == [USERNAME] and password_matches
+            password_ok = fields.get("pw") == [password]
+            attempts.append(password_ok)
+            valid = self.path == "/login" and fields.get("user") == [USERNAME] and password_ok
             self._send("<!doctype html><title>Signed in</title><p>Signed in</p>" if valid else
                        "<!doctype html><title>Failed</title><p>Sign-in failed</p>")
 
