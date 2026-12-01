@@ -14,6 +14,12 @@ const MAX_RECONNECT_DELAY = 30000;
 let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
 const HEARTBEAT_TIMEOUT_MS = 45000;
 
+// One server ping interval. A page hidden this long may hold a socket that died
+// while it was away yet still reads OPEN: a frozen or backgrounded page runs no
+// heartbeat timer, so nothing has noticed. Returns sooner than this keep the socket.
+const RESUME_STALE_AFTER_MS = 30000;
+let hiddenSince: number | null = null;
+
 // This module is the only owner of the live socket. `ownerSession` is the
 // session the current socket (or its pending retry) serves; `ownerEpoch` moves
 // whenever that owner is retired. Every callback a socket installs captures
@@ -72,12 +78,36 @@ function openOwner(session: string) {
 	const owns = () => (
 		ownerEpoch === epoch && ws === socket && ownerSession === session && get(token) === session
 	);
+	/** This owner's socket is gone: retire it and schedule the retry. */
+	const lost = () => {
+		ownerEpoch += 1;
+		setWs(null);
+		clearHeartbeat();
+		const wasAuthenticated = get(user) !== null;
+		if (!wasAuthenticated) {
+			ownerSession = null;
+			return;
+		}
+		connectionState.set('disconnected');
+		reconnectAttempts++;
+		const delay = Math.min(1000 * Math.pow(1.5, reconnectAttempts), MAX_RECONNECT_DELAY);
+		connectionError.set(`Reconnecting in ${Math.round(delay / 1000)}s...`);
+		const retryEpoch = ownerEpoch;
+		reconnectTimer = setTimeout(() => {
+			reconnectTimer = null;
+			if (ownerEpoch !== retryEpoch || ws || get(token) !== session) return;
+			connect();
+		}, delay);
+	};
 	const resetHeartbeat = () => {
 		if (!owns()) return;
 		clearHeartbeat();
 		heartbeatTimer = setTimeout(() => {
 			if (!owns()) return;
 			console.warn('[ws] heartbeat timeout — reconnecting');
+			// A half-open socket can take a minute or more to report closed, so the
+			// owner is given up now rather than from its onclose.
+			lost();
 			socket.close();
 		}, HEARTBEAT_TIMEOUT_MS);
 	};
@@ -101,24 +131,7 @@ function openOwner(session: string) {
 
 	socket.onclose = () => {
 		if (!owns()) return;
-		ownerEpoch += 1;
-		setWs(null);
-		clearHeartbeat();
-		const wasAuthenticated = get(user) !== null;
-		if (!wasAuthenticated) {
-			ownerSession = null;
-			return;
-		}
-		connectionState.set('disconnected');
-		reconnectAttempts++;
-		const delay = Math.min(1000 * Math.pow(1.5, reconnectAttempts), MAX_RECONNECT_DELAY);
-		connectionError.set(`Reconnecting in ${Math.round(delay / 1000)}s...`);
-		const retryEpoch = ownerEpoch;
-		reconnectTimer = setTimeout(() => {
-			reconnectTimer = null;
-			if (ownerEpoch !== retryEpoch || ws || get(token) !== session) return;
-			connect();
-		}, delay);
+		lost();
 	};
 
 	socket.onerror = () => {
@@ -128,6 +141,35 @@ function openOwner(session: string) {
 		socket.close();
 	};
 }
+
+/**
+ * Back after a long absence. The socket may read OPEN and still be dead, and a
+ * pending retry may be waiting out a backoff that grew while nobody was looking:
+ * reconnect now either way. Only for a signed-in owner of the current session.
+ */
+function resumeAfterAbsence() {
+	const session = get(token);
+	if (!session || session !== ownerSession || get(user) === null) return;
+	if (reconnectTimer) {
+		clearReconnectTimer();
+		connect();
+		return;
+	}
+	if (ws?.readyState === WebSocket.OPEN) openOwner(session);
+}
+
+function visibilityChanged() {
+	if (document.visibilityState === 'hidden') {
+		hiddenSince ??= Date.now();
+		return;
+	}
+	if (document.visibilityState !== 'visible') return;
+	const since = hiddenSince;
+	hiddenSince = null;
+	if (since !== null && Date.now() - since >= RESUME_STALE_AFTER_MS) resumeAfterAbsence();
+}
+
+if (typeof document !== 'undefined') document.addEventListener('visibilitychange', visibilityChanged);
 
 export function disconnect() {
 	retireOwner()?.close();

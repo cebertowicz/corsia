@@ -57,6 +57,18 @@ let connected = 0;
 let stopListening: () => void;
 let drainBody: () => Promise<unknown>;
 
+function setVisibility(state: 'hidden' | 'visible') {
+	Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+	document.dispatchEvent(new Event('visibilitychange'));
+}
+
+/** A background page runs no timers: only the clock moves. */
+function awayFor(ms: number) {
+	setVisibility('hidden');
+	vi.setSystemTime(Date.now() + ms);
+	setVisibility('visible');
+}
+
 async function flush() {
 	for (let turn = 0; turn < 20; turn++) await Promise.resolve();
 }
@@ -121,6 +133,9 @@ afterEach(() => {
 	user.set(null);
 	activeThreadId.set(null);
 	messages.set([]);
+	// Back to jsdom's own visibility; with no session the event only clears the hidden mark.
+	delete (document as { visibilityState?: unknown }).visibilityState;
+	document.dispatchEvent(new Event('visibilitychange'));
 	vi.clearAllTimers();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
@@ -491,5 +506,65 @@ describe('stale frames and recovery (Turn & Delivery controls)', () => {
 		await flush();
 		expect(sockets()).toHaveLength(1);
 		expect(calls.restore).toBe(1);
+	});
+});
+
+describe('a socket that died unseen', () => {
+	it('a heartbeat timeout reconnects after its backoff even when the socket never reports closed', () => {
+		const a = authenticated('session-a', 'user-a');
+		vi.advanceTimersByTime(45_000);
+		expect(a.closeCalls).toBe(1);
+		expect(get(connectionState)).toBe('disconnected');
+		expect(sockets()).toHaveLength(1);
+		vi.advanceTimersByTime(1_500);
+		expect(sockets()).toHaveLength(2);
+		// The half-open socket's close arriving late changes nothing.
+		a.nativeClose();
+		vi.advanceTimersByTime(60_000);
+		expect(sockets()).toHaveLength(2);
+	});
+
+	it('back after 30 s or more away, an open-looking socket is replaced at once', () => {
+		const a = authenticated('session-a', 'user-a');
+		awayFor(31_000);
+		expect(sockets()).toHaveLength(2);
+		expect(a.closeCalls).toBe(1);
+		expect(get(connectionState)).toBe('connecting');
+		const b = sockets()[1];
+		b.open();
+		b.authOk('user-a');
+		expect(isConnected()).toBe(true);
+		// The replaced socket's own close cannot start another one (inside b's heartbeat window).
+		a.nativeClose();
+		vi.advanceTimersByTime(40_000);
+		expect(sockets()).toHaveLength(2);
+		expect(b.closeCalls).toBe(0);
+	});
+
+	it('back after a short absence, the socket is kept', () => {
+		const a = authenticated('session-a', 'user-a');
+		awayFor(10_000);
+		expect(sockets()).toHaveLength(1);
+		expect(a.closeCalls).toBe(0);
+		expect(get(connectionState)).toBe('connected');
+	});
+
+	it('back while a retry waits out its backoff, the retry runs at once and only once', () => {
+		const a = authenticated('session-a', 'user-a');
+		setVisibility('hidden');
+		a.nativeClose();
+		vi.setSystemTime(Date.now() + 31_000);
+		setVisibility('visible');
+		expect(sockets()).toHaveLength(2);
+		vi.advanceTimersByTime(60_000);
+		expect(sockets()).toHaveLength(2);
+	});
+
+	it('back while signed out, nothing connects', () => {
+		const a = authenticated('session-a', 'user-a');
+		disconnect();
+		user.set(null);
+		awayFor(31_000);
+		expect(sockets()).toEqual([a]);
 	});
 });
