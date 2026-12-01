@@ -1631,6 +1631,7 @@ async def test_background_bash_transfers_profile_lifetime_to_process_owner(
     tmp_path,
 ) -> None:
     from infra.project_repo_policy import RepoPolicy
+    from host_access.processes import BackgroundProcessResult
     from tools import host_access_gate, shell
 
     captured: dict[str, object] = {}
@@ -1676,7 +1677,7 @@ async def test_background_bash_transfers_profile_lifetime_to_process_owner(
             captured["profile"] = profile_path.read_text(encoding="utf-8")
 
         captured["reader"] = asyncio.create_task(delayed_profile_read())
-        return shell.BackgroundProcessResult(handle="background-handle")
+        return BackgroundProcessResult(handle="background-handle")
 
     monkeypatch.setattr(
         host_access_gate,

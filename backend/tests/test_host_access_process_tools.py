@@ -17,7 +17,7 @@ from infra.backend_git import git_argv
 def test_process_action_descriptors_are_typed_and_fresh_permit_gated(
     monkeypatch,
 ) -> None:
-    from host_access import processes
+    from host_access import process_discovery, processes
     from tools import managed_processes
     from tools import host_access_gate
 
@@ -31,7 +31,7 @@ def test_process_action_descriptors_are_typed_and_fresh_permit_gated(
         executable_fingerprint="a" * 64,
     )
     monkeypatch.setattr(
-        processes,
+        process_discovery,
         "describe_bound_process",
         lambda **_kwargs: target,
     )
@@ -84,7 +84,7 @@ def test_process_action_descriptors_are_typed_and_fresh_permit_gated(
 async def test_process_discover_consumes_permit_before_psutil_read(
     monkeypatch,
 ) -> None:
-    from host_access import processes
+    from host_access import process_discovery, processes
     from tools import managed_processes
     from tools import host_access_gate
 
@@ -115,7 +115,7 @@ async def test_process_discover_consumes_permit_before_psutil_read(
         "consume_current_action_permit",
         consume,
     )
-    monkeypatch.setattr(processes, "discover_processes", discover)
+    monkeypatch.setattr(process_discovery, "discover_processes", discover)
 
     result = await managed_processes.ProcessDiscoverTool().execute(
         pid=42,

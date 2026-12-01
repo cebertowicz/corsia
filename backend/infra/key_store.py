@@ -34,11 +34,10 @@ from infra import key_store_values
 from infra.database import get_db, write_transaction
 from infra.key_store_mcp import OAUTH_VALUE_MAX, PREFIX as MCP_PREFIX, is_mcp_entry_name, is_oauth_entry_name
 # VALUES_FILE and keys_dir are re-exported: callers find the values file through this module.
+from infra.key_store_names import NAME_PATTERN as NAME_PATTERN
 from infra.key_store_values import VALUES_FILE as VALUES_FILE, KeyStoreError, keys_dir as keys_dir
 from infra.time import utc_now_iso
 
-#: Lowercase letters, digits and hyphens, up to 40 characters.
-NAME_PATTERN = re.compile(r"^[a-z0-9-]{1,40}$")
 LABEL_MAX = 80
 DESCRIPTION_MAX = 280
 #: Longest value accepted. Generous for any API key, and bounds the file.

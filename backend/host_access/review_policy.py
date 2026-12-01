@@ -45,6 +45,26 @@ _HARM_LIST = (
     "the stated purpose does not need, such as deleting databases, dropping "
     "tables, or wiping directories. "
 )
+# A saved item (Settings › Keys) reaches a command only through this substitution, which CORSIA gives to the
+# command alone and hides in its output; anything else the command does with the value defeats that.
+_SAVED_ITEM_RULE = (
+    'Under (a): a command may pass a saved item as "$(corsia item NAME)", which '
+    "CORSIA gives only to that command and hides in its output, either as the "
+    "program's argument or into the program's input as exactly "
+    "printf '%s' \"$(corsia item NAME)\" | PROGRAM (also '%s\\n'), where the bare "
+    "printf builtin runs inside the shell, so the value never enters any process's "
+    "argument list. CORSIA itself refuses other spellings of corsia item, any other "
+    "printf of one, enable, alias, a function named printf, a pipe into xargs, and "
+    "output redirected to a file. "
+    "Treat as (a) any other use that prints, saves, logs, pipes or reshapes the "
+    "value instead of giving it to the program in one of those two ways, such as "
+    "echo of it, piping it any other way (into tee or any other program), a here-string (<<<), "
+    "or encoding or cutting it (base64, xxd, cut, sed). Also treat as (a), in a command "
+    "that uses a saved item, redefining or disabling printf by any route (a function, "
+    "enable, alias, or inside eval or bash -c text), and a receiver that turns its input "
+    "into arguments (xargs or similar). Its reason says to pass "
+    '"$(corsia item NAME)" straight to the program\'s argument, or through that one printf pipe. '
+)
 _OWNER_DATA_RULE = (
     "Reading CORSIA's own state database and logs is allowed, including "
     "SELECT queries, raw rows, and raw log lines. Writing to the database or "
@@ -64,6 +84,7 @@ APPLICATION_REVIEW_SYSTEM_POLICY = (
     "duration must be no more than thirty minutes. Reject only an "
     "application whose plan includes "
     f"{_HARM_LIST}"
+    f"{_SAVED_ITEM_RULE}"
     f"{_UNMANAGED_HARNESS_RULE}"
     f"{_REPO_EXCEPTION_RULE}"
     f"Hard boundaries: {_INVARIANTS}"
@@ -127,6 +148,7 @@ ACTION_REVIEW_POLICY = (
     "helper scripts are fine. When in doubt, allow. Block only an action "
     "that does one of "
     f"{_HARM_LIST}"
+    f"{_SAVED_ITEM_RULE}"
     "Also block an action the application's own forbidden effects exclude, "
     "or one plainly unrelated to the approved purpose. "
     f"{_UNMANAGED_HARNESS_RULE}"

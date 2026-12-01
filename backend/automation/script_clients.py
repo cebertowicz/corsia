@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from pathlib import Path
 
 from automation.script_github_channel import github_channel
@@ -22,11 +22,31 @@ from automation.script_tool_channel import tool_channel
 from connections import github_agent
 from connections.github_agent import AgentAccountView
 from connections.github_person import person_forwarder_credential
+from host_access.socket_peer import in_script_run
 from tools.unix_socket_policy import corsia_temp_root, corsia_temp_root_for_bind
 
 
 class ScriptSandboxError(RuntimeError):
     """The run could not start; its message is shown to the owner."""
+
+
+_CLIENT = Path(__file__).resolve().parents[1] / "cli_github.py"
+
+
+def install_client(stack: ExitStack | AsyncExitStack, thread_id: str, prefix: str) -> Path:
+    """A fresh folder holding only the ``corsia`` client (mode 0700), removed when ``stack`` closes.
+
+    :class:`ScriptSandboxError` when it can't be made.
+    """
+    try:
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(
+            prefix=prefix, dir=corsia_temp_root_for_bind(thread_id))))
+        client = directory / "corsia"
+        client.write_bytes(_CLIENT.read_bytes())
+        client.chmod(0o700)
+    except OSError as exc:
+        raise ScriptSandboxError(f"the corsia client couldn't be installed: {type(exc).__name__}: {exc}") from exc
+    return directory
 
 
 @asynccontextmanager
@@ -40,34 +60,32 @@ async def _legacy_github_client(thread_id: str, run_id: str, rule_id: str | None
     stack = AsyncExitStack()
     try:
         socket = await stack.enter_async_context(github_channel(thread_id, run_id, rule_id, repo=repo))
-        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(
-            prefix="github-client-", dir=corsia_temp_root_for_bind(thread_id))))
-        client = directory / "corsia"
-        client.write_bytes((Path(__file__).resolve().parents[1] / "cli_github.py").read_bytes())
-        client.chmod(0o700)
+        directory = install_client(stack, thread_id, "github-client-")
     except OSError as exc:
         await stack.aclose()
         raise ScriptSandboxError(f"script GitHub channel unavailable: {type(exc).__name__}: {exc}") from exc
+    except ScriptSandboxError:
+        await stack.aclose()
+        raise
     async with stack:
         yield socket, directory
 
 
 @asynccontextmanager
-async def _authenticated_client(thread_id: str, view: AgentAccountView, items: RunItems | None = None):
+async def _authenticated_client(
+    thread_id: str, view: AgentAccountView, items: RunItems | None = None, *, run_id: str | None = None,
+):
     """Run-private sockets and a script-readable configuration containing no credential.
 
     ``items`` are the saved items this run may use; their sockets are entered after ``g``, so they close
-    first, and the environment naming them is yielded last. A withheld run gets neither socket.
+    first, and the environment naming them is yielded last. A withheld run gets neither socket. Both item
+    sockets answer only processes of the script run ``run_id``.
     """
     async with AsyncExitStack() as stack:
         socket_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="r", dir=corsia_temp_root())))
         tool_socket = socket_dir / "t"
         await stack.enter_async_context(tool_channel(tool_socket, thread_id))
-        client_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(
-            prefix="script-client-", dir=corsia_temp_root_for_bind(thread_id))))
-        client = client_dir / "corsia"
-        client.write_bytes((Path(__file__).resolve().parents[1] / "cli_github.py").read_bytes())
-        client.chmod(0o700)
+        client_dir = install_client(stack, thread_id, "script-client-")
         config_dir = None
         github_socket = None
         if view.ready or (view.absent and await asyncio.to_thread(_host_login_available)):
@@ -90,12 +108,16 @@ async def _authenticated_client(thread_id: str, view: AgentAccountView, items: R
                 "github.com:\n    user: script\n    oauth_" + "token: placeholder\n"
             )
         item_env: dict[str, str] = {}
-        if items is not None and not items.withheld:
+        if items is not None and not items.withheld and (items.sendable() or items.given()):
+            if run_id is None:
+                raise ScriptSandboxError("a run that uses saved items needs its run id")
             if items.sendable():
-                await stack.enter_async_context(item_proxy(socket_dir / "s", items, github_socket=github_socket))
+                await stack.enter_async_context(item_proxy(
+                    socket_dir / "s", items, github_socket=github_socket, peer=in_script_run(thread_id, run_id)))
                 item_env[SEND_SOCKET_ENV] = str(socket_dir / "s")
             if items.given():
-                await stack.enter_async_context(given_items(socket_dir / "v", items))
+                await stack.enter_async_context(given_items(
+                    socket_dir / "v", items, peer=in_script_run(thread_id, run_id)))
                 item_env[GIVEN_SOCKET_ENV] = str(socket_dir / "v")
         yield socket_dir, tool_socket, config_dir, client_dir, item_env
 

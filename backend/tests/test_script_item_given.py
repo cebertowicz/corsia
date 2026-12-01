@@ -30,6 +30,8 @@ GIVEN = "signing-key"
 SENT = "billing-key"
 VALUE = "Fake-signing-value-0123456789"  # gitleaks:allow - a test fixture, not a credential
 BACKEND = Path(__file__).resolve().parents[1]
+#: These tests are about what the socket gives; which process may connect is test_socket_peer.py's.
+ANY_PEER = lambda _sock: True  # noqa: E731
 
 
 @pytest.fixture
@@ -54,7 +56,7 @@ def world(isolated_db, tmp_path, monkeypatch):
 
 
 async def _ask(w, name) -> dict:
-    async with given_items(w.socket, w.run):
+    async with given_items(w.socket, w.run, peer=ANY_PEER):
         reader, writer = await asyncio.open_unix_connection(str(w.socket))
         writer.write(json.dumps({"name": name}).encode() + b"\n")
         await writer.drain()
@@ -91,7 +93,7 @@ async def test_a_cleared_item_is_no_longer_given(world):
 
 
 async def _ask_raw(w, request: bytes) -> dict:
-    async with given_items(w.socket, w.run):
+    async with given_items(w.socket, w.run, peer=ANY_PEER):
         reader, writer = await asyncio.open_unix_connection(str(w.socket))
         writer.write(request)
         await writer.drain()
@@ -125,15 +127,17 @@ async def test_the_value_never_reaches_the_log(world, monkeypatch, caplog):
 
 @pytest.mark.asyncio
 async def test_the_socket_is_the_owners_only_and_goes_away_with_the_run(world):
-    async with given_items(world.socket, world.run):
+    async with given_items(world.socket, world.run, peer=ANY_PEER):
         assert world.socket.stat().st_mode & 0o777 == 0o600
     assert not world.socket.exists()
 
 
 @pytest.mark.asyncio
 async def test_corsia_item_prints_the_value_exactly(world):
-    async def item(*args: str, socket: Path | None = world.socket) -> tuple[int, bytes, bytes]:
-        env = {"PATH": os.environ.get("PATH", ""), **({GIVEN_ENV: str(socket)} if socket else {})}
+    async def item(*args: str, socket: Path | None = world.socket, script: bool = True) -> tuple[int, bytes, bytes]:
+        env = {"PATH": os.environ.get("PATH", ""), **({GIVEN_ENV: str(socket)} if socket else {}),
+               # A script run always has its tool channel; a host command has none.
+               **({"CORSIA_SCRIPT_TOOL_SOCKET": str(world.socket.parent / "t")} if script else {})}
         process = await asyncio.create_subprocess_exec(
             sys.executable, "-I", str(BACKEND / "cli_github.py"), "item", *args, env=env,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -141,7 +145,7 @@ async def test_corsia_item_prints_the_value_exactly(world):
         assert process.returncode is not None
         return process.returncode, out, err
 
-    async with given_items(world.socket, world.run):
+    async with given_items(world.socket, world.run, peer=ANY_PEER):
         assert await item(GIVEN) == (0, VALUE.encode(), b"")
         code, out, err = await item(SENT)
         assert code == 1 and out == b"" and b"doesn't give that saved item" in err
@@ -149,6 +153,9 @@ async def test_corsia_item_prints_the_value_exactly(world):
         assert code == 2 and b"Usage: corsia item" in err
     code, _, err = await item(GIVEN, socket=None)
     assert code == 1 and b"no saved item given to it" in err
+    code, out, err = await item(GIVEN, socket=None, script=False)
+    assert (code, out, err) == (
+        1, b"", b"corsia item works only inside an approved host-access command that lists the item.\n")
 
 
 def _fake_clients(monkeypatch, tmp_path):
@@ -167,7 +174,7 @@ def _fake_clients(monkeypatch, tmp_path):
 async def test_a_run_gets_both_item_sockets_by_path_and_never_a_value(world, monkeypatch):
     _fake_clients(monkeypatch, world.tmp)
     view = AgentAccountView("ready", home=str(world.tmp / "agent-home"), login="example")
-    async with script_clients._authenticated_client(OWNER, view, world.run) as (sockets, _, _, _, item_env):
+    async with script_clients._authenticated_client(OWNER, view, world.run, run_id="run-1") as (sockets, _, _, _, item_env):
         assert set(item_env) == {SEND_ENV, GIVEN_ENV}
         assert item_env[SEND_ENV] == str(sockets / "s") and item_env[GIVEN_ENV] == str(sockets / "v")
         assert (sockets / "s").exists() and (sockets / "v").exists()

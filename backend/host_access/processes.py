@@ -31,17 +31,16 @@ from host_access.managed_lifecycle import (
     LONG_RUNNING_TAIL_BYTES,
     ManagedLifecycleMixin,
 )
+from host_access.foreground_log import write_foreground_log
 from host_access.managed_runtime import read_log_tail
 from host_access.process_launch import (
     bind_process_launch,
+    check_spawn_request,
     close_fd,
     gated_launch_spec,
     prepare_spawn,
 )
-from host_access.redaction import (
-    REDACTED,
-    redact_process_arguments as _redact_arguments,
-)
+from host_access.redaction import REDACTED
 
 
 PROCESS_OWNER_MARKER_ENV = "CORSIA_PROCESS_OWNER_MARKER"
@@ -173,7 +172,7 @@ class _OwnedMarkerProcess:
     creation_fingerprint: str
 
 
-def _executable_fingerprint(process: psutil.Process) -> tuple[str, str]:
+def fingerprint_executable(process: psutil.Process) -> tuple[str, str]:
     try:
         executable = process.exe()
     except (psutil.AccessDenied, psutil.NoSuchProcess, OSError) as exc:
@@ -252,85 +251,7 @@ def stop_orphan_group(pgid: int, still_ours: Callable[[], bool | None], *,
     return "unverified"
 
 
-def _metadata_for_process(process: psutil.Process) -> ProcessMetadata:
-    try:
-        arguments = process.cmdline()
-        parent_pid = process.ppid()
-        name = process.name()
-        create_time = process.create_time()
-    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
-        raise ProcessBindingError("process metadata is unavailable") from exc
-    if not math.isfinite(create_time):
-        raise ProcessBindingError("process creation time is unavailable")
-    executable, executable_fingerprint = _executable_fingerprint(process)
-    return ProcessMetadata(
-        pid=process.pid,
-        parent_pid=parent_pid,
-        name=name[:200],
-        executable=executable[:1024],
-        arguments=_redact_arguments(arguments),
-        create_time=create_time,
-        executable_fingerprint=executable_fingerprint,
-    )
-
-
-def discover_processes(
-    *,
-    pid: int | None = None,
-    query: str | None = None,
-    limit: int = 20,
-) -> tuple[ProcessMetadata, ...]:
-    """Return bounded process metadata without reading process environments."""
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
-        raise ProcessBindingError("process discovery limit is invalid")
-    if pid is not None:
-        if isinstance(pid, bool) or not isinstance(pid, int):
-            raise ProcessBindingError("process discovery PID is invalid")
-        if pid <= 1:
-            raise ProcessBindingError(
-                "protected control-plane PID cannot be discovered"
-            )
-    normalized_query = (query or "").strip().casefold()
-    if len(normalized_query) > 200:
-        raise ProcessBindingError("process discovery query is too long")
-    protected_pids = _current_control_plane_pids()
-
-    if pid is not None:
-        if pid in protected_pids:
-            raise ProcessBindingError(
-                "protected control-plane PID cannot be discovered"
-            )
-        try:
-            exact_process = psutil.Process(pid)
-        except psutil.NoSuchProcess as exc:
-            raise ProcessBindingError("bound process no longer exists") from exc
-        candidates: Sequence[psutil.Process] = (exact_process,)
-    else:
-        candidates = tuple(psutil.process_iter(["pid"]))
-    results: list[ProcessMetadata] = []
-    for process in candidates:
-        if process.pid <= 1 or process.pid in protected_pids:
-            continue
-        try:
-            metadata = _metadata_for_process(process)
-        except (ProcessBindingError, psutil.Error):
-            continue
-        searchable = " ".join(
-            (
-                metadata.name,
-                metadata.executable,
-                *metadata.arguments,
-            )
-        ).casefold()
-        if normalized_query and normalized_query not in searchable:
-            continue
-        results.append(metadata)
-        if len(results) >= limit:
-            break
-    return tuple(results)
-
-
-def _validate_bound_process(
+def validate_bound_process(
     *,
     pid: int,
     create_time: float,
@@ -365,25 +286,10 @@ def _validate_bound_process(
         raise ProcessBindingError("bound process creation time is unavailable") from exc
     if abs(observed_create_time - float(create_time)) > 0.001:
         raise ProcessBindingError("bound process creation identity changed")
-    _executable, observed_fingerprint = _executable_fingerprint(process)
+    _executable, observed_fingerprint = fingerprint_executable(process)
     if observed_fingerprint != executable_fingerprint:
         raise ProcessBindingError("bound process executable identity changed")
     return process
-
-
-def describe_bound_process(
-    *,
-    pid: int,
-    create_time: float,
-    executable_fingerprint: str,
-) -> ProcessMetadata:
-    """Return sanitized metadata for one already identity-bound signal target."""
-    process = _validate_bound_process(
-        pid=pid,
-        create_time=create_time,
-        executable_fingerprint=executable_fingerprint,
-    )
-    return _metadata_for_process(process)
 
 
 def signal_bound_process(
@@ -397,7 +303,7 @@ def signal_bound_process(
     selected = _SIGNALS.get(signal_name)
     if selected is None:
         raise ProcessBindingError("process signal is unsupported")
-    process = _validate_bound_process(
+    process = validate_bound_process(
         pid=pid,
         create_time=create_time,
         executable_fingerprint=executable_fingerprint,
@@ -608,18 +514,18 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         description: str | None = None,
         stall_after_seconds: float = DEFAULT_STALL_AFTER_SECONDS,
         max_lifetime_seconds: float = LONG_RUNNING_MAX_LIFETIME_SECONDS,
+        output_filter: Callable[[bytes], bytes] | None = None,
     ) -> ForegroundProcessResult | BackgroundProcessResult:
-        """Spawn one owned group; persist background identity before exec."""
+        """Spawn one owned group; persist background identity before exec.
+
+        ``output_filter`` rewrites a foreground group's output before its log is written or it is returned.
+        """
         spec = prepare_spawn(
             argv, cwd=cwd, cwd_fd=cwd_fd, cleanup_paths=cleanup_paths,
             error_type=ProcessOwnerError,
         )
-        if not thread_id or not turn_id:
-            raise ProcessOwnerError("owned process requires exact session and turn")
-        if timeout_seconds <= 0:
-            raise ProcessOwnerError("owned process timeout is invalid")
-        if long_running and (not background or not (description or "").strip()):
-            raise ProcessOwnerError("a long-running process is background and described")
+        check_spawn_request(thread_id=thread_id, turn_id=turn_id, timeout_seconds=timeout_seconds, background=background,
+                            long_running=long_running, description=description, error_type=ProcessOwnerError)
         if background and self._transition_callback is None:
             raise ProcessOwnerError(
                 "durable background process persistence is unavailable"
@@ -733,27 +639,18 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             )
 
         return await self._wait_foreground(
-            runtime, timeout_seconds=float(timeout_seconds),
+            runtime, timeout_seconds=float(timeout_seconds), output_filter=output_filter,
         )
 
-    def _write_foreground_log(
-        self,
-        record: ProcessRecord,
-        stdout: bytes,
-        stderr: bytes,
-    ) -> None:
-        payload = stdout + (b"\nSTDERR:\n" + stderr if stderr else b"")
-        descriptor = os.open(
-            record.log_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600,
-        )
-        with os.fdopen(descriptor, "wb") as log_file:
-            log_file.write(payload[: self.max_log_bytes])
+    def _write_foreground_log(self, record: ProcessRecord, stdout: bytes, stderr: bytes) -> None:
+        write_foreground_log(record.log_path, stdout, stderr, max_bytes=self.max_log_bytes)
 
     async def _wait_foreground(
         self,
         runtime: _RuntimeProcess,
         *,
         timeout_seconds: float,
+        output_filter: Callable[[bytes], bytes] | None = None,
     ) -> ForegroundProcessResult:
         communicate = runtime.communicate_task
         assert communicate is not None
@@ -783,6 +680,8 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
 
         stdout = self._redact_owner_marker(stdout, runtime.owner_marker)
         stderr = self._redact_owner_marker(stderr, runtime.owner_marker)
+        if output_filter is not None:
+            stdout, stderr = output_filter(stdout), output_filter(stderr)
         self._write_foreground_log(runtime.record, stdout, stderr)
         undeclared = False
         if not timed_out:

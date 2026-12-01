@@ -158,3 +158,26 @@ def test_run_profile_grants_only_its_socket_and_hides_agent_home(tmp_path, monke
     assert str(own_socket) in profile
     assert str(other_socket) not in profile
     assert f'(deny file-read* file-write* (subpath "{agent_home}"))' in profile
+
+
+def test_the_client_is_installed_private_and_removed_with_its_stack(tmp_path, monkeypatch):
+    from contextlib import ExitStack
+
+    monkeypatch.setattr(script_clients, "corsia_temp_root_for_bind", lambda thread_id: tmp_path)
+    with ExitStack() as stack:
+        folder = script_clients.install_client(stack, "owner", "command-client-")
+        client = folder / "corsia"
+        assert folder.parent == tmp_path and folder.name.startswith("command-client-")
+        assert [entry.name for entry in folder.iterdir()] == ["corsia"]
+        assert client.stat().st_mode & 0o777 == 0o700
+        assert client.read_bytes() == (Path(script_clients.__file__).resolve().parents[1] / "cli_github.py").read_bytes()
+    assert not folder.exists()
+
+
+def test_a_client_that_cant_be_installed_is_a_sandbox_error(tmp_path, monkeypatch):
+    from contextlib import ExitStack
+
+    monkeypatch.setattr(script_clients, "corsia_temp_root_for_bind", lambda thread_id: tmp_path / "missing")
+    with ExitStack() as stack, pytest.raises(script_clients.ScriptSandboxError,
+                                             match="^the corsia client couldn't be installed: FileNotFoundError"):
+        script_clients.install_client(stack, "owner", "command-client-")

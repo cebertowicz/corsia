@@ -68,5 +68,6 @@ Source: `backend/infra/host_access_schema.py`.
 | `terminal_reason` | TEXT | No | No | — | — |
 | `created_at` | TEXT | No | Yes | — | — |
 | `updated_at` | TEXT | No | Yes | — | — |
+| `saved_items` | TEXT | No | No | — | — |
 
 Indexes: `idx_host_access_leases_one_nonterminal` (root_thread_id, partial unique), `idx_host_access_leases_root_state` (root_thread_id, state), `idx_host_access_leases_state_expiry` (state, expires_at), `sqlite_autoindex_host_access_leases_1` (id, unique).

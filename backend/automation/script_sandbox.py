@@ -182,7 +182,7 @@ async def _run(
                                                github_read_socket=socket)
         return await _run_with_channel(thread_id, project_id, script, run_id, timeout_seconds,
                                        stdin, trace, None, None, None, None, view)
-    async with script_clients._authenticated_client(thread_id, view, saved_items) as (
+    async with script_clients._authenticated_client(thread_id, view, saved_items, run_id=run_id) as (
         socket_dir, tool_socket, config_dir, client_dir, item_env,
     ):
         return await _run_with_channel(thread_id, project_id, script, run_id, timeout_seconds,

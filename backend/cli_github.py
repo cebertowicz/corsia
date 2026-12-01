@@ -118,6 +118,11 @@ def item(args: list[str]) -> int:
         print(ITEM_USAGE, file=sys.stderr)
         return 2
     path = os.environ.get(GIVEN_SOCKET_ENV)
+    if not path and not (os.environ.get(SOCKET_ENV) or os.environ.get("CORSIA_SCRIPT_GITHUB_SOCKET")):
+        # Not a script run (each has one of those channels): a command, which gets the socket only when approved.
+        print("corsia item works only inside an approved host-access command that lists the item.",
+              file=sys.stderr)
+        return 1
     if not path:
         print("This script run has no saved item given to it: its approval gives none to the script, or "
               "they were withheld from this run.", file=sys.stderr)
