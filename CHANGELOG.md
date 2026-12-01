@@ -26,6 +26,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - Activity lists each approval an agent is waiting on to fill in a saved login or saved item on a site, in Your tasks. You approve or reject it there with the same choices as in the chat, and it leaves the list when you answer.
 - Activity shows email drafts waiting for you in Your tasks, where you can open and send them.
 - Activity shows instructions for tasks assigned to you.
+- An account whose last sign-in check failed no longer reads as ready or gets chosen for chats until a check passes, and an account you just signed in is checked at once.
 - An unsent chat comment or reply now comes back after a reload, a quit and relaunch, or an update restart, the same as document comment drafts; before, it was lost.
 - An update whose database steps only add tables or indexes no longer checks every table for broken links and re-reads its safety copy afterwards; on one large database that held the update for 298 seconds.
 - An update that leaves too little room for its safety copy after preparing now explains that it needs more room before CORSIA restarts.

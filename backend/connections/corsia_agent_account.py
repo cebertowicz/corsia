@@ -220,6 +220,11 @@ async def finish_signin(operation: Any, receipt: ReceiptFence | None, binary: st
     target = target_account_id or operation.account_id
     reads = operation.provider in VENDORS and (operation.duplicate_of is None or target_account_id is not None) and receipt is not None
     refresh, observed = await _refresh(operation, receipt, binary, account_id=target) if reads else ("skipped", None)
+    if reads and refresh == READY:
+        # The new login is checked at once, not on the sweep: the check's own single flight and
+        # throttle apply, and nothing here waits on it.
+        from connections.harness_usage_check import schedule_account_check
+        schedule_account_check(operation.provider, target, new_login=True)
     bind = operation.bind
     if bind is not None:
         try:
