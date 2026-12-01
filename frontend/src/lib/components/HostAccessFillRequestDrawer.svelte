@@ -20,25 +20,21 @@
 	 */
 	let {
 		request,
-		stale,
 		deciding,
 		rejectDisabled,
 		approveDisabled,
 		notice = null,
 		onApprove,
 		onReject,
-		onRetry,
 		onClose,
 	}: {
 		request: HostAccessFill;
-		stale: boolean;
 		deciding: boolean;
 		rejectDisabled: boolean;
 		approveDisabled: boolean;
 		notice?: string | null;
 		onApprove: (event: MouseEvent, durationSeconds?: FillChoice) => void;
 		onReject: (event: MouseEvent) => void;
-		onRetry: () => void;
 		onClose?: () => void;
 	} = $props();
 
@@ -64,7 +60,7 @@
 {/snippet}
 
 <div class="pending-drawer">
-	<HostAccessDrawerHead label={request.fill_kind === 'item' ? 'Use a saved item' : 'Sign in with a saved login'} title={owner(request)} status={stale ? 'Couldn’t check' : 'Needs approval'} {stale} {onClose} />
+	<HostAccessDrawerHead label={request.fill_kind === 'item' ? 'Use a saved item' : 'Sign in with a saved login'} title={owner(request)} status="Needs approval" {onClose} />
 	<div class="decision-body fill-body">
 		<p class="explainer">{request.fill_kind === 'item' ? 'CORSIA fills it in on this site for the agent. The agent never sees it.' : 'CORSIA fills in the password on this site for the agent. The agent never sees it.'}</p>
 		<section><span class="section-label">Site</span>{@render value(request.site)}</section>
@@ -90,7 +86,7 @@
 		{/if}
 	</div>
 	<footer class="decision-actions">
-		<HostAccessBlockedLine {stale} incomplete={!ready} kind="fill" rejectable={casReady(request)} {notice} {onRetry} />
+		<HostAccessBlockedLine incomplete={!ready} kind="fill" rejectable={casReady(request)} {notice} />
 		<div class="decision-buttons">
 			<span class="decision-spacer"></span>
 			<Button variant="secondary" loading={deciding} disabled={rejectDisabled} onclick={onReject}>Reject</Button>

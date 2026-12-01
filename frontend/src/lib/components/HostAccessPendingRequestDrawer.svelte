@@ -8,18 +8,15 @@
 	import type { FillChoice, HostAccessItem } from '$lib/api/hostAccess';
 	let {
 		lease,
-		stale,
 		deciding,
 		rejectDisabled,
 		approveDisabled,
 		notice = null,
 		onApprove,
 		onReject,
-		onRetry,
 		onClose,
 	}: {
 		lease: HostAccessItem;
-		stale: boolean;
 		/** Whether this lease's own decision is in flight, vs. another lease's. */
 		deciding: boolean;
 		/** Mirrors the parent decide() guard so a visibly-enabled control never silently no-ops. */
@@ -30,7 +27,6 @@
 		/** A fill approval passes the duration the person picked; nothing else does. */
 		onApprove: (event: MouseEvent, durationSeconds?: FillChoice) => void;
 		onReject: (event: MouseEvent) => void;
-		onRetry: () => void;
 		/** Done, on the sheet's own head row. */
 		onClose?: () => void;
 	} = $props();
@@ -81,12 +77,12 @@
 {/snippet}
 
 {#if lease.kind === 'script'}
-	<HostAccessScriptRequestDrawer request={lease} {stale} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {onRetry} {onClose} />
+	<HostAccessScriptRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {onClose} />
 {:else if lease.kind === 'fill'}
-	<HostAccessFillRequestDrawer request={lease} {stale} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {onRetry} {onClose} />
+	<HostAccessFillRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {onClose} />
 {:else}
 <div class="pending-drawer">
-	<HostAccessDrawerHead label="Temporary host access" title={owner(lease)} status={stale ? 'Couldn’t check' : 'Needs approval'} {stale} {onClose} />
+	<HostAccessDrawerHead label="Temporary host access" title={owner(lease)} status="Needs approval" {onClose} />
 
 	<div class="decision-body">
 		{#if !external}
@@ -172,7 +168,7 @@
 	</div>
 
 	<footer class="decision-actions">
-		<HostAccessBlockedLine {stale} incomplete={!ready} kind="lease" rejectable={casReady(lease)} {notice} {onRetry} />
+		<HostAccessBlockedLine incomplete={!ready} kind="lease" rejectable={casReady(lease)} {notice} />
 		<!-- Approve is always there, disabled when it can't be used, so Reject never moves. -->
 		<div class="decision-buttons">
 			<span class="decision-spacer"></span>

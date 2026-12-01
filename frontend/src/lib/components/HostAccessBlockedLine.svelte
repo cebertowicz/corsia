@@ -1,21 +1,15 @@
 <script lang="ts">
-	import { Button } from '$lib/components/ui';
-
 	/**
 	 * What a request drawer's footer says above its decision: the server's refusal of the last decision,
 	 * and why Approve is off. One red line each, no box. The fill, script and lease request drawers and the
 	 * active drawer all draw it from here, so its words and look live in one place.
 	 */
 	let {
-		stale = false,
 		incomplete = false,
 		kind = 'lease',
 		rejectable = true,
 		notice = null,
-		onRetry,
 	}: {
-		/** The last read failed: Retry reads again. */
-		stale?: boolean;
 		/** The request lacks what CORSIA needs to check it: no Retry, since reading again won't change it. */
 		incomplete?: boolean;
 		/** Which request this is: a script's refusal is Deny, and each kind clears in its own way. */
@@ -24,7 +18,6 @@
 		rejectable?: boolean;
 		/** The server's own line when it refused this request's last decision. */
 		notice?: string | null;
-		onRetry?: () => void;
 	} = $props();
 
 	/**
@@ -49,12 +42,7 @@
 {#if notice}
 	<p class="blocked-line decision-notice" role="alert">{notice}</p>
 {/if}
-{#if stale}
-	<div class="blocked-line" role="status">
-		<span>Couldn’t check that this request is still current, so you can’t approve it.</span>
-		{#if onRetry}<Button variant="ghost" size="sm" onclick={onRetry}>Retry</Button>{/if}
-	</div>
-{:else if incomplete}
+{#if incomplete}
 	<p class="blocked-line" role="status">{incompleteLine(kind, rejectable)}</p>
 {/if}
 
@@ -67,8 +55,4 @@
 		color: var(--red-text);
 		font-size: var(--text-footnote);
 	}
-	.blocked-line span { flex: 1; min-width: 0; }
-	/* A ghost action's text sits inside its padding and border; pull it out so the word lines up
-	   with the right edge of Approve below it. */
-	.blocked-line :global(.btn.ghost) { margin-right: calc(-1 * (var(--button-pad-x-sm) + 1px)); }
 </style>
