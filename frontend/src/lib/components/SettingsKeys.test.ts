@@ -519,7 +519,7 @@ describe('Settings › Keys', () => {
 			expect(loginRow('a1').textContent).toContain('jordan@example.com');
 			expect(loginRow('a1').textContent).toContain('All agents · Used 2 hours ago');
 			expect(loginRow('b2').textContent).toContain('All agents · Not used yet');
-			expect(host.textContent).toContain('Agents can fill these logins but never see the passwords. To add one, sign in to the site yourself in the agents’ browser.');
+			expect(host.textContent).toContain('Agents can fill in these logins but never see the passwords. To add one, sign in to the site yourself in the shared browser.');
 		});
 
 		it('offers Remove and nothing about where a login works', async () => {
@@ -532,8 +532,8 @@ describe('Settings › Keys', () => {
 		it('marks an out-of-date login on its own line and leaves the others unmarked', async () => {
 			savedLogins = [github, linear];
 			await mountLogins(2);
-			expect(loginRow('b2').querySelector('.line.stale')?.textContent).toBe('Out of date. It updates the next time you sign in there.');
-			expect(loginRow('a1').querySelector('.line.stale')).toBeNull();
+			expect(loginRow('b2').querySelector('.stale')?.textContent).toBe('Out of date. It updates the next time you sign in there.');
+			expect(loginRow('a1').querySelector('.stale')).toBeNull();
 		});
 
 		it('keeps the full site and username for hover and screen readers when they are long', async () => {
@@ -548,7 +548,7 @@ describe('Settings › Keys', () => {
 			expect(host.textContent).toContain('Loading logins…');
 			await vi.waitFor(() => expect(host.textContent).not.toContain('Loading logins…'));
 			expect(host.querySelectorAll('[data-login]')).toHaveLength(0);
-			expect(host.textContent).toContain('Agents can fill these logins');
+			expect(host.textContent).toContain('Agents can fill in these logins');
 			expect(host.textContent).not.toContain('Add login');
 		});
 
@@ -596,6 +596,42 @@ describe('Settings › Keys', () => {
 			form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
 			await vi.waitFor(() => expect(loginRow('a1').textContent).toContain('That password didn\'t match. Nothing was changed.'));
 			expect(host.querySelectorAll('[data-login]')).toHaveLength(1);
+		});
+
+		it('names each row\'s buttons by its site, so two rows are told apart', async () => {
+			savedLogins = [github, linear];
+			await mountLogins(2);
+			const name = (id: string) => loginRow(id).querySelector('button')!.getAttribute('aria-label');
+			expect(name('a1')).toBe('Remove github.com login');
+			expect(name('b2')).toBe('Remove linear.app login');
+			[...loginRow('a1').querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove')!.click();
+			flushSync();
+			expect([...loginRow('a1').querySelectorAll('form button')].map((b) => b.getAttribute('aria-label'))).toEqual(['Remove github.com login', 'Cancel removing github.com login']);
+		});
+
+		it('puts the cursor in the password field and scrolls the whole form into view when Remove opens', async () => {
+			const scroll = vi.fn();
+			Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scroll });
+			savedLogins = [github];
+			await mountLogins();
+			[...loginRow('a1').querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove')!.click();
+			flushSync();
+			expect(document.activeElement).toBe(loginRow('a1').querySelector('input[aria-label="CORSIA password"]'));
+			expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ block: 'nearest' }));
+			expect(scroll.mock.contexts[0]).toBe(loginRow('a1').querySelector('form'));
+		});
+
+		it('keeps a removed login off the list when the reload fails, and shows the error line', async () => {
+			savedLogins = [github, linear];
+			await mountLogins(2);
+			[...loginRow('a1').querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove')!.click();
+			flushSync();
+			loginsStatus = 500;
+			type(loginRow('a1').querySelector<HTMLInputElement>('input[aria-label="CORSIA password"]')!, PASSWORD);
+			loginRow('a1').querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+			await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t load your logins.'));
+			expect(host.querySelector('[data-login="a1"]')).toBeNull();
+			expect(host.querySelector('[data-login="b2"]')).not.toBeNull();
 		});
 
 		it('closes the form with Cancel and removes nothing', async () => {

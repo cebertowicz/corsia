@@ -58,6 +58,13 @@
 		return { destroy() { observer.disconnect(); } };
 	}
 
+	/** Brings the whole form (effect line, error, Remove, Cancel) on screen and puts the cursor in the password field. */
+	function showForm(node: HTMLElement) {
+		node.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
+		const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+		node.scrollIntoView?.({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
+	}
+
 	function openRemove(id: string) {
 		removing = id;
 		password = '';
@@ -88,6 +95,8 @@
 			busy = false;
 			return;
 		}
+		// The login is gone for agents now; drop it at once so a failed reload can never list it again.
+		logins = logins.filter((login) => login.id !== id);
 		removing = null;
 		try {
 			await load();
@@ -97,7 +106,7 @@
 	}
 </script>
 
-<SettingsGroup label="Logins" hint="Agents can fill these logins but never see the passwords. To add one, sign in to the site yourself in the agents’ browser.">
+<SettingsGroup label="Logins" hint="Agents can fill in these logins but never see the passwords. To add one, sign in to the site yourself in the shared browser.">
 	{#if loading}
 		<p class="note" role="status">Loading logins…</p>
 	{/if}
@@ -113,7 +122,7 @@
 			<SettingsRow name={siteName} sub={detail} ariaLabel={host}>
 				{#snippet actions()}
 					{#if removing !== login.id}
-						<Button variant="ghost" size="sm" onclick={() => openRemove(login.id)}>Remove</Button>
+						<Button variant="ghost" size="sm" ariaLabel={`Remove ${host} login`} onclick={() => openRemove(login.id)}>Remove</Button>
 					{/if}
 				{/snippet}
 			</SettingsRow>
@@ -122,10 +131,10 @@
 			{/snippet}
 			{#snippet detail()}
 				<span class="line who" use:watchWrap><span class="who-user"><span class="user" title={login.username}><span class="ustart" use:fitMiddleEllipsis={who.head}>{who.head}</span>{#if who.tail}<span class="uend">{who.tail}</span>{/if}</span><span class="sep">{' · '}</span></span><span class="rest">{`All agents · ${usedAgo(login.last_used_at)}`}</span></span>
-				{#if login.status === 'out_of_date'}<span class="line stale">Out of date. It updates the next time you sign in there.</span>{/if}
 			{/snippet}
+			{#if login.status === 'out_of_date'}<p class="note stale">Out of date. It updates the next time you sign in there.</p>{/if}
 			{#if removing === login.id && removingLogin}
-				<form class="key-form" onsubmit={(event) => submit(event, login.id)}>
+				<form class="key-form" use:showForm onsubmit={(event) => submit(event, login.id)}>
 					<Field label="CORSIA password">
 						<input type="password" aria-label="CORSIA password" autocomplete="current-password" bind:value={password} />
 					</Field>
@@ -134,8 +143,8 @@
 						<p class="note failed" role="alert">{formError}</p>
 					{/if}
 					<div class="form-actions">
-						<span class="danger-text"><Button type="submit" variant="ghost" loading={busy}>Remove</Button></span>
-						<Button variant="ghost" disabled={busy} onclick={closeRemove}>Cancel</Button>
+						<span class="danger-text"><Button type="submit" variant="ghost" loading={busy} ariaLabel={`Remove ${host} login`}>Remove</Button></span>
+						<Button variant="ghost" disabled={busy} ariaLabel={`Cancel removing ${host} login`} onclick={closeRemove}>Cancel</Button>
 					</div>
 				</form>
 			{/if}
@@ -152,7 +161,8 @@
 	/* The ghost Button carries its own horizontal padding; pull it back so the word starts where the line above it does. */
 	.retry > :global(.btn.ghost) { margin-left: calc(-1 * var(--button-pad-x-sm)); }
 	.line { display: block; }
-	.line.stale { color: var(--amber-text); margin-top: var(--space-1); white-space: normal; }
+	/* Full width under the row, outside the column beside Remove, so the one line that needs the person never wraps in a narrow column. */
+	.note.stale { color: var(--amber-text); }
 	/* One item shortened per line, in the middle, so an address keeps its domain. */
 	.site { display: flex; min-width: 0; }
 	.start { min-width: 0; overflow: hidden; white-space: nowrap; }
@@ -173,7 +183,7 @@
 	.key-form :global(.field) { border-bottom: 0; }
 	.danger-text :global(.btn.ghost), .danger-text :global(.btn.ghost:hover:not(:disabled)) { color: var(--red-text); }
 	/* The medium Button pads its text; pull Remove back so the field label, the effect line and the word start on one left edge. */
-	.danger-text > :global(.btn.ghost) { margin-left: calc(-1 * var(--space-3)); }
+	.danger-text > :global(.btn.ghost) { margin-left: calc(-1 * (var(--space-3) + var(--space-px-2))); }
 	.form-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-3); }
 	/* At the Button's touch breakpoint a whole target separates two actions with different effects. */
 	@media (max-width: 48em) {
