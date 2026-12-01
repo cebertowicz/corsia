@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { Button, Field } from '$lib/components/ui';
 	import SettingsGroup from './SettingsGroup.svelte';
 	import SettingsRow from './SettingsRow.svelte';
@@ -24,6 +24,7 @@
 	let password = $state('');
 	let formError = $state('');
 	let busy = $state(false);
+	let group: HTMLElement;
 
 	// Rows sort by site, as Chrome Password Manager's list does; no filter in this slice.
 	const sorted = $derived([...logins].sort((a, b) => siteHost(a.site).localeCompare(siteHost(b.site))));
@@ -70,10 +71,18 @@
 		formError = '';
 	}
 
+	async function focusRow(id: string | undefined) {
+		await tick();
+		const row = [...group.querySelectorAll<HTMLElement>('[data-login]')].find((el) => el.dataset.login === id);
+		(row?.querySelector<HTMLButtonElement>('button') ?? group.querySelector<HTMLElement>('h3'))?.focus();
+	}
+
 	function closeRemove() {
+		const id = removing ?? undefined;
 		removing = null;
 		password = '';
 		formError = '';
+		void focusRow(id);
 	}
 
 	async function submit(event: SubmitEvent, id: string) {
@@ -99,9 +108,13 @@
 				return;
 			}
 		}
+		// Choose the adjacent row before removing this one from the sorted list.
+		const index = sorted.findIndex((login) => login.id === id);
+		const nextId = sorted[index + 1]?.id ?? sorted[index - 1]?.id;
 		// The login is gone for agents now; drop it at once so a failed reload can never list it again.
 		logins = logins.filter((login) => login.id !== id);
 		removing = null;
+		await focusRow(nextId);
 		try {
 			await load();
 		} finally {
@@ -110,7 +123,7 @@
 	}
 </script>
 
-<SettingsGroup label="Logins" hint="Agents can fill in these logins but never see the passwords. To add one, sign in to the site yourself in the shared browser.">
+<SettingsGroup bind:el={group} headingFocusable label="Logins" hint="Agents can fill in these logins but never see the passwords. To add one, sign in to the site yourself in the shared browser.">
 	{#if loading}
 		<p class="note" role="status">Loading logins…</p>
 	{/if}
