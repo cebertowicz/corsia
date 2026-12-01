@@ -12,6 +12,19 @@ from connections.vendor_accounts import get_account
 
 
 NOT_PERMITTED = 'account_project_denied'
+LOGIN_UNVERIFIED = 'account_login_unverified'
+
+
+def check_failed_account(account, reason: str | None) -> bool:
+    """Whether this account's own login check failed for the login it holds now.
+
+    Readiness answers ``account_login_unverified`` only while a completed check failed, so the
+    move paths ask the same fact rather than a reason string alone.
+    """
+    from connections.account_evidence import current_check
+
+    return (reason == LOGIN_UNVERIFIED
+            and (check := current_check(account)) is not None and check.get('ok') is not True)
 
 
 def _decision(account, base, project, *, db) -> dict | None:
@@ -91,7 +104,9 @@ def _scan(provider, source_id, base, project, *, db) -> tuple[str | None, list[s
         source = get_account(source_id, db=db)
         from llm.account_catalog import account_model_status
 
-        if account_model_status(source, base, project_ids=[project], db=db)['status_reason'] != USAGE_LIMITED:
+        reason = account_model_status(source, base, project_ids=[project], db=db)['status_reason']
+        # A login whose own check failed has no reset to wait for either: its threads move too.
+        if reason != USAGE_LIMITED and not check_failed_account(source, reason):
             return None, []
         candidates = [identity for identity in order if identity != source_id]
     else:
@@ -108,16 +123,23 @@ def _scan(provider, source_id, base, project, *, db) -> tuple[str | None, list[s
 
 
 def movable_hold(thread_id: str, model: str, reason: str | None, *, db) -> bool:
-    """Whether a hold is the project not permitting the thread's account while rollover is on.
+    """Whether a hold is a source rollover can take over: the project's denial or a failed login.
 
     The claim may plan a move after its pause and plan guards; any other hold,
     or rollover off, keeps the input queued as before.
     """
+    if reason not in (NOT_PERMITTED, LOGIN_UNVERIFIED):
+        return False
     from infra.vendor_turn_binding import model_vendor
 
     provider = model_vendor(model, db=db)
-    return (reason == NOT_PERMITTED and provider is not None
-            and effective_policy(thread_scope(thread_id, db=db)['project_id'], provider, db=db)['rollover'])
+    if provider is None or not effective_policy(thread_scope(thread_id, db=db)['project_id'],
+                                                provider, db=db)['rollover']:
+        return False
+    if reason == NOT_PERMITTED:
+        return True
+    source_id = chosen_account_id(thread_id, provider, db=db)
+    return source_id is not None and check_failed_account(get_account(source_id, db=db), reason)
 
 
 def plan_rollover(thread_id: str, *, eligible_rows, db) -> dict | None:
@@ -167,6 +189,15 @@ def plan_rollover(thread_id: str, *, eligible_rows, db) -> dict | None:
         limit = {'resets_at': None}
         observation = {'reason': reason, 'policy_revision': effective_policy(project, provider, db=db)['revision']}
         move_reason = 'account_not_permitted'
+    elif check_failed_account(source, reason):
+        # The account's own check did not prove its login: the check's own observation and fence
+        # anchor replay, so a re-run of the same failed check cannot move the head twice.
+        from connections.account_evidence import current_check
+
+        limit = {'resets_at': None}
+        check = current_check(source)
+        observation = {'reason': reason, 'observed_at': check.get('observed_at'), 'receipt': check.get('receipt')}
+        move_reason = LOGIN_UNVERIFIED
     elif reason:
         return None
     else:

@@ -4,12 +4,14 @@
 	import { token } from '$lib/stores/auth';
 	import { theme } from '$lib/stores/theme';
 	import { drawFrame, FrameScrollShift } from '$lib/browserPane';
-	import { paneCoordinates, panePlacement } from '$lib/browserPaneGeometry';
+	import { paneCoordinates, panePlacement, watchKeyboard } from '$lib/browserPaneGeometry';
 	import { PaneAppearance } from '$lib/browserPaneAppearance';
 	import { agentColor } from '$lib/docPresence';
 	import { BrowserPaneInput, isPersonText, keyMessage, wheelPixels } from '$lib/browserPaneInput';
 	import { BrowserPaneTouch } from '$lib/browserPaneTouch';
 	import { BrowserPaneStats } from '$lib/browserPaneStats';
+	import { BrowserPaneFrames } from '$lib/browserPaneFrames';
+	import { BrowserPaneReturn } from '$lib/browserPaneReturn';
 	import { BrowserPaneClipboard, clipboardKey, clipboardReply, isPasteKey } from '$lib/browserPaneClipboard';
 	import { BrowserPaneErrors } from '$lib/browserPaneErrors.svelte';
 	import { browserTabLabel } from '$lib/browserAddress';
@@ -17,12 +19,11 @@
 	import { setBrowserPaneLabel } from '$lib/stores/artifactWorkspace';
 	import Avatar from '$lib/components/ui/Avatar.svelte';
 	import BrowserToolbar from '$lib/components/BrowserToolbar.svelte';
-	import BrowserPageStatus from '$lib/components/BrowserPageStatus.svelte';
+	import BrowserPageStatus, { type StreamEnd } from '$lib/components/BrowserPageStatus.svelte';
 	import BrowserSaveOffer from '$lib/components/BrowserSaveOffer.svelte';
+	import BrowserPasswordNotice from '$lib/components/BrowserPasswordNotice.svelte';
 	import { threads } from '$lib/stores/threads';
-	import { prefersReducedMotion } from '$lib/stores/viewport';
 	import { on } from '$lib/ws/events';
-	import { fade } from 'svelte/transition';
 	import { get } from 'svelte/store';
 	import { untrack } from 'svelte';
 
@@ -36,7 +37,9 @@
 	let keyboardOpen = $state(false);
 	let status = $state('');
 	const paneErrors = new BrowserPaneErrors();
-	let ended = $state(false);
+	let ended = $state<StreamEnd>(false);
+	let streaming = $state(false);
+	const streamEnded = $derived(ended === 'ended');
 	let announcement = $state('');
 	const agent = new BrowserAgentPresence();
 	// Kept after the mark clears, so the marker fades out where it was.
@@ -55,17 +58,22 @@
 	let width = $state(0);
 	let height = $state(0);
 	let image = $state<HTMLImageElement | null>(null);
-	let streaming = $state(false);
 	let opening = false;
 	let saveOffer: BrowserSaveOffer | undefined;
 	let fitTimer: ReturnType<typeof setTimeout> | undefined;
 	let activePointer: number | null = null;
-	let decodeGeneration = 0;
-	let decodeWarned = false;
 	let clipboard: BrowserPaneClipboard<ClipboardItem> | null = null;
 	const appearance = new PaneAppearance(() => canvas, () => socket, () => get(theme));
 	const frameScroll = new FrameScrollShift(() => redraw());
 	const stats = new BrowserPaneStats(() => socket?.bufferedAmount ?? 0);
+	const frames = new BrowserPaneFrames(stats, (next, frameWidth, frameHeight, metadata) => {
+		frameScroll.replace(metadata);
+		width = frameWidth;
+		height = frameHeight;
+		image = next;
+		redraw();
+	});
+	const paneReturn = new BrowserPaneReturn(() => streamEnded, connect);
 	const send = (message: object) => {
 		if (socket?.readyState !== WebSocket.OPEN) return;
 		if (isPersonText(message)) saveOffer?.typed();
@@ -90,6 +98,8 @@
 	}
 
 	function connect() {
+		// Until the server answers, this connection is the pane's reconnect of an ended stream.
+		let resuming = streamEnded;
 		resetInput();
 		socket?.close();
 		ended = false;
@@ -109,16 +119,23 @@
 			// A newly opened socket can beat the canvas's first layout; send again once it is laid out.
 			requestAnimationFrame(() => appearance.send());
 		};
-		next.onmessage = (event) => { if (socket === next) drawMessage(event.data); };
+		next.onmessage = (event) => {
+			if (socket !== next) return;
+			resuming = false;
+			paneReturn.heard();
+			drawMessage(event.data);
+		};
 		next.onclose = () => {
 			if (socket !== next) return;
-			// Input and navigation travel only over this connection, so an ended one leaves the pane offering a reconnect.
-			if (streaming) {
+			// Input and navigation travel only over this connection, so an ended one, or a reconnect closed before the server answered, leaves the pane offering a reconnect.
+			const dropped = streaming;
+			if (dropped || resuming) {
 				status = 'Browser stream ended';
-				ended = true;
+				ended = 'ended';
 			}
 			streaming = false;
 			resetInput();
+			if (dropped) paneReturn.closed();
 		};
 	}
 
@@ -187,33 +204,13 @@
 			if (message.state === 'no_browser_yet') status = 'No browser yet';
 			else if (message.state === 'error') {
 				status = `Browser stream unavailable: ${message.reason ?? 'unknown error'}`;
-				ended = true;
+				ended = 'failed';
 			}
 			return;
 		}
 		if (message.type !== 'frame' || !message.metadata || typeof message.data !== 'string') return;
 		pageConfirmed();
-		const metadata = message.metadata as Record<string, unknown>;
-		if (typeof metadata.deviceWidth !== 'number' || typeof metadata.deviceHeight !== 'number') return;
-		const frameWidth = metadata.deviceWidth;
-		const frameHeight = metadata.deviceHeight;
-		const generation = ++decodeGeneration;
-		const painted = stats.arrived(message);
-		const next = new Image();
-		next.src = `data:image/jpeg;base64,${message.data}`;
-		void next.decode().then(() => {
-			if (generation !== decodeGeneration) return painted(false);
-			frameScroll.replace(metadata);
-			width = frameWidth;
-			height = frameHeight;
-			image = next;
-			redraw();
-			painted(true);
-		}, (error) => {
-			// An undecodable frame keeps the last good picture; a drawing failure is not caught here.
-			if (!decodeWarned) console.warn('Browser pane could not decode a frame', error);
-			decodeWarned = true;
-		});
+		frames.decode({ ...message, metadata: message.metadata as Record<string, unknown>, data: message.data });
 	}
 
 	// The marker maps the field's page pixels with the same placement as drawing and input.
@@ -296,6 +293,8 @@
 			return;
 		}
 		opening = true;
+		// The last frame stays dimmed, but the person's own open replaces the ended stream's Reconnect.
+		if (ended) ended = 'replaced';
 		status = 'Opening';
 		try {
 			await openBrowserUrl(threadId, targetUrl);
@@ -346,18 +345,20 @@
 
 	$effect(() => {
 		if (!browser || !streamThreadId) return;
-		const viewport = window.visualViewport;
-		const updateKeyboard = () => { keyboardOpen = !!viewport && window.innerHeight - viewport.height > 160; };
-		updateKeyboard();
-		viewport?.addEventListener('resize', updateKeyboard);
+		const unwatchKeyboard = watchKeyboard(open => { keyboardOpen = open; });
 		untrack(connect);
+		const unlisten = paneReturn.listen();
 		const unsubscribe = on('browser_opened', (data: { thread_id?: string }) => {
 			if (data?.thread_id === threadId && !streaming && !opening && (!socket || socket.readyState === WebSocket.CLOSED)) connect();
 		});
 		return () => {
 			unsubscribe();
-			viewport?.removeEventListener('resize', updateKeyboard);
+			unlisten();
+			unwatchKeyboard();
+			// The torn-down pane has no stream, so its connection's close, reported afterwards, neither ends nor reconnects one.
 			socket?.close();
+			socket = null;
+			resetInput();
 		};
 	});
 </script>
@@ -376,7 +377,7 @@
 		<textarea bind:this={keyTarget} class="pane-keys" aria-label="Type into the shared browser" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown={event => sendKey(event, true)} onkeyup={event => sendKey(event, true)} onpaste={pastePage} oninput={() => { keyTarget.value = ''; }}></textarea>
 		<canvas bind:this={canvas} tabindex="-1" aria-label="Shared browser" onfocus={() => { if (!touchFocus) keyTarget.focus({ preventScroll: true }); }} onpointerdown={sendMouse} onpointerup={sendMouse} onpointercancel={sendMouse} onpointermove={sendMouse} oncontextmenu={event => event.preventDefault()} onwheel={sendWheel} onkeydown={event => sendKey(event)} onkeyup={event => sendKey(event)}></canvas>
 		<BrowserPageStatus status={pageStatus} {streaming} {ended} onreconnect={connect} onretry={() => void go()} onundo={paneErrors.canUndoCut ? () => { socket?.send(JSON.stringify({ type: 'clipboard_undo' })); paneErrors.resetUndo(); } : undefined} />
-		{#if passwordNotice}<div class="password-notice" class:top={keyboardOpen} role="status" transition:fade={{ duration: $prefersReducedMotion ? 0 : 160 }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3M6 11h12v10H6z" /></svg>Enter your password to continue</div>{/if}
+		{#if passwordNotice}<BrowserPasswordNotice top={keyboardOpen} />{/if}
 		<BrowserSaveOffer bind:this={saveOffer} {threadId} {passwordPage} onrestorefocus={() => canvas.focus()} />
 	</div>
 </div>
@@ -390,9 +391,6 @@
 	.agent-field-marker.above { transform: translate(-100%, -100%); }
 	.agent-field-marker.shown { opacity: 1; visibility: visible; transition: opacity 160ms ease; }
 	.agent-field-marker :global(.avatar) { box-shadow: 0 0 0 2px var(--bg-primary); }
-	.password-notice { position: absolute; z-index: 1; bottom: 16px; left: var(--space-4); right: var(--space-4); margin-inline: auto; display: flex; gap: 8px; width: fit-content; max-width: calc(100% - var(--space-7)); box-sizing: border-box; min-height: 44px; align-items: center; padding: var(--space-2) var(--space-4); overflow-wrap: anywhere; border: 1px solid color-mix(in srgb, var(--border) 72%, transparent); border-radius: var(--radius-pill); background: var(--glass-regular-thick); box-shadow: var(--glass-elevation-1), var(--glass-rim); backdrop-filter: var(--glass-blur); }
-	.password-notice.top { top: 10px; bottom: auto; }
-	.password-notice svg { flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; }
 	.pane-keys { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; pointer-events: none; color: transparent; caret-color: transparent; }
 	canvas { flex: 1; min-height: 0; width: 100%; outline: none; touch-action: none; transition: opacity 160ms ease; }
 	.browser-page.ended canvas { opacity: 0.4; }

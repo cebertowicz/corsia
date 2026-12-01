@@ -20,3 +20,12 @@ export function paneAppearance(canvas: HTMLCanvasElement, scheme: string) {
 	const touch = window.matchMedia?.('(pointer: coarse)').matches === true;
 	return { type: 'appearance', width: Math.round(bounds.width), height: Math.round(bounds.height), scale: devicePixelRatio, scheme, ...(touch ? { touch: true } : {}) };
 }
+
+/** Reports whether an on-screen keyboard covers the bottom of the window, now and on each viewport resize; returns the stop. */
+export function watchKeyboard(onchange: (open: boolean) => void) {
+	const viewport = window.visualViewport;
+	const update = () => onchange(!!viewport && window.innerHeight - viewport.height > 160);
+	update();
+	viewport?.addEventListener('resize', update);
+	return () => viewport?.removeEventListener('resize', update);
+}
