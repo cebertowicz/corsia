@@ -228,11 +228,15 @@ export function remaining(lease: HostAccessTimed, nowMs: number): string {
 	return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
-/** The longest run without spaces that wraps whole; a longer one may also break before a dot and after an at-sign. */
-const WHOLE_RUN = 32;
+/**
+ * The longest run without spaces that wraps whole; a longer one may also break before a dot and after an at-sign.
+ * Measured 2026-12-01: the narrowest column the rule serves is an ended ask's heading, 280 px at a 320 px viewport in
+ * 20px bold system UI text, and a domain or address averages about 10.7 px per character there, so 26 characters fit on one line.
+ */
+const WHOLE_RUN = 26;
 
 /**
- * A title's pieces, to break between. Only inside a run with no spaces longer than 32 characters: before each dot and
+ * A title's pieces, to break between. Only inside a run with no spaces longer than 26 characters: before each dot and
  * after each at-sign, so a line that starts with a dot shows the address goes on. Shorter runs wrap whole.
  */
 export function titleBreaks(title: string): string[] {

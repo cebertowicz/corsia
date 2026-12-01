@@ -94,7 +94,7 @@ describe('a fill approval in Activity', () => {
 		expect(titleOf('Where should decision state live?').classList.contains('one')).toBe(true);
 	});
 
-	it('lets a run over 32 characters in an approval title break only before a dot or after an at-sign, and leaves other titles whole', async () => {
+	it('lets a run over 26 characters in an approval title break only before a dot or after an at-sign, and leaves other titles whole', async () => {
 		const long = activityFillApproval({ id: 'fill-long', domain: 'international-trade-association-example.org', username: 'accounts.payable.regional.office@international-trade-association-example.org' });
 		served = [
 			activityItem({ key: 'decision:d1', kind: 'decision', external_id: 'decision-1', title: 'Ship the saved-login change this week?', detail: decisionDetail({ other_enabled: false }) }),
