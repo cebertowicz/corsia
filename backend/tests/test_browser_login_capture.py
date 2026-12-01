@@ -96,6 +96,10 @@ class FakeCdp:
         self.contexts: dict[int, str] = {}
         self.socket = FakeSocket()
         self.sent = 0
+        # Every frame runs in the page's own process: auto-attach reports no frame of another site.
+        self.attached: list[dict] = []
+        self.session_id: str | None = None
+        self.parents: dict[int, int] = {}
 
     async def __aenter__(self) -> FakeCdp:
         return self
@@ -120,6 +124,8 @@ class FakeCdp:
             await asyncio.Future()
         if method == "Page.enable":
             page.watchers.append(self.socket.queue)
+            return {}
+        if method == "Target.setAutoAttach":
             return {}
         if method == "Page.getFrameTree":
             (top, origin), *children = page.frames
@@ -562,6 +568,40 @@ def test_rule6_a_probe_of_another_registrable_domain_drops_the_offer(holder, hos
     capture._state(THREAD).pending = capture._Pending(KEY, "example.com")
     capture.step_decided(THREAD, probe(host=host, visible=frozenset({7})), None, None)
     assert holder.calls == ([("drop_offer", KEY)] if dropped else [])
+
+
+@pytest.mark.parametrize(("host", "dropped"), [
+    ("login.example.com", False), ("www.example.net", False), ("other.example.org", True)])
+def test_rule6_a_frame_sign_in_keeps_its_offer_on_its_own_or_the_embedding_pages_site(holder, host, dropped):
+    """The field was in an example.com frame on an example.net page: landing on either site keeps the offer."""
+    capture._state(THREAD).pending = capture._Pending(KEY, "example.com", frozenset({"example.com", "example.net"}))
+    capture.step_decided(THREAD, probe(host=host, visible=frozenset({7})), None, None)
+    assert holder.calls == ([("drop_offer", KEY)] if dropped else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("landed", "settled"), [
+    ("shop.example.net", "confirm_offer"), ("id.example.com", "confirm_offer"), ("other.example.org", "drop_offer")])
+async def test_a_login_in_a_frame_is_offered_under_the_frames_origin_and_kept_while_it_lands(
+        monkeypatch, holder, landed, settled):
+    use_page(monkeypatch, FakePage(frames=(("top", "https://shop.example.net"), ("idp", SITE)),
+                                   fields={7: ("idp", MARKER, "person")}))
+    step = browser_steps.PasswordStep("doc-1", "shop.example.net", "ws://page", session="session-1",
+                                      nodes=frozenset({7}))
+    monkeypatch.setitem(lifecycle._steps, THREAD, step)
+    real_call = FakeCdp.call
+
+    async def probed_mid_read(self, method, **params):
+        # A probe of the embedding page arrives while the read is in flight: it must not drop the frame's login.
+        if method == "DOM.resolveNode":
+            capture.step_decided(THREAD, probe(visit="doc-1", host="shop.example.net", visible=frozenset({7})), None, None)
+        return await real_call(self, method, **params)
+
+    monkeypatch.setattr(FakeCdp, "call", probed_mid_read)
+    await settled_submit(THREAD, KEY, "ws://page")
+    assert holder.calls == [("offer_login", KEY, SITE, "person", MARKER)]
+    capture.step_decided(THREAD, probe(host=landed), "settle", None)
+    assert holder.calls[1:] == [(settled, KEY)]
 
 
 # Rule 7 -----------------------------------------------------------------------------------------------------

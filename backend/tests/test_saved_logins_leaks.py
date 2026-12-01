@@ -325,3 +325,72 @@ def test_only_the_allowlisted_modules_name_a_password_reader():
         "joins READER_ALLOWLIST on purpose, in its own reviewed change."
     )
     assert "infra/saved_logins.py" in _modules_naming_a_reader()
+
+
+class FramePage:
+    """A page whose sign-in field (node 9) is in one frame of another site, reached through its own session "S1".
+
+    `typed` is what the field holds; `fail` names a CDP method the frame's session refuses. Every call's
+    parameters are kept, so a test can check none of them carried the typed value back out.
+    """
+
+    ORIGIN = "https://id.example.com"
+
+    def __init__(self, typed: str, fail: str | None = None) -> None:
+        self.typed, self.fail = typed, fail
+        self.attached: list[dict] = []
+        self.session_id: str | None = None
+        self.parents: dict[int, int] = {}
+        self.calls: list[str] = []
+
+    def session_parents(self, _session_id):
+        return {}
+
+    async def call(self, method, **params):
+        return await self.call_in(None, method, **params)
+
+    async def call_in(self, session, method, **params):
+        from host_access.browser_session_state import BrowserSessionError
+
+        self.calls.append(f"{session} {method} {params!r}")
+        if session is not None and method == self.fail:
+            raise BrowserSessionError("This page couldn't be checked")
+        if method == "Target.setAutoAttach":
+            if session is None and not self.attached:
+                self.attached.append({"sessionId": "S1", "parentSessionId": None,
+                                      "targetInfo": {"type": "iframe", "targetId": "T1"}})
+            return {}
+        if method == "DOM.getFrameOwner":
+            return {"backendNodeId": 5}
+        if method == "DOM.getBoxModel":
+            return {"model": {"border": [0, 0, 40, 0, 40, 10, 0, 10]}}
+        if method == "Page.getFrameTree":
+            frame = ({"id": "T1", "loaderId": "L1", "securityOrigin": self.ORIGIN} if session else
+                     {"id": "top", "loaderId": "L0", "securityOrigin": "https://shop.example.net"})
+            return {"frameTree": {"frame": frame}}
+        if method == "Page.createIsolatedWorld":
+            return {"executionContextId": 7 if session else 3}
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "field"}} if session else {}
+        if method == "Runtime.callFunctionOn" and "executionContextId" in params:
+            return {"result": {"value": "typed"}}  # a fill typing into the frame's kept field
+        if method == "Runtime.callFunctionOn":
+            return {"result": {"value": [self.typed, "me@example.com"] if session else None}}
+        raise AssertionError(method)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [None, "Runtime.callFunctionOn", "DOM.resolveNode", "Page.getFrameTree"])
+async def test_a_login_read_from_a_frame_of_another_site_reaches_only_its_caller(caplog, fail):
+    """Capture's frame path: the typed value is returned to capture and is in no log, call or error."""
+    from host_access import browser_cdp_frames, browser_login_capture_cdp as reads
+
+    password, marker = _sentinel()
+    page = FramePage(password, fail)
+    key = browser_cdp_frames.node_key(browser_cdp_frames.document_key(5, "L1"), 9)
+    with caplog.at_level(logging.DEBUG):
+        read = await reads.read_login(page, frozenset({key}), [("top", "https://shop.example.net")],
+                                      "corsia-login-capture", lambda origin: origin.startswith("https"))
+    assert read == ((FramePage.ORIGIN, "me@example.com", password) if fail is None else None)
+    for text in (caplog.text, *page.calls):
+        assert password not in text and marker not in text

@@ -3,8 +3,9 @@ the field it goes in, and the server fills it.
 
 The agent never sees a password, an item's value, its length or a login id. Which logins it may use, and the
 fill itself, are the fill executors' (host_access.browser_login_fill, host_access.browser_item_fill), read on the
-server from the calling thread. Here are only the argument checks, which never clamp, the current page's
-address, which only chooses the usernames a no-match lists, and the names and labels of the items it may ask for.
+server from the calling thread. Here are only the argument checks, which never clamp, the site whose usernames a
+no-match lists (the origin of the frame holding the page's sign-in field, else the page's address), and the names
+and labels of the items it may ask for.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from typing import Any, TypeGuard
 
 from websockets.exceptions import WebSocketException
 
-from host_access import browser_cdp, browser_item_fill, browser_login_fill
+from host_access import browser_cdp, browser_item_fill, browser_login_fill, browser_login_page
 from host_access.browser_session_state import BrowserSessionError
 import infra.saved_items as saved_items  # mypy resolves a new submodule only this way
 
@@ -77,7 +78,8 @@ async def _on_page(thread_id: str) -> str:
 
 
 async def _page_url(thread_id: str) -> str | None:
-    """The thread's current page address, without opening a browser that isn't open.
+    """The address whose saved logins a no-match lists, without opening a browser that isn't open: the origin of the
+    frame holding the page's sign-in field (browser_login_page.listing_origin), else the page's own address.
 
     Read from the page target, not through an agent command: an agent command on a page showing a password field
     would open the person's sign-in step and be refused, and this read only chooses which usernames to list.
@@ -89,8 +91,11 @@ async def _page_url(thread_id: str) -> str | None:
         return None
     try:
         async with browser_cdp.CdpClient(await owner.page_endpoint(thread_id)) as cdp:
-            info: Any = (await asyncio.wait_for(
-                cdp.call("Target.getTargetInfo"), browser_cdp.BROWSER_CALL_TIMEOUT)).get("targetInfo")
+            async with asyncio.timeout(browser_cdp.BROWSER_CALL_TIMEOUT):
+                listed = await browser_login_page.listing_origin(cdp)
+                if listed != browser_login_page.PAGE_ADDRESS:
+                    return listed
+                info: Any = (await cdp.call("Target.getTargetInfo")).get("targetInfo")
     except (BrowserSessionError, ProcessOwnerError, OSError, WebSocketException, TimeoutError):
         # The page closed or its browser went away mid-read: the list is left out, as with no browser.
         return None

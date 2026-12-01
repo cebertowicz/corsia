@@ -1,8 +1,10 @@
 """CDP helpers for the saved-login capture's isolated page reads."""
 from __future__ import annotations
 
-from host_access import browser_cdp_frames
-from host_access.browser_cdp import CdpClient, protocol_int
+from typing import Callable
+
+from host_access import browser_cdp_frames, browser_login_frames
+from host_access.browser_cdp import CdpClient, border_rect, protocol_int
 from host_access.browser_session_state import BrowserSessionError
 
 
@@ -34,7 +36,7 @@ READ_ACCOUNT = """(() => {
 })()"""
 
 
-async def frame_tree(cdp: CdpClient) -> tuple[str, list[tuple[str, str]]]:
+async def frame_tree(cdp: browser_cdp_frames.Session) -> tuple[str, list[tuple[str, str]]]:
     """The main document's loader and reachable frame ids with their security origins."""
     tree = (await cdp.call("Page.getFrameTree")).get("frameTree") or {}
     loader = (tree.get("frame") or {}).get("loaderId")
@@ -49,7 +51,89 @@ async def frame_tree(cdp: CdpClient) -> tuple[str, list[tuple[str, str]]]:
     return (loader if isinstance(loader, str) else ""), frames
 
 
-async def world(cdp: CdpClient, frame_id: str, name: str) -> int | None:
+Secure = Callable[[str], bool]
+
+
+async def read_login(cdp: CdpClient, nodes: frozenset[int], frames: list[tuple[str, str]], name: str,
+                     secure: Secure) -> tuple[str, str, str] | None:
+    """(site, username, typed) from the step's visible fields, in the top document or any frame inside it.
+
+    A field in a frame of another site is read through that frame's own session, and only while every frame element
+    above it shows; the site is the security origin of the frame holding the field, never the page's. A frame that
+    isn't https (`secure`) is skipped. Two filled fields holding different values (a change-password form) make no
+    offer.
+    """
+    sessions: dict[int | None, tuple[browser_cdp_frames.Session, list[tuple[str, str]]] | None] = {None: (cdp, frames)}
+    worlds: dict[tuple[int | None, str], int | None] = {}
+    found: list[tuple[str, str, str]] = []
+    for key in sorted(nodes):
+        document, node = browser_cdp_frames.split_key(key)
+        if document not in sessions:
+            sessions.update(await _frame_documents(cdp))
+            sessions.setdefault(document, None)  # a document no longer in the page: its frame navigated
+        if (reach := sessions.get(document)) is None:
+            continue
+        session, candidates = reach
+        rect = await border_rect(session, backendNodeId=node)
+        if rect is None or rect["width"] <= 0 or rect["height"] <= 0:
+            continue
+        for frame_id, origin in candidates:
+            if not secure(origin):
+                continue
+            if (document, frame_id) not in worlds:
+                worlds[document, frame_id] = await world(session, frame_id, name)
+            read = await call_on(session, node, worlds[document, frame_id], READ_LOGIN)
+            if read is not None:
+                if read[0]:
+                    found.append((origin, read[1], read[0]))
+                break
+    if len({entry[2] for entry in found}) != 1:
+        return None
+    return found[0]
+
+
+async def read_account(cdp: CdpClient, frames: list[tuple[str, str]], name: str,
+                       secure: Secure) -> tuple[str, str] | None:
+    """(site, username) the person filled in on a page with no password step, from the first frame holding one:
+    the page's own frames first, then each showing frame of another site through its own session."""
+    if (account := await _account_in(cdp, frames, name, secure)) is not None:
+        return account
+    for reach in (await _frame_documents(cdp)).values():
+        if reach is not None and (account := await _account_in(*reach, name, secure)) is not None:
+            return account
+    return None
+
+
+async def _account_in(session: browser_cdp_frames.Session, frames: list[tuple[str, str]], name: str,
+                      secure: Secure) -> tuple[str, str] | None:
+    for frame_id, origin in frames:
+        if not secure(origin) or (context := await world(session, frame_id, name)) is None:
+            continue
+        try:
+            outcome = await session.call("Runtime.evaluate", expression=READ_ACCOUNT, contextId=context,
+                                         returnByValue=True, silent=True)
+        except BrowserSessionError:
+            continue
+        value = (outcome.get("result") or {}).get("value") if "exceptionDetails" not in outcome else None
+        if isinstance(value, str) and value:
+            return origin, value
+    return None
+
+
+async def _frame_documents(cdp: CdpClient) -> dict[int | None, tuple[browser_cdp_frames.Session,
+                                                                     list[tuple[str, str]]] | None]:
+    """Each out-of-process document by the probe's key, with its session and frames; None when it doesn't show."""
+    found: dict[int | None, tuple[browser_cdp_frames.Session, list[tuple[str, str]]] | None] = {}
+    try:
+        for document, (session, shown) in (await browser_login_frames.documents(cdp)).items():
+            if document is not None:
+                found[document] = (session, (await frame_tree(session))[1]) if shown else None
+    except BrowserSessionError:
+        pass  # the frames couldn't be checked: those not read yet are skipped
+    return found
+
+
+async def world(cdp: browser_cdp_frames.Session, frame_id: str, name: str) -> int | None:
     """A fresh isolated world in the frame, or None if this target cannot reach it."""
     try:
         result = await cdp.call("Page.createIsolatedWorld", frameId=frame_id, worldName=name, grantUniveralAccess=False)
@@ -58,7 +142,7 @@ async def world(cdp: CdpClient, frame_id: str, name: str) -> int | None:
         return None
 
 
-async def call_on(cdp: CdpClient, node: int, context: int | None, declaration: str) -> tuple[str, str] | None:
+async def call_on(cdp: browser_cdp_frames.Session, node: int, context: int | None, declaration: str) -> tuple[str, str] | None:
     """Read the node in its isolated world; None if it is not in that document."""
     if context is None:
         return None

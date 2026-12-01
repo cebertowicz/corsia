@@ -97,3 +97,28 @@ def test_the_password_appears_in_no_fill_request_grant_response_event_log_or_err
     for text in (logged, "".join(emitted), *texts, *(_exception_text(error) for error in errors)):
         assert password not in text
         assert marker not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [None, "Runtime.callFunctionOn"])
+async def test_a_fill_into_a_frame_of_another_site_leaves_the_password_in_no_log_or_error(caplog, fail):
+    """The fill's frame path: the value crosses only in the call that types it, in the frame's own session."""
+    from host_access import browser_login_page as page
+    from host_access.browser_cdp_frames import FrameSession
+    from host_access.browser_session_state import BrowserSessionError
+    from test_saved_logins_leaks import FramePage
+
+    password, marker = _sentinel()
+    frames = FramePage("", fail)
+    form = page.SignInForm(7, False, FrameSession(frames, "S1"))
+    errors: list[BaseException] = []
+    with caplog.at_level(logging.DEBUG):
+        try:
+            await page.type_values(frames, form, "me@example.com", password)
+        except BrowserSessionError as error:
+            errors.append(error)
+    assert bool(errors) is (fail is not None)
+    typed_in = [call for call in frames.calls if password in call]
+    assert len(typed_in) == 1 and typed_in[0].startswith("S1 Runtime.callFunctionOn")
+    for text in (caplog.text, repr(form), *(_exception_text(error) for error in errors)):
+        assert password not in text and marker not in text
