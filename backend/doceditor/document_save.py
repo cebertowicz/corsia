@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core.skill_validation import is_skill_file
-from core.workspace_context_sources import is_read_only_context_path
+from core.system_projection import is_system_projection_path
 from doceditor.comment_actions import DocumentWriter
 from doceditor.document_save_errors import DocumentSaveError, FileChangedOutside
 from doceditor.document_scope import (
@@ -171,10 +171,9 @@ def _validate_document_write(body: DocumentSave, user_id: str, *, moved_notice: 
             moved = moved_save_message(path, db=db) if moved_notice and path_write_allowed(path.resolve(strict=False), bases) else None
             from doceditor.document_save_errors import MISSING_DOCUMENT_MESSAGE
             raise DocumentSaveError("moved" if moved else "no_such_file", moved or MISSING_DOCUMENT_MESSAGE) from exc
-        # Workspace context and System projection files are injected into every prompt.
-        # They remain read-only through the document API so this endpoint
-        # cannot become a system-prompt-injection vector.
-        if is_read_only_context_path(resolved, config.WORKSPACE, db=db):
+        # The System projection is generated from the shipped System text, so it is never a
+        # document anyone saves. Workspace context files follow their owner like any document.
+        if is_system_projection_path(resolved, config.WORKSPACE):
             raise DocumentSaveError(
                 "context_read_only", "Context file is read-only via the doc API"
             )
