@@ -43,10 +43,15 @@ def _bind_model_account(thread_id, model, *, account_id, actor_thread_id, defer_
                                     reason=_move_reason(existing['account_id'], provider, project, db=db),
                                     defer_receipt=defer_receipt, db=db)
                 return destination
-    if account_id is not None and existing is not None and existing['pending_account_id'] is None \
-            and str(existing['account_id']) != account_id:
-        # An explicit choice for a thread already bound elsewhere moves it through the one mover, which
-        # refuses a thread with a running turn or an in-flight write as account_change_requires_idle.
+    if actor_thread_id and account_id is not None and existing is not None \
+            and existing['pending_account_id'] is None and str(existing['account_id']) != account_id:
+        # An agent's explicit choice for a thread already bound elsewhere moves it through the one mover, which
+        # refuses a thread with a running turn or an in-flight write as account_change_requires_idle. The mover
+        # admits only the target chat's project, so the acting agent's project is admitted here too.
+        from connections.account_policy import admit_account, thread_project_scopes
+
+        admit_account(provider, account_id, thread_project_scopes(thread_id, actor_thread_id, db=db),
+                      execution=False, db=db)
         context = db.execute("SELECT user_id,runtime_context_epoch FROM threads WHERE id=?", (thread_id,)).fetchone()
         if context is not None:
             rebind_idle_account(thread_id, account_id, expected_runtime_epoch=context['runtime_context_epoch'],

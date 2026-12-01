@@ -2,8 +2,9 @@
 import pytest
 
 from connections.account_policy import AccountAdmissionError, thread_binding
+from connections.account_selection import bind_model_account
 from infra.model_switches import request_switch
-from vendor_account_fixtures import _accept, _configured, accounts  # noqa: F401
+from vendor_account_fixtures import _accept, _configured, accounts, set_legacy_policy  # noqa: F401
 
 
 def _choose(db, account_id):
@@ -63,6 +64,21 @@ def test_an_account_the_project_does_not_permit_is_refused(accounts, monkeypatch
     outside = accounts[1]  # the Default is not in the project's allowlist
     with pytest.raises(AccountAdmissionError):
         _choose(db, outside['id'])
+    assert (_bound(db), _moves(db)) == (first['id'], 0)
+
+
+def test_an_account_the_acting_agents_project_turns_off_is_refused(accounts, monkeypatch):
+    db, first, second, _events = _configured(accounts, monkeypatch, enabled=False)
+    set_legacy_policy('actor-project', 'codex', allowlist=[first['id']], default_account_id=first['id'], db=db)
+    with pytest.raises(AccountAdmissionError, match='account_project_denied'):
+        _choose(db, second['id'])
+    assert (_bound(db), _moves(db)) == (first['id'], 0)
+
+
+def test_a_choice_with_no_acting_agent_does_not_move_a_bound_chat(accounts, monkeypatch):
+    db, first, second, _events = _configured(accounts, monkeypatch, enabled=False)
+    with pytest.raises(AccountAdmissionError):
+        bind_model_account('destination', 'codex/test', account_id=second['id'], db=db)
     assert (_bound(db), _moves(db)) == (first['id'], 0)
 
 
