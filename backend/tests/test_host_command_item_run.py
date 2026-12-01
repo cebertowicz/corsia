@@ -6,9 +6,11 @@ The command runs under a real process owner, without its sandbox envelope; the l
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
+import shlex
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -133,6 +135,51 @@ async def test_the_values_written_forms_are_hidden_in_both_streams(run):
     for stream in (owned.stdout.decode(), owned.stderr.decode(), owned.record.log_path.read_text()):
         for form in (odd, quote(odd, safe=""), json.dumps(odd)):
             assert form not in stream
+
+
+#: The program at the end of the input form: it reads the value from its input, then reads the argument list of
+#: every process it can see in the command (the shell that runs it and all of that shell's descendants). It prints
+#: counts and a digest, then the value itself, which CORSIA must blank.
+_INPUT_PROBE = """
+import hashlib, sys
+import psutil
+
+value = sys.stdin.read()
+shell = psutil.Process().parent()
+argvs = []
+for process in [shell, *shell.children(recursive=True)]:
+    try:
+        argvs.append(process.cmdline())
+    except (psutil.NoSuchProcess, psutil.ZombieProcess):
+        pass
+print("digest", hashlib.sha256(value.encode()).hexdigest())
+bare = value.removesuffix("\\n")
+print("read", len(argvs), "with-value", sum(any(bare in word for word in argv) for argv in argvs),
+      "shell-runs-the-command", any("corsia item" in word for word in argvs[0]))
+print("value:" + value)
+"""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form", ["'%s'", "'%s\\n'"])
+async def test_the_input_form_gives_the_value_on_input_and_in_no_argument_list(run, form):
+    # What the probe can't see, it can't see by construction: the substitution's client exits before printf runs,
+    # and its argument list is ``corsia item NAME``; printf is bash's builtin in a forked copy of the shell,
+    # which keeps the shell's own argument list (the command text) and runs no program.
+    probe = run.out / "probe.py"
+    probe.write_text(_INPUT_PROBE)
+    program = f"{shlex.quote(sys.executable)} -I {shlex.quote(str(probe))}"
+    owned, _started = await run.spawn(f"printf {form} {_USE} | {program}")
+    assert owned.returncode == 0, owned.stderr
+    expected = VALUE + ("\n" if "\\n" in form else "")
+    lines = owned.stdout.decode().splitlines()
+    assert lines[0] == "digest " + hashlib.sha256(expected.encode()).hexdigest()
+    read, with_value, shell_line = lines[1].split()[1], lines[1].split()[3], lines[1].split()[5]
+    assert int(read) >= 2 and with_value == "0" and shell_line == "True"
+    # The value the program prints back is blanked, as in any other output.
+    assert lines[2].startswith("value:") and VALUE.encode() not in owned.stdout
+    assert VALUE.encode() not in owned.record.log_path.read_bytes()
+    assert [tuple(row) for row in _audit_rows()] == [(NAME, "command", OWNER, "filled", None)]
 
 
 @pytest.mark.asyncio

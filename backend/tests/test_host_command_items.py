@@ -299,7 +299,10 @@ def test_both_reviewers_refuse_a_value_printed_saved_or_reshaped_and_name_the_fi
         assert "prints, saves, logs, pipes or reshapes the value" in policy
         for example in ("echo", "tee", "base64", "xxd"):
             assert example in policy
-        assert 'Its reason says to pass "$(corsia item NAME)" straight to the program\'s argument.' in policy
+        assert "into the program's input as exactly printf '%s' \"$(corsia item NAME)\" | PROGRAM" in policy
+        assert "so the value never enters any process's argument list" in policy
+        assert ('Its reason says to pass "$(corsia item NAME)" straight to the program\'s argument, '
+                "or through that one printf pipe.") in policy
 
 
 # --- The gate -----------------------------------------------------------------------------------------------
@@ -348,8 +351,10 @@ _S1 = ("Saved items reach only host-access commands. Ask for host access with bi
 _S2 = ("A command that uses a saved item runs only in the foreground, so CORSIA can hide the value in its output. "
        "Run it again without background or long_running.")
 _S3 = ('Write a saved item exactly as "$(corsia item NAME)", in its own double quotes with nothing else inside '
-       'them, for example --token "$(corsia item NAME)" or --password="$(corsia item NAME)". Any other use of '
-       "corsia item is refused.")
+       'them, for example --token "$(corsia item NAME)" or --password="$(corsia item NAME)". To give it to a '
+       "program's input instead, write exactly printf '%s' \"$(corsia item NAME)\" | PROGRAM, with the bare "
+       "printf first and the pipe straight into the program; then the value never enters any process's argument "
+       "list. Any other use of corsia item, or of printf with one, is refused.")
 _TO_FILE = ("A command that uses a saved item can't write its output to a file; CORSIA hides the value only in "
             "what it returns to you. Drop the redirect.")
 _QUOTED = '"$' + '(corsia item ' + NAME + ')"'
@@ -414,13 +419,14 @@ async def test_a_listed_item_goes_to_review_with_its_name_visible(gate):
     assert "$" + "(corsia item billing-key)" in review["redacted_descriptor"]["command"]["tokens"]
 
 
-# The guard holds the exact quoted text anywhere, a word of its own or joined to text before it; a pipe, a
-# here-string or printing reaches the reviewer, whose rule refuses them.
+# The guard holds the exact quoted text anywhere, a word of its own or joined to text before it; a pipe out of
+# the program, a here-string or echo reaches the reviewer, whose rule refuses what exposes the value.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("command", [
     "flyctl secrets set SMTP_PASSWORD=" + _QUOTED,
-    "printf 'V=%s\\n' " + _QUOTED + " | prog",
     "prog <<< " + _QUOTED,
+    _DEPLOY + " | jq .",
+    "echo " + _QUOTED + " | prog",
 ])
 async def test_the_guard_passes_the_quoted_form_anywhere_and_leaves_its_use_to_the_reviewer(gate, command):
     authorization = await _authorize(gate, command=command, host=True)
@@ -460,3 +466,65 @@ async def test_descriptors_dev_null_input_and_quoted_angle_brackets_are_not_file
 def test_a_redirect_without_an_item_is_not_this_guards_business():
     assert command_items.refusal_before_lease("make > build.log", host=True, background=False,
                                               long_running=False) is None
+
+
+# --- The input form -----------------------------------------------------------------------------------------
+
+_INPUT = "printf '%s' " + _QUOTED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [
+    _INPUT + " | gh auth login --with-token",
+    "printf '%s\\n' " + _QUOTED + " | gh auth login --with-token",
+    _INPUT + "|prog",
+    "cd site && " + _INPUT + " | prog --stdin | jq .",
+    _INPUT + " | X=1 prog",
+])
+async def test_the_exact_input_form_goes_to_review(gate, command):
+    authorization = await _authorize(gate, command=command, host=True)
+    assert authorization._permit is not None and len(gate.reviews) == 1
+    assert "$" + "(corsia item billing-key)" in gate.reviews[0]["redacted_descriptor"]["command"]["tokens"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [
+    "/usr/bin/" + _INPUT + " | prog",
+    "command " + _INPUT + " | prog",
+    "env " + _INPUT + " | prog",
+    "builtin " + _INPUT + " | prog",
+    "\\" + _INPUT + " | prog",
+    "p'rint'f '%s' " + _QUOTED + " | prog",
+    "X=1 " + _INPUT + " | prog",
+    _INPUT + " " + _QUOTED + " | prog",
+    "printf '%s' extra " + _QUOTED + " | prog",
+    "printf " + _QUOTED + " | prog",
+    'printf "%s" ' + _QUOTED + " | prog",
+    "printf 'V=%s\\n' " + _QUOTED + " | prog",
+    "printf -v copy '%s' " + _QUOTED + "; prog",
+    _INPUT,
+    _INPUT + "; prog",
+    _INPUT + " |& prog",
+    _INPUT + " 2>&1 | prog",
+    _INPUT + " | tee copy | prog",
+    _INPUT + " | /usr/bin/tee copy",
+    _INPUT + " | printf '%s' x",
+    _INPUT + " | " + _INPUT + " | prog",
+    "feed | " + _INPUT + " | prog",
+    "(" + _INPUT + ") | prog",
+    "{ " + _INPUT + "; } | prog",
+])
+async def test_any_other_printf_of_an_item_is_refused_before_review(gate, command):
+    with pytest.raises(gate.module.HostAccessBlocked) as refused:
+        await _authorize(gate, command=command, host=True)
+    assert str(refused.value) == _S3
+    assert gate.reviews == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redirect", ["> out.txt", ">> out.txt", "2> err.txt"])
+async def test_the_input_form_still_cannot_write_its_output_to_a_file(gate, redirect):
+    with pytest.raises(gate.module.HostAccessBlocked) as refused:
+        await _authorize(gate, command=f"{_INPUT} | prog {redirect}", host=True)
+    assert str(refused.value) == _TO_FILE
+    assert gate.reviews == []

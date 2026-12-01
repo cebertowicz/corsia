@@ -212,7 +212,9 @@ class RequestHostAccessTool(Tool):
                         "Short names of the Settings › Keys items the plan's commands use. "
                         "A command uses one only as \"$(corsia item NAME)\" in its own double "
                         "quotes, with host: true, in the foreground and with no output redirected "
-                        "to a file. The person "
+                        "to a file: as an argument, or into a program's input as exactly "
+                        "printf '%s' \"$(corsia item NAME)\" | PROGRAM, where the value never "
+                        "enters any process's argument list. The person "
                         "always decides a request that lists one, and CORSIA hides each value "
                         "in the command's output."
                     ),

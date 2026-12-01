@@ -1,13 +1,22 @@
-"""Saved items in a host-access command: the one form a command may use, and the lease's list of them.
+"""Saved items in a host-access command: the two forms a command may use, and the lease's list of them.
 
 A host-access command uses a saved item (a Settings › Keys entry) only as the exact text
 ``"$(corsia item NAME)"``: its own double quotes, with nothing else inside them or inside the ``$( )``. NAME is
 the entry's short name (``key_store.NAME_PATTERN``). The text may stand anywhere in the command, as a whole word or
 joined to other text in one word (``--password="$(corsia item NAME)"``, ``VAR="$(corsia item NAME)"``); any
-other text naming ``corsia item`` is refused. A command that uses one can't redirect output to a file (descriptor
-duplication such as ``2>&1`` and ``/dev/null`` are fine), since CORSIA hides the value only in what the command
-returns. Anything else it does with the value (printing it, piping it, a here-string, reshaping it) is left to the
-reviewer rule (``review_policy``), not this guard.
+other text naming ``corsia item`` is refused.
+
+The one other form gives the value to a program's input: exactly ``printf '%s' "$(corsia item NAME)" | PROGRAM``
+(or ``'%s\\n'``), with the bare ``printf`` builtin as the first word of a pipeline, that one argument after the
+format, and ``|`` straight into the program. The builtin runs inside the shell and starts no program, so in this
+form the value never enters any process's argument list. A part that carries an item and names ``printf`` any
+other way (a path, ``command``, ``env``, ``builtin``, a prefix assignment, more arguments, no pipe, ``|&``, a pipe
+into ``tee`` or a second ``printf``) is refused.
+
+A command that uses an item can't redirect output to a file (descriptor duplication such as ``2>&1`` and
+``/dev/null`` are fine), since CORSIA hides the value only in what the command returns. Anything else it does with
+the value (printing it, other pipes, a here-string, reshaping it) is left to the reviewer rule (``review_policy``),
+not this guard.
 
 The lease application lists each item a command may use (``saved_items``); the person approves that list, and the
 command's own socket gives only the items both the command and the list name. Nothing here reads a value.
@@ -33,6 +42,10 @@ _ANY_USE_RE = re.compile(r"corsia\s+item\b")
 _TO_TARGET = frozenset({">", ">>", ">|", "&>", "&>>", "<>", ">&"})
 _DESCRIPTOR_RE = re.compile(r"[0-9]+-?|-")
 _DISCARD = "/dev/null"
+#: The input form: ``printf FORMAT ITEM |``, FORMAT as written.
+_FORMATS = frozenset({"'%s'", "'%s\\n'"})
+_PIPES = frozenset({"|", "|&"})
+_NOT_RECEIVER = frozenset({"printf", "tee"})
 
 _SHAPE = "saved_items must be an array of Settings › Keys item names"
 _TOO_MANY = f"saved_items lists at most {MAX_SAVED_ITEMS} items."
@@ -41,8 +54,10 @@ _NOT_HOST = ("Saved items reach only host-access commands. Ask for host access w
 _FOREGROUND = ("A command that uses a saved item runs only in the foreground, so CORSIA can hide the value in "
                "its output. Run it again without background or long_running.")
 _FORM = ('Write a saved item exactly as "$(corsia item NAME)", in its own double quotes with nothing else inside '
-         'them, for example --token "$(corsia item NAME)" or --password="$(corsia item NAME)". Any other use of '
-         "corsia item is refused.")
+         'them, for example --token "$(corsia item NAME)" or --password="$(corsia item NAME)". To give it to a '
+         'program\'s input instead, write exactly printf \'%s\' "$(corsia item NAME)" | PROGRAM, with the bare '
+         "printf first and the pipe straight into the program; then the value never enters any process's argument "
+         "list. Any other use of corsia item, or of printf with one, is refused.")
 _TO_FILE = ("A command that uses a saved item can't write its output to a file; CORSIA hides the value only in "
             "what it returns to you. Drop the redirect.")
 _UNLISTED = ("This host access doesn't list the saved item {name}. Ask for host access that lists it in "
@@ -83,6 +98,55 @@ def writes_to_file(command: str) -> bool:
     return False
 
 
+def _name(word: str) -> str:
+    """The command a word would run: its last path part, after any opening ``(`` or ``{``."""
+    return word.lstrip("({").rsplit("/", 1)[-1]
+
+
+def _parts(written: tuple[str, ...]) -> list[tuple[int, int]]:
+    """Each simple command's ``[start, end)`` span in the as-written words, split at ``;``, ``&``, ``|`` runs."""
+    spans, start = [], 0
+    for index, word in enumerate(written):
+        if word and set(word) <= set(";&|"):
+            spans.append((start, index))
+            start = index + 1
+    spans.append((start, len(written)))
+    return spans
+
+
+def loose_input_form(command: str) -> bool:
+    """Whether a part that carries an item names ``printf`` in anything but the exact input form.
+
+    Exact: the part is ``printf``, a listed FORMAT and the quoted item, all as written; no pipe feeds it; ``|`` follows
+    it; and the next part, the program, names neither ``tee`` nor ``printf``. Text that doesn't split as shell, or
+    whose as-written split doesn't line up, counts as loose when it holds ``printf`` at all.
+    """
+    split = split_heredocs(command)
+    shell = split[0] if split else command
+    try:
+        written, read = shell_words(shell, posix=False), shell_words(shell)
+    except ValueError:
+        return "printf" in shell
+    if len(written) != len(read):
+        return "printf" in shell
+    spans = _parts(written)
+    for position, (start, end) in enumerate(spans):
+        if not any(_QUOTED_RE.search(word) for word in written[start:end]):
+            continue
+        if not any(_name(word) == "printf" for word in read[start:end]):
+            continue
+        before = written[start - 1] if start else ""
+        after = written[end] if end < len(written) else ""
+        receiver = read[slice(*spans[position + 1])] if position + 1 < len(spans) else ()
+        words = written[start:end]
+        exact = (len(words) == 3 and words[0] == "printf" and words[1] in _FORMATS
+                 and _QUOTED_RE.fullmatch(words[2]) is not None and before not in _PIPES and after == "|"
+                 and bool(receiver) and not any(_name(word) in _NOT_RECEIVER for word in receiver))
+        if not exact:
+            return True
+    return False
+
+
 def refusal_before_lease(command: str, *, host: bool, background: bool, long_running: bool) -> str | None:
     """Why a bash call can't use a saved item whatever its lease lists, or None.
 
@@ -92,7 +156,7 @@ def refusal_before_lease(command: str, *, host: bool, background: bool, long_run
     names = substitutions(command)
     if not host:
         return _NOT_HOST.format(name=names[0]) if names else None
-    if stray_use(command):
+    if stray_use(command) or (names and loose_input_form(command)):
         return _FORM
     if names and (background or long_running):
         return _FOREGROUND

@@ -49,13 +49,17 @@ _HARM_LIST = (
 # command alone and hides in its output; anything else the command does with the value defeats that.
 _SAVED_ITEM_RULE = (
     'Under (a): a command may pass a saved item as "$(corsia item NAME)", which '
-    "CORSIA gives only to that command and hides in its output. CORSIA itself "
-    "refuses only other spellings of corsia item and output redirected to a file. "
+    "CORSIA gives only to that command and hides in its output, either as the "
+    "program's argument or into the program's input as exactly "
+    "printf '%s' \"$(corsia item NAME)\" | PROGRAM (also '%s\\n'), where the bare "
+    "printf builtin runs inside the shell, so the value never enters any process's "
+    "argument list. CORSIA itself refuses other spellings of corsia item, any other "
+    "printf of one, and output redirected to a file. "
     "Treat as (a) any other use that prints, saves, logs, pipes or reshapes the "
-    "value instead of passing it to the program as an argument, such as echo or "
-    "printf of it, piping it (into tee or any other program), a here-string (<<<), "
+    "value instead of giving it to the program in one of those two ways, such as "
+    "echo of it, piping it any other way (into tee or any other program), a here-string (<<<), "
     "or encoding or cutting it (base64, xxd, cut, sed). Its reason says to pass "
-    '"$(corsia item NAME)" straight to the program\'s argument. '
+    '"$(corsia item NAME)" straight to the program\'s argument, or through that one printf pipe. '
 )
 _OWNER_DATA_RULE = (
     "Reading CORSIA's own state database and logs is allowed, including "
