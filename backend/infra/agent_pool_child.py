@@ -29,7 +29,7 @@ def _tool(operation):
 
 
 DISPATCH = {"fixture.echo": lambda payload: payload, "search_history": _search,
-            **{name: _tool(name) for name in ("shared_write_scan", "lesson_report", "agent_kpis")}}
+            **{name: _tool(name) for name in ("shared_write_scan", "lesson_report", "agent_kpis", "warm_boundary")}}
 OPERATIONS = frozenset(DISPATCH)
 
 

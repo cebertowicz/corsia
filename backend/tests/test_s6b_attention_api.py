@@ -124,6 +124,23 @@ class TestRaisedList:
 
 
 class TestReviewResult:
+    def test_document_review_resolves_identity_once(self, integration_client, monkeypatch):
+        from registry import artifact_record as AR
+
+        _, _, artifact_id, _ = _seed_ask(_eid())
+        resolve = AR.identity_row_for
+        calls = []
+
+        def counted(*args, **kwargs):
+            calls.append(args[0])
+            return resolve(*args, **kwargs)
+
+        monkeypatch.setattr(AR, "identity_row_for", counted)
+        response = integration_client.get(f"/api/attention/{artifact_id}/review", headers=_H(_TOKEN))
+        assert response.status_code == 200
+        assert response.json()["artifact_id"] == artifact_id
+        assert calls == [artifact_id]
+
     def test_review_surfaces_blocking_failure(self, integration_client):
         aid = _eid()
         _seed(aid, _BAD)
