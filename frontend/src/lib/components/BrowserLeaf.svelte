@@ -21,10 +21,9 @@
 	import BrowserToolbar from '$lib/components/BrowserToolbar.svelte';
 	import BrowserPageStatus from '$lib/components/BrowserPageStatus.svelte';
 	import BrowserSaveOffer from '$lib/components/BrowserSaveOffer.svelte';
+	import BrowserPasswordNotice from '$lib/components/BrowserPasswordNotice.svelte';
 	import { threads } from '$lib/stores/threads';
-	import { prefersReducedMotion } from '$lib/stores/viewport';
 	import { on } from '$lib/ws/events';
-	import { fade } from 'svelte/transition';
 	import { get } from 'svelte/store';
 	import { untrack } from 'svelte';
 
@@ -39,6 +38,7 @@
 	let status = $state('');
 	const paneErrors = new BrowserPaneErrors();
 	let ended = $state(false);
+	let streaming = $state(false);
 	const streamEnded = $derived(ended && status === 'Browser stream ended');
 	let announcement = $state('');
 	const agent = new BrowserAgentPresence();
@@ -46,6 +46,9 @@
 	let marker = $state<MarkerPlace | null>(null);
 	// A refused agent is not in a password page, so its marks go however recently it acted.
 	const agentPresent = $derived(agent.active && !passwordPage);
+	const pageStatus = $derived(streaming ? paneErrors.current || status : status);
+	// One notice at the bottom edge: a stream or paste status (with Reconnect, Retry or Undo) comes first (#3579).
+	const passwordNotice = $derived(passwordPage && streaming && !pageStatus);
 	const markerShown = $derived(agentPresent && agent.mark !== null);
 	const agentName = $derived($threads.find((thread) => thread.id === threadId)?.title?.trim() || 'Agent');
 	const presence = $derived([{ id: threadId, name: agentName, color: agentColor(threadId), detail: 'In this page' }]);
@@ -55,7 +58,6 @@
 	let width = $state(0);
 	let height = $state(0);
 	let image = $state<HTMLImageElement | null>(null);
-	let streaming = $state(false);
 	let opening = false;
 	let saveOffer: BrowserSaveOffer | undefined;
 	let fitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -374,8 +376,8 @@
 		<!-- The host's own menu would swallow the right button's release and leave it held on the page. -->
 		<textarea bind:this={keyTarget} class="pane-keys" aria-label="Type into the shared browser" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown={event => sendKey(event, true)} onkeyup={event => sendKey(event, true)} onpaste={pastePage} oninput={() => { keyTarget.value = ''; }}></textarea>
 		<canvas bind:this={canvas} tabindex="-1" aria-label="Shared browser" onfocus={() => { if (!touchFocus) keyTarget.focus({ preventScroll: true }); }} onpointerdown={sendMouse} onpointerup={sendMouse} onpointercancel={sendMouse} onpointermove={sendMouse} oncontextmenu={event => event.preventDefault()} onwheel={sendWheel} onkeydown={event => sendKey(event)} onkeyup={event => sendKey(event)}></canvas>
-		<BrowserPageStatus status={streaming ? paneErrors.current || status : status} {streaming} {ended} onreconnect={connect} onretry={() => void go()} onundo={paneErrors.canUndoCut ? () => { socket?.send(JSON.stringify({ type: 'clipboard_undo' })); paneErrors.resetUndo(); } : undefined} />
-		{#if passwordPage}<div class="password-notice" class:top={keyboardOpen} role="status" transition:fade={{ duration: $prefersReducedMotion ? 0 : 160 }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3M6 11h12v10H6z" /></svg>Enter your password to continue</div>{/if}
+		<BrowserPageStatus status={pageStatus} {streaming} {ended} onreconnect={connect} onretry={() => void go()} onundo={paneErrors.canUndoCut ? () => { socket?.send(JSON.stringify({ type: 'clipboard_undo' })); paneErrors.resetUndo(); } : undefined} />
+		{#if passwordNotice}<BrowserPasswordNotice top={keyboardOpen} />{/if}
 		<BrowserSaveOffer bind:this={saveOffer} {threadId} {passwordPage} onrestorefocus={() => canvas.focus()} />
 	</div>
 </div>
@@ -389,9 +391,6 @@
 	.agent-field-marker.above { transform: translate(-100%, -100%); }
 	.agent-field-marker.shown { opacity: 1; visibility: visible; transition: opacity 160ms ease; }
 	.agent-field-marker :global(.avatar) { box-shadow: 0 0 0 2px var(--bg-primary); }
-	.password-notice { position: absolute; z-index: 1; bottom: 16px; left: 50%; display: inline-flex; gap: 8px; width: max-content; height: 44px; align-items: center; padding: 0 16px; border: 1px solid color-mix(in srgb, var(--border) 72%, transparent); border-radius: var(--radius-pill); background: var(--glass-regular-thick); box-shadow: var(--glass-elevation-1), var(--glass-rim); backdrop-filter: var(--glass-blur); transform: translateX(-50%); }
-	.password-notice.top { top: 10px; bottom: auto; }
-	.password-notice svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; }
 	.pane-keys { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; pointer-events: none; color: transparent; caret-color: transparent; }
 	canvas { flex: 1; min-height: 0; width: 100%; outline: none; touch-action: none; transition: opacity 160ms ease; }
 	.browser-page.ended canvas { opacity: 0.4; }

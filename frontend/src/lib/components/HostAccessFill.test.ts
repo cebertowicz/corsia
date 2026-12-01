@@ -57,8 +57,8 @@ function pending(request: HostAccessFill, props: Record<string, unknown> = {}) {
 	const onReject = vi.fn();
 	const onClose = vi.fn();
 	const component = mount(HostAccessPendingRequestDrawer, { target: host, props: {
-		lease: request, stale: false, deciding: false, rejectDisabled: false,
-		approveDisabled: !approvalReady(request), onApprove, onReject, onRetry: vi.fn(), onClose, ...props,
+		lease: request, deciding: false, rejectDisabled: false,
+		approveDisabled: !approvalReady(request), onApprove, onReject, onClose, ...props,
 	} });
 	flushSync();
 	return { host, component, onApprove, onReject, onClose };
@@ -127,12 +127,7 @@ it('offers nothing above the cap the server sends', () => {
 	expect(fillDurations(0)).toEqual([]);
 });
 
-it('cannot be approved when stale or incomplete, and says why', async () => {
-	const stale = pending(fill(), { stale: true, approveDisabled: true });
-	expect(stale.host.querySelector('.decision-head .status')?.textContent?.trim()).toBe('Couldn’t check');
-	expect(stale.host.textContent).toContain('Couldn’t check that this request is still current, so you can’t approve it.');
-	expect(stale.host.textContent).not.toContain('Retry to check again');
-	await unmount(stale.component);
+it('cannot be approved when incomplete, and says why', async () => {
 	// Without its decision fields neither decision can be sent (the control disables Reject too).
 	const incomplete = pending(fill({ decision_capability: '' }), { rejectDisabled: true });
 	expect(incomplete.host.querySelector('.blocked-line')?.textContent?.trim()).toBe('This request is missing details CORSIA needs to check it, so you can’t approve or reject it. It clears when CORSIA restarts.');
@@ -152,26 +147,24 @@ it('cannot be approved when stale or incomplete, and says why', async () => {
 	expect(approvalReady(fill({ state: 'active' }))).toBe(false);
 });
 
-it('keeps today’s request card for host access, with its duration badge, and says Couldn’t check when out of date', () => {
+it('keeps today’s request card for host access, with its duration badge', () => {
 	const lease = { id: 'lease-1', kind: 'lease', state: 'awaiting_user', root_thread_id: 'agent',
 		root_thread_title: 'Bookkeeper', requested_duration_seconds: 900 } as unknown as HostAccessItem;
-	for (const stale of [false, true]) {
-		const host = target();
-		const component = mount(HostAccessPendingTrigger, { target: host, props: { request: lease, stale, open: false, onclick: vi.fn() } });
-		flushSync();
-		expect(host.querySelector('.eyebrow')?.textContent).toBe('Temporary host access');
-		expect(host.querySelector('.pending-owner')?.textContent).toBe('Bookkeeper');
-		expect(host.querySelector('.pill')?.textContent?.trim()).toBe(stale ? 'Couldn’t check' : '15 minutes');
-		expect(host.querySelector('.pending-action')?.textContent).toBe('Review →');
-		void unmount(component);
-	}
+	const host = target();
+	const component = mount(HostAccessPendingTrigger, { target: host, props: { request: lease, open: false, onclick: vi.fn() } });
+	flushSync();
+	expect(host.querySelector('.eyebrow')?.textContent).toBe('Temporary host access');
+	expect(host.querySelector('.pending-owner')?.textContent).toBe('Bookkeeper');
+	expect(host.querySelector('.pill')?.textContent?.trim()).toBe('15 minutes');
+	expect(host.querySelector('.pending-action')?.textContent).toBe('Review →');
+	void unmount(component);
 });
 
 it('shows a pending fill as one more request in the same card: its kind, the agent and the site', async () => {
 	const host = target();
 	const onclick = vi.fn();
 	const component = mount(HostAccessPendingTrigger, { target: host, props: {
-		request: fill(), stale: false, open: false, onclick,
+		request: fill(), open: false, onclick,
 	} });
 	flushSync();
 	const button = host.querySelector('button')!;
@@ -190,14 +183,6 @@ it('shows a pending fill as one more request in the same card: its kind, the age
 	button.click();
 	expect(onclick).toHaveBeenCalledOnce();
 	await unmount(component);
-	// Out of date, it shows the same error badge as any request.
-	const staleHost = target();
-	const stale = mount(HostAccessPendingTrigger, { target: staleHost, props: {
-		request: fill(), stale: true, open: false, onclick: vi.fn(),
-	} });
-	flushSync();
-	expect(staleHost.querySelector('.pill')?.textContent?.trim()).toBe('Couldn’t check');
-	await unmount(stale);
 	expect(owner(fill({ agent: ' ' }))).toBe('An agent');
 });
 
@@ -361,7 +346,7 @@ it('names a saved item on its pending chip, its live grant and the grant chip', 
 	const item = fill({ fill_kind: 'item', username: '', item_label: 'GitHub webhook secret' });
 	const chipHost = target();
 	const chip = mount(HostAccessPendingTrigger, { target: chipHost, props: {
-		request: item, stale: false, open: false, onclick: vi.fn(),
+		request: item, open: false, onclick: vi.fn(),
 	} });
 	flushSync();
 	expect(chipHost.querySelector('.eyebrow')?.textContent?.trim()).toBe('Saved item');
