@@ -357,21 +357,52 @@ async def frame_signed_in(endpoint: str, origin: str) -> bool | None:
 
 
 async def person_saves(owner, thread, top, origin, password, client, headers, evidence, attempts):
-    from host_access import browser_login_capture, browser_steps
+    from host_access import browser_login_capture, browser_pane, browser_steps
     from tests.test_browser_frame_password_real import _until
     from tests.test_browser_login_capture_e2e import Person, _open_sign_in
-    from tests.test_browser_login_frames_real import _ready
+    from tests.test_browser_login_frames_real import _frame_eval, _ready
+
+    # Temporary submit-hang diagnostics; remove before merge.
+    class DiagnosticPerson(Person):
+        async def _send(self, kind: str, event: dict) -> None:
+            if kind != "input_keyboard" or event.get("key") != "Enter":
+                await super()._send(kind, event)
+                return
+            await browser_pane.before_person_input(self.thread_id, kind, event, "pane")
+            record_step(f"before dispatch_key_event: Enter {event['eventType']}")
+            await browser_cdp.dispatch_key_event(self.endpoint, event)
+            record_step(f"after dispatch_key_event: Enter {event['eventType']}")
 
     endpoint = await bounded("open person browser", _open_sign_in(owner, thread, top))
     await bounded("person sign-in frame ready", _until(lambda: _ready(endpoint, origin)))
     await bounded("capture sign-in frame", evidence.frame(endpoint, "Cross-site sign-in form before the person's input"))
-    person = Person(owner, thread, endpoint)
+    person = DiagnosticPerson(owner, thread, endpoint)
     await bounded("focus username", person_click_frame(person, endpoint, origin, "#user"))
     await bounded("type username", person.type(USERNAME))
     await bounded("focus password", person_click_frame(person, endpoint, origin, "#pw"))
     await bounded("type password", person.type(password))
     await bounded("capture entered credentials", evidence.frame(endpoint, "Person entered a username and a masked password"))
-    await bounded("person submits sign-in", person.enter())
+    # Temporary submit-hang diagnostics; remove before merge. The two 5s reads
+    # are bounded independently so a stalled CDP read cannot hide the timeout.
+    for event_type in ("keyDown", "keyUp"):
+        event = {"eventType": event_type, "key": "Enter", "code": "Enter", "keyCode": 13,
+                 "text": "\r" if event_type == "keyDown" else "", "modifiers": 0}
+        try:
+            await bounded(f"Enter {event_type}", person._send("input_keyboard", event))
+        except pytest.fail.Exception:
+            record_step(f"submit stalled: attempts={len(attempts)} verdicts={attempts}")
+            try:
+                state = await asyncio.wait_for(
+                    _frame_eval(endpoint, origin, "({href: location.href, body: document.body.innerText})"), 5,
+                )
+                record_step(f"submit stalled: frame={json.dumps(state)}")
+            except Exception as exc:
+                record_step(f"submit stalled: frame read unavailable ({type(exc).__name__})")
+            try:
+                await asyncio.wait_for(evidence.frame(endpoint, "state when submit stalled"), 5)
+            except Exception as exc:
+                record_step(f"submit stalled: screenshot unavailable ({type(exc).__name__})")
+            raise
 
     async def submitted():
         return True if attempts else None
