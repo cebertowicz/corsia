@@ -3,6 +3,7 @@
 	import { Button, Field } from '$lib/components/ui';
 	import SettingsGroup from './SettingsGroup.svelte';
 	import SettingsRow from './SettingsRow.svelte';
+	import SettingsLogins from './SettingsLogins.svelte';
 	import {
 		checkKey,
 		clearKeyValue,
@@ -21,16 +22,6 @@
 	import { requestProviderCard, requestServerCard, settingsAnchor, settingsNavigation } from '$lib/stores/settingsNavigation';
 	import { connectedAppStateLine, loadConnectedAppsList, loadMailHostAccount } from '$lib/api/connectedApps';
 	import { mailHostStateLine } from '$lib/api/mailHostAccounts';
-	import { fitMiddleEllipsis } from '$lib/actions/middleEllipsis';
-	import {
-		listSavedLogins,
-		removeSavedLogin,
-		siteHost,
-		splitEnd,
-		splitUsername,
-		usedAgo,
-		type SavedLogin,
-	} from '$lib/stores/savedLogins';
 
 	type Action = 'set' | 'clear' | 'remove';
 
@@ -38,15 +29,7 @@
 	let providerRows = $state<ProviderKeyRow[]>([]);
 	let serverRows = $state<ServerKeyRow[]>([]);
 	let loadError = $state('');
-	let logins = $state<SavedLogin[]>([]);
-	let loginsLoading = $state(true);
-	let loginsFailed = $state(false);
-	/** A login's remove form shares Keys' form state; its name carries this prefix and the login's id. */
-	const LOGIN_PREFIX = 'login:';
-	// Rows sort by site, as Chrome Password Manager's list does; no filter in this slice.
-	const sortedLogins = $derived([...logins].sort((a, b) => siteHost(a.site).localeCompare(siteHost(b.site))));
 	let open = $state<{ name: string; action: Action } | null>(null);
-	const openLogin = $derived(open?.name.startsWith(LOGIN_PREFIX) ? logins.find((login) => LOGIN_PREFIX + login.id === open?.name) ?? null : null);
 	/** A mail-host key is the app password the person made on their host; every other key stays "Key". */
 	const MAIL_HOST_KEY_PREFIX = 'connected-account--mailhost--';
 	const fieldLabel = $derived(open?.name.startsWith(MAIL_HOST_KEY_PREFIX) ? 'App password' : 'Key');
@@ -82,37 +65,7 @@
 		}
 	}
 
-	async function loadLogins() {
-		loginsFailed = false;
-		try {
-			logins = await listSavedLogins();
-		} catch {
-			loginsFailed = true;
-		} finally {
-			loginsLoading = false;
-		}
-	}
-
-	onMount(() => {
-		void load();
-		void loadLogins();
-	});
-
-	/** Marks the line `data-wrapped` once the last use has dropped to a line of its own, so the separator before it can hide. */
-	function watchWrap(node: HTMLElement) {
-		if (typeof ResizeObserver === 'undefined') return {};
-		const first = node.querySelector<HTMLElement>('.who-user');
-		const rest = node.querySelector<HTMLElement>('.rest');
-		const check = () => {
-			if (!first || !rest) return;
-			node.toggleAttribute('data-wrapped', rest.offsetTop >= first.offsetTop + first.offsetHeight - 1);
-		};
-		const observer = new ResizeObserver(check);
-		for (const el of [node, first, rest]) if (el) observer.observe(el);
-		check();
-		void document.fonts?.ready.then(check);
-		return { destroy() { observer.disconnect(); } };
-	}
+	onMount(load);
 
 	/** Set key on Connected apps lands here with that key's Set form open and its field focused, so the person pastes without hunting through the list. */
 	$effect(() => {
@@ -243,7 +196,6 @@
 		try {
 			if (action === 'set') await saveKeyValue(name, value, typed);
 			else if (action === 'clear') await clearKeyValue(name, typed);
-			else if (name.startsWith(LOGIN_PREFIX)) await removeSavedLogin(name.slice(LOGIN_PREFIX.length), typed);
 			else await removeKey(name, typed);
 		} catch (error) {
 			formError = error instanceof KeyWriteError ? error.message : KEYS_NOT_SAVED;
@@ -267,7 +219,7 @@
 				}
 			}
 		} finally {
-			await Promise.all([load(), loadLogins()]);
+			await load();
 			busy = false;
 		}
 	}
@@ -302,7 +254,7 @@
 
 {#snippet keyForm()}
 	{#if open}
-	<form class="key-form" class:login-form={openLogin} onsubmit={submit}>
+	<form class="key-form" onsubmit={submit}>
 		{#if open.action === 'set'}
 			<Field label={fieldLabel}>
 				<input
@@ -321,20 +273,13 @@
 		<Field label="CORSIA password">
 			<input type="password" aria-label="CORSIA password" autocomplete="current-password" bind:value={password} />
 		</Field>
-		{#if openLogin}
-			<p class="note effect">Agents won’t be able to use the {siteHost(openLogin.site)} login.</p>
-		{/if}
 		{#if formError}
 			<p class="note failed" role="alert">{formError}</p>
 		{/if}
 		<div class="form-actions">
-			{#if openLogin}
-				<span class="danger-text"><Button type="submit" variant="ghost" loading={busy}>Remove</Button></span>
-			{:else}
 			<Button type="submit" variant={open.action === 'set' ? 'primary' : 'danger'} loading={busy}>
 				{open.action === 'set' ? 'Save' : open.action === 'clear' ? 'Clear' : 'Remove'}
 			</Button>
-			{/if}
 			<Button variant="ghost" disabled={busy} onclick={closeForm}>Cancel</Button>
 		</div>
 	</form>
@@ -409,39 +354,7 @@
 	</SettingsGroup>
 {/if}
 
-<SettingsGroup label="Logins" hint="Agents can fill these logins but never see the passwords. To add one, sign in to the site yourself in the agents’ browser.">
-	{#if loginsLoading}
-		<p class="note" role="status">Loading logins…</p>
-	{/if}
-	{#if loginsFailed}
-		<p class="note failed" role="alert">Couldn’t load your logins.</p>
-		<div class="retry"><Button variant="ghost" size="sm" onclick={loadLogins}>Retry</Button></div>
-	{/if}
-	{#each sortedLogins as login (login.id)}
-		{@const host = siteHost(login.site)}
-		{@const parts = splitEnd(host)}
-		{@const who = splitUsername(login.username)}
-		<div class="entry login" data-login={login.id}>
-			<SettingsRow name={loginName} sub={loginSub} ariaLabel={host} stackActions>
-				{#snippet actions()}
-					{#if open?.name !== LOGIN_PREFIX + login.id}
-						<Button variant="ghost" size="sm" onclick={() => openForm(LOGIN_PREFIX + login.id, 'remove')}>Remove</Button>
-					{/if}
-				{/snippet}
-			</SettingsRow>
-			{#snippet loginName()}
-				<span class="site" title={host}><span class="start" use:fitMiddleEllipsis={parts.head}>{parts.head}</span>{#if parts.tail}<span class="end">{parts.tail}</span>{/if}</span>
-			{/snippet}
-			{#snippet loginSub()}
-				<span class="line who" use:watchWrap><span class="who-user"><span class="user" title={login.username}><span class="ustart" use:fitMiddleEllipsis={who.head}>{who.head}</span>{#if who.tail}<span class="uend">{who.tail}</span>{/if}</span><span class="sep">{' · '}</span></span><span class="rest">{`All agents · ${usedAgo(login.last_used_at)}`}</span></span>
-				{#if login.status === 'out_of_date'}<span class="line stale">Out of date. It updates the next time you sign in there.</span>{/if}
-			{/snippet}
-			{#if open?.name === LOGIN_PREFIX + login.id}
-				{@render keyForm()}
-			{/if}
-		</div>
-	{/each}
-</SettingsGroup>
+<SettingsLogins />
 
 <style>
 	.entry { display: flex; flex-direction: column; }
@@ -452,31 +365,5 @@
 	.line { display: block; }
 	.line.destination { color: var(--text-secondary); }
 	.key-form { padding: 0 var(--space-2) var(--space-2); }
-	.retry { padding: 0 var(--space-2); }
-	/* The ghost Button carries its own horizontal padding; pull it back so the word starts where the line above it does. */
-	.retry > :global(.btn.ghost) { margin-left: calc(-1 * var(--button-pad-x-sm)); }
-	.line.stale { color: var(--amber-text); margin-top: var(--space-1); white-space: normal; }
-	/* One line each: the site shortens in the middle, the username in the middle too, so an address keeps its domain; the place and last use stay. */
-	.site { display: flex; min-width: 0; }
-	.start { min-width: 0; overflow: hidden; white-space: nowrap; }
-	.end { flex: none; white-space: nowrap; }
-	/* Username, place and last use on one line while they fit; else place and last use move together to a line of their own. The separator keeps its width when hidden, so wrapping never changes what fits. */
-	.who { display: flex; flex-wrap: wrap; min-width: 0; white-space: nowrap; }
-	.who-user { display: flex; flex: 0 1 auto; min-width: 0; }
-	.user { display: grid; grid-template-columns: minmax(0, max-content) auto; flex: 0 1 auto; min-width: 0; }
-	.ustart { min-width: 0; overflow: hidden; white-space: nowrap; }
-	.uend { flex: none; white-space: nowrap; }
-	.sep { flex: none; white-space: pre; }
-	.who:global([data-wrapped]) .sep { visibility: hidden; }
-	.rest { flex: none; white-space: pre; }
-	.login-form .note { padding-left: 0; padding-right: 0; }
-	.effect { padding-top: var(--space-2); }
-	/* A Logins form's password field is not the form's last child (the effect line follows), so Field's row divider would show under it. */
-	.login-form :global(.field) { border-bottom: 0; }
-	.danger-text :global(.btn.ghost), .danger-text :global(.btn.ghost:hover:not(:disabled)) { color: var(--red-text); }
-	/* The medium Button pads its text by 13px; pull Remove back so the field label, the effect line and the word start on one left edge. */
-	.login-form .form-actions .danger-text > :global(.btn.ghost) { margin-left: -13px; }
-	/* At the Button's touch breakpoint a whole target separates two actions with different effects. */
-	@media (max-width: 768px) { .login-form .form-actions { gap: var(--touch-target); } }
 	.form-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-3); }
 </style>
