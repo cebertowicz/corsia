@@ -92,7 +92,7 @@ export async function decideFillPress(fill: HostAccessFill, decision: HostAccess
 		return SUCCEEDED;
 	} catch (caught) {
 		const failure = decisionFailure(caught, decision, 'fill');
-		const text = failure.notice ?? 'Couldn’t answer this request. Try again.';
+		const text = failure.notice;
 		if (failure.gone) return { outcome: 'refused', reason: 'gone', text, final: true };
 		if (failure.refresh) return { outcome: 'refused', reason: 'changed', text };
 		return { outcome: 'failed', text };
