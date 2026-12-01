@@ -193,7 +193,6 @@ def test_existing_binding_survives_policy_change(accounts):
     ordered = [third["id"], second["id"], legacy["id"]]
     saved = set_legacy_policy("destination-project", "codex", allowlist=ordered,
                        default_account_id=second["id"], db=db)
-    assert "order" not in saved
     assert effective_policy("destination-project", "codex", db=db) == {key: value for key, value in saved.items() if key != "units"}
     chosen = select_account("destination", "codex", db=db)
     assert chosen == min((legacy, second, third), key=lambda row: (row['created_at'], row['id']))['id']

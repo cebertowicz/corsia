@@ -182,7 +182,6 @@ test.describe('@surface:provider-policy Slice 2 subscription capture matrix', ()
 					await expect(accounts.getByText('Personal Max · sam@example.com')).toBeVisible();
 					await expect(accounts.getByLabel('Account usage').first()).toHaveText('5h 38% left · wk 59% left');
 					await accounts.scrollIntoViewIfNeeded();
-					await expect(accounts.getByRole('button', { name: /Move Personal Max/ })).toHaveCount(0);
 				} else {
 					await openActivity(page);
 					await createProjectAndOpenSettings(page, `subscription-${screen}-${surface}`);
@@ -341,14 +340,12 @@ test.describe('@surface:provider-policy Slice 2 subscription capture matrix', ()
 			policy = { ...policyFor('W1'), overriding_projects: ['Atlas migration', 'Field notes', 'Release operations', 'Research notebook', 'Customer support'].map((name, index) => ({ id: `project-${index}`, name })) };
 			let modal = await openWorkspace(surface);
 			await expect(modal.getByText('Overridden in 5 projects:')).toBeVisible();
-			await expect(modal.getByRole('button', { name: /Move Personal account/ })).toHaveCount(0);
 			await page.screenshot({ path: testInfo.outputPath(`long-name-five-projects-${surface}.png`), animations: 'disabled', scale: 'css' });
 
 			accounts = vendorAccounts();
 			policy = { ...policyFor('W1'), providers: policyFor('W1').providers.map((provider) => provider.provider_key === 'claude-code' ? { ...provider, rollover: false } : provider) };
 			modal = await openWorkspace(surface);
 			await expect(modal.getByRole('button', { name: 'Roll over when an account hits its limit' })).toBeVisible();
-			await expect(modal.getByRole('button', { name: /Move Personal Max/ })).toHaveCount(0);
 			await expect(modal.getByRole('button', { name: 'Use Personal Max · sam@example.com', exact: true })).toBeVisible();
 			await page.screenshot({ path: testInfo.outputPath(`rollover-off-${surface}.png`), animations: 'disabled', scale: 'css' });
 

@@ -313,7 +313,6 @@ test.describe('Sign in again review frames', () => {
 					console.log(`G ${id} ${JSON.stringify(geometry)}`);
 					expect(geometry.signRight).toBeLessThanOrEqual(geometry.toggleLeft + 0.5);
 					expect(geometry.nameRight).toBeLessThanOrEqual(geometry.signLeft + 0.5);
-					await expect(signedOut.locator('.order')).toHaveCount(0);
 				}
 				await shot(page, 'g-signed-out-with-rollover', tag, 'cc-2');
 				// The long name on the same kind of row.

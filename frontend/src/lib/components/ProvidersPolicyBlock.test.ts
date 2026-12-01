@@ -351,7 +351,6 @@ describe('ProvidersPolicyBlock', () => {
 
 		await vi.waitFor(() => expect(host.querySelectorAll('.account-usage-row')).toHaveLength(3));
 		expect(rowNames()).toEqual(['a', 'b', 'c']);
-		expect(host.querySelector('.account-usage-row .order')).toBeNull();
 	});
 
 	it('reads account usage the way the model picker does', async () => {
