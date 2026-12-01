@@ -64,10 +64,8 @@
 	let listScroll: HTMLElement;
 	let paneInstance = $state(0);
 	let lastOpen: ActivityQueueItem | null = null;
-	let refusedKeep = false;
+	let refusedKeep = false, holdOpen = false; // holdOpen: after an approval is answered nothing opens until a row is picked
 	let advancing: string | null = null;
-	/** An answered approval opens nothing by itself, so a second tap never answers another site's ask; held until a row is picked. */
-	let holdOpen = false;
 	const decisionDrafts = new Map<string, DecisionDraft>();
 
 	$effect(() => {
@@ -82,8 +80,7 @@
 			kept = null;
 			lastOpen = null;
 			refusedKeep = false;
-			advancing = null;
-			holdOpen = false;
+			advancing = null; holdOpen = false;
 			decisionDrafts.clear();
 			paneInstance += 1;
 			arrived = false;
@@ -179,9 +176,8 @@
 
 	/** Opening another row is moving on: a kept item is let go. */
 	function moveTo(key: string) {
-		holdOpen = false;
 		if (key !== openKey) {
-			advancing = null;
+			advancing = null; holdOpen = false;
 			refusedKeep = false;
 			kept = null;
 			paneInstance += 1;
@@ -193,14 +189,13 @@
 	function advance(current: readonly ActivityQueueItem[], key: string) {
 		advancing = null;
 		kept = null;
-		if (lastOpen?.kind === 'approval') { holdOpen = true; openKey = null; phoneOpen = false; paneInstance += 1; return; }
 		const artifact = settledArtifact(lastOpen);
 		const document = artifact ? store.queue?.notifications.items.find((item) => documentDetailOf(item)?.artifact_id === artifact) : undefined;
 		if (document) { openKey = document.key; return; }
 		const list = lastOpen ? tabOf(lastOpen) : tab;
-		const following = followerOf(seen[list], key, current);
+		const following = lastOpen?.kind === 'approval' ? null : followerOf(seen[list], key, current);
 		if (following) moveTo(following);
-		else { openKey = null; phoneOpen = false; paneInstance += 1; }
+		else { holdOpen = lastOpen?.kind === 'approval'; openKey = null; phoneOpen = false; paneInstance += 1; }
 		void refocus();
 	}
 
