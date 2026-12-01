@@ -1,4 +1,4 @@
-""Rollover across permitted accounts and from a binding denied by policy."""
+"""Rollover across permitted accounts and from a binding denied by policy."""
 from __future__ import annotations
 
 import json
