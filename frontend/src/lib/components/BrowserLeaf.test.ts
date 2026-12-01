@@ -545,6 +545,91 @@ describe('BrowserLeaf reconnect', () => {
 		emit('browser_opened', { thread_id: 'thread' });
 		expect(FakeSocket.instances).toHaveLength(2);
 	});
+
+	// A phone that leaves the app to copy a password can lose the stream while away (#3578).
+	let visibility: DocumentVisibilityState = 'visible';
+	const status = () => host.querySelector('.page-status')?.textContent?.trim() ?? '';
+	const buttons = () => [...host.querySelectorAll('.page-status button')].map((button) => button.textContent?.trim());
+	function setVisible(visible: boolean) {
+		visibility = visible ? 'visible' : 'hidden';
+		document.dispatchEvent(new Event('visibilitychange'));
+		flushSync();
+	}
+	function confirmPage(socket: FakeSocket) {
+		socket.open();
+		socket.receive({ type: 'frame', metadata: { deviceWidth: 100, deviceHeight: 50 }, data: '' });
+		flushSync();
+	}
+	beforeEach(() => {
+		visibility = 'visible';
+		Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+	});
+	afterEach(() => { delete (document as { visibilityState?: unknown }).visibilityState; });
+
+	it('reconnects once when the person comes back to an ended stream, with the pane status line only', () => {
+		const { canvas, socket } = render();
+		setVisible(false);
+		socket.close();
+		setVisible(true);
+		expect(FakeSocket.instances).toHaveLength(2);
+		expect(status()).toBe('Reconnecting…');
+		expect(buttons()).toEqual([]);
+		expect(host.querySelector('.page-status.over-page')).not.toBeNull();
+		confirmPage(FakeSocket.instances[1]);
+		expect(status()).toBe('Reconnected.');
+		expect(host.querySelector('.browser-page.ended')).toBeNull();
+		canvas.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'a', code: 'KeyA' }));
+		flushSync();
+		expect(status()).toBe('');
+		setVisible(false);
+		setVisible(true);
+		expect(FakeSocket.instances).toHaveLength(2);
+	});
+
+	it('reconnects when the end of the stream reaches the pane just after the return', () => {
+		const { socket } = render();
+		setVisible(false);
+		setVisible(true);
+		socket.close();
+		flushSync();
+		expect(FakeSocket.instances).toHaveLength(2);
+		expect(status()).toBe('Reconnecting…');
+	});
+
+	it('leaves a later drop to the Reconnect action once the returned stream has been heard from', () => {
+		const { socket } = render();
+		setVisible(false);
+		setVisible(true);
+		socket.receive({ type: 'frame', metadata: { deviceWidth: 100, deviceHeight: 50 }, data: '' });
+		socket.close();
+		flushSync();
+		expect(FakeSocket.instances).toHaveLength(1);
+		expect(buttons()).toEqual(['Reconnect']);
+	});
+
+	it('shows the Reconnect line when the return reconnect fails, and does not try again by itself', () => {
+		const { socket } = render();
+		setVisible(false);
+		socket.close();
+		setVisible(true);
+		FakeSocket.instances[1].close();
+		flushSync();
+		expect(status()).toContain('Browser stream ended');
+		expect(buttons()).toEqual(['Reconnect']);
+		expect(FakeSocket.instances).toHaveLength(2);
+	});
+
+	it('does not reconnect while the person is away, or for a stream that failed rather than ended', () => {
+		const { socket } = render();
+		setVisible(false);
+		socket.receive({ type: 'browser_state', state: 'error', reason: 'gone' });
+		socket.close();
+		flushSync();
+		expect(FakeSocket.instances).toHaveLength(1);
+		setVisible(true);
+		expect(FakeSocket.instances).toHaveLength(1);
+		expect(buttons()).toEqual(['Retry']);
+	});
 });
 
 describe('BrowserLeaf letterbox input', () => {

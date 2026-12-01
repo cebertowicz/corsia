@@ -10,6 +10,7 @@
 	import { BrowserPaneInput, isPersonText, keyMessage, wheelPixels } from '$lib/browserPaneInput';
 	import { BrowserPaneTouch } from '$lib/browserPaneTouch';
 	import { BrowserPaneStats } from '$lib/browserPaneStats';
+	import { BrowserPaneReturn, personPress } from '$lib/browserPaneReturn';
 	import { BrowserPaneClipboard, clipboardKey, clipboardReply, isPasteKey } from '$lib/browserPaneClipboard';
 	import { BrowserPaneErrors } from '$lib/browserPaneErrors.svelte';
 	import { browserTabLabel } from '$lib/browserAddress';
@@ -63,9 +64,11 @@
 	const appearance = new PaneAppearance(() => canvas, () => socket, () => get(theme));
 	const frameScroll = new FrameScrollShift(() => redraw());
 	const stats = new BrowserPaneStats(() => socket?.bufferedAmount ?? 0);
+	const paneReturn = new BrowserPaneReturn(() => ended && status === 'Browser stream ended', () => { connect(); [status, ended] = ['Reconnecting…', true]; });
 	const send = (message: object) => {
 		if (socket?.readyState !== WebSocket.OPEN) return;
 		if (isPersonText(message)) saveOffer?.typed();
+		if (status === 'Reconnected.' && personPress(message)) status = '';
 		socket.send(JSON.stringify(stats.stamp(message)));
 	};
 	const touchInput = new BrowserPaneTouch(send, event => sendMouse(event, true));
@@ -106,22 +109,22 @@
 			// A newly opened socket can beat the canvas's first layout; send again once it is laid out.
 			requestAnimationFrame(() => appearance.send());
 		};
-		next.onmessage = (event) => { if (socket === next) drawMessage(event.data); };
+		next.onmessage = (event) => { if (socket === next) { paneReturn.heard(); drawMessage(event.data); } };
 		next.onclose = () => {
 			if (socket !== next) return;
-			// Input and navigation travel only over this connection, so an ended one leaves the pane offering a reconnect.
-			if (streaming) {
-				status = 'Browser stream ended';
-				ended = true;
-			}
+			// Input and navigation travel only over this connection, so an ended one (or a failed return reconnect) leaves the pane offering a reconnect.
+			const dropped = streaming;
+			if (dropped || paneReturn.settled()) [status, ended] = ['Browser stream ended', true];
 			streaming = false;
 			resetInput();
+			if (dropped) paneReturn.closed();
 		};
 	}
 
 	// A stream that reported no browser, or an HTTP open, has no navigate_result to say the page is ready.
 	function pageConfirmed() {
-		if (!streaming || status === 'Opening') status = '';
+		if (paneReturn.settled()) [status, ended] = ['Reconnected.', false];
+		else if (!streaming || status === 'Opening') status = '';
 		streaming = true;
 	}
 
@@ -181,6 +184,7 @@
 		}
 		if (message.type === 'browser_state') {
 			streaming = false;
+			if (paneReturn.settled()) ended = false;
 			if (message.state === 'no_browser_yet') status = 'No browser yet';
 			else if (message.state === 'error') {
 				status = `Browser stream unavailable: ${message.reason ?? 'unknown error'}`;
@@ -227,9 +231,7 @@
 		if (drawFrame(canvas, image, width, height, placement(), frameScroll.translation)) placeMarker();
 	}
 
-	function coordinates(event: PointerEvent | WheelEvent, clamp = false) {
-		return paneCoordinates(event, canvas, width, height, clamp);
-	}
+	function coordinates(event: PointerEvent | WheelEvent, clamp = false) { return paneCoordinates(event, canvas, width, height, clamp); }
 
 	function sendMouse(event: PointerEvent, overlay = false) {
 		if (socket?.readyState !== WebSocket.OPEN || !width || !height) return;
@@ -304,10 +306,7 @@
 		}
 	}
 
-	function history(action: 'back' | 'forward' | 'reload') {
-		if (socket?.readyState !== WebSocket.OPEN) return;
-		socket.send(JSON.stringify({ type: 'navigate', action }));
-	}
+	function history(action: 'back' | 'forward' | 'reload') { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'navigate', action })); }
 
 	function navigate(targetUrl: string) {
 		url = targetUrl;
@@ -348,11 +347,12 @@
 		updateKeyboard();
 		viewport?.addEventListener('resize', updateKeyboard);
 		untrack(connect);
+		const unlisten = paneReturn.listen();
 		const unsubscribe = on('browser_opened', (data: { thread_id?: string }) => {
 			if (data?.thread_id === threadId && !streaming && !opening && (!socket || socket.readyState === WebSocket.CLOSED)) connect();
 		});
 		return () => {
-			unsubscribe();
+			unsubscribe(); unlisten();
 			viewport?.removeEventListener('resize', updateKeyboard);
 			socket?.close();
 		};
