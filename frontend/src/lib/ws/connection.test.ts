@@ -57,16 +57,10 @@ let connected = 0;
 let stopListening: () => void;
 let drainBody: () => Promise<unknown>;
 
-function setVisibility(state: 'hidden' | 'visible') {
-	Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+/** The page comes back to the foreground. */
+function comeBack() {
+	Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
 	document.dispatchEvent(new Event('visibilitychange'));
-}
-
-/** A background page runs no timers: only the clock moves. */
-function awayFor(ms: number) {
-	setVisibility('hidden');
-	vi.setSystemTime(Date.now() + ms);
-	setVisibility('visible');
 }
 
 async function flush() {
@@ -133,9 +127,7 @@ afterEach(() => {
 	user.set(null);
 	activeThreadId.set(null);
 	messages.set([]);
-	// Back to jsdom's own visibility; with no session the event only clears the hidden mark.
 	delete (document as { visibilityState?: unknown }).visibilityState;
-	document.dispatchEvent(new Event('visibilitychange'));
 	vi.clearAllTimers();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
@@ -524,47 +516,41 @@ describe('a socket that died unseen', () => {
 		expect(sockets()).toHaveLength(2);
 	});
 
-	it('back after 30 s or more away, an open-looking socket is replaced at once', () => {
+	it('back in the foreground, a socket the server answers is kept as it is', () => {
 		const a = authenticated('session-a', 'user-a');
-		awayFor(31_000);
-		expect(sockets()).toHaveLength(2);
-		expect(a.closeCalls).toBe(1);
-		expect(get(connectionState)).toBe('connecting');
-		const b = sockets()[1];
-		b.open();
-		b.authOk('user-a');
-		expect(isConnected()).toBe(true);
-		// The replaced socket's own close cannot start another one (inside b's heartbeat window).
-		a.nativeClose();
-		vi.advanceTimersByTime(40_000);
-		expect(sockets()).toHaveLength(2);
-		expect(b.closeCalls).toBe(0);
-	});
-
-	it('back after a short absence, the socket is kept', () => {
-		const a = authenticated('session-a', 'user-a');
-		awayFor(10_000);
-		expect(sockets()).toHaveLength(1);
+		comeBack();
+		expect(a.types().at(-1)).toBe('ping');
+		a.receive({ type: 'ping' });
+		vi.advanceTimersByTime(44_000);
+		expect(sockets()).toEqual([a]);
 		expect(a.closeCalls).toBe(0);
 		expect(get(connectionState)).toBe('connected');
 	});
 
-	it('back while a retry waits out its backoff, the retry runs at once and only once', () => {
+	it('back in the foreground, a socket the server does not answer is replaced within seconds', () => {
 		const a = authenticated('session-a', 'user-a');
-		setVisibility('hidden');
-		a.nativeClose();
-		vi.setSystemTime(Date.now() + 31_000);
-		setVisibility('visible');
-		expect(sockets()).toHaveLength(2);
-		vi.advanceTimersByTime(60_000);
+		comeBack();
+		vi.advanceTimersByTime(2_999);
+		expect(a.closeCalls).toBe(0);
+		vi.advanceTimersByTime(1);
+		expect(a.closeCalls).toBe(1);
+		vi.advanceTimersByTime(1_500);
 		expect(sockets()).toHaveLength(2);
 	});
 
-	it('back while signed out, nothing connects', () => {
+	it('the check never pushes back a heartbeat that is already due sooner', () => {
 		const a = authenticated('session-a', 'user-a');
-		disconnect();
-		user.set(null);
-		awayFor(31_000);
-		expect(sockets()).toEqual([a]);
+		vi.advanceTimersByTime(44_000);
+		comeBack();
+		vi.advanceTimersByTime(1_000);
+		expect(a.closeCalls).toBe(1);
+	});
+
+	it('back in the foreground before signing in, nothing is sent', () => {
+		signIn('session-a');
+		const a = sockets()[0];
+		a.open();
+		comeBack();
+		expect(a.types()).not.toContain('ping');
 	});
 });
