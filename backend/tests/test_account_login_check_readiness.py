@@ -213,12 +213,12 @@ async def test_a_check_that_cannot_finish_never_records_a_pass(claude, monkeypat
 
 @pytest.mark.parametrize(("status", "cause", "verdict"), [
     ("ready", None, "pass"),
-    ("failed", "account_discovery_failed", "fail"),
+    ("failed", "account_discovery_failed", "error"),
     ("failed", "connection_unavailable", "error"),
     ("failed", "connection_not_found", "error"),
 ])
-async def test_a_codex_check_that_never_started_its_harness_is_no_answer(monkeypatch, status, cause, verdict):
-    """Only a refresh that reached the vendor can fail the login; a harness that is not connected is no answer."""
+async def test_a_codex_refresh_that_did_not_finish_is_no_answer(monkeypatch, status, cause, verdict):
+    """A refresh that did not finish cannot tell a refused login from a host that never asked: no answer."""
     from types import SimpleNamespace
 
     from connections import harness_models
@@ -234,6 +234,41 @@ async def test_a_codex_check_that_never_started_its_harness_is_no_answer(monkeyp
     monkeypatch.setattr(checks, "_check_failed", note)
 
     assert await checks._check_codex("codex", SimpleNamespace(account_id="a")) == verdict
+
+
+@pytest.mark.parametrize("prior", ["none", "passed", "failed"])
+async def test_a_cancelled_check_stores_nothing(claude, monkeypatch, prior):
+    """Shutdown cancels a check mid-read: that is no answer, so the stored verdict stays as it was."""
+    db, subject = claude.db, _bound(claude)
+    receipt = receipt_of("claude-code", subject, db=db)
+    if prior != "none":
+        assert mark_check(subject, receipt, ok=prior == "passed", db=db)
+    db.commit()
+    before = _stored_check(db, subject)
+
+    with pytest.raises(asyncio.CancelledError):
+        await _recheck(claude, monkeypatch, asyncio.CancelledError())
+
+    assert _stored_check(db, subject) == before
+
+
+async def test_a_limit_that_lifts_on_the_read_that_clears_a_failed_check_still_releases_its_heads(claude, monkeypatch):
+    """The login is proved ready before the usage lands, so the lifted limit's effects are not skipped."""
+    db, subject = claude.db, _bound(claude)
+    limited = {"rate_limits_available": True, "rate_limits": {"five_hour": {"utilization": 100, "resets_at": RESET}}}
+    allowed = {"rate_limits_available": True, "rate_limits": {"five_hour": {"utilization": 10, "resets_at": RESET}}}
+    await _recheck(claude, monkeypatch, _stream(_ok("corsia-usage", limited)))
+    receipt = receipt_of("claude-code", subject, db=db)
+    assert mark_check(subject, receipt, ok=False, db=db)  # a Turn error since failed the check
+    db.commit()
+    assert readiness_reason(get_account(subject, db=db), model=MODEL) == UNVERIFIED
+
+    released = []
+    monkeypatch.setattr("infra.connection_limit_drive.schedule_scope_release", released.append)
+    await _recheck(claude, monkeypatch, _stream(_ok("corsia-usage", allowed)))
+
+    assert _stored_check(db, subject)["ok"] is True
+    assert len(released) == 1
 
 
 async def test_the_whole_recheck_call_failing_records_no_verdict(claude, monkeypatch):

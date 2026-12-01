@@ -209,7 +209,8 @@ async def _read(provider: str, account_id: str) -> tuple[str, object]:
     reached its vendor answers nothing about the login, so it is stored as nothing.
     """
     receipt = None
-    verdict = "fail"
+    verdict = "error"
+    store = None  # What the check stores: nothing until the vendor has answered.
     try:
         context = await run_in_db(_capture, provider, account_id)
         if context is None or context.receipt is None:
@@ -217,26 +218,28 @@ async def _read(provider: str, account_id: str) -> tuple[str, object]:
         receipt = context.receipt
         if provider != "claude-code":
             verdict = await _check_codex(provider, receipt)
+            store = True if verdict == "pass" else None
         else:
             binary = await _binary_for(provider)
             if binary is None:
                 await _check_failed(provider, receipt, "Harness connection is unavailable")
-                verdict = "error"
             else:
                 answer = await _check_claude(binary, receipt, context=context)
                 # Only plan usage read through the login proves it answered; an unknown read proves nothing.
+                # A pass is already stored by _check_claude, ahead of the usage it let through.
                 verdict = "pass" if answer["verdict"] in ("allowed", "limited") else "fail"
+                store = False if verdict == "fail" else None
         return verdict, receipt
     except Exception as exc:
         log.warning("%s usage recheck failed for account %s: %s", provider, account_id, exc)
         await _check_failed(provider, receipt, f"{provider} usage read failed: {exc}")
-        verdict = "error"
+        verdict, store = "error", None
         return verdict, receipt
     finally:
-        # An unfinished check (raised, timed out, never started) is not an answer: it stores no pass,
-        # and leaves the account with the verdict it had, so a loaded host invents no unready account.
-        if receipt is not None and verdict in ("pass", "fail"):
-            await _settle_check(provider, receipt, ok=verdict == "pass")
+        # An unfinished check (raised, timed out, cancelled, never started) is not an answer: it stores
+        # nothing and leaves the account with the verdict it had, so a loaded host invents no unready account.
+        if receipt is not None and store is not None:
+            await _settle_check(provider, receipt, ok=store)
 
 
 async def _settle_check(provider: str, receipt, *, ok: bool) -> None:
@@ -292,7 +295,13 @@ async def _check_failed(provider: str, receipt, error: str) -> None:
 
 
 async def _check_codex(provider: str, receipt) -> str:
-    """A Codex account's usage is read by its own refresh, in its own home and login: ``pass``, ``fail`` or ``error``."""
+    """A Codex account's usage is read by its own refresh, in its own home and login: ``pass`` or ``error``.
+
+    A refresh that did not finish cannot say whether the vendor refused the login or the host never asked
+    (a version read that timed out, a missing home, a cut-off adapter all read the same), so it is no
+    answer and stores no check. Discovery has already recorded the failure on the account, which is
+    what keeps that account out of ready.
+    """
     from connections import harness_models
 
     result = await harness_models.refresh_provider(provider, reason="usage-recheck", account_id=receipt.account_id,
@@ -302,15 +311,11 @@ async def _check_codex(provider: str, receipt) -> str:
         failed, cause = not result.get("ok"), result.get("error")
     else:
         failed, cause = result.status != "ready", result.cause
-    if failed and cause != "account_refresh_superseded":
-        await _check_failed(provider, receipt, f"{provider} usage read failed: {cause or 'refresh did not finish'}")
     if not failed:
         return "pass"
-    # A harness that is not connected never started, as for Claude Code: the vendor was not heard from.
-    return "error" if cause in _NO_HARNESS else "fail"
-
-
-_NO_HARNESS = frozenset({"connection_not_found", "connection_unavailable"})
+    if cause != "account_refresh_superseded":
+        await _check_failed(provider, receipt, f"{provider} usage read failed: {cause or 'refresh did not finish'}")
+    return "error"
 
 
 async def _check_claude(binary: str, receipt, *, context=None) -> dict:
@@ -332,4 +337,8 @@ async def _check_claude(binary: str, receipt, *, context=None) -> dict:
         # The control process was cut off before it answered: the vendor was not heard from at all.
         raise RuntimeError("Claude Code usage read returned no reply")
     report = response.get("response") if response and response.get("subtype") == "success" else None
+    if claude_usage.usage_verdict(report)["verdict"] in ("allowed", "limited"):
+        # The login answered: clear its failed check before the usage lands, so a limit that lifts on this
+        # same read still releases the heads it held (usage effects run only for a ready account).
+        await _settle_check("claude-code", receipt, ok=True)
     return await run_in_db(claude_usage.apply_usage_response, report, receipt=receipt)
