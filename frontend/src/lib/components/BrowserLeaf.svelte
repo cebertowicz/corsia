@@ -10,7 +10,8 @@
 	import { BrowserPaneInput, isPersonText, keyMessage, wheelPixels } from '$lib/browserPaneInput';
 	import { BrowserPaneTouch } from '$lib/browserPaneTouch';
 	import { BrowserPaneStats } from '$lib/browserPaneStats';
-	import { BrowserPaneReturn, personPress } from '$lib/browserPaneReturn';
+	import { BrowserPaneFrames } from '$lib/browserPaneFrames';
+	import { BrowserPaneReturn } from '$lib/browserPaneReturn';
 	import { BrowserPaneClipboard, clipboardKey, clipboardReply, isPasteKey } from '$lib/browserPaneClipboard';
 	import { BrowserPaneErrors } from '$lib/browserPaneErrors.svelte';
 	import { browserTabLabel } from '$lib/browserAddress';
@@ -38,6 +39,7 @@
 	let status = $state('');
 	const paneErrors = new BrowserPaneErrors();
 	let ended = $state(false);
+	const streamEnded = $derived(ended && status === 'Browser stream ended');
 	let announcement = $state('');
 	const agent = new BrowserAgentPresence();
 	// Kept after the mark clears, so the marker fades out where it was.
@@ -58,17 +60,21 @@
 	let saveOffer: BrowserSaveOffer | undefined;
 	let fitTimer: ReturnType<typeof setTimeout> | undefined;
 	let activePointer: number | null = null;
-	let decodeGeneration = 0;
-	let decodeWarned = false;
 	let clipboard: BrowserPaneClipboard<ClipboardItem> | null = null;
 	const appearance = new PaneAppearance(() => canvas, () => socket, () => get(theme));
 	const frameScroll = new FrameScrollShift(() => redraw());
 	const stats = new BrowserPaneStats(() => socket?.bufferedAmount ?? 0);
-	const paneReturn = new BrowserPaneReturn(() => ended && status === 'Browser stream ended', () => { connect(); [status, ended] = ['Reconnecting…', true]; });
+	const frames = new BrowserPaneFrames(stats, (next, frameWidth, frameHeight, metadata) => {
+		frameScroll.replace(metadata);
+		width = frameWidth;
+		height = frameHeight;
+		image = next;
+		redraw();
+	});
+	const paneReturn = new BrowserPaneReturn(() => streamEnded, connect);
 	const send = (message: object) => {
 		if (socket?.readyState !== WebSocket.OPEN) return;
 		if (isPersonText(message)) saveOffer?.typed();
-		if (status === 'Reconnected.' && personPress(message)) status = '';
 		socket.send(JSON.stringify(stats.stamp(message)));
 	};
 	const touchInput = new BrowserPaneTouch(send, event => sendMouse(event, true));
@@ -90,7 +96,11 @@
 	}
 
 	function connect() {
+		// Until the server answers, this connection is the pane's reconnect of an ended stream.
+		let resuming = streamEnded;
 		resetInput();
+		// A connection the pane replaces itself has nothing to say about the stream.
+		if (socket) socket.onclose = null;
 		socket?.close();
 		ended = false;
 		if (status.startsWith('Browser stream')) status = '';
@@ -109,12 +119,20 @@
 			// A newly opened socket can beat the canvas's first layout; send again once it is laid out.
 			requestAnimationFrame(() => appearance.send());
 		};
-		next.onmessage = (event) => { if (socket === next) { paneReturn.heard(); drawMessage(event.data); } };
+		next.onmessage = (event) => {
+			if (socket !== next) return;
+			resuming = false;
+			paneReturn.heard();
+			drawMessage(event.data);
+		};
 		next.onclose = () => {
 			if (socket !== next) return;
-			// Input and navigation travel only over this connection, so an ended one (or a failed return reconnect) leaves the pane offering a reconnect.
+			// Input and navigation travel only over this connection, so an ended one, or a reconnect closed before the server answered, leaves the pane offering a reconnect.
 			const dropped = streaming;
-			if (dropped || paneReturn.settled()) [status, ended] = ['Browser stream ended', true];
+			if (dropped || resuming) {
+				status = 'Browser stream ended';
+				ended = true;
+			}
 			streaming = false;
 			resetInput();
 			if (dropped) paneReturn.closed();
@@ -123,8 +141,7 @@
 
 	// A stream that reported no browser, or an HTTP open, has no navigate_result to say the page is ready.
 	function pageConfirmed() {
-		if (paneReturn.settled()) [status, ended] = ['Reconnected.', false];
-		else if (!streaming || status === 'Opening') status = '';
+		if (!streaming || status === 'Opening') status = '';
 		streaming = true;
 	}
 
@@ -184,7 +201,6 @@
 		}
 		if (message.type === 'browser_state') {
 			streaming = false;
-			if (paneReturn.settled()) ended = false;
 			if (message.state === 'no_browser_yet') status = 'No browser yet';
 			else if (message.state === 'error') {
 				status = `Browser stream unavailable: ${message.reason ?? 'unknown error'}`;
@@ -194,27 +210,7 @@
 		}
 		if (message.type !== 'frame' || !message.metadata || typeof message.data !== 'string') return;
 		pageConfirmed();
-		const metadata = message.metadata as Record<string, unknown>;
-		if (typeof metadata.deviceWidth !== 'number' || typeof metadata.deviceHeight !== 'number') return;
-		const frameWidth = metadata.deviceWidth;
-		const frameHeight = metadata.deviceHeight;
-		const generation = ++decodeGeneration;
-		const painted = stats.arrived(message);
-		const next = new Image();
-		next.src = `data:image/jpeg;base64,${message.data}`;
-		void next.decode().then(() => {
-			if (generation !== decodeGeneration) return painted(false);
-			frameScroll.replace(metadata);
-			width = frameWidth;
-			height = frameHeight;
-			image = next;
-			redraw();
-			painted(true);
-		}, (error) => {
-			// An undecodable frame keeps the last good picture; a drawing failure is not caught here.
-			if (!decodeWarned) console.warn('Browser pane could not decode a frame', error);
-			decodeWarned = true;
-		});
+		frames.decode({ ...message, metadata: message.metadata as Record<string, unknown>, data: message.data });
 	}
 
 	// The marker maps the field's page pixels with the same placement as drawing and input.
@@ -231,7 +227,9 @@
 		if (drawFrame(canvas, image, width, height, placement(), frameScroll.translation)) placeMarker();
 	}
 
-	function coordinates(event: PointerEvent | WheelEvent, clamp = false) { return paneCoordinates(event, canvas, width, height, clamp); }
+	function coordinates(event: PointerEvent | WheelEvent, clamp = false) {
+		return paneCoordinates(event, canvas, width, height, clamp);
+	}
 
 	function sendMouse(event: PointerEvent, overlay = false) {
 		if (socket?.readyState !== WebSocket.OPEN || !width || !height) return;
@@ -306,7 +304,10 @@
 		}
 	}
 
-	function history(action: 'back' | 'forward' | 'reload') { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'navigate', action })); }
+	function history(action: 'back' | 'forward' | 'reload') {
+		if (socket?.readyState !== WebSocket.OPEN) return;
+		socket.send(JSON.stringify({ type: 'navigate', action }));
+	}
 
 	function navigate(targetUrl: string) {
 		url = targetUrl;
@@ -352,7 +353,8 @@
 			if (data?.thread_id === threadId && !streaming && !opening && (!socket || socket.readyState === WebSocket.CLOSED)) connect();
 		});
 		return () => {
-			unsubscribe(); unlisten();
+			unsubscribe();
+			unlisten();
 			viewport?.removeEventListener('resize', updateKeyboard);
 			socket?.close();
 		};

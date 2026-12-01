@@ -566,24 +566,58 @@ describe('BrowserLeaf reconnect', () => {
 	});
 	afterEach(() => { delete (document as { visibilityState?: unknown }).visibilityState; });
 
-	it('reconnects once when the person comes back to an ended stream, with the pane status line only', () => {
-		const { canvas, socket } = render();
+	function submit(url: string) {
+		const input = host.querySelector<HTMLInputElement>('[aria-label="Browser address"]')!;
+		input.value = url;
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		host.querySelector('form')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+	}
+
+	it('runs the Reconnect action once when the person comes back to an ended stream, and shows what it shows', () => {
+		const { socket } = render();
+		setVisible(false);
+		socket.close();
+		flushSync();
+		expect(buttons()).toEqual(['Reconnect']);
+		setVisible(true);
+		expect(FakeSocket.instances).toHaveLength(2);
+		// The same pane the Reconnect action leaves: no line of its own while the new stream starts.
+		expect(status()).toBe('');
+		confirmPage(FakeSocket.instances[1]);
+		expect(status()).toBe('');
+		expect(host.querySelector('.browser-page.ended')).toBeNull();
+		setVisible(false);
+		setVisible(true);
+		expect(FakeSocket.instances).toHaveLength(2);
+	});
+
+	it('follows the person\'s own navigation when they submit an address while the return reconnect is starting', async () => {
+		const { socket } = render();
 		setVisible(false);
 		socket.close();
 		setVisible(true);
-		expect(FakeSocket.instances).toHaveLength(2);
-		expect(status()).toBe('Reconnecting…');
-		expect(buttons()).toEqual([]);
-		expect(host.querySelector('.page-status.over-page')).not.toBeNull();
-		confirmPage(FakeSocket.instances[1]);
-		expect(status()).toBe('Reconnected.');
-		expect(host.querySelector('.browser-page.ended')).toBeNull();
-		canvas.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'a', code: 'KeyA' }));
+		submit('https://example.test/next');
+		await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(3));
+		// The return's connection is replaced, so its close says nothing.
+		FakeSocket.instances[1].close();
 		flushSync();
+		expect(status()).toContain('Opening');
+		confirmPage(FakeSocket.instances[2]);
 		expect(status()).toBe('');
-		setVisible(false);
-		setVisible(true);
+		expect(buttons()).toEqual([]);
+	});
+
+	it('offers Reconnect again when the Reconnect action\'s own connection closes before the server answers', () => {
+		const { socket } = render();
+		socket.close();
+		flushSync();
+		(host.querySelector('.page-status button') as HTMLButtonElement).click();
+		flushSync();
 		expect(FakeSocket.instances).toHaveLength(2);
+		FakeSocket.instances[1].close();
+		flushSync();
+		expect(status()).toContain('Browser stream ended');
+		expect(buttons()).toEqual(['Reconnect']);
 	});
 
 	it('reconnects when the end of the stream reaches the pane just after the return', () => {
@@ -593,7 +627,7 @@ describe('BrowserLeaf reconnect', () => {
 		socket.close();
 		flushSync();
 		expect(FakeSocket.instances).toHaveLength(2);
-		expect(status()).toBe('Reconnecting…');
+		expect(buttons()).toEqual([]);
 	});
 
 	it('leaves a later drop to the Reconnect action once the returned stream has been heard from', () => {
