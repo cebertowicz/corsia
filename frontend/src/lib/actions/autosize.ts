@@ -3,7 +3,8 @@ import { scroller } from './keepInView';
 /**
  * Makes a textarea as tall as its text, so a long line wraps and shows instead of scrolling sideways. The height is
  * written as an explicit pixel value, which the field's own CSS transition eases (motion.md: the input box gains or
- * loses a line). The field's CSS `max-height` caps it; past the cap it scrolls. A field with no `max-height` (a comment
+ * loses a line). The field's CSS `max-height` caps it; past the cap, or when what holds it shrinks it below its text, it
+ * scrolls. A field with no `max-height` (a comment
  * reply) grows with its text and never scrolls itself: what holds it (a popover, a sheet) scrolls instead. Pass the
  * field's value so the action re-fits whenever it changes, including when it is cleared after a send. Write
  * `use:autosize` after `bind:value`: effects run in attribute order, and a re-fit that runs before the bound value is
@@ -26,25 +27,45 @@ export function autosize(node: HTMLTextAreaElement, _value?: string) {
 		node.style.height = '0px';
 		const wanted = node.scrollHeight + (borderBox ? border : -padding);
 		const cap = Number.parseFloat(style.maxHeight);
+		const next = Number.isFinite(cap) ? Math.min(wanted, cap) : wanted;
+		// The field scrolls when the height it is given holds less than its text: past its cap, or shrunk below it by what holds it
+		// (a sheet that fills its room gives way in the field first). So it is measured at the height it will get, not read off the cap.
+		// scrollHeight is a rounded integer and a cap of five `lh` is fractional (125.953px for a 126px five-line field), so a field
+		// holding exactly its cap's worth of text reads a subpixel over it. A pixel of tolerance keeps that field "fitting", so it
+		// stays hidden and held instead of turning scrollable for one frame.
+		node.style.height = `${next}px`;
+		const scrolls = node.scrollHeight > node.clientHeight + 1;
 		node.style.height = `${current}px`;
 		void node.offsetHeight;
 		if (port && port.scrollTop !== top) port.scrollTop = top;
 		node.style.transition = '';
-		// scrollHeight is a rounded integer and a cap of five `lh` is fractional (125.953px for a 126px five-line field), so a field
-		// holding exactly its cap's worth of text reads a subpixel over it. A pixel of tolerance keeps that field "fitting", so it
-		// stays hidden and held instead of turning scrollable for one frame.
-		const scrolls = Number.isFinite(cap) && wanted > cap + 1;
 		node.style.overflowY = scrolls ? 'auto' : 'hidden';
-		current = Number.isFinite(cap) ? Math.min(wanted, cap) : wanted;
+		current = next;
 		node.style.height = `${current}px`;
-		// Refitting can put a pasted ending back at the top even when the field already scrolled.
-		if (scrolls && node === document.activeElement && node.selectionEnd === node.value.length) node.scrollTop = node.scrollHeight;
+		// Refitting can put a pasted ending back at the top even when the field already scrolled. A field nobody is typing in (a
+		// kept draft opened again) shows its end too; a caret the person put mid-text keeps its place.
+		if (scrolls && (node !== document.activeElement || node.selectionEnd === node.value.length)) toEnd();
 		hold();
+	};
+	const toEnd = () => { node.scrollTop = node.scrollHeight; };
+	// Focus given with the caret at the end (a sheet opening on a kept draft, a Tab) shows the whole last line: the browser's own
+	// reveal stops at the caret, which is shorter than the line, so a scrolling field would show it a few pixels short. A press
+	// on the field is left alone: the browser is about to put the caret where the finger landed.
+	let pressed = false;
+	const press = () => { pressed = node !== document.activeElement; };
+	const unpress = () => { pressed = false; };
+	const reveal = () => {
+		const byPress = pressed;
+		pressed = false;
+		if (!byPress && node.style.overflowY === 'auto' && node.selectionEnd === node.value.length) toEnd();
 	};
 	// Below the cap the field holds all its text: the caret's line scrolling into view while the height still eases would lift the
 	// text one line for a frame, so the scroll is put back before it is drawn.
 	const hold = () => { if (node.style.overflowY === 'hidden' && node.scrollTop !== 0) node.scrollTop = 0; };
 	node.addEventListener('scroll', hold);
+	node.addEventListener('pointerdown', press);
+	node.addEventListener('pointercancel', unpress);
+	node.addEventListener('focus', reveal);
 	resize();
 	// Refit when the field's width changes (a drawer resized around a keyboard or a drag rewraps its text), whether the
 	// width that moved is its holder's or its own: a button that mounts beside the field once it holds text narrows it
@@ -82,6 +103,9 @@ export function autosize(node: HTMLTextAreaElement, _value?: string) {
 		destroy: () => {
 			cancelAnimationFrame(frame); observer?.disconnect();
 			node.removeEventListener('scroll', hold);
+			node.removeEventListener('pointerdown', press);
+			node.removeEventListener('pointercancel', unpress);
+			node.removeEventListener('focus', reveal);
 		},
 	};
 }

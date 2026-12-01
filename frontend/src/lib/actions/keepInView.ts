@@ -48,6 +48,7 @@ function pinnedBottom(owner: HTMLElement | null): number {
  * `clearAfter` is how much a reveal leaves clear below the node (a line that belongs under a field). It is the node's own
  * scroll margin, given up as far as the node needs the room: a node that fits the scroller on its own is shown whole, and
  * only what is left over after it stays clear; a node taller than the room keeps the whole margin, so its end and what sits under it show.
+ * Without `clearAfter`, the node's own CSS end margin is given up the same way, so a margin kept for its foot never cuts the top of a node that fits.
  *
  * A sticky row pinned to the scroller's bottom (`[data-pin-bottom]`) is room the field must not land under: while the node is revealed alone the
  * scroller carries that row's height as scroll padding, so the browser's own caret reveal after each typed character leaves it clear too, and
@@ -72,6 +73,8 @@ function pinnedBottom(owner: HTMLElement | null): number {
  */
 export function keepInView(node: HTMLElement, options: { enabled: boolean; whole?: HTMLElement; clearAfter?: number }) {
 	let { enabled, whole, clearAfter } = options;
+	/** The end margin the node's own CSS asks for, read before any reveal writes one inline. */
+	const ownMargin = parseFloat(getComputedStyle(node).scrollMarginBlockEnd) || 0;
 	let frame = 0;
 	const owner = scroller(node);
 	const reading = owner?.matches('[data-reading-scroller]') ?? false;
@@ -100,9 +103,10 @@ export function keepInView(node: HTMLElement, options: { enabled: boolean; whole
 			owner.style.scrollPaddingBottom = `${own + pinned}px`;
 			held = pinned;
 		}
-		if (clearAfter !== undefined) {
+		const after = clearAfter ?? ownMargin;
+		if (after || node.style.scrollMarginBlockEnd) {
 			const spare = room - pinned - node.getBoundingClientRect().height;
-			node.style.scrollMarginBlockEnd = `${spare >= 0 ? Math.min(clearAfter, Math.floor(spare)) : clearAfter}px`;
+			node.style.scrollMarginBlockEnd = `${spare >= 0 ? Math.min(after, Math.floor(spare)) : after}px`;
 		}
 		// A node taller than the room shows its end, where the caret of a growing field and its Send are.
 		const block = !fits && node.getBoundingClientRect().height + scrollMargins(node) > room - pinned ? 'end' : 'nearest';

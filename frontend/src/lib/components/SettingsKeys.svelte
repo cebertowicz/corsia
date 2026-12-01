@@ -3,6 +3,7 @@
 	import { Button, Field } from '$lib/components/ui';
 	import SettingsGroup from './SettingsGroup.svelte';
 	import SettingsRow from './SettingsRow.svelte';
+	import SettingsLogins from './SettingsLogins.svelte';
 	import {
 		checkKey,
 		clearKeyValue,
@@ -352,6 +353,8 @@
 		{/each}
 	</SettingsGroup>
 {/if}
+
+<SettingsLogins />
 
 <style>
 	.entry { display: flex; flex-direction: column; }
