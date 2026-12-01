@@ -257,6 +257,22 @@ describe('a fill approval in Activity', () => {
 			} finally { mobile.store!.set(false); }
 		});
 
+		it('names a long ask whole in the ended pane’s heading, breaking only before a dot or after an at-sign', async () => {
+			const username = `accounts.payable.regional.office.${'x'.repeat(180)}.united@international-trade-association-example.org`;
+			const long = activityFillApproval({ id: 'fill-xlong', username });
+			served = [long, second()];
+			component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
+			await settle();
+			expect(long.title.length).toBeGreaterThan(200);
+			served = [second()];
+			listeners.get('host_access_changed')!();
+			await vi.waitFor(() => expect(pane().textContent).toContain('No longer waiting on you.'));
+			const heading = pane().querySelector('h1')!;
+			expect(heading.textContent).toBe(long.title);
+			expect(heading.querySelectorAll('wbr').length).toBeGreaterThan(3);
+			expect(heading.textContent).not.toContain('…');
+		});
+
 		it('opens the approval the person then picks', async () => {
 			await answerFirst('Approve');
 			rows()[0].click();

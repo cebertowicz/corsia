@@ -4,7 +4,7 @@
 	import HostAccessPendingRequestDrawer from '$lib/components/HostAccessPendingRequestDrawer.svelte';
 	import { casReady } from '$lib/hostAccess/leaseFormat';
 	import ActivityKindPanel from './ActivityKindPanel.svelte';
-	import { approvalOf } from './activityItems';
+	import { approvalOf, titleBreaks } from './activityItems';
 	import { decideFillPress, type PressAction, type Pressed } from './activityPress';
 
 	/**
@@ -30,7 +30,7 @@
 <ActivityKindPanel {notice} label="Approval" pinned>
 	{#snippet body()}
 		{#if noLonger}
-			<h1 class="dh">{item.title}</h1>
+			<h1 class="dh">{#each titleBreaks(item.title) as part, at (at)}{#if at}<wbr />{/if}{part}{/each}</h1>
 			<p class="dctx">{item.source.thread_label}</p>
 		{:else if approval}
 			<div class="in-pane">
@@ -50,7 +50,7 @@
 
 <style>
 	/* The ended ask's heading and agent line are the Decision and Task panes' (ActivityItemPane .dh and .dctx). */
-	.dh { margin: 0 0 var(--space-3); font-size: var(--text-title3); line-height: 1.35; color: var(--text-primary); }
+	.dh { margin: 0 0 var(--space-3); font-size: var(--text-title3); line-height: 1.35; color: var(--text-primary); overflow-wrap: break-word; }
 	.dctx { margin: 0 0 var(--space-3); color: var(--text-secondary); font-size: var(--text-body); line-height: var(--lh-relaxed); }
 	:global(.activity.phone) .dctx { font-size: var(--text-input); }
 	/* The sheet in a pane, as the Decision pane beside it is drawn: the head and footer sit on the pane's own surface
