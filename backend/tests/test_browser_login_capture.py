@@ -98,7 +98,8 @@ class FakeCdp:
         self.sent = 0
         # Every frame runs in the page's own process: auto-attach reports no frame of another site.
         self.attached: list[dict] = []
-        self.session_id, self.parents = None, {}
+        self.session_id: str | None = None
+        self.parents: dict[int, int] = {}
 
     async def __aenter__(self) -> FakeCdp:
         return self

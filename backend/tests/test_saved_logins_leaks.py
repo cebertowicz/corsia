@@ -339,7 +339,8 @@ class FramePage:
     def __init__(self, typed: str, fail: str | None = None) -> None:
         self.typed, self.fail = typed, fail
         self.attached: list[dict] = []
-        self.session_id, self.parents = None, {}
+        self.session_id: str | None = None
+        self.parents: dict[int, int] = {}
         self.calls: list[str] = []
 
     def session_parents(self, _session_id):

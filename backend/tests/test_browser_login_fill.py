@@ -485,7 +485,9 @@ class FrameCdp:
 
     def __init__(self, frames: list[tuple[str, dict]], hidden: frozenset[str] = frozenset()) -> None:
         self.frames, self.hidden = frames, hidden
-        self.attached, self.session_id, self.parents = [], None, {}
+        self.attached: list[dict] = []
+        self.session_id: str | None = None
+        self.parents: dict[int, int] = {}
 
     def session_parents(self, _session_id):
         return {}
