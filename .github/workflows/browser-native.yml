@@ -91,6 +91,10 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/login-journey-logs"
+          # Measured 8s on run 46756869276 (Ubuntu 24.04 runner); bound = 180s (22.5x).
+          # This aggregate cap is below the sum of individual maxima: up to 32 * 20s
+          # bounded calls + 6 * 20s subprocesses = 760s; it preempts that sum.
+          # It permits the 60s faulthandler to fire and is 180/900 of the 15-minute job ceiling.
           PATH="$RUNNER_TEMP/browser-bin:$PATH" CORSIA_BROWSER_E2E=1 \
             CORSIA_JOURNEY_EVIDENCE_DIR="$RUNNER_TEMP/login-journey-evidence" \
             CORSIA_JOURNEY_LOG_DIR="$RUNNER_TEMP/login-journey-logs" env -u CI \
@@ -108,6 +112,7 @@ jobs:
           path: |
             ${{ runner.temp }}/login-journey-evidence/
             ${{ runner.temp }}/login-journey-logs/
+          # Matches the seven-day failure-evidence convention in .github/workflows/e2e.yml.
           retention-days: 7
           if-no-files-found: warn
       - name: Verify setup steps run in the native browser

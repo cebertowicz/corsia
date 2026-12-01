@@ -9,6 +9,7 @@ import secrets
 import ssl
 import stat
 import subprocess
+import sys
 import time
 import urllib.parse
 import urllib.request
@@ -23,7 +24,7 @@ import pytest
 from host_access import browser_cdp
 
 USERNAME = "person@example.test"
-SENTINEL = "é"
+SENTINEL = "éééééééé"
 
 
 def record_step(message: str) -> None:
@@ -33,6 +34,7 @@ def record_step(message: str) -> None:
             log.write(message + "\n")
 
 
+# Not measured in job log; bound = job ceiling share: 20s = 900s / 45.
 async def bounded(step: str, operation, seconds: float = 20):
     started = time.monotonic()
     record_step(f"started: {step}")
@@ -52,6 +54,7 @@ async def bounded(step: str, operation, seconds: float = 20):
 def https_site(tmp_path: Path, password: str):
     """An HTTPS page at 127.0.0.1 with its form on the distinct localhost site."""
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    # Not measured in job log; bound = job ceiling share: 20s = 900s / 45.
     subprocess.run(
         ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
          "-keyout", str(key), "-out", str(cert), "-subj", "/CN=localhost",
@@ -135,6 +138,7 @@ class JourneyEvidence:
             video = "video: not made (ffmpeg not found)"
         elif self.steps:
             try:
+                # Not measured in job log; bound = job ceiling share: 20s = 900s / 45.
                 result = subprocess.run(
                     ["ffmpeg", "-loglevel", "error", "-framerate", "1", "-i", str(self.folder / "%02d.png"),
                      "-pix_fmt", "yuv420p", str(self.folder / "journey.mp4")], check=False, timeout=20,
@@ -151,6 +155,33 @@ class JourneyEvidence:
             "The images show the browser page; the save and approval are exercised through their application routes.\n\n"
             + "\n".join(self.steps) + "\n\n" + video + "\n", encoding="utf-8",
         )
+
+
+async def cleanup_browser(owner, evidence: JourneyEvidence, prior_failure: bool) -> None:
+    try:
+        await bounded("browser cleanup", owner.shutdown())
+    except pytest.fail.Exception:
+        with (evidence.folder / "journey.md").open("a", encoding="utf-8") as report:
+            report.write("\nBrowser cleanup timed out.\n")
+        if not prior_failure:
+            raise
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prior_failure", [False, True])
+async def test_cleanup_timeout_keeps_evidence_and_prior_failure(tmp_path, prior_failure):
+    class StalledOwner:
+        async def shutdown(self):
+            raise TimeoutError
+
+    evidence = JourneyEvidence(tmp_path / "evidence")
+    evidence.write()
+    if prior_failure:
+        await cleanup_browser(StalledOwner(), evidence, prior_failure)
+    else:
+        with pytest.raises(pytest.fail.Exception, match="browser cleanup"):
+            await cleanup_browser(StalledOwner(), evidence, prior_failure)
+    assert "Browser cleanup timed out." in (evidence.folder / "journey.md").read_text()
 
 
 def test_failed_video_encoder_does_not_fail_journey(tmp_path, monkeypatch):
@@ -199,6 +230,7 @@ def scan_secrets(roots: list[Path], allowed: Path, password: str) -> None:
         pytest.fail("Password missing from the key store", pytrace=False)
     variants = {password.encode(), urllib.parse.quote_plus(password).encode(),
                 json.dumps(password, ensure_ascii=True)[1:-1].encode(), SENTINEL.encode(),
+                urllib.parse.quote_plus(SENTINEL).encode(),
                 json.dumps(SENTINEL, ensure_ascii=True)[1:-1].encode()}
     for root in roots:
         assert root.is_dir(), "A required scan root is missing"
@@ -221,7 +253,7 @@ def test_scan_checks_all_password_encodings_and_file_permissions(tmp_path):
     folder.mkdir(mode=0o700)
     allowed = folder / "values.json"
     password = secrets.token_hex(12) + '+/"'
-    password += SENTINEL
+    password += SENTINEL + "x"
     allowed.write_text(json.dumps({"test": password}), encoding="utf-8")
     allowed.chmod(0o600)
     scan_secrets([tmp_path], allowed, password)
@@ -229,8 +261,9 @@ def test_scan_checks_all_password_encodings_and_file_permissions(tmp_path):
         "raw password": password,
         "URL-encoded password": urllib.parse.quote_plus(password),
         "JSON-escaped password": json.dumps(password)[1:-1],
-        "single keystroke": SENTINEL,
-        "JSON-escaped keystroke": json.dumps(SENTINEL)[1:-1],
+        "sentinel run": SENTINEL,
+        "URL-encoded sentinel run": urllib.parse.quote_plus(SENTINEL),
+        "JSON-escaped sentinel run": json.dumps(SENTINEL)[1:-1],
     }
     for form in variants.values():
         (tmp_path / "log").write_text(form, encoding="utf-8")
@@ -247,7 +280,9 @@ def trust_for_browser(home: Path, cert: Path) -> None:
     for nss in (home / ".pki" / "nssdb", home / ".local" / "share" / "pki" / "nssdb"):
         nss.mkdir(parents=True)
         db = f"sql:{nss}"
+        # Not measured in job log; bound = job ceiling share: 20s = 900s / 45.
         subprocess.run(["certutil", "-N", "-d", db, "--empty-password"], check=True, capture_output=True, timeout=20)
+        # Not measured in job log; bound = job ceiling share: 20s = 900s / 45.
         subprocess.run(["certutil", "-A", "-d", db, "-n", "journey fixture", "-t", "C,,", "-i", str(cert)],
                        check=True, capture_output=True, timeout=20)
 
@@ -443,7 +478,7 @@ async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
     password = secrets.token_hex(16) + "+/"
-    password += SENTINEL
+    password += SENTINEL + "x"
     person_thread = f"journey-person-{uuid4().hex}"
     agent_thread = f"journey-agent-{uuid4().hex}"
     db = get_db()
@@ -480,7 +515,7 @@ async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch
                 await bounded("browser shutdown", owner.shutdown())
                 owner_stopped = True
                 variants = (password, urllib.parse.quote_plus(password), json.dumps(password)[1:-1],
-                            SENTINEL, json.dumps(SENTINEL)[1:-1])
+                            SENTINEL, urllib.parse.quote_plus(SENTINEL), json.dumps(SENTINEL)[1:-1])
                 visible = json.dumps({"outputs": outputs, "messages": messages, "logs": caplog.text,
                                       "records": [repr(record.__dict__) for record in caplog.records]}, ensure_ascii=False)
                 if any(value in visible for value in variants):
@@ -488,7 +523,8 @@ async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch
                 scan_secrets([root, workspace, logs, tmp_path, *inherited_roots],
                              key_store_values.keys_dir() / key_store_values.VALUES_FILE, password)
     finally:
+        prior_failure = sys.exc_info()[0] is not None
+        evidence.write()
         browser_control.pane_disconnected(person_thread, "pane")
         if not owner_stopped:
-            await bounded("browser cleanup", owner.shutdown())
-        evidence.write()
+            await cleanup_browser(owner, evidence, prior_failure)
