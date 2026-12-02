@@ -82,6 +82,7 @@ describe('resolveLinkTarget', () => {
 	});
 
 	it.each([
+		['/settings/keys', 'keys', null],
 		['/settings/providers', 'providers', null],
 		['/settings/system#restart', 'system', 'restart'],
 		['/settings/connected-apps', 'connected-apps', null],

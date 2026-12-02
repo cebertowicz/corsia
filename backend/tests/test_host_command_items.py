@@ -154,7 +154,7 @@ def test_declared_items_carry_their_labels_once_sorted(world):
 
 @pytest.mark.parametrize("raw", ["billing-key", [{"name": NAME}], [NAME, 3]])
 def test_the_list_shape_is_checked(world, raw):
-    with pytest.raises(ValueError, match="saved_items must be an array of Settings › Keys item names"):
+    with pytest.raises(ValueError, match="saved_items must be an array of Settings › Credentials item names"):
         command_items.declared(OWNER, raw)
 
 

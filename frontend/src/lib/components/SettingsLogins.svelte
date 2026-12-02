@@ -15,7 +15,7 @@
 		type SavedLogin,
 	} from '$lib/stores/savedLogins';
 
-	// Settings › Keys › Logins: the logins agents may ask to fill. A row reads like a Keys row and Remove opens
+	// Settings › Credentials › Logins: the logins agents may ask to fill. A row reads like a Keys row and Remove opens
 	// the same inline form (the CORSIA password, a line naming what changes, Remove, Cancel).
 	let logins = $state<SavedLogin[]>([]);
 	let loading = $state(true);

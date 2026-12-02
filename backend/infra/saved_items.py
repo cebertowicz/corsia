@@ -1,6 +1,6 @@
-"""Saved items: the Settings › Keys entries an agent may have filled into a page without seeing them.
+"""Saved items: the Settings › Credentials entries an agent may have filled into a page without seeing them.
 
-An item is any entry the person can see and set in Settings › Keys: one added
+An item is any entry the person can see and set in Settings › Credentials: one added
 through ``POST /api/keys`` (a name outside ``key_store.RESERVED_PREFIXES``),
 a built-in (web search, the GitHub webhook secret) or a cloud provider's key.
 Sign-ins that a connected app, a server, Google or a mail account holds stay
@@ -42,7 +42,7 @@ def _db(db: sqlite3.Connection | None) -> sqlite3.Connection:
 
 
 def _provider_labels(stored: set[str]) -> dict[str, str]:
-    """Each cloud provider's key entry and its Settings › Keys label, for the providers that page shows: every
+    """Each cloud provider's key entry and its Settings › Credentials label, for the providers that page shows: every
     supported one, and a legacy (hidden) one only while it still holds a key (`stored` names those set)."""
     from api.provider_meta import PROVIDER_META  # Imported here: plain display data, kept out of infra's imports.
 

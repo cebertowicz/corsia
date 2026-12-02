@@ -205,7 +205,7 @@ def split_secrets(server: str, config: dict, *, headers: bool = False) -> tuple[
     return result, lifted
 
 
-# Values are written only through the Settings > Keys API.
+# Values are written only through the Settings > Credentials API.
 
 def resolve(
     server: str, config: dict, *, db: sqlite3.Connection | None = None,
