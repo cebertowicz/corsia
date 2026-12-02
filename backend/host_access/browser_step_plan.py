@@ -29,7 +29,7 @@ def write_interruption_wake(thread_id: str, node_id: str, session: str | None, *
 
     with write_transaction(None, scope="browser_step_interrupted") as db:
         title = node_row(db, node_id)["title"]
-        summary = (f'The shared browser restarted before the person finished a step you raised ("{title}"). '
+        summary = (f'The shared browser closed or restarted, without you closing it, before the person finished a step you raised ("{title}"). '
                    'The step is still in their Needs you. Open the same page in the browser again and raise '
                    'the step again; it keeps the same step.')
         message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"browser.person_step_interrupted:{node_id}:{session}"))

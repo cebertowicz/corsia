@@ -1,5 +1,6 @@
 """Session teardown stays independent of plans and unavailable browser pages."""
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -180,7 +181,8 @@ async def test_interrupted_step_remains_open_wakes_once_and_is_reused(plan, even
     wakes = db.execute("SELECT content FROM messages WHERE thread_id=? AND content LIKE ?",
                        (THREAD, "%browser.person_step_interrupted%" )).fetchall()
     assert len(wakes) == 1
-    assert (f'The shared browser restarted before the person finished a step you raised ("{title}"). '
+    assert (f'The shared browser closed or restarted, without you closing it, before the person finished a step '
+            f'you raised ("{title}"). '
             'The step is still in their Needs you. Open the same page in the browser again and raise '
             'the step again; it keeps the same step.') in wakes[0]["content"]
     await browser_control.declare_person_step(THREAD, page.agent_probe, "Choose your account", session="s2")
@@ -237,6 +239,64 @@ async def test_interrupted_different_site_gets_its_own_row(plan):
     assert second != first
     assert row(db, first)["state"] == "pending"
     assert "other.test" in row(db, second)["title"]
+
+
+async def test_reraise_on_the_same_site_shows_the_new_instruction(plan):
+    from tests.plan_close_next_helpers import row
+    from tests.test_browser_person_step import THREAD, Page
+
+    page, db = Page(), plan["db"]
+    await browser_control.declare_person_step(THREAD, page.agent_probe, "Choose your account", session="s1")
+    first = lifecycle._steps[THREAD].node_id
+    await lifecycle.step_event(THREAD, lifecycle.Event("session_ended", session="s1", shutdown=True))
+    revision = row(db, first)["revision"]
+    await browser_control.declare_person_step(THREAD, page.agent_probe, "Approve the sign-in", session="s2")
+    assert lifecycle._steps[THREAD].node_id == first
+    description = row(db, first)["description"]
+    assert "Approve the sign-in" in description and "Choose your account" not in description
+    assert row(db, first)["revision"] == revision + 1
+    assert db.execute("SELECT COUNT(*) FROM plan_node_events WHERE node_id=? AND event='user_step_restated'",
+                      (first,)).fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("agent_close", [False, True])
+async def test_only_the_agents_own_close_ends_its_step(plan, monkeypatch, agent_close):
+    """Host-access isolation closes every model browser; that close leaves the person's step open."""
+    from host_access.browser_sessions import BrowserRuntime, BrowserSessionOwner
+    from host_access.browser_session_state import BrowserSessionRecord
+    from tests.plan_close_next_helpers import row
+    from tests.test_browser_person_step import THREAD, Page
+
+    page, db = Page(), plan["db"]
+    await browser_control.declare_person_step(THREAD, page.agent_probe, "Choose your account", session="s1")
+    node_id = lifecycle._steps[THREAD].node_id
+    owner = BrowserSessionOwner(namespace="corsia-step-close-test")
+    owner._sessions[THREAD] = BrowserRuntime(BrowserSessionRecord(THREAD, "s1", lease_id="lease-one"))
+    monkeypatch.setattr(owner, "_observe", AsyncMock(return_value=SimpleNamespace(alive=False, artifacts_absent=True)))
+    monkeypatch.setattr(browser_cdp, "page_endpoint", AsyncMock(side_effect=BrowserSessionCleanupError("page gone")))
+    assert await owner.close_thread(THREAD, agent_close=agent_close) == "Browser session closed."
+    assert THREAD not in lifecycle._steps
+    assert row(db, node_id)["state"] == ("closed" if agent_close else "pending")
+    interrupted = db.execute("SELECT COUNT(*) FROM messages WHERE thread_id=? AND content LIKE ?",
+                             (THREAD, "%browser.person_step_interrupted%")).fetchone()[0]
+    assert interrupted == (0 if agent_close else 1)
+
+
+@pytest.mark.parametrize("terminal_reason,shutdown", [("backend_shutdown", True), ("expired", False)])
+async def test_lease_end_at_shutdown_reaches_the_browser_without_renaming_process_stops(
+        monkeypatch, terminal_reason, shutdown):
+    import app_startup_runtime
+    from host_access import processes
+
+    calls = []
+
+    async def terminate_lease(lease_id, *, reason, shutdown=False):
+        calls.append((lease_id, reason, shutdown))
+
+    monkeypatch.setattr(processes.PROCESS_OWNER, "terminate_lease", terminate_lease)
+    await app_startup_runtime._cleanup_terminal_lease_processes(
+        {"id": "lease-one", "state": "blocked", "terminal_reason": terminal_reason})
+    assert calls == [("lease-one", "lease_blocked", shutdown)]
 
 
 def test_session_end_decision_distinguishes_agent_close():

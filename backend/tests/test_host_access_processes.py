@@ -1943,13 +1943,13 @@ async def test_process_owner_delegates_browser_commands_without_owning_daemon_gr
             )
             return "browser-result"
 
-        async def close_thread(self, thread_id):
-            calls.append(("close", thread_id))
+        async def close_thread(self, thread_id, *, agent_close=False):
+            calls.append(("close", (thread_id, agent_close)))
             self.live = 0
             return "Browser session closed."
 
         async def terminate_lease(self, lease_id, *, shutdown=False):
-            calls.append(("lease", lease_id))
+            calls.append(("lease", (lease_id, shutdown)))
 
         async def shutdown(self):
             calls.append(("shutdown", None))
@@ -1978,7 +1978,9 @@ async def test_process_owner_delegates_browser_commands_without_owning_daemon_gr
         await owner.close_browser("thread-a")
         == "Browser session closed."
     )
+    assert await owner.close_browser("thread-a", agent_close=True) == "Browser session closed."
     await owner.terminate_lease("lease-a")
+    await owner.terminate_lease("lease-b", reason="lease_blocked", shutdown=True)
     await owner.shutdown()
 
     assert calls == [
@@ -1992,8 +1994,10 @@ async def test_process_owner_delegates_browser_commands_without_owning_daemon_gr
                 True,
             ),
         ),
-        ("close", "thread-a"),
-        ("lease", "lease-a"),
+        ("close", ("thread-a", False)),
+        ("close", ("thread-a", True)),
+        ("lease", ("lease-a", False)),
+        ("lease", ("lease-b", True)),
         ("shutdown", None),
     ]
 

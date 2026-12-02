@@ -244,10 +244,14 @@ class BrowserSessionOwner(BrowserSessionIO):
         runtime = self._sessions.get(thread_id)
         return runtime.record.session if runtime is not None and runtime.record.terminal_state == "running" else None
 
-    async def close_thread(self, thread_id: str) -> str:
-        """Guard agent close, then use the shared producer teardown."""
+    async def close_thread(self, thread_id: str, *, agent_close: bool = False) -> str:
+        """Guard the close, then use the shared producer teardown.
+
+        ``agent_close`` is True only for the agent's own browser_close; any other
+        caller (host-access isolation) leaves the thread's open step in place.
+        """
         from host_access.browser_session_commands import close_thread
-        return await close_thread(self, thread_id)
+        return await close_thread(self, thread_id, agent_close=agent_close)
 
     async def _close_runtime(self, runtime: BrowserRuntime, *, agent_close: bool = False,
                              shutdown: bool = False) -> None:

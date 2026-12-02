@@ -1113,9 +1113,11 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         lease_id: str,
         *,
         reason: str = "lease_terminal",
+        shutdown: bool = False,
     ) -> tuple[ProcessRecord, ...]:
+        """``shutdown`` tells the browser owner the lease ended with the backend; the process reason is unchanged."""
         return await self._shield_cleanup(
-            self._terminate_lease(lease_id, reason=reason)
+            self._terminate_lease(lease_id, reason=reason, shutdown=shutdown)
         )
 
     async def _terminate_lease(
@@ -1123,6 +1125,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         lease_id: str,
         *,
         reason: str,
+        shutdown: bool = False,
     ) -> tuple[ProcessRecord, ...]:
         async with self._owner_lock:
             self._closed_leases.add(lease_id)
@@ -1144,7 +1147,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
 
         browser_result, process_result = await self._shield_cleanup(
             asyncio.gather(
-                self._browser_outcome(lease_id, shutdown=reason == "backend_shutdown"),
+                self._browser_outcome(lease_id, shutdown=shutdown),
                 terminate_processes(),
             )
         )

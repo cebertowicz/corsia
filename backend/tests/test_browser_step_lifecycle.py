@@ -149,7 +149,7 @@ async def test_session_end_never_settles_and_agent_close_is_refused(plan, monkey
         "SELECT content FROM messages WHERE thread_id=? AND content LIKE ?",
         (THREAD, "%browser.person_step_interrupted%"),
     ).fetchone()
-    assert "The shared browser restarted" in wake["content"]
+    assert "The shared browser closed or restarted, without you closing it" in wake["content"]
     assert THREAD not in lifecycle._steps
     assert not any(event.endswith("_settled") for event in plan["events"])
     assert not browser_control.password_page(THREAD)

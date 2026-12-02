@@ -1328,7 +1328,8 @@ async def test_browser_close_closes_only_authoritative_thread(monkeypatch) -> No
     calls: list[str] = []
 
     class _Owner:
-        async def close_browser(self, thread_id):
+        async def close_browser(self, thread_id, *, agent_close=False):
+            assert agent_close is True  # the agent's own close is the one that ends its step
             calls.append(thread_id)
             return "Browser session closed."
 

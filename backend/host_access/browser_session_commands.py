@@ -320,8 +320,8 @@ async def declare_person_step(owner: Any, thread_id: str, instruction: str) -> N
     await _share(runtime, thread_id, reveal=True)
 
 
-async def close_thread(owner: Any, thread_id: str) -> str:
-    """Guard the agent's close command before entering the common session-end path."""
+async def close_thread(owner: Any, thread_id: str, *, agent_close: bool = False) -> str:
+    """Guard a close before entering the common session-end path; only the agent's own close ends its step."""
     if not isinstance(thread_id, str) or not thread_id:
         raise BrowserSessionError("browser close requires exact thread identity")
     runtime = owner._sessions.get(thread_id)
@@ -329,7 +329,7 @@ async def close_thread(owner: Any, thread_id: str) -> str:
         return "Browser session is already closed."
     if browser_step_lifecycle.has_step(thread_id):
         await guard_close(owner, runtime)
-    await owner._close_runtime(runtime, agent_close=True)
+    await owner._close_runtime(runtime, agent_close=agent_close)
     return "Browser session closed."
 
 

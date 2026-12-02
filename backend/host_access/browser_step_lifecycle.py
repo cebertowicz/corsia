@@ -16,7 +16,7 @@ from infra.product_events import emit_product_event
 log = logging.getLogger(__name__)
 REPROBE_AFTER_INPUT = 0.5
 REPROBE_EVERY = 2.0
-# Why a step's row closes when its browser session ends first; the agent's wake carries it.
+# Why a step's row closes when the agent closes its browser first; the agent's wake carries it.
 SESSION_ENDED_REASON = "The shared browser closed before this task was finished."
 Kind = Literal["password", "person"]
 
@@ -323,7 +323,8 @@ async def _open_step(thread_id: str, step: BrowserStep) -> None:
     """One receipt per kind, visit and occurrence; publish state only after the write succeeds."""
     base = f"{step.event_prefix}:{step.visit}"
     node_id = await asyncio.to_thread(_plan_write, "reuse_open_user_step", thread_id,
-                                      provenance=step.provenance, title=step.title())
+                                      provenance=step.provenance, title=step.title(),
+                                      description=step.description())
     if node_id is None:
         node_id = await asyncio.to_thread(
             _plan_write, "open_user_step", thread_id,
