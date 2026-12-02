@@ -226,6 +226,9 @@ jobs:
         timeout-minutes: ${{ matrix.python == '3.14t' && 45 || 30 }}
         run: |
           set -uo pipefail
+          # Preserve the live step output while each shard redirects stdout.
+          exec 3>&1
+          export CORSIA_CI_LIVE_FD=3
 
           pids=()
           names=()
