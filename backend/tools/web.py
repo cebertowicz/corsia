@@ -1,5 +1,6 @@
 """Web tools: web_search and web_fetch."""
 
+import asyncio
 import html
 import json
 import re
@@ -136,7 +137,7 @@ class WebFetchTool(Tool):
             if "application/json" in ctype:
                 text, extractor = json.dumps(r.json(), indent=2, ensure_ascii=False), "json"
             elif "text/html" in ctype or r.text[:256].lower().startswith(("<!doctype", "<html")):
-                text = self._extract_html(r.text, extractMode)
+                text = await asyncio.to_thread(self._extract_html, r.text, extractMode)
                 extractor = "readability"
             else:
                 text, extractor = r.text, "raw"
