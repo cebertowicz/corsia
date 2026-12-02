@@ -183,19 +183,42 @@ def test_the_raw_route_streams_the_file_and_the_ceiling_is_fifty_mebibytes(integ
 
     assert config.MAX_IMAGE_UPLOAD_BYTES == 50 * 1024 * 1024
     p = image_file(".png", _PNG)
-    original = files.FileResponse
+    original = files.ImageFileResponse
     made = []
 
     def spy(*args, **kwargs):
         made.append(args[0])
         return FileResponse(*args, **kwargs)
 
-    files.FileResponse = spy
+    files.ImageFileResponse = spy
     try:
         assert _raw(integration_client, p).status_code == 200
     finally:
-        files.FileResponse = original
+        files.ImageFileResponse = original
     assert made == [p]  # a path handed to FileResponse streams in chunks; bytes are never held
+
+
+@pytest.mark.parametrize("range_header", [None, "bytes=1024-2000000"])
+def test_larger_image_chunks_preserve_full_response(integration_client, image_file, monkeypatch, range_header):
+    from fastapi.responses import FileResponse
+    from api import files
+
+    data = _PNG + bytes(range(256)) * 18_500
+    p = image_file(".png", data)
+    headers = {"accept-encoding": "identity"}
+    if range_header:
+        headers["range"] = range_header
+    url = "/api/files/content" + _AUTH + f"&path={p}&raw=true"
+    candidate = integration_client.get(url, headers=headers)
+    monkeypatch.setattr(files, "ImageFileResponse", FileResponse)
+    baseline = integration_client.get(url, headers=headers)
+    assert candidate.status_code == baseline.status_code
+    # Timing naturally changes between requests; every content header must match.
+    assert {k: v for k, v in candidate.headers.items() if k != "server-timing"} == {
+        k: v for k, v in baseline.headers.items() if k != "server-timing"
+    }
+    assert candidate.content == baseline.content
+    assert candidate.content == (data[1024:2000001] if range_header else data)
 
 
 @pytest.mark.parametrize("target", ["missing", "outside", "directory"])
