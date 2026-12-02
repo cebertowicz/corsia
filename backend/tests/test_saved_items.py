@@ -93,15 +93,18 @@ def test_a_request_carries_the_field_site_and_the_item_label_never_a_value(world
     assert row["site"] == SITE and row["item_label"] == "Member number" and row["username"] == ""
     assert row["kind"] == "fill" and row["fill_kind"] == "item"
     assert row["requested_duration_seconds"] == 900 and row["agent"] == "Bookkeeper"
-    again = saved_item_fills.request_item_fill(THREAD, "member-number", "https://elsewhere.example")
-    assert again["id"] == row["id"] and again["site"] == SITE  # one per thread and item, as it is
-    assert saved_item_fills.granted_site(THREAD, "member-number") is None
+    again = saved_item_fills.request_item_fill(THREAD, "member-number", SITE + "/")
+    elsewhere = saved_item_fills.request_item_fill(THREAD, "member-number", "https://elsewhere.example")
+    assert again["id"] == row["id"] and again["site"] == SITE
+    assert elsewhere["id"] != row["id"] and elsewhere["site"] == "https://elsewhere.example"
+    assert saved_item_fills.granted_site(THREAD, "member-number", site=SITE) is None
     granted = _approve(row)
     assert granted["state"] == "active"
-    assert saved_item_fills.granted_site(THREAD, "member-number") == SITE
-    assert saved_item_fills.granted_site(OTHER_THREAD, "member-number") is None
-    assert saved_item_fills.granted_site(THREAD, "web-search") is None
-    _never_shown(world, caplog, row, granted, fills.listed(PERSON))
+    assert saved_item_fills.granted_site(THREAD, "member-number", site=SITE) == SITE
+    assert saved_item_fills.granted_site(THREAD, "member-number", site="https://elsewhere.example") is None
+    assert saved_item_fills.granted_site(OTHER_THREAD, "member-number", site=SITE) is None
+    assert saved_item_fills.granted_site(THREAD, "web-search", site=SITE) is None
+    _never_shown(world, caplog, row, elsewhere, granted, fills.listed(PERSON))
 
 
 def test_an_item_request_is_refused_off_https_unset_or_for_ever(world):
@@ -121,7 +124,8 @@ def test_only_the_person_makes_an_item_grant_standing(world):
     standing = fills.approve_fill(row["id"], user_id=PERSON, revision=row["revision"],
                                   application_hash=row["application_hash"], until_revoked=True)
     assert standing["standing"] is True
-    assert saved_item_fills.granted_site(THREAD, "member-number") == SITE
+    assert saved_item_fills.granted_site(THREAD, "member-number", site=SITE) == SITE
+    assert saved_item_fills.granted_site(THREAD, "member-number", site="https://elsewhere.example") is None
 
 
 def test_an_item_decision_logs_as_an_item(world):
