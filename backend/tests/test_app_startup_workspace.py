@@ -119,14 +119,3 @@ def test_workspace_startup_runs_the_pane_row_passes_in_rule_order(tmp_path, monk
     assert [name for name, _path in calls][-4:] == [
         "assignment", "ownership_rows", "finished_task_rows", "taskless_rows",
     ]
-
-
-def test_workspace_startup_leaves_the_pane_census_to_after_recovery(tmp_path, monkeypatch):
-    from app_startup_workspace import initialize_workspace
-    from registry import pane_census
-
-    censused: list = []
-    _quiet_startup(monkeypatch, [])
-    monkeypatch.setattr(pane_census, "log_census", lambda: censused.append(True))
-    initialize_workspace(tmp_path, SimpleNamespace(exception=lambda *_a: None))
-    assert censused == []

@@ -84,7 +84,7 @@ def _all_threads_where() -> tuple[str, list]:
 
 
 def count(db) -> dict[str, int]:
-    """Return labeled counts of every row file lists show; no names, paths or ids."""
+    """Return labeled counts of every row file lists show; no paths or ids, only repo names."""
     where, params = _all_threads_where()
     counts: dict[str, int] = {}
     for row in db.execute(
