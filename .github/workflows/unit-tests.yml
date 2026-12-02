@@ -223,12 +223,9 @@ jobs:
       - name: Run backend tests
         # TEMPORARY: the 40-minute shard limit leaves five minutes for
         # termination and reporting; 3.11 took 26 to 33 minutes.
-        timeout-minutes: ${{ matrix.python == '3.14t' && 45 || 30 }}
+        timeout-minutes: ${{ matrix.python == '3.14t' && 45 || 35 }}
         run: |
           set -uo pipefail
-          # Preserve the live step output while each shard redirects stdout.
-          exec 3>&1
-          export CORSIA_CI_LIVE_FD=3
 
           pids=()
           names=()
@@ -306,6 +303,14 @@ jobs:
               '--ignore-glob=backend/tests/test_[aehilostuw]*.py' \
               "${macos_ignores[@]}"
             run_backend_shard core-aehilostuw "${aehilostuw_files[@]}"
+          fi
+
+          if [ '${{ matrix.python }}' = '3.14t' ]; then
+            # TEMPORARY: live evidence survives when post-job steps do not.
+            .venv/bin/python backend/tests/ci_resource_diagnostic.py \
+              "${names[0]}" "${pids[0]}" "${names[1]}" "${pids[1]}" &
+            resource_pid=$!
+            trap 'kill "$resource_pid" 2>/dev/null || true; wait "$resource_pid" 2>/dev/null || true' EXIT
           fi
 
           status=0
