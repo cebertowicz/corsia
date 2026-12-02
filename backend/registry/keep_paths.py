@@ -10,4 +10,11 @@ def canonical_path(path: str | Path, parents: dict[Path, Path]) -> Path:
     if parent not in parents:
         parents[parent] = parent.resolve(strict=False)
     candidate = parents[parent] / path.name
-    return candidate.resolve(strict=False) if path.name in ('', '..') or candidate.is_symlink() else candidate
+    if path.name in ('', '..'):
+        return candidate.resolve(strict=False)
+    try:
+        is_link = candidate.is_symlink()
+    except OSError:
+        # Match realpath(strict=False): an unreadable leaf is not resolved as a link.
+        return candidate
+    return candidate.resolve(strict=False) if is_link else candidate
