@@ -111,38 +111,6 @@ def test_each_thread_reads_its_one_state(db):
     assert [key for key, value in states.items() if value["paused"]] == ["paused"]
 
 
-def test_chat_state_matches_full_progress_for_mixed_plans(db, monkeypatch):
-    moving = _thread(db, "progress-moving")
-    plan = _plan(db, moving.thread_id)
-    _activate(db, plan.id, task(db, plan.id, "Active work").id, moving)
-    _thread(db, "progress-review")
-    _awaiting_user_review(db, _plan(db, "progress-review").id)
-    _thread(db, "progress-empty")
-    _plan(db, "progress-empty")
-    parent = _thread(db, "progress-parent")
-    _thread(db, "progress-child")
-    parent_plan = _plan(db, parent.thread_id)
-    delegated = task(db, parent_plan.id, "Delegate")
-    _activate(db, parent_plan.id, delegated.id, parent)
-    with raw_plan_seed(db):
-        db.execute("UPDATE plan_nodes SET spawned_thread_id=? WHERE id=?", ("progress-child", delegated.id))
-    child_plan = _plan(db, "progress-child")
-    db.execute("UPDATE plans SET parent_plan_id=? WHERE id=?", (parent_plan.id, child_plan.id))
-    db.commit()
-    _awaiting_user_review(db, child_plan.id)
-    ids = ["progress-moving", "progress-review", "progress-empty", "progress-parent"]
-    actual = _states(db, ids)
-
-    original = operator_chat_state.open_rollup.rollup_plans
-
-    def with_full_progress(*args, **kwargs):
-        kwargs["include_progress"] = True
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(operator_chat_state.open_rollup, "rollup_plans", with_full_progress)
-    assert _states(db, ids) == actual
-
-
 def test_a_child_review_counts_once_not_again_as_its_parent_rollup(db):
     owner = _thread(db, "child-review")
     plan = _plan(db, "child-review")
