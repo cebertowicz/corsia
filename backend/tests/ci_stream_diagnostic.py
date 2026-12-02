@@ -7,12 +7,13 @@ from typing import Any
 import pytest
 
 _SHARD = os.environ["CORSIA_CI_SHARD"]
+_LOG_FD = os.open(os.environ["CORSIA_CI_DIAGNOSTIC_LOG"], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
 _RESULTS: dict[str, dict[str, Any]] = {}
 
 
 def _emit(record):
-    # FD 3 is the job log, saved before the shard redirects its normal output.
-    os.write(3, ("CI314 " + json.dumps(record, ensure_ascii=True) + "\n").encode())
+    # Each shard writes to its own regular file, never the shared job output pipe.
+    os.write(_LOG_FD, ("CI314 " + json.dumps(record, ensure_ascii=True) + "\n").encode())
 
 
 def pytest_runtest_logstart(nodeid, location):

@@ -219,13 +219,12 @@ jobs:
             backend/tests/test_devices_server.py::test_a_long_lived_http2_connection_is_not_closed_for_its_request_count
 
       - name: Run backend tests
-        # Leave time inside the job's existing limit to upload stalled-shard logs.
-        timeout-minutes: ${{ matrix.python == '3.14t' && 55 || 30 }}
+        # The 3.11 suite took 25 minutes; 45 leaves setup and artifact upload
+        # room inside the 60-minute job limit while allowing a slower 3.14t run.
+        timeout-minutes: ${{ matrix.python == '3.14t' && 45 || 30 }}
         run: |
           set -uo pipefail
 
-          # TEMPORARY: preserve the job log for streamed 3.14t diagnostics.
-          exec 3>&1
           pids=()
           names=()
           run_backend_shard() {
@@ -245,8 +244,9 @@ jobs:
                 # GIL-off Python 3.14 can dump only the current thread.
                 timeout_setting=180
                 export CORSIA_CI_SHARD="$shard"
+                export CORSIA_CI_DIAGNOSTIC_LOG="$RUNNER_TEMP/ci314-diagnostic-${shard}.log"
                 diagnostic_plugin=(-p tests.ci_stream_diagnostic)
-                exec 2>&3  # faulthandler writes directly to the job log
+                exec 2>>"$RUNNER_TEMP/ci314-faulthandler-${shard}.log"
               fi
               .venv/bin/python -m pytest "${diagnostic_plugin[@]}" -c backend/pytest.ini "$@" \
                 -m "not integration and not cloud_required" \
@@ -327,8 +327,10 @@ jobs:
               if ! wait "${pids[$index]}"; then status=1; fi
             fi
             echo "::group::Backend shard ${names[$index]}"
-            cat "$RUNNER_TEMP/backend-${names[$index]}.log"
-            touch "$RUNNER_TEMP/backend-${names[$index]}.log.printed"
+            if [ '${{ matrix.python }}' != '3.14t' ]; then
+              cat "$RUNNER_TEMP/backend-${names[$index]}.log"
+              touch "$RUNNER_TEMP/backend-${names[$index]}.log.printed"
+            fi
             if [ -f "$RUNNER_TEMP/ci314-guard-${names[$index]}.log" ]; then
               cat "$RUNNER_TEMP/ci314-guard-${names[$index]}.log"
             fi
@@ -341,9 +343,22 @@ jobs:
         if: ${{ always() && matrix.python == '3.14t' && steps.device-diagnostic.outcome != 'success' }}
         run: exit 1
 
+      # TEMPORARY: print bounded shard diagnostics even when pytest times out.
+      - name: Show 3.14t diagnostic tails
+        if: ${{ always() && matrix.python == '3.14t' }}
+        run: |
+          for log in "$RUNNER_TEMP"/ci314-diagnostic-*.log "$RUNNER_TEMP"/ci314-faulthandler-*.log; do
+            [ -f "$log" ] || continue
+            echo "::group::$(basename "$log") (last 200 lines)"
+            tail -n 200 "$log"
+            echo "::endgroup::"
+          done
+
       - name: Summarize backend test shards
         if: always()
         continue-on-error: true
+        env:
+          CI_IS_314T: ${{ matrix.python == '3.14t' }}
         run: |
           .venv/bin/python - <<'PY'
           import os
@@ -389,6 +404,8 @@ jobs:
               rows.append(counts)
 
           for shard, status in incomplete_logs:
+              if os.environ["CI_IS_314T"] == "true":
+                  continue  # 3.14t diagnostics have their own bounded tail and artifact
               log = runner_temp / f"backend-{shard}.log"
               if log.with_suffix(".log.printed").exists():
                   continue
@@ -452,6 +469,8 @@ jobs:
             ${{ runner.temp }}/backend-junit-*.xml
             ${{ runner.temp }}/backend-*.log
             ${{ runner.temp }}/backend-native-imports.jsonl
+            ${{ runner.temp }}/ci314-diagnostic-*.log
+            ${{ runner.temp }}/ci314-faulthandler-*.log
             ${{ runner.temp }}/ci314-guard-*.log
             ${{ runner.temp }}/ci314-sampler.log
           if-no-files-found: warn

@@ -159,9 +159,9 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "- python: '3.14t'\n            name: Backend unit tests (Python 3.14t)\n" in backend_job
     assert "name: ${{ matrix.name }}" in backend_job
     assert "pytest-xdist" not in workflow
-    # Diagnostic head: the standard leg retains 35/30 minutes; 3.14t gets 60/55.
+    # Diagnostic head: leave time after the 3.14t test step for artifact recovery.
     assert "timeout-minutes: ${{ matrix.python == '3.14t' && 60 || 35 }}" in backend_job
-    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 55 || 30 }}" in backend_job
+    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 45 || 30 }}" in backend_job
     assert "run_backend_shard()" in workflow
     assert "mapfile -t cdgmr_files < <(linux_files backend/tests/test_[cdgmr]*.py)" in workflow
     assert "mapfile -t aehilostuw_files < <(linux_files backend/tests/test_[aehilostuw]*.py)" in workflow
@@ -187,6 +187,12 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "if: always()" in workflow
     assert "backend-junit-*.xml" in workflow
     assert "backend-*.log" in workflow
+    assert 'CORSIA_CI_DIAGNOSTIC_LOG="$RUNNER_TEMP/ci314-diagnostic-${shard}.log"' in backend_job
+    assert 'exec 2>>"$RUNNER_TEMP/ci314-faulthandler-${shard}.log"' in backend_job
+    assert 'timeout_setting=180' in backend_job
+    assert 'ci314-diagnostic-*.log' in backend_job
+    assert 'ci314-faulthandler-*.log' in backend_job
+    assert "Show 3.14t diagnostic tails" in backend_job
     assert "Summarize backend test shards" in workflow
     assert "continue-on-error: true" in workflow
     assert "### Backend test shards" in workflow
