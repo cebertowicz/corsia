@@ -149,7 +149,7 @@ async def test_a_step_its_session_outlived_closes_and_tells_the_agent_it_did_not
         await browser_control.declare_person_step(THREAD, page.agent_probe, "Choose your account", session="s1")
     node_id = lifecycle._steps[THREAD].node_id
 
-    await browser_session_commands.end_session(THREAD, "s1")
+    await browser_session_commands.end_session(THREAD, "s1", agent_close=True)
 
     assert THREAD not in lifecycle._steps
     assert row(db, node_id)["state"] == "closed"
@@ -160,3 +160,88 @@ async def test_a_step_its_session_outlived_closes_and_tells_the_agent_it_did_not
     # The session's end is the only ending: a later session never settles or reopens the closed row.
     await lifecycle.step_event(THREAD, lifecycle.Event("session_ended", session="s1"))
     assert row(db, node_id)["state"] == "closed"
+
+
+@pytest.mark.parametrize("event", ["session_ended", "changed"])
+async def test_interrupted_step_remains_open_wakes_once_and_is_reused(plan, event):
+    from tests.plan_close_next_helpers import row
+    from tests.test_browser_person_step import THREAD, Page
+
+    page, db = Page(), plan["db"]
+    await browser_control.declare_person_step(THREAD, page.agent_probe, "Choose your account", session="s1")
+    node_id = lifecycle._steps[THREAD].node_id
+    title = row(db, node_id)["title"]
+    if event == "changed":
+        await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",), session="s2")
+    else:
+        await lifecycle.step_event(THREAD, lifecycle.Event("session_ended", session="s1"))
+    await lifecycle.step_event(THREAD, lifecycle.Event("session_ended", session="s1"))
+    assert row(db, node_id)["state"] == "pending"
+    wakes = db.execute("SELECT content FROM messages WHERE thread_id=? AND content LIKE ?",
+                       (THREAD, "%browser.person_step_interrupted%" )).fetchall()
+    assert len(wakes) == 1
+    assert (f'The shared browser restarted before the person finished a step you raised ("{title}"). '
+            'The step is still in their Needs you. Open the same page in the browser again and raise '
+            'the step again; it keeps the same step.') in wakes[0]["content"]
+    await browser_control.declare_person_step(THREAD, page.agent_probe, "Choose your account", session="s2")
+    assert lifecycle._steps[THREAD].node_id == node_id
+    page.show("next-visit")
+    await lifecycle._reprobe(THREAD, lifecycle._steps[THREAD])
+    assert row(db, node_id)["state"] == "accepted"
+
+
+@pytest.mark.parametrize("shutdown", [True, False])
+async def test_interruption_wake_is_durable_and_only_drives_outside_shutdown(plan, monkeypatch, shutdown):
+    from events import delivery
+    from tests.test_browser_person_step import THREAD, Page
+
+    page, db = Page(), plan["db"]
+    await browser_control.declare_person_step(THREAD, page.agent_probe, "Choose your account", session="s1")
+    node_id = lifecycle._steps[THREAD].node_id
+    drives = []
+    monkeypatch.setattr(delivery, "start_idle_after_commit", lambda _db, thread: drives.append(thread))
+    await lifecycle.step_event(THREAD, lifecycle.Event("session_ended", session="s1", shutdown=shutdown))
+    assert drives == ([] if shutdown else [THREAD])
+    lifecycle._write_interruption_wake(THREAD, node_id, "s1", shutdown=True)
+    assert db.execute("SELECT COUNT(*) FROM messages WHERE thread_id=? AND content LIKE ?",
+                      (THREAD, "%browser.person_step_interrupted%")).fetchone()[0] == 1
+
+
+async def test_interrupted_different_kind_gets_its_own_row(plan):
+    from host_access.browser_session_state import BrowserSessionError
+    from tests.plan_close_next_helpers import row
+    from tests.test_browser_person_step import THREAD, Page
+
+    page, db = Page(), plan["db"]
+    await browser_control.declare_person_step(THREAD, page.agent_probe, "Choose your account", session="s1")
+    first = lifecycle._steps[THREAD].node_id
+    await lifecycle.step_event(THREAD, lifecycle.Event("session_ended", session="s1", shutdown=True))
+    page.show("other-visit", frozenset({42}))
+    with pytest.raises(BrowserSessionError, match="asks for a password"):
+        await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",), session="s2")
+    assert lifecycle._steps[THREAD].node_id != first
+    assert row(db, first)["state"] == "pending"
+
+
+async def test_interrupted_different_site_gets_its_own_row(plan):
+    from tests.plan_close_next_helpers import row
+    from tests.test_browser_person_step import THREAD, Page
+
+    page, db = Page(), plan["db"]
+    await browser_control.declare_person_step(THREAD, page.agent_probe, "Choose your account", session="s1")
+    first = lifecycle._steps[THREAD].node_id
+    await lifecycle.step_event(THREAD, lifecycle.Event("session_ended", session="s1", shutdown=True))
+    page.now = replace(page.now, visit="other-visit", host="accounts.other.test")
+    await browser_control.declare_person_step(THREAD, page.agent_probe, "Choose your account", session="s2")
+    second = lifecycle._steps[THREAD].node_id
+    assert second != first
+    assert row(db, first)["state"] == "pending"
+    assert "other.test" in row(db, second)["title"]
+
+
+def test_session_end_decision_distinguishes_agent_close():
+    step = PersonStep("visit", "example.test", "target", instruction="Choose")
+    state = lifecycle.StepState(open=step, session="s1")
+    assert lifecycle.decide(state, lifecycle.Event("session_ended", agent_close=True)).end == "unsettled"
+    assert lifecycle.decide(state, lifecycle.Event("session_ended")).end == "interrupted"
+    assert lifecycle.decide(state, lifecycle.Event("probe", session="s2")).end == "interrupted"

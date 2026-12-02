@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import logging
 from dataclasses import dataclass, field, replace
 from typing import Literal, Mapping
@@ -10,7 +9,8 @@ from typing import Literal, Mapping
 from host_access import browser_login_capture, browser_pane_state
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_steps import DONE_STATES, BrowserStep, PasswordStep, PersonStep, open_steps
-from infra.database import get_db
+from host_access.browser_step_plan import plan_write as _plan_write, step_row_state as _step_row_state
+from host_access.browser_step_plan import write_interruption_wake as _write_interruption_wake
 from infra.product_events import emit_product_event
 
 log = logging.getLogger(__name__)
@@ -39,6 +39,8 @@ class Event:
     result: PasswordProbe | None = None
     session: str | None = None
     instruction: str = ""
+    agent_close: bool = False
+    shutdown: bool = False
 
 
 @dataclass(frozen=True)
@@ -91,13 +93,14 @@ def decide(state: StepState, event: Event) -> Decision:
 def _decide_rules(state: StepState, event: Event) -> Decision:
     step, result = state.open, event.result
     if event.name == "session_ended":  # R1: no page observation can prove completion across sessions.
-        return Decision(("R1",), end="unsettled" if step else None, clear_answers=True)
+        return Decision(("R1",), end=("unsettled" if event.agent_close else "interrupted") if step else None,
+                        clear_answers=True)
     if event.name in {"pane_probe_available", "pane_probe_gone"}:
         return Decision(monitor=event.name == "pane_probe_available")
     if _session_changed(state, event):  # R2 also clears answers when the prior session had no open step.
         following = _decide_rules(StepState(session=event.session), event)
         return replace(following, rules=("R2",) + following.rules,
-                       end="unsettled" if step else None, clear_answers=True)
+                       end="interrupted" if step else None, clear_answers=True)
     end, rule = None, None
     if step is not None:
         if state.row_state is not None:
@@ -190,6 +193,8 @@ async def step_event(thread_id: str, event: Event, *,
             step.ended(thread_id)
             if decision.end == "unsettled":
                 await _close_unfinished(step)
+            elif decision.end == "interrupted":
+                await _wake_interrupted(thread_id, step, shutdown=event.shutdown)
             if decision.answer is not None:
                 _answers.setdefault(thread_id, {})[(_kind(step), step.visit)] = decision.answer
             if decision.end == "declined":
@@ -317,32 +322,20 @@ async def _reprobe(thread_id: str, step: BrowserStep) -> bool:
 async def _open_step(thread_id: str, step: BrowserStep) -> None:
     """One receipt per kind, visit and occurrence; publish state only after the write succeeds."""
     base = f"{step.event_prefix}:{step.visit}"
-    node_id = await asyncio.to_thread(
-        _plan_write, "open_user_step", thread_id,
-        key=base if step.occurrence == 1 else f"{base}:{step.occurrence}",
-        title=step.title(), description=step.description(), provenance=step.provenance,
-    )
+    node_id = await asyncio.to_thread(_plan_write, "reuse_open_user_step", thread_id,
+                                      provenance=step.provenance, title=step.title())
+    if node_id is None:
+        node_id = await asyncio.to_thread(
+            _plan_write, "open_user_step", thread_id,
+            key=base if step.occurrence == 1 else f"{base}:{step.occurrence}",
+            title=step.title(), description=step.description(), provenance=step.provenance,
+        )
     if not isinstance(node_id, str) or not node_id:
         raise RuntimeError("browser step row creation returned no node")
     step.node_id = node_id
     _steps[thread_id] = step
     _start_reprobe(thread_id, step)
     await _emit(f"{step.event_prefix}_opened", thread_id)
-
-
-def _step_row_state(node_id: str | None) -> str | None:
-    """The row's ended state, or None while it is still open."""
-    if node_id is None:
-        raise RuntimeError("browser step has no plan row")
-    public = importlib.import_module("plans.public")
-    db = get_db()
-    try:
-        node = public.node_row(db, node_id)
-    finally:
-        db.close()
-    if node["state"] in public.TERMINAL_STATES:
-        return str(node["state"])
-    return "archived" if node["archived_at"] is not None else None
 
 
 async def _settle_step(thread_id: str, step: BrowserStep) -> None:
@@ -367,14 +360,13 @@ async def _close_unfinished(step: BrowserStep) -> None:
         log.warning("browser step %s stays open after its session ended", step.node_id, exc_info=True)
 
 
-def _plan_write(operation: str, *args: object, **kwargs: object) -> str | None:
-    """Use plans.public in a dedicated off-loop connection."""
-    public = importlib.import_module("plans.public")
-    db = get_db()
+async def _wake_interrupted(thread_id: str, step: BrowserStep, *, shutdown: bool) -> None:
+    if step.node_id is None:
+        return
     try:
-        return getattr(public, operation)(db, *args, **kwargs)
-    finally:
-        db.close()
+        await asyncio.to_thread(_write_interruption_wake, thread_id, step.node_id, step.session, shutdown=shutdown)
+    except Exception:
+        log.warning("browser step %s interruption wake failed", step.node_id, exc_info=True)
 
 
 async def _emit(action: str, thread_id: str) -> None:

@@ -329,7 +329,7 @@ async def close_thread(owner: Any, thread_id: str) -> str:
         return "Browser session is already closed."
     if browser_step_lifecycle.has_step(thread_id):
         await guard_close(owner, runtime)
-    await owner._close_runtime(runtime)
+    await owner._close_runtime(runtime, agent_close=True)
     return "Browser session closed."
 
 
@@ -351,10 +351,13 @@ async def guard_close(owner: Any, runtime: Any) -> None:
             raise
 
 
-async def end_session(thread_id: str, session: str) -> None:
+async def end_session(thread_id: str, session: str, *, agent_close: bool = False, shutdown: bool = False) -> None:
     """Keep a failed step hook observable without preventing producer teardown."""
     try:
-        await browser_step_lifecycle.step_event(thread_id, browser_step_lifecycle.Event("session_ended", session=session))
+        await browser_step_lifecycle.step_event(
+            thread_id, browser_step_lifecycle.Event("session_ended", session=session, agent_close=agent_close,
+                                                    shutdown=shutdown),
+        )
     except Exception:
         logging.getLogger(__name__).exception("browser session-end step hook failed for %s", thread_id)
         browser_step_lifecycle.discard_session(thread_id)

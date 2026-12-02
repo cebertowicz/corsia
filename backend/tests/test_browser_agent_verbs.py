@@ -514,7 +514,7 @@ async def test_a_close_that_fails_after_a_failed_blank_is_recorded_and_blocks_th
             raise BrowserSessionError("browser is gone")
         return await real(runtime, args, **kwargs)
 
-    async def end_session(*_args):
+    async def end_session(*_args, **_kwargs):
         # Fails inside the real close, so the close's own failure recording is what's under test.
         raise BrowserSessionCleanupError("browser client settlement is unresolved")
 

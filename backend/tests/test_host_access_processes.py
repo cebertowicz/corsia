@@ -1948,7 +1948,7 @@ async def test_process_owner_delegates_browser_commands_without_owning_daemon_gr
             self.live = 0
             return "Browser session closed."
 
-        async def terminate_lease(self, lease_id):
+        async def terminate_lease(self, lease_id, *, shutdown=False):
             calls.append(("lease", lease_id))
 
         async def shutdown(self):

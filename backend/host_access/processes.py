@@ -1144,7 +1144,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
 
         browser_result, process_result = await self._shield_cleanup(
             asyncio.gather(
-                self._browser_outcome(lease_id),
+                self._browser_outcome(lease_id, shutdown=reason == "backend_shutdown"),
                 terminate_processes(),
             )
         )
@@ -1187,7 +1187,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             raise first_failure
         return tuple(results)
 
-    async def _browser_outcome(self, lease_id: str | None) -> BaseException | None:
+    async def _browser_outcome(self, lease_id: str | None, *, shutdown: bool = False) -> BaseException | None:
         """Return the current browser cleanup outcome, never retained history.
 
         BrowserSessionOwner owns unresolved responsibility, so a later verified
@@ -1199,7 +1199,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             if lease_id is None:
                 await self._browser_owner.shutdown()
             else:
-                await self._browser_owner.terminate_lease(lease_id)
+                await self._browser_owner.terminate_lease(lease_id, shutdown=shutdown)
         except BaseException as exc:
             return exc
         return None

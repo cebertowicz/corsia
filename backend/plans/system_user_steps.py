@@ -100,6 +100,38 @@ def open_user_step(
         return node.id
 
 
+def reuse_open_user_step(db, thread_id: str, *, provenance: str, title: str) -> str | None:
+    """Reuse the most recent open step of this provenance and title, attaching current work."""
+    from plans import admission_attempts, dependencies
+
+    with transaction(db) as connection:
+        plan = service.ensure_plan("thread", thread_id, db=connection)
+        terminal_states = sorted(service._TERMINAL_STATES)
+        placeholders = ",".join("?" for _ in terminal_states)
+        row = connection.execute(
+            f"""SELECT n.id FROM plan_mutation_receipts r
+               JOIN plan_nodes n ON n.id=json_extract(r.result_json,'$.node_id') AND n.plan_id=r.plan_id
+               WHERE r.plan_id=? AND r.mutation_id>=? AND r.mutation_id<?
+                 AND r.operation=? AND r.actor_id=? AND n.assignee='user' AND n.title=?
+                 AND n.archived_at IS NULL AND n.state NOT IN ({placeholders})
+               ORDER BY n.created_at DESC, n.id DESC LIMIT 1""",
+            (plan.id, _MUTATION_PREFIX, _MUTATION_PREFIX[:-1] + ";", OPERATION,
+             f"{VERIFIER_PREFIX}{provenance}", title, *terminal_states),
+        ).fetchone()
+        if row is None:
+            return None
+        node_id = str(row["id"])
+        for selected in admission_attempts.current_for_executor(connection, thread_id):
+            waiting = str(selected["node_id"])
+            exists = connection.execute(
+                "SELECT 1 FROM plan_node_dependencies WHERE node_id=? AND depends_on_node_id=?",
+                (waiting, node_id),
+            ).fetchone()
+            if not exists:
+                dependencies.add_dependency(waiting, node_id, actor_id=None, provenance=provenance, db=connection)
+        return node_id
+
+
 def settle_user_step(db, node_id: str, *, evidence: str, provenance: str) -> bool:
     """Settle the person's step as done; False when it had already ended."""
     return _end(db, node_id, "settle_user_step", "mark_done", {}, provenance, evidence=evidence)
