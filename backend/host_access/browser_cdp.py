@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 import websockets
 
-from host_access import browser_cli, browser_cdp_frames
+from host_access import browser_cli, browser_cdp_frames, browser_shown
 from host_access.browser_cdp_targets import page_targets
 from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError
@@ -36,9 +36,10 @@ PAGE_PROBE_MAX_MESSAGE = 400 * 160_000
 
 @dataclass(frozen=True)
 class PasswordProbe:
-    """The guarded page visit and visible/present password-node identities, never values or text.
+    """The guarded page visit and visible/shown/present password-node identities, never values or text.
 
     ``target`` is the page target probed, so a probe of another tab never settles the step open on this one.
+    ``shown_nodes`` (browser_shown): visible ones the person can see; the step decides on them, the guard on visible.
     """
 
     visit: str
@@ -46,6 +47,7 @@ class PasswordProbe:
     visible_nodes: frozenset[int]
     target: str = ""
     present_nodes: frozenset[int] = field(kw_only=True)
+    shown_nodes: frozenset[int] = field(kw_only=True)
 
 
 class CdpClient:
@@ -126,7 +128,7 @@ async def page_password_probe(endpoint: str, known: Mapping[str, frozenset[int]]
 
     It covers the top document, in-process (same-origin) frames, open and closed shadow roots, and every
     out-of-process (cross-origin) frame (browser_cdp_frames keys their nodes), and transfers only the matching
-    nodes, never the whole DOM. A field in a frame is visible only while each frame element above it is.
+    nodes, never the whole DOM. A field in a frame is visible (or shown) only while each frame element above it is.
     """
     async with CdpClient(endpoint, max_size=PAGE_PROBE_MAX_MESSAGE) as cdp:
         frame = await cdp.call("Page.getFrameTree")
@@ -137,7 +139,9 @@ async def page_password_probe(endpoint: str, known: Mapping[str, frozenset[int]]
         known_here = known.get(loader, frozenset())
         current, documents = await browser_cdp_frames.search_page(cdp, _password_inputs, _visible)
         visible = await browser_cdp_frames.shown_keys(documents, current | known_here, _visible)
-        return PasswordProbe(loader, host, visible, endpoint, present_nodes=frozenset(current))
+        shown = await browser_cdp_frames.shown_keys(
+            await browser_cdp_frames.shown_documents(documents, visible, test := browser_shown.Shown()), visible, test)
+        return PasswordProbe(loader, host, visible, endpoint, present_nodes=frozenset(current), shown_nodes=shown)
 
 
 async def _password_inputs(cdp: browser_cdp_frames.Session) -> set[int]:

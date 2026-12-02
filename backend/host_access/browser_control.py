@@ -288,7 +288,8 @@ async def _guarded_probe(thread_id: str, probe: browser_pane_state.Probe, *, ses
             if browser_step_lifecycle.password_page(thread_id):
                 raise BrowserSessionError(PASSWORD_PAGE + _ending(thread_id))
             raise BrowserSessionError(PERSON_STEP + seen_by_person(thread_id))
-        # With no step held, the lifecycle's own visible-password test (R9) still marks the page as the person's.
+        # With no step held after a failed record, any laid-out password field marks the page as the person's:
+        # wider than R9's shown test, so a failed record refuses rather than lets a command through.
         if result.visible_nodes:
             raise BrowserSessionError(PASSWORD_PAGE_NO_STEP if lists_tabs else PASSWORD_PAGE_UNRECORDED)
         return result, STEP_NOT_RECORDED

@@ -148,7 +148,7 @@ async def test_history_after_a_held_page_loads_the_page_fresh(saved, monkeypatch
     visible = frozenset({7}) if held == "visible_password" else frozenset()
 
     async def probe(endpoint, _known):
-        return browser_cdp.PasswordProbe("visit", "bank.test", visible, endpoint, present_nodes=visible)
+        return browser_cdp.PasswordProbe("visit", "bank.test", visible, endpoint, present_nodes=visible, shown_nodes=visible)
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
     # The open step would refuse the command first, so only the guard decision is set up for it.
@@ -402,7 +402,7 @@ async def test_a_failed_check_after_history_fails_closed(saved, monkeypatch):
         calls["count"] += 1
         if calls["count"] > 1:  # the guard's own probe passes; the one after the history move fails
             raise RuntimeError("target gone")
-        return browser_cdp.PasswordProbe("visit", "bank.test", frozenset(), endpoint, present_nodes=frozenset())
+        return browser_cdp.PasswordProbe("visit", "bank.test", frozenset(), endpoint, present_nodes=frozenset(), shown_nodes=frozenset())
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
     with pytest.raises(BrowserSessionError, match="couldn't be checked"):

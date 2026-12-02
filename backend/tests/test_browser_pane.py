@@ -760,7 +760,7 @@ def _password_page_owner(monkeypatch, opened):
 
     async def password_field(endpoint, _known):
         return browser_control.PasswordProbe("visit-1", "login.example.test", frozenset({42}), endpoint,
-                                             present_nodes=frozenset({42}))
+                                             present_nodes=frozenset({42}), shown_nodes=frozenset({42}))
 
     async def open_step(_thread_id, step):
         lifecycle._steps[_thread_id] = step
