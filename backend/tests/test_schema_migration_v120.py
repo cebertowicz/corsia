@@ -45,9 +45,6 @@ def _artifact(db: sqlite3.Connection, external_id: str, owner: str = "owner") ->
 
 
 def _raise_ask(db: sqlite3.Connection, artifact_id: str, owner: str = "owner"):
-    # Previous fixture updates use SQLite's implicit transaction. Finish it so
-    # the ask owns its transaction and its after-commit effects can run.
-    db.commit()
     plan = service.ensure_plan("thread", owner, db=db)
     node = service.add_node(
         plan.id, kind="task", title="Review", acceptance_criteria="Reviewed", db=db,

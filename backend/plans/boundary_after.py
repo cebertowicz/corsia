@@ -172,13 +172,9 @@ def _park_write(plan_id: str, operation: str, params: dict[str, Any], actor, com
                 common["db"], params["node_id"], ask,
                 actor_id=common["actor_id"], provenance=common["provenance"],
             )
-            from infra.write_effects import after_commit
-            from registry.keep_store import keep_artifact
+            from registry.keep_store import keep_review_ask
 
-            # Keep the asked document only once the ask has committed: a failed
-            # keep is logged and never takes the person's ask down with it.
-            after_commit(common["db"], lambda db=common["db"], artifact=ask: keep_artifact(
-                artifact, kind="shown", by_id=None, source="review", db=db))
+            keep_review_ask(ask, db=common["db"])
             user_ask.comment_tasks_changed(common["db"], [ask])
         return None
     scheduled_wait.require_event(params)

@@ -33,7 +33,7 @@ def db():
     connection.close()
 
 
-def _raise_ask(db, tmp_path) -> tuple[str, str]:
+def _raise_ask(db, tmp_path, *, unowned: bool = False) -> tuple[str, str]:
     path = tmp_path / "proposal.md"
     path.write_text("x")
     models.register_artifact(
@@ -46,6 +46,10 @@ def _raise_ask(db, tmp_path) -> tuple[str, str]:
     ).fetchone()["id"])
     plan = service.ensure_plan("thread", "owner", db=db)
     node = service.add_node(plan.id, kind="task", title="Review", acceptance_criteria="Reviewed", db=db)
+    if unowned:
+        # A caller's own implicit transaction, which no write_transaction owns.
+        db.execute("UPDATE threads SET title='Owner' WHERE id='owner'")
+        assert db.in_transaction
     mutate(
         plan.id, "block_node",
         {"node_id": node.id, "reason_key": "review", "reason": "Review it", "owner_kind": "user",
@@ -76,5 +80,26 @@ def test_a_failed_keep_never_fails_the_ask(db, tmp_path, monkeypatch):
 
     monkeypatch.setattr(keep_store, "keep_artifact", broken_keep)
     node_id, path = _raise_ask(db, tmp_path)
+    assert _open_holds(db, node_id) == 1
+    assert db.execute("SELECT COUNT(*) FROM file_keeps WHERE path=?", (path,)).fetchone()[0] == 0
+
+
+def test_an_ask_inside_an_unowned_transaction_keeps_its_document(db, tmp_path):
+    node_id, path = _raise_ask(db, tmp_path, unowned=True)
+    db.commit()
+    assert _open_holds(db, node_id) == 1
+    row = db.execute("SELECT kept_by_kind,source FROM file_keeps WHERE path=?", (path,)).fetchone()
+    assert tuple(row) == ("shown", "review")
+
+
+def test_a_failed_keep_inside_an_unowned_transaction_never_fails_the_ask(db, tmp_path, monkeypatch):
+    from registry import keep_store
+
+    def broken_write(*args, **kwargs):
+        raise sqlite3.OperationalError("keep write failed")
+
+    monkeypatch.setattr(keep_store, "write_keep", broken_write)
+    node_id, path = _raise_ask(db, tmp_path, unowned=True)
+    db.commit()
     assert _open_holds(db, node_id) == 1
     assert db.execute("SELECT COUNT(*) FROM file_keeps WHERE path=?", (path,)).fetchone()[0] == 0

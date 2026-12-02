@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 from pathlib import Path
 
-from infra.database import write_transaction
+from infra.database import TransactionOwnershipError, write_transaction
+from infra.write_effects import after_commit
+
+log = logging.getLogger(__name__)
 
 
 def write_keep(path: str | Path, *, kind: str, by_id: str | None, source: str,
@@ -42,3 +46,23 @@ def keep_artifact(artifact_id: str, *, kind: str, by_id: str | None,
         return False
     write_keep(path, kind=kind, by_id=by_id, source=source, db=db, at=at)
     return True
+
+
+def keep_review_ask(artifact_id: str, *, db) -> None:
+    """Keep a document raised to the person in a review ask, never failing the ask.
+
+    Inside a write_transaction the keep waits for the ask's commit, and the
+    effect runner logs a failure. A transaction no frame owns (a caller's
+    implicit one) reports no commit to wait for, so the keep runs inside it in
+    its own savepoint: a failure rolls back only the keep and is logged here.
+    """
+    def keep() -> None:
+        keep_artifact(artifact_id, kind="shown", by_id=None, source="review", db=db)
+
+    try:
+        after_commit(db, keep)
+    except TransactionOwnershipError:
+        try:
+            keep()
+        except Exception:
+            log.exception("Keep mark not written for a review ask's document")
