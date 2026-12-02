@@ -171,11 +171,11 @@ def test_census_lists_open_pull_requests_and_whether_their_webhooks_arrive(db):
     assert counts["open_pr_numbers.acme/app"] == "8,12"
     assert counts["open_pr_numbers.acme/site"] == "9"
     assert counts["pr_webhooks_30d.acme/app"] == 2
-    assert counts["pr_webhook_last.acme/app"] == recent[:10]
+    assert counts["pr_webhook_last_30d.acme/app"] == recent[:10]
     assert counts["pr_closed_7d.acme/app"] == 1
     assert counts["pr_closed_7d.acme/app.dispatched"] == 1
     assert counts["pr_webhooks_30d.acme/site"] == 0
-    assert counts["pr_webhook_last.acme/site"] == "none"
+    assert counts["pr_webhook_last_30d.acme/site"] == "none"
     assert counts["pr_closed_7d.acme/site"] == 0
 
 

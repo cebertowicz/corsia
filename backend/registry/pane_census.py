@@ -67,9 +67,18 @@ _CLASS = f"""CASE
     ELSE 'task_open'
 END"""
 
-_AGE = """CASE
-    WHEN julianday('now') - julianday(r.created_at) < 7 THEN '<7d'
-    WHEN julianday('now') - julianday(r.created_at) < 30 THEN '7-30d'
+#: The census's two time boundaries, shared by the row ages and the webhook delivery
+#: windows so the delivery figures cover the same span as the rows they explain.
+#: Basis: the delivery figures are only meaningful against GitHub's own list for the
+#: same span, read by hand once after the line is logged. A week of closings is a
+#: list short enough to compare number by number; 30 days covers every ``open_pr``
+#: row in the ``<7d`` and ``7-30d`` buckets, whose webhooks fall inside it.
+_WEEK_DAYS = 7
+_MONTH_DAYS = 30
+
+_AGE = f"""CASE
+    WHEN julianday('now') - julianday(r.created_at) < {_WEEK_DAYS} THEN '<7d'
+    WHEN julianday('now') - julianday(r.created_at) < {_MONTH_DAYS} THEN '7-30d'
     ELSE '>=30d'
 END"""
 
@@ -97,9 +106,10 @@ def _stamp(moment: datetime) -> str:
 def _pull_request_deliveries(db, repositories: list[str]) -> dict[str, int | str]:
     """Real (not polled) pull request webhook deliveries for each repository.
 
-    Reads only the last 30 days through the delivery log's (event_type, created_at)
-    index: how many arrived, the day of the newest, and the closing ones of the last
-    7 days by status.
+    Reads only the last ``_MONTH_DAYS`` through the delivery log's (event_type,
+    created_at) index: how many arrived, the day of the newest in that window, and
+    the closing ones of the last ``_WEEK_DAYS`` by status. A delivery older than
+    the window is not seen, so ``none`` means none in the window, not none ever.
     """
     now = datetime.now(UTC)
     synthetic = " AND ".join("delivery_id NOT LIKE ?" for _ in SYNTHETIC_DELIVERY_PREFIXES)
@@ -110,7 +120,7 @@ def _pull_request_deliveries(db, repositories: list[str]) -> dict[str, int | str
               FROM webhook_deliveries
              WHERE event_type='pull_request' AND created_at >= ? AND {synthetic}
              GROUP BY 1""",
-        [_stamp(now - timedelta(days=30)), *synthetic_params],
+        [_stamp(now - timedelta(days=_MONTH_DAYS)), *synthetic_params],
     ):
         arrived[row["repo"] or ""] = (row["deliveries"], str(row["newest"])[:10])
     closed: dict[str, dict[str, int]] = {}
@@ -120,14 +130,14 @@ def _pull_request_deliveries(db, repositories: list[str]) -> dict[str, int | str
              WHERE event_type='pull_request' AND action='closed' AND created_at >= ?
                AND {synthetic}
              GROUP BY 1, 2""",
-        [_stamp(now - timedelta(days=7)), *synthetic_params],
+        [_stamp(now - timedelta(days=_WEEK_DAYS)), *synthetic_params],
     ):
         closed.setdefault(row["repo"] or "", {})[str(row["status"])] = row["deliveries"]
     facts: dict[str, int | str] = {}
     for repo in repositories:
         deliveries, newest = arrived.get(repo.lower(), (0, "none"))
         facts[f"pr_webhooks_30d.{repo}"] = deliveries
-        facts[f"pr_webhook_last.{repo}"] = newest
+        facts[f"pr_webhook_last_30d.{repo}"] = newest
         by_status = closed.get(repo.lower(), {})
         facts[f"pr_closed_7d.{repo}"] = sum(by_status.values())
         for status, number in by_status.items():
