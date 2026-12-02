@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
-from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -55,33 +53,19 @@ def _manifest(root, *, asset_id, policy, head):
     return path
 
 
-def _install_fake_runtime(monkeypatch):
-    class Session:
-        def run(self, *_args, **_kwargs):
-            return [[[0.0, 0.0]]]
-
-    onnx = SimpleNamespace(
-        disable_telemetry_events=lambda: None,
-        SessionOptions=lambda: SimpleNamespace(),
-        ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL="sequential"),
-        InferenceSession=lambda *_args, **_kwargs: Session(),
-    )
-    monkeypatch.setitem(sys.modules, "onnxruntime", onnx)
-    monkeypatch.setitem(
-        sys.modules,
-        "tokenizers",
-        SimpleNamespace(Tokenizer=SimpleNamespace(from_file=lambda _path: object())),
-    )
-
-
 def test_second_asset_spec_verifies_self_tests_and_scores_without_corrections_code(monkeypatch, tmp_path):
     from core.onnx_asset import load_pinned_manifest, run_self_test
     from core import onnx_child
 
     path = _manifest(tmp_path, asset_id="email-prompt-guard", policy="email-prompt-v1", head="injection")
     pins = {"v1": hashlib.sha256(path.read_bytes()).hexdigest()}
-    spec = _other_spec(pins)
-    _install_fake_runtime(monkeypatch)
+    from dataclasses import replace
+    from onnx_test_runtime import install_fake_runtime
+
+    install_fake_runtime(monkeypatch, tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path / "classifier-python" / "classifier-packages"))
+    from test_onnx_support import other_score
+    spec = replace(_other_spec(pins), score=other_score)
 
     manifest = load_pinned_manifest(tmp_path, spec)
     run_self_test(tmp_path, spec)
@@ -164,8 +148,9 @@ def _child_with(monkeypatch, manifest, spec, replies):
     from core import onnx_child
 
     connection = _FakeConnection(replies)
-    monkeypatch.setattr(onnx_child, "Process", _FakeProcess)
-    monkeypatch.setattr(onnx_child, "Pipe", lambda: (connection, _FakeConnection([])))
+    from core import onnx_subprocess
+
+    monkeypatch.setattr(onnx_subprocess, "start", lambda *_args, **_kwargs: (_FakeProcess(), connection))
     monkeypatch.setattr(onnx_child, "_child_rss_bytes", lambda _process: 0)
     return onnx_child.OnnxChild(manifest, spec), connection
 
@@ -264,7 +249,8 @@ def test_a_child_that_exits_during_load_stays_a_transient_crash(monkeypatch, tmp
     path = _manifest(tmp_path, asset_id="email-prompt-guard", policy="email-prompt-v1", head="injection")
     spec = _other_spec({"v1": hashlib.sha256(path.read_bytes()).hexdigest()})
     child, _connection = _child_with(monkeypatch, load_manifest(path, spec), spec, [])
-    monkeypatch.setattr(onnx_child, "Pipe", lambda: (_ExitedConnection([]), _FakeConnection([])))
+    from core import onnx_subprocess
+    monkeypatch.setattr(onnx_subprocess, "start", lambda *_args, **_kwargs: (_FakeProcess(), _ExitedConnection([])))
 
     def exited(_process):
         raise psutil.NoSuchProcess(pid=123)
@@ -347,7 +333,10 @@ def test_child_that_does_not_exit_stays_an_unavailable_error(monkeypatch, tmp_pa
     child, _connection = _child_with(
         monkeypatch, load_manifest(path, spec), spec, [{"error": "timeout", "kind": "transient"}],
     )
-    monkeypatch.setattr(onnx_child, "Process", StubbornProcess)
+    from core import onnx_subprocess
+    monkeypatch.setattr(onnx_subprocess, "start", lambda *_args, **_kwargs: (
+        StubbornProcess(), _FakeConnection([{"error": "timeout", "kind": "transient"}]),
+    ))
     monkeypatch.setattr(onnx_child, "CLOSE_JOIN_SECONDS", 0.0)
 
     with pytest.raises(onnx_child.OnnxUnavailable, match="child_did_not_exit") as raised:
@@ -356,66 +345,87 @@ def test_child_that_does_not_exit_stays_an_unavailable_error(monkeypatch, tmp_pa
     assert raised.value.kind == "transient"
 
 
-def _hold_open_after_ready(connection, _manifest_path, _spec):
-    """A module-level child target (picklable under spawn) that stays alive and silent."""
-    connection.send({"ready": True})
-    connection.poll(30)
-
-
-def _loaded_real_child(tmp_path):
+def _loaded_real_child(monkeypatch, tmp_path):
     import dataclasses
+    from onnx_test_runtime import install_fake_runtime
 
     from core.onnx_asset import load_manifest
     from core.onnx_child import OnnxChild
 
+    install_fake_runtime(monkeypatch, tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path / "classifier-python" / "classifier-packages"))
+    from test_onnx_support import hold_open, other_score
+
     path = _manifest(tmp_path, asset_id="email-prompt-guard", policy="email-prompt-v1", head="injection")
     spec = dataclasses.replace(
-        _other_spec({"v1": hashlib.sha256(path.read_bytes()).hexdigest()}), rss_limit_bytes=1 << 40,
+        _other_spec({"v1": hashlib.sha256(path.read_bytes()).hexdigest()}),
+        rss_limit_bytes=1 << 40, score=other_score,
     )
-    child = OnnxChild(load_manifest(path, spec), spec, target=_hold_open_after_ready)
+    child = OnnxChild(load_manifest(path, spec), spec, target=hold_open)
     child.ensure_loaded()
     return child
 
 
-def _peer_sees_eof_after_parent_closes(child_start_context, monkeypatch, tmp_path) -> bool:
+def test_native_stdout_does_not_corrupt_child_frames(monkeypatch, tmp_path):
+    child = _loaded_real_child(monkeypatch, tmp_path)
+    try:
+        assert child.loaded
+    finally:
+        child.close()
+
+
+def test_unserializable_request_is_not_reported_as_child_crash(monkeypatch, tmp_path):
+    from core.onnx_child import OnnxMessageFailed
+
+    child = _loaded_real_child(monkeypatch, tmp_path)
+    try:
+        with pytest.raises(OnnxMessageFailed, match="request_serialization_error") as error:
+            child.score({"owner": object()})
+        assert isinstance(error.value.__cause__, TypeError)
+        assert not child.running
+    finally:
+        child.close()
+
+
+def test_onnx_child_does_not_inherit_parent_sockets(monkeypatch, tmp_path):
+    """A parent socket closed while the child lives must still reach its peer as EOF."""
     import socket
 
-    from core import onnx_child
-
-    monkeypatch.setattr(onnx_child, "Process", child_start_context.Process)
-    monkeypatch.setattr(onnx_child, "Pipe", child_start_context.Pipe)
     parent_end, peer_end = socket.socketpair()
     peer_end.settimeout(2.0)
     child = None
     try:
-        # The child starts while the parent holds a live socket, as the backend does
-        # with its listener and every open HTTP or websocket connection.
-        child = _loaded_real_child(tmp_path)
+        child = _loaded_real_child(monkeypatch, tmp_path)
         parent_end.close()
-        try:
-            return peer_end.recv(1) == b""
-        except socket.timeout:
-            return False
+        assert peer_end.recv(1) == b"", "the child kept a copy of the parent's socket open"
     finally:
+        parent_end.close()
         peer_end.close()
         if child is not None:
             child.close()
 
 
-def test_onnx_child_does_not_inherit_parent_sockets(monkeypatch, tmp_path):
-    """A parent socket closed while the child lives must still reach its peer as EOF."""
-    from core import onnx_child
-
-    assert _peer_sees_eof_after_parent_closes(
-        onnx_child._SPAWN, monkeypatch, tmp_path,
-    ), "the child kept a copy of the parent's socket open"
-
-
-def test_fork_start_method_is_what_leaks_the_socket(monkeypatch, tmp_path):
-    """Control: under fork the same child holds the socket open and the peer never sees EOF."""
+def test_fork_start_method_is_what_leaks_the_socket():
+    """Control: a forked child inherits an open parent socket."""
     import multiprocessing
+    import os
+    import socket
 
     if "fork" not in multiprocessing.get_all_start_methods():
         pytest.skip("this platform has no fork start method")
-
-    assert not _peer_sees_eof_after_parent_closes(multiprocessing.get_context("fork"), monkeypatch, tmp_path)
+    parent_end, peer_end = socket.socketpair()
+    peer_end.settimeout(0.1)
+    read_fd, write_fd = os.pipe()
+    process = multiprocessing.get_context("fork").Process(target=os.read, args=(read_fd, 1))
+    process.start()
+    try:
+        parent_end.close()
+        with pytest.raises(socket.timeout):
+            peer_end.recv(1)
+    finally:
+        os.write(write_fd, b"x")
+        process.join()
+        os.close(read_fd)
+        os.close(write_fd)
+        parent_end.close()
+        peer_end.close()

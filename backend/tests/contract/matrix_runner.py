@@ -258,9 +258,12 @@ class TurnDriver:
             return recovered, None
         recovered += await self.collect(
             thread_id, until=("turn_complete", "error"), timeout=timeout,
+            turn_id=active_turn_id,
         )
         if not observed_active_terminal():
-            return recovered, "active recovery never reached a terminal subscriber frame"
+            frames = [(frame.get("type"), frame.get("turn_id") == active_turn_id)
+                      for frame in recovered]
+            return recovered, f"active recovery never reached a terminal subscriber frame; type and turn match={frames}"
         return recovered, None
 
     async def send(self, thread_id: str, content: str, **extra: Any) -> str:
@@ -278,8 +281,9 @@ class TurnDriver:
 
     async def collect(
         self, thread_id: str, *, until: tuple[str, ...], timeout: float,
+        turn_id: str | None = None,
     ) -> list[dict]:
-        """Read ``session_id`` frames until one of ``until`` arrives or time runs out."""
+        """Read frames until a requested type and optional turn match, or timeout."""
         end = time.monotonic() + timeout
         out: list[dict] = []
         while time.monotonic() < end:
@@ -297,7 +301,7 @@ class TurnDriver:
                 continue
             out.append(frame)
             self.frames.append(frame)
-            if frame.get("type") in until:
+            if frame.get("type") in until and (turn_id is None or frame.get("turn_id") == turn_id):
                 break
         return out
 
