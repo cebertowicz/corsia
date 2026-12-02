@@ -28,6 +28,57 @@ def configure_sqlite_fetch_switch_interval() -> None:
     sys.setswitchinterval(SQLITE_FETCH_SWITCH_INTERVAL_SECONDS)
 
 
+def log_darwin_resource_policy(logger) -> None:
+    """Observe the process and startup thread without changing their policies."""
+    if sys.platform != "darwin":
+        return
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        get_io = libc.getiopolicy_np
+        get_io.argtypes = [ctypes.c_int, ctypes.c_int]
+        get_io.restype = ctypes.c_int
+        policies = []
+        for scope in (0, 1):  # disk; process and startup thread
+            value = get_io(0, scope)
+            if value < 0:
+                raise OSError(ctypes.get_errno(), f"getiopolicy_np scope {scope} failed")
+            policies.append(value)
+        process, thread = policies
+        role, count, default = ctypes.c_int(), ctypes.c_uint(1), ctypes.c_int(0)
+        get_task = libc.task_policy_get
+        get_task.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+                             ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_int)]
+        get_task.restype = ctypes.c_int
+        task = ctypes.c_uint.in_dll(libc, "mach_task_self_").value
+        result = get_task(task, 1, ctypes.byref(role), ctypes.byref(count), ctypes.byref(default))
+        if result != 0 or count.value != 1:
+            raise RuntimeError(f"task_policy_get failed: {result}, count={count.value}")
+        qos_fields = []
+        for flavor, label in ((8, "base"), (9, "override")):
+            values, qos_count, qos_default = (ctypes.c_int * 2)(), ctypes.c_uint(2), ctypes.c_int(0)
+            result = get_task(task, flavor, values, ctypes.byref(qos_count), ctypes.byref(qos_default))
+            if result != 0 or qos_count.value != 2:
+                raise RuntimeError(f"task_policy_get flavor {flavor} failed: {result}, count={qos_count.value}")
+            for index, (kind, prefix) in enumerate((("latency", 0xFF0000), ("throughput", 0xFE0000))):
+                raw = values[index] & 0xFFFFFFFF
+                names = {0: "UNSPECIFIED", **{prefix | (tier + 1): f"TIER_{tier}" for tier in range(6)}}
+                qos_fields.append(f"task_{label}_{kind}=0x{raw:x}({names.get(raw, 'UNKNOWN')})")
+            qos_fields.append(f"task_{label}_default={qos_default.value}")
+        io_names = {0: "DEFAULT", 1: "IMPORTANT", 2: "PASSIVE", 3: "THROTTLE", 4: "UTILITY", 5: "STANDARD"}
+        roles = {-1: "RENICED", 0: "UNSPECIFIED", 1: "FOREGROUND_APPLICATION", 2: "BACKGROUND_APPLICATION",
+                 3: "CONTROL_APPLICATION", 4: "GRAPHICS_SERVER", 5: "THROTTLE_APPLICATION",
+                 6: "NONUI_APPLICATION", 7: "DEFAULT_APPLICATION", 8: "DARWINBG_APPLICATION",
+                 9: "USER_INIT_APPLICATION"}
+        logger.info("startup resource policy: io_policy_process={}({}) io_policy_thread={}({}) "
+                    "task_role={}({}) task_role_default={} {}", process, io_names.get(process, "UNKNOWN"),
+                    thread, io_names.get(thread, "UNKNOWN"), role.value, roles.get(role.value, "UNKNOWN"),
+                    default.value, " ".join(qos_fields))
+    except Exception as exc:
+        logger.warning("startup resource policy unavailable: {}: {}", type(exc).__name__, exc)
+
+
 #: Every background loop this module starts, as (shutdown label, ``state``
 #: attribute). The lifespan cancels and joins exactly these at shutdown.
 RUNTIME_LOOP_TASKS: tuple[tuple[str, str], ...] = (
