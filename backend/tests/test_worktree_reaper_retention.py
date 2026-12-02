@@ -100,6 +100,19 @@ def test_pin_failure_is_recovered_after_folder_is_gone(repo, monkeypatch):
     assert not refs(repo)
 
 
+def test_busy_repo_lock_does_not_block_folder_expiry(repo):
+    folder = repo.parent / "repo-salvage" / "2026-11-30"
+    folder.mkdir(parents=True)
+    ref = pin(repo, "2026-11-30")
+    now = datetime(2026, 12, 3).timestamp()
+    with repo_flock.repo_lock(repo):
+        assert worktree_reaper_expiry.expire_salvage(repo, now) == (1, 0)
+        assert not folder.exists()
+        assert refs(repo) == [ref]
+    assert worktree_reaper_expiry.expire_salvage(repo, now) == (0, 1)
+    assert not refs(repo)
+
+
 def test_symlinked_day_keeps_target_and_pin(repo, tmp_path):
     root = repo.parent / "repo-salvage"
     root.mkdir()

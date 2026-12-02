@@ -33,22 +33,22 @@ def expire_salvage(repo: Path, now: float) -> tuple[int, int]:
     cutoff = datetime.fromtimestamp(now).date() - timedelta(days=SALVAGE_RETENTION_CALENDAR_DAYS)
     folders = pins = 0
     try:
+        if root.is_symlink() or (os.path.lexists(root) and not root.is_dir()):
+            logger.warning("worktree_reaper: salvage root is not a directory: {}", root)
+            return 0, 0
+        for entry in root.iterdir() if root.exists() else ():
+            if not _expired(entry.name, cutoff) or entry.is_symlink() or not entry.is_dir():
+                continue
+            try:
+                removed = delete_tree(entry)
+            except OSError as exc:
+                logger.warning("worktree_reaper: salvage folder deletion failed: {}: {}", entry, exc)
+                continue
+            if removed:
+                folders += 1
+            else:
+                logger.warning("worktree_reaper: salvage folder deletion failed: {}", entry)
         with repo_lock(repo):
-            if root.is_symlink() or (os.path.lexists(root) and not root.is_dir()):
-                logger.warning("worktree_reaper: salvage root is not a directory: {}", root)
-                return 0, 0
-            for entry in root.iterdir() if root.exists() else ():
-                if not _expired(entry.name, cutoff) or entry.is_symlink() or not entry.is_dir():
-                    continue
-                try:
-                    removed = delete_tree(entry)
-                except OSError as exc:
-                    logger.warning("worktree_reaper: salvage folder deletion failed: {}: {}", entry, exc)
-                    continue
-                if removed:
-                    folders += 1
-                else:
-                    logger.warning("worktree_reaper: salvage folder deletion failed: {}", entry)
             env = {"GIT_DIR": str(repo / ".git")}
             listing = git(repo, ["for-each-ref", "--format=%(refname)", _REF_PREFIX], git_env=env)
             if listing.returncode:
