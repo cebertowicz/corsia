@@ -1,4 +1,6 @@
-"""Send a read-only agent tool body to the helper pool, or back to its existing path.
+"""Send read-only server work to the helper pool, or back to its existing path.
+
+This includes agent tool bodies and warm fork-boundary projection.
 
 The server keeps authentication, admission, identity, writes and effects; a
 helper gets the parent's resolved database target and pure inputs, and answers
@@ -21,7 +23,7 @@ log = logging.getLogger(__name__)
 
 
 def pool_limit() -> int:
-    """The pool's one concurrency limit, for SearchHistory and these tools alike.
+    """The pool's one concurrency limit for all its read-only operations.
 
     Basis: the bulk lane's actual worker count, the lane these reads ran on, so the
     pool never runs more of them at once than that lane did; capped by the core ceiling.
@@ -32,7 +34,7 @@ def pool_limit() -> int:
 
 
 def configure() -> None:
-    """Choose once at application startup whether agent tool bodies may use the pool.
+    """Choose once at application startup whether read-only work may use the pool.
 
     Where the core ceiling gives fewer slots than the bulk lane has workers, every
     caller keeps its existing path for the life of the process.
