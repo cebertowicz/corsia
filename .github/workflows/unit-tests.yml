@@ -39,7 +39,15 @@ jobs:
   backend:
     needs: relevance
     if: ${{ !cancelled() && (needs.relevance.result != 'success' || needs.relevance.outputs.relevant == 'true') }}
-    name: Backend unit tests
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: '3.11'
+            name: Backend unit tests
+          - python: '3.14t'
+            name: Backend unit tests (Python 3.14t)
     runs-on: ubuntu-24.04
     # Hosted runners split into a fast and a slow kind on the same image: the
     # slowest shard takes about 14 minutes on one and 22 on the other
@@ -60,6 +68,7 @@ jobs:
       CORSIA_TEST_MODE: '1'
       PYTHONPATH: backend
       PYTHONUNBUFFERED: '1'
+      PYTHON_GIL: ${{ matrix.python == '3.14t' && '0' || '' }}
     steps:
       - name: Fail when relevance preflight did not succeed
         if: ${{ needs.relevance.result != 'success' }}
@@ -80,9 +89,27 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: pip-${{ runner.os }}-py3.11-${{ hashFiles('backend/requirements.txt', 'backend/requirements-test.txt') }}
+          key: pip-${{ runner.os }}-py${{ matrix.python }}-${{ hashFiles('backend/requirements.txt', 'backend/requirements-test.txt', 'backend/requirements.lock') }}
           restore-keys: |
-            pip-${{ runner.os }}-py3.11-
+            pip-${{ runner.os }}-py${{ matrix.python }}-
+
+      - name: Set up Python 3.11 for the ONNX child
+        if: matrix.python == '3.14t'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Derive source-build dependencies
+        if: matrix.python == '3.14t'
+        run: python3 backend/requirements_314t.py source-builds > .ci-314t-source-builds.txt
+
+      - name: Cache free-threaded source wheels
+        if: matrix.python == '3.14t'
+        id: source-wheels
+        uses: actions/cache@v4
+        with:
+          path: .ci-314t-wheelhouse
+          key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt') }}
 
       - name: Install deps
         run: |
@@ -118,11 +145,37 @@ jobs:
           done
           bash scripts/install-linux-sandbox.sh
           rg --version
-          uv venv --python 3.11 --managed-python --seed .venv
+          uv venv --python '${{ matrix.python }}' --managed-python --seed .venv
           .venv/bin/python -c 'import sqlite3, sys; print(sys.version.split()[0], "SQLite", sqlite3.sqlite_version)'
+          if [ '${{ matrix.python }}' = '3.14t' ]; then
+            .venv/bin/python -c 'import sys, sysconfig; assert sysconfig.get_config_var("Py_GIL_DISABLED") and not sys._is_gil_enabled()'
+          fi
           .venv/bin/pip install --upgrade pip
-          .venv/bin/pip install -r backend/requirements.txt
-          .venv/bin/pip install -r backend/requirements-test.txt
+          if [ '${{ matrix.python }}' = '3.14t' ]; then
+            SECONDS=0
+            if [ '${{ steps.source-wheels.outputs.cache-hit }}' != 'true' ]; then
+              .venv/bin/pip wheel --no-deps --no-binary duckdb,fastuuid,pycrdt,zstandard \
+                --wheel-dir .ci-314t-wheelhouse -r .ci-314t-source-builds.txt
+              echo "Cold source-wheel build: ${SECONDS}s"
+            else
+              echo "Source-wheel cache hit; no build needed"
+            fi
+            .venv/bin/python backend/requirements_314t.py backend > .ci-314t-backend.txt
+            .venv/bin/python backend/requirements_314t.py litellm > .ci-314t-litellm.txt
+            .venv/bin/pip install --no-deps --no-index --find-links .ci-314t-wheelhouse -r .ci-314t-source-builds.txt
+            .venv/bin/pip install --no-deps -r .ci-314t-backend.txt
+            .venv/bin/pip install --no-deps --ignore-requires-python -r .ci-314t-litellm.txt
+            python3 -m venv .venv-onnx
+            .venv-onnx/bin/pip install -c backend/requirements.lock onnxruntime numpy tokenizers psutil loguru
+            echo "CORSIA_ONNX_PYTHON=$PWD/.venv-onnx/bin/python" >> "$GITHUB_ENV"
+          else
+            .venv/bin/pip install -r backend/requirements.txt
+            .venv/bin/pip install -r backend/requirements-test.txt
+          fi
+
+      - name: Inventory native extensions
+        if: matrix.python == '3.14t'
+        run: .venv/bin/python scripts/ci/probe_free_threaded.py > "$RUNNER_TEMP/backend-native-imports.jsonl"
 
       - name: Use in-memory test root
 
@@ -317,10 +370,11 @@ jobs:
         timeout-minutes: 2
         uses: actions/upload-artifact@v4
         with:
-          name: backend-test-report-${{ github.run_id }}
+          name: backend-test-report-${{ matrix.python }}-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/backend-junit-*.xml
             ${{ runner.temp }}/backend-*.log
+            ${{ runner.temp }}/backend-native-imports.jsonl
           if-no-files-found: warn
 
   backend-macos:
