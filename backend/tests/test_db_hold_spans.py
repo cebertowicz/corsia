@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -15,10 +16,14 @@ class Clock:
     def monotonic(self):
         return self.now
 
+    def thread_time(self):
+        return self.now / 2
+
 
 def test_spans_nested_hold_and_empty_hold(tmp_path, caplog, monkeypatch):
     clock = Clock()
     monkeypatch.setattr(database, "time", clock)
+    monkeypatch.setattr(database, "thread_time", clock.thread_time)
     monkeypatch.setattr(db_hold_spans, "time", clock)
     monkeypatch.setattr(database, "WRITE_TRANSACTION_SLOW_SECONDS", 0.01)
     db = sqlite3.connect(tmp_path / "spans.db")
@@ -36,14 +41,26 @@ def test_spans_nested_hold_and_empty_hold(tmp_path, caplog, monkeypatch):
         lines = [r.getMessage() for r in caplog.records if "SQLite write transaction held" in r.getMessage()]
         assert len(lines) == 2
         assert "scope=empty held=1.000s spans=- callers=" in lines[0]
+        assert "held_cpu=0.500s" in lines[0]
         assert "scope=outer held=3.000s spans=digest:1/3.000s,status:2/2.000s callers=" in lines[1]
     finally:
         db.close()
 
 
+def test_foreign_thread_does_not_report_cpu(caplog, monkeypatch):
+    monkeypatch.setattr(database, "WRITE_TRANSACTION_SLOW_SECONDS", 0)
+    owner = threading.get_ident()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(database._finish_write_hold, "foreign", 0.0, None, {}, owner, 0.0).result()
+    line = next(r.getMessage() for r in caplog.records if "scope=foreign" in r.getMessage())
+    assert "same_thread=0" in line
+    assert "held_cpu=" not in line
+
+
 def test_rollback_drops_accumulator_and_outside_span_is_noop(tmp_path, caplog, monkeypatch):
     clock = Clock()
     monkeypatch.setattr(database, "time", clock)
+    monkeypatch.setattr(database, "thread_time", clock.thread_time)
     monkeypatch.setattr(db_hold_spans, "time", clock)
     monkeypatch.setattr(database, "WRITE_TRANSACTION_SLOW_SECONDS", 0.01)
     db = sqlite3.connect(tmp_path / "rollback.db")

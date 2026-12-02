@@ -6,6 +6,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from time import thread_time
 from typing import Callable, Iterator
 
 import infra.startup_progress as startup_progress
@@ -46,16 +47,19 @@ WRITE_TRANSACTION_SLOW_SECONDS = 1.0
 
 
 def _finish_write_hold(scope: str, started_at: float | None, admission: write_admission.Admission | None,
-                       spans: dict[str, tuple[int, float]]) -> None:
+                       spans: dict[str, tuple[int, float]], started_thread: int | None,
+                       started_cpu: float | None) -> None:
     if started_at is None:  # BEGIN never succeeded, so nothing was held
         return
     held_for = time.monotonic() - started_at
     if admission is not None and admission.ticket is write_admission.MAIN_TICKET:
         write_lock_window.window.hold(scope, held_for, held_for < WRITE_TRANSACTION_SLOW_SECONDS)
     if held_for >= WRITE_TRANSACTION_SLOW_SECONDS:
+        cpu = (f"held_cpu={thread_time() - started_cpu:.3f}s"
+               if started_thread == threading.get_ident() and started_cpu is not None else "same_thread=0")
         log.warning(
-            "SQLite write transaction held: scope=%s held=%.3fs spans=%s callers=%s",
-            scope, held_for, db_hold_spans.format_spans(spans), hold_callers(),
+            "SQLite write transaction held: scope=%s held=%.3fs spans=%s callers=%s %s",
+            scope, held_for, db_hold_spans.format_spans(spans), hold_callers(), cpu,
         )
 
 
@@ -187,16 +191,14 @@ def write_transaction(
 ) -> Iterator[sqlite3.Connection]:
     """Run one write transaction whose ownership is declared, not guessed.
 
-    ``get_db()`` hands every caller on a thread the *same* connection, so "is a
-    transaction open?" cannot answer "is it mine?".  Ownership is therefore
-    declared by the ``db`` argument and enforced here:
+    ``get_db()`` shares a connection on each thread, so an open transaction
+    does not identify its owner. The ``db`` argument declares ownership:
 
     * ``db=None`` claims the outermost boundary: this frame owns the connection
       and the transaction, so it requires a clean connection and is the only
       frame that may ``BEGIN``, ``commit``, ``rollback``, or ``close``.  A
-      pooled connection that is already in a transaction has an owner this
-      frame cannot see; nesting under it and then closing would silently
-      discard that owner's work, so it raises instead.
+      pooled connection already in a transaction has an unseen owner; nesting
+      and closing would discard that owner's work, so this raises instead.
     * ``db=<connection>`` names the owner explicitly.  If that connection is
       already in a transaction, an enclosing frame on this call stack owns it:
       this frame nests with a ``SAVEPOINT`` and never commits, never rolls the
@@ -206,9 +208,8 @@ def write_transaction(
     * ``db=<clean connection>`` delegates the transaction but not the
       connection: this frame begins and commits, and leaves the connection open
       for its owner.
-    ``scope`` names the savepoint so a failure identifies the frame that opened
-    it.  It is interpolated into SQL, so it must be a bare identifier; callers
-    pass a literal, and this keeps that provable at the one place it is used.
+    ``scope`` names the savepoint and is interpolated into SQL, so it must be
+    a bare identifier; callers pass a literal.
     """
     if not scope.isidentifier():
         raise ValueError(f"transaction scope must be a bare identifier: {scope!r}")
@@ -229,6 +230,7 @@ def write_transaction(
             write_effects.run(write_effects.leave(connection, effects_mark, ok=True))
             return
         started_at: float | None = None
+        started_thread, started_cpu = None, None
         admission: write_admission.Admission | None = None
         committed: list[write_effects.Effect] = []
         spans: dict[str, tuple[int, float]] | None = None
@@ -238,6 +240,7 @@ def write_transaction(
             connection.execute("BEGIN IMMEDIATE")
             spans = db_hold_spans.begin()
             write_effects.begin(connection)
+            started_thread, started_cpu = threading.get_ident(), thread_time()
             started_at = time.monotonic()
             with startup_progress.database_writes(connection):
                 yield connection
@@ -251,7 +254,7 @@ def write_transaction(
         finally:
             if spans is not None:
                 db_hold_spans.end()
-            _finish_write_hold(scope, started_at, admission, spans or {})
+            _finish_write_hold(scope, started_at, admission, spans or {}, started_thread, started_cpu)
             write_admission.release(admission)  # before effects, which may write
             if owns_connection:
                 connection.close()
