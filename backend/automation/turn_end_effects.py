@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from infra.database import get_db, is_lock_refusal, write_transaction
 from infra.db_async import run_in_db
+from infra.db_hold_spans import span
 from infra.lock_retry import LockRefused, retry_until_committed
 from infra.reply_not_visible_wake import settle_reply_not_visible
 from infra.unanswered_input_wake import queue_unanswered_input_wake
@@ -56,15 +57,20 @@ def _record_turn_end(
 
                 db = get_db()
                 try:
+                    # Temporary spans; removed with the slow-hold diagnostics (infra/database.py).
                     with write_transaction(db, scope="record_turn_end") as connection:
-                        liveness_wake = complete(
-                            thread_id, effects=pending, db=connection, **outcome,
-                        )
-                        settle_reply_not_visible(connection, thread_id, outcome, pending)
-                        queue_unanswered_input_wake(
-                            connection, thread_id, outcome, liveness_wake, pending,
-                        )
-                        pending.drives.extend(close_for_turn_end(connection, thread_id))
+                        with span("liveness"):
+                            liveness_wake = complete(
+                                thread_id, effects=pending, db=connection, **outcome,
+                            )
+                        with span("reply"):
+                            settle_reply_not_visible(connection, thread_id, outcome, pending)
+                        with span("wake"):
+                            queue_unanswered_input_wake(
+                                connection, thread_id, outcome, liveness_wake, pending,
+                            )
+                        with span("feedback"):
+                            pending.drives.extend(close_for_turn_end(connection, thread_id))
                         own_plans = public.thread_plan_ids(thread_id, db=connection)
                 finally:
                     db.close()
