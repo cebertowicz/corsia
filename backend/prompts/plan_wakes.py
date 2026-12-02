@@ -315,7 +315,7 @@ WAKE_CHIPS = {
 ACCOUNT_HELD_CHIP = 'Delegated worker is waiting for its account'
 ACCOUNT_PENDING_RESUME_CHIP = 'Delegated worker is waiting to resume'
 ACCOUNT_READINESS_UNREAD = 'Its account readiness could not be read. Inspect the held work before taking action.'
-ACCOUNT_PENDING_DETAIL = 'Its account is ready; the input is waiting for its claim to resume.'
+ACCOUNT_PENDING_DETAIL = "Its account is signed in; the work resumes when the account picks it up. If the account has hit a usage limit, the chat's input bar says so."
 # Who can take each action: the user through a control ('user'), or the agent
 # as written ('agent').
 AccountActor = Literal['user', 'agent']
@@ -349,8 +349,8 @@ ACCOUNT_HELD_WAKE_TEMPLATE = (
 )
 ACCOUNT_PENDING_RESUME_WAKE_TEMPLATE = (
     '[CORSIA plan] The child delegated for {title} still has account-held input on {model}.'
-    ' Its account is ready; the input is waiting for its claim to resume. Its plan and history'
-    ' are intact. Read delegate_status and its current plan to inspect the held work. Continue'
+    ' Its account is signed in; the input is waiting for its claim to resume (a usage limit, if any, shows at the claim).'
+    ' Its plan and history are intact. Read delegate_status and its current plan to inspect the held work. Continue'
     ' your other authorized work and retain this same queued brief; canonical recovery must claim it.'
     ' Do not resend it, re-delegate it or change its model merely because the claim has not run.'
     ' The user can cancel the held input in the inbox. No recovery deadline is promised.'
