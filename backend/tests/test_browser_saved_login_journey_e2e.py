@@ -41,13 +41,35 @@ async def bounded(step: str, operation, seconds: float = 20):
     try:
         result = await asyncio.wait_for(operation, timeout=seconds)
     except TimeoutError:
-        record_step(f"timed out: {step}")
+        # Temporary submit-hang diagnostics; remove before merge.
+        record_step(f"timed out: {step} ({time.monotonic() - started:.2f}s)")
         pytest.fail(f"Journey timed out: {step}", pytrace=False)
     except AssertionError as exc:
         record_step(f"failed: {step}")
         raise AssertionError(f"Journey step failed: {step}") from exc
+    finally:
+        # Temporary submit-hang diagnostics; remove before merge.
+        record_step(f"duration: {step} ({time.monotonic() - started:.2f}s)")
     record_step(f"completed: {step} ({time.monotonic() - started:.2f}s)")
     return result
+
+
+# Temporary submit-hang diagnostics; remove before merge.
+async def timed_probe(step, operation, seconds=5):
+    started = time.monotonic()
+    try:
+        return await asyncio.wait_for(operation, seconds)
+    finally:
+        record_step(f"duration: {step} ({time.monotonic() - started:.2f}s)")
+
+
+# Temporary submit-hang diagnostics; remove before merge.
+def timed_process(step, *args, **kwargs):
+    started = time.monotonic()
+    try:
+        return subprocess.run(*args, **kwargs)
+    finally:
+        record_step(f"duration: {step} ({time.monotonic() - started:.2f}s)")
 
 
 @contextmanager
@@ -55,7 +77,8 @@ def https_site(tmp_path: Path, password: str):
     """An HTTPS page at 127.0.0.1 with its form on the distinct localhost site."""
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
     # Not measured in job log; bound = job ceiling share: 20s = 900s / 45.
-    subprocess.run(
+    # Temporary submit-hang diagnostics; remove before merge.
+    timed_process("openssl",
         ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
          "-keyout", str(key), "-out", str(cert), "-subj", "/CN=localhost",
          "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"],
@@ -110,7 +133,10 @@ def https_site(tmp_path: Path, password: str):
         yield f"https://127.0.0.1:{port}", f"https://localhost:{port}", cert, attempts
     finally:
         server.shutdown()
+        # Temporary submit-hang diagnostics; remove before merge.
+        started = time.monotonic()
         thread.join(timeout=5)
+        record_step(f"duration: fixture thread join ({time.monotonic() - started:.2f}s)")
         server.server_close()
 
 
@@ -139,7 +165,8 @@ class JourneyEvidence:
         elif self.steps:
             try:
                 # Not measured in job log; bound = job ceiling share: 20s = 900s / 45.
-                result = subprocess.run(
+                # Temporary submit-hang diagnostics; remove before merge.
+                result = timed_process("ffmpeg",
                     ["ffmpeg", "-loglevel", "error", "-framerate", "1", "-i", str(self.folder / "%02d.png"),
                      "-pix_fmt", "yuv420p", str(self.folder / "journey.mp4")], check=False, timeout=20,
                 )
@@ -281,9 +308,11 @@ def trust_for_browser(home: Path, cert: Path) -> None:
         nss.mkdir(parents=True)
         db = f"sql:{nss}"
         # Not measured in job log; bound = job ceiling share: 20s = 900s / 45.
-        subprocess.run(["certutil", "-N", "-d", db, "--empty-password"], check=True, capture_output=True, timeout=20)
+        # Temporary submit-hang diagnostics; remove before merge.
+        timed_process("certutil initialize", ["certutil", "-N", "-d", db, "--empty-password"], check=True, capture_output=True, timeout=20)
         # Not measured in job log; bound = job ceiling share: 20s = 900s / 45.
-        subprocess.run(["certutil", "-A", "-d", db, "-n", "journey fixture", "-t", "C,,", "-i", str(cert)],
+        # Temporary submit-hang diagnostics; remove before merge.
+        timed_process("certutil trust", ["certutil", "-A", "-d", db, "-n", "journey fixture", "-t", "C,,", "-i", str(cert)],
                        check=True, capture_output=True, timeout=20)
 
 
@@ -356,22 +385,143 @@ async def frame_signed_in(endpoint: str, origin: str) -> bool | None:
         return None
 
 
-async def person_saves(owner, thread, top, origin, password, client, headers, evidence, attempts):
-    from host_access import browser_login_capture, browser_pane, browser_steps
-    from tests.test_browser_frame_password_real import _until
-    from tests.test_browser_login_capture_e2e import Person, _open_sign_in
-    from tests.test_browser_login_frames_real import _frame_eval, _ready
+# Temporary submit-hang diagnostics; remove before merge.
+from tests.test_browser_login_capture_e2e import Person as DiagnosticPersonBase
 
-    # Temporary submit-hang diagnostics; remove before merge.
-    class DiagnosticPerson(Person):
-        async def _send(self, kind: str, event: dict) -> None:
-            if kind != "input_keyboard" or event.get("key") != "Enter":
-                await super()._send(kind, event)
-                return
-            await browser_pane.before_person_input(self.thread_id, kind, event, "pane")
-            record_step(f"before dispatch_key_event: Enter {event['eventType']}")
-            await browser_cdp.dispatch_key_event(self.endpoint, event)
-            record_step(f"after dispatch_key_event: Enter {event['eventType']}")
+
+# Temporary submit-hang diagnostics; remove before merge.
+class DiagnosticPerson(DiagnosticPersonBase):
+    async def _send(self, kind: str, event: dict) -> None:
+        from host_access import browser_pane
+
+        if kind != "input_keyboard" or event.get("key") != "Enter":
+            await super()._send(kind, event)
+            return
+        await browser_pane.before_person_input(self.thread_id, kind, event, "pane")
+        record_step(f"Enter {event['eventType']}: connecting")
+        params = {"type": event["eventType"], "key": event["key"], "code": event["code"],
+                  "windowsVirtualKeyCode": event["keyCode"], "modifiers": event["modifiers"]}
+        if event["eventType"] == "keyDown" and event.get("text"):
+            params["text"] = event["text"]
+        async with browser_cdp.CdpClient(self.endpoint) as cdp:
+            record_step(f"Enter {event['eventType']}: connected")
+            await cdp.call("Input.dispatchKeyEvent", **params)
+            record_step(f"Enter {event['eventType']}: dispatch returned")
+
+
+# Temporary submit-hang diagnostics; remove before merge.
+async def stall_evidence(endpoint, origin, attempts, evidence, iteration):
+    from tests.test_browser_login_frames_real import _frame_eval
+
+    record_step(f"submit stalled: attempts={len(attempts)} verdicts={attempts}")
+    try:
+        state = await timed_probe("stall frame",
+            _frame_eval(endpoint, origin, "({href: location.href, body: document.body.innerText})"))
+        record_step(f"submit stalled: frame={json.dumps(state)}")
+    except Exception as exc:
+        record_step(f"submit stalled: frame read unavailable ({type(exc).__name__})")
+
+    async def probe(method, **params):
+        async with browser_cdp.CdpClient(endpoint) as cdp:
+            return await cdp.call(method, **params)
+
+    for method, params in (("Runtime.evaluate", {"expression": "1"}), ("Target.getTargets", {})):
+        try:
+            result = await timed_probe(method, probe(method, **params))
+            if method == "Target.getTargets":
+                targets = [{"type": item.get("type"), "url": item.get("url")}
+                           for item in result.get("targetInfos", [])]
+                record_step(f"submit stalled: targets={json.dumps(targets)}")
+            else:
+                record_step("submit stalled: Runtime.evaluate ok")
+        except Exception as exc:
+            record_step(f"submit stalled: {method} unavailable ({type(exc).__name__})")
+
+    async def screenshot():
+        async with browser_cdp.CdpClient(endpoint) as cdp:
+            result = await cdp.call("Page.captureScreenshot", format="png")
+        (evidence.folder / f"stall-{iteration}.png").write_bytes(base64.b64decode(result["data"]))
+
+    try:
+        await timed_probe("stall screenshot", screenshot())
+        record_step(f"submit stalled: screenshot stall-{iteration}.png")
+    except Exception as exc:
+        record_step(f"submit stalled: screenshot unavailable ({type(exc).__name__})")
+
+
+# Temporary submit-hang diagnostics; remove before merge.
+async def submit_hang_loop(top, origin, password, attempts, evidence, monkeypatch, started):
+    from uuid import uuid4
+    from host_access import browser_control
+    from host_access.browser_sessions import BrowserSessionOwner
+    from host_access.processes import PROCESS_OWNER
+    from tests.test_browser_frame_password_real import _until
+    from tests.test_browser_login_capture_e2e import _open_sign_in
+    from tests.test_browser_login_frames_real import _ready
+
+    from auth_fixtures import OWNER_USER
+    from infra.database import get_db
+
+    stalls = {"keyDown": 0, "keyUp": 0}
+    for i in range(1, 41):
+        if time.monotonic() - started >= 120:
+            record_step(f"loop stopped at {i} by time budget")
+            break
+        record_step(f"iteration {i}/40")
+        thread = f"diagnostic-person-{uuid4().hex}"
+        db = get_db()
+        db.execute("INSERT INTO threads (id,user_id,title,created_at,updated_at) VALUES (?,?,?,?,?)",
+                   (thread, OWNER_USER, "Diagnostic sign in", "t", "t"))
+        db.commit()
+        db.close()
+        owner = BrowserSessionOwner(namespace="corsia-login-diagnostic", instance_key=uuid4().hex)
+        monkeypatch.setattr(PROCESS_OWNER, "browser_sessions", lambda: owner)
+        monkeypatch.setattr(PROCESS_OWNER, "run_browser", owner.run)
+        browser_control.pane_connected(thread, "pane")
+        iteration_start = len(attempts)
+        try:
+            endpoint = await bounded("diagnostic open", _open_sign_in(owner, thread, top))
+            await bounded("diagnostic frame ready", _until(lambda: _ready(endpoint, origin)))
+            person = DiagnosticPerson(owner, thread, endpoint)
+            await bounded("diagnostic focus username", person_click_frame(person, endpoint, origin, "#user"))
+            await bounded("diagnostic type username", person.type(USERNAME))
+            await bounded("diagnostic focus password", person_click_frame(person, endpoint, origin, "#pw"))
+            await bounded("diagnostic type password", person.type(password))
+            for event_type in ("keyDown", "keyUp"):
+                event = {"eventType": event_type, "key": "Enter", "code": "Enter", "keyCode": 13,
+                         "text": "\r" if event_type == "keyDown" else "", "modifiers": 0}
+                try:
+                    await bounded(f"diagnostic Enter {event_type}", person._send("input_keyboard", event), 10)
+                except pytest.fail.Exception:
+                    stalls[event_type] += 1
+                    record_step(f"stalls: 1/40, keyDown {stalls['keyDown']}, keyUp {stalls['keyUp']}")
+                    await stall_evidence(endpoint, origin, attempts[iteration_start:], evidence, i)
+                    break
+            if not any(stalls.values()):
+                await bounded("diagnostic sign-in submission", _until(lambda: len(attempts) > iteration_start))
+                assert attempts[-1], "diagnostic sign-in rejected"
+        finally:
+            browser_control.pane_disconnected(thread, "pane")
+            try:
+                await bounded("diagnostic browser shutdown", owner.shutdown())
+            except pytest.fail.Exception:
+                if not any(stalls.values()):
+                    raise
+                record_step("diagnostic cleanup timed out after stall")
+        if any(stalls.values()):
+            break
+    count = sum(stalls.values())
+    line = f"stalls: {count}/40, keyDown {stalls['keyDown']}, keyUp {stalls['keyUp']}"
+    record_step(line)
+    if count:
+        pytest.fail(line, pytrace=False)
+
+
+async def person_saves(owner, thread, top, origin, password, client, headers, evidence, attempts):
+    from host_access import browser_login_capture, browser_steps
+    from tests.test_browser_frame_password_real import _until
+    from tests.test_browser_login_capture_e2e import _open_sign_in
+    from tests.test_browser_login_frames_real import _frame_eval, _ready
 
     endpoint = await bounded("open person browser", _open_sign_in(owner, thread, top))
     await bounded("person sign-in frame ready", _until(lambda: _ready(endpoint, origin)))
@@ -392,14 +542,13 @@ async def person_saves(owner, thread, top, origin, password, client, headers, ev
         except pytest.fail.Exception:
             record_step(f"submit stalled: attempts={len(attempts)} verdicts={attempts}")
             try:
-                state = await asyncio.wait_for(
-                    _frame_eval(endpoint, origin, "({href: location.href, body: document.body.innerText})"), 5,
-                )
+                state = await timed_probe("journey stall frame",
+                    _frame_eval(endpoint, origin, "({href: location.href, body: document.body.innerText})"))
                 record_step(f"submit stalled: frame={json.dumps(state)}")
             except Exception as exc:
                 record_step(f"submit stalled: frame read unavailable ({type(exc).__name__})")
             try:
-                await asyncio.wait_for(evidence.frame(endpoint, "state when submit stalled"), 5)
+                await timed_probe("journey stall screenshot", evidence.frame(endpoint, "state when submit stalled"))
             except Exception as exc:
                 record_step(f"submit stalled: screenshot unavailable ({type(exc).__name__})")
             raise
@@ -483,6 +632,9 @@ async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch
     import logging
     from uuid import uuid4
 
+    # Temporary submit-hang diagnostics; remove before merge.
+    diagnostic_started = time.monotonic()
+
     import httpx
     from fastapi import FastAPI
     from api import host_access as host_api, saved_logins as login_api
@@ -530,6 +682,11 @@ async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch
     try:
         with https_site(tmp_path, password) as (top, origin, cert, attempts):
             trust_for_browser(home, cert)
+            # Temporary submit-hang diagnostics; remove before merge.
+            await submit_hang_loop(top, origin, password, attempts, evidence, monkeypatch, diagnostic_started)
+            monkeypatch.setattr(PROCESS_OWNER, "browser_sessions", lambda: owner)
+            monkeypatch.setattr(PROCESS_OWNER, "run_browser", owner.run)
+            attempts.clear()
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 await person_saves(owner, person_thread, top, origin, password, client, headers, evidence, attempts)
 
