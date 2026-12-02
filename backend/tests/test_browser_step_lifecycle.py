@@ -16,7 +16,7 @@ from tests.plan_close_next_helpers import HUMAN, close_params, plan_update, row
 
 def _probe(visit="visit-one", visible=False, target=PAGE):
     return PasswordProbe(visit, "accounts.example.test", frozenset({42}) if visible else frozenset(), target,
-                         present_nodes=frozenset({42}) if visible else frozenset())
+                         present_nodes=frozenset({42}) if visible else frozenset(), shown_nodes=frozenset({42}) if visible else frozenset())
 
 
 def _person():

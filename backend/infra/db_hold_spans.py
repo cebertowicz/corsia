@@ -1,6 +1,11 @@
-"""Temporary inclusive timings for the current thread's write hold."""
+"""Temporary inclusive timings for the current thread's write hold.
+
+Also the process-wide CPU and page-in deltas across a hold: with the holder's own CPU they tell
+a holder waiting while other threads ran (GIL or a lock) from a stalled process or paging.
+"""
 from __future__ import annotations
 
+import resource
 import threading
 import time
 from contextlib import contextmanager
@@ -36,6 +41,23 @@ def span(name: str) -> Iterator[None]:
         elapsed = time.monotonic() - started
         count, total = spans.get(name, (0, 0.0))
         spans[name] = (count + 1, total + elapsed)
+
+
+Usage = resource.struct_rusage
+
+
+def usage() -> Usage:
+    """This process's resource usage now: one getrusage call."""
+    return resource.getrusage(resource.RUSAGE_SELF)
+
+
+def format_usage(started: Usage | None) -> str:
+    """Process CPU (user + system, all threads) and major faults (page-ins) since ``started``."""
+    if started is None:
+        return ""
+    now = usage()
+    cpu = (now.ru_utime + now.ru_stime) - (started.ru_utime + started.ru_stime)
+    return f" proc_cpu={cpu:.3f}s majflt={now.ru_majflt - started.ru_majflt}"
 
 
 def format_spans(spans: dict[str, tuple[int, float]]) -> str:

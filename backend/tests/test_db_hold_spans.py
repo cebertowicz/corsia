@@ -4,6 +4,7 @@ import asyncio
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 
@@ -100,5 +101,26 @@ def test_executor_and_to_thread_do_not_inherit_hold(tmp_path, caplog, monkeypatc
             asyncio.run(run())
         line = next(r.getMessage() for r in caplog.records if "scope=owner" in r.getMessage())
         assert "spans=- callers=" in line
+    finally:
+        db.close()
+
+
+def test_slow_hold_reports_process_cpu_and_page_ins_after_held_cpu(tmp_path, caplog, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(database, "time", clock)
+    monkeypatch.setattr(database, "thread_time", clock.thread_time)
+    monkeypatch.setattr(database, "WRITE_TRANSACTION_SLOW_SECONDS", 0.01)
+    readings = iter([
+        SimpleNamespace(ru_utime=10.0, ru_stime=2.0, ru_majflt=100),
+        SimpleNamespace(ru_utime=11.25, ru_stime=2.5, ru_majflt=107),
+    ])
+    monkeypatch.setattr(db_hold_spans.resource, "getrusage", lambda _who: next(readings))
+    db = sqlite3.connect(tmp_path / "usage.db")
+    try:
+        with database.write_transaction(db, scope="usage"):
+            clock.now = 2
+        line = next(r.getMessage() for r in caplog.records if "scope=usage" in r.getMessage())
+        assert line.startswith("SQLite write transaction held: scope=usage held=2.000s spans=- callers=")
+        assert line.endswith(" held_cpu=1.000s proc_cpu=1.750s majflt=7")
     finally:
         db.close()

@@ -278,7 +278,7 @@ def _lose(db, personal, how):
     elif how == "signed_out":
         set_account_state(personal["id"], "signed_out", expected_revision=get_account(personal["id"])["revision"])
     else:
-        set_policy(None, "codex", rollover=True, order=[personal["id"]], disabled=[personal["id"]],
+        set_policy(None, "codex", rollover=True, disabled=[personal["id"]],
                    expected_revision=effective_policy(None, "codex", db=db)["revision"], db=db)
     db.commit()
 
@@ -388,13 +388,13 @@ def test_mark_d_a_turned_off_account_is_refused_but_one_left_out_of_a_saved_orde
     db, work, personal = conductor
     _discover(db, personal)
     revision = effective_policy(None, "codex", db=db)["revision"]
-    set_policy(None, "codex", rollover=True, order=[work["id"]], disabled=[personal["id"]],
+    set_policy(None, "codex", rollover=True, disabled=[personal["id"]],
                expected_revision=revision, db=db)
     assert bind_corsia_agent_account(CONDUCTOR, personal["id"], user_id="user", observed=_observed(db, personal)) == {
         "bound": False, "reason": "not_permitted"}
     assert _bindings(db) == {}
 
-    set_policy(None, "codex", rollover=True, order=[work["id"]], disabled=[],
+    set_policy(None, "codex", rollover=True, disabled=[],
                expected_revision=revision + 1, db=db)
     assert bind_corsia_agent_account(CONDUCTOR, personal["id"], user_id="user", observed=_observed(db, personal)) == {
         "bound": True, "reason": None}
@@ -589,7 +589,7 @@ def test_the_sources_payload_names_a_turned_off_bound_account_as_the_lost_bindin
     db, work, personal = conductor
     _discover(db, personal)
     bind_corsia_agent_account(CONDUCTOR, personal["id"], user_id="user")
-    set_policy(None, "codex", rollover=False, order=[work["id"]], disabled=[personal["id"]],
+    set_policy(None, "codex", rollover=False, disabled=[personal["id"]],
                expected_revision=effective_policy(None, "codex", db=db)["revision"], db=db)
     db.commit()
 

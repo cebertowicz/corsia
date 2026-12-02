@@ -193,7 +193,7 @@ def synthetic_browser(monkeypatch):
 
     async def no_password_field(endpoint, _known):
         return browser_cdp.PasswordProbe('synthetic-visit', 'synthetic.test', frozenset(), endpoint,
-                                         present_nodes=frozenset())
+                                         present_nodes=frozenset(), shown_nodes=frozenset())
     monkeypatch.setattr(browser_cdp, 'page_endpoint', synthetic_page)
     monkeypatch.setattr(browser_cdp, 'page_password_probe', no_password_field)
     monkeypatch.setattr(browser_cli, 'chrome_executable', lambda: (None, 'default'))

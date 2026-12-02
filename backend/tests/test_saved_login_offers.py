@@ -45,6 +45,8 @@ SEAM_ALLOWLIST = frozenset({
     # The capture's own tests stub the seam to record what capture hands it.
     "tests/test_browser_login_capture.py",
     "tests/test_browser_login_capture_e2e.py",
+    "tests/test_browser_login_capture_shown.py",
+    "tests/test_browser_login_clipped_real.py",
     "tests/test_browser_login_frames_real.py",
     "tests/test_saved_login_offers.py",
     "tests/test_saved_logins_leaks.py",

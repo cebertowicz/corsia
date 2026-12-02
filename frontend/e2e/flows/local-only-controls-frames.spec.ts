@@ -73,7 +73,7 @@ const vendorAccounts = [['personal', 'claude-code', 'Personal Max'], ['pro', 'co
 const policy = {
 	scope: 'project', use_workspace: false, override_revision: 1,
 	providers: vendorAccounts.map((account) => ({
-		provider_key: account.provider, capabilities: { units: 'accounts', rollover: true }, rollover: account.provider === 'claude-code', order: null, disabled: [], revision: 1,
+		provider_key: account.provider, capabilities: { units: 'accounts', rollover: true }, rollover: account.provider === 'claude-code', disabled: [], revision: 1,
 		units: [{ id: account.id, label: account.name, enabled: true }],
 	})),
 };
