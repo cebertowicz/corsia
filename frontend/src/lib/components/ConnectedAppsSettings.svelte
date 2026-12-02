@@ -22,6 +22,7 @@
 	import { on } from '$lib/ws/events';
 	import { mailHostStateLine } from '$lib/api/mailHostAccounts';
 	import { accountName } from '$lib/accountAddress';
+	import { placeLine as formatPlaceLine } from '$lib/placeLine';
 	const accountAnchor = (id: string) => `connected-account-${id}`;
 	const isAccount = (row: ConnectedAppsRow): row is ConnectedAccount => row.kind === 'account';
 	const accountNeedsSignIn = (account: ConnectedAccount) => account.state === 'needs_sign_in' || account.state === 'signed_out';
@@ -85,14 +86,11 @@
 		return app.state === 'awaiting_approval' && app.reach.mode === 'selected' && app.reach.project_ids.length === 0 && !app.reach.outside_projects;
 	}
 	function placeLine(row: ConnectedAppsRow): string {
-		if (row.reach.mode === 'all') return 'All projects';
-		if (isAccount(row) && isOnlyCorsia(row.reach)) return 'Only CORSIA';
 		const names = [
 			...$projects.filter((project) => row.reach.project_ids.includes(project.id)).map((project) => project.name),
 			...(row.reach.outside_projects ? ['Outside projects'] : []),
 		];
-		if (names.length === 0) return 'Choose where it works';
-		return names.length > 2 ? `${names.slice(0, 2).join(', ')}, ${names.length - 2} more` : names.join(', ');
+		return formatPlaceLine({ all: row.reach.mode === 'all', onlyCorsia: isAccount(row) && isOnlyCorsia(row.reach), names });
 	}
 	function replace(next: ConnectedAppsRow): void { rows = rows.map((row) => row.id === next.id ? next : row); }
 	/** Lay an answer over the row it is about: a short answer (Reconnect returns only the state) never wipes the rest of the row. */

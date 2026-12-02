@@ -13,7 +13,6 @@ text, so no refusal echoes what was sent.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from dataclasses import asdict
@@ -22,7 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from api.key_write_guard import verified_write
 from api.keys import _body, _human_session
-from infra import saved_login_fills, saved_login_offers, saved_logins
+from infra import saved_login_offers, saved_logins
 from infra.auth import require_human_user, require_user_header_only
 from infra.db_async import run_in_db
 from infra.key_store_values import KeyStoreError
@@ -128,6 +127,4 @@ async def delete_saved_login(
         await verified_write(token, user["id"], body.get("password"), lambda: saved_logins.delete_login(login_id))
     except KeyStoreError:
         raise HTTPException(404, _NO_LOGIN_TO_DELETE) from None
-    # A worker thread: ending them records product events, a blocking write.
-    await asyncio.to_thread(saved_login_fills.end_for_login, login_id, deleted=True)
     return {"deleted": login_id}

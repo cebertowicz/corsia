@@ -20,7 +20,10 @@ def _record(thread_id: str, login_id: str, result: Literal["filled", "rejected",
         if result == "filled":
             saved_logins.record_use(login_id, thread_id, db=conn)
         elif result == "rejected":
+            from infra import credential_generations
             saved_logins.mark_out_of_date(login_id, db=conn)
+            credential_generations.advance(conn, 'login', login_id)
+            saved_login_fills.stage_credential_end(conn, saved_login_fills.LOGIN, login_id, deleted=False)
         audit(conn, login_id=login.id, site=login.site, thread_id=thread_id, result=result)
     return login
 
@@ -48,7 +51,6 @@ def fill_succeeded(thread_id: str, login_id: str) -> str:
 def fill_failed(thread_id: str, login_id: str) -> str:
     """Record a rejected fill and mark the login out of date, ending its grants so a re-save can't revive one."""
     login = _record(thread_id, login_id, "rejected")
-    saved_login_fills.end_for_login(login.id, deleted=False)
     return REJECTED.format(site=login.site, username=login.username)
 
 

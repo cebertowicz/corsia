@@ -125,7 +125,7 @@ def browser(isolated_db, tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(browser_session_commands, "emit_product_event", event)
     monkeypatch.setattr(lifecycle, "emit_product_event", event)
     monkeypatch.setattr(fill, "_owner", lambda: owner)
-    monkeypatch.setattr(saved_login_fills, "may_fill", lambda *_args: True)
+    monkeypatch.setattr(saved_login_fills, "may_fill", lambda *_args, **_kwargs: True)
     declared: list[str] = []
     real_declare = owner.declare_person_step
 

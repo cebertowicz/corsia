@@ -173,6 +173,8 @@ def save_login(
             "SELECT id FROM saved_logins WHERE site = ? AND username = ?", (clean_site, clean_username),
         ).fetchone()
         login_id = row[0] if row is not None else uuid.uuid4().hex
+        from infra import credential_generations
+        credential_generations.ensure(conn, 'login', login_id)
         name = entry_name(login_id)
         ref = key_store_values.put(conn, name, clean_password)  # also sweeps the replaced value after commit
         conn.execute(
@@ -233,11 +235,17 @@ def record_use(login_id: object, thread_id: object, *, db: sqlite3.Connection | 
 
 def delete_login(login_id: object, *, db: sqlite3.Connection | None = None) -> None:
     """Delete a login; its password leaves the values file in the sweep after the commit."""
+    from infra import saved_login_fills
+
     clean_id = _login_id(login_id)
     with write_transaction(db, scope="saved_login_delete") as conn:
+        saved_login_fills.stage_credential_end(conn, 'login', clean_id)
         if conn.execute("DELETE FROM saved_logins WHERE id = ?", (clean_id,)).rowcount == 0:
             raise KeyStoreError(_NO_LOGIN)
         conn.execute("DELETE FROM key_store_entries WHERE name = ?", (entry_name(clean_id),))
+        conn.execute("DELETE FROM credential_scopes WHERE kind = 'login' AND credential_id = ?", (clean_id,))
+        from infra import credential_generations
+        credential_generations.remove(conn, 'login', clean_id)
         key_store_values.sweep_after_commit(conn)
 
 

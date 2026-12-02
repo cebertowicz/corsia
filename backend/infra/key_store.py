@@ -192,6 +192,8 @@ def add_entry(
             " added_by_thread_id, added_by_name, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (name, label, description, added_by_thread_id, added_by_name, utc_now_iso()),
         )
+        from infra import credential_generations
+        credential_generations.ensure(conn, 'item', name)
     return entry_metadata(name, db=db)
 
 
@@ -240,6 +242,9 @@ def set_managed_value(name: str, value: object, *, db: sqlite3.Connection | None
 def _store(name: str, cleaned: str, db: sqlite3.Connection | None) -> None:
     now = utc_now_iso()
     with write_transaction(db, scope="key_store_set") as conn:
+        from infra import credential_generations, saved_items
+        if name in BUILTINS or saved_items._added(name):
+            credential_generations.ensure(conn, 'item', name)
         ref = key_store_values.put(conn, name, cleaned)
         conn.execute(
             "INSERT INTO key_store_entries (name, created_at, set_at, value_ref) VALUES (?, ?, ?, ?)"
@@ -250,17 +255,16 @@ def _store(name: str, cleaned: str, db: sqlite3.Connection | None) -> None:
 
 def _delete_row(name: str, db: sqlite3.Connection | None, scope: str) -> None:
     """Delete an entry's row; its value goes in the sweep after the commit."""
+    from infra.saved_item_fills import stage_end_for_item
+
     with write_transaction(db, scope=scope) as conn:
+        stage_end_for_item(conn, name)
         conn.execute("DELETE FROM key_store_entries WHERE name = ?", (name,))
+        conn.execute("DELETE FROM credential_item_sites WHERE credential_id = ?", (name,))
+        conn.execute("DELETE FROM credential_scopes WHERE kind = 'item' AND credential_id = ?", (name,))
+        from infra import credential_generations
+        credential_generations.remove(conn, 'item', name)
         key_store_values.sweep_after_commit(conn)
-    _end_fills(name)
-
-
-def _end_fills(name: str) -> None:
-    """End every approval to fill this entry into a page (``infra.saved_item_fills``): its value is gone."""
-    from infra.saved_item_fills import end_for_item  # Imported here: the fill approvals read this module.
-
-    end_for_item(name)
 
 
 def drop_managed_entry(name: str, *, db: sqlite3.Connection | None = None) -> None:
@@ -272,11 +276,16 @@ def drop_managed_entry(name: str, *, db: sqlite3.Connection | None = None) -> No
 
 def clear_value(name: str, *, db: sqlite3.Connection | None = None) -> None:
     """Remove an entry's stored value, keeping the entry."""
+    from infra.saved_item_fills import stage_end_for_item
+
     _require_entry(name, _db(db))
     with write_transaction(db, scope="key_store_clear") as conn:
+        from infra import credential_generations, saved_items
+        if name in BUILTINS or saved_items._added(name):
+            credential_generations.advance(conn, 'item', name)
+        stage_end_for_item(conn, name)
         conn.execute("UPDATE key_store_entries SET set_at = NULL, value_ref = NULL WHERE name = ?", (name,))
         key_store_values.sweep_after_commit(conn)
-    _end_fills(name)
 
 
 def removal_refusal(name: str) -> str | None:

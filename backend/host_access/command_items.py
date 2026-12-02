@@ -236,6 +236,7 @@ def declared(thread_id: str, raw: object) -> list[dict[str, Any]]:
     A refusal is a :class:`ValueError` whose text the agent sees.
     """
     # Imported here: this module stays free of the database, as the command guard that uses its form is.
+    from automation.script_items import require_scope
     from infra import saved_item_fills
     from infra.saved_fill_identity import FillApprovalError
 
@@ -251,5 +252,6 @@ def declared(thread_id: str, raw: object) -> list[dict[str, Any]]:
             item = saved_item_fills.usable_item(thread_id, name)
         except FillApprovalError as exc:
             raise ValueError(str(exc)) from None
+        require_scope(thread_id, 'item', item.name, item.label)
         entries[item.name] = {"name": item.name, "label": item.label}
     return [entries[name] for name in sorted(entries)]

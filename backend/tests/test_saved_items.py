@@ -159,7 +159,7 @@ def test_clearing_or_removing_the_entry_ends_its_grant(world, end):
 
 def test_a_grant_never_outlives_its_value_even_unannounced(world, monkeypatch):
     _approve(saved_item_fills.request_item_fill(THREAD, "member-number", SITE))
-    monkeypatch.setattr(key_store, "_end_fills", lambda _name: None)
+    monkeypatch.setattr(saved_item_fills, "stage_end_for_item", lambda _conn, _name: None)
     key_store.clear_value("member-number")
     assert saved_item_fills.granted_site(THREAD, "member-number") is None
     assert fills._approvals == {}

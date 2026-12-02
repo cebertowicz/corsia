@@ -227,6 +227,24 @@ async def test_a_new_frame_site_asks_without_reading_or_affecting_the_existing_g
 
 
 @pytest.mark.asyncio
+async def test_frame_origin_changing_after_locate_is_refused_without_asking(world, caplog, monkeypatch):
+    _grant()
+    original = page.field_frame
+
+    async def changing_frame(cdp, frame_id):
+        result = await original(cdp, frame_id)
+        world.origin = "https://other.example.org"
+        return result
+
+    monkeypatch.setattr(page, "field_frame", changing_frame)
+    text = await item_fill.fill_saved_item(THREAD, NAME, "@e5")
+    assert text == _line("frame_origin")
+    assert all(row["state"] != "awaiting_user" for row in fills.listed(PERSON))
+    assert "fill" not in world.steps and "mark" not in world.steps and _audit() == []
+    _never_shown(world, caplog, text)
+
+
+@pytest.mark.asyncio
 async def test_an_agent_marked_session_is_not_clean(world, caplog):
     _grant()
     browser_fill_marks._session_marks.add((THREAD, "s1"))

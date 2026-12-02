@@ -67,30 +67,51 @@ def request_item_fill(thread_id: str, name: str, site: str, *, requested_seconds
     if not item.is_set:
         raise FillApprovalError(_UNSET.format(label=item.label))
     return saved_login_fills.open_request(
-        clean_thread, saved_login_fills.thread_record(clean_thread), requested, _same(item.name),
+        clean_thread, saved_login_fills.thread_record(clean_thread), requested,
+        lambda approval: _same(item.name)(approval) and approval.site == clean_site,
         kind=ITEM, login_id=None, item=item.name, item_label=item.label, site=clean_site, username="",
     )
 
 
-def granted_site(thread_id: str, name: str) -> str | None:
-    """The site of the live grant for exactly this thread and item, while the item is still fillable; else None.
+def granted_site(thread_id: str, name: str, *, site: str | None = None, db=None) -> str | None:
+    """A standing site or exact-thread timed grant, while the item is still fillable."""
+    from infra import credential_scope
+    from infra.database import get_db
+    from infra.saved_fill_identity import context_thread
 
-    The running turn must be that thread. An item cleared or removed since ends its approvals here too, so a
-    grant never outlives its value even if a path that clears it didn't call :func:`end_for_item`.
-    """
-    if not isinstance(name, str) or not name:
+    if not isinstance(name, str) or not name or not isinstance(thread_id, str) or not thread_id:
         return None
-    grant = saved_login_fills.live_grant(thread_id, _same(name))
-    if grant is None:
+    if context_thread() not in (None, thread_id):
         return None
     try:
-        usable = saved_items.get_item(name).is_set
+        clean_site = saved_logins.normalized_site(site) if site is not None else None
+    except KeyStoreError:
+        return None
+    conn = db or get_db()
+    decision = credential_scope.check(conn, ITEM, name, thread_id, site=clean_site)
+    if decision.status == 'unavailable':
+        return None
+    try:
+        usable = saved_items.get_item(name, db=conn).is_set
     except KeyStoreError:
         usable = False
-    if usable:
-        return grant.site
-    end_for_item(name)
-    return None
+    if not usable:
+        end_for_item(name)
+        return None
+    if clean_site is None:
+        return None
+    if decision.standing:
+        return clean_site
+    grant = saved_login_fills.live_grant(
+        thread_id, lambda approval: _same(name)(approval) and (clean_site is None or approval.site == clean_site),
+        db=conn,
+    )
+    return grant.site if grant else None
+
+
+def stage_end_for_item(db, name: str) -> None:
+    """End an item's approvals only if the enclosing credential write commits."""
+    saved_login_fills.stage_credential_end(db, ITEM, name)
 
 
 def end_for_item(name: str) -> None:

@@ -257,6 +257,12 @@ function approve(host: HTMLElement): void {
 	[...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Approve')?.click();
 }
 
+it('names the visible agent added by a standing choice for a temporary worker', async () => {
+	const { host, component } = pending(fill({ thread_id: 'child', root_thread_id: 'root', agent: 'Worker', root_agent: 'Bookkeeper' }));
+	expect(optionTexts(host)).toContain('Until I turn it off (adds Bookkeeper)');
+	await unmount(component);
+});
+
 it('starts on the duration the agent asked for, and never on Until I turn it off', async () => {
 	const { host, component, onApprove } = pending(fill({ requested_duration_seconds: 900 }));
 	expect(optionTexts(host)).toEqual(['5 minutes', '15 minutes', '30 minutes', 'Until I turn it off']);

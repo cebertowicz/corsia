@@ -124,11 +124,12 @@ def _values(run: RunItems, uses: dict[tuple[str, str], ItemUse]) -> dict[bytes, 
     """Each placeholder's value, after the fills' check for the owner passes again now."""
     values = {}
     try:
-        for (kind, key), use in uses.items():
-            check_use(run.owner, use)
-            value = (saved_items.item_value_for_fill(use.name) if use.name is not None
-                     else saved_logins.password_for_fill(use.login))
-            values[b"{{corsia-%s:%s}}" % (kind.encode(), key.encode())] = value
+        with write_transaction(None, scope="script_item_values") as db:
+            for (kind, key), use in uses.items():
+                check_use(run.owner, use, db=db)
+                value = (saved_items.item_value_for_fill(use.name, db=db) if use.name is not None
+                         else saved_logins.password_for_fill(use.login, db=db))
+                values[b"{{corsia-%s:%s}}" % (kind.encode(), key.encode())] = value
     except (ItemsUnavailable, KeyStoreError):
         raise _Refused(403, _GONE, "unavailable") from None
     return values

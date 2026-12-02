@@ -57,10 +57,11 @@ def _give(run: RunItems, name: object) -> dict[str, str]:
     if use is None or use.name is None:
         return {"error": _NOT_LISTED_COMMAND if command else _NOT_GIVEN}
     try:
-        check_use(run.owner, use)
-        if command and not _lease_live(run):
-            raise ItemsUnavailable
-        value = saved_items.item_value_for_fill(use.name)
+        with write_transaction(None, scope="script_item_given_read") as db:
+            check_use(run.owner, use, db=db)
+            if command and not _lease_live(run):
+                raise ItemsUnavailable
+            value = saved_items.item_value_for_fill(use.name, db=db)
     except (ItemsUnavailable, KeyStoreError):
         return {"error": _GONE_COMMAND if command else _GONE}
     with write_transaction(None, scope="script_item_given") as conn:

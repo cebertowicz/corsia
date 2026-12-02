@@ -1,0 +1,73 @@
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import CredentialScopePicker from './CredentialScopePicker.svelte';
+import { loadCredentialChoice, loadScopeOptions, saveCredentialChoice } from '$lib/api/credentialScope';
+
+vi.mock('$lib/api/credentialScope', () => ({
+	loadCredentialChoice: vi.fn(), loadScopeOptions: vi.fn(), saveCredentialChoice: vi.fn(),
+}));
+
+const selection = { everyone: false, projects: ['p'], outside: false, agents: [] };
+const options = { projects: [{ id: 'p', name: 'Project', status: 'active' }], agents: [
+	{ id: 'a', title: 'Bookkeeper', project_id: 'p', project_status: 'active', active: 1 },
+	{ id: 'b', title: 'Outside agent', project_id: null, project_status: null, active: 1 },
+] };
+let host: HTMLDivElement;
+let component: ReturnType<typeof mount>;
+
+beforeEach(() => {
+	host = document.createElement('div');
+	document.body.appendChild(host);
+	vi.mocked(loadCredentialChoice).mockResolvedValue({ selection, revision: 12 });
+	vi.mocked(loadScopeOptions).mockResolvedValue(options);
+});
+afterEach(async () => { if (component) await unmount(component); host.remove(); vi.resetAllMocks(); });
+
+async function open() {
+	const saved = vi.fn();
+	component = mount(CredentialScopePicker, { target: host, props: { kind: 'login', id: 'id', name: 'the login', onClose: vi.fn(), onSaved: saved } });
+	await vi.waitFor(() => expect(document.body.textContent).toContain('Project'));
+	return saved;
+}
+function checkbox(name: string): HTMLInputElement {
+	const label = [...document.body.querySelectorAll('label')].find((row) => row.textContent?.trim() === name);
+	if (!label) throw new Error(`No choice for ${name}`);
+	return label.querySelector('input')!;
+}
+
+it('expands agents, previews narrowing and saves the revision the person saw', async () => {
+	const saved = await open();
+	(document.body.querySelector('button[aria-label="Expand Project"]') as HTMLButtonElement).click();
+	flushSync();
+	expect(checkbox('Bookkeeper').checked).toBe(true);
+	expect(checkbox('Bookkeeper').disabled).toBe(true);
+	checkbox('Project').click();
+	flushSync();
+	expect(document.body.textContent).toContain('Access will be removed from Bookkeeper, future agents in Project.');
+	checkbox('Bookkeeper').click();
+	flushSync();
+	vi.mocked(saveCredentialChoice).mockResolvedValue({ selection: { ...selection, projects: [], agents: ['a'] }, revision: 13 });
+	[...document.body.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Save')!.click();
+	await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+	expect(saveCredentialChoice).toHaveBeenCalledWith('login', 'id', { selection: { ...selection, projects: [], agents: ['a'] }, revision: 12 });
+});
+
+it('treats Everyone as exclusive and keeps the prior checks when toggled back', async () => {
+	await open();
+	checkbox('Everyone').click();
+	flushSync();
+	expect(checkbox('Project').checked).toBe(true);
+	expect(checkbox('Project').disabled).toBe(true);
+	checkbox('Everyone').click();
+	flushSync();
+	expect(checkbox('Project').checked).toBe(true);
+	expect(checkbox('Project').disabled).toBe(false);
+});
+
+it('shows a stale-save error without claiming the choice saved', async () => {
+	const saved = await open();
+	vi.mocked(saveCredentialChoice).mockRejectedValue(new Error('This choice changed.'));
+	[...document.body.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Save')!.click();
+	await vi.waitFor(() => expect(document.body.textContent).toContain('This choice changed.'));
+	expect(saved).not.toHaveBeenCalled();
+});

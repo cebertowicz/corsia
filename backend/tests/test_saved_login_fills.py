@@ -74,6 +74,7 @@ def test_a_subagent_request_shows_in_its_root_chat_with_a_name_even_untitled(wor
     row = fills.request_fill("worker-thread", world["login"])
     assert row["root_thread_id"] == AGENT_THREAD
     assert row["agent"] == "An agent"
+    assert row["root_agent"] == "Bookkeeper"
     assert [item["id"] for item in fills.listed(PERSON, AGENT_THREAD)] == [row["id"]]
     assert fills.listed(OTHER_PERSON) == []
 
@@ -260,14 +261,47 @@ def test_no_agent_tool_names_the_fill_approval_module():
         if ".venv" not in path.parts and "tests" not in path.parts
         and "saved_login_fills" in path.read_text(encoding="utf-8", errors="replace")
     }
-    # The person's approval routes, the person's login delete route, the fill executor and the rejected-fill
-    # recorder; the saved-item approvals, which open and read their requests through it; and Activity's row source,
-    # which lists only the person's own waiting requests (never a grant) and answers through the same routes.
+    # The person's approval routes, the fill executor and the rejected-fill
+    # recorder; the saved-item approvals, which open and read their requests through it; login and thread
+    # deletion, which end approvals at commit; the person's scope route; and Activity's waiting requests.
     assert callers == {
-        "api/host_access.py", "api/saved_logins.py",
+        "api/credential_scope.py", "api/host_access.py",
         "host_access/browser_login_fill.py", "infra/saved_login_results.py", "infra/saved_item_fills.py",
-        "infra/activity_approval_rows.py",
+        "infra/activity_approval_rows.py", "infra/saved_logins.py", "core/thread_family.py",
     }
+
+
+def test_scope_route_only_changes_scope():
+    import ast
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[1] / 'api' / 'credential_scope.py'
+    tree = ast.parse(source.read_text(encoding='utf-8'))
+    used = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name) and node.value.id == 'saved_login_fills'}
+    assert used == {'change_scope'}
+
+
+def test_login_store_only_stages_approval_cleanup():
+    import ast
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[1] / 'infra' / 'saved_logins.py'
+    tree = ast.parse(source.read_text(encoding='utf-8'))
+    used = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name) and node.value.id == 'saved_login_fills'}
+    assert used == {'stage_credential_end'}
+
+
+def test_thread_family_only_stages_approval_cleanup():
+    import ast
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[1] / 'core' / 'thread_family.py'
+    tree = ast.parse(source.read_text(encoding='utf-8'))
+    used = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name) and node.value.id == 'saved_login_fills'}
+    assert used == {'stage_thread_end'}
 
 
 # --- The person's routes -------------------------------------------------------------------------
@@ -485,7 +519,11 @@ def test_until_revoked_stays_live_past_the_cap_until_revoked(world, monkeypatch)
     assert fills.may_fill(AGENT_THREAD, world["other_login"]) is False
     assert fills.may_fill("worker-thread", login) is True
     selection = {"everyone": False, "projects": [], "outside": False, "agents": []}
-    fills.change_scope("login", login, selection, expected_revision=1)
+    from infra import credential_scope
+    db = get_db()
+    revision = credential_scope.get(db, "login", login)["revision"]
+    db.close()
+    fills.change_scope("login", login, selection, expected_revision=revision)
     assert fills.may_fill(AGENT_THREAD, login) is False
     timed = _approve(fills.request_fill(AGENT_THREAD, login), seconds=60)
     assert timed["state"] == "active"

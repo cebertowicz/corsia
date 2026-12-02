@@ -25,7 +25,7 @@ from host_access import browser_saved_fills, browser_session_commands, browser_s
 from host_access.browser_domain import registrable_domain
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
 from infra import saved_login_fills, saved_login_results, saved_logins
-from infra.database import get_db
+from infra.database import write_transaction
 
 log = logging.getLogger(__name__)
 # How long after submitting the page may take to settle before the result counts as unknown: as long as an agent's
@@ -267,15 +267,13 @@ async def _type(cdp: browser_cdp.CdpClient, form: page.SignInForm, thread_id: st
 
 def _saved_value(thread_id: str, login_id: str) -> str | None:
     """The saved value, only under a live approval checked immediately before it is read."""
-    db = get_db()
     try:
-        if not saved_login_fills.may_fill(thread_id, login_id):
-            return None
-        return saved_logins.password_for_fill(login_id, db=db)
+        with write_transaction(None, scope='saved_login_fill_read') as db:
+            if not saved_login_fills.may_fill(thread_id, login_id, db=db):
+                return None
+            return saved_logins.password_for_fill(login_id, db=db)
     except ValueError:
         return None
-    finally:
-        db.close()
 
 
 async def _settled(endpoint: str, site_domain: str, requests: page.Requests,

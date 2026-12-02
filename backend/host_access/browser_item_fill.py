@@ -26,7 +26,7 @@ from host_access.browser_domain import registrable_domain
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
 import infra.saved_items as saved_items  # mypy resolves a new submodule only this way
 from infra import saved_item_fills, saved_login_results, saved_logins
-from infra.database import get_db
+from infra.database import write_transaction
 from infra.key_store_values import KeyStoreError
 from infra.saved_fill_identity import FillApprovalError
 
@@ -97,11 +97,11 @@ async def _fill(thread_id: str, item: saved_items.SavedItem, selector: str, runt
             found = await browser_dom_write.locate_target(command, cdp, selector)
             if found is None:
                 return _line("no_field", item, "")
-            site = await asyncio.to_thread(saved_item_fills.granted_site, thread_id, item.name)
+            origin = (await page.field_frame(found.cdp, found.frame_id))[1]
+            if origin is None:
+                return _line("http_frame", item, "")
+            site = await asyncio.to_thread(saved_item_fills.granted_site, thread_id, item.name, site=origin)
             if site is None:
-                origin = (await page.field_frame(found.cdp, found.frame_id))[1]
-                if origin is None:
-                    return _line("http_frame", item, "")
                 return await asyncio.to_thread(_ask, thread_id, item, origin, requested_seconds)
             domain = registrable_domain(urlsplit(site).hostname or "")
             if not await browser_login_fill.clean_page(thread_id, session, loader, domain, browser, endpoint):
@@ -150,15 +150,13 @@ async def _put(cdp: Any, field: page.ItemField, thread_id: str, name: str, site:
 
 def _saved_value(thread_id: str, name: str, site: str) -> str | None:
     """The item's value, only while this thread's live grant is for exactly this site, checked immediately before."""
-    db = get_db()
     try:
-        if saved_item_fills.granted_site(thread_id, name) != site:
-            return None
-        return saved_items.item_value_for_fill(name, db=db)
+        with write_transaction(None, scope='saved_item_fill_read') as db:
+            if saved_item_fills.granted_site(thread_id, name, site=site, db=db) != site:
+                return None
+            return saved_items.item_value_for_fill(name, db=db)
     except ValueError:
         return None
-    finally:
-        db.close()
 
 
 async def _record(thread_id: str, name: str, site: str, result: str) -> None:

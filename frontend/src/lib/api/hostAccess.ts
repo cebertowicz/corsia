@@ -136,6 +136,8 @@ export interface HostAccessFill {
 	thread_id: string;
 	root_thread_id: string;
 	agent: string;
+	/** Visible agent whose scope a standing choice changes. */
+	root_agent?: string;
 	site: string;
 	/**
 	 * The site's registrable domain (Public Suffix List). A host with none, such as an IP address, is its own

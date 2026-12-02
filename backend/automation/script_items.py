@@ -151,19 +151,42 @@ def declared(thread_id: str, raw: object, *, authenticated: bool) -> list[dict[s
     for key in keys:
         if keys.count(key) > 1:
             raise ValueError(_TWICE.format(name=key.removeprefix("login:")))
+    for entry in entries:
+        require_scope(thread_id, 'item' if 'name' in entry else 'login',
+                      entry.get('name') or entry.get('login'), entry['label'])
     return sorted(entries, key=lambda entry: ("login" in entry, entry.get("name") or entry.get("login")))
 
 
-def check_use(owner: str, use: ItemUse) -> None:
-    """The fills' scope check for the owner, now: raises :class:`ItemsUnavailable` when it no longer passes."""
+def require_scope(owner: str, kind: str, credential_id: str, label: str, *, db=None) -> None:
+    """Refuse a chosen credential outside the owner's visible agent scope."""
+    from infra import credential_scope, key_store
+    from infra.database import get_db
+
+    conn = db or get_db()
+    is_provider = (kind == 'item' and credential_id.startswith(key_store.PROVIDER_PREFIX)
+                   and credential_id[len(key_store.PROVIDER_PREFIX):] in key_store.PROVIDER_NAMES)
+    if is_provider:
+        return
+    decision = credential_scope.check(conn, kind, credential_id, owner)
+    if decision.status in {'outside', 'unavailable'}:
+        row = conn.execute('SELECT title FROM threads WHERE id=?', (decision.agent_id,)).fetchone()
+        agent = (row['title'] or '').strip() if row else ''
+        raise ValueError(f"{label} isn't available to {agent or 'An agent'}. "
+                         'The person can add it in Settings › Credentials.')
+
+
+def check_use(owner: str, use: ItemUse, *, db=None) -> None:
+    """Check the approved owner and current credential choice before a script or command use."""
     try:
+        require_scope(owner, 'item' if use.name is not None else 'login',
+                      use.name if use.name is not None else use.login, use.label, db=db)
         if use.name is not None:
             saved_item_fills.usable_item(owner, use.name)
         else:
             login, _record = saved_fill_identity.usable_login(owner, use.login)
             if urlsplit(login.site).hostname != use.place:
                 raise ItemsUnavailable
-    except (FillApprovalError, KeyStoreError):
+    except (FillApprovalError, KeyStoreError, ValueError):
         raise ItemsUnavailable from None
 
 

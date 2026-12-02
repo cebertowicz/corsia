@@ -77,7 +77,7 @@ def world(isolated_db, tmp_path, monkeypatch, caplog):
                         grants=[True], form=page.SignInForm(7, True), outcome="signed_in", linked=False)
     _clear_marks()
 
-    def may_fill(thread_id, login):
+    def may_fill(thread_id, login, *, db=None):
         w.steps.append("may_fill")
         return w.grants.pop(0) if len(w.grants) > 1 else w.grants[0]
 

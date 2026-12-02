@@ -3,6 +3,8 @@
 	import { Button, Field } from '$lib/components/ui';
 	import SettingsGroup from './SettingsGroup.svelte';
 	import SettingsRow from './SettingsRow.svelte';
+	import CredentialScopePicker from './CredentialScopePicker.svelte';
+	import { scopeSummary, type CredentialChoice, type ScopeNames, type ScopeOptions } from '$lib/api/credentialScope';
 	import { fitMiddleEllipsis } from '$lib/actions/middleEllipsis';
 	import { KeyWriteError } from '$lib/stores/keys';
 	import {
@@ -18,6 +20,8 @@
 	// Settings › Keys › Logins: the logins agents may ask to fill. A row reads like a Keys row and Remove opens
 	// the same inline form (the CORSIA password, a line naming what changes, Remove, Cancel).
 	let logins = $state<SavedLogin[]>([]);
+	let { choices, names, choicesLoading, onChoiceSaved }: { choices: Record<string, CredentialChoice>; names: ScopeNames; choicesLoading: boolean; onChoiceSaved: (id: string, choice: CredentialChoice, options: ScopeOptions) => void } = $props();
+	let editing = $state<SavedLogin | null>(null);
 	let loading = $state(true);
 	let failed = $state(false);
 	let removing = $state<string | null>(null);
@@ -148,6 +152,7 @@
 			<SettingsRow name={siteName} sub={detail} ariaLabel={host}>
 				{#snippet actions()}
 					{#if removing !== login.id}
+						<Button variant="ghost" size="sm" ariaLabel={`Where it works for ${host}`} onclick={() => editing = login}>Where it works</Button>
 						<Button variant="ghost" size="sm" ariaLabel={`Remove ${host} login`} onclick={() => openRemove(login.id)}>Remove</Button>
 					{/if}
 				{/snippet}
@@ -156,7 +161,7 @@
 				<span class="site" title={host}><span class="start" use:fitMiddleEllipsis={parts.head}>{parts.head}</span>{#if parts.tail}<span class="end">{parts.tail}</span>{/if}</span>
 			{/snippet}
 			{#snippet detail()}
-				<span class="line who" use:watchWrap><span class="who-user"><span class="user" title={login.username}><span class="ustart" use:fitMiddleEllipsis={who.head}>{who.head}</span>{#if who.tail}<span class="uend">{who.tail}</span>{/if}</span><span class="sep">{' · '}</span></span><span class="rest">{`All agents · ${usedAgo(login.last_used_at)}`}</span></span>
+				<span class="line who" use:watchWrap><span class="who-user"><span class="user" title={login.username}><span class="ustart" use:fitMiddleEllipsis={who.head}>{who.head}</span>{#if who.tail}<span class="uend">{who.tail}</span>{/if}</span><span class="sep">{' · '}</span></span><span class="rest">{`${scopeSummary(choices[login.id], names, choicesLoading)} · ${usedAgo(login.last_used_at)}`}</span></span>
 			{/snippet}
 			{#if login.status === 'out_of_date'}<p class="note stale">Out of date. It updates the next time you sign in there.</p>{/if}
 			{#if removing === login.id}
@@ -177,6 +182,10 @@
 		</div>
 	{/each}
 </SettingsGroup>
+
+{#if editing}
+	<CredentialScopePicker kind="login" id={editing.id} name={`the ${siteHost(editing.site)} login`} onClose={() => editing = null} onSaved={(choice, options) => { onChoiceSaved(editing!.id, choice, options); editing = null; }} />
+{/if}
 
 <style>
 	.entry { display: flex; flex-direction: column; }
