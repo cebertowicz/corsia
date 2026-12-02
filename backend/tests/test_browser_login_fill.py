@@ -19,6 +19,7 @@ from host_access import (
     browser_saved_fills, browser_session_commands, browser_step_lifecycle,
 )
 from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_shown import SHOWN
 from infra import key_store_values, saved_login_fills, saved_login_results, saved_logins
 from infra.database import get_db
 
@@ -500,9 +501,11 @@ class FrameCdp:
             return {}
         if method == "DOM.getFrameOwner":
             return {"backendNodeId": int(params["frameId"][1:]) + 1}
-        if method == "DOM.getBoxModel":
-            size = 0 if f"F{params['backendNodeId'] - 1}" in self.hidden else 10
-            return {"model": {"border": [0, 0, size, 0, size, size, 0, size]}}
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": str(params["backendNodeId"])}}
+        if method == "Runtime.callFunctionOn":  # the frame element's shown test (browser_shown)
+            assert SHOWN in params["functionDeclaration"]
+            return {"result": {"value": f"F{int(params['objectId']) - 1}" not in self.hidden}}
         if method == "Page.getFrameTree":
             (origin, _), *children = self.frames
             child = [{"frame": {"id": f"F{i}", "securityOrigin": o}} for i, (o, _) in enumerate(children, 1)]
@@ -570,7 +573,7 @@ async def test_the_result_waits_for_the_page_to_settle_as_the_password_step_does
     async def probe(_endpoint, _known):
         visit, host, shown = pending.pop(0) if len(pending) > 1 else pending[0]
         return browser_cdp.PasswordProbe(visit, host, frozenset({1}) if shown else frozenset(), "T1",
-                                         present_nodes=frozenset())
+                                         present_nodes=frozenset(), shown_nodes=frozenset({1}) if shown else frozenset())
 
     # A clock that moves only by the settle's own sleeps, so a loaded machine can't stretch a 0.01 s sleep
     # past REPROBE_EVERY and settle on the page before it changed.
@@ -668,7 +671,7 @@ async def _settle(monkeypatch, tracker: page.Requests, probes, on_probe=None) ->
             on_probe(count[0], tracker, asyncio.get_running_loop().time())
         visit, host, shown = pending.pop(0) if len(pending) > 1 else pending[0]
         return browser_cdp.PasswordProbe(visit, host, frozenset({1}) if shown else frozenset(), "T1",
-                                         present_nodes=frozenset())
+                                         present_nodes=frozenset(), shown_nodes=frozenset({1}) if shown else frozenset())
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
     return await fill._settled(ENDPOINT, "example.com", tracker)
@@ -738,7 +741,7 @@ async def test_a_slow_correct_sign_in_marks_nothing_out_of_date_and_records_unkn
 
     async def probe(_endpoint, _known):
         # The sign-in page still shows its password field: only the open request keeps this from 'rejected'.
-        return browser_cdp.PasswordProbe("L1", "example.com", frozenset({1}), "T1", present_nodes=frozenset())
+        return browser_cdp.PasswordProbe("L1", "example.com", frozenset({1}), "T1", present_nodes=frozenset(), shown_nodes=frozenset({1}))
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
     text = await fill.fill_saved_login(THREAD, world.login_id)
@@ -773,7 +776,7 @@ async def test_an_analytics_post_after_the_submit_marks_nothing_out_of_date(worl
     monkeypatch.setattr(fill, "SETTLE_LIMIT", 0.3)
 
     async def probe(_endpoint, _known):
-        return browser_cdp.PasswordProbe("L1", "example.com", frozenset({1}), "T1", present_nodes=frozenset())
+        return browser_cdp.PasswordProbe("L1", "example.com", frozenset({1}), "T1", present_nodes=frozenset(), shown_nodes=frozenset({1}))
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
     text = await fill.fill_saved_login(THREAD, world.login_id)

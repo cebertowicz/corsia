@@ -4,14 +4,14 @@ A sign-in form often sits in a frame served by another site (an identity provide
 another site in its own renderer, so the page's own session never reaches its document; it is reached through its
 own flattened child session, as the password probe reaches it (browser_cdp_frames). Each `Frame` here carries the
 session that reaches it, its id, its security origin, whether it is the page's top frame, and whether every frame
-element above it shows. Only identities and origins are read here, never page content.
+element above it shows (browser_shown's test, so a frame inside a clipped wrapper doesn't). Only identities and
+origins are read here, never page content.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from host_access import browser_cdp_frames
-from host_access.browser_cdp import border_rect
+from host_access import browser_cdp_frames, browser_shown
 from host_access.browser_session_state import BrowserSessionError
 
 
@@ -26,18 +26,13 @@ class Frame:
     shown: bool
 
 
-async def _visible(session: browser_cdp_frames.Session, node: int) -> bool:
-    rect = await border_rect(session, backendNodeId=node)
-    return rect is not None and rect["width"] > 0 and rect["height"] > 0
-
-
 async def _nothing(_session: browser_cdp_frames.Session) -> set[int]:
     return set()
 
 
 async def documents(page: browser_cdp_frames.Page) -> browser_cdp_frames.Documents:
     """Each document's session by the probe's key (None: the top document), with whether its frame chain shows."""
-    return (await browser_cdp_frames.search_page(page, _nothing, _visible))[1]
+    return (await browser_cdp_frames.search_page(page, _nothing, browser_shown.Shown()))[1]
 
 
 async def page_frames(page: browser_cdp_frames.Page) -> list[Frame]:
@@ -54,7 +49,7 @@ async def page_frames(page: browser_cdp_frames.Page) -> list[Frame]:
 
 async def session_frames(session: browser_cdp_frames.Session, *, top: bool, shown: bool) -> list[Frame]:
     """The frames in one session's frame tree, its own document first. A frame inside it shows while its frame
-    element and each one above it renders a box."""
+    element and each one above it passes the shown test."""
     tree = (await session.call("Page.getFrameTree")).get("frameTree") or {}
     found: list[Frame] = []
     pending: list[tuple[dict, bool, bool]] = [(tree, True, shown)]
@@ -77,4 +72,4 @@ async def _owner_shows(session: browser_cdp_frames.Session, frame_id: str) -> bo
         owner = (await session.call("DOM.getFrameOwner", frameId=frame_id)).get("backendNodeId")
     except BrowserSessionError:
         return False
-    return isinstance(owner, int) and await _visible(session, owner)
+    return isinstance(owner, int) and await browser_shown.shown(session, owner)

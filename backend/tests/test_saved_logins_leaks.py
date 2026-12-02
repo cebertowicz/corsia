@@ -355,6 +355,7 @@ class FramePage:
 
     async def call_in(self, session, method, **params):
         from host_access.browser_session_state import BrowserSessionError
+        from host_access.browser_shown import SHOWN
 
         self.calls.append(f"{session} {method} {params!r}")
         if session is not None and method == self.fail:
@@ -366,8 +367,6 @@ class FramePage:
             return {}
         if method == "DOM.getFrameOwner":
             return {"backendNodeId": 5}
-        if method == "DOM.getBoxModel":
-            return {"model": {"border": [0, 0, 40, 0, 40, 10, 0, 10]}}
         if method == "Page.getFrameTree":
             frame = ({"id": "T1", "loaderId": "L1", "securityOrigin": self.ORIGIN} if session else
                      {"id": "top", "loaderId": "L0", "securityOrigin": "https://shop.example.net"})
@@ -375,7 +374,12 @@ class FramePage:
         if method == "Page.createIsolatedWorld":
             return {"executionContextId": 7 if session else 3}
         if method == "DOM.resolveNode":
+            if session is None and params.get("backendNodeId") == 5:
+                return {"object": {"objectId": "owner"}}  # the frame element, for its shown test
             return {"object": {"objectId": "field"}} if session else {}
+        if method == "Runtime.callFunctionOn" and params.get("objectId") == "owner":
+            assert SHOWN in params["functionDeclaration"]
+            return {"result": {"value": True}}
         if method == "Runtime.callFunctionOn" and "executionContextId" in params:
             return {"result": {"value": "typed"}}  # a fill typing into the frame's kept field
         if method == "Runtime.callFunctionOn":

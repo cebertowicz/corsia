@@ -41,9 +41,9 @@ def test_spans_nested_hold_and_empty_hold(tmp_path, caplog, monkeypatch):
                     clock.now = 4
         lines = [r.getMessage() for r in caplog.records if "SQLite write transaction held" in r.getMessage()]
         assert len(lines) == 2
-        assert "scope=empty held=1.000s spans=- callers=" in lines[0]
+        assert "scope=empty held=1.000s spans=commit:1/0.000s callers=" in lines[0]
         assert "held_cpu=0.500s" in lines[0]
-        assert "scope=outer held=3.000s spans=digest:1/3.000s,status:2/2.000s callers=" in lines[1]
+        assert "scope=outer held=3.000s spans=commit:1/0.000s,digest:1/3.000s,status:2/2.000s callers=" in lines[1]
     finally:
         db.close()
 
@@ -77,7 +77,7 @@ def test_rollback_drops_accumulator_and_outside_span_is_noop(tmp_path, caplog, m
             clock.now = 3
         lines = [r.getMessage() for r in caplog.records if "SQLite write transaction held" in r.getMessage()]
         assert "spans=digest:1/1.000s" in lines[0]
-        assert "spans=- callers=" in lines[1]
+        assert "spans=commit:1/0.000s callers=" in lines[1]
     finally:
         db.close()
 
@@ -100,7 +100,8 @@ def test_executor_and_to_thread_do_not_inherit_hold(tmp_path, caplog, monkeypatc
         with database.write_transaction(db, scope="owner"):
             asyncio.run(run())
         line = next(r.getMessage() for r in caplog.records if "scope=owner" in r.getMessage())
-        assert "spans=- callers=" in line
+        assert "spans=commit:1/" in line
+        assert "foreign" not in line
     finally:
         db.close()
 
@@ -109,10 +110,11 @@ def test_slow_hold_reports_process_cpu_and_page_ins_after_held_cpu(tmp_path, cap
     clock = Clock()
     monkeypatch.setattr(database, "time", clock)
     monkeypatch.setattr(database, "thread_time", clock.thread_time)
+    monkeypatch.setattr(db_hold_spans, "time", clock)
     monkeypatch.setattr(database, "WRITE_TRANSACTION_SLOW_SECONDS", 0.01)
     readings = iter([
-        SimpleNamespace(ru_utime=10.0, ru_stime=2.0, ru_majflt=100),
-        SimpleNamespace(ru_utime=11.25, ru_stime=2.5, ru_majflt=107),
+        SimpleNamespace(ru_utime=10.0, ru_stime=2.0, ru_majflt=100, ru_inblock=40, ru_oublock=9),
+        SimpleNamespace(ru_utime=11.25, ru_stime=2.5, ru_majflt=107, ru_inblock=52, ru_oublock=30),
     ])
     monkeypatch.setattr(db_hold_spans.resource, "getrusage", lambda _who: next(readings))
     db = sqlite3.connect(tmp_path / "usage.db")
@@ -120,7 +122,35 @@ def test_slow_hold_reports_process_cpu_and_page_ins_after_held_cpu(tmp_path, cap
         with database.write_transaction(db, scope="usage"):
             clock.now = 2
         line = next(r.getMessage() for r in caplog.records if "scope=usage" in r.getMessage())
-        assert line.startswith("SQLite write transaction held: scope=usage held=2.000s spans=- callers=")
-        assert line.endswith(" held_cpu=1.000s proc_cpu=1.750s majflt=7")
+        assert line.startswith("SQLite write transaction held: scope=usage held=2.000s spans=commit:1/0.000s callers=")
+        assert line.endswith(" held_cpu=1.000s proc_cpu=1.750s majflt=7 inblock=12 oublock=21")
+    finally:
+        db.close()
+
+
+def test_slow_commit_is_named_in_the_hold(tmp_path, caplog, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(database, "time", clock)
+    monkeypatch.setattr(database, "thread_time", clock.thread_time)
+    monkeypatch.setattr(db_hold_spans, "time", clock)
+    monkeypatch.setattr(database, "WRITE_TRANSACTION_SLOW_SECONDS", 0.01)
+    db = sqlite3.connect(tmp_path / "commit.db")
+
+    class SlowCommit:
+        def __init__(self, connection):
+            self._connection = connection
+
+        def __getattr__(self, name):
+            return getattr(self._connection, name)
+
+        def commit(self):
+            clock.now += 5
+            self._connection.commit()
+
+    try:
+        with database.write_transaction(SlowCommit(db), scope="slow_commit"):
+            clock.now = 1
+        line = next(r.getMessage() for r in caplog.records if "scope=slow_commit" in r.getMessage())
+        assert "scope=slow_commit held=6.000s spans=commit:1/5.000s callers=" in line
     finally:
         db.close()
