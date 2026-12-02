@@ -201,11 +201,42 @@ jobs:
           echo "CI_TEST_ROOT=$root" >> "$GITHUB_ENV"
           echo "Backend test state root: $root"
 
+      # TEMPORARY: remove this diagnostic before merge. Preserve its failure as a
+      # job failure below while allowing the full run to collect memory evidence.
+      - name: Diagnose 3.14t device tests
+        if: matrix.python == '3.14t'
+        id: device-diagnostic
+        continue-on-error: true
+        run: |
+          root="$CI_TEST_ROOT/corsia-ci-backend/device-diagnostic"
+          export CORSIA_WORKSPACE="$root/workspace" CORSIA_STATE_DIR="$root/state"
+          mkdir -p "$CORSIA_WORKSPACE/.corsia" "$CORSIA_STATE_DIR"
+          .venv/bin/python -c 'from infra.database import init_db; init_db()'
+          .venv/bin/python -m pytest -c backend/pytest.ini --tb=long -vv \
+            --basetemp="$root/pytest" -o tmp_path_retention_policy=failed \
+            backend/tests/test_devices_server.py::test_requests_are_access_logged_like_the_main_servers_with_protocol_and_no_query \
+            backend/tests/test_devices_server.py::test_a_long_lived_http2_connection_is_not_closed_for_its_request_count
+
       - name: Run backend tests
         # Leave time inside the job's existing limit to upload stalled-shard logs.
         timeout-minutes: 30
         run: |
           set -uo pipefail
+
+          # TEMPORARY: remove this 3.14t memory sampler before merge.
+          sampler_pid=''
+          if [ '${{ matrix.python }}' = '3.14t' ]; then
+            (
+              while true; do
+                echo "MEMORY SAMPLE $(date -u +%T)"
+                free -m | grep '^Mem:'
+                ps -eo pid,rss,comm --sort=-rss | sed -n '1,4p'
+                sleep 30
+              done
+            ) &
+            sampler_pid=$!
+            trap 'kill "$sampler_pid" 2>/dev/null || true' EXIT
+          fi
 
           pids=()
           names=()
@@ -273,6 +304,11 @@ jobs:
             echo "::endgroup::"
           done
           exit "$status"
+
+      # TEMPORARY: keep an upfront diagnostic failure blocking until removal.
+      - name: Check 3.14t device diagnostic
+        if: ${{ always() && matrix.python == '3.14t' && steps.device-diagnostic.outcome != 'success' }}
+        run: exit 1
 
       - name: Summarize backend test shards
         if: always()
