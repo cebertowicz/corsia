@@ -160,7 +160,7 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "name: ${{ matrix.name }}" in backend_job
     assert "pytest-xdist" not in workflow
     # Diagnostic head: leave time after the 3.14t test step for artifact recovery.
-    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 60 || 35 }}" in backend_job
+    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 80 || 35 }}" in backend_job
     assert "timeout-minutes: ${{ matrix.python == '3.14t' && 45 || 30 }}" in backend_job
     assert "run_backend_shard()" in workflow
     assert "mapfile -t cdgmr_files < <(linux_files backend/tests/test_[cdgmr]*.py)" in workflow

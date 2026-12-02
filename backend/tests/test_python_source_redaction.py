@@ -29,6 +29,7 @@ def _safe(source: str) -> str:
 
 @pytest.mark.parametrize("template", [
     'value = f"prefix {secret} suffix"\n',
+    'value = f"{{{secret}}}"\n',
     'value = f"{{\'{secret}\'}}"\n',
     'value = f"{{f\'{secret}\'}}"\n',
 ])

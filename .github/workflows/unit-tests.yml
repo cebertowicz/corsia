@@ -53,8 +53,9 @@ jobs:
     # slowest shard takes about 14 minutes on one and 22 on the other
     # (2026-10-27), and the slow kind finished every test and was still
     # cancelled at 25. The cap is a hang guard with room for the slow kind.
-    # TEMPORARY: allow the 3.14t two-shard diagnostic more time.
-    timeout-minutes: ${{ matrix.python == '3.14t' && 60 || 35 }}
+    # TEMPORARY: 80 minutes covers the 45-minute test step, the measured
+    # 848-second cold wheel build, setup retries and diagnostic upload.
+    timeout-minutes: ${{ matrix.python == '3.14t' && 80 || 35 }}
     env:
       # A GitHub-hosted runner is a throwaway VM with no CORSIA install, so
       # the HOME-prefix guard (it protects a shared host's live workspace)
@@ -207,6 +208,7 @@ jobs:
       - name: Diagnose 3.14t device tests
         if: matrix.python == '3.14t'
         id: device-diagnostic
+        timeout-minutes: 5
         continue-on-error: true
         run: |
           root="$CI_TEST_ROOT/corsia-ci-backend/device-diagnostic"
@@ -219,8 +221,8 @@ jobs:
             backend/tests/test_devices_server.py::test_a_long_lived_http2_connection_is_not_closed_for_its_request_count
 
       - name: Run backend tests
-        # The 3.11 suite took 25 minutes; 45 leaves setup and artifact upload
-        # room inside the 60-minute job limit while allowing a slower 3.14t run.
+        # TEMPORARY: the 40-minute shard limit leaves five minutes for
+        # termination and reporting; 3.11 took 26 to 33 minutes.
         timeout-minutes: ${{ matrix.python == '3.14t' && 45 || 30 }}
         run: |
           set -uo pipefail
@@ -239,16 +241,19 @@ jobs:
               .venv/bin/python -c "from infra.database import init_db; init_db()"
               timeout_setting=60
               diagnostic_plugin=()
+              shard_timeout=()
               if [ '${{ matrix.python }}' = '3.14t' ]; then
                 # TEMPORARY: 180 s is >3x the slowest 3.11 test (46.825 s).
                 # GIL-off Python 3.14 can dump only the current thread.
                 timeout_setting=180
                 export CORSIA_CI_SHARD="$shard"
                 export CORSIA_CI_DIAGNOSTIC_LOG="$RUNNER_TEMP/ci314-diagnostic-${shard}.log"
+                export CORSIA_CI_STACK_DUMP="$RUNNER_TEMP/ci314-stacks-${shard}.log"
                 diagnostic_plugin=(-p tests.ci_stream_diagnostic)
+                shard_timeout=(timeout --kill-after=15s 40m)
                 exec 2>>"$RUNNER_TEMP/ci314-faulthandler-${shard}.log"
               fi
-              .venv/bin/python -m pytest "${diagnostic_plugin[@]}" -c backend/pytest.ini "$@" \
+              "${shard_timeout[@]}" .venv/bin/python -m pytest "${diagnostic_plugin[@]}" -c backend/pytest.ini "$@" \
                 -m "not integration and not cloud_required" \
                 --tb=short -vv -o "faulthandler_timeout=$timeout_setting" \
                 --basetemp="$isolated_root/pytest" \
@@ -301,39 +306,11 @@ jobs:
           fi
 
           status=0
-          if [ '${{ matrix.python }}' = '3.14t' ]; then
-            # Stop the other shard promptly if one shard fails.
-            remaining=("${pids[@]}")
-            while [ "${#remaining[@]}" -gt 0 ]; do
-              finished=''
-              wait -n -p finished "${remaining[@]}" || status=1
-              next=()
-              for pid in "${remaining[@]}"; do
-                [ "$pid" = "$finished" ] || next+=("$pid")
-              done
-              remaining=("${next[@]}")
-              if [ "$status" -ne 0 ]; then
-                for pid in "${remaining[@]}"; do
-                  pkill -P "$pid" 2>/dev/null || true
-                  kill "$pid" 2>/dev/null || true
-                  wait "$pid" 2>/dev/null || true
-                done
-                break
-              fi
-            done
-          fi
           for index in "${!pids[@]}"; do
-            if [ '${{ matrix.python }}' != '3.14t' ]; then
-              if ! wait "${pids[$index]}"; then status=1; fi
-            fi
+            if ! wait "${pids[$index]}"; then status=1; fi
             echo "::group::Backend shard ${names[$index]}"
-            if [ '${{ matrix.python }}' != '3.14t' ]; then
-              cat "$RUNNER_TEMP/backend-${names[$index]}.log"
-              touch "$RUNNER_TEMP/backend-${names[$index]}.log.printed"
-            fi
-            if [ -f "$RUNNER_TEMP/ci314-guard-${names[$index]}.log" ]; then
-              cat "$RUNNER_TEMP/ci314-guard-${names[$index]}.log"
-            fi
+            cat "$RUNNER_TEMP/backend-${names[$index]}.log"
+            touch "$RUNNER_TEMP/backend-${names[$index]}.log.printed"
             echo "::endgroup::"
           done
           exit "$status"
@@ -404,8 +381,6 @@ jobs:
               rows.append(counts)
 
           for shard, status in incomplete_logs:
-              if os.environ["CI_IS_314T"] == "true":
-                  continue  # 3.14t diagnostics have their own bounded tail and artifact
               log = runner_temp / f"backend-{shard}.log"
               if log.with_suffix(".log.printed").exists():
                   continue
@@ -471,8 +446,7 @@ jobs:
             ${{ runner.temp }}/backend-native-imports.jsonl
             ${{ runner.temp }}/ci314-diagnostic-*.log
             ${{ runner.temp }}/ci314-faulthandler-*.log
-            ${{ runner.temp }}/ci314-guard-*.log
-            ${{ runner.temp }}/ci314-sampler.log
+            ${{ runner.temp }}/ci314-stacks-*.log
           if-no-files-found: warn
 
   backend-macos:
