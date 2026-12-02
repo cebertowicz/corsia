@@ -18,7 +18,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from host_access import browser_login_frames
-from host_access.browser_cdp import CdpClient, input_call
+from host_access.browser_cdp import CdpClient
+from host_access.browser_cdp_input import input_call
 from host_access.browser_domain import registrable_domain
 from host_access.browser_login_requests import Requests  # noqa: F401 - the fill's request watch, named here
 from host_access.browser_session_state import BrowserSessionError

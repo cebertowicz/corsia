@@ -434,8 +434,8 @@ async def test_unacked_key_returns_and_log_excludes_input_values(monkeypatch, ca
         async def close(self): closed.append(True)
     async def connect(*_args, **_kwargs): return Socket()
     monkeypatch.setattr(browser_cdp.websockets, "connect", connect)
-    monkeypatch.setattr(browser_cdp, "INPUT_ACK_TIMEOUT", 0.02)
-    caplog.set_level(logging.INFO, logger=browser_cdp.__name__)
+    monkeypatch.setattr(browser_cdp.browser_cdp_input, "INPUT_ACK_TIMEOUT", 0.02)
+    caplog.set_level(logging.INFO, logger=browser_cdp.browser_cdp_input.__name__)
     await asyncio.wait_for(browser_cdp.dispatch_key_event("ws://page", {
         "eventType": event_type, "key": "secret-key-value", "code": "KeyA", "keyCode": 65,
         "text": "secret-text-value", "modifiers": 0}), 0.5)

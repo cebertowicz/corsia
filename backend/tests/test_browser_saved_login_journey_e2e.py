@@ -24,7 +24,7 @@ import pytest
 from host_access import browser_cdp
 
 USERNAME = "person@example.test"
-SENTINEL = "éééééééé"
+SENTINEL = "éééééééé"  # Files: the whole run (one é's 2 bytes occur by chance in binary). Text: one é, one keystroke.
 
 
 def record_step(message: str) -> None:
@@ -511,8 +511,9 @@ async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch
                 assert any(row["role"] == "tool" for row in messages)
                 await bounded("browser shutdown", owner.shutdown())
                 owner_stopped = True
+                key = SENTINEL[0]  # Person.type sends one key event per character, so a per-key log holds one é.
                 variants = (password, urllib.parse.quote_plus(password), json.dumps(password)[1:-1],
-                            SENTINEL, urllib.parse.quote_plus(SENTINEL), json.dumps(SENTINEL)[1:-1])
+                            key, urllib.parse.quote_plus(key), json.dumps(key)[1:-1])
                 visible = json.dumps({"outputs": outputs, "messages": messages, "logs": caplog.text,
                                       "records": [repr(record.__dict__) for record in caplog.records]}, ensure_ascii=False)
                 if any(value in visible for value in variants):
