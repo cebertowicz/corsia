@@ -9,6 +9,45 @@ from pathlib import Path
 import pytest
 
 
+def test_close_after_child_exit_tolerates_buffered_pipe_flush():
+    from core.onnx_subprocess import FrameConnection
+
+    process = subprocess.Popen([sys.executable, "-I", "-c", "pass"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    assert process.stdin is not None and process.stdout is not None
+    connection = FrameConnection(process.stdout, process.stdin)
+    process.stdin.write(b"pending")  # Remains buffered until close.
+    assert process.wait() == 0
+    connection.close()
+    assert process.stdin.closed and process.stdout.closed
+
+
+def test_close_tolerates_connection_reset_only_on_writer_close():
+    from io import BytesIO
+    from unittest.mock import Mock
+    from core.onnx_subprocess import FrameConnection
+
+    writer = Mock()
+    writer.close.side_effect = ConnectionResetError()
+    reader = BytesIO()
+    FrameConnection(reader, writer).close()
+    assert reader.closed
+    writer.close.assert_called_once()
+
+
+def test_send_after_child_exit_still_reports_broken_pipe():
+    from core.onnx_subprocess import FrameConnection
+
+    process = subprocess.Popen([sys.executable, "-I", "-c", "pass"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    assert process.stdin is not None and process.stdout is not None
+    connection = FrameConnection(process.stdout, process.stdin)
+    assert process.wait() == 0
+    try:
+        with pytest.raises(BrokenPipeError):
+            connection.send({"op": "score"})
+    finally:
+        connection.close()
+
+
 def test_frame_over_one_megabyte_round_trips_through_child():
     from core.onnx_subprocess import FrameConnection
 
