@@ -306,6 +306,27 @@ def test_pane_refresh_window_skips_walk_and_then_updates_nested_date(integration
         connection.close()
 
 
+@pytest.mark.parametrize('source', ['doc_comments', 'plan_node_holds'])
+def test_migration_backfills_when_only_one_source_table_exists(tmp_path, source):
+    import sqlite3
+    from infra.migration_216_to_217_file_keep import migrate_216_to_217
+
+    connection = sqlite3.connect(':memory:')
+    connection.execute('CREATE TABLE artifact_identities(id TEXT PRIMARY KEY,path TEXT,state TEXT,retention TEXT)')
+    path = str(tmp_path / 'document.md')
+    connection.execute("INSERT INTO artifact_identities VALUES ('a',?,'active','ephemeral')", (path,))
+    if source == 'doc_comments':
+        connection.execute('CREATE TABLE doc_comments(artifact_id TEXT,author_kind TEXT,created_at TEXT)')
+        connection.execute("INSERT INTO doc_comments VALUES ('a','user','2026-01-01T00:00:00Z')")
+    else:
+        connection.execute('CREATE TABLE plan_node_holds(owner_id TEXT,owner_kind TEXT,kind TEXT,created_at TEXT)')
+        connection.execute("INSERT INTO plan_node_holds VALUES ('a','user','blocked','2026-01-01T00:00:00Z')")
+    migrate_216_to_217(connection)
+    assert connection.execute('SELECT path,source FROM file_keeps').fetchall() == [
+        (path, 'comment' if source == 'doc_comments' else 'review')]
+    connection.close()
+
+
 def test_migration_backfills_latest_person_comment_and_user_ask(tmp_path):
     import sqlite3
     from infra.migration_216_to_217_file_keep import migrate_216_to_217

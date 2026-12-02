@@ -36,6 +36,13 @@ erDiagram
 ```mermaid
 erDiagram
     artifact_identities ||--o{ doc_review_requests : artifact_id
+    file_removals ||--o{ file_removal_panes : removal_id
+    artifact_identities o|--o{ file_removals : artifact_id
+```
+
+```mermaid
+erDiagram
+    file_keep_entry_facts ||--o{ file_keep_paths : entry_path
 ```
 
 ## Tables
@@ -59,7 +66,7 @@ Source: `backend/infra/artifact_identity_schema.py`.
 | `created_at` | TEXT | No | Yes | — | — |
 | `updated_at` | TEXT | No | Yes | — | — |
 
-Indexes: `idx_artifact_identities_attention_state` (expression), `idx_artifact_identities_decision_source` (expression), `idx_artifact_identities_external_id` (external_id), `idx_artifact_identities_upload_path` (path), `idx_measurement_decisions_answered` (expression), `idx_measurement_decisions_raised` (expression), `idx_measurement_decisions_thread` (expression), `sqlite_autoindex_artifact_identities_1` (id, unique), `sqlite_autoindex_artifact_identities_2` (integration, type, external_id, unique).
+Indexes: `idx_artifact_identities_attention_state` (expression), `idx_artifact_identities_decision_source` (expression), `idx_artifact_identities_external_id` (external_id), `idx_artifact_identities_keep_path` (path), `idx_artifact_identities_upload_path` (path), `idx_measurement_decisions_answered` (expression), `idx_measurement_decisions_raised` (expression), `idx_measurement_decisions_thread` (expression), `sqlite_autoindex_artifact_identities_1` (id, unique), `sqlite_autoindex_artifact_identities_2` (integration, type, external_id, unique).
 
 ### `artifact_reconcile_receipts`
 
@@ -104,7 +111,7 @@ Indexes: `idx_artifact_registration_events_artifact` (artifact_id, created_at), 
 
 ### `artifact_registrations`
 
-Source: `backend/infra/schema.py`.
+Source: `backend/infra/artifact_registration_schema.py`.
 
 | Column | Type | Primary key | NOT NULL | Default | References |
 |---|---|---|---|---|---|
@@ -419,3 +426,93 @@ Source: `backend/infra/schema.py`.
 | `updated_at` | TEXT | No | Yes | — | — |
 
 Indexes: `sqlite_autoindex_durable_write_intents_1` (id, unique), `sqlite_autoindex_durable_write_intents_2` (target_path, unique).
+
+### `file_cleanup_rollout`
+
+Source: `backend/infra/keep_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `singleton` | INTEGER | Yes | No | — | — |
+| `rolled_out_at` | TEXT | No | Yes | — | — |
+
+Indexes: None.
+
+### `file_keep_entry_facts`
+
+Source: `backend/infra/keep_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `path` | TEXT | Yes | No | — | — |
+| `root` | TEXT | No | No | — | — |
+| `in_work_area` | INTEGER | No | Yes | — | — |
+| `kept` | INTEGER | No | Yes | — | — |
+| `kept_at` | TEXT | No | No | — | — |
+| `source` | TEXT | No | No | — | — |
+| `newest` | REAL | No | No | — | — |
+| `computed_at` | TEXT | No | Yes | — | — |
+
+Indexes: `sqlite_autoindex_file_keep_entry_facts_1` (path, unique).
+
+### `file_keep_generation`
+
+Source: `backend/infra/keep_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `singleton` | INTEGER | Yes | No | — | — |
+| `value` | INTEGER | No | Yes | — | — |
+
+Indexes: None.
+
+### `file_keep_paths`
+
+Source: `backend/infra/keep_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `path` | TEXT | Yes | No | — | — |
+| `entry_path` | TEXT | No | Yes | — | file_keep_entry_facts.path |
+
+Indexes: `idx_file_keep_paths_entry` (entry_path), `sqlite_autoindex_file_keep_paths_1` (path, unique).
+
+### `file_keeps`
+
+Source: `backend/infra/keep_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `path` | TEXT | Yes | No | — | — |
+| `kept_at` | TEXT | No | Yes | — | — |
+| `kept_by_kind` | TEXT | No | Yes | — | — |
+| `kept_by_id` | TEXT | No | No | — | — |
+| `source` | TEXT | No | Yes | — | — |
+
+Indexes: `sqlite_autoindex_file_keeps_1` (path, unique).
+
+### `file_removal_panes`
+
+Source: `backend/infra/keep_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `removal_id` | INTEGER | Yes | Yes | — | file_removals.id |
+| `thread_id` | TEXT | Yes | Yes | — | — |
+
+Indexes: `idx_file_removal_panes_thread` (thread_id, removal_id), `sqlite_autoindex_file_removal_panes_1` (removal_id, thread_id, unique).
+
+### `file_removals`
+
+Source: `backend/infra/keep_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `id` | INTEGER | Yes | No | — | — |
+| `path` | TEXT | No | Yes | — | — |
+| `removed_at` | TEXT | No | Yes | — | — |
+| `owner_thread_id` | TEXT | No | No | — | — |
+| `is_folder` | INTEGER | No | Yes | — | — |
+| `artifact_id` | TEXT | No | No | — | artifact_identities.id |
+
+Indexes: `idx_file_removals_removed_at` (removed_at).
