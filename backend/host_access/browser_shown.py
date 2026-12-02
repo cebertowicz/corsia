@@ -1,0 +1,140 @@
+"""Whether the person can see a sign-in field: the one shown test of the password step, the capture read and the fill.
+
+A field's own box is not enough. A page can keep a password field laid out (a box, visibility visible, opacity 1)
+inside a wrapper 0 px high with overflow hidden, so the person sees nothing of it. SHOWN also walks the field's
+ancestors in the flat tree (through shadow roots and slots): any ancestor at opacity 0, or an ancestor's clip
+(overflow other than visible, `clip`, or an inset `clip-path`) that leaves none of the field's box, means it isn't
+shown. A scroll container (overflow auto or scroll) with room of its own clips nothing: the person can scroll to a
+field in it. The page's own scroll position doesn't count, and no hit test is used, so a floating label over a
+field leaves it shown. An ancestor that isn't the field's containing block (an absolutely or fixed-positioned
+field escapes a static ancestor's overflow) doesn't clip it.
+
+SHOWN is JavaScript run only in an isolated world, so no page script can change the getters it calls. `shown` runs
+it on a node from Python through the session that reaches the node's document; the fill's and the capture's own
+isolated-world scripts call SHOWN directly.
+"""
+from __future__ import annotations
+
+from host_access import browser_cdp_frames
+from host_access.browser_session_state import BrowserSessionError
+
+_WORLD = "corsia-shown"
+
+SHOWN = r"""(el => {
+  const box = el.getBoundingClientRect(), own = getComputedStyle(el);
+  if (!(box.width > 0 && box.height > 0) || own.visibility !== 'visible' || own.display === 'none') return false;
+  if (el.checkVisibility && !el.checkVisibility({opacityProperty: true, visibilityProperty: true})) return false;
+  let left = box.left, top = box.top, right = box.right, bottom = box.bottom;
+  const cut = (l, t, r, b) => { left = Math.max(left, l); top = Math.max(top, t);
+    right = Math.min(right, r); bottom = Math.min(bottom, b); };
+  const length = (value, whole) => value.endsWith('%') ? parseFloat(value) * whole / 100 : parseFloat(value) || 0;
+  const clips = (node, style) => {
+    const area = node.getBoundingClientRect();
+    const rect = /^rect\((.*)\)$/.exec(style.clip || '');
+    if (rect && ['absolute', 'fixed'].includes(style.position)) {
+      const [t, r, b, l] = rect[1].split(/,\s*|\s+/).map(v => v === 'auto' ? null : parseFloat(v));
+      cut(area.left + (l ?? 0), area.top + (t ?? 0), r === null ? Infinity : area.left + r,
+          b === null ? Infinity : area.top + b);
+    }
+    const inset = /^inset\(([^)]*)\)/.exec(style.clipPath || '');
+    if (inset) {
+      const sides = inset[1].split(' round ')[0].trim().split(/\s+/);
+      const [t, r = t, b = t, l = r] = sides;
+      cut(area.left + length(l, area.width), area.top + length(t, area.height),
+          area.right - length(r, area.width), area.bottom - length(b, area.height));
+    }
+  };
+  clips(el, own);
+  let node = el, position = own.position;
+  for (;;) {
+    const root = node.getRootNode();
+    node = node.assignedSlot || node.parentElement || (root instanceof ShadowRoot ? root.host : null);
+    if (!node) break;
+    const style = getComputedStyle(node);
+    if (parseFloat(style.opacity) === 0) return false;
+    clips(node, style);
+    // A fixed box escapes every ancestor's overflow; an absolute one escapes each static ancestor's.
+    const contains = position === 'fixed' ? false : position === 'absolute' ? style.position !== 'static' : true;
+    if (contains) {
+      const area = node.getBoundingClientRect();
+      const inner = [area.left + node.clientLeft, area.top + node.clientTop,
+                     area.left + node.clientLeft + node.clientWidth, area.top + node.clientTop + node.clientHeight];
+      const empty = node.clientWidth <= 0 || node.clientHeight <= 0;
+      const hides = overflow => overflow === 'hidden' || overflow === 'clip'
+        || (overflow === 'auto' || overflow === 'scroll') && empty;
+      if (hides(style.overflowX)) cut(inner[0], -Infinity, inner[2], Infinity);
+      if (hides(style.overflowY)) cut(-Infinity, inner[1], Infinity, inner[3]);
+      position = style.position;
+    }
+    if (!(right > left && bottom > top)) return false;
+  }
+  return right > left && bottom > top;
+})"""
+
+# SHOWN on `this`; null when `this` isn't an element of this world's document (another frame's node).
+_ON_NODE = ("function () { if (!(this instanceof Element) || this.ownerDocument !== document) return null; "
+            "return " + SHOWN + "(this); }")
+
+
+class Shown:
+    """The shown test for nodes reached through CDP sessions, keeping one isolated world per frame for one check."""
+
+    def __init__(self) -> None:
+        self._worlds: dict[tuple[int, str], int | None] = {}
+        self._frames: dict[int, list[str]] = {}
+
+    async def __call__(self, session: browser_cdp_frames.Session, node: int) -> bool:
+        """Whether the node (a backendNodeId in the session's documents) is shown; False when it can't be checked."""
+        try:
+            for frame in await self._frame_ids(session):
+                context = await self._world(session, frame)
+                if context is None:
+                    continue
+                answer = await _run(session, node, context)
+                if answer is not None:
+                    return answer
+        except BrowserSessionError:
+            pass
+        return False
+
+    async def _frame_ids(self, session: browser_cdp_frames.Session) -> list[str]:
+        if id(session) not in self._frames:
+            tree = (await session.call("Page.getFrameTree")).get("frameTree") or {}
+            found, pending = [], [tree]
+            while pending and len(found) <= browser_cdp_frames.FRAME_LIMIT:
+                entry = pending.pop(0)
+                if isinstance(frame := (entry.get("frame") or {}).get("id"), str):
+                    found.append(frame)
+                pending.extend(child for child in entry.get("childFrames") or [] if isinstance(child, dict))
+            self._frames[id(session)] = found
+        return self._frames[id(session)]
+
+    async def _world(self, session: browser_cdp_frames.Session, frame: str) -> int | None:
+        if (id(session), frame) not in self._worlds:
+            try:
+                made = await session.call("Page.createIsolatedWorld", frameId=frame, worldName=_WORLD,
+                                          grantUniveralAccess=False)
+                context = made.get("executionContextId")
+                self._worlds[id(session), frame] = context if isinstance(context, int) else None
+            except BrowserSessionError:  # another process renders this frame; its own session reaches it
+                self._worlds[id(session), frame] = None
+        return self._worlds[id(session), frame]
+
+
+async def _run(session: browser_cdp_frames.Session, node: int, context: int) -> bool | None:
+    try:
+        resolved = await session.call("DOM.resolveNode", backendNodeId=node, executionContextId=context)
+    except BrowserSessionError:
+        return None  # not a node of this frame's document
+    object_id = (resolved.get("object") or {}).get("objectId")
+    if not isinstance(object_id, str):
+        return None
+    outcome = await session.call("Runtime.callFunctionOn", objectId=object_id, functionDeclaration=_ON_NODE,
+                                 returnByValue=True, silent=True)
+    value = (outcome.get("result") or {}).get("value") if "exceptionDetails" not in outcome else None
+    return value if isinstance(value, bool) else None
+
+
+async def shown(session: browser_cdp_frames.Session, node: int) -> bool:
+    """One node's shown test, with worlds made for this call only."""
+    return await Shown()(session, node)

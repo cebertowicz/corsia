@@ -22,6 +22,7 @@ from host_access.browser_cdp import CdpClient
 from host_access.browser_domain import registrable_domain
 from host_access.browser_login_requests import Requests  # noqa: F401 - the fill's request watch, named here
 from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_shown import SHOWN
 
 PAGE_CHECK_FAILED = "This page couldn't be checked"
 _WORLD = "corsia-saved-login"
@@ -50,11 +51,9 @@ const same = kept => kept && kept.field.isConnected && type.call(kept.field) ===
   && owner.call(kept.field) === kept.form && action(kept.form) === kept.action && method(kept.form) === kept.method;
 """
 
-# Finds the one visible password field in this frame and keeps it, its form and its username field in this
-# isolated world. Returns counts and the resolved action URL and method only.
-_FIND = "(() => {" + _HELPERS + r"""
-const shown = el => { const box = el.getBoundingClientRect(), style = getComputedStyle(el);
-  return box.width > 0 && box.height > 0 && style.visibility === 'visible' && style.display !== 'none'; };
+# Finds the one shown password field in this frame (browser_shown: never one the person can't see) and keeps it, its
+# form and its username field in this isolated world. Returns counts and the resolved action URL and method only.
+_FIND = "(() => {" + _HELPERS + "const shown = " + SHOWN + ";" + r"""
 const inputs = root => { const found = [...root.querySelectorAll('input')];
   for (const host of root.querySelectorAll('*')) if (host.shadowRoot) found.push(...inputs(host.shadowRoot));
   return found; };
@@ -125,7 +124,7 @@ def frames(tree: dict) -> list[tuple[dict, bool]]:
 
 
 async def find_form(cdp: CdpClient, site_origin: str, normalize) -> SignInForm | str:
-    """The one visible password field on the page, checked for C5 and C7; a refusal key when there isn't one.
+    """The one shown password field on the page, checked for C5 and C7; a refusal key when there isn't one.
 
     Every frame counts, in the page's process or another's; the field's own frame must show up its whole chain and
     be on exactly the saved origin. `normalize` is saved_logins.normalized_site; the field's frame origin is its
@@ -175,8 +174,8 @@ async def _frame_answers(cdp: CdpClient) -> list[tuple[browser_login_frames.Fram
 
 
 async def listing_origin(cdp: CdpClient) -> str | None:
-    """Whose saved logins an agent is shown on this page: the https origin of the one frame holding its visible
-    password fields; with none, of the one frame holding its visible username fields.
+    """Whose saved logins an agent is shown on this page: the https origin of the one frame holding its shown
+    password fields; with none, of the one frame holding its shown username fields.
 
     PAGE_ADDRESS when the page's own address chooses (those fields are in the top document, or none were found);
     None when nothing may be listed (that frame isn't https, or they are in more than one frame). A frame's field

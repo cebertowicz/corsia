@@ -79,11 +79,12 @@ def _session_changed(state: StepState, event: Event) -> bool:
 
 
 def decide(state: StepState, event: Event) -> Decision:
-    """R1-R14 in precedence order, plus one rule on every path: an event whose result shows no visible
-    password field names that visit in `forget_done`, so a field that shows again is asked about again.
-    No writes, clock, task scheduling or plan reads."""
+    """R1-R14 in precedence order, plus one rule on every path: an event whose result shows no password field
+    names that visit in `forget_done`, so a field that shows again is asked about again. Every rule here reads the
+    probe's shown fields (browser_shown), never its box-visible ones: a field the person can't see opens no step
+    and ends one. No writes, clock, task scheduling or plan reads."""
     decision = _decide_rules(state, event)
-    if (result := event.result) is not None and not result.visible_nodes:
+    if (result := event.result) is not None and not result.shown_nodes:
         decision = replace(decision, forget_done=result.visit)
     return decision
 
@@ -105,7 +106,7 @@ def _decide_rules(state: StepState, event: Event) -> Decision:
         elif result is not None and result.target == step.target:
             if result.visit != step.visit:
                 end, rule = "settle", "R5"
-            elif isinstance(step, PasswordStep) and not result.visible_nodes and event.name != "declare":
+            elif isinstance(step, PasswordStep) and not result.shown_nodes and event.name != "declare":
                 end, rule = "settle", "R6"
         if end is not None:
             assert rule is not None
@@ -125,17 +126,17 @@ def _decide_rules(state: StepState, event: Event) -> Decision:
             return Decision(("R12",))
         grown = None
         if (isinstance(step, PasswordStep) and result is not None and result.target == step.target
-                and not result.visible_nodes <= step.nodes):
-            grown = step.nodes | result.visible_nodes
+                and not result.shown_nodes <= step.nodes):
+            grown = step.nodes | result.shown_nodes
         return Decision(("R13", "R7") if event.name == "declare" else ("R7",),
                         refusal="password" if isinstance(step, PasswordStep) else "person", step_nodes=grown)
     if result is None:
         return Decision()
-    if result.visible_nodes:
+    if result.shown_nodes:
         answer = state.answers.get(("password", result.visit), Answer(0))
         if answer.declined:
             return Decision(("R8",), refusal="password_declined")
-        if not result.visible_nodes <= answer.nodes:
+        if not result.shown_nodes <= answer.nodes:
             # Listing tabs reads only each tab's title and address, so it is refused like any command here
             # but asks the person for nothing: an agent leaving a page it shouldn't be on gets no task for it.
             if event.name == "list_tabs":
@@ -204,7 +205,7 @@ async def step_event(thread_id: str, event: Event, *,
             if decision.open_kind == "password":
                 opened: BrowserStep = PasswordStep(result.visit, result.host, result.target,
                                                   session=event.session, occurrence=decision.occurrence,
-                                                  nodes=result.visible_nodes, page=page)
+                                                  nodes=result.shown_nodes, page=page)
             else:
                 opened = PersonStep(result.visit, result.host, result.target, instruction=event.instruction,
                                     session=event.session, occurrence=decision.occurrence, page=page)
@@ -216,7 +217,7 @@ async def step_event(thread_id: str, event: Event, *,
                 _stop_reprobe(current)
             elif decision.monitor is True and (current.reprobe is None or current.reprobe.done()):
                 _start_reprobe(thread_id, current)
-            if isinstance(current, PasswordStep) and decision.refusal == "password" and result is not None and result.visible_nodes:
+            if isinstance(current, PasswordStep) and decision.refusal == "password" and result is not None and result.shown_nodes:
                 current.shown(thread_id)
         if event.name == "session_ended":
             _sessions.pop(thread_id, None)
