@@ -1,7 +1,7 @@
 <script lang="ts">
 	/**
 	 * The picker's one "current" mark, drawn on the current model row and the current account row.
-	 * It sits in the row's left gutter beside the status dot or rollover order, at one inset for
+	 * It sits in the row's left gutter beside the status dot or account label, at one inset for
 	 * both rows, so the two checks share a column and no row's content moves for it. The row is
 	 * its positioning context (`position: relative`) and may set `--check-top` to the centre of the
 	 * line the check belongs beside; without it the check centres on the row.
