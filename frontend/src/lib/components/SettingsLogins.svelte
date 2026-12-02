@@ -149,7 +149,7 @@
 		{@const parts = splitEnd(host)}
 		{@const who = splitUsername(login.username)}
 		<div class="entry" data-login={login.id}>
-			<SettingsRow name={siteName} sub={detail} ariaLabel={host}>
+			<SettingsRow name={siteName} sub={detail} ariaLabel={host} stackActions>
 				{#snippet actions()}
 					{#if removing !== login.id}
 						<Button variant="ghost" size="sm" ariaLabel={`Where it works for ${host}`} onclick={() => editing = login}>Where it works</Button>
@@ -210,7 +210,7 @@
 	.uend { flex: none; white-space: nowrap; }
 	.sep { flex: none; white-space: pre; }
 	.who:global([data-wrapped]) .sep { visibility: hidden; }
-	.rest { flex: none; white-space: pre; }
+	.rest { flex: 0 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 	.key-form { padding: 0 var(--space-2) var(--space-2); }
 	.key-form .note { padding-left: 0; padding-right: 0; }
 	.effect { padding-top: var(--space-2); }
