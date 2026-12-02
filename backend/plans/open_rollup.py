@@ -13,9 +13,9 @@ two equal (``tests/test_plan_open_tree_equivalence.py``).
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, Literal, overload
 
 from infra.packed_rows import fetch_all
 from plans import (
@@ -119,7 +119,7 @@ def rollup_open(
     connection, tree: open_tree.OpenTree, memo: dict[str, PlanState], *,
     child_depth: int | None = 0, window: open_tree.FoldWindow | None = None,
     facts: GroupFacts | None = None, include_progress: bool = True,
-) -> rollup.PlanRollup:
+) -> rollup.PlanProjection:
     """Project the loaded rows as ``rollup.rollup_thread`` does the whole plan.
 
     Children are summaries at ``child_depth`` 0; deeper, each shown worker plan is read as
@@ -156,20 +156,34 @@ def rollup_open(
         if node["follow_up_of"] in feedback and node["state"] in ("pending", "active"):
             node["sent_back_because"] = feedback[node["follow_up_of"]] or None
         ordered.append(node)
-    state = (
-        projections._plan_state(connection, str(plan["id"]), memo, plan=plan, tree=tree)
-        if include_progress else None
-    )
+    plan_data = rollup._plan_data(plan)
+    if not include_progress:
+        return rollup.PlanProjection(plan=plan_data, nodes=ordered, tree=tree)
+    state = projections._plan_state(connection, str(plan["id"]), memo, plan=plan, tree=tree)
     return rollup.PlanRollup(
-        plan=rollup._plan_data(plan), progress=asdict(state.progress) if state else {}, nodes=ordered,
-        moving=state.moving if state else False, open_above=state.open_above if state else 0, tree=tree,
+        plan=plan_data, progress=asdict(state.progress), nodes=ordered,
+        moving=state.moving, open_above=state.open_above, tree=tree,
     )
+
+
+@overload
+def rollup_plans(
+    connection, plan_rows, memo: dict[str, PlanState], *, child_depth: int | None = 0,
+    window: open_tree.FoldWindow | None = None, include_progress: Literal[True] = True,
+) -> list[rollup.PlanRollup]: ...
+
+
+@overload
+def rollup_plans(
+    connection, plan_rows, memo: dict[str, PlanState], *, child_depth: int | None = 0,
+    window: open_tree.FoldWindow | None = None, include_progress: Literal[False],
+) -> list[rollup.PlanProjection]: ...
 
 
 def rollup_plans(
     connection, plan_rows, memo: dict[str, PlanState], *, child_depth: int | None = 0,
     window: open_tree.FoldWindow | None = None, include_progress: bool = True,
-) -> list[rollup.PlanRollup]:
+) -> Sequence[rollup.PlanProjection]:
     """Project sibling plans over their open trees, each with the folded rows ``window`` lists.
 
     A read that lists no folded rows (``cap`` 0, the chat list) loads every plan's open
