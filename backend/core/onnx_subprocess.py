@@ -106,10 +106,15 @@ def _spec_data(spec: Any) -> dict[str, Any]:
 def start(executable: str, mode: str, path: str, spec: Any, *, target: Any = None,
           target_args: tuple[Any, ...] = ()) -> tuple[ChildProcess, FrameConnection]:
     backend = Path(__file__).resolve().parent.parent
-    packages = Path(executable).parent.parent / "classifier-packages"
+    # A child on the same interpreter needs the parent's effective import paths,
+    # including the app's backend-packages. Never pass 3.14t paths to a 3.11 child.
+    if os.path.abspath(executable) == os.path.abspath(sys.executable):
+        packages = [os.path.abspath(path) for path in sys.path]
+    else:
+        packages = [str(Path(executable).parent.parent / "classifier-packages")]
     bootstrap = backend / "core" / "onnx_bootstrap.py"
     process = subprocess.Popen(
-        [executable, "-I", str(bootstrap), str(backend), str(packages)],
+        [executable, "-I", str(bootstrap), str(backend), *packages],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
     )
     assert process.stdout is not None and process.stdin is not None
@@ -138,7 +143,7 @@ def self_test(executable: str, asset_dir: Path, spec: Any) -> None:
             detail = reply["exception"]
             raise ChildSelfTestError(detail["type"], detail["message"], detail["traceback"])
         if "error" in reply:
-            raise AssetError(reply["error"], reader=reply.get("reader") or reply["error"])
+            raise AssetError(reply["error"], reader=reply.get("reader"))
         if reply != {"ok": True}:
             raise AssetError("classifier self-test child returned an invalid result")
     except (EOFError, OSError, ValueError) as error:

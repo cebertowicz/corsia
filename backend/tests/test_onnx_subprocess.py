@@ -58,6 +58,76 @@ def test_subprocess_starts_without_importing_onnx_in_parent(monkeypatch, tmp_pat
         child.close()
 
 
+def test_real_child_loads_package_from_parent_bundle_path(monkeypatch, tmp_path):
+    import importlib
+    from dataclasses import replace
+
+    from core.corrections_classifier import CORRECTIONS_SPEC
+    from core.onnx_subprocess import start
+
+    packages = tmp_path / "Resources" / "python" / "backend-packages"
+    packages.mkdir(parents=True)
+    (packages / "bundle_child_probe.py").write_text(
+        "def score(*args): return 0, False, 0\n"
+        "def run(connection, path, spec):\n"
+        "    connection.send({'loaded_from': __file__})\n"
+    )
+    monkeypatch.syspath_prepend(str(packages))
+    module = importlib.import_module("bundle_child_probe")
+    monkeypatch.delitem(sys.modules, "bundle_child_probe")
+    spec = replace(CORRECTIONS_SPEC, score=module.score)
+    child, connection = start(sys.executable, "serve", str(tmp_path), spec, target=module.run)
+    try:
+        assert connection.recv() == {"loaded_from": str(packages / "bundle_child_probe.py")}
+    finally:
+        child.join()
+        connection.close()
+
+
+def test_packaged_parent_passes_external_backend_packages_to_child(tmp_path):
+    import os
+    import loguru
+
+    resources = tmp_path / "Resources"
+    python_root = resources / "python"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(python_root)], check=True)
+    python = python_root / "bin" / "python"
+    packages = python_root / "backend-packages"
+    packages.mkdir()
+    (packages / "loguru").symlink_to(Path(loguru.__file__).parent, target_is_directory=True)
+    backend = str(Path(__file__).resolve().parents[1])
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join((backend, str(packages)))}
+    code = (
+        "import sys; from pathlib import Path; "
+        "from core.corrections_classifier import CORRECTIONS_SPEC; "
+        "from core.onnx_asset import AssetError; from core.onnx_subprocess import self_test; "
+        "\ntry: self_test(sys.executable, Path(sys.argv[1]), CORRECTIONS_SPEC)\n"
+        "except AssetError as e: assert str(e) == 'asset is absent', str(e)\n"
+        "else: raise AssertionError('expected absent asset')\n"
+    )
+    subprocess.run([str(python), "-c", code, str(tmp_path)], env=env, check=True)
+
+
+def test_self_test_hides_manifest_detail_when_reader_missing(monkeypatch, tmp_path):
+    from core import onnx_subprocess
+    from core.corrections_classifier import CORRECTIONS_SPEC
+    from core.onnx_asset import AssetError, run_self_test
+
+    class Child:
+        def is_alive(self): return False
+        def join(self): pass
+
+    class Connection:
+        def recv(self): return {"error": "manifest is missing required self-test vectors", "reader": None}
+        def close(self): pass
+
+    monkeypatch.setattr(onnx_subprocess, "start", lambda *_args, **_kwargs: (Child(), Connection()))
+    with pytest.raises(AssetError) as error:
+        run_self_test(tmp_path, CORRECTIONS_SPEC)
+    assert "could not start on this computer" in str(error.value)
+    assert "manifest" not in str(error.value)
+
+
 def test_subprocess_self_test_reports_the_same_asset_error(monkeypatch, tmp_path):
     from core.corrections_classifier import CORRECTIONS_SPEC
     from core.onnx_asset import AssetError, run_self_test
