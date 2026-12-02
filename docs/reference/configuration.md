@@ -35,7 +35,7 @@ Generate it with `python scripts/docs/generate_config.py`; add `--check` to comp
 | `CORSIA_LAUNCHD_BOOTSTRAP_ATTEMPTS` | `'15'` | Sets the number of launchd bootstrap attempts. | `scripts/corsia.d/service.sh` |
 | `CORSIA_MAIL_POLLER_DISABLE` | — | Disables mail polling when set to 1. | `backend/events/connectors/mail_poller.py` |
 | `CORSIA_MODEL_CATALOG_URL` | — | Sets the URL for a mirror of the public model catalog. | `backend/llm/public_model_catalog.py` |
-| `CORSIA_ONNX_PYTHON` | — | Selects the Python interpreter for the isolated ONNX classifier process (defaults to the backend interpreter). The child uses the interpreter's site-packages and adds `<interpreter>/../../classifier-packages`; `PYTHONPATH` and the user site are ignored. | `backend/core/onnx_asset.py`, `backend/core/onnx_child.py`, `backend/core/onnx_subprocess.py` |
+| `CORSIA_ONNX_PYTHON` | — | Selects the Python interpreter for the isolated ONNX classifier process (defaults to the backend interpreter). The child uses the interpreter's site-packages and adds `<interpreter>/../../classifier-packages`; `PYTHONPATH` and the user site are ignored. | `backend/core/onnx_asset.py`, `backend/core/onnx_child.py` |
 | `CORSIA_OTLP_PORT` | — | Sets the local port that receives measures from external tools. | `backend/infra/otlp_listener.py` |
 | `CORSIA_PRE_MIGRATION_BACKUPS_KEEP` | `'2'` | Sets how many pre-migration backups to keep. | `backend/infra/database_migrations.py` |
 | `CORSIA_PROVIDER_STREAM_CAPTURE_DIR` | — | Sets the directory for captured provider streams. | `backend/subagents/stream_capture.py` |
