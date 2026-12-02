@@ -481,7 +481,11 @@ async def submit_hang_loop(top, origin, password, attempts, evidence, monkeypatc
         iteration_start = len(attempts)
         try:
             endpoint = await bounded("diagnostic open", _open_sign_in(owner, thread, top))
-            await bounded("diagnostic frame ready", _until(lambda: _ready(endpoint, origin)))
+
+            async def frame_ready():
+                return await _ready(endpoint, origin)
+
+            await bounded("diagnostic frame ready", _until(frame_ready))
             person = DiagnosticPerson(owner, thread, endpoint)
             await bounded("diagnostic focus username", person_click_frame(person, endpoint, origin, "#user"))
             await bounded("diagnostic type username", person.type(USERNAME))
@@ -498,7 +502,10 @@ async def submit_hang_loop(top, origin, password, attempts, evidence, monkeypatc
                     await stall_evidence(endpoint, origin, attempts[iteration_start:], evidence, i)
                     break
             if not any(stalls.values()):
-                await bounded("diagnostic sign-in submission", _until(lambda: len(attempts) > iteration_start))
+                async def submitted():
+                    return True if len(attempts) > iteration_start else None
+
+                await bounded("diagnostic sign-in submission", _until(submitted))
                 assert attempts[-1], "diagnostic sign-in rejected"
         finally:
             browser_control.pane_disconnected(thread, "pane")
