@@ -193,7 +193,6 @@ async def test_an_item_fills_end_to_end_under_its_grant_and_is_audited(world, ca
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("change", "status"), [
-    ({"origin": "https://other.example.org"}, "frame_origin"),
     ({"origin": "http://portal.example.org"}, "http_frame"),
     ({"field": {"field": False}}, "not_field"),
     ({"field": {"field": True, "kind": "text", "form": True, "action": f"{SITE}/s", "method": "get"}}, "get_form"),
@@ -212,6 +211,19 @@ async def test_every_refusal_leaves_the_value_unread_and_the_page_unfilled(world
     assert text == _line(status)
     assert "fill" not in world.steps and "mark" not in world.steps and _audit() == []
     _never_shown(world, caplog, text)
+
+
+@pytest.mark.asyncio
+async def test_a_new_frame_site_asks_without_reading_or_affecting_the_existing_grant(world, caplog):
+    _grant()
+    world.origin = "https://other.example.org"
+    text = await item_fill.fill_saved_item(THREAD, NAME, "@e5")
+    assert text == item_fill.ASKED.format(label=LABEL, site=world.origin)
+    [request] = [row for row in fills.listed(PERSON) if row["state"] == "awaiting_user"]
+    assert request["site"] == world.origin
+    assert saved_item_fills.granted_site(THREAD, NAME, site=SITE) == SITE
+    assert "fill" not in world.steps and "mark" not in world.steps and _audit() == []
+    _never_shown(world, caplog, text, request)
 
 
 @pytest.mark.asyncio
@@ -236,7 +248,7 @@ async def test_no_field_at_the_selector_and_no_browser_each_fill_nothing(world, 
 async def test_a_grant_that_ends_before_the_read_fills_nothing(world, caplog, monkeypatch):
     _grant()
     answers = [SITE, None]
-    monkeypatch.setattr(saved_item_fills, "granted_site", lambda *_a: answers.pop(0))
+    monkeypatch.setattr(saved_item_fills, "granted_site", lambda *_a, **_kw: answers.pop(0))
     text = await item_fill.fill_saved_item(THREAD, NAME, "@e5")
     assert text == _line("no_grant") and "fill" not in world.steps and _audit() == []
 
