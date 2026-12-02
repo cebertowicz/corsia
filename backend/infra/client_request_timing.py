@@ -27,12 +27,14 @@ looking like no use.
 from __future__ import annotations
 
 import re
+import threading
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Final, Literal
 
 from loguru import logger
 
+from infra.analytics_db import connection
 from infra.product_events import analytics_disabled
 from pydantic import AfterValidator
 
@@ -80,6 +82,7 @@ Row = tuple[date, str, str, str, str, int, float, float, list[int]]
 Item = tuple[str, str, str, str, int, float, float, list[int]]
 
 _posts_by_engine: Counter[str] = Counter()
+_posts_lock = threading.Lock()
 
 
 def registered_route_templates(app) -> frozenset[str]:
@@ -129,29 +132,30 @@ def clean_issues(issues: dict[str, int]) -> dict[str, int]:
     }
 
 
-def write_rows(conn, rows: list[Row]) -> None:
+def write_rows(rows: list[Row]) -> None:
     """Merge rows into the daily table in one DuckDB transaction; raise on failure."""
     if not rows:
         return
-    cur = conn.cursor()
-    try:
-        cur.sql("BEGIN")
-        values = ", ".join("(?, ?, ?, ?, ?, ?, ?, ?, ?)" for _ in rows)
-        params = [value for row in rows for value in row]
-        cur.execute(
-            "INSERT INTO client_request_timing_daily (day, engine, method, route, measure, count, sum_ms, "
-            "max_ms, buckets) VALUES " + values + " "
-            "ON CONFLICT (day, engine, method, route, measure) DO UPDATE SET "
-            "count = client_request_timing_daily.count + excluded.count, "
-            "sum_ms = client_request_timing_daily.sum_ms + excluded.sum_ms, "
-            "max_ms = GREATEST(client_request_timing_daily.max_ms, excluded.max_ms), "
-            "buckets = list_transform(list_zip(client_request_timing_daily.buckets, excluded.buckets), "
-            "bucket -> bucket[1] + bucket[2])",
-            params,
-        )
-        cur.sql("COMMIT")
-    finally:
-        cur.close()  # an uncommitted transaction rolls back on close
+    values = ", ".join("(?, ?, ?, ?, ?, ?, ?, ?, ?)" for _ in rows)
+    params = [value for row in rows for value in row]
+    sql = (
+        "INSERT INTO client_request_timing_daily (day, engine, method, route, measure, count, sum_ms, "
+        "max_ms, buckets) VALUES " + values + " "
+        "ON CONFLICT (day, engine, method, route, measure) DO UPDATE SET "
+        "count = client_request_timing_daily.count + excluded.count, "
+        "sum_ms = client_request_timing_daily.sum_ms + excluded.sum_ms, "
+        "max_ms = GREATEST(client_request_timing_daily.max_ms, excluded.max_ms), "
+        "buckets = list_transform(list_zip(client_request_timing_daily.buckets, excluded.buckets), "
+        "bucket -> bucket[1] + bucket[2])"
+    )
+    with connection() as db:
+        cur = db.cursor()
+        try:
+            cur.sql("BEGIN")
+            cur.execute(sql, params)
+            cur.sql("COMMIT")
+        finally:
+            cur.close()  # an uncommitted transaction rolls back on close
 
 
 def ingest(engine: str, batch: list[Item], issues: dict[str, int], templates: frozenset[str]) -> tuple[int, int]:
@@ -162,7 +166,9 @@ def ingest(engine: str, batch: list[Item], issues: dict[str, int], templates: fr
     One WARNING per batch that carries issues or dropped rows is the server-side signal that a page's
     capture is failing. Analytics is non-load-bearing: a failed write drops the rows and says so.
     """
-    _posts_by_engine[engine] += 1
+    with _posts_lock:
+        _posts_by_engine[engine] += 1
+        posts_from_engine = _posts_by_engine[engine]
     today = datetime.now(UTC).date()
     if analytics_disabled():
         return 0, 0  # rows never meant to be stored are not dropped, and a disabled install has nothing to warn about
@@ -170,9 +176,7 @@ def ingest(engine: str, batch: list[Item], issues: dict[str, int], templates: fr
     kept = len(rows)
     if rows:
         try:
-            from infra.analytics_db import get_db
-
-            write_rows(get_db(), rows)
+            write_rows(rows)
         except Exception as error:  # analytics is intentionally non-load-bearing
             logger.warning("client request timing write failed; dropped {} rows: {}", kept, error)
             kept = 0
@@ -181,7 +185,7 @@ def ingest(engine: str, batch: list[Item], issues: dict[str, int], templates: fr
     if kinds or dropped:
         logger.warning(
             "client request timing: engine={} sent={} kept={} dropped={} issues={} posts_from_engine={}",
-            engine, len(batch), kept, dropped, kinds, _posts_by_engine[engine],
+            engine, len(batch), kept, dropped, kinds, posts_from_engine,
         )
     return kept, dropped
 
@@ -195,4 +199,5 @@ def query_client_timing(conn, days: int) -> list[tuple]:
 
 
 def _reset_for_tests() -> None:
-    _posts_by_engine.clear()
+    with _posts_lock:
+        _posts_by_engine.clear()

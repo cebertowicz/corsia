@@ -152,31 +152,55 @@ def test_resolved_artifact_survives_relocation(integration_client, integration_w
     moved.unlink(missing_ok=True)
 
 
-def test_revision_reports_system_context_file_as_readonly(
+def test_revision_reports_system_projection_file_as_readonly(
     integration_client, integration_workspace
 ):
-    """System bootstrap files open readonly instead of failing at first save."""
+    """A generated System projection file opens readonly instead of failing at first save."""
+    from core.system_projection import ensure_system_projection
+
+    projection = ensure_system_projection(integration_workspace)
+    assert projection is not None
+    p = next(path for path in sorted((projection / "context").rglob("*.md")) if path.is_file())
+    original = p.read_text()
+
+    body = _revision(integration_client, str(p))
+    assert body["exists"] is True
+    assert body["writable"] is False
+
+    content = integration_client.get(
+        "/api/files/content" + _AUTH + f"&path={p}"
+    )
+    assert content.status_code == 200, content.text
+    assert content.json()["writable"] is False
+    assert content.json()["revision"] == body["revision"]
+
+    refused = integration_client.put(
+        "/api/files/content" + _AUTH,
+        json={"path": str(p), "text": "# tampered\n"},
+    )
+    assert refused.status_code == 403
+    assert p.read_text() == original
+
+
+def test_workspace_context_file_saves_like_any_document(
+    integration_client, integration_workspace
+):
+    """A workspace context file follows its owner like any document: the person saves it."""
     ctx_dir = integration_workspace / "context"
     ctx_dir.mkdir(exist_ok=True)
-    p = ctx_dir / f"SYSTEM-{uuid.uuid4().hex[:8]}.md"
-    p.write_text("# System bootloader\n")
+    p = ctx_dir / f"PROFILE-{uuid.uuid4().hex[:8]}.md"
+    p.write_text("# Profile\n")
     try:
         body = _revision(integration_client, str(p))
         assert body["exists"] is True
-        assert body["writable"] is False
+        assert body["writable"] is True
 
-        content = integration_client.get(
-            "/api/files/content" + _AUTH + f"&path={p}"
-        )
-        assert content.status_code == 200, content.text
-        assert content.json()["writable"] is False
-        assert content.json()["revision"] == body["revision"]
-
-        refused = integration_client.put(
+        saved = integration_client.put(
             "/api/files/content" + _AUTH,
-            json={"path": str(p), "text": "# tampered\n"},
+            json={"path": str(p), "text": "# Profile\n\nAccepted line.\n"},
         )
-        assert refused.status_code == 403
+        assert saved.status_code == 200, saved.text
+        assert p.read_text() == "# Profile\n\nAccepted line.\n"
     finally:
         p.unlink(missing_ok=True)
 

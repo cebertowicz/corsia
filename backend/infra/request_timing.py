@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Callable
 
+from infra.analytics_db import connection
 from infra.product_events import analytics_disabled
 from infra.request_timing_storage import write_batch
 
@@ -353,28 +354,25 @@ def prune_retention(now: datetime | None = None) -> None:
     if analytics_disabled():
         return
     now = now or datetime.now(UTC)
-    cur = None
     try:
-        from infra.analytics_db import get_db
-
-        cur = get_db().cursor()
-        cur.execute("DELETE FROM request_slow WHERE ts < ?", (now - timedelta(days=30),))
-        cur.execute(
-            "DELETE FROM request_timing_daily WHERE day < ?",
-            ((now - timedelta(days=90)).date(),),
-        )
-        cur.execute(
-            "DELETE FROM client_request_timing_daily WHERE day < ?",
-            ((now - timedelta(days=CLIENT_TIMING_RETENTION_DAYS)).date(),),
-        )
         from infra.worker_wait_timing import RETENTION_DAYS
-        cur.execute("DELETE FROM worker_wait_daily WHERE day < ?",
-                    ((now - timedelta(days=RETENTION_DAYS)).date(),))
+
+        statements = (
+            ("DELETE FROM request_slow WHERE ts < ?", now - timedelta(days=30)),
+            ("DELETE FROM request_timing_daily WHERE day < ?", (now - timedelta(days=90)).date()),
+            ("DELETE FROM client_request_timing_daily WHERE day < ?",
+             (now - timedelta(days=CLIENT_TIMING_RETENTION_DAYS)).date()),
+            ("DELETE FROM worker_wait_daily WHERE day < ?", (now - timedelta(days=RETENTION_DAYS)).date()),
+        )
+        for sql, cutoff in statements:
+            with connection() as db:
+                cur = db.cursor()
+                try:
+                    cur.execute(sql, (cutoff,))
+                finally:
+                    cur.close()
     except Exception:
         log.exception("request timing analytics retention failed")
-    finally:
-        if cur is not None:
-            cur.close()
 
 
 def _reset_for_tests() -> None:

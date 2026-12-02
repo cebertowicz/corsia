@@ -57,6 +57,12 @@ let connected = 0;
 let stopListening: () => void;
 let drainBody: () => Promise<unknown>;
 
+/** The page comes back to the foreground. */
+function comeBack() {
+	Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+	document.dispatchEvent(new Event('visibilitychange'));
+}
+
 async function flush() {
 	for (let turn = 0; turn < 20; turn++) await Promise.resolve();
 }
@@ -121,6 +127,7 @@ afterEach(() => {
 	user.set(null);
 	activeThreadId.set(null);
 	messages.set([]);
+	delete (document as { visibilityState?: unknown }).visibilityState;
 	vi.clearAllTimers();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
@@ -491,5 +498,75 @@ describe('stale frames and recovery (Turn & Delivery controls)', () => {
 		await flush();
 		expect(sockets()).toHaveLength(1);
 		expect(calls.restore).toBe(1);
+	});
+});
+
+describe('a socket that died unseen', () => {
+	it('back in the foreground, frames queued ahead of the answer keep the socket', () => {
+		const a = authenticated('session-a', 'user-a');
+		comeBack();
+		// The server's answer is still behind writes that queued while the page was away.
+		vi.advanceTimersByTime(2_500);
+		a.receive({ type: 'plans_changed' });
+		vi.advanceTimersByTime(2_500);
+		a.receive({ type: 'plans_changed' });
+		vi.advanceTimersByTime(2_500);
+		a.receive({ type: 'ping' });
+		vi.advanceTimersByTime(44_000);
+		expect(sockets()).toEqual([a]);
+		expect(a.closeCalls).toBe(0);
+		expect(get(connectionState)).toBe('connected');
+	});
+
+	it('a heartbeat timeout reconnects after its backoff even when the socket never reports closed', () => {
+		const a = authenticated('session-a', 'user-a');
+		vi.advanceTimersByTime(45_000);
+		expect(a.closeCalls).toBe(1);
+		expect(get(connectionState)).toBe('disconnected');
+		expect(sockets()).toHaveLength(1);
+		vi.advanceTimersByTime(1_500);
+		expect(sockets()).toHaveLength(2);
+		// The half-open socket's close arriving late changes nothing.
+		a.nativeClose();
+		vi.advanceTimersByTime(60_000);
+		expect(sockets()).toHaveLength(2);
+	});
+
+	it('back in the foreground, a socket the server answers is kept as it is', () => {
+		const a = authenticated('session-a', 'user-a');
+		comeBack();
+		expect(a.types().at(-1)).toBe('ping');
+		a.receive({ type: 'ping' });
+		vi.advanceTimersByTime(44_000);
+		expect(sockets()).toEqual([a]);
+		expect(a.closeCalls).toBe(0);
+		expect(get(connectionState)).toBe('connected');
+	});
+
+	it('back in the foreground, a socket the server does not answer is replaced within seconds', () => {
+		const a = authenticated('session-a', 'user-a');
+		comeBack();
+		vi.advanceTimersByTime(2_999);
+		expect(a.closeCalls).toBe(0);
+		vi.advanceTimersByTime(1);
+		expect(a.closeCalls).toBe(1);
+		vi.advanceTimersByTime(1_500);
+		expect(sockets()).toHaveLength(2);
+	});
+
+	it('the check never pushes back a heartbeat that is already due sooner', () => {
+		const a = authenticated('session-a', 'user-a');
+		vi.advanceTimersByTime(44_000);
+		comeBack();
+		vi.advanceTimersByTime(1_000);
+		expect(a.closeCalls).toBe(1);
+	});
+
+	it('back in the foreground before signing in, nothing is sent', () => {
+		signIn('session-a');
+		const a = sockets()[0];
+		a.open();
+		comeBack();
+		expect(a.types()).not.toContain('ping');
 	});
 });

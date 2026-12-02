@@ -97,8 +97,10 @@ async def test_nightly_runs_verdict_batch_after_successful_maintenance(monkeypat
     monkeypatch.setattr(managed_process_events, "drain_retirements", MagicMock())
     monkeypatch.setattr(nightly, "_run_workflow_verdicts_safely", verdicts)
     monkeypatch.setattr(nightly, "_reap_worktrees_safely", reaper)
+    monkeypatch.setattr(nightly, "_REAPER_TASK", None)
 
     await nightly._run_job_safely()
+    await nightly._REAPER_TASK
 
     assert record.call_args.args[1] == "ok"
     verdicts.assert_awaited_once_with()

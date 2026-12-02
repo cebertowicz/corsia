@@ -253,7 +253,7 @@
 	<title>Design system</title>
 </svelte:head>
 
-{#if frame === 'comment-sheet'}<CommentSheetFixture kind={frameParams.get('kind') === 'reply' ? 'reply' : 'draft'} text={frameParams.get('text') ?? ''} />
+{#if frame === 'comment-sheet'}<CommentSheetFixture kind={frameParams.get('kind') === 'reply' ? 'reply' : 'draft'} text={frameParams.get('text') ?? ''} subject={frameParams.get('subject') === 'image' ? 'image' : frameParams.get('subject') === 'chat' ? 'chat' : 'text'} holder={frameParams.get('holder') === 'popover' ? 'popover' : 'sheet'} />
 {:else}
 <div class="page">
 	<header class="page-head">

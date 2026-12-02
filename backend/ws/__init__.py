@@ -67,6 +67,11 @@ async def _receive_frames(
             if msg_type == comment_turn.FRAME_TYPE:
                 schedule_frame(ws, user, data, comment_turn.handle_frame)
                 continue
+            if msg_type == "ping":
+                # A returning page asks whether its socket still carries frames:
+                # answer with the heartbeat's own frame, behind anything queued.
+                await state.send_to_client(ws, {"type": "ping"})
+                continue
             if msg_type == "stop":
                 expected_turn_id = (
                     data["turn_id"] if "turn_id" in data else _MISSING_TURN_ID

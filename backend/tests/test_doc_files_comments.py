@@ -105,12 +105,10 @@ def test_content_reads_and_registers_on_open(integration_client, doc_file):
 
 
 def test_content_serves_context_dir_system_bootstrap_file(integration_client, integration_workspace):
-    # Directory-as-truth (Phase 1b): static system files live in the workspace
-    # context/ dir, dir-scanned as system bootstrap sources. They remain
-    # READABLE via the content API but stay READ-ONLY via the doc-write API —
-    # the system prompt must not be user-editable through the doc surface
-    # (the Conductor owns system-bootloader updates). Only the out-of-tree
-    # hardcoded-path special-case was removed, NOT the write protection.
+    # Workspace context files live in the workspace context/ dir, dir-scanned as
+    # bootstrap sources. They are readable via the content API and follow their
+    # owner like any document; only the generated System projection is read-only
+    # (test_files_revision_api covers that refusal).
     ctx_dir = integration_workspace / "context"
     ctx_dir.mkdir(exist_ok=True)
     system_file = ctx_dir / "CORSIA.md"
@@ -121,14 +119,13 @@ def test_content_serves_context_dir_system_bootstrap_file(integration_client, in
         assert r.status_code == 200
         assert "System truth lives here" in r.json()["text"]
 
-        # Write-protected: the doc-write API must refuse system bootstrap files
-        # even in-tree — otherwise it's a system-prompt-injection vector.
+        # The person saves it like any document they may write.
         w = integration_client.put(
             f"/api/files/content?token={_TOKEN}",
-            json={"path": str(system_file), "text": "# hijacked\n\nInjected.\n"},
+            json={"path": str(system_file), "text": "# CORSIA\n\nEdited by the person.\n"},
         )
-        assert w.status_code == 403
-        assert "System truth lives here" in system_file.read_text()
+        assert w.status_code == 200, w.text
+        assert "Edited by the person" in system_file.read_text()
     finally:
         if original is None:
             system_file.unlink(missing_ok=True)

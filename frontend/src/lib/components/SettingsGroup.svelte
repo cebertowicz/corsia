@@ -4,18 +4,20 @@
 
 	// One group on a Settings page: a §0.1 section label (with a project mark when
 	// the group is a project's level), then its rows. Space alone separates groups.
-	let { label, mark = null, anchor = null, hint = '', children }: {
+	let { label, mark = null, anchor = null, hint = '', headingFocusable = false, el = $bindable(), children }: {
 		label: string;
 		mark?: string | null;
 		/** A `data-settings-anchor` a link can scroll to. */
 		anchor?: string | null;
 		hint?: string;
+		headingFocusable?: boolean;
+		el?: HTMLElement;
 		children: Snippet;
 	} = $props();
 </script>
 
-<section class="settings-group" aria-label={label} data-settings-anchor={anchor ?? undefined} use:settingsAnchor={anchor}>
-	<h3 class="label">
+<section bind:this={el} class="settings-group" aria-label={label} data-settings-anchor={anchor ?? undefined} use:settingsAnchor={anchor}>
+	<h3 class="label" tabindex={headingFocusable ? -1 : undefined}>
 		{#if mark}<span class="mark" style:background={mark} aria-hidden="true"></span>{/if}
 		{label}
 	</h3>

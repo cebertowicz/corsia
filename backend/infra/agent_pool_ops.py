@@ -1,4 +1,6 @@
-"""Read-only agent tool operations a pool worker runs on the parent's resolved target.
+"""Read-only server operations a pool worker runs on the parent's resolved target.
+
+These include agent tool bodies and warm fork-boundary projection.
 
 Each returns a dict answer. ``{"declined": ...}`` is an expected case the
 server's own path decides (it reproduces the same refusal there); an unexpected
@@ -65,10 +67,22 @@ def _agent_kpis(payload: dict[str, Any]) -> dict[str, Any]:
     return own_kpis_in_worker(payload)
 
 
+def _warm_boundary(payload: dict[str, Any]) -> dict[str, Any]:
+    from dataclasses import asdict
+    from types import SimpleNamespace
+    from core.fork_render import _durable_warm_boundary
+
+    cut = payload["boundary"]
+    boundary = None if cut is None else SimpleNamespace(**cut)
+    result = _durable_warm_boundary(payload["thread_id"], boundary, payload["harness"])
+    return {"boundary": None if result is None else asdict(result)}
+
+
 _OPERATIONS = {
     "shared_write_scan": _shared_write_scan,
     "lesson_report": _lesson_report,
     "agent_kpis": _agent_kpis,
+    "warm_boundary": _warm_boundary,
 }
 
 
