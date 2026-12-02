@@ -320,8 +320,8 @@ async def declare_person_step(owner: Any, thread_id: str, instruction: str) -> N
     await _share(runtime, thread_id, reveal=True)
 
 
-async def close_thread(owner: Any, thread_id: str) -> str:
-    """Guard the agent's close command before entering the common session-end path."""
+async def close_thread(owner: Any, thread_id: str, *, agent_close: bool = False) -> str:
+    """Guard a close before entering the common session-end path; only the agent's own close ends its step."""
     if not isinstance(thread_id, str) or not thread_id:
         raise BrowserSessionError("browser close requires exact thread identity")
     runtime = owner._sessions.get(thread_id)
@@ -329,7 +329,7 @@ async def close_thread(owner: Any, thread_id: str) -> str:
         return "Browser session is already closed."
     if browser_step_lifecycle.has_step(thread_id):
         await guard_close(owner, runtime)
-    await owner._close_runtime(runtime)
+    await owner._close_runtime(runtime, agent_close=agent_close)
     return "Browser session closed."
 
 
@@ -351,10 +351,13 @@ async def guard_close(owner: Any, runtime: Any) -> None:
             raise
 
 
-async def end_session(thread_id: str, session: str) -> None:
+async def end_session(thread_id: str, session: str, *, agent_close: bool = False, shutdown: bool = False) -> None:
     """Keep a failed step hook observable without preventing producer teardown."""
     try:
-        await browser_step_lifecycle.step_event(thread_id, browser_step_lifecycle.Event("session_ended", session=session))
+        await browser_step_lifecycle.step_event(
+            thread_id, browser_step_lifecycle.Event("session_ended", session=session, agent_close=agent_close,
+                                                    shutdown=shutdown),
+        )
     except Exception:
         logging.getLogger(__name__).exception("browser session-end step hook failed for %s", thread_id)
         browser_step_lifecycle.discard_session(thread_id)

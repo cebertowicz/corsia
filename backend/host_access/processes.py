@@ -1109,20 +1109,15 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         return await self._terminate_snapshot(runtimes, reason=reason)
 
     async def terminate_lease(
-        self,
-        lease_id: str,
-        *,
-        reason: str = "lease_terminal",
+        self, lease_id: str, *, reason: str = "lease_terminal", shutdown: bool = False,
     ) -> tuple[ProcessRecord, ...]:
+        """``shutdown`` tells the browser owner the lease ended with the backend; the process reason is unchanged."""
         return await self._shield_cleanup(
-            self._terminate_lease(lease_id, reason=reason)
+            self._terminate_lease(lease_id, reason=reason, shutdown=shutdown)
         )
 
     async def _terminate_lease(
-        self,
-        lease_id: str,
-        *,
-        reason: str,
+        self, lease_id: str, *, reason: str, shutdown: bool = False,
     ) -> tuple[ProcessRecord, ...]:
         async with self._owner_lock:
             self._closed_leases.add(lease_id)
@@ -1144,7 +1139,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
 
         browser_result, process_result = await self._shield_cleanup(
             asyncio.gather(
-                self._browser_outcome(lease_id),
+                self._browser_outcome(lease_id, shutdown=shutdown),
                 terminate_processes(),
             )
         )
@@ -1187,7 +1182,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             raise first_failure
         return tuple(results)
 
-    async def _browser_outcome(self, lease_id: str | None) -> BaseException | None:
+    async def _browser_outcome(self, lease_id: str | None, *, shutdown: bool = False) -> BaseException | None:
         """Return the current browser cleanup outcome, never retained history.
 
         BrowserSessionOwner owns unresolved responsibility, so a later verified
@@ -1199,7 +1194,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             if lease_id is None:
                 await self._browser_owner.shutdown()
             else:
-                await self._browser_owner.terminate_lease(lease_id)
+                await self._browser_owner.terminate_lease(lease_id, shutdown=shutdown)
         except BaseException as exc:
             return exc
         return None

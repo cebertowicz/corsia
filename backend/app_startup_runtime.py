@@ -146,6 +146,7 @@ async def _cleanup_terminal_lease_processes(lease: dict) -> None:
     await PROCESS_OWNER.terminate_lease(
         str(lease["id"]),
         reason=f"lease_{lease['state']}",
+        shutdown=lease.get("terminal_reason") == "backend_shutdown",
     )
 
 
