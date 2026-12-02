@@ -232,9 +232,11 @@ jobs:
                 echo "MEMORY SAMPLE $(date -u +%T)"
                 free -m | grep '^Mem:'
                 ps -eo pid,rss,comm --sort=-rss | sed -n '1,6p'
+                ps -eo pid,nlwp,args | grep '[p]ytest' || true
+                df -h / "${TMPDIR:-/tmp}"
                 sleep 30
               done
-            ) &
+            ) > >(tee "$RUNNER_TEMP/ci314-sampler.log") 2>&1 &
             sampler_pid=$!
             trap 'kill "$sampler_pid" 2>/dev/null || true' EXIT
           fi
@@ -251,9 +253,14 @@ jobs:
               export CORSIA_STATE_DIR="$isolated_root/state"
               mkdir -p "$CORSIA_WORKSPACE/.corsia" "$CORSIA_STATE_DIR"
               .venv/bin/python -c "from infra.database import init_db; init_db()"
+              timeout_setting=60
+              if [ '${{ matrix.python }}' = '3.14t' ]; then
+                export CORSIA_CI_GUARD_FILE="$RUNNER_TEMP/ci314-guard-${shard}.log"
+                timeout_setting=0
+              fi
               .venv/bin/python -m pytest -c backend/pytest.ini "$@" \
                 -m "not integration and not cloud_required" \
-                --tb=short -vv -o faulthandler_timeout=60 \
+                --tb=short -vv -o "faulthandler_timeout=$timeout_setting" \
                 --basetemp="$isolated_root/pytest" \
                 -o tmp_path_retention_policy=failed \
                 --durations=50 --durations-min=0.25 \
@@ -304,13 +311,37 @@ jobs:
           fi
 
           status=0
+          if [ '${{ matrix.python }}' = '3.14t' ]; then
+            # Stop the other shard promptly if a guard or timeout exits one shard.
+            remaining=("${pids[@]}")
+            while [ "${#remaining[@]}" -gt 0 ]; do
+              finished=''
+              wait -n -p finished "${remaining[@]}" || status=1
+              next=()
+              for pid in "${remaining[@]}"; do
+                [ "$pid" = "$finished" ] || next+=("$pid")
+              done
+              remaining=("${next[@]}")
+              if [ "$status" -ne 0 ]; then
+                for pid in "${remaining[@]}"; do
+                  pkill -P "$pid" 2>/dev/null || true
+                  kill "$pid" 2>/dev/null || true
+                  wait "$pid" 2>/dev/null || true
+                done
+                break
+              fi
+            done
+          fi
           for index in "${!pids[@]}"; do
-            if ! wait "${pids[$index]}"; then
-              status=1
+            if [ '${{ matrix.python }}' != '3.14t' ]; then
+              if ! wait "${pids[$index]}"; then status=1; fi
             fi
             echo "::group::Backend shard ${names[$index]}"
             cat "$RUNNER_TEMP/backend-${names[$index]}.log"
             touch "$RUNNER_TEMP/backend-${names[$index]}.log.printed"
+            if [ -f "$RUNNER_TEMP/ci314-guard-${names[$index]}.log" ]; then
+              cat "$RUNNER_TEMP/ci314-guard-${names[$index]}.log"
+            fi
             echo "::endgroup::"
           done
           exit "$status"
@@ -431,6 +462,8 @@ jobs:
             ${{ runner.temp }}/backend-junit-*.xml
             ${{ runner.temp }}/backend-*.log
             ${{ runner.temp }}/backend-native-imports.jsonl
+            ${{ runner.temp }}/ci314-guard-*.log
+            ${{ runner.temp }}/ci314-sampler.log
           if-no-files-found: warn
 
   backend-macos:

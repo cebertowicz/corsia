@@ -77,6 +77,63 @@ def pytest_runtest_call(item):
     return result
 
 
+# TEMPORARY: remove this CI-only diagnostic before merge.
+@pytest.fixture(autouse=True)
+def _ci_resource_guard(request):
+    guard_path = os.environ.get("CORSIA_CI_GUARD_FILE")
+    if not guard_path:
+        yield
+        return
+
+    import faulthandler
+    import signal
+    import threading
+    import psutil
+
+    process = psutil.Process()
+    initial_rss = process.memory_info().rss
+    stop = threading.Event()
+    previous_handler = signal.getsignal(signal.SIGUSR1)
+
+    def abort(_signum, _frame):
+        pytest.exit("CI resource guard tripped; see guard log", returncode=1)
+
+    def sample():
+        while True:
+            rss = process.memory_info().rss
+            available = psutil.virtual_memory().available
+            root_free = shutil.disk_usage("/").free
+            tmp_free = shutil.disk_usage(tempfile.gettempdir()).free
+            if (available < 2 * 1024**3 or min(root_free, tmp_free) < 2 * 1024**3
+                    or rss - initial_rss > 500 * 1024**2):
+                line = (f"CI resource guard: {request.node.nodeid} rss={rss} "
+                        f"rss_delta={rss - initial_rss} available={available} "
+                        f"root_free={root_free} tmp_free={tmp_free}")
+                print(line, file=sys.stderr, flush=True)
+                with open(guard_path, "a", buffering=1) as output:
+                    print(line, file=output, flush=True)
+                os.kill(os.getpid(), signal.SIGUSR1)
+                return
+            if stop.wait(0.5):
+                return
+
+    signal.signal(signal.SIGUSR1, abort)
+    with open(guard_path, "a", buffering=1) as output:
+        print(f"CI resource guard test: {request.node.nodeid}", file=output, flush=True)
+        faulthandler.dump_traceback_later(
+            float(os.environ.get("CORSIA_CI_GUARD_TIMEOUT", "300")), file=output, exit=True
+        )
+        thread = threading.Thread(target=sample, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join()
+            faulthandler.cancel_dump_traceback_later()
+            signal.signal(signal.SIGUSR1, previous_handler)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_agent_pool():
     """Reap test-owned workers without starting a loop for unrelated tests."""
