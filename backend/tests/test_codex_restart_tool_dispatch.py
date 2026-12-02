@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import time
 
 import pytest
 
@@ -47,14 +48,56 @@ def _write_scoped_receipt_budget_sitecustomize(
     return startup
 
 
+async def _collect_send(driver, thread_id, input_id, timeout):
+    """Collect through the terminal for the turn that claimed this input."""
+    deadline = time.monotonic() + timeout
+    frames = []
+    message_id = None
+    turn_id = None
+    while time.monotonic() < deadline:
+        frames.extend(await driver.collect(
+            thread_id, until=("input_queued", "input_accepted", "message_added",
+                              "messages_added", "turn_complete", "error", "__socket_closed__"),
+            timeout=deadline - time.monotonic(),
+        ))
+        for frame in frames:
+            if frame.get("input_id") == input_id:
+                message_id = frame.get("message_id") or message_id
+                turn_id = frame.get("turn_id") or turn_id
+        for frame in frames:
+            messages = (frame.get("messages", []) if frame.get("type") == "messages_added"
+                        else [frame.get("message")])
+            for message in messages:
+                if (message_id and isinstance(message, dict)
+                        and message.get("id") == message_id and message.get("active_turn_id")):
+                    turn_id = message["active_turn_id"]
+        if turn_id and any(
+            frame.get("turn_id") == turn_id and frame.get("type") in {"turn_complete", "error"}
+            for frame in frames
+        ):
+            break
+        if any(frame.get("type") == "__socket_closed__" for frame in frames):
+            break
+    return frames, turn_id
+
+
+def _checked_send_frames(frames, turn_id):
+    diagnostics = f"input turn={turn_id!r}; frames=" + repr([
+        (frame.get("type"), frame.get("turn_id")) for frame in frames
+    ])
+    own = [frame for frame in frames if frame.get("turn_id") == turn_id] if turn_id else []
+    assert "error" not in frame_types(own), diagnostics
+    assert "turn_complete" in frame_types(own), diagnostics
+    assert any(frame.get("type") in {"step_text", "tool_done"} for frame in own), diagnostics
+    return own
+
+
 async def _send(client, thread_id, content):
     async with TurnDriver(client.backend) as driver:
         await driver.subscribe(thread_id)
-        await driver.send(thread_id, content)
-        frames = await driver.collect(thread_id, until=("turn_complete", "error"), timeout=15)
-    assert "error" not in frame_types(frames), frames
-    assert "turn_complete" in frame_types(frames), frames
-    return frames
+        input_id = await driver.send(thread_id, content)
+        frames, turn_id = await _collect_send(driver, thread_id, input_id, timeout=15)
+    return _checked_send_frames(frames, turn_id)
 
 
 async def _read_probe(client, thread_id, call_id):
@@ -66,9 +109,10 @@ async def _read_probe(client, thread_id, call_id):
     ])
     frames = await _send(client, thread_id, "Read restart-probe.txt")
     done = [frame for frame in frames if frame.get("type") == "tool_done"]
-    assert len(done) == 1, frames
-    assert "restart dispatcher payload" in str(done[0].get("result")), frames
-    assert "PROBE_COMPLETE" in assistant_texts(frames)
+    diagnostics = [(frame.get("type"), frame.get("turn_id")) for frame in frames]
+    assert len(done) == 1, diagnostics
+    assert "restart dispatcher payload" in str(done[0].get("result")), diagnostics
+    assert "PROBE_COMPLETE" in assistant_texts(frames), diagnostics
     assert done[0]["turn_id"] == next(
         frame["turn_id"] for frame in frames if frame.get("type") == "turn_complete"
     )
@@ -116,6 +160,44 @@ async def _fail_on_stale_receipt(client, backend, thread_id):
     assert not list(backend.workspace.rglob("must-not-exist.txt"))
 
 
+@pytest.mark.asyncio
+async def test_send_collection_waits_for_input_turn_and_rejects_empty_reply():
+    class Socket:
+        def __init__(self, frames):
+            self.frames = iter(frames)
+
+        async def recv(self):
+            return json.dumps(next(self.frames))
+
+    stream = [
+        {"type": "input_queued", "input_id": "input", "message_id": "message"},
+        {"type": "turn_complete", "turn_id": "foreign"},
+        {"type": "message_added", "message": {"id": "message", "active_turn_id": "own"}},
+        {"type": "step_text", "turn_id": "own", "content": "answer"},
+        {"type": "turn_complete", "turn_id": "own"},
+    ]
+    driver = TurnDriver.__new__(TurnDriver)
+    driver.frames = []
+    driver._ws = Socket(stream)
+    old = await driver.collect("thread", until=("turn_complete", "error"), timeout=1)
+    assert old[-1]["turn_id"] == "foreign"
+    assert not assistant_texts(old)
+
+    driver.frames = []
+    driver._ws = Socket(stream)
+    frames, turn_id = await _collect_send(driver, "thread", "input", timeout=1)
+    assert turn_id == "own"
+    assert assistant_texts(_checked_send_frames(frames, turn_id)) == ["answer"]
+    assert [f.get("turn_id") for f in frames if f["type"] == "turn_complete"] == ["foreign", "own"]
+
+    empty = [
+        {"type": "step_text", "turn_id": "foreign", "content": "wrong turn"},
+        {"type": "turn_complete", "turn_id": "own"},
+    ]
+    with pytest.raises(AssertionError, match=r"input turn='own'.*turn_complete.*own"):
+        _checked_send_frames(empty, "own")
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_first_tools_in_existing_and_fresh_conversations_after_restart(tmp_path):
@@ -133,7 +215,10 @@ async def test_first_tools_in_existing_and_fresh_conversations_after_restart(tmp
         after = []
         for label, thread_id in (("existing", existing), ("fresh", fresh)):
             await client.seed_replies([{"content": "CHAT_WORKS", "finish_reason": "stop"}])
-            assert "CHAT_WORKS" in assistant_texts(await _send(client, thread_id, "Say hello"))
+            frames = await _send(client, thread_id, "Say hello")
+            assert "CHAT_WORKS" in assistant_texts(frames), [
+                (frame.get("type"), frame.get("turn_id")) for frame in frames
+            ]
             after.append(await _read_probe(client, thread_id, f"{label}-after-restart"))
             assert await client.active_turn_count(thread_id) == 0
         assert len(set([before, *after])) == 3
