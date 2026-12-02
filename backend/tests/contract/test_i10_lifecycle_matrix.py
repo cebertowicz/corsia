@@ -72,10 +72,7 @@ async def _one_turn(client: BackendClient, thread_id: str, text: str) -> list[di
     """Send one message on a fresh socket and read to the turn's terminal frame."""
     async with TurnDriver(client.backend) as driver:
         await driver.subscribe(thread_id)
-        await driver.send(thread_id, text)
-        return await driver.collect(
-            thread_id, until=("turn_complete", "error"), timeout=60,
-        )
+        return await driver.send_and_collect(thread_id, text, timeout=60)
 
 
 async def _followup_send(
@@ -300,10 +297,7 @@ async def scenario_stop(client: BackendClient) -> tuple[list[str], str | None]:
         # Re-seeded after the Stop on purpose: a cancelled turn may die before it
         # ever calls the provider, so the held reply must not be assumed spent.
         await client.seed_replies([{"content": "AFTER_STOP", "finish_reason": "stop"}])
-        await driver.send(thread_id, "still alive after Stop?")
-        after = await driver.collect(
-            thread_id, until=("turn_complete", "error"), timeout=60,
-        )
+        after = await driver.send_and_collect(thread_id, "still alive after Stop?", timeout=60)
     evidence = [f"stop_frames={frame_types(stopped)}", f"after={frame_types(after)}"]
     if "turn_cancelled" not in frame_types(stopped):
         return evidence, "Stop mid-generation never produced turn_cancelled"

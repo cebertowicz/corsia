@@ -275,6 +275,50 @@ class TurnDriver:
         }))
         return input_id
 
+    async def collect_send(
+        self, thread_id: str, input_id: str, *, timeout: float,
+    ) -> tuple[list[dict], str | None]:
+        """Follow an input to its claiming turn and collect through its terminal."""
+        deadline = time.monotonic() + timeout
+        frames: list[dict] = []
+        message_id = turn_id = None
+        while time.monotonic() < deadline and not turn_id:
+            frames.extend(await self.collect(
+                thread_id, until=("input_queued", "input_accepted", "message_added",
+                                  "messages_added", "turn_complete", "error"),
+                timeout=deadline - time.monotonic(),
+            ))
+            for frame in frames:
+                if frame.get("input_id") == input_id:
+                    message_id = frame.get("message_id") or message_id
+                    turn_id = frame.get("turn_id") or turn_id
+            for frame in frames:
+                messages = (frame.get("messages", []) if frame.get("type") == "messages_added"
+                            else [frame.get("message")])
+                for message in messages:
+                    if (message_id and isinstance(message, dict)
+                            and message.get("id") == message_id and message.get("active_turn_id")):
+                        turn_id = message["active_turn_id"]
+            if any(frame.get("type") == "__socket_closed__" for frame in frames):
+                break
+        if turn_id and not any(
+            frame.get("turn_id") == turn_id and frame.get("type") in {"turn_complete", "error"}
+            for frame in frames
+        ):
+            frames.extend(await self.collect(
+                thread_id, until=("turn_complete", "error"),
+                timeout=max(0, deadline - time.monotonic()), turn_id=turn_id,
+            ))
+        return frames, turn_id
+
+    async def send_and_collect(
+        self, thread_id: str, content: str, *, timeout: float, **extra: Any,
+    ) -> list[dict]:
+        """Send an input and return only frames belonging to its claiming turn."""
+        input_id = await self.send(thread_id, content, **extra)
+        frames, turn_id = await self.collect_send(thread_id, input_id, timeout=timeout)
+        return [frame for frame in frames if frame.get("turn_id") == turn_id] if turn_id else []
+
     async def stop(self, thread_id: str) -> None:
         """Press Stop on this thread, exactly as the composer's button does."""
         await self._ws.send(json.dumps({"type": "stop", "thread_id": thread_id}))
@@ -309,6 +353,18 @@ class TurnDriver:
 def frame_types(frames: list[dict]) -> list[str]:
     """Event-type spelling of a frame list, for evidence lines."""
     return [str(f.get("type")) for f in frames]
+
+
+def checked_send_frames(frames: list[dict], turn_id: str | None) -> list[dict]:
+    """Require a completed, useful response belonging to the input's turn."""
+    diagnostics = f"input turn={turn_id!r}; frames=" + repr([
+        (frame.get("type"), frame.get("turn_id")) for frame in frames
+    ])
+    own = [frame for frame in frames if frame.get("turn_id") == turn_id] if turn_id else []
+    assert "error" not in frame_types(own), diagnostics
+    assert "turn_complete" in frame_types(own), diagnostics
+    assert any(frame.get("type") in {"step_text", "tool_done"} for frame in own), diagnostics
+    return own
 
 
 def assistant_texts(frames: list[dict]) -> list[str]:
