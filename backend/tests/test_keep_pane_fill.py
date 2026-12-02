@@ -84,7 +84,7 @@ def test_invalidation_fills_once_inside_refresh_window(integration_client, monke
     assert count == []
 
 
-def test_unresolved_registration_is_healed_by_full_refresh(integration_client, monkeypatch):
+def test_unresolved_registration_is_healed_by_full_refresh(integration_client, monkeypatch, tmp_path):
     from infra import config
     from registry.keep_facts import cached_states
 
@@ -100,7 +100,7 @@ def test_unresolved_registration_is_healed_by_full_refresh(integration_client, m
     finally:
         db.close()
     _open(integration_client, thread)
-    alias = config.WORKSPACE.parent / 'unresolved-workspace'
+    alias = tmp_path / 'unresolved-workspace'
     alias.symlink_to(config.WORKSPACE, target_is_directory=True)
     unresolved = alias / child.relative_to(config.WORKSPACE)
     db = get_db()
