@@ -118,7 +118,7 @@ def read_facts(connection, rows: Iterable[Any]) -> GroupFacts:
 def rollup_open(
     connection, tree: open_tree.OpenTree, memo: dict[str, PlanState], *,
     child_depth: int | None = 0, window: open_tree.FoldWindow | None = None,
-    facts: GroupFacts | None = None,
+    facts: GroupFacts | None = None, include_progress: bool = True,
 ) -> rollup.PlanRollup:
     """Project the loaded rows as ``rollup.rollup_thread`` does the whole plan.
 
@@ -156,22 +156,28 @@ def rollup_open(
         if node["follow_up_of"] in feedback and node["state"] in ("pending", "active"):
             node["sent_back_because"] = feedback[node["follow_up_of"]] or None
         ordered.append(node)
-    state = projections._plan_state(connection, str(plan["id"]), memo, plan=plan, tree=tree)
+    state = (
+        projections._plan_state(connection, str(plan["id"]), memo, plan=plan, tree=tree)
+        if include_progress else None
+    )
     return rollup.PlanRollup(
-        plan=rollup._plan_data(plan), progress=asdict(state.progress), nodes=ordered,
-        moving=state.moving, open_above=state.open_above, tree=tree,
+        plan=rollup._plan_data(plan), progress=asdict(state.progress) if state else {}, nodes=ordered,
+        moving=state.moving if state else False, open_above=state.open_above if state else 0, tree=tree,
     )
 
 
 def rollup_plans(
     connection, plan_rows, memo: dict[str, PlanState], *, child_depth: int | None = 0,
-    window: open_tree.FoldWindow | None = None,
+    window: open_tree.FoldWindow | None = None, include_progress: bool = True,
 ) -> list[rollup.PlanRollup]:
     """Project sibling plans over their open trees, each with the folded rows ``window`` lists.
 
     A read that lists no folded rows (``cap`` 0, the chat list) loads every plan's open
     rows in one statement per chunk of plans: the window it asks for is empty by
     definition, so the per-plan loads cost only their own round trips.
+
+    ``include_progress=False`` omits top-level progress and liveness for callers
+    that do not consume them. Child summaries still include their own progress.
     """
     if window is None or window.cap == 0:
         trees = open_tree_many.load_many(connection, [str(plan["id"]) for plan in plan_rows])
@@ -181,14 +187,14 @@ def rollup_plans(
         return [
             rollup_open(
                 connection, trees[str(plan["id"])], memo, child_depth=child_depth,
-                window=window, facts=facts,
+                window=window, facts=facts, include_progress=include_progress,
             )
             for plan in plan_rows
         ]
     return [
         rollup_open(
             connection, open_tree.load(connection, str(plan["id"]), fold_window=window), memo,
-            child_depth=child_depth, window=window,
+            child_depth=child_depth, window=window, include_progress=include_progress,
         )
         for plan in plan_rows
     ]
