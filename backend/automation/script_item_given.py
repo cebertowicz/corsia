@@ -1,7 +1,7 @@
 """Per-run socket that gives a script the saved items its approval lists as "given to the script".
 
 Only for an item the script must hold, such as a key it signs with. It is a separate socket from the owner's
-tool channel (``socket_dir/"v"``, mode 0600): a request is one line of JSON, ``{"name": <Keys item>}``, and the
+tool channel (``socket_dir/"v"``, mode 0600): a request is one line of JSON, ``{"name": <saved item>}``, and the
 answer is length-prefixed JSON, ``{"value": ...}`` or ``{"error": <fixed text>}``. It answers only the items this
 run's approval lists as given, and only after the fills' own check for the owner passes again; a saved login is
 never given. Each value given records one row in the fills' history, with ``site`` "script". Never an

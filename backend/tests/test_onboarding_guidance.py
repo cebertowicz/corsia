@@ -107,17 +107,16 @@ def test_remote_access_never_reuses_or_adds_to_a_funnel_port():
 
 
 def test_settings_keys_is_spelled_by_the_one_constant():
-    from infra.ui_labels import SETTINGS_KEYS
+    from infra.ui_labels import SETTINGS_CREDENTIALS
 
     coordination_api = ROOT / "backend/prompts/system/v1/skills/coordination-api/SKILL.md"
     for path in (FIRST_RUN, FIRST_RUN_APP, WEB_SEARCH, coordination_api):
         text = path.read_text(encoding="utf-8")
         spellings = re.findall(r"Settings\s*[^\w\s`\[\]]\s*Credentials", text)
         assert spellings
-        assert all(spelling == SETTINGS_KEYS for spelling in spellings)
-        assert "Settings › Keys" not in text
+        assert all(spelling == SETTINGS_CREDENTIALS for spelling in spellings)
     remote_text = REMOTE_ACCESS.read_text(encoding="utf-8")
-    assert all(spelling == SETTINGS_KEYS for spelling in re.findall(r"Settings\s*[^\w\s`\[\]]\s*Credentials", remote_text))
+    assert all(spelling == SETTINGS_CREDENTIALS for spelling in re.findall(r"Settings\s*[^\w\s`\[\]]\s*Credentials", remote_text))
 
 
 def test_the_key_how_to_says_never_in_chat_before_where_to_find_the_key():

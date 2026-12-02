@@ -1,4 +1,4 @@
 """User-facing names of places in the app, defined once for every backend caller."""
 
-SETTINGS_KEYS = "Settings › Credentials"
+SETTINGS_CREDENTIALS = "Settings › Credentials"
 SETTINGS_HOST_ACCESS_REVIEW = "Settings › System › Host Access Review"
