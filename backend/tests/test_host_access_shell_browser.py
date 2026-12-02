@@ -1275,7 +1275,7 @@ async def test_browser_person_step_runs_the_real_declaration_for_the_authoritati
 
     def plan_write(operation, *_args, **kwargs):
         writes.append((operation, kwargs["title"]))
-        return "step"
+        return "step" if operation == "open_user_step" else None
 
     monkeypatch.setattr(lifecycle, "_plan_write", plan_write)
     monkeypatch.setattr(lifecycle, "_step_row_state", lambda _node_id: None)
@@ -1294,7 +1294,8 @@ async def test_browser_person_step_runs_the_real_declaration_for_the_authoritati
     assert result == ("Person step opened: a task for it is in their Needs you list."
                       f"{browser_control.NO_PANE} End your turn.")
     assert admitted == ["authoritative-thread"]
-    assert writes == [("open_user_step", "Your turn in the shared browser (google.com)")]
+    assert writes == [("reuse_open_user_step", "Your turn in the shared browser (google.com)"),
+                      ("open_user_step", "Your turn in the shared browser (google.com)")]
 
 
 @pytest.mark.asyncio
@@ -1327,7 +1328,8 @@ async def test_browser_close_closes_only_authoritative_thread(monkeypatch) -> No
     calls: list[str] = []
 
     class _Owner:
-        async def close_browser(self, thread_id):
+        async def close_browser(self, thread_id, *, agent_close=False):
+            assert agent_close is True  # the agent's own close is the one that ends its step
             calls.append(thread_id)
             return "Browser session closed."
 

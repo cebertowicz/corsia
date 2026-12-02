@@ -481,7 +481,8 @@ async def test_a_newer_pane_size_supersedes_an_older_connections(monkeypatch):
 @pytest.mark.asyncio
 async def test_agent_close_remains_available_while_a_pane_is_connected(monkeypatch):
     closed = []
-    async def close(thread_id):
+    async def close(thread_id, *, agent_close=False):
+        assert agent_close is True
         closed.append(thread_id)
         return "Browser session closed."
     monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "close_browser", close)
