@@ -89,26 +89,34 @@ if (kept.user && user !== null && kept.user.isConnected)
 return put(kept.field, text, () => same(kept)) ? 'typed' : 'changed';
 }"""
 
-# Submits the way the form does: Enter in a focused top-frame field, else the form's own submit button.
+# Submits the way the form does: Enter in a focused top-frame field, else the form's own submit button, else (a frame
+# whose sign-in has no submit button, as some sign-in widgets have no <form>) Enter in the focused field, which
+# `submit` sends only once the top page's focus is checked to be on this frame too.
 _SUBMIT = "function () {" + _HELPERS + r"""
 const kept = globalThis.__corsiaFill;
 if (!same(kept)) return 'changed';
 kept.field.focus();
-if (window === window.top && kept.field.getRootNode().activeElement === kept.field) return 'enter';
+const focused = kept.field.getRootNode().activeElement === kept.field;
+if (window === window.top && focused) return 'enter';
 const button = submitter(kept.form);
 if (button && !button.disabled) { HTMLElement.prototype.click.call(button); return 'clicked'; }
-return 'unsubmitted';
+return window !== window.top && focused && !button ? 'enter' : 'unsubmitted';
 }"""
+
+# The top document's focused element, read through the prototype's own getter in an isolated world.
+_TOP_FOCUS = "Object.getOwnPropertyDescriptor(Document.prototype, 'activeElement').get.call(document)"
 
 
 @dataclass(frozen=True)
 class SignInForm:
-    """Where the checked field is: its frame's isolated world, whether that frame is the top one, and the session
-    that reaches the frame (None: the page's own; a frame of another site is reached only through its own)."""
+    """Where the checked field is: its frame's isolated world, whether that frame is the top one, the session
+    that reaches the frame (None: the page's own; a frame of another site is reached only through its own), and the
+    frame's id."""
 
     context: int
     top: bool
     session: Any = field(default=None, repr=False, compare=False)
+    frame_id: str | None = field(default=None, compare=False)
 
 
 def frames(tree: dict) -> list[tuple[dict, bool]]:
@@ -149,7 +157,7 @@ async def find_form(cdp: CdpClient, site_origin: str, normalize) -> SignInForm |
     # A GET form would put the password in the page address, and so in history and the server's logs.
     if answer.get("form") and answer.get("method") == "get":
         return "get_form"
-    return SignInForm(context, frame.top, frame.session)
+    return SignInForm(context, frame.top, frame.session, frame.id)
 
 
 async def _frame_answers(cdp: CdpClient) -> list[tuple[browser_login_frames.Frame, int, dict]]:
@@ -216,16 +224,46 @@ async def type_values(cdp: CdpClient, form: SignInForm, username: str | None, te
 
 
 async def submit(cdp: CdpClient, form: SignInForm) -> str:
-    """Submit the form the way it submits: 'enter', 'clicked', 'changed' or 'unsubmitted'."""
+    """Submit the form the way it submits: 'enter', 'clicked', 'changed' or 'unsubmitted'.
+
+    In a frame, Enter is pressed only when the frame has no submit button, the field holds the frame's focus, and the
+    frame is the top frame's child whose element holds the top document's focus (`_top_focus_on`), so the page's key
+    reaches that field; anywhere else it is 'unsubmitted'."""
     status = await _value(form.session or cdp, "Runtime.callFunctionOn", functionDeclaration=_SUBMIT,
                           executionContextId=form.context, returnByValue=True)
-    if status == "enter" and not form.top:
+    if status == "enter" and not form.top and not await _top_focus_on(cdp, form.frame_id):
         status = "unsubmitted"
     if status == "enter":
         for kind in ("keyDown", "keyUp"):
             await cdp.call("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter",
                            windowsVirtualKeyCode=13, **({"text": "\r"} if kind == "keyDown" else {}))
     return status if status in {"enter", "clicked", "changed", "unsubmitted"} else "unsubmitted"
+
+
+async def _top_focus_on(cdp: CdpClient, frame_id: str | None) -> bool:
+    """Whether the page's Enter would reach `frame_id`'s focused field: the frame is a child of the top frame (one
+    level only) and the top document's focused element is that frame's own element. Anything unread is False."""
+    try:
+        root = (await cdp.call("Page.getFrameTree")).get("frameTree") or {}
+        top_id = (root.get("frame") or {}).get("id")
+        children = {(child.get("frame") or {}).get("id") for child in root.get("childFrames") or []
+                    if isinstance(child, dict)}
+        if not isinstance(frame_id, str) or not isinstance(top_id, str) or frame_id not in children:
+            return False
+        owner = (await cdp.call("DOM.getFrameOwner", frameId=frame_id)).get("backendNodeId")
+        world = await cdp.call("Page.createIsolatedWorld", frameId=top_id, worldName=_WORLD,
+                               grantUniveralAccess=False)
+        found = await cdp.call("Runtime.evaluate", expression=_TOP_FOCUS, contextId=world.get("executionContextId"))
+        object_id = (found.get("result") or {}).get("objectId")
+        if found.get("exceptionDetails") is not None or not isinstance(object_id, str):
+            return False
+        try:
+            focused = ((await cdp.call("DOM.describeNode", objectId=object_id)).get("node") or {}).get("backendNodeId")
+        finally:
+            await cdp.call("Runtime.releaseObject", objectId=object_id)
+    except BrowserSessionError:
+        return False
+    return isinstance(owner, int) and owner == focused
 
 
 # Reads the field an agent named for a saved item: whether it is a password or text input, and its form's resolved
