@@ -100,7 +100,8 @@ class Shown:
     async def _frame_ids(self, session: browser_cdp_frames.Session) -> list[str]:
         if id(session) not in self._frames:
             tree = (await session.call("Page.getFrameTree")).get("frameTree") or {}
-            found, pending = [], [tree]
+            found: list[str] = []
+            pending = [tree]
             while pending and len(found) <= browser_cdp_frames.FRAME_LIMIT:
                 entry = pending.pop(0)
                 if isinstance(frame := (entry.get("frame") or {}).get("id"), str):
