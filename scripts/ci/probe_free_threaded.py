@@ -20,7 +20,7 @@ probe = (
 for path in sorted(root.rglob("*.so")):
     relative = path.relative_to(root)
     parts = (*relative.parts[:-1], relative.name.split(".")[0])
-    if not all(part.isidentifier() for part in parts):
+    if not all(part.isidentifier() for part in parts[:-1]):
         print(json.dumps({"path": str(relative), "result": "unresolved module name"}), flush=True)
         continue
     name = ".".join(parts)

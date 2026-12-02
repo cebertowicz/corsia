@@ -93,20 +93,14 @@ jobs:
           restore-keys: |
             pip-${{ runner.os }}-py${{ matrix.python }}-
 
-      - name: Set up Python 3.11 for the ONNX child
-        if: matrix.python == '3.14t'
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: Derive source-build dependencies
         if: matrix.python == '3.14t'
         run: python3 backend/requirements_314t.py source-builds > .ci-314t-source-builds.txt
 
-      - name: Cache free-threaded source wheels
+      - name: Restore free-threaded source wheels
         if: matrix.python == '3.14t'
         id: source-wheels
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .ci-314t-wheelhouse
           key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt') }}
@@ -145,27 +139,41 @@ jobs:
           done
           bash scripts/install-linux-sandbox.sh
           rg --version
-          uv venv --python '${{ matrix.python }}' --managed-python --seed .venv
+          if [ '${{ matrix.python }}' = '3.14t' ]; then
+            uv venv --python 3.14t --managed-python --seed .venv
+          else
+            uv venv --python 3.11 --managed-python --seed .venv
+          fi
           .venv/bin/python -c 'import sqlite3, sys; print(sys.version.split()[0], "SQLite", sqlite3.sqlite_version)'
           if [ '${{ matrix.python }}' = '3.14t' ]; then
             .venv/bin/python -c 'import sys, sysconfig; assert sysconfig.get_config_var("Py_GIL_DISABLED") and not sys._is_gil_enabled()'
           fi
           .venv/bin/pip install --upgrade pip
+
+      - name: Build free-threaded source wheels
+        if: matrix.python == '3.14t' && steps.source-wheels.outputs.cache-hit != 'true'
+        run: |
+          SECONDS=0
+          .venv/bin/pip wheel --no-deps --no-binary duckdb,fastuuid,pycrdt,zstandard \
+            --wheel-dir .ci-314t-wheelhouse -r .ci-314t-source-builds.txt
+          echo "Cold source-wheel build: ${SECONDS}s"
+
+      - name: Save free-threaded source wheels
+        if: matrix.python == '3.14t' && steps.source-wheels.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ci-314t-wheelhouse
+          key: ${{ steps.source-wheels.outputs.cache-primary-key }}
+
+      - name: Install Python dependencies
+        run: |
           if [ '${{ matrix.python }}' = '3.14t' ]; then
-            SECONDS=0
-            if [ '${{ steps.source-wheels.outputs.cache-hit }}' != 'true' ]; then
-              .venv/bin/pip wheel --no-deps --no-binary duckdb,fastuuid,pycrdt,zstandard \
-                --wheel-dir .ci-314t-wheelhouse -r .ci-314t-source-builds.txt
-              echo "Cold source-wheel build: ${SECONDS}s"
-            else
-              echo "Source-wheel cache hit; no build needed"
-            fi
             .venv/bin/python backend/requirements_314t.py backend > .ci-314t-backend.txt
             .venv/bin/python backend/requirements_314t.py litellm > .ci-314t-litellm.txt
             .venv/bin/pip install --no-deps --no-index --find-links .ci-314t-wheelhouse -r .ci-314t-source-builds.txt
             .venv/bin/pip install --no-deps -r .ci-314t-backend.txt
             .venv/bin/pip install --no-deps --ignore-requires-python -r .ci-314t-litellm.txt
-            python3 -m venv .venv-onnx
+            uv venv --python 3.11 --managed-python --seed .venv-onnx
             .venv-onnx/bin/pip install -c backend/requirements.lock onnxruntime numpy tokenizers psutil loguru
             echo "CORSIA_ONNX_PYTHON=$PWD/.venv-onnx/bin/python" >> "$GITHUB_ENV"
           else

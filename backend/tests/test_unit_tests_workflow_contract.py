@@ -126,6 +126,7 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "hdiutil" not in workflow
     # Linux uses uv's managed CPython so its SQLite matches the Mac's, not the distro's.
     assert "uv venv --python 3.11 --managed-python --seed .venv" in backend_job
+    assert "uv venv --python 3.14t --managed-python --seed .venv" in backend_job
     assert "actions/setup-python" not in backend_job
     assert "CORSIA_BACKUP_FREE_FLOOR_BYTES:" in backend_job
     assert "python-version: '3.11'" in macos_job
@@ -139,7 +140,11 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "/private/tmp/corsia-ci-" not in workflow
     assert "CORSIA_WORKSPACE=$RUNNER_TEMP" not in workflow
     assert "actions/setup-node" not in backend_job
-    assert "matrix:" not in workflow
+    assert workflow.count("matrix:") == 1
+    assert "matrix:" in backend_job
+    assert "- python: '3.11'\n            name: Backend unit tests\n" in backend_job
+    assert "- python: '3.14t'\n            name: Backend unit tests (Python 3.14t)\n" in backend_job
+    assert "name: ${{ matrix.name }}" in backend_job
     assert "pytest-xdist" not in workflow
     assert "run_backend_shard()" in workflow
     assert "mapfile -t cdgmr_files < <(linux_files backend/tests/test_[cdgmr]*.py)" in workflow
@@ -200,7 +205,12 @@ def test_blocking_contexts_are_created_for_every_pull_request() -> None:
     for filename, contexts in BLOCKING_CONTEXTS.items():
         workflow = (workflow_root / filename).read_text()
         for context in contexts:
-            assert f"\n    name: {context}\n" in workflow, (filename, context)
+            if filename == "unit-tests.yml" and context == "Backend unit tests":
+                backend = _workflow_job(workflow, "backend")
+                assert "- python: '3.11'\n            name: Backend unit tests\n" in backend
+                assert "name: ${{ matrix.name }}" in backend
+            else:
+                assert f"\n    name: {context}\n" in workflow, (filename, context)
 
     for filename, expected_consumer_jobs in RELEVANCE_CONSUMER_JOB_COUNTS.items():
         workflow = (workflow_root / filename).read_text()
