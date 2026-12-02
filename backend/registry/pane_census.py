@@ -6,8 +6,8 @@ running install's registry, and the repair for old rows that never leave a
 chat's file list needs to know which kind of row holds them there.
 
 It is read-only and SQL-only, so it does no disk work. It logs counts and
-labels only, never a path, id or file name; the one name it logs is a
-repository's ``owner/name`` (see ``open_pr_repo``). Every row the file list shows falls
+labels only, never a path, thread id or file name; the names it logs are a
+repository's ``owner/name`` and its pull request numbers (see ``open_pr_repo``). Every row the file list shows falls
 into exactly one class, checked in this order:
 
 * ``pinned``: the owner pinned it.
@@ -24,17 +24,23 @@ Each class is also counted by age (``<7d``, ``7-30d``, ``>=30d`` since it was
 registered), and again as ``unseen.<class>`` for rows on a thread that is
 archived, purged or gone, whose file list nobody opens. ``open_pr_repo.<owner/name>``
 splits ``open_pr`` by repository, to show where a pull request's end was never
-recorded. There are also per-thread figures, and the count of files a
-file-list open checks on disk (``reconcile_*``).
+recorded. For each such repository, ``open_pr_prs`` counts its distinct pull
+requests, ``open_pr_numbers`` lists them (to compare against GitHub), and the
+``pr_webhook_*`` / ``pr_closed_7d`` figures say whether GitHub's pull request
+webhooks reach this install at all, and what became of the closing ones. There
+are also per-thread figures, and the count of files a file-list open checks on
+disk (``reconcile_*``).
 """
 
 from __future__ import annotations
 
 import time
+from datetime import UTC, datetime, timedelta
 
 from loguru import logger
 
 from infra.database import get_db
+from infra.webhook_delivery_log import SYNTHETIC_DELIVERY_PREFIXES
 from plans.public import TERMINAL_STATES
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 from registry.retirement_predicate import (
@@ -83,10 +89,93 @@ def _all_threads_where() -> tuple[str, list]:
     return clause[len(_THREAD_SCOPE):], params
 
 
-def count(db) -> dict[str, int]:
-    """Return labeled counts of every row file lists show; no paths or ids, only repo names."""
+def _stamp(moment: datetime) -> str:
+    """The delivery log's ``created_at`` form, so string order is time order."""
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _pull_request_deliveries(db, repositories: list[str]) -> dict[str, int | str]:
+    """Real (not polled) pull request webhook deliveries for each repository.
+
+    Reads only the last 30 days through the delivery log's (event_type, created_at)
+    index: how many arrived, the day of the newest, and the closing ones of the last
+    7 days by status.
+    """
+    now = datetime.now(UTC)
+    synthetic = " AND ".join("delivery_id NOT LIKE ?" for _ in SYNTHETIC_DELIVERY_PREFIXES)
+    synthetic_params = [f"{prefix}%" for prefix in SYNTHETIC_DELIVERY_PREFIXES]
+    arrived: dict[str, tuple[int, str]] = {}
+    for row in db.execute(
+        f"""SELECT lower(repo) AS repo, COUNT(*) AS deliveries, MAX(created_at) AS newest
+              FROM webhook_deliveries
+             WHERE event_type='pull_request' AND created_at >= ? AND {synthetic}
+             GROUP BY 1""",
+        [_stamp(now - timedelta(days=30)), *synthetic_params],
+    ):
+        arrived[row["repo"] or ""] = (row["deliveries"], str(row["newest"])[:10])
+    closed: dict[str, dict[str, int]] = {}
+    for row in db.execute(
+        f"""SELECT lower(repo) AS repo, status, COUNT(*) AS deliveries
+              FROM webhook_deliveries
+             WHERE event_type='pull_request' AND action='closed' AND created_at >= ?
+               AND {synthetic}
+             GROUP BY 1, 2""",
+        [_stamp(now - timedelta(days=7)), *synthetic_params],
+    ):
+        closed.setdefault(row["repo"] or "", {})[str(row["status"])] = row["deliveries"]
+    facts: dict[str, int | str] = {}
+    for repo in repositories:
+        deliveries, newest = arrived.get(repo.lower(), (0, "none"))
+        facts[f"pr_webhooks_30d.{repo}"] = deliveries
+        facts[f"pr_webhook_last.{repo}"] = newest
+        by_status = closed.get(repo.lower(), {})
+        facts[f"pr_closed_7d.{repo}"] = sum(by_status.values())
+        for status, number in by_status.items():
+            facts[f"pr_closed_7d.{repo}.{status}"] = number
+    return facts
+
+
+def _number_order(number: str) -> tuple[bool, int, str]:
+    return (not number.isdigit(), int(number) if number.isdigit() else 0, number)
+
+
+def _open_pull_requests(db, where: str, params: list) -> dict[str, int | str]:
+    """``open_pr`` rows by repository, the distinct pull requests behind them, and their webhooks."""
+    facts: dict[str, int | str] = {}
+    for row in db.execute(
+        f"""SELECT {_REPO} AS repo, COUNT(*) AS rows
+              FROM artifact_identities i
+              JOIN artifact_registrations r ON r.artifact_id = i.id
+              LEFT JOIN threads t ON t.id = r.parent_thread_id
+              LEFT JOIN plan_nodes n ON n.id = r.origin_plan_node_id
+             WHERE {where} AND ({_CLASS})='open_pr'
+             GROUP BY 1""",
+        params,
+    ):
+        facts[f"open_pr_repo.{row['repo'] or 'unknown'}"] = row["rows"]
+    open_numbers: dict[str, set[str]] = {}
+    for row in db.execute(
+        f"""SELECT DISTINCT i.external_id AS pull_request
+              FROM artifact_identities i
+              JOIN artifact_registrations r ON r.artifact_id = i.id
+              LEFT JOIN threads t ON t.id = r.parent_thread_id
+              LEFT JOIN plan_nodes n ON n.id = r.origin_plan_node_id
+             WHERE {where} AND ({_CLASS})='open_pr'""",
+        params,
+    ):
+        repo, _, number = str(row["pull_request"] or "").partition("#")
+        open_numbers.setdefault(repo or "unknown", set()).add(number or "?")
+    for repo, numbers in sorted(open_numbers.items()):
+        facts[f"open_pr_prs.{repo}"] = len(numbers)
+        facts[f"open_pr_numbers.{repo}"] = ",".join(sorted(numbers, key=_number_order))
+    facts.update(_pull_request_deliveries(db, sorted(open_numbers)))
+    return facts
+
+
+def count(db) -> dict[str, int | str]:
+    """Return labeled counts of every row file lists show; no paths or thread ids."""
     where, params = _all_threads_where()
-    counts: dict[str, int] = {}
+    counts: dict[str, int | str] = {}
     for row in db.execute(
         # Grouped by position: a bare alias such as ``kind`` would bind to a
         # joined table's column of that name instead (plan_nodes has one).
@@ -111,17 +200,7 @@ def count(db) -> dict[str, int]:
         params,
     ):
         counts[f"unseen.{row['census_class']}"] = row["rows"]
-    for row in db.execute(
-        f"""SELECT {_REPO} AS repo, COUNT(*) AS rows
-              FROM artifact_identities i
-              JOIN artifact_registrations r ON r.artifact_id = i.id
-              LEFT JOIN threads t ON t.id = r.parent_thread_id
-              LEFT JOIN plan_nodes n ON n.id = r.origin_plan_node_id
-             WHERE {where} AND ({_CLASS})='open_pr'
-             GROUP BY 1""",
-        params,
-    ):
-        counts[f"open_pr_repo.{row['repo'] or 'unknown'}"] = row["rows"]
+    counts.update(_open_pull_requests(db, where, params))
     per_thread = db.execute(
         f"""SELECT COUNT(*) AS threads, COALESCE(MAX(rows), 0) AS max_rows,
                    COALESCE(SUM(rows >= 50), 0) AS over_50,

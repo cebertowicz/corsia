@@ -131,6 +131,54 @@ def test_census_splits_unseen_threads_and_open_pull_requests_by_repository(db):
     }
 
 
+def _delivery(db, delivery_id: str, repo: str, action: str, status: str, created_at: str) -> None:
+    db.execute(
+        "INSERT INTO webhook_deliveries (id,event_type,action,delivery_id,repo,payload_hash,status,created_at)"
+        " VALUES (?,'pull_request',?,?,?,'h',?,?)",
+        (f"row-{delivery_id}", action, delivery_id, repo, status, created_at),
+    )
+    db.commit()
+
+
+def test_census_lists_open_pull_requests_and_whether_their_webhooks_arrive(db):
+    from datetime import UTC, datetime, timedelta
+
+    chat, worker = _seed(db)
+    pr = {"integration": "github", "type": "pull-request", "path": None, "metadata": {}}
+    _row(db, chat, "pr-12", external_id="acme/app#12", **pr)
+    _row(db, chat, "pr-8", external_id="acme/app#8", **pr)
+    shared = _row(db, worker, "pr-8", external_id="acme/app#8", **pr)
+    # One pull request on two lists: the worker's row counts as its own, not a subscriber.
+    db.execute(
+        "UPDATE artifact_registrations SET relationship_state=("
+        " SELECT relationship_state FROM artifact_registrations WHERE artifact_id=? AND parent_thread_id=?)"
+        " WHERE artifact_id=? AND parent_thread_id=?",
+        (shared["id"], chat, shared["id"], worker),
+    )
+    db.commit()
+    _row(db, chat, "pr-9", external_id="acme/site#9", **pr)
+    now = datetime.now(UTC)
+    recent = (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _delivery(db, "d-1", "Acme/App", "closed", "dispatched", recent)
+    _delivery(db, "d-2", "acme/app", "opened", "dispatched", recent)
+    _delivery(db, "gh-poll:d-3", "acme/app", "closed", "dispatched", recent)  # polled, not a webhook
+    _delivery(db, "d-4", "acme/site", "closed", "dispatched", "2020-01-01T00:00:00Z")  # too old
+
+    counts = pane_census.count(db)
+
+    assert counts["open_pr_repo.acme/app"] == 3
+    assert counts["open_pr_prs.acme/app"] == 2
+    assert counts["open_pr_numbers.acme/app"] == "8,12"
+    assert counts["open_pr_numbers.acme/site"] == "9"
+    assert counts["pr_webhooks_30d.acme/app"] == 2
+    assert counts["pr_webhook_last.acme/app"] == recent[:10]
+    assert counts["pr_closed_7d.acme/app"] == 1
+    assert counts["pr_closed_7d.acme/app.dispatched"] == 1
+    assert counts["pr_webhooks_30d.acme/site"] == 0
+    assert counts["pr_webhook_last.acme/site"] == "none"
+    assert counts["pr_closed_7d.acme/site"] == 0
+
+
 def test_census_line_holds_counts_only(db):
     from loguru import logger
 
