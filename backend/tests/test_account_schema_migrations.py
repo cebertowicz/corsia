@@ -907,6 +907,9 @@ def test_genuine_deployed80_upgrades_to_fresh83_once_and_keeps_every_row(tmp_pat
         # 214 -> 215 lets a host-access application list saved items.
         from infra.migration_214_to_215_host_command_items import migrate_214_to_215
         migrate_214_to_215(db)
+        # 215 -> 216 indexes artifact external IDs.
+        from infra.migration_215_to_216_artifact_external_index import migrate_215_to_216
+        migrate_215_to_216(db)
         db.commit()
         with closing(sqlite3.connect(":memory:")) as fresh:
             initialize_schema(fresh)
