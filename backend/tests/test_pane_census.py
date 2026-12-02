@@ -155,3 +155,35 @@ def test_census_failure_never_stops_startup(db, monkeypatch):
 
     monkeypatch.setattr(pane_census, "count", broken)
     pane_census.log_census()
+
+
+async def test_startup_schedules_the_census_on_the_bulk_lane_and_does_not_wait(monkeypatch):
+    import asyncio
+    import threading
+
+    import app_startup_runtime
+    import infra.app_loop as app_loop
+
+    monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())
+    release = threading.Event()
+    finished = threading.Event()
+    ran_on: list[str] = []
+
+    def blocked_census():
+        ran_on.append(threading.current_thread().name)
+        release.wait(timeout=10)
+        finished.set()
+
+    monkeypatch.setattr(pane_census, "log_census", blocked_census)
+
+    app_startup_runtime._schedule_pane_census()
+    await asyncio.sleep(0.05)  # the scan is running and startup is already past it
+    assert len(ran_on) == 1 and ran_on[0].startswith("db-bulk")
+    assert not finished.is_set()
+
+    release.set()
+    for _ in range(100):
+        if finished.is_set():
+            break
+        await asyncio.sleep(0.05)
+    assert finished.is_set()

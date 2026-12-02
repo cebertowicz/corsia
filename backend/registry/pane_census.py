@@ -1,6 +1,6 @@
 """TEMPORARY: one startup log line that counts the rows file lists show, by why each stays.
 
-Remove this module and its call in ``app_startup_workspace`` once the counts
+Remove this module and ``_schedule_pane_census`` in ``app_startup_runtime`` once the counts
 have been read from a running install. It exists because no route reads a
 running install's registry, and the repair for old rows that never leave a
 chat's file list needs to know which kind of row holds them there.
