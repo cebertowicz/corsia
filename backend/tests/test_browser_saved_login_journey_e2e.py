@@ -54,12 +54,11 @@ async def bounded(step: str, operation, seconds: float = 20):
 def https_site(tmp_path: Path, password: str):
     """An HTTPS page at 127.0.0.1 with its form on the distinct localhost site."""
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
-    # Run 46783793147: slowest step was open at 0.63s; 20s allows ample margin.
     subprocess.run(
         ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
          "-keyout", str(key), "-out", str(cert), "-subj", "/CN=localhost",
          "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"],
-        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     attempts: list[bool] = []
 
@@ -138,10 +137,9 @@ class JourneyEvidence:
             video = "video: not made (ffmpeg not found)"
         elif self.steps:
             try:
-                # Run 46783793147: slowest step was open at 0.63s; 20s allows ample margin.
                 result = subprocess.run(
                     ["ffmpeg", "-loglevel", "error", "-framerate", "1", "-i", str(self.folder / "%02d.png"),
-                     "-pix_fmt", "yuv420p", str(self.folder / "journey.mp4")], check=False, timeout=20,
+                     "-pix_fmt", "yuv420p", str(self.folder / "journey.mp4")], check=False,
                 )
                 video = "video: made" if result.returncode == 0 else f"video: not made (ffmpeg exit {result.returncode})"
             except subprocess.TimeoutExpired:
@@ -280,11 +278,9 @@ def trust_for_browser(home: Path, cert: Path) -> None:
     for nss in (home / ".pki" / "nssdb", home / ".local" / "share" / "pki" / "nssdb"):
         nss.mkdir(parents=True)
         db = f"sql:{nss}"
-        # Run 46783793147: slowest step was open at 0.63s; 20s allows ample margin.
-        subprocess.run(["certutil", "-N", "-d", db, "--empty-password"], check=True, capture_output=True, timeout=20)
-        # Run 46783793147: slowest step was open at 0.63s; 20s allows ample margin.
+        subprocess.run(["certutil", "-N", "-d", db, "--empty-password"], check=True, capture_output=True)
         subprocess.run(["certutil", "-A", "-d", db, "-n", "journey fixture", "-t", "C,,", "-i", str(cert)],
-                       check=True, capture_output=True, timeout=20)
+                       check=True, capture_output=True)
 
 
 def seed_scripted_turn(db_path: Path, thread: str, person: str):

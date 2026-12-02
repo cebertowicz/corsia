@@ -28,6 +28,7 @@ _PASSWORD_AUTOCOMPLETE = {"current-password", "new-password"}
 # process, not a page, so a stuck tab can't hold it; a live browser answers in milliseconds even with
 # thousands of cookies. Past 5 s the browser itself isn't answering and the caller gives up on it.
 BROWSER_CALL_TIMEOUT = 5.0
+INPUT_ACK_TIMEOUT = 5.0  # Renderer input ack bound: 76 Enter calls completed in <=0.05 s; 4 hit 5 s (run 46795077949).
 # The page check's own message cap (#3392). One DOM.setChildNodes for a long list carries every row: measured on
 # Chrome 152, 323-362 bytes a row (12,000 to 100,000 rows, 0- and 40-character attributes). 400 bytes x 160,000
 # rows covers any list a person works through; a page past it closes the socket (1009) and stays refused.
@@ -239,7 +240,7 @@ async def watch_page_metadata(endpoint: str, report: Callable[[dict], Awaitable[
 async def input_call(cdp: CdpClient, method: str, **params: object) -> None:
     """Wait for an input acknowledgement without holding the pane indefinitely."""
     try:
-        async with asyncio.timeout(BROWSER_CALL_TIMEOUT):
+        async with asyncio.timeout(INPUT_ACK_TIMEOUT):
             await cdp.call(method, **params)
     except TimeoutError:
         log.info("input acknowledgement timed out: %s %s", method, params["type"])

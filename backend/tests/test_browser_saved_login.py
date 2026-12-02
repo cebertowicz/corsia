@@ -31,7 +31,7 @@ async def test_top_form_submit_returns_enter_after_unacknowledged_key_up(monkeyp
                 await asyncio.Event().wait()
             return {}
 
-    monkeypatch.setattr(browser_cdp, "BROWSER_CALL_TIMEOUT", 0.02)
+    monkeypatch.setattr(browser_cdp, "INPUT_ACK_TIMEOUT", 0.02)
     caplog.set_level(logging.INFO, logger=browser_cdp.__name__)
     status = await asyncio.wait_for(browser_login_page.submit(Client(), browser_login_page.SignInForm(1, True)), 0.5)
     assert status == "enter"

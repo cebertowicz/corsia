@@ -84,7 +84,7 @@ async def test_relay_delivers_next_input_after_unacknowledged_key(monkeypatch):
         await asyncio.Event().wait()
     monkeypatch.setattr(browser_stream, '_follow_page', follow)
     monkeypatch.setattr(browser_cdp.websockets, 'connect', connect)
-    monkeypatch.setattr(browser_cdp, 'BROWSER_CALL_TIMEOUT', 0.02)
+    monkeypatch.setattr(browser_cdp, 'INPUT_ACK_TIMEOUT', 0.02)
     monkeypatch.setattr(browser_pane, '_page_endpoint', endpoint)
     class Pane(FakePane):
         async def receive_text(self):
