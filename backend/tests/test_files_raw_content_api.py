@@ -221,6 +221,39 @@ def test_larger_image_chunks_preserve_full_response(integration_client, image_fi
     assert candidate.content == (data[1024:2000001] if range_header else data)
 
 
+@pytest.mark.parametrize("range_header", [None, "bytes=1024-2000000"])
+def test_the_raw_route_sends_image_bytes_in_one_mebibyte_chunks(
+    integration_client, image_file, monkeypatch, range_header,
+):
+    from api import files
+
+    mib = 1024 * 1024
+    data = _PNG + bytes(range(256)) * 18_500
+    expected = data[1024:2000001] if range_header else data
+    p = image_file(".png", data)
+    sent = []
+
+    class Recording(files.ImageFileResponse):
+        async def __call__(self, scope, receive, send):
+            async def record(message):
+                if message["type"] == "http.response.body" and message.get("body"):
+                    sent.append(len(message["body"]))
+                await send(message)
+
+            await super().__call__(scope, receive, record)
+
+    monkeypatch.setattr(files, "ImageFileResponse", Recording)
+    headers = {"accept-encoding": "identity"}
+    if range_header:
+        headers["range"] = range_header
+    r = integration_client.get("/api/files/content" + _AUTH + f"&path={p}&raw=true", headers=headers)
+    assert r.status_code == (206 if range_header else 200)
+    assert r.content == expected
+    # Starlette must honour the subclass's chunk_size; its 64 KiB default would send 30+ pieces.
+    full, rest = divmod(len(expected), mib)
+    assert sent == [mib] * full + ([rest] if rest else [])
+
+
 @pytest.mark.parametrize("target", ["missing", "outside", "directory"])
 def test_raw_and_text_reads_refuse_a_bad_path_the_same_way(
     integration_client, integration_workspace, tmp_path, target,

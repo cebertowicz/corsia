@@ -32,6 +32,10 @@ router = APIRouter(prefix="/api/files", tags=["files"])
 class ImageFileResponse(FileResponse):
     """Stream images with fewer worker handoffs while retaining FileResponse semantics."""
 
+    # Basis: paired in-process timing against Starlette's 64 KiB default, four
+    # competing threads at a 20 us switch interval: 1 MiB won 5/5 pairs, median
+    # elapsed ratio 0.177 (one 4.7 MB image) and 0.166 (three at once). Method,
+    # host load and numbers: cebertowicz/corsia#3639 description.
     chunk_size = 1024 * 1024
 
 
