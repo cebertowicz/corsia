@@ -224,23 +224,8 @@ jobs:
         run: |
           set -uo pipefail
 
-          # TEMPORARY: remove this 3.14t memory sampler before merge.
-          sampler_pid=''
-          if [ '${{ matrix.python }}' = '3.14t' ]; then
-            (
-              while true; do
-                echo "MEMORY SAMPLE $(date -u +%T)"
-                free -m | grep '^Mem:'
-                ps -eo pid,rss,comm --sort=-rss | sed -n '1,6p'
-                ps -eo pid,nlwp,args | grep '[p]ytest' || true
-                df -h / "${TMPDIR:-/tmp}"
-                sleep 30
-              done
-            ) > >(tee "$RUNNER_TEMP/ci314-sampler.log") 2>&1 &
-            sampler_pid=$!
-            trap 'kill "$sampler_pid" 2>/dev/null || true' EXIT
-          fi
-
+          # TEMPORARY: preserve the job log for streamed 3.14t diagnostics.
+          exec 3>&1
           pids=()
           names=()
           run_backend_shard() {
@@ -254,11 +239,16 @@ jobs:
               mkdir -p "$CORSIA_WORKSPACE/.corsia" "$CORSIA_STATE_DIR"
               .venv/bin/python -c "from infra.database import init_db; init_db()"
               timeout_setting=60
+              diagnostic_plugin=()
               if [ '${{ matrix.python }}' = '3.14t' ]; then
-                export CORSIA_CI_GUARD_FILE="$RUNNER_TEMP/ci314-guard-${shard}.log"
-                timeout_setting=0
+                # TEMPORARY: 180 s is >3x the slowest 3.11 test (46.825 s).
+                # GIL-off Python 3.14 can dump only the current thread.
+                timeout_setting=180
+                export CORSIA_CI_SHARD="$shard"
+                diagnostic_plugin=(-p tests.ci_stream_diagnostic)
+                exec 2>&3  # faulthandler writes directly to the job log
               fi
-              .venv/bin/python -m pytest -c backend/pytest.ini "$@" \
+              .venv/bin/python -m pytest "${diagnostic_plugin[@]}" -c backend/pytest.ini "$@" \
                 -m "not integration and not cloud_required" \
                 --tb=short -vv -o "faulthandler_timeout=$timeout_setting" \
                 --basetemp="$isolated_root/pytest" \
@@ -312,7 +302,7 @@ jobs:
 
           status=0
           if [ '${{ matrix.python }}' = '3.14t' ]; then
-            # Stop the other shard promptly if a guard or timeout exits one shard.
+            # Stop the other shard promptly if one shard fails.
             remaining=("${pids[@]}")
             while [ "${#remaining[@]}" -gt 0 ]; do
               finished=''
