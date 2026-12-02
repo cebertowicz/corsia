@@ -54,7 +54,7 @@ async def _send(client, thread_id, content):
         await driver.subscribe(thread_id)
         input_id = await driver.send(thread_id, content)
         frames, turn_id = await driver.collect_send(thread_id, input_id, timeout=15)
-    return checked_send_frames(frames, turn_id)
+    return checked_send_frames(frames, turn_id, input_id)
 
 
 async def _read_probe(client, thread_id, call_id):
@@ -138,7 +138,7 @@ async def test_send_collection_waits_for_input_turn_and_rejects_empty_reply():
     driver._ws = Socket(stream)
     frames, turn_id = await driver.collect_send("thread", "input", timeout=1)
     assert turn_id == "own"
-    assert assistant_texts(checked_send_frames(frames, turn_id)) == ["answer"]
+    assert assistant_texts(checked_send_frames(frames, turn_id, "input")) == ["answer"]
     assert [f.get("turn_id") for f in frames if f["type"] == "turn_complete"] == ["foreign", "own"]
 
     empty = [
@@ -146,7 +146,57 @@ async def test_send_collection_waits_for_input_turn_and_rejects_empty_reply():
         {"type": "turn_complete", "turn_id": "own"},
     ]
     with pytest.raises(AssertionError, match=r"input turn='own'.*turn_complete.*own"):
-        checked_send_frames(empty, "own")
+        checked_send_frames(empty, "own", "input")
+    with pytest.raises(AssertionError):
+        checked_send_frames(frames + [{"type": "error"}], turn_id, "input")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["input_error", "anonymous_error", "accepted_error", "closed", "foreign"])
+async def test_send_and_collect_preserves_failures_and_excludes_foreign_turns(case):
+    class Socket:
+        async def send(self, raw):
+            input_id = json.loads(raw)["input_id"]
+            streams = {
+                "input_error": [{"type": "error", "input_id": input_id}],
+                "anonymous_error": [{"type": "error", "detail": "unavailable"}],
+                "accepted_error": [
+                    {"type": "input_accepted", "input_id": input_id, "turn_id": "own"},
+                    {"type": "error", "detail": "unavailable"},
+                ],
+                "closed": [],
+                "foreign": [
+                    {"type": "turn_complete", "turn_id": "foreign"},
+                    {"type": "input_accepted", "input_id": input_id, "turn_id": "own"},
+                    {"type": "error", "turn_id": "foreign"},
+                    {"type": "step_text", "turn_id": "own", "content": "answer"},
+                    {"type": "turn_complete", "turn_id": "own"},
+                ],
+            }
+            self.frames = iter(streams[case])
+
+        async def recv(self):
+            frame = next(self.frames, None)
+            if frame is None:
+                if case == "closed":
+                    raise OSError("closed")
+                await asyncio.Event().wait()
+            return json.dumps(frame)
+
+    driver = TurnDriver.__new__(TurnDriver)
+    driver.frames = []
+    driver._ws = Socket()
+    frames = await asyncio.wait_for(driver.send_and_collect("thread", "hello", timeout=10), 1)
+    if case == "closed":
+        assert frame_types(frames) == ["__socket_closed__"]
+    elif case == "accepted_error":
+        assert frame_types(frames) == ["input_accepted", "error"]
+    elif case == "foreign":
+        assert frame_types(frames) == ["input_accepted", "step_text", "turn_complete"]
+        assert assistant_texts(frames) == ["answer"]
+        assert all(frame.get("turn_id") != "foreign" for frame in frames)
+    else:
+        assert frame_types(frames) == ["error"]
 
 
 @pytest.mark.integration
