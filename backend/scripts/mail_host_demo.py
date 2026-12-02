@@ -117,7 +117,7 @@ async def main(thread: str) -> int:
     same = before == store.read(account_id, db=db)[0]
     say(f"second call: same account {again['account_id'] == account_id}, already existed {again['already_existed']}, servers unchanged {same}")
 
-    # 3. The person pastes the app password in Settings > Keys; the check runs from that write.
+    # 3. The person pastes the app password in Settings > Credentials; the check runs from that write.
     await run_in_db(key_store.set_value, added["key_name"], APP_PASSWORD)
     await check.start_after_key_write(added["key_name"])
     say("person set the key; the row shows Checking")

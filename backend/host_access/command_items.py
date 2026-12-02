@@ -1,6 +1,6 @@
 """Saved items in a host-access command: the two forms a command may use, and the lease's list of them.
 
-A host-access command uses a saved item (a Settings › Keys entry) only as the exact text
+A host-access command uses a saved item (a Settings › Credentials entry) only as the exact text
 ``"$(corsia item NAME)"``: its own double quotes, with nothing else inside them or inside the ``$( )``. NAME is
 the entry's short name (``key_store.NAME_PATTERN``). The text may stand anywhere in the command, as a whole word or
 joined to other text in one word (``--password="$(corsia item NAME)"``, ``VAR="$(corsia item NAME)"``); any
@@ -57,7 +57,7 @@ _LEADING = frozenset({"(", "{", "!", "if", "then", "else", "elif", "while", "unt
 _RUNNERS = frozenset({"builtin", "command"})
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=")
 
-_SHAPE = "saved_items must be an array of Settings › Keys item names"
+_SHAPE = "saved_items must be an array of Settings › Credentials item names"
 _TOO_MANY = f"saved_items lists at most {MAX_SAVED_ITEMS} items."
 _NOT_HOST = ("Saved items reach only host-access commands. Ask for host access with {name} in saved_items, "
              "then run this command with host: true.")

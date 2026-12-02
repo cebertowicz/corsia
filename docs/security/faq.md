@@ -43,7 +43,7 @@ On macOS: [Agent Safehouse](https://github.com/eugene1g/agent-safehouse), an ind
 See [Secrets](secrets.md).
 
 **10. A key is in a file in my project. What happens?**
-Any agent can read the file. The model usually sees `[REDACTED]` in place of a value the masker recognizes, but commands can use the real value and send it anywhere. Move keys CORSIA uses into **Settings → Keys**. See [Secrets](secrets.md#a-key-in-a-file-in-your-project).
+Any agent can read the file. The model usually sees `[REDACTED]` in place of a value the masker recognizes, but commands can use the real value and send it anywhere. Move keys CORSIA uses into **Settings → Credentials**. See [Secrets](secrets.md#a-key-in-a-file-in-your-project).
 
 **11. Can a model see a credential at all? What does masking cover and miss?**
 Yes, sometimes. Masking covers credential-named values, authorization headers, URL passwords, private key blocks and common key shapes. It misses values with no telling name or shape, transformed output, what you paste into chat, and files read by an isolated worker on Claude Code. See [Secrets](secrets.md#masking-what-a-model-sees).

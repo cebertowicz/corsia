@@ -86,7 +86,7 @@ class BuiltinKey:
     name: str
     label: str
     used_by: str
-    #: Whether Settings › Keys can run a live check of it.
+    #: Whether Settings › Credentials can run a live check of it.
     checkable: bool = False
 
 

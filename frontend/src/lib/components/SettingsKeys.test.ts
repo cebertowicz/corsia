@@ -123,7 +123,7 @@ async function submit(card: string) {
 	flushSync();
 }
 
-describe('Settings › Keys', () => {
+describe('Settings › Credentials', () => {
 	it('names unknown app reach without revealing project IDs', async () => {
 		entries = [{ ...maps, name: 'app-key', label: 'App key' }];
 		scopeChoices.app_keys['app-key'] = { id: 'app', name: 'Example app', state: 'working', revision: 1,

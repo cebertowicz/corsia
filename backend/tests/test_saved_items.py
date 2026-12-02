@@ -1,4 +1,4 @@
-"""Saved items: which Settings › Keys entries an agent may ask to have filled, and their approvals.
+"""Saved items: which Settings › Credentials entries an agent may ask to have filled, and their approvals.
 
 An item is approved through the saved-login approvals (infra.saved_login_fills): the same store, decisions,
 durations and ends. These check what is the item's own: which entries are items, the site its request
@@ -112,7 +112,7 @@ def test_an_item_request_is_refused_off_https_unset_or_for_ever(world):
         saved_item_fills.request_item_fill(THREAD, "member-number", "http://portal.example.org")
     with pytest.raises(FillApprovalError) as unset:
         saved_item_fills.request_item_fill(THREAD, "github-webhook", SITE)
-    assert "Settings › Keys" in str(unset.value)
+    assert "Settings › Credentials" in str(unset.value)
     for asked in ("until_revoked", 0, "600", 10**9, True):
         with pytest.raises(FillDurationError):
             saved_item_fills.request_item_fill(THREAD, "member-number", SITE, requested_seconds=asked)

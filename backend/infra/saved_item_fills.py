@@ -29,7 +29,7 @@ from infra.saved_fill_identity import FillApprovalError, duration, own_thread
 from infra.saved_login_fills import ITEM
 
 _NOT_SECURE = "A saved item is filled only on a site whose address starts with https://."
-_UNSET = 'The saved item "{label}" has no value yet. The person sets it in Settings › Keys.'
+_UNSET = 'The saved item "{label}" has no value yet. The person sets it in Settings › Credentials.'
 
 
 def _same(name: str):

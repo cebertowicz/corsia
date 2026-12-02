@@ -2,9 +2,9 @@
 
 A script names each saved item it uses (``automation_schedule``'s ``saved_items``):
 
-- ``{"name": <Settings › Keys entry>, "place": <host>}``: CORSIA sends the value for the script, only to that host
+- ``{"name": <Settings › Credentials entry>, "place": <host>}``: CORSIA sends the value for the script, only to that host
   (``automation.script_item_proxy``);
-- ``{"name": <Settings › Keys entry>, "given": true}``: the script holds the value (``automation.script_item_given``);
+- ``{"name": <Settings › Credentials entry>, "given": true}``: the script holds the value (``automation.script_item_given``);
 - ``{"login": <saved login id>}``: a saved login's password, sent only to the host of the site it was saved for.
 
 The declared list is in the application the reviewer reads and the person approves, so it is inside
@@ -25,9 +25,9 @@ from infra import saved_fill_identity, saved_item_fills, saved_logins
 from infra.key_store_values import KeyStoreError
 from infra.saved_fill_identity import FillApprovalError
 
-_SHAPE = ('saved_items is a list of {"name": <Keys item>, "place": <host>}, {"name": <Keys item>, "given": true} '
+_SHAPE = ('saved_items is a list of {"name": <Settings › Credentials item>, "place": <host>}, {"name": <Settings › Credentials item>, "given": true} '
           'or {"login": <saved login id>} entries.')
-_ONE_PLACE = ('Give the Keys item "{name}" either a place (the one host CORSIA sends it to) or "given": true, '
+_ONE_PLACE = ('Give the saved item "{name}" either a place (the one host CORSIA sends it to) or "given": true, '
               "not both.")
 _PLACE = ("place is a host name such as api.github.com: lowercase, with no scheme, port, path, IP address or "
           "trailing dot, and not localhost.")
@@ -45,7 +45,7 @@ class ItemsUnavailable(Exception):
 
 @dataclass(frozen=True)
 class ItemUse:
-    """One approved use: a Keys item (``name``) or a saved login (``login``), and its place, or None when given."""
+    """One approved use: a saved item (``name``) or a saved login (``login``), and its place, or None when given."""
 
     name: str | None
     login: str | None
