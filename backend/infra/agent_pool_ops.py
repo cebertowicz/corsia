@@ -1,4 +1,6 @@
-"""Read-only agent tool operations a pool worker runs on the parent's resolved target.
+"""Read-only server operations a pool worker runs on the parent's resolved target.
+
+These include agent tool bodies and warm fork-boundary projection.
 
 Each returns a dict answer. ``{"declined": ...}`` is an expected case the
 server's own path decides (it reproduces the same refusal there); an unexpected

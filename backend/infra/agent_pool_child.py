@@ -20,7 +20,7 @@ def _search(payload):
 
 
 def _tool(operation):
-    # Read-only agent tool bodies (infra.agent_pool_ops); each answers in one frame.
+    # Read-only server operations (infra.agent_pool_ops); each answers in one frame.
     def run(payload):
         from infra.agent_pool_ops import run as run_tool
 
