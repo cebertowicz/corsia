@@ -60,6 +60,49 @@ async def test_navigation_does_not_block_input_and_its_result_is_delivered(monke
 
 
 @pytest.mark.asyncio
+async def test_relay_delivers_next_input_after_unacknowledged_key(monkeypatch):
+    from host_access import browser_cdp, browser_pane
+
+    sent = []
+    delivered = asyncio.Event()
+    class Socket:
+        async def send(self, message):
+            sent.append(json.loads(message))
+            if len(sent) == 2:
+                delivered.set()
+        async def recv(self):
+            if len(sent) == 1:
+                await asyncio.Event().wait()
+            return json.dumps({'id': 1, 'result': {}})
+        async def close(self):
+            pass
+    async def connect(*_args, **_kwargs):
+        return Socket()
+    async def endpoint(*_args):
+        return 'ws://page'
+    async def follow(*_args):
+        await asyncio.Event().wait()
+    monkeypatch.setattr(browser_stream, '_follow_page', follow)
+    monkeypatch.setattr(browser_cdp.websockets, 'connect', connect)
+    monkeypatch.setattr(browser_cdp, 'BROWSER_CALL_TIMEOUT', 0.02)
+    monkeypatch.setattr(browser_pane, '_page_endpoint', endpoint)
+    class Pane(FakePane):
+        async def receive_text(self):
+            if self.messages:
+                return self.messages.pop(0)
+            await delivered.wait()
+            raise WebSocketDisconnect()
+    def key(key):
+        return json.dumps({'type': 'input_keyboard', 'eventType': 'keyUp', 'key': key,
+                           'code': 'KeyA', 'keyCode': 65, 'modifiers': 0})
+    pane = Pane([key('a'), key('b')])
+    with pytest.raises(WebSocketDisconnect):
+        await asyncio.wait_for(browser_stream._relay(pane, 'thread', 'user'), 1)
+    assert [message['params']['key'] for message in sent] == ['a', 'b']
+    assert not any(json.loads(item).get('type') == 'pane_error' for item in pane.text)
+
+
+@pytest.mark.asyncio
 async def test_refused_pane_fit_is_sent_to_the_connected_pane(monkeypatch):
     from host_access.browser_session_state import BrowserSessionError
     delivered = asyncio.Event()

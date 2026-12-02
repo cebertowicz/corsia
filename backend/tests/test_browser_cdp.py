@@ -400,3 +400,45 @@ async def test_dispatch_key_event_preserves_meta_modifier_and_text(monkeypatch):
         ("Input.dispatchKeyEvent", {"type": "keyDown", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "modifiers": 4, "commands": ["selectAll"]}),
         ("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "modifiers": 0, "text": "\r"}),
     ]
+
+
+@pytest.mark.asyncio
+async def test_input_dispatch_acknowledgements_preserve_events_and_close_socket(monkeypatch):
+    sent, closed = [], []
+
+    class Socket:
+        async def send(self, message): sent.append(json.loads(message))
+        async def recv(self): return json.dumps({"id": 1, "result": {}})
+        async def close(self): closed.append(True)
+
+    async def connect(*_args, **_kwargs): return Socket()
+    monkeypatch.setattr(browser_cdp.websockets, "connect", connect)
+    await browser_cdp.dispatch_key_event("ws://page", {
+        "eventType": "keyDown", "key": "a", "code": "KeyA", "keyCode": 65, "text": "a", "modifiers": 0})
+    await browser_cdp.dispatch_mouse_event("ws://page", {"eventType": "mousePressed", "x": 10, "y": 20, "button": "left"})
+    assert sent[0]["method"] == "Input.dispatchKeyEvent"
+    assert sent[0]["params"] == {"type": "keyDown", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65,
+                                 "modifiers": 0, "text": "a"}
+    assert sent[1]["method"] == "Input.dispatchMouseEvent"
+    assert sent[1]["params"] == {"type": "mousePressed", "x": 10, "y": 20, "button": "left", "buttons": 1}
+    assert closed == [True, True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_type", ["keyUp", "keyDown"])
+async def test_unacked_key_returns_and_log_excludes_input_values(monkeypatch, caplog, event_type):
+    closed = []
+    class Socket:
+        async def send(self, _message): pass
+        async def recv(self): await asyncio.Event().wait()
+        async def close(self): closed.append(True)
+    async def connect(*_args, **_kwargs): return Socket()
+    monkeypatch.setattr(browser_cdp.websockets, "connect", connect)
+    monkeypatch.setattr(browser_cdp, "BROWSER_CALL_TIMEOUT", 0.02)
+    caplog.set_level(logging.INFO, logger=browser_cdp.__name__)
+    await asyncio.wait_for(browser_cdp.dispatch_key_event("ws://page", {
+        "eventType": event_type, "key": "secret-key-value", "code": "KeyA", "keyCode": 65,
+        "text": "secret-text-value", "modifiers": 0}), 0.5)
+    assert closed == [True]
+    assert "Input.dispatchKeyEvent" in caplog.text and event_type in caplog.text
+    assert "secret-key-value" not in caplog.text and "secret-text-value" not in caplog.text

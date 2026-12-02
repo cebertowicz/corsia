@@ -36,10 +36,7 @@ PAGE_PROBE_MAX_MESSAGE = 400 * 160_000
 
 @dataclass(frozen=True)
 class PasswordProbe:
-    """The guarded page visit and visible/present password-node identities, never values or text.
-
-    ``target`` is the page target probed, so a probe of another tab never settles the step open on this one.
-    """
+    """Guarded visit and password-node identities, never values; target keeps another tab's probe from settling this one."""
 
     visit: str
     host: str
@@ -120,13 +117,10 @@ class CdpClient:
 
 
 async def page_password_probe(endpoint: str, known: Mapping[str, frozenset[int]]) -> PasswordProbe:
-    """Find visible password inputs on the page target, preserving this visit's reveal-toggle nodes (AR3).
+    """Find visible password inputs and preserve this visit's reveal-toggle nodes (AR3).
 
-    ``known`` maps each guarded visit to its password nodes; only those of the page's own visit apply.
-
-    It covers the top document, in-process (same-origin) frames, open and closed shadow roots, and every
-    out-of-process (cross-origin) frame (browser_cdp_frames keys their nodes), and transfers only the matching
-    nodes, never the whole DOM. A field in a frame is visible only while each frame element above it is.
+    Only this visit's ``known`` nodes apply. Covers the top document, in- and out-of-process frames and open and
+    closed shadow roots; transfers matching nodes, never the whole DOM. A frame's ancestors must also be visible.
     """
     async with CdpClient(endpoint, max_size=PAGE_PROBE_MAX_MESSAGE) as cdp:
         frame = await cdp.call("Page.getFrameTree")
@@ -242,6 +236,15 @@ async def watch_page_metadata(endpoint: str, report: Callable[[dict], Awaitable[
                 await _report_page_metadata(cdp, report)
 
 
+async def input_call(cdp: CdpClient, method: str, **params: object) -> None:
+    """Wait for an input acknowledgement without holding the pane indefinitely."""
+    try:
+        async with asyncio.timeout(BROWSER_CALL_TIMEOUT):
+            await cdp.call(method, **params)
+    except TimeoutError:
+        log.info("input acknowledgement timed out: %s %s", method, params["type"])
+
+
 async def dispatch_mouse_event(endpoint: str, event: dict) -> None:
     """Send one pane pointer or wheel event through the same CDP target as keys."""
     event_type = event.get("eventType")
@@ -273,7 +276,7 @@ async def dispatch_mouse_event(endpoint: str, event: dict) -> None:
                 raise BrowserSessionError("This page couldn't receive pointer input")
             params["clickCount"] = click_count
     async with CdpClient(endpoint) as cdp:
-        await cdp.call("Input.dispatchMouseEvent", **params)
+        await input_call(cdp, "Input.dispatchMouseEvent", **params)
 
 
 async def dispatch_key_event(endpoint: str, event: dict) -> None:
@@ -303,7 +306,7 @@ async def dispatch_key_event(endpoint: str, event: dict) -> None:
     if event_type == "keyDown" and key.lower() == "a" and modifiers & 6:
         params["commands"] = ["selectAll"]
     async with CdpClient(endpoint) as cdp:
-        await cdp.call("Input.dispatchKeyEvent", **params)
+        await input_call(cdp, "Input.dispatchKeyEvent", **params)
 
 
 async def _report_page_metadata(cdp: CdpClient, report: Callable[[dict], Awaitable[None]], url: object = None) -> None:

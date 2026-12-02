@@ -398,15 +398,7 @@ class DiagnosticPerson(DiagnosticPersonBase):
             await super()._send(kind, event)
             return
         await browser_pane.before_person_input(self.thread_id, kind, event, "pane")
-        record_step(f"Enter {event['eventType']}: connecting")
-        params = {"type": event["eventType"], "key": event["key"], "code": event["code"],
-                  "windowsVirtualKeyCode": event["keyCode"], "modifiers": event["modifiers"]}
-        if event["eventType"] == "keyDown" and event.get("text"):
-            params["text"] = event["text"]
-        async with browser_cdp.CdpClient(self.endpoint) as cdp:
-            record_step(f"Enter {event['eventType']}: connected")
-            await cdp.call("Input.dispatchKeyEvent", **params)
-            record_step(f"Enter {event['eventType']}: dispatch returned")
+        await browser_pane.key_event(self.thread_id, event, "pane")
 
 
 # Temporary submit-hang diagnostics; remove before merge.
@@ -450,23 +442,22 @@ async def stall_evidence(endpoint, origin, attempts, evidence, iteration):
 
 
 # Temporary submit-hang diagnostics; remove before merge.
-async def submit_hang_loop(top, origin, password, attempts, evidence, monkeypatch, started):
+async def submit_hang_loop(top, origin, password, attempts, evidence, monkeypatch, caplog):
     from uuid import uuid4
     from host_access import browser_control
     from host_access.browser_sessions import BrowserSessionOwner
     from host_access.processes import PROCESS_OWNER
     from tests.test_browser_frame_password_real import _until
     from tests.test_browser_login_capture_e2e import _open_sign_in
-    from tests.test_browser_login_frames_real import _ready
+    from tests.test_browser_login_frames_real import _frame_eval, _ready
 
     from auth_fixtures import OWNER_USER
     from infra.database import get_db
 
     stalls = {"keyDown": 0, "keyUp": 0}
+    ack_hits = 0
     for i in range(1, 41):
-        if time.monotonic() - started >= 120:
-            record_step(f"loop stopped at {i} by time budget")
-            break
+        log_start = len(caplog.records)
         record_step(f"iteration {i}/40")
         thread = f"diagnostic-person-{uuid4().hex}"
         db = get_db()
@@ -491,6 +482,9 @@ async def submit_hang_loop(top, origin, password, attempts, evidence, monkeypatc
             await bounded("diagnostic type username", person.type(USERNAME))
             await bounded("diagnostic focus password", person_click_frame(person, endpoint, origin, "#pw"))
             await bounded("diagnostic type password", person.type(password))
+            username_ok = await bounded("diagnostic username value", _frame_eval(endpoint, origin, "document.querySelector('#user').value")) == USERNAME
+            password_ok = await bounded("diagnostic password value", _frame_eval(endpoint, origin, "document.querySelector('#pw').value")) == password
+            assert username_ok and password_ok, "diagnostic field values differ"
             for event_type in ("keyDown", "keyUp"):
                 event = {"eventType": event_type, "key": "Enter", "code": "Enter", "keyCode": 13,
                          "text": "\r" if event_type == "keyDown" else "", "modifiers": 0}
@@ -507,7 +501,12 @@ async def submit_hang_loop(top, origin, password, attempts, evidence, monkeypatc
 
                 await bounded("diagnostic sign-in submission", _until(submitted))
                 assert attempts[-1], "diagnostic sign-in rejected"
+                await bounded("diagnostic sign-in result", _until(lambda: frame_signed_in(endpoint, origin)))
         finally:
+            for record in caplog.records[log_start:]:
+                if record.name == browser_cdp.__name__ and record.msg == "input acknowledgement timed out: %s %s":
+                    ack_hits += 1
+                    record_step(f"ack bound hit: {record.args[1]}")
             browser_control.pane_disconnected(thread, "pane")
             try:
                 await bounded("diagnostic browser shutdown", owner.shutdown())
@@ -517,6 +516,7 @@ async def submit_hang_loop(top, origin, password, attempts, evidence, monkeypatc
                 record_step("diagnostic cleanup timed out after stall")
         if any(stalls.values()):
             break
+    record_step(f"ack bound hits: {ack_hits}/40")
     count = sum(stalls.values())
     line = f"stalls: {count}/40, keyDown {stalls['keyDown']}, keyUp {stalls['keyUp']}"
     record_step(line)
@@ -639,9 +639,6 @@ async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch
     import logging
     from uuid import uuid4
 
-    # Temporary submit-hang diagnostics; remove before merge.
-    diagnostic_started = time.monotonic()
-
     import httpx
     from fastapi import FastAPI
     from api import host_access as host_api, saved_logins as login_api
@@ -690,7 +687,7 @@ async def test_saved_login_cross_site_journey(isolated_db, tmp_path, monkeypatch
         with https_site(tmp_path, password) as (top, origin, cert, attempts):
             trust_for_browser(home, cert)
             # Temporary submit-hang diagnostics; remove before merge.
-            await submit_hang_loop(top, origin, password, attempts, evidence, monkeypatch, diagnostic_started)
+            await submit_hang_loop(top, origin, password, attempts, evidence, monkeypatch, caplog)
             monkeypatch.setattr(PROCESS_OWNER, "browser_sessions", lambda: owner)
             monkeypatch.setattr(PROCESS_OWNER, "run_browser", owner.run)
             attempts.clear()
