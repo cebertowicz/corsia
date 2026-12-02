@@ -45,7 +45,8 @@ _reconcile_in_flight: set[str] = set()
 # Threads whose in-flight pass was triggered again before it finished.
 _reconcile_rerun_requested: set[str] = set()
 
-# The interval's basis is the project owner's decision recorded in the PR body.
+# A limit on work, shipped as a default while the project owner's decision on it
+# is open; the PR body records the basis.
 # Leave dates display days; stale newest times can only make them earlier, and
 # cleanup rechecks live before removal. Bound full walks to once per ten minutes.
 KEEP_REFRESH_INTERVAL_SECONDS = 10 * 60
