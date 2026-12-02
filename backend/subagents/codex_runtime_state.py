@@ -199,6 +199,8 @@ async def drain_detached_drives() -> None:
     loop = asyncio.get_running_loop()
     while drives := [task for task in _DETACHED_DRIVES if task.get_loop() is loop]:
         await asyncio.gather(*drives)
+        # A completed gather can return without yielding; let done callbacks run.
+        await asyncio.sleep(0)
 
 
 async def _release_live_writer_holds(thread_id: str) -> None:

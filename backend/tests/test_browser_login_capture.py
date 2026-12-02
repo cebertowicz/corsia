@@ -168,6 +168,7 @@ def _clean_capture_state():
 async def drain_capture() -> None:
     while capture._tasks:
         await asyncio.gather(*list(capture._tasks))
+        await asyncio.sleep(0)  # allow task-removal callbacks to run
 
 
 async def settled_submit(thread_id: str, session_key: str, endpoint: str) -> None:
