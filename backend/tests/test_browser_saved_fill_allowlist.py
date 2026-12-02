@@ -43,7 +43,7 @@ def _no_saved_values(monkeypatch):
 
 def _page(visit: str):
     async def probe(*_args):
-        return PasswordProbe(visit, "example.com", frozenset(), "target-1", present_nodes=frozenset())
+        return PasswordProbe(visit, "example.com", frozenset(), "target-1", present_nodes=frozenset(), shown_nodes=frozenset())
 
     return probe
 

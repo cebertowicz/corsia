@@ -19,6 +19,7 @@ from host_access import browser_login_capture as capture, browser_pane, browser_
 from host_access import browser_page_watch as page_watch, browser_step_lifecycle as lifecycle
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_cli import CommandResult
+from host_access.browser_shown import SHOWN
 from host_access.browser_control import PageAccess
 from infra import saved_login_offers
 from tests.test_browser_pane import FakePane, screencast  # noqa: F401 - autouse fixture: no real page screencast
@@ -146,6 +147,10 @@ class FakeCdp:
             return {"object": {"objectId": f"{params['backendNodeId']}:{params['executionContextId']}"}}
         if method == "Runtime.callFunctionOn":
             node, context = (int(part) for part in params["objectId"].split(":"))
+            if node in page.hidden or node not in page.fields:
+                # The read's own shown test (browser_shown) answers for a field the person can't see.
+                assert SHOWN in params["functionDeclaration"]
+                return {"result": {"value": ["", ""]}}
             frame, typed, username = page.fields[node]
             return {"result": {"value": [typed, username] if frame == self.contexts[context] else None}}
         if method == "Runtime.evaluate":
@@ -198,7 +203,7 @@ def open_step(monkeypatch, nodes=frozenset({7}), visit="doc-1") -> browser_steps
 
 
 def probe(visit="doc-2", host="accounts.example.com", visible=frozenset()) -> PasswordProbe:
-    return PasswordProbe(visit, host, visible, "ws://page", present_nodes=visible)
+    return PasswordProbe(visit, host, visible, "ws://page", present_nodes=visible, shown_nodes=visible)
 
 
 # Rule 1 -----------------------------------------------------------------------------------------------------
@@ -226,7 +231,7 @@ async def test_rule1_the_pane_reads_the_submit_before_the_page_receives_it(monke
     async def endpoint(*_args):
         return "ws://page"
 
-    async def submit(thread_id, session_key, page_endpoint):
+    async def submit(thread_id, session_key, page_endpoint, _open_step):
         order.append(("capture", thread_id, session_key, page_endpoint))
 
     def deliver(name):
@@ -366,7 +371,7 @@ async def test_rule2_reads_only_the_steps_visible_in_process_fields(monkeypatch,
     open_step(monkeypatch, nodes=nodes)
     await settled_submit(THREAD, KEY, "ws://page")
     assert holder.calls == []
-    if case in {"out_of_process", "hidden"}:
+    if case == "out_of_process":
         assert "Runtime.callFunctionOn" not in [method for method, _params in page.calls]
 
 

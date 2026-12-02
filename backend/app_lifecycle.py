@@ -14,7 +14,7 @@ from app_shutdown_refreshes import shutdown_refresh_owners
 from app_startup_runtime import (
     _start_runtime_services, _startup_harness_discovery as _startup_harness_discovery,
     _startup_cloud_discovery as _startup_cloud_discovery,
-    configure_sqlite_fetch_switch_interval, resume_local_setup, stop_runtime_logs,
+    configure_sqlite_fetch_switch_interval, log_darwin_resource_policy, resume_local_setup, stop_runtime_logs,
 )
 from app_shutdown_native import remaining_native_owners, shutdown_native_turns
 import infra.app_loop as app_loop
@@ -74,6 +74,7 @@ async def _begin_startup(app: FastAPI, logger) -> None:
     """
     await asyncio.to_thread(start_corsia_logs)
     try:
+        log_darwin_resource_policy(logger)
         configure_sqlite_fetch_switch_interval()
         with startup_progress.publishing():
             await app_startup_init.initialize_startup_off_loop(logger)

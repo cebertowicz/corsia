@@ -165,7 +165,7 @@ def test_pending_public_notice_keeps_history_and_fixed_chip_without_readiness_wa
     pending = wakes(db)[-1]
     assert len(wakes(db)) == before + 1
     assert json.loads(pending['metadata'])['summary'] == 'Delegated worker is waiting to resume'
-    assert 'Its account is ready; the input is waiting for its claim to resume.' in pending['content']
+    assert 'Its account is signed in; the input is waiting for its claim to resume.' in pending['content']
     assert 'it is signed out' not in pending['content']
     assert 'No recovery deadline is promised.' in pending['content']
     assert dict(db.execute('SELECT * FROM messages WHERE id=?', (original['id'],)).fetchone()) == original
@@ -455,7 +455,7 @@ def test_both_real_status_consumers_show_live_pending_separate_from_history(held
     count = len(wakes(db))
     before = tuple(db.iterdump())
     for result in (read_status(db, plan, 'worker', node.id), read_status(db, parent_plan, 'parent', step.id)):
-        assert 'Its account is ready; the input is waiting for its claim to resume.' in str(result)
+        assert "Its account is signed in; the input is waiting for its claim to resume." in str(result)
         assert 'it is signed out' not in str(result)
     assert tuple(db.iterdump()) == before
     assert len(wakes(db)) == count
@@ -626,7 +626,7 @@ def test_each_consumer_owns_consistent_kind_and_readiness_snapshot(held_worker, 
             db.commit()
             nodes = [(service._node_row(db, step.id), service._plan_row(db, parent_plan.id))]
             facts = wait_causes.delegation_causes(nodes, db=observed)
-            assert 'Its account is ready; the input is waiting for its claim to resume.' in facts[step.id][0]['reason']
+            assert "Its account is signed in; the input is waiting for its claim to resume." in facts[step.id][0]['reason']
         assert observed.fired
         assert not db.in_transaction
         from connections import read_account_readiness

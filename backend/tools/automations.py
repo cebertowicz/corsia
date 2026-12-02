@@ -52,8 +52,8 @@ _SAVED_ITEMS = {
     "type": "array",
     "description": (
         "script kind, with authenticated=true: the saved items the script uses. "
-        "{\"name\": <Settings › Keys item>, \"place\": <host>}: CORSIA sends it, only to "
-        "https://<host>; {\"name\": <Keys item>, \"given\": true}: the script reads it with "
+        "{\"name\": <Settings › Credentials item>, \"place\": <host>}: CORSIA sends it, only to "
+        "https://<host>; {\"name\": <Settings › Credentials item>, \"given\": true}: the script reads it with "
         "corsia item; {\"login\": <saved login id>}: its password, sent only to the login's "
         "own site. Changing the list means registering the script again."
     ),

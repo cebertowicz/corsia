@@ -56,7 +56,7 @@ def _isolate_lifespan(monkeypatch) -> None:
             del foreground_only, reason
             return ()
 
-        async def terminate_lease(self, _lease_id: str, *, reason: str):
+        async def terminate_lease(self, _lease_id: str, *, reason: str, shutdown: bool = False):
             del reason
             return ()
 
@@ -406,7 +406,7 @@ async def test_host_access_recovery_completes_before_serving(monkeypatch):
     callbacks = []
 
     class _ProcessOwner(_ProcessOwnerTestContract):
-        async def terminate_lease(self, lease_id: str, *, reason: str):
+        async def terminate_lease(self, lease_id: str, *, reason: str, shutdown: bool = False):
             events.append(f"terminate:{lease_id}:{reason}")
             return ()
 
@@ -662,7 +662,7 @@ async def test_process_owner_shutdown_follows_all_turn_and_harness_quiescence(
         return None, None
 
     class _ProcessOwner(_ProcessOwnerTestContract):
-        async def terminate_lease(self, _lease_id: str, *, reason: str):
+        async def terminate_lease(self, _lease_id: str, *, reason: str, shutdown: bool = False):
             del reason
             return ()
 
@@ -759,7 +759,7 @@ async def test_process_owner_residue_blocks_product_and_storage(monkeypatch):
     events: list[str] = []
 
     class _ProcessOwner(_ProcessOwnerTestContract):
-        async def terminate_lease(self, _lease_id: str, *, reason: str):
+        async def terminate_lease(self, _lease_id: str, *, reason: str, shutdown: bool = False):
             del reason
             return ()
 

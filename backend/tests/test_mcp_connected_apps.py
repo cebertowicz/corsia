@@ -116,11 +116,11 @@ def test_agent_state_guidance_uses_the_persons_connected_apps_words():
         "connecting": "Wait for the connection attempt to finish.",
         "working": 'Load its tools with tools_load(server="GitHub").',
         "needs_token": (
-            "GitHub needs a key. Ask the person to open Settings › Keys, find the GitHub key card, and press Set. "
+            "GitHub needs a key. Ask the person to open Settings › Credentials, find the GitHub key card, and press Set. "
             "Please don't paste it here."
         ),
         "token_rejected": (
-            "GitHub didn't accept its key. Ask the person to open Settings › Keys, find the GitHub key card, "
+            "GitHub didn't accept its key. Ask the person to open Settings › Credentials, find the GitHub key card, "
             "and press Replace."
         ),
         "disconnected": "GitHub lost its connection. Open GitHub in Research's Connected apps and press Reconnect.",

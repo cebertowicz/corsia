@@ -1,4 +1,4 @@
-"""The shape of a Settings › Keys entry's short name, apart from the store so pure modules can use it."""
+"""The shape of a Settings › Credentials entry's short name, apart from the store so pure modules can use it."""
 
 from __future__ import annotations
 

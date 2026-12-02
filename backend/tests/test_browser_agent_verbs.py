@@ -148,7 +148,7 @@ async def test_history_after_a_held_page_loads_the_page_fresh(saved, monkeypatch
     visible = frozenset({7}) if held == "visible_password" else frozenset()
 
     async def probe(endpoint, _known):
-        return browser_cdp.PasswordProbe("visit", "bank.test", visible, endpoint, present_nodes=visible)
+        return browser_cdp.PasswordProbe("visit", "bank.test", visible, endpoint, present_nodes=visible, shown_nodes=visible)
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
     # The open step would refuse the command first, so only the guard decision is set up for it.
@@ -402,7 +402,7 @@ async def test_a_failed_check_after_history_fails_closed(saved, monkeypatch):
         calls["count"] += 1
         if calls["count"] > 1:  # the guard's own probe passes; the one after the history move fails
             raise RuntimeError("target gone")
-        return browser_cdp.PasswordProbe("visit", "bank.test", frozenset(), endpoint, present_nodes=frozenset())
+        return browser_cdp.PasswordProbe("visit", "bank.test", frozenset(), endpoint, present_nodes=frozenset(), shown_nodes=frozenset())
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
     with pytest.raises(BrowserSessionError, match="couldn't be checked"):
@@ -514,7 +514,7 @@ async def test_a_close_that_fails_after_a_failed_blank_is_recorded_and_blocks_th
             raise BrowserSessionError("browser is gone")
         return await real(runtime, args, **kwargs)
 
-    async def end_session(*_args):
+    async def end_session(*_args, **_kwargs):
         # Fails inside the real close, so the close's own failure recording is what's under test.
         raise BrowserSessionCleanupError("browser client settlement is unresolved")
 

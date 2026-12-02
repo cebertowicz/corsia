@@ -52,7 +52,7 @@ describe('selected child account details', () => {
 	it.each([
 		['signed out', `${held} Its account is not ready: it is signed out. Sign in to the permitted account through the account controls.`],
 		['unread', `${held} Its account readiness could not be read. Inspect the held work before taking action.`],
-		['claim pending', `${held} Its account is ready; the input is waiting for its claim to resume.`],
+		['claim pending', `${held} Its account is signed in; the input is waiting for its claim to resume.`],
 	])('renders the full %s advisory reason when the execution reason is absent', (_state, reason) => {
 		const status = render(selectedChild(reason));
 		expect(status.querySelector('.word')?.textContent).toBe('Waiting');

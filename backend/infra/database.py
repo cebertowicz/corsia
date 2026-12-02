@@ -39,8 +39,8 @@ CONNECTION_BUSY_TIMEOUT_SECONDS = CONNECTION_BUSY_TIMEOUT_MS / 1000
 # that settles it (24 h of production with zero in-process lock refusals), and no later than
 # 2026-12-14.
 # (2) Slow write holds stall every other writer on the file. The slow-hold warning names the
-# holding callers (hold_callers), inclusive digest/status timings and process CPU/page-ins (db_hold_spans);
-# status can be nested in digest. Delete them together once production logs show no hold over
+# holding callers (hold_callers), inclusive digest/status/commit and turn-end effect timings and process
+# CPU, page-ins and block I/O (db_hold_spans); status can be nested in digest. Delete them together once production logs show no hold over
 # WRITE_TRANSACTION_SLOW_SECONDS for 7 consecutive days, and no later than 2026-12-14.
 # Keeping either diagnostic past its date needs a reviewed change that says why and sets a new one.
 WRITE_TRANSACTION_SLOW_SECONDS = 1.0
@@ -242,7 +242,8 @@ def write_transaction(
             started_at = time.monotonic()
             with startup_progress.database_writes(connection):
                 yield connection
-                connection.commit()
+                with db_hold_spans.span("commit"):
+                    connection.commit()
             committed = write_effects.take(connection)
         except BaseException:
             write_effects.abort(connection)

@@ -156,7 +156,7 @@ def withhold_references(copied: dict[str, Any]) -> None:
 
     The tool resolves ``${VAR}`` from its own ``.env``, which is never read, so storing the
     placeholder as the credential would send a literal ``${VAR}``. The name goes on the same
-    reference lists the Codex import uses, and the person sets the value in Settings > Keys.
+    reference lists the Codex import uses, and the person sets the value in Settings > Credentials.
     An ``Authorization: Bearer ${VAR}`` keeps its known scheme, as a literal one does on import.
     """
     for field, listed, token in (("env", "secret_env", False), ("headers", "secret_headers", True)):
