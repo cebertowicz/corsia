@@ -81,6 +81,11 @@ _PINNED_BODIES = {
         if columns:
             conn.execute(SAVED_ITEMS_TRIGGER_DDL)
     ''',
+    215: '''
+    def step(conn):
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='artifact_identities'").fetchone():
+            conn.execute(EXTERNAL_ID_INDEX_SQL.strip().rstrip(';'))
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
@@ -226,6 +231,11 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
     # definition. Pin the whole executable body and the SQL constants it names.
     for version, expected in _PINNED_BODIES.items():
         assert _body_ast(inspect.getsource(MIGRATIONS[version])) == _body_ast(expected)
+    from infra.artifact_identity_schema import EXTERNAL_ID_INDEX_SQL
+    assert ' '.join(EXTERNAL_ID_INDEX_SQL.split()) == (
+        'CREATE INDEX IF NOT EXISTS idx_artifact_identities_external_id '
+        'ON artifact_identities(external_id);'
+    )
     from infra.activity_draft_ack_schema import ACTIVITY_DRAFT_ACK_SCHEMA_SQL
     from infra.migration_212_to_213_saved_item_fill_audit import ITEM_COLUMN_DDL
     from infra.migration_213_to_214_script_item_audit import SCRIPT_COLUMN_DDL
@@ -266,7 +276,7 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
         db.executescript("""
             CREATE TABLE plans (id TEXT);
             CREATE TABLE plan_nodes (plan_id TEXT, assignee TEXT, kind TEXT, state TEXT, archived_at TEXT);
-            CREATE TABLE artifact_identities (metadata TEXT, state TEXT);
+            CREATE TABLE artifact_identities (metadata TEXT, state TEXT, external_id TEXT);
             CREATE TABLE action_drafts (id TEXT PRIMARY KEY);
             CREATE TABLE saved_login_fill_audit (login_id TEXT NOT NULL);
             CREATE TABLE host_access_leases (id TEXT PRIMARY KEY);

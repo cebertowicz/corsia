@@ -77,7 +77,7 @@ def _account_rows(columns: str, *, provider: str | None, include_removed: bool, 
 @fact_memo.memoized_reader
 def list_account_selection_facts(provider: str, *, db) -> list[dict[str, Any]]:
     """Read non-private account facts in the canonical provider selection order."""
-    return [dict(row) for row in _account_rows("a.id,a.state,a.is_default,c.provider",
+    return [dict(row) for row in _account_rows("a.id,a.state,a.is_default,a.created_at,c.provider",
                                                provider=provider, include_removed=False, db=db)]
 
 

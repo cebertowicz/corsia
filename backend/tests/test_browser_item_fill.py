@@ -265,7 +265,7 @@ async def test_clearing_the_entry_ends_the_grant_so_the_next_fill_asks_again(wor
     _grant()
     key_store.clear_value(NAME)
     text = await item_fill.fill_saved_item(THREAD, NAME, "@e5")
-    assert "has no value yet" in text and "Settings › Keys" in text
+    assert "has no value yet" in text and "Settings › Credentials" in text
     assert "fill" not in world.steps and fills.listed(PERSON) == []
 
 

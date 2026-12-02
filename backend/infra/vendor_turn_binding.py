@@ -42,16 +42,16 @@ def admitted_model_state(thread_id: str, state, *, db, movable: bool = False) ->
     return int(state["execution_epoch"]), model, passed
 
 
-def selected_account_id(thread_id: str, provider: str, *, db) -> str | None:
+def selected_account_id(thread_id: str, provider: str, *, model: str | None = None, db) -> str | None:
     """Use the shared project-aware selection owner in the Turn transaction."""
     from connections.account_policy import select_account
 
-    return select_account(thread_id, provider, wake=False, db=db)
+    return select_account(thread_id, provider, wake=False, model=model, db=db)
 
 
 def turn_account_id(thread_id: str, model: str, *, db) -> str | None:
     provider = model_vendor(model, db=db)
-    return selected_account_id(thread_id, provider, db=db) if provider else None
+    return selected_account_id(thread_id, provider, model=model, db=db) if provider else None
 
 
 def fork_account_id(thread_id: str, writer_harness: str, *, db=None) -> str | None:

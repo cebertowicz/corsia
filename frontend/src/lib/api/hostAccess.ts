@@ -142,7 +142,7 @@ export interface HostAccessFill {
 	 * domain; null only when the site has no host.
 	 */
 	domain: string | null;
-	/** What is filled: a saved login, or a saved item (a Settings › Keys entry). The panel reads only this. */
+	/** What is filled: a saved login, or a saved item (a Settings › Credentials entry). The panel reads only this. */
 	fill_kind: 'login' | 'item';
 	/** The saved login's username; empty for a saved item. */
 	username: string;

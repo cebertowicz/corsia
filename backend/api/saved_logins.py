@@ -118,7 +118,7 @@ async def delete_saved_login(
 ) -> dict:
     """Delete one saved login and its password, ending every request and grant to fill it; 404 when there is none.
 
-    Needs the account password in the body, checked as Settings › Keys checks it
+    Needs the account password in the body, checked as Settings › Credentials checks it
     (``api.key_write_guard``): an agent driving a browser that holds the person's
     session cannot remove a login with the session alone.
     """

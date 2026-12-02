@@ -12,7 +12,7 @@ from infra.schema import SCHEMA_VERSION
 
 
 def test_fresh_schema_is_current_version():
-    assert SCHEMA_VERSION == 215
+    assert SCHEMA_VERSION == 216
 
 
 def _seed_v31(path) -> None:

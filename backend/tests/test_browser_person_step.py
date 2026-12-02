@@ -29,14 +29,14 @@ class Page:
     """The one shared page that both the agent and the pane probe; a test moves it between visits."""
 
     def __init__(self):
-        self.now = PasswordProbe("visit-one", "accounts.example.test", frozenset(), PAGE, present_nodes=frozenset())
+        self.now = PasswordProbe("visit-one", "accounts.example.test", frozenset(), PAGE, present_nodes=frozenset(), shown_nodes=frozenset())
         self.pane_probes = 0
         self.probed = asyncio.Event()
 
     def show(self, visit: str, nodes: frozenset[int] = frozenset(), target: str = PAGE,
              *, present: frozenset[int] | None = None) -> None:
         self.now = PasswordProbe(visit, "accounts.example.test", nodes, target,
-                                 present_nodes=nodes if present is None else present)
+                                 present_nodes=nodes if present is None else present, shown_nodes=nodes)
 
     async def agent_probe(self, _known):
         return self.now
@@ -426,7 +426,7 @@ async def test_a_password_hidden_between_probes_is_guarded_before_the_person_ste
     assert THREAD not in lifecycle._steps
     guard = browser_control._guarded_visits[THREAD]["visit-one"]
     assert guard.seen_nodes == frozenset({42})
-    assert set(vars(page.now)) == {"visit", "host", "target", "visible_nodes", "present_nodes"}
+    assert set(vars(page.now)) == {"visit", "host", "target", "visible_nodes", "present_nodes", "shown_nodes"}
     assert not any("value" in name or "text" in name for name in vars(guard))
     assert plan["events"] == ["person_step_opened"]
 

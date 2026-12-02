@@ -61,7 +61,7 @@ When the destination needs a new checkpoint, the pending switch can start one be
 
 ### Account rollover
 
-When an account reaches a usage limit, or a project's policy no longer permits it, a thread can move to another account if rollover is enabled. CORSIA checks the project's permitted account order; the destination must run the same model, be ready, and report usage as allowed. Unknown usage is not enough. An account explicitly named by a caller is not moved by project rollover. A move happens before the next queued input is claimed (`backend/connections/account_rollover.py`).
+When an account reaches a usage limit, or a project's policy no longer permits it, a thread can move to another account if rollover is enabled. CORSIA picks among the project's permitted accounts: the destination must run the same model, be ready, and report usage as allowed, and of those it takes the one with the fewest assigned threads (ties go to the oldest account). A new thread with no named account is placed the same way, whether or not rollover is on. Unknown usage is not enough. An account explicitly named by a caller is not moved by project rollover. A move happens before the next queued input is claimed (`backend/connections/account_rollover.py`).
 
 ## What can go wrong
 

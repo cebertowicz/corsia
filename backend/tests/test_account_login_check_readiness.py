@@ -97,8 +97,12 @@ async def test_an_account_this_build_never_checked_reads_ready_and_is_asked(clau
     entry = _catalog_entry(db, THREAD, subject)
     assert (entry["status"], entry["status_reason"], entry["selected"]) == ("ready", None, True)
 
-    _accept(db, "first-input")
-    refresh_account_holds(subject, db=db)
+    from infra.database import write_transaction
+    from infra.input_admission import accept_thread_input
+    accept_thread_input(THREAD, role='user', content='first-input', intent='apply_now',
+                        message_id='first-input', db=db)
+    with write_transaction(db, scope='test_refresh_account_holds'):
+        refresh_account_holds(subject, db=db)
     assert _row(db, "first-input")["delivery_error"] is None
     # The first read after the update asks it, and a process's first check is never throttled.
     assert ("claude-code", subject) in limited_accounts(db=db)

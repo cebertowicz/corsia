@@ -48,6 +48,14 @@ describe('acceptsSend', () => {
 		expect(acceptsSend(row())).toBe(true); // no runnable: the selected account is usage-limited
 	});
 
+	it('keeps a sole selected unavailable account unavailable to the chat', () => {
+		const only = { ...selected, status_reason: 'account_model_not_discovered' };
+		const model = row({ runs_on: [only], runnable: blocked('account_model_not_discovered') });
+		expect(accountTurn(model).status).toBe('unavailable');
+		expect(modelAvailability(model).status).toBe('unavailable');
+		expect(acceptsSend(model)).toBe(false);
+	});
+
 	it('refuses every other block', () => {
 		for (const reason of ['account_model_not_discovered', 'connection_unavailable', 'account_project_denied']) {
 			expect(acceptsSend(row({ runnable: blocked(reason) }))).toBe(false);

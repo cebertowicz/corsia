@@ -105,7 +105,7 @@ def _config(body: dict[str, Any]) -> dict[str, Any]:
 
     refs = _key_refs(body.get("key_refs"))
     if contains_forbidden_fields(config) or contains_forbidden_fields(refs):
-        raise _refusal("Credential values are refused. Declare only the key names in key_refs; the person sets values in Settings > Keys.")
+        raise _refusal("Credential values are refused. Declare only the key names in key_refs; the person sets values in Settings > Credentials.")
     try:
         oauth_settings(config)
         from tools.mcp_secrets import header_schemes

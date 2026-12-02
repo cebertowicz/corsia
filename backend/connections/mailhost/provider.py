@@ -1,7 +1,7 @@
 """The mail-host part of the shared connected-account lifecycle.
 
 A row is one address on one host. Its credential is the app password the person pasted into
-Settings › Keys, held raw as that entry's value; the servers are in the row's ``endpoints_json``.
+Settings › Credentials, held raw as that entry's value; the servers are in the row's ``endpoints_json``.
 There is nothing to revoke from here (the person deletes the app password at the host), so
 Sign out and Remove are local and the audit records ``manual_only``.
 """

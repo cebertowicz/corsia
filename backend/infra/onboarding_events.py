@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from infra import analytics_db
 from infra.presence_time import parse
 from infra.product_events import analytics_disabled, emit_product_event
-from infra.ui_labels import SETTINGS_KEYS
+from infra.ui_labels import SETTINGS_CREDENTIALS
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ FIRST_RUN_SETUP_TASKS = (
     (
         TASK_WEB_SEARCH,
         "one web search works, or the user chose not now "
-        f"({SETTINGS_KEYS} has the key whenever they want it)",
+        f"({SETTINGS_CREDENTIALS} has the key whenever they want it)",
     ),
     (
         TASK_GITHUB,
