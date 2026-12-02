@@ -208,9 +208,8 @@ fetch_verified "$OMLX_URL" "$BUILD_ROOT/downloads/$OMLX_WHEEL" "$OMLX_SHA256"
 # tokenizers wheel; the child continues to use the lock's 0.23.1 pin.
 # LiteLLM's pinned source declares Python <3.14; its runtime dependencies are
 # individually pinned in the lock and are installed with the rest below.
-grep -v -E '^(onnxruntime|tokenizers)==|^litellm @ ' "$ROOT/backend/requirements.lock" > "$BUILD_ROOT/backend-requirements.txt"
-grep '^litellm @ ' "$ROOT/backend/requirements.lock" > "$BUILD_ROOT/litellm-requirement.txt"
-printf '%s\n' 'tokenizers==0.23.3' >> "$BUILD_ROOT/backend-requirements.txt"
+"$PYTHON" "$ROOT/backend/requirements_314t.py" backend > "$BUILD_ROOT/backend-requirements.txt"
+"$PYTHON" "$ROOT/backend/requirements_314t.py" litellm > "$BUILD_ROOT/litellm-requirement.txt"
 "$PYTHON" -m pip install --no-cache-dir --only-binary :all: --no-binary duckdb,fastuuid,pycrdt,zstandard \
   --target "$BUNDLE_ROOT/python314t/backend-packages" --requirement "$BUILD_ROOT/backend-requirements.txt"
 "$PYTHON" -m pip install --no-cache-dir --no-deps --ignore-requires-python \
