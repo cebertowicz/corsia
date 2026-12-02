@@ -22,7 +22,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Sequence
+from typing import Awaitable, Callable, Sequence
 from urllib.parse import urlsplit
 
 from host_access import browser_login_capture_queue as _queue_state, browser_page_watch
@@ -135,14 +135,27 @@ def _marked(thread_id: str, loader: str) -> bool:
     return not loader or loader in marks or _ANY_DOCUMENT in marks
 
 
-async def person_submit(thread_id: str, session_key: str, endpoint: str) -> None:
-    """Read before delivering input, then queue holder work without holding the input."""
+async def person_submit(thread_id: str, session_key: str, endpoint: str,
+                        open_step: Callable[[], Awaitable[None]] | None = None) -> None:
+    """Read before delivering input, then queue holder work without holding the input.
+
+    With no step held, ``open_step`` (the lifecycle's, which imports this module) first lets a shown password
+    field open its step, inside the same CAPTURE_TIMEOUT as the read.
+    """
+    clock = asyncio.get_running_loop().time
+    deadline = clock() + CAPTURE_TIMEOUT
+    if open_step is not None and password_step(thread_id) is None:
+        try:
+            async with asyncio.timeout_at(deadline):
+                await open_step()
+        except Exception as exc:  # the type only: an error's text can quote the page
+            log.warning("saved-login capture couldn't check the page before a submit (%s)", type(exc).__name__)
     step = password_step(thread_id)
     item, previous, finished = _queue_state.begin(thread_id, session_key)
     flight = _start_submit(thread_id, session_key, step) if step is not None else None
     read = None
     try:
-        read = await asyncio.wait_for(_submit(thread_id, endpoint, step), CAPTURE_TIMEOUT)
+        read = await asyncio.wait_for(_submit(thread_id, endpoint, step), max(0.0, deadline - clock()))
     except asyncio.CancelledError:
         _queue(thread_id, item, previous, finished, _discard(thread_id, flight), lambda: _skipped(thread_id, flight))
         raise
@@ -290,7 +303,7 @@ def step_decided(thread_id: str, result: PasswordProbe | None, end: str | None, 
                 if flight.domains is not None and domain not in flight.domains:
                     flight.verdict = False
             if end is not None and flight.verdict is not False:
-                flight.verdict = (end == "settle" and result is not None and not result.visible_nodes
+                flight.verdict = (end == "settle" and result is not None and not result.shown_nodes
                                   and opened is None)
             return
         if (pending := state.pending) is None:
@@ -298,7 +311,7 @@ def step_decided(thread_id: str, result: PasswordProbe | None, end: str | None, 
         if result is not None and registrable_domain(result.host) not in pending.sites | {pending.domain}:
             _resolve(thread_id, confirm=False)
         elif end is not None:
-            _resolve(thread_id, confirm=end == "settle" and result is not None and not result.visible_nodes
+            _resolve(thread_id, confirm=end == "settle" and result is not None and not result.shown_nodes
                      and opened is None)
     except Exception:
         log.warning("saved-login capture couldn't settle an offer after a browser step event")

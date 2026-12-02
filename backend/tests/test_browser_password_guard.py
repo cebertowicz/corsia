@@ -35,13 +35,13 @@ def clean_password_guard(monkeypatch):
 async def test_password_step_settles_then_keeps_eval_and_hidden_password_reads_refused(monkeypatch):
     """A hidden first-step password never becomes readable during the second step."""
     responses = iter((
-        PasswordProbe("visit-one", "example.test", frozenset({42}), present_nodes=frozenset({42})),
-        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42})),
-        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42})),
-        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42})),
-        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42})),
-        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42})),
-        PasswordProbe("visit-two", "example.test", frozenset(), present_nodes=frozenset()),
+        PasswordProbe("visit-one", "example.test", frozenset({42}), present_nodes=frozenset({42}), shown_nodes=frozenset({42})),
+        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42}), shown_nodes=frozenset()),
+        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42}), shown_nodes=frozenset()),
+        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42}), shown_nodes=frozenset()),
+        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42}), shown_nodes=frozenset()),
+        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42}), shown_nodes=frozenset()),
+        PasswordProbe("visit-two", "example.test", frozenset(), present_nodes=frozenset(), shown_nodes=frozenset()),
     ))
     events, opened, settled = [], [], []
 
@@ -85,9 +85,9 @@ async def test_password_step_settles_then_keeps_eval_and_hidden_password_reads_r
 async def test_new_password_visit_opens_a_new_step_and_reports_to_the_pane(monkeypatch):
     """A settled visit does not suppress a later password visit's step or pane pill."""
     responses = iter((
-        PasswordProbe("visit-one", "example.test", frozenset({42}), present_nodes=frozenset({42})),
-        PasswordProbe("visit-two", "example.test", frozenset(), present_nodes=frozenset()),
-        PasswordProbe("visit-three", "example.test", frozenset({43}), present_nodes=frozenset({43})),
+        PasswordProbe("visit-one", "example.test", frozenset({42}), present_nodes=frozenset({42}), shown_nodes=frozenset({42})),
+        PasswordProbe("visit-two", "example.test", frozenset(), present_nodes=frozenset(), shown_nodes=frozenset()),
+        PasswordProbe("visit-three", "example.test", frozenset({43}), present_nodes=frozenset({43}), shown_nodes=frozenset({43})),
     ))
     opened, settled, pane_events = [], [], []
 
@@ -188,7 +188,7 @@ async def test_password_probe_reads_only_search_matches_and_keeps_only_password_
     probe = await browser_cdp.page_password_probe("ws://page.test", {})
     assert probe.visible_nodes == (frozenset({77}) if visible else frozenset())
     assert probe.present_nodes == frozenset({77}) and probe.host == "accounts.example.co.uk"
-    assert set(vars(probe)) == {"visit", "host", "target", "visible_nodes", "present_nodes"}
+    assert set(vars(probe)) == {"visit", "host", "target", "visible_nodes", "present_nodes", "shown_nodes"}
     assert "private-fixture-value" not in repr(probe)
     assert ("DOM.getDocument", {"depth": 0}) in calls
     assert not any(method == "DOM.getDocument" and params.get("depth") == -1 for method, params in calls)
@@ -200,8 +200,8 @@ async def test_a_hidden_password_read_is_refused_by_the_node_its_ref_or_selector
     """AR2: a read is refused when its @ref or CSS selector locates a seen password node, or can't be located.
 
     The step ended on this visit, so a value read of any other node is refused too (it may hold what was typed)."""
-    responses = iter((PasswordProbe("visit", "example.test", frozenset({42}), present_nodes=frozenset({42})),))
-    hidden = PasswordProbe("visit", "example.test", frozenset(), present_nodes=frozenset({42}))
+    responses = iter((PasswordProbe("visit", "example.test", frozenset({42}), present_nodes=frozenset({42}), shown_nodes=frozenset({42})),))
+    hidden = PasswordProbe("visit", "example.test", frozenset(), present_nodes=frozenset({42}), shown_nodes=frozenset())
 
     async def probe(_known):
         return next(responses, hidden)
@@ -257,7 +257,7 @@ class SignInPage:
 
     def _probe(self):
         return PasswordProbe("visit-one", "example.test", frozenset() if self.submitted else frozenset({42}),
-                             present_nodes=frozenset({42}))
+                             present_nodes=frozenset({42}), shown_nodes=frozenset() if self.submitted else frozenset({42}))
 
     async def agent_probe(self, _known):
         self.agent_probes += 1
@@ -413,9 +413,10 @@ async def test_a_password_step_names_the_registrable_domain_and_reports_each_tra
     step = browser_steps.PasswordStep("visit", "paypal.com.evil.com.br")
     await lifecycle._open_step("thread", step)
     await lifecycle._settle_step("thread", step)
-    assert writes[0][0] == "open_user_step"
-    assert writes[0][2]["title"] == "Enter your password in the shared browser (evil.com.br)"
-    assert writes[1][:2] == ("settle_user_step", ("password-step",))
+    assert writes[0][0] == "reuse_open_user_step"
+    assert writes[1][0] == "open_user_step"
+    assert writes[1][2]["title"] == "Enter your password in the shared browser (evil.com.br)"
+    assert writes[2][:2] == ("settle_user_step", ("password-step",))
     assert events == [("browser_pane", "password_step_opened", "thread"),
                       ("browser_pane", "password_step_settled", "thread")]
 

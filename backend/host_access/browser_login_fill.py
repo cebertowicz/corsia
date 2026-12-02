@@ -286,7 +286,7 @@ async def _settled(endpoint: str, site_domain: str, requests: page.Requests,
     sign-in frame); anywhere else the result is 'unknown'.
 
     It re-probes REPROBE_AFTER_INPUT after the submit and after each change, and settles once the page's
-    document, host and visible password field have held for REPROBE_EVERY with no sign-in request started
+    document, host and shown password field have held for REPROBE_EVERY with no sign-in request started
     since the submit still open. One still open at SETTLE_LIMIT, however slow, leaves the result 'unknown':
     a slow server is never read as a rejected password. Each probe ends by the same limit, so a page that stops
     answering ends the wait there too.
@@ -302,7 +302,7 @@ async def _settled(endpoint: str, site_domain: str, requests: page.Requests,
         except Exception:  # noqa: BLE001 - a page mid-navigation can't be probed; the next probe decides
             last = None
             continue
-        now, state = clock(), (probe.visit, probe.host, bool(probe.visible_nodes))
+        now, state = clock(), (probe.visit, probe.host, bool(probe.shown_nodes))
         if state != last or requests.open_since_submit():
             last, still_since = state, now
             continue
@@ -310,7 +310,7 @@ async def _settled(endpoint: str, site_domain: str, requests: page.Requests,
             continue
         if registrable_domain(probe.host) not in sites | {site_domain}:
             return "unknown"
-        if not probe.visible_nodes:
+        if not probe.shown_nodes:
             return "signed_in"
         if requests.seen:
             return "rejected"
