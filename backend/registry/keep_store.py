@@ -34,7 +34,7 @@ def write_keep(path: str | Path, *, kind: str, by_id: str | None, source: str,
 def keep_person_comment(artifact_id: str, author_kind: str, now: str, db) -> None:
     """Keep a document only for a newly created person's comment."""
     if author_kind == 'user':
-        keep_artifact(artifact_id, kind='shown', by_id=None, source='comment', db=db, at=now)
+        _keep_safely(artifact_id, source='comment', db=db, at=now)
 
 
 def keep_artifact(artifact_id: str, *, kind: str, by_id: str | None,
@@ -48,21 +48,26 @@ def keep_artifact(artifact_id: str, *, kind: str, by_id: str | None,
     return True
 
 
+def _keep_safely(artifact_id: str, *, source: str, db, at: str | None = None) -> None:
+    """Roll back only a failed Keep mark, preserving its caller's transaction."""
+    try:
+        with write_transaction(db, scope='keep_artifact_safely'):
+            keep_artifact(artifact_id, kind='shown', by_id=None, source=source, db=db, at=at)
+    except Exception:
+        log.exception('Keep mark not written for %s document', source)
+
+
 def keep_review_ask(artifact_id: str, *, db) -> None:
     """Keep a document raised to the person in a review ask, never failing the ask.
 
-    Inside a write_transaction the keep waits for the ask's commit, and the
-    effect runner logs a failure. A transaction no frame owns (a caller's
-    implicit one) reports no commit to wait for, so the keep runs inside it in
-    its own savepoint: a failure rolls back only the keep and is logged here.
+    Inside a write_transaction the keep waits for the ask's commit. An unowned
+    implicit transaction cannot report its commit, so the keep runs inside it.
+    The shared helper isolates and logs a failure in either case.
     """
     def keep() -> None:
-        keep_artifact(artifact_id, kind="shown", by_id=None, source="review", db=db)
+        _keep_safely(artifact_id, source='review', db=db)
 
     try:
         after_commit(db, keep)
     except TransactionOwnershipError:
-        try:
-            keep()
-        except Exception:
-            log.exception("Keep mark not written for a review ask's document")
+        keep()

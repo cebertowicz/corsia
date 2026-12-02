@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import logging
 import sqlite3
 
 from core.project_context import project_row_folder
@@ -11,6 +12,8 @@ from infra.project_repo_policy import RepoPolicyQueryError, list_registered_repo
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 from registry.keep_paths import canonical_path
 from registry.shared_principals import UI_PRINCIPAL
+
+log = logging.getLogger(__name__)
 
 PLATFORM_ENTRIES = frozenset({"context", "skills", "working", "uploads", "confined", "measures.yaml", "time-to-agent.md"})
 
@@ -80,6 +83,7 @@ class WorkAreas:
         except (OSError, ValueError, UnicodeError, sqlite3.Error, RepoPolicyQueryError) as error:
             # Registry failures cannot be read as an empty inventory.
             self.error = error
+            log.warning('WorkAreas inventory failed: %r', error)
             return
         self.valid = True
 
@@ -134,6 +138,7 @@ class WorkAreas:
                             excluded.add(entry)
         except sqlite3.Error as error:
             self.error = error
+            log.warning('WorkAreas ownership lookup failed: %r', error)
             self.valid = False
             return {}
         return {path: location for path, location in locations.items() if location[1] not in excluded}

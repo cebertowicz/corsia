@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import logging
 from pathlib import Path
 
 from infra.database import get_db, write_transaction
 from registry.keep_paths import canonical_path
+
+log = logging.getLogger(__name__)
 
 
 def invalidate(db, path: str | Path) -> None:
@@ -105,6 +108,8 @@ def refresh_for_thread(thread_id: str) -> bool:
         generation = db.execute('SELECT value FROM file_keep_generation WHERE singleton=1').fetchone()[0]
         areas = WorkAreas(db)
         locations = areas.entries_for(paths, resolved=resolved)
+        if not areas.valid:
+            return False
         marks = collect_marks(db, list(locations.values()), areas=areas)
         states = {}
         now = datetime.now(timezone.utc)
@@ -113,13 +118,16 @@ def refresh_for_thread(thread_id: str) -> bool:
             if entry not in states:
                 try:
                     states[entry] = keep_state(path, db, now, areas=areas, location=location, marks=marks)
-                except OSError:
+                except OSError as error:
+                    log.warning('Keep walk failed for %s: %r', entry, error)
                     states[entry] = None
         stamp = now.isoformat()
         values = {}
         for path, canonical in resolved.items():
             location = locations.get(path)
             state = states.get(location[1]) if location else None
+            if location and state is None:
+                continue
             entry = location[1] if location and state else canonical
             values[canonical] = (entry, location[0] if location and state else None, state)
         with write_transaction(db, scope='refresh_keep_entry_facts') as connection:

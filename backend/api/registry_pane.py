@@ -45,6 +45,7 @@ _reconcile_in_flight: set[str] = set()
 # Threads whose in-flight pass was triggered again before it finished.
 _reconcile_rerun_requested: set[str] = set()
 
+# The interval's basis is the project owner's decision recorded in the PR body.
 # Leave dates display days; stale newest times can only make them earlier, and
 # cleanup rechecks live before removal. Bound full walks to once per ten minutes.
 KEEP_REFRESH_INTERVAL_SECONDS = 10 * 60
@@ -90,8 +91,8 @@ async def _reconcile_after_response(thread_id: str) -> None:
                     now = _refresh_clock()
                     previous = _keep_refreshed_at.get(thread_id)
                     if previous is None or now - previous >= KEEP_REFRESH_INTERVAL_SECONDS:
-                        if refresh_for_thread(thread_id):
-                            _keep_refreshed_at[thread_id] = _refresh_clock()
+                        _keep_refreshed_at[thread_id] = now
+                        refresh_for_thread(thread_id)
 
                 await run_in_db(reconcile_and_refresh)
             except Exception as exc:

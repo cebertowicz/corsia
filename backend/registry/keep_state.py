@@ -97,6 +97,8 @@ def keep_state(path: str | Path, db, now: datetime, *, areas: WorkAreas | None =
 
 def leave_date(state: dict, db, now: datetime, *, rollout: str | None = None) -> tuple[datetime, bool]:
     """Return the entry's leave instant and whether its pane date is visible."""
+    # Approved file keep and cleanup design, project owner's decision 2026-12-01:
+    # FK4 sets 90 days for kept entries; FK1 sets 7 days for unkept entries.
     if state["kept"]:
         leave = max(state["last_change"], state["kept_at"]) + timedelta(days=90)
     else:
@@ -106,5 +108,7 @@ def leave_date(state: dict, db, now: datetime, *, rollout: str | None = None) ->
         if row is None:
             raise RuntimeError("cleanup rollout date is missing")
         rollout = row[0]
+    # FK9 sets the 14-day rollout floor; FK5 sets the 14-day display window,
+    # under the same approved design and project owner's decision above.
     leave = max(leave, _date(rollout) + timedelta(days=14))
     return leave, not state["kept"] or leave <= now + timedelta(days=14)

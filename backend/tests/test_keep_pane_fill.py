@@ -165,7 +165,7 @@ def test_generation_change_discards_response_fill(integration_client, monkeypatc
         db.close()
 
 
-def test_aborted_refresh_does_not_start_window(integration_client, monkeypatch):
+def test_failed_refresh_starts_window(integration_client, monkeypatch):
     from api import registry_pane
     from registry import keep_facts
 
@@ -174,10 +174,10 @@ def test_aborted_refresh_does_not_start_window(integration_client, monkeypatch):
     calls = []
     monkeypatch.setattr(keep_facts, 'refresh_for_thread', lambda owner: calls.append(owner) or False)
     _open(integration_client, thread)
-    assert thread not in registry_pane._keep_refreshed_at
+    assert thread in registry_pane._keep_refreshed_at
     _open(integration_client, thread)
-    assert calls == [thread, thread]
-    assert thread not in registry_pane._keep_refreshed_at
+    assert calls == [thread]
+    assert thread in registry_pane._keep_refreshed_at
 
 
 def test_pin_and_surfacing_do_not_invalidate(integration_client, monkeypatch):

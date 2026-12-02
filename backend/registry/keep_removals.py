@@ -42,6 +42,7 @@ def record_removal(path: str | Path, *, owner_thread_id: str | None, is_folder: 
         )
         for artifact_id in ids:
             models.retire(artifact_id, tombstone=True, cause="cleanup", db=connection)
+        # FK7: approved file keep and cleanup design, project owner's decision 2026-12-01.
         cutoff = (now - timedelta(days=30)).isoformat()
         connection.execute("DELETE FROM file_removal_panes WHERE removal_id IN "
                            "(SELECT id FROM file_removals WHERE julianday(removed_at)<julianday(?))", (cutoff,))
@@ -51,6 +52,7 @@ def record_removal(path: str | Path, *, owner_thread_id: str | None, is_folder: 
 
 def removed_for_thread(db, thread_id: str, now: datetime) -> list[dict]:
     """List only entries present on this thread's pane when cleanup removed them."""
+    # FK7: approved file keep and cleanup design, project owner's decision 2026-12-01.
     cutoff = (now - timedelta(days=30)).isoformat()
     rows = db.execute(
         """SELECT d.path,d.removed_at,d.is_folder,d.artifact_id FROM file_removal_panes p

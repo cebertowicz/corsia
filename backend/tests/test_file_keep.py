@@ -463,7 +463,7 @@ def test_refresh_cannot_restore_a_result_older_than_keep(db, monkeypatch):
     assert original(child, db, datetime.now(timezone.utc))['kept']
 
 
-def test_refresh_observes_marker_deletion_and_inventory_failure(db, monkeypatch):
+def test_refresh_observes_marker_deletion_and_inventory_failure(db, monkeypatch, caplog):
     from infra import config
     from infra.project_repo_policy import RepoPolicyQueryError
     import registry.keep_areas as areas_module
@@ -493,9 +493,13 @@ def test_refresh_observes_marker_deletion_and_inventory_failure(db, monkeypatch)
     def fail(**kwargs):
         raise RepoPolicyQueryError('unavailable')
 
+    previous = cached_states(db, [child])[child]
+    row = tuple(db.execute('SELECT * FROM file_keep_entry_facts WHERE path=?', (str(entry.resolve()),)).fetchone())
     monkeypatch.setattr(areas_module, 'list_registered_repo_policies', fail)
-    refresh_for_thread(owner)
-    assert cached_states(db, [child])[child] is None
+    assert refresh_for_thread(owner) is False
+    assert cached_states(db, [child])[child] == previous
+    assert tuple(db.execute('SELECT * FROM file_keep_entry_facts WHERE path=?', (str(entry.resolve()),)).fetchone()) == row
+    assert "RepoPolicyQueryError('unavailable')" in caplog.text
 
 
 def test_large_entry_batches_use_constant_queries_and_preserve_marks(db, tmp_path):

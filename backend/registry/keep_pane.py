@@ -1,8 +1,12 @@
 """Project cached Keep answers into the Files pane."""
 
+import logging
+
 from registry.keep_areas import WorkAreas
 from registry.keep_facts import cached_states
 from registry.keep_state import collect_marks, keep_state, leave_date
+
+log = logging.getLogger(__name__)
 
 
 def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_invalid=False, pending=None) -> dict:
@@ -14,7 +18,9 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
                       if pending is not None else None)
         areas = WorkAreas(db, policies=policies, policy_invalid=policy_invalid)
         locations = areas.entries_for(missing, resolved=resolved_paths)
-        marks = collect_marks(db, list(locations.values()), areas=areas)
+        if not areas.valid:
+            missing = []
+        marks = collect_marks(db, list(locations.values()), areas=areas) if areas.valid else {}
         per_entry = {}
         computed = {}
         for path in missing:
@@ -25,7 +31,8 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
                 if entry not in per_entry:
                     try:
                         per_entry[entry] = keep_state(path, db, now, areas=areas, location=location, marks=marks)
-                    except OSError:
+                    except OSError as error:
+                        log.warning('Keep walk failed for %s: %r', entry, error)
                         per_entry[entry] = None
                 state = per_entry[entry]
             canonical = resolved_paths[path]
