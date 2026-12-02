@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from infra.database import get_db, write_transaction
+from registry.keep_paths import canonical_path
 
 
 def invalidate(db, path: str | Path) -> None:
@@ -40,36 +41,71 @@ def apply_keep(db, path: str, when: str, source: str) -> None:
 def cached_states(db, paths: list[Path]) -> dict[Path, dict | None]:
     """Return cached full answers for canonical paths; missing keys need a cold read."""
     result: dict[Path, dict | None] = {}
-    values = list(dict.fromkeys(str(path) for path in paths))
+    values = {str(path): path for path in paths}
+    entries = dict(values)
     for row in db.execute('''SELECT p.path,f.in_work_area,f.kept,f.kept_at,f.source,f.newest,f.path
                              FROM file_keep_paths p JOIN file_keep_entry_facts f ON f.path=p.entry_path
-                             WHERE p.path IN (SELECT value FROM json_each(?))''', (json.dumps(values),)):
+                             WHERE p.path IN (SELECT value FROM json_each(?))''', (json.dumps(list(values)),)):
         if not row[1]:
-            result[Path(row[0])] = None
+            result[values[row[0]]] = None
         else:
             kept_at = datetime.fromisoformat(row[3].replace('Z', '+00:00')) if row[3] else None
-            result[Path(row[0])] = {'kept': bool(row[2]), 'kept_at': kept_at, 'source': row[4],
+            entry = entries.get(row[6])
+            if entry is None:
+                entry = entries[row[6]] = Path(row[6])
+            result[values[row[0]]] = {'kept': bool(row[2]), 'kept_at': kept_at, 'source': row[4],
                                     'last_change': datetime.fromtimestamp(row[5], timezone.utc),
-                                    'entry': Path(row[6])}
+                                    'entry': entry}
     return result
 
 
+def persist_computed(generation: int, values: dict, computed_at: datetime) -> bool:
+    """Persist response-computed misses only if their source generation is current."""
+    db = get_db()
+    try:
+        with write_transaction(db, scope='persist_computed_keep_facts') as connection:
+            if connection.execute('SELECT value FROM file_keep_generation WHERE singleton=1').fetchone()[0] != generation:
+                return False
+            entries = {}
+            mappings = []
+            for path, (entry, root, state) in values.items():
+                key = str(entry)
+                entries[key] = (key, str(root) if root else None, int(state is not None),
+                                int(state['kept']) if state else 0,
+                                state['kept_at'].isoformat() if state and state['kept_at'] else None,
+                                state['source'] if state else None,
+                                state['last_change'].timestamp() if state else None, computed_at.isoformat())
+                mappings.append((str(path), key))
+            connection.executemany('''INSERT OR IGNORE INTO file_keep_entry_facts
+                (path,root,in_work_area,kept,kept_at,source,newest,computed_at) VALUES (?,?,?,?,?,?,?,?)''',
+                entries.values())
+            connection.executemany('INSERT OR IGNORE INTO file_keep_paths(path,entry_path) VALUES (?,?)', mappings)
+        return True
+    finally:
+        db.close()
+
+
 def refresh_for_thread(thread_id: str) -> bool:
-    """Refresh all pane entries off the response path, then notify changed rows."""
+    """Refresh all pane entries off the response path; return whether the fill committed."""
     from registry.keep_areas import WorkAreas
     from registry.keep_state import collect_marks, keep_state
-    from registry.view import _artifacts_for_thread
+    from registry.view import _pane_visible_where
 
     db = get_db()
     try:
-        rows = _artifacts_for_thread(db, thread_id)
-        paths = [row['path'] for row in rows if row.get('path') and '://' not in row['path']]
-        resolved = {path: Path(path).expanduser().resolve(strict=False) for path in paths}
+        where, params = _pane_visible_where()
+        rows = db.execute(f'''SELECT i.id, i.integration, i.type, i.external_id, i.path,
+                                     r.parent_thread_id FROM artifact_identities i
+                              JOIN artifact_registrations r ON r.artifact_id=i.id
+                              WHERE {where}''', (thread_id, *params)).fetchall()
+        paths = [row[4] for row in rows if row[4] and '://' not in row[4]]
+        parents: dict[Path, Path] = {}
+        resolved = {path: canonical_path(path, parents) for path in paths}
         previous = cached_states(db, list(resolved.values()))
         generation = db.execute('SELECT value FROM file_keep_generation WHERE singleton=1').fetchone()[0]
         areas = WorkAreas(db)
         locations = areas.entries_for(paths, resolved=resolved)
-        marks = collect_marks(db, list(locations.values()))
+        marks = collect_marks(db, list(locations.values()), areas=areas)
         states = {}
         now = datetime.now(timezone.utc)
         for path, location in locations.items():
@@ -113,9 +149,10 @@ def refresh_for_thread(thread_id: str) -> bool:
         changed = {path for path, (_, _, state) in values.items() if previous.get(path) != state}
         if changed:
             from registry.notifications import notify_changed
-            for row in rows:
-                if resolved.get(row.get('path')) in changed:
-                    notify_changed(row)
-        return bool(changed)
+            for identity, integration, kind, external_id, path, owner in rows:
+                if resolved.get(path) in changed:
+                    notify_changed({'id': identity, 'integration': integration, 'type': kind,
+                                    'external_id': external_id, 'parent_thread_id': owner})
+        return True
     finally:
         db.close()

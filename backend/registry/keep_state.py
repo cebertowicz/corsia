@@ -8,6 +8,7 @@ from pathlib import Path
 
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 from registry.keep_areas import WorkAreas, entry_ancestors
+from registry.keep_paths import canonical_path
 from registry.keep_walk import entry_facts
 
 
@@ -16,7 +17,7 @@ def _date(value: str) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def collect_marks(db, locations: list[tuple[Path, Path]]) -> dict[Path, list[tuple[datetime, str]]]:
+def collect_marks(db, locations: list[tuple[Path, Path]], *, areas: WorkAreas) -> dict[Path, list[tuple[datetime, str]]]:
     """Read marks and durable registrations once per bounded batch of entries."""
     unique = list(dict.fromkeys(locations))
     result: dict[Path, list[tuple[datetime, str]]] = {entry: [] for _, entry in unique}
@@ -36,18 +37,21 @@ def collect_marks(db, locations: list[tuple[Path, Path]]) -> dict[Path, list[tup
         f"""SELECT i.path,r.created_at FROM artifact_identities i
             JOIN artifact_registrations r ON r.artifact_id=i.id
             WHERE i.state='active' AND i.retention='durable' AND r.retired_at IS NULL
-              AND r.relationship_state IN ({states}) AND
-              (i.path IN (SELECT value FROM json_each(?)) OR i.path IN
-                (SELECT x.path FROM json_each(?) e JOIN artifact_identities x
-                 ON x.path>=e.value||'/' AND x.path<e.value||'0' WHERE x.state='active'))""",
-        (*OWNER_REGISTRATION_STATES, ancestor_json, entry_json),
+              AND r.relationship_state IN ({states}) AND i.path IS NOT NULL
+              AND i.path != '' AND instr(i.path, '://')=0""",
+        OWNER_REGISTRATION_STATES,
     ).fetchall()
     records = [(row[0], row[1], row[2]) for row in keep_rows]
-    records += [(row[0], row[1], 'registration') for row in registration_rows
-                if 'working' not in Path(row[0]).parts]
+    records += [(row[0], row[1], 'registration') for row in registration_rows]
+    parents: dict[Path, Path] = {}
     for path, at, source in records:
-        mark = Path(path)
+        mark = canonical_path(path, parents) if source == 'registration' else Path(path)
         for root, entry in unique:
+            # Only a work-area root that is itself a working folder excludes its
+            # registrations; a nested directory named working is ordinary content.
+            working_root = areas.is_working_root(root)
+            if source == 'registration' and working_root and (mark == root or root in mark.parents):
+                continue
             if mark == entry or entry in mark.parents or (mark in entry.parents and (mark == root or root in mark.parents)):
                 result[entry].append((_date(at), source))
     return result
@@ -80,7 +84,7 @@ def keep_state(path: str | Path, db, now: datetime, *, areas: WorkAreas | None =
     if marker is not None:
         candidates.append((datetime.fromtimestamp(marker, timezone.utc), "migrated_marker"))
     if marks is None:
-        marks = collect_marks(db, [location])
+        marks = collect_marks(db, [location], areas=areas)
     candidates.extend(marks.get(entry, ()))
     latest = max(candidates, default=None, key=lambda item: item[0])
     result = {"kept": latest is not None, "kept_at": latest[0] if latest else None,

@@ -1,5 +1,7 @@
 """Keep marks and cleanup removal records."""
 
+from registry.identity_bridge import OWNER_REGISTRATION_STATES
+
 KEEP_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS file_keeps (
     path TEXT PRIMARY KEY,
@@ -67,27 +69,38 @@ def _drop_covering(source: str) -> str:
     ) OR (path >= ({source}) || '/' AND path < ({source}) || '0')'''
 
 
-# Every effect is in the source transaction. Recursive prefixes are bounded by
-# path depth and use the entry primary key, independent of cache size.
+# Every effect is in the source transaction. Recursive prefixes use the entry
+# primary key. Pinning changes owner-active to owner-pinned without changing Keep.
+_owner_states = ','.join(repr(state) for state in OWNER_REGISTRATION_STATES)
+_old_owner = f"(OLD.retired_at IS NULL AND OLD.relationship_state IN ({_owner_states}))"
+_new_owner = f"(NEW.retired_at IS NULL AND NEW.relationship_state IN ({_owner_states}))"
 KEEP_INVALIDATION_TRIGGERS = tuple(
-    f'''CREATE TRIGGER IF NOT EXISTS keep_repo_{operation.lower()}
-        AFTER {operation} ON project_repo_policies BEGIN
+    f'''CREATE TRIGGER IF NOT EXISTS keep_repo_{operation.split()[0].lower()}
+        AFTER {operation} ON project_repo_policies
+        {"WHEN OLD.project_id IS NOT NEW.project_id OR OLD.repo_name IS NOT NEW.repo_name OR OLD.repo_path IS NOT NEW.repo_path" if operation.startswith('UPDATE') else ''}
+        BEGIN
           UPDATE file_keep_generation SET value=value+1 WHERE singleton=1;
           DELETE FROM file_keep_paths;
           DELETE FROM file_keep_entry_facts;
         END'''
-    for operation in ('INSERT', 'UPDATE', 'DELETE')
+    for operation in ('INSERT', 'UPDATE OF project_id, repo_name, repo_path', 'DELETE')
 ) + tuple(
-    f'''CREATE TRIGGER IF NOT EXISTS keep_registration_{operation.lower()}
-        AFTER {operation} ON artifact_registrations BEGIN
+    f'''CREATE TRIGGER IF NOT EXISTS keep_registration_{name}
+        AFTER {operation} ON artifact_registrations {condition} BEGIN
           UPDATE file_keep_generation SET value=value+1 WHERE singleton=1;
           {_drop_covering(f'(SELECT path FROM artifact_identities WHERE id={row}.artifact_id)')};
-          {(_drop_covering('(SELECT path FROM artifact_identities WHERE id=NEW.artifact_id)') + ';') if operation == 'UPDATE' else ''}
+          {(_drop_covering('(SELECT path FROM artifact_identities WHERE id=NEW.artifact_id)') + ';') if name == 'update' else ''}
         END'''
-    for operation, row in (('UPDATE', 'OLD'), ('DELETE', 'OLD'), ('INSERT', 'NEW'))
+    for name, operation, row, condition in (
+        ('insert', 'INSERT', 'NEW', ''),
+        ('delete', 'DELETE', 'OLD', ''),
+        ('update', 'UPDATE OF artifact_id, relationship_state, retired_at', 'OLD',
+         f'WHEN OLD.artifact_id IS NOT NEW.artifact_id OR {_old_owner} IS NOT {_new_owner}'),
+    )
 ) + (
     f'''CREATE TRIGGER IF NOT EXISTS keep_identity_change
-       AFTER UPDATE OF state, path, retention ON artifact_identities BEGIN
+       AFTER UPDATE OF state, path, retention ON artifact_identities
+       WHEN OLD.state IS NOT NEW.state OR OLD.path IS NOT NEW.path OR OLD.retention IS NOT NEW.retention BEGIN
          UPDATE file_keep_generation SET value=value+1 WHERE singleton=1;
          {_drop_covering('OLD.path')};
          {_drop_covering('NEW.path')};

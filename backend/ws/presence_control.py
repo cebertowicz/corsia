@@ -96,7 +96,7 @@ def _keep_visible_artifact(thread_id: str, user_id: str, artifact_id: str) -> di
         artifact = models.get_artifact(artifact_id, db=db)
         if artifact is None or not may_access_artifact(artifact["parent_thread_id"], user_id, db=db):
             return None
-        if not keep_artifact(artifact_id, kind="shown", by_id=user_id, source="pane_open", db=db):
+        if not keep_artifact(artifact_id, kind="shown", by_id=None, source="pane_open", db=db):
             return None
         return artifact
     finally:

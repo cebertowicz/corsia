@@ -61,6 +61,98 @@ def test_child_keep_applies_to_whole_entry_and_can_be_renewed(db, tmp_path):
     assert leave_date(renewed, db, later)[0] >= later + timedelta(days=90)
 
 
+def test_durable_registration_in_nested_working_directory_keeps_entry(db, tmp_path):
+    thread = make_session(db, prefix='nested-working')
+    path = tmp_path / '.threads' / thread / 'scratch' / 'working' / 'x.md'
+    path.parent.mkdir(parents=True)
+    path.write_text('x')
+    models.register_artifact(integration='local', type='document', external_id=str(path),
+                             path=str(path), parent_thread_id=thread, retention='durable', db=db)
+    state = keep_state(path, db, datetime.now(timezone.utc), areas=WorkAreas(db, workspace=tmp_path))
+    assert state is not None and state['kept'] and state['source'] == 'registration'
+    ordinary = tmp_path / '.threads' / thread / 'working' / 'x.md'
+    ordinary.parent.mkdir(parents=True)
+    ordinary.write_text('x')
+    models.register_artifact(integration='local', type='document', external_id=str(ordinary),
+                             path=str(ordinary), parent_thread_id=thread, retention='durable', db=db)
+    state = keep_state(ordinary, db, datetime.now(timezone.utc), areas=WorkAreas(db, workspace=tmp_path))
+    assert state is not None and not state['kept']
+
+
+def test_unresolved_registration_keeps_entry_and_live_predicate(db, tmp_path):
+    from registry.keep_areas import is_in_work_area
+
+    workspace = tmp_path / 'workspace'
+    alias = tmp_path / 'alias'
+    workspace.mkdir()
+    alias.symlink_to(workspace, target_is_directory=True)
+    thread = make_session(db, prefix='alias-keep')
+    entry = workspace / '.threads' / thread / 'scratch'
+    child = entry / 'result.md'
+    entry.mkdir(parents=True)
+    child.write_text('x')
+    unresolved = alias / child.relative_to(workspace)
+    models.register_artifact(integration='local', type='document', external_id=str(unresolved),
+                             path=str(unresolved), parent_thread_id=thread, retention='durable', db=db)
+    areas = WorkAreas(db, workspace=workspace)
+    state = keep_state(entry, db, datetime.now(timezone.utc), areas=areas)
+    assert state is not None and state['kept'] and state['source'] == 'registration'
+    assert is_in_work_area(entry, db, areas=areas)
+    alias_areas = WorkAreas(db, workspace=alias)
+    assert alias_areas.entry_for(unresolved) == areas.entry_for(child)
+    live = keep_state(entry, db, datetime.now(timezone.utc), areas=WorkAreas(db, workspace=workspace))
+    assert live is not None and live['kept']
+
+
+def test_parent_cached_paths_preserve_symlinked_root_and_leaf(tmp_path):
+    from pathlib import Path
+    from registry.keep_paths import canonical_path
+
+    root = tmp_path / 'work-area'
+    root.mkdir()
+    alias = tmp_path / 'work-area-alias'
+    alias.symlink_to(root, target_is_directory=True)
+    entry = root / 'entry'
+    entry.write_text('result')
+    link = root / 'link'
+    link.symlink_to(entry)
+    parents = {}
+    assert canonical_path(alias / 'entry', parents) == entry.resolve()
+    assert canonical_path(alias / 'link', parents) == entry.resolve()
+    assert len(parents) == 1
+    if Path('/var').resolve() == Path('/private/var'):
+        assert canonical_path('/var/tmp/keep-alias-test', {}) == Path('/private/var/tmp/keep-alias-test')
+
+
+def test_unresolved_person_registration_excludes_entry(db, tmp_path):
+    workspace = tmp_path / 'workspace'
+    alias = tmp_path / 'alias'
+    workspace.mkdir()
+    alias.symlink_to(workspace, target_is_directory=True)
+    entry = workspace / '.threads' / 'agent' / 'scratch'
+    entry.mkdir(parents=True)
+    child = entry / 'mine.md'
+    child.write_text('x')
+    unresolved = alias / child.relative_to(workspace)
+    models.register_artifact(integration='local', type='document', external_id=str(unresolved),
+                             path=str(unresolved), parent_thread_id='ui', db=db)
+    assert WorkAreas(db, workspace=workspace).entry_for(entry) is None
+
+
+def test_shown_presence_mark_has_no_person_id(db, tmp_path):
+    from ws.presence_control import _keep_visible_artifact
+
+    thread = make_session(db, prefix='shown', user_id='steve')
+    path = tmp_path / 'shown.md'
+    path.write_text('x')
+    artifact = models.register_artifact(integration='local', type='document', external_id=str(path),
+                                        path=str(path), parent_thread_id=thread, retention='ephemeral', db=db)
+    assert _keep_visible_artifact(thread, 'steve', artifact['id']) is not None
+    row = db.execute('SELECT kept_by_kind,kept_by_id,source FROM file_keeps WHERE path=?',
+                     (str(path.resolve()),)).fetchone()
+    assert tuple(row) == ('shown', None, 'pane_open')
+
+
 def test_inventory_protects_nested_linked_worktree_and_person_file(db, tmp_path, monkeypatch):
     from types import SimpleNamespace
     import registry.keep_areas as areas_module
@@ -146,6 +238,72 @@ def test_person_keep_route_auth_and_pane(integration_client):
     pane = integration_client.get(f'/api/threads/{thread}/artifacts', params={'token': OWNER_TOKEN}).json()
     item = next(row for row in pane['nodes'] if row.get('id') == artifact['id'])
     assert item['kept'] is True and item['leave_date'] is None
+
+
+def test_pane_refresh_window_skips_walk_and_then_updates_nested_date(integration_client, monkeypatch):
+    from auth_fixtures import OWNER_TOKEN
+    from infra import config
+    from api import registry_pane
+    from registry import keep_facts
+    from tests.test_registry_api import _mk_session
+
+    thread = _mk_session()
+    entry = config.WORKSPACE / '.threads' / thread / 'working' / 'entry'
+    nested = entry / 'nested.md'
+    entry.mkdir(parents=True)
+    nested.write_text('first')
+    future = datetime.now(timezone.utc).timestamp() + 30 * 86400
+    os.utime(nested, (future, future))
+    connection = get_db()
+    try:
+        artifact = models.register_artifact(integration='local', type='document', external_id=str(entry),
+                                            path=str(entry), parent_thread_id=thread, retention='ephemeral', db=connection)
+    finally:
+        connection.close()
+    clock = [1000.0]
+    monkeypatch.setattr(registry_pane, '_refresh_clock', lambda: clock[0])
+    registry_pane._keep_refreshed_at.pop(thread, None)
+    calls = []
+    original_refresh = keep_facts.refresh_for_thread
+    original_lstat = os.lstat
+
+    def counted_refresh(thread_id):
+        count = [0]
+        def counted_lstat(*args, **kwargs):
+            count[0] += 1
+            return original_lstat(*args, **kwargs)
+        monkeypatch.setattr(os, 'lstat', counted_lstat)
+        try:
+            return original_refresh(thread_id)
+        finally:
+            monkeypatch.setattr(os, 'lstat', original_lstat)
+            calls.append(count[0])
+
+    monkeypatch.setattr(keep_facts, 'refresh_for_thread', counted_refresh)
+    url = f'/api/threads/{thread}/artifacts'
+    params = {'token': OWNER_TOKEN}
+    assert integration_client.get(url, params=params).status_code == 200
+    assert calls and calls[-1] > 0
+    connection = get_db()
+    try:
+        before = keep_facts.cached_states(connection, [entry.resolve()])[entry.resolve()]
+        before_date = leave_date(before, connection, datetime.now(timezone.utc))[0]
+    finally:
+        connection.close()
+    nested.write_text('changed')
+    os.utime(nested, (future + 10, future + 10))
+    assert integration_client.get(url, params=params).status_code == 200
+    assert len(calls) == 1  # No refresh ran, hence zero refresh lstat calls.
+    clock[0] += registry_pane.KEEP_REFRESH_INTERVAL_SECONDS
+    assert integration_client.get(url, params=params).status_code == 200
+    assert len(calls) == 2 and calls[-1] > 0
+    connection = get_db()
+    try:
+        after = keep_facts.cached_states(connection, [entry.resolve()])[entry.resolve()]
+        assert after['last_change'] > before['last_change']
+        assert leave_date(after, connection, datetime.now(timezone.utc))[0] > before_date
+    finally:
+        connection.close()
 
 
 def test_migration_backfills_latest_person_comment_and_user_ask(tmp_path):
@@ -297,15 +455,19 @@ def test_refresh_observes_marker_deletion_and_inventory_failure(db, monkeypatch)
     child.write_text('x')
     marker = entry / '.corsia-keep'
     marker.write_text('')
-    models.register_artifact(integration='local', type='document', external_id=str(child),
-                             path=str(child), parent_thread_id=owner, retention='ephemeral', db=db)
+    artifact = models.register_artifact(integration='local', type='document', external_id=str(child),
+                                        path=str(child), parent_thread_id=owner, retention='ephemeral', db=db)
     db.commit()
-    monkeypatch.setattr('registry.notifications.notify_changed', lambda row: None)
+    notifications = []
+    monkeypatch.setattr('registry.notifications.notify_changed', notifications.append)
     refresh_for_thread(owner)
     assert cached_states(db, [child])[child]['kept']
+    notifications.clear()
     marker.unlink()
     refresh_for_thread(owner)
     assert not cached_states(db, [child])[child]['kept']
+    assert notifications == [{'id': artifact['id'], 'integration': 'local', 'type': 'document',
+                              'external_id': str(child), 'parent_thread_id': owner}]
 
     def fail(**kwargs):
         raise RepoPolicyQueryError('unavailable')
@@ -330,7 +492,7 @@ def test_large_entry_batches_use_constant_queries_and_preserve_marks(db, tmp_pat
     db.set_trace_callback(statements.append)
     try:
         locations = areas.entries_for(paths)
-        marks = collect_marks(db, list(locations.values()))
+        marks = collect_marks(db, list(locations.values()), areas=areas)
         cached_states(db, paths)
     finally:
         db.set_trace_callback(None)

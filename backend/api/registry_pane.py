@@ -16,6 +16,8 @@ Ownership is checked the same way as the rest of the session routes.
 
 from __future__ import annotations
 
+import time
+
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from loguru import logger
 from pydantic import BaseModel
@@ -42,6 +44,21 @@ _reconcile_in_flight: set[str] = set()
 
 # Threads whose in-flight pass was triggered again before it finished.
 _reconcile_rerun_requested: set[str] = set()
+
+# Leave dates display days; stale newest times can only make them earlier, and
+# cleanup rechecks live before removal. Bound full walks to once per ten minutes.
+KEEP_REFRESH_INTERVAL_SECONDS = 10 * 60
+_keep_refreshed_at: dict[str, float] = {}
+_refresh_clock = time.monotonic
+
+
+async def _persist_computed_keep(pending) -> None:
+    from registry.keep_facts import persist_computed
+
+    try:
+        await run_in_db(persist_computed, *pending)
+    except Exception as exc:
+        logger.warning(f"background Keep cache fill failed: {exc!r}")
 
 
 async def _reconcile_after_response(thread_id: str) -> None:
@@ -70,7 +87,11 @@ async def _reconcile_after_response(thread_id: str) -> None:
                     from registry.keep_facts import refresh_for_thread
 
                     view.reconcile_for_thread(thread_id, mode="apply")
-                    refresh_for_thread(thread_id)
+                    now = _refresh_clock()
+                    previous = _keep_refreshed_at.get(thread_id)
+                    if previous is None or now - previous >= KEEP_REFRESH_INTERVAL_SECONDS:
+                        if refresh_for_thread(thread_id):
+                            _keep_refreshed_at[thread_id] = _refresh_clock()
 
                 await run_in_db(reconcile_and_refresh)
             except Exception as exc:
@@ -142,14 +163,17 @@ async def get_thread_artifacts(
         raise HTTPException(404, "Thread not found")
 
     def _pane():
-        pane = view.pane_for_thread(thread_id)
+        pending = []
+        pane = view.pane_for_thread(thread_id, pending_keep=pending)
         db = get_db()
         try:
-            return feedback_batches.annotate_pane(pane, user["id"], db=db)
+            return feedback_batches.annotate_pane(pane, user["id"], db=db), pending
         finally:
             db.close()
 
-    pane = await run_in_db(_pane)
+    pane, pending = await run_in_db(_pane)
+    if pending:
+        background.add_task(_persist_computed_keep, pending[0])
     background.add_task(_reconcile_after_response, thread_id)
     return pane
 

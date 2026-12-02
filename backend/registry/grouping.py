@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Protocol
 
 from infra.project_repo_policy import RepoPolicy
+from registry.keep_paths import canonical_path
 from tools.sandbox_config import (
-    _resolved_path,
     registered_repo_for_path,
     repo_worktree_branch,
     repo_worktree_root,
@@ -102,8 +102,13 @@ def group_and_resolved_path(
     path: str | None, *, policies: list[RepoPolicy], cache: dict
 ) -> tuple[GroupAssignment | None, Path | None]:
     """Share the grouping path resolution with other pane projections."""
+    resolved = None
+    if path and '://' not in path:
+        item = Path(path)
+        parents = cache.setdefault('pane-path-parents', {})
+        resolved = canonical_path(item, parents)
+        cache[("sandbox-resolved-path", str(item))] = resolved
     assignment = group_for_path(path, policies=policies, cache=cache)
-    resolved = _resolved_path(Path(path), cache) if path and '://' not in path else None
     return assignment, resolved
 
 

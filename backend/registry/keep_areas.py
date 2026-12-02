@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import sqlite3
 
@@ -10,6 +9,7 @@ from core.project_context import project_row_folder
 from infra import config
 from infra.project_repo_policy import RepoPolicyQueryError, list_registered_repo_policies
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
+from registry.keep_paths import canonical_path
 from registry.shared_principals import UI_PRINCIPAL
 
 PLATFORM_ENTRIES = frozenset({"context", "skills", "working", "uploads", "confined", "measures.yaml", "time-to-agent.md"})
@@ -109,8 +109,9 @@ class WorkAreas:
         if not self.valid:
             return {}
         locations = {}
+        parents: dict[Path, Path] = {}
         for path in paths:
-            candidate = resolved[str(path)] if resolved is not None else Path(path).expanduser().resolve(strict=False)
+            candidate = resolved[str(path)] if resolved is not None else canonical_path(path, parents)
             result = self._entry(candidate)
             if result and not any(_overlaps(result[1], repo) for repo in self.repos):
                 locations[str(path)] = result
@@ -118,20 +119,16 @@ class WorkAreas:
         excluded: set[Path] = set()
         try:
             if unique:
-                ancestors = sorted(frozenset().union(*(entry_ancestors(root, entry) for root, entry in unique)))
                 states = ','.join('?' for _ in OWNER_REGISTRATION_STATES)
                 rows = self.db.execute(
                     f"""SELECT i.path FROM artifact_identities i JOIN artifact_registrations r ON r.artifact_id=i.id
                         WHERE i.state='active' AND r.parent_thread_id=? AND r.retired_at IS NULL
-                          AND r.relationship_state IN ({states}) AND
-                          (i.path IN (SELECT value FROM json_each(?)) OR i.path IN
-                           (SELECT x.path FROM json_each(?) e JOIN artifact_identities x
-                            ON x.path>=e.value||'/' AND x.path<e.value||'0' WHERE x.state='active'))""",
-                    (UI_PRINCIPAL, *OWNER_REGISTRATION_STATES, json.dumps(ancestors),
-                     json.dumps([str(entry) for _, entry in unique])),
+                          AND r.relationship_state IN ({states}) AND i.path IS NOT NULL
+                          AND i.path != '' AND instr(i.path, '://')=0""",
+                    (UI_PRINCIPAL, *OWNER_REGISTRATION_STATES),
                 ).fetchall()
                 for row in rows:
-                    owned = Path(row[0])
+                    owned = canonical_path(row[0], parents)
                     for root, entry in unique:
                         if owned == entry or entry in owned.parents or (owned in entry.parents and (owned == root or root in owned.parents)):
                             excluded.add(entry)
@@ -140,6 +137,19 @@ class WorkAreas:
             self.valid = False
             return {}
         return {path: location for path, location in locations.items() if location[1] not in excluded}
+
+    def is_working_root(self, root: Path) -> bool:
+        """Whether this is a scope or agent's designated working folder."""
+        for scope in self.scopes:
+            if root == scope / 'working':
+                return True
+            try:
+                parts = root.relative_to(scope).parts
+            except ValueError:
+                continue
+            if len(parts) == 3 and parts[0] == '.threads' and parts[2] == 'working':
+                return True
+        return False
 
     def entry_for(self, path: str | Path) -> tuple[Path, Path] | None:
         return self.entries_for([path]).get(str(path))

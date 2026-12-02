@@ -36,7 +36,7 @@ from registry.reconcile import apply_for_thread, preview_for_thread
 from registry.retirement_predicate import RETIREMENT_NOT_EXEMPT_CLAUSE
 
 
-def pane_for_thread(thread_id: str) -> dict:
+def pane_for_thread(thread_id: str, *, pending_keep=None) -> dict:
     """Assemble the hierarchical pane payload for one thread. Read-only."""
     db = get_db()
     try:
@@ -55,7 +55,7 @@ def pane_for_thread(thread_id: str) -> dict:
         paths = [path for path, (_, resolved) in groups_and_paths.items() if resolved is not None]
         resolved_paths = {path: groups_and_paths[path][1] for path in paths}
         keep_fields = pane_keep_fields(db, resolved_paths, now, policies=policies,
-                                       policy_invalid=bool(invalid_policies))
+                                       policy_invalid=bool(invalid_policies), pending=pending_keep)
         visible = _items_with_keep(arts, not_exempt_ids, keep_fields)
         removed = removed_for_thread(db, thread_id, now)
     finally:
