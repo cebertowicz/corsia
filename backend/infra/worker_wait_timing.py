@@ -9,6 +9,7 @@ import logging
 import math
 from datetime import UTC, datetime
 
+from infra.analytics_db import serialized
 from infra.product_events import analytics_disabled
 from infra.request_timing import Aggregate, CLIENT_TIMING_RETENTION_DAYS
 
@@ -34,16 +35,21 @@ def record_worker_wait(wait_seconds: float, outcome: str) -> None:
 
 
 def _write_batch(batch: dict[tuple[str, str], Aggregate]) -> None:
+    values = ", ".join("(?, ?, ?, ?, ?, ?)" for _ in batch)
+    params = [value for (day, outcome), aggregate in batch.items()
+              for value in (day, outcome, aggregate.count, aggregate.sum_ms,
+                            aggregate.max_ms, aggregate.buckets)]
+    _write_prepared(values, params, bool(batch))
+
+
+@serialized
+def _write_prepared(values: str, params: list, has_rows: bool) -> None:
     from infra.analytics_db import get_db
 
     cur = get_db().cursor()
     try:
         cur.sql("BEGIN TRANSACTION")
-        values = ", ".join("(?, ?, ?, ?, ?, ?)" for _ in batch)
-        params = [value for (day, outcome), aggregate in batch.items()
-                  for value in (day, outcome, aggregate.count, aggregate.sum_ms,
-                                aggregate.max_ms, aggregate.buckets)]
-        if batch:
+        if has_rows:
             cur.execute(
                 "INSERT INTO worker_wait_daily (day, outcome, count, sum_ms, max_ms, buckets) VALUES " + values + " "
                 "ON CONFLICT (day, outcome) DO UPDATE SET "

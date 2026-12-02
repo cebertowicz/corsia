@@ -94,7 +94,7 @@ def read_document(path: str, user_id: str, project_id: str | None, thread_id: st
         if thread_id and not owns_thread(thread_id, user_id, db=db):
             raise HTTPException(404, "Thread not found")
         p, bases = checked_read_path(path, project_id, db)
-        writable = _writable(p, bases, db=db)
+        writable = _writable(p, bases)
         # A context file every scope reads but this viewer cannot save takes no write here.
         needs_setup = writable or not shared_context_path(p, db=db)
     finally:

@@ -122,23 +122,10 @@ def test_archived_worker_orphan_without_git_keeps_existing_removal(repo, monkeyp
     assert not wt.exists() and report.orphan_removed == 1
 
 
-def test_budget_reason_is_recorded_when_candidates_are_not_reached(repo):
-    wt = _add(repo, "budgeted")
-    _age_all(repo, wt, 2 * DAY)
-    for budget, reason in (
-        (worktree_reaper.RunBudget(removals_left=0), "removals"),
-        (worktree_reaper.RunBudget(deadline=0), "deadline"),
-    ):
-        report = _run(repo, budget=budget)
-        assert report.budget_reason == reason
-        assert _reasons(report) == {"budgeted": "cap_reached"}
-        assert wt.exists()
-
-
-def test_warning_includes_counts_elapsed_and_budget(monkeypatch, isolated):
+def test_warning_includes_counts_and_elapsed(monkeypatch, isolated):
     messages = []
     monkeypatch.setattr(worktree_reaper.logger, "warning", lambda message, *args: messages.append(message.format(*args)))
-    report = worktree_reaper.RepoReport(repo="repo", trigger="idle", removed=3, orphan_removed=2,
-                                        elapsed=12.34, budget_reason="deadline")
+    report = worktree_reaper.RepoReport(repo="repo", trigger="idle", scanned=60, removed=3,
+                                        orphan_removed=2, elapsed=12.34)
     worktree_reaper.emit_report(report)
-    assert "removed=3 orphan_removed=2 elapsed=12.3 budget=deadline" in messages[0]
+    assert "removed=3 orphan_removed=2 elapsed=12.3" in messages[0]

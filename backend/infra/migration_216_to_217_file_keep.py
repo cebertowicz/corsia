@@ -1,4 +1,4 @@
-"""Schema 215 -> 216: Keep marks, rollout and cleanup-removal history.
+"""Schema 216 -> 217: Keep marks, rollout and cleanup-removal history.
 
 Derived data: rollout.rolled_out_at is the migration time. file_keeps.path is
 resolved from the identity path; kept_at comes from comment/ask creation;
@@ -12,7 +12,7 @@ from infra.keep_schema import KEEP_SCHEMA_SQL, KEEP_INVALIDATION_TRIGGERS
 from registry.keep_store import write_keep
 
 
-def migrate_215_to_216(db) -> None:
+def migrate_216_to_217(db) -> None:
     for statement in KEEP_SCHEMA_SQL.split(";"):
         if statement.strip():
             db.execute(statement)

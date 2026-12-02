@@ -199,8 +199,8 @@ async def _run_job_safely() -> None:
     await _run_workflow_verdicts_safely()
     await _run_machinery_cost_safely()
     await _run_kpi_thresholds_safely(run_date)
-    await _reap_worktrees_safely()
     await _update_history_graph_safely()
+    _start_worktree_reaper()
 
 
 async def _run_scheduled_update_if_due(now: datetime | None = None) -> str | None:
@@ -270,6 +270,24 @@ async def _run_kpi_thresholds_safely(run_date: str) -> None:
         await asyncio.to_thread(run_daily, now=until, since=since)
     except Exception:
         logger.exception("nightly_job: kpi threshold wakes failed")
+
+
+_REAPER_TASK: asyncio.Task | None = None
+
+
+def _start_worktree_reaper() -> None:
+    """Start one reaper pass beside the nightly loop, not inside it.
+
+    A pass has no time limit, so awaiting it here would hold the next
+    scheduled-update tick (a Tonight update can lapse its window) for as long
+    as the pass runs. A pass still running when the next day's job comes round
+    is left to finish; no second pass starts beside it.
+    """
+    global _REAPER_TASK
+    if _REAPER_TASK is not None and not _REAPER_TASK.done():
+        logger.info("nightly_job: worktree reaper pass still running; not starting another")
+        return
+    _REAPER_TASK = asyncio.create_task(_reap_worktrees_safely(), name="nightly-worktree-reaper")
 
 
 async def _reap_worktrees_safely() -> None:

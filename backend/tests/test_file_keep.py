@@ -308,7 +308,7 @@ def test_pane_refresh_window_skips_walk_and_then_updates_nested_date(integration
 
 def test_migration_backfills_latest_person_comment_and_user_ask(tmp_path):
     import sqlite3
-    from infra.migration_215_to_216_file_keep import migrate_215_to_216
+    from infra.migration_216_to_217_file_keep import migrate_216_to_217
 
     connection = sqlite3.connect(":memory:")
     connection.executescript("""
@@ -327,7 +327,7 @@ def test_migration_backfills_latest_person_comment_and_user_ask(tmp_path):
     connection.execute("INSERT INTO artifact_identities VALUES ('b',?,'active','ephemeral')", (comment_path,))
     connection.execute("INSERT INTO doc_comments VALUES ('b','user','2026-01-02T00:00:00Z')")
     before = datetime.now(timezone.utc)
-    migrate_215_to_216(connection)
+    migrate_216_to_217(connection)
     after = datetime.now(timezone.utc)
     rows = connection.execute("SELECT path,kept_at,kept_by_kind,kept_by_id,source FROM file_keeps").fetchall()
     assert set(rows) == {(path, '2026-02-01T00:00:00Z', 'shown', None, 'review'),
@@ -337,7 +337,7 @@ def test_migration_backfills_latest_person_comment_and_user_ask(tmp_path):
     assert connection.execute('SELECT value FROM file_keep_generation').fetchone()[0] == 3
     for table in ('file_keep_entry_facts', 'file_keep_paths', 'file_removals', 'file_removal_panes'):
         assert connection.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] == 0
-    migrate_215_to_216(connection)
+    migrate_216_to_217(connection)
     assert connection.execute("SELECT rolled_out_at FROM file_cleanup_rollout").fetchone() == rollout
     assert connection.execute("SELECT COUNT(*) FROM file_keeps").fetchone()[0] == 2
     connection.close()

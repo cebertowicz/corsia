@@ -146,6 +146,21 @@ def test_emit_fail_silent_on_duckdb_lock_error(tmp_analytics_db, monkeypatch, ca
     )
 
 
+def test_open_failure_precedes_unserializable_payload(tmp_analytics_db, monkeypatch, caplog):
+    """Preserve the existing open-failure diagnosis when both operations fail."""
+    monkeypatch.delenv("CORSIA_ANALYTICS_DISABLE", raising=False)
+
+    def fail_open():
+        raise OSError("open failed")
+
+    monkeypatch.setattr(analytics_db, "get_db", fail_open)
+    with caplog.at_level(logging.WARNING, logger="infra.product_events"):
+        assert emit_product_event("test", "failure", properties={"bad": object()}) is False
+
+    assert any("analytics db open failed" in record.message for record in caplog.records)
+    assert not any("analytics emit failed" in record.message for record in caplog.records)
+
+
 def test_emit_fail_silent_on_duckdb_missing(tmp_analytics_db, monkeypatch, caplog):
     monkeypatch.delenv("CORSIA_ANALYTICS_DISABLE", raising=False)
 

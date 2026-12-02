@@ -599,29 +599,25 @@ def test_upgrade_rolls_back_column_version_and_existing_policy(monkeypatch):
         assert db.execute('PRAGMA user_version').fetchone()[0] == 82
 
 
-def test_optin_accepts_no_saved_order_preserves_on_unrelated_save_and_is_strict(accounts):
+def test_rollover_policy_is_strict_and_preserves_unrelated_choices(accounts):
     from connections.provider_policy import effective_policy, set_policy
     from connections.vendor_accounts import AccountError
 
-    db, _, first, second = accounts
+    db, _, first, _ = accounts
     assert effective_policy('destination-project', 'codex', db=db)['rollover'] is False
-    order = [second['id'], first['id']]
-    enabled = set_policy('destination-project', 'codex', rollover=True, order=order, disabled=[],
+    enabled = set_policy('destination-project', 'codex', rollover=True, disabled=[first['id']],
                          expected_revision=0, db=db)
-    assert enabled['rollover'] is True and enabled['order'] == order
-    unchanged = set_policy('destination-project', 'codex', rollover=True, order=order, disabled=[],
+    assert enabled['rollover'] is True and enabled['disabled'] == [first['id']]
+    unchanged = set_policy('destination-project', 'codex', rollover=True, disabled=[first['id']],
                            expected_revision=1, db=db)
-    assert unchanged['rollover'] is True and unchanged['order'] == order
+    assert unchanged['rollover'] is True and unchanged['disabled'] == [first['id']]
     for invalid in (0, 1, 'true'):
         with pytest.raises(AccountError, match='boolean'):
-            set_policy('destination-project', 'codex', rollover=invalid, order=order, disabled=[],
+            set_policy('destination-project', 'codex', rollover=invalid, disabled=[first['id']],
                        expected_revision=2, db=db)
-    unsaved = set_policy('destination-project', 'codex', rollover=True, order=None, disabled=[],
-                         expected_revision=2, db=db)
-    assert unsaved['rollover'] is True and unsaved['order'] is None
-    disabled = set_policy('destination-project', 'codex', rollover=False, order=None, disabled=[],
-                          expected_revision=3, db=db)
-    assert disabled['rollover'] is False and disabled['order'] is None
+    disabled = set_policy('destination-project', 'codex', rollover=False, disabled=[first['id']],
+                          expected_revision=2, db=db)
+    assert disabled['rollover'] is False and disabled['disabled'] == [first['id']]
 
 
 def test_genuine_frozen_canonical78_startup_matches_every_fresh81_table(tmp_path):
@@ -907,9 +903,12 @@ def test_genuine_deployed80_upgrades_to_fresh83_once_and_keeps_every_row(tmp_pat
         # 214 -> 215 lets a host-access application list saved items.
         from infra.migration_214_to_215_host_command_items import migrate_214_to_215
         migrate_214_to_215(db)
-        # 215 -> 216 creates Keep state and backfills person activity.
-        from infra.migration_215_to_216_file_keep import migrate_215_to_216
+        # 215 -> 216 indexes artifact external IDs.
+        from infra.migration_215_to_216_artifact_external_index import migrate_215_to_216
         migrate_215_to_216(db)
+        # 216 -> 217 creates Keep state and backfills person activity.
+        from infra.migration_216_to_217_file_keep import migrate_216_to_217
+        migrate_216_to_217(db)
         db.commit()
         with closing(sqlite3.connect(":memory:")) as fresh:
             initialize_schema(fresh)
@@ -1043,7 +1042,7 @@ def test_the_ladder_keeps_stored_names_at_78_and_the_account_steps_after_it() ->
     from infra.migration_82_to_83_account_rollover import migrate_82_to_83
     from infra.migration_166_to_167_uniform_signin import migrate_166_to_167
 
-    assert SCHEMA_VERSION == 216
+    assert SCHEMA_VERSION == 217
     assert MIGRATIONS[_LADDER_END] is migrate_166_to_167
     assert (MIGRATIONS[78], MIGRATIONS[79], MIGRATIONS[80], MIGRATIONS[81]) == (migrate_78_to_79, migrate_79_to_80, migrate_80_to_81, migrate_81_to_82)
     assert MIGRATIONS[82] is migrate_82_to_83

@@ -62,13 +62,12 @@
 	const accounts = $derived(visibleVendorAccounts($vendorAccounts, provider.name, removedAccounts));
 	const showRows = $derived(accounts.length > 0);
 	const visibleUnitCount = $derived((policyProvider?.units ?? []).filter((unit) => accounts.some((account) => account.id === unit.id && account.state !== 'removed')).length);
-	const rolloverActive = $derived(!!policyProvider?.rollover && visibleUnitCount >= 2);
-	// The saved rollover order is the order of `units`: numbered rows follow it, and accounts with no unit (removed ones) follow, unnumbered.
+	// Policy units provide the stable account order; retained historical rows follow.
 	const rows = $derived.by(() => {
 		const byId = new Map(accounts.filter((account) => account.state !== 'removed').map((account) => [account.id, account]));
-		const ordered = (policyProvider?.units ?? []).filter((unit) => byId.has(unit.id)).map((unit, position) => ({ account: byId.get(unit.id)!, unit, position }));
+		const ordered = (policyProvider?.units ?? []).filter((unit) => byId.has(unit.id)).map((unit) => ({ account: byId.get(unit.id)!, unit }));
 		const numbered = new Set(ordered.map((row) => row.account.id));
-		return [...ordered, ...accounts.filter((account) => !numbered.has(account.id)).map((account) => ({ account, unit: undefined, position: -1 }))];
+		return [...ordered, ...accounts.filter((account) => !numbered.has(account.id)).map((account) => ({ account, unit: undefined }))];
 	});
 
 	// The policy lists exactly this vendor's accounts, so it reloads whenever that set changes.
@@ -285,11 +284,11 @@
 		{#if policyProvider && visibleUnitCount >= 2 && policyProvider.capabilities.rollover}
 			<div class="rollover-row"><span>Roll over when an account hits its limit</span><span class="policy-control"><Toggle checked={policyProvider.rollover} disabled={policyState.isPending(rolloverTarget)} ariaLabel="Roll over when an account hits its limit" describedBy={policyState.isPending(rolloverTarget) || policyState.hasFailure(rolloverTarget) ? 'rollover-policy-status' : undefined} onchange={(value) => policyState.save(policyProvider, { rollover: value }, rolloverTarget)} /><PolicySaveStatus id="rollover-policy-status" pending={policyState.isPending(rolloverTarget)} failure={policyState.failureText(rolloverTarget)} /></span></div>
 		{/if}
-		{#each rows as { account, unit, position } (account.id)}
+		{#each rows as { account, unit } (account.id)}
 			{@const unitTarget = `unit:${provider.name}:${account.id}`}
 			{@const signIn = $signin[account.id]}
 			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-			<section class="account" class:ordered={rolloverActive} id={`vendor-account-${account.id}`} tabindex="0" {...accountMenu.rowHandlers(account)}>
+			<section class="account" id={`vendor-account-${account.id}`} tabindex="0" {...accountMenu.rowHandlers(account)}>
 				{#if editingId === account.id && account.state !== 'removed'}
 					<Field label="Name" error={editError}>
 						{#snippet trailing()}
@@ -308,7 +307,7 @@
 				{:else}
 					<div class="account-main">
 						<div class="account-copy">
-							<AccountUsageRow {account} compact marker={account.is_default ? 'Workspace account' : null} order={rolloverActive && unit ? position + 1 : null}>
+							<AccountUsageRow {account} compact marker={account.is_default ? 'Workspace account' : null}>
 								<!-- The row's right-hand controls slot, first in it; a signed-in row shows its usage figures there. -->
 								{#if account.state === 'signed_out' && (!signIn || signIn.status === 'refused')}
 									<span class="link-target" data-link-target><button class="account-signin-action" disabled={!!pending[account.id]} onclick={() => void startSignin(account.id)}>Sign in</button></span>
@@ -318,12 +317,8 @@
 										accountName={displayName(account)}
 										enabled={unit.enabled}
 										toggleDisabled={policyState.isPending(unitTarget)}
-										moveDisabled={policyState.isPending(`order:${provider.name}:${account.id}`)}
-										pending={policyState.isPending(unitTarget) || policyState.isPending(`order:${provider.name}:${account.id}`)}
-										failure={policyState.failureText(unitTarget) ?? policyState.failureText(`order:${provider.name}:${account.id}`)}
-										position={rolloverActive ? position : null}
-										total={visibleUnitCount}
-										onmove={(direction) => policyState.move(policyProvider!, account.id, direction, accounts.filter((row) => row.state !== 'removed').map((row) => row.id))}
+										pending={policyState.isPending(unitTarget)}
+										failure={policyState.failureText(unitTarget)}
 										ontoggle={(value) => policyState.setEnabled(policyProvider!, account.id, value)}
 									/>
 								{/if}

@@ -108,7 +108,12 @@ async def test_one_budget_covers_each_readiness_phase(monkeypatch, phase):
         budgets.append(seconds)
         return real_timeout(0.01)
 
+    async def inline(function, *args):
+        # The thread hop can outlast the 10 ms budget on a loaded runner and end the wait in discovery.
+        return function(*args)
+
     monkeypatch.setattr(window.asyncio, 'timeout', short_timeout)
+    monkeypatch.setattr(window.asyncio, 'to_thread', inline)
     monkeypatch.setattr(window.shutil, 'which', lambda name: name)
     monkeypatch.setattr(window, 'x_environment', lambda socket_dir: None if phase == 'discovery'
                         else ({'DISPLAY': ':owned'}, '/actual'))

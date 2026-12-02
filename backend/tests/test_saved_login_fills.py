@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 import infra.saved_login_fills as fills
 import infra.saved_logins as saved_logins
-from auth_fixtures import OTHER_USER as OTHER_PERSON, OWNER_USER as PERSON
+from auth_fixtures import OTHER_USER as OTHER_PERSON, OWNER_USER as PERSON, TEST_PASSWORD
 from host_access.decision_capability import INTERACTIVE_UI_HEADER, USER_DECISION_HEADER
 from infra.database import get_db
 
@@ -664,7 +664,10 @@ def test_deleting_a_login_ends_every_request_and_grant_for_it(world, monkeypatch
     kept = _approve(fills.request_fill(AGENT_THREAD, other))
     events.clear()
     with _routes_client() as client:
-        response = client.delete(f"/api/saved-logins/{login}", headers={"Authorization": f"Bearer {session}"})
+        response = client.request(
+            "DELETE", f"/api/saved-logins/{login}", headers={"Authorization": f"Bearer {session}"},
+            json={"password": TEST_PASSWORD},
+        )
         assert response.status_code == 200
     assert fills.may_fill(AGENT_THREAD, login) is False
     assert list(fills._approvals) == [kept["id"]]

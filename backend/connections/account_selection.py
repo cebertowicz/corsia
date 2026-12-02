@@ -8,6 +8,12 @@ from infra.database import write_transaction
 def bind_model_account(thread_id: str, model: str | None, *, account_id: str | None = None,
                        actor_thread_id: str | None = None, defer_receipt: bool = False, db) -> str | None:
     """Bind the selected model's vendor while keeping its exact selector intact."""
+    with write_transaction(db, scope='bind_model_account') as connection:
+        return _bind_model_account(thread_id, model, account_id=account_id, actor_thread_id=actor_thread_id,
+                                   defer_receipt=defer_receipt, db=connection)
+
+
+def _bind_model_account(thread_id, model, *, account_id, actor_thread_id, defer_receipt, db):
     from infra.vendor_turn_binding import model_vendor
 
     provider = model_vendor(str(model or ""), db=db)
@@ -27,7 +33,7 @@ def bind_model_account(thread_id: str, model: str | None, *, account_id: str | N
         project = thread_scope(thread_id, db=db)['project_id']
         if effective_policy(project, provider, db=db)['rollover']:
             destination = rollover_destination(provider, existing['account_id'], harness_base_row(str(model), db=db),
-                                                project, db=db)
+                                                project, db=db, thread_id=thread_id)
             from connections.account_moves import movable_thread
 
             context = db.execute("SELECT user_id,runtime_context_epoch FROM threads WHERE id=?", (thread_id,)).fetchone()

@@ -39,7 +39,10 @@ def _require_user(token: str) -> dict:
     return user
 
 
-def _resolve_access(artifact_id: str, user_id: str, *, db=None) -> tuple[str | None, bool, bool]:
+_UNRESOLVED = object()
+
+
+def _resolve_access(artifact_id: str, user_id: str, *, db=None, row=_UNRESOLVED) -> tuple[str | None, bool, bool]:
     """Return (owner_thread, found, accessible) for an artifact by id/external_id.
 
     Reuses the project's per-artifact authz convention (``may_access_artifact``):
@@ -48,7 +51,8 @@ def _resolve_access(artifact_id: str, user_id: str, *, db=None) -> tuple[str | N
     """
     _db = db or get_db()
     try:
-        row = AR.identity_row_for(artifact_id, db=_db)
+        if row is _UNRESOLVED:
+            row = AR.identity_row_for(artifact_id, db=_db)
         if row is None:
             return None, False, False
         owner = AR.register_or_resolve(
@@ -65,14 +69,19 @@ def _resolve_access(artifact_id: str, user_id: str, *, db=None) -> tuple[str | N
             _db.close()
 
 
-async def _authorize(artifact_id: str, user: dict) -> None:
-    """404 if the artifact is absent, 403 if the caller may not act on it."""
-    _, found, accessible = await run_in_db(
-        lambda: _resolve_access(artifact_id, user["id"]))
+def _require_access(found: bool, accessible: bool) -> None:
+    """Map the shared access result to HTTP errors."""
     if not found:
         raise HTTPException(status_code=404, detail="artifact not found")
     if not accessible:
         raise HTTPException(status_code=403, detail="forbidden")
+
+
+async def _authorize(artifact_id: str, user: dict) -> None:
+    """404 if the artifact is absent, 403 if the caller may not act on it."""
+    _, found, accessible = await run_in_db(
+        lambda: _resolve_access(artifact_id, user["id"]))
+    _require_access(found, accessible)
 
 
 def _summarize(item: dict) -> dict:
@@ -292,6 +301,18 @@ async def get_rollup(parent_thread_id: str, user: dict = Depends(require_user)):
     return {"parent_thread_id": parent_thread_id, "items": rows, "pull_only": True}
 
 
+def _authorized_review_bar(artifact_id: str, user_id: str):
+    """Authorize and render the bar using the same resolved identity."""
+    db = get_db()
+    try:
+        row = AR.identity_row_for(artifact_id, db=db)
+        _, found, accessible = _resolve_access(artifact_id, user_id, db=db, row=row)
+        _require_access(found, accessible)
+        return _review_bar(artifact_id, user_id, db=db, row=row)
+    finally:
+        db.close()
+
+
 @router.get("/{artifact_id}/review")
 async def get_review(artifact_id: str, user: dict = Depends(require_user),
                      profile_id: str | None = None):
@@ -300,8 +321,7 @@ async def get_review(artifact_id: str, user: dict = Depends(require_user),
     A document or image has no profile: its read is the review bar's, the newest
     raised ask and the round's feedback (DCOL-FR12.4).
     """
-    await _authorize(artifact_id, user)
-    bar = await run_in_db(lambda: _review_bar(artifact_id, user["id"]))
+    bar = await run_in_db(lambda: _authorized_review_bar(artifact_id, user["id"]))
     if bar is not None:
         return bar
     try:

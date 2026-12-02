@@ -65,7 +65,7 @@ try:
                               models={'codex/e2e-account-switch': {'available': True}}, db=db)
     project = db.execute('SELECT project_id FROM threads WHERE id=?', (thread_id,)).fetchone()['project_id']
     policy = effective_policy(project, 'codex', db=db)
-    set_policy(project, 'codex', rollover=False, order=[first['id'], second['id']], disabled=[],
+    set_policy(project, 'codex', rollover=False, disabled=[],
                expected_revision=policy['revision'], db=db)
     db.execute('UPDATE threads SET model=? WHERE id=?', ('codex/e2e-account-switch', thread_id))
     select_account(thread_id, 'codex', account_id=first['id'], model='codex/e2e-account-switch', db=db)

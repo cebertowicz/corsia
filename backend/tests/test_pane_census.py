@@ -13,6 +13,7 @@ from tests.registry_helpers import make_session
 
 _PROJECT = "workspace://ws-1/projects/alpha"
 _OLD = "2020-01-01T00:00:00"
+_AGES = (".<7d", ".7-30d", ".>=30d")
 
 
 @pytest.fixture()
@@ -89,7 +90,7 @@ def test_census_classes_every_visible_row_once_and_skips_hidden_rows(db):
     counts = pane_census.count(db)
 
     shown = len(view._artifacts_for_thread(db, chat)) + len(view._artifacts_for_thread(db, worker))
-    classed = sum(value for key, value in counts.items() if "." in key)
+    classed = sum(value for key, value in counts.items() if key.endswith(_AGES))
     assert classed == shown == 6
     assert counts["pinned.<7d"] == 1
     assert counts["taskless_chat.>=30d"] == 1
@@ -103,6 +104,79 @@ def test_census_classes_every_visible_row_once_and_skips_hidden_rows(db):
     # The open check stats hidden owner rows too, so it counts one more than the list shows.
     assert counts["reconcile_total"] == 7
     assert counts["reconcile_thread_max"] == 6
+
+
+def test_census_splits_unseen_threads_and_open_pull_requests_by_repository(db):
+    chat, _ = _seed(db)
+    gone = make_session(db, prefix="gone")
+    _row(db, gone, "left-behind.md")
+    db.execute("UPDATE threads SET lifecycle_state='archived' WHERE id=?", (gone,))
+    db.commit()
+    for number in (7, 8):
+        _row(db, chat, f"pr-{number}", integration="github", type="pull-request",
+             external_id=f"acme/app#{number}", path=None, metadata={})
+    _row(db, chat, "pr-9", integration="github", type="pull-request",
+         external_id="acme/site#9", path=None, metadata={})
+
+    counts = pane_census.count(db)
+
+    # The archived thread's row is counted in its class and again as unseen; nothing else is unseen.
+    assert counts["taskless_chat.<7d"] == 2
+    assert {key: value for key, value in counts.items() if key.startswith("unseen.")} == {
+        "unseen.taskless_chat": 1,
+    }
+    assert counts["open_pr.<7d"] == 3
+    assert {key: value for key, value in counts.items() if key.startswith("open_pr_repo.")} == {
+        "open_pr_repo.acme/app": 2, "open_pr_repo.acme/site": 1,
+    }
+
+
+def _delivery(db, delivery_id: str, repo: str, action: str, status: str, created_at: str) -> None:
+    db.execute(
+        "INSERT INTO webhook_deliveries (id,event_type,action,delivery_id,repo,payload_hash,status,created_at)"
+        " VALUES (?,'pull_request',?,?,?,'h',?,?)",
+        (f"row-{delivery_id}", action, delivery_id, repo, status, created_at),
+    )
+    db.commit()
+
+
+def test_census_lists_open_pull_requests_and_whether_their_webhooks_arrive(db):
+    from datetime import UTC, datetime, timedelta
+
+    chat, worker = _seed(db)
+    pr = {"integration": "github", "type": "pull-request", "path": None, "metadata": {}}
+    _row(db, chat, "pr-12", external_id="acme/app#12", **pr)
+    _row(db, chat, "pr-8", external_id="acme/app#8", **pr)
+    shared = _row(db, worker, "pr-8", external_id="acme/app#8", **pr)
+    # One pull request on two lists: the worker's row counts as its own, not a subscriber.
+    db.execute(
+        "UPDATE artifact_registrations SET relationship_state=("
+        " SELECT relationship_state FROM artifact_registrations WHERE artifact_id=? AND parent_thread_id=?)"
+        " WHERE artifact_id=? AND parent_thread_id=?",
+        (shared["id"], chat, shared["id"], worker),
+    )
+    db.commit()
+    _row(db, chat, "pr-9", external_id="acme/site#9", **pr)
+    now = datetime.now(UTC)
+    recent = (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _delivery(db, "d-1", "Acme/App", "closed", "dispatched", recent)
+    _delivery(db, "d-2", "acme/app", "opened", "dispatched", recent)
+    _delivery(db, "gh-poll:d-3", "acme/app", "closed", "dispatched", recent)  # polled, not a webhook
+    _delivery(db, "d-4", "acme/site", "closed", "dispatched", "2020-01-01T00:00:00Z")  # too old
+
+    counts = pane_census.count(db)
+
+    assert counts["open_pr_repo.acme/app"] == 3
+    assert counts["open_pr_prs.acme/app"] == 2
+    assert counts["open_pr_numbers.acme/app"] == "8,12"
+    assert counts["open_pr_numbers.acme/site"] == "9"
+    assert counts["pr_webhooks_30d.acme/app"] == 2
+    assert counts["pr_webhook_last_30d.acme/app"] == recent[:10]
+    assert counts["pr_closed_7d.acme/app"] == 1
+    assert counts["pr_closed_7d.acme/app.dispatched"] == 1
+    assert counts["pr_webhooks_30d.acme/site"] == 0
+    assert counts["pr_webhook_last_30d.acme/site"] == "none"
+    assert counts["pr_closed_7d.acme/site"] == 0
 
 
 def test_census_line_holds_counts_only(db):
@@ -129,3 +203,35 @@ def test_census_failure_never_stops_startup(db, monkeypatch):
 
     monkeypatch.setattr(pane_census, "count", broken)
     pane_census.log_census()
+
+
+async def test_startup_schedules_the_census_on_the_bulk_lane_and_does_not_wait(monkeypatch):
+    import asyncio
+    import threading
+
+    import app_startup_runtime
+    import infra.app_loop as app_loop
+
+    monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())
+    release = threading.Event()
+    finished = threading.Event()
+    ran_on: list[str] = []
+
+    def blocked_census():
+        ran_on.append(threading.current_thread().name)
+        release.wait(timeout=10)
+        finished.set()
+
+    monkeypatch.setattr(pane_census, "log_census", blocked_census)
+
+    app_startup_runtime._schedule_pane_census()
+    await asyncio.sleep(0.05)  # the scan is running and startup is already past it
+    assert len(ran_on) == 1 and ran_on[0].startswith("db-bulk")
+    assert not finished.is_set()
+
+    release.set()
+    for _ in range(100):
+        if finished.is_set():
+            break
+        await asyncio.sleep(0.05)
+    assert finished.is_set()
