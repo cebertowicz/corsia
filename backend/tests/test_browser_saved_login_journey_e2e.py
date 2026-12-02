@@ -142,8 +142,6 @@ class JourneyEvidence:
                      "-pix_fmt", "yuv420p", str(self.folder / "journey.mp4")], check=False,
                 )
                 video = "video: made" if result.returncode == 0 else f"video: not made (ffmpeg exit {result.returncode})"
-            except subprocess.TimeoutExpired:
-                video = "video: not made (ffmpeg timed out)"
             except OSError:
                 video = "video: not made (ffmpeg could not start)"
         (self.folder / "journey.md").write_text(
