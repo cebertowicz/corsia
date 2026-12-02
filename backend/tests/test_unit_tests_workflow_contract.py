@@ -146,6 +146,8 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "- python: '3.14t'\n            name: Backend unit tests (Python 3.14t)\n" in backend_job
     assert "name: ${{ matrix.name }}" in backend_job
     assert "pytest-xdist" not in workflow
+    assert "timeout-minutes: 35" in backend_job
+    assert "name: Run backend tests\n        # Leave time inside the job's existing limit to upload stalled-shard logs.\n        timeout-minutes: 30" in backend_job
     assert "run_backend_shard()" in workflow
     assert "mapfile -t cdgmr_files < <(linux_files backend/tests/test_[cdgmr]*.py)" in workflow
     assert "mapfile -t aehilostuw_files < <(linux_files backend/tests/test_[aehilostuw]*.py)" in workflow
