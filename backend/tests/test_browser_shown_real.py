@@ -32,6 +32,10 @@ CASES = {
     "clip_path_wrapper": ('<div style="clip-path:inset(50%)">{field}</div>', "", False),
     "absolute_escapes_static_clip": ('<div style="height:0; overflow:hidden">{field}</div>',
                                      "; position:absolute; left:10px; top:600px", True),
+    # Overflow and clip-path need a box to clip: an inline label has no block box, a contents wrapper none at all.
+    "inline_label_overflow": ('<label style="overflow:hidden">{field}</label>', "", True),
+    "contents_wrapper_overflow": ('<span style="display:contents; overflow:hidden">{field}</span>', "", True),
+    "contents_wrapper_clip_path": ('<div style="display:contents; clip-path:inset(50%)">{field}</div>', "", True),
 }
 
 

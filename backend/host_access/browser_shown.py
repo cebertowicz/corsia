@@ -7,7 +7,8 @@ ancestors in the flat tree (through shadow roots and slots): any ancestor at opa
 shown. A scroll container (overflow auto or scroll) with room of its own clips nothing: the person can scroll to a
 field in it. The page's own scroll position doesn't count, and no hit test is used, so a floating label over a
 field leaves it shown. An ancestor that isn't the field's containing block (an absolutely or fixed-positioned
-field escapes a static ancestor's overflow) doesn't clip it.
+field escapes a static ancestor's overflow) doesn't clip it. Overflow clips only a block box, so an inline ancestor's
+overflow is ignored, and an ancestor with no box at all (`display: contents`, such as a slot) is skipped whole.
 
 SHOWN is JavaScript run only in an isolated world, so no page script can change the getters it calls. `shown` runs
 it on a node from Python through the session that reaches the node's document; the fill's and the capture's own
@@ -51,11 +52,12 @@ SHOWN = r"""(el => {
     node = node.assignedSlot || node.parentElement || (root instanceof ShadowRoot ? root.host : null);
     if (!node) break;
     const style = getComputedStyle(node);
+    if (style.display === 'contents') continue;  // no box: it clips, fades and contains nothing
     if (parseFloat(style.opacity) === 0) return false;
     clips(node, style);
     // A fixed box escapes every ancestor's overflow; an absolute one escapes each static ancestor's.
     const contains = position === 'fixed' ? false : position === 'absolute' ? style.position !== 'static' : true;
-    if (contains) {
+    if (contains && style.display !== 'inline') {
       const area = node.getBoundingClientRect();
       const inner = [area.left + node.clientLeft, area.top + node.clientTop,
                      area.left + node.clientLeft + node.clientWidth, area.top + node.clientTop + node.clientHeight];
@@ -64,8 +66,8 @@ SHOWN = r"""(el => {
         || (overflow === 'auto' || overflow === 'scroll') && empty;
       if (hides(style.overflowX)) cut(inner[0], -Infinity, inner[2], Infinity);
       if (hides(style.overflowY)) cut(-Infinity, inner[1], Infinity, inner[3]);
-      position = style.position;
     }
+    if (contains) position = style.position;
     if (!(right > left && bottom > top)) return false;
   }
   return right > left && bottom > top;
