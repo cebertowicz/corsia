@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import shutil
@@ -110,6 +111,18 @@ def _macos_only_files() -> list[str]:
     ]
 
 
+def test_diagnostic_shards_cover_each_linux_test_once() -> None:
+    tests_dir = REPO_ROOT / "backend/tests"
+    excluded = {REPO_ROOT / path for path in _macos_only_files()}
+    all_tests = set(tests_dir.rglob("test_*.py")) - excluded
+    first = set(tests_dir.glob("test_[a-m]*.py")) - excluded
+    ignore = "backend/tests/test_[a-m]*.py"
+    second = {path for path in all_tests if not fnmatch.fnmatchcase(str(path.relative_to(REPO_ROOT)), ignore)}
+    assert not first & second
+    assert first | second == all_tests
+    assert first and second
+
+
 def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     workflow = WORKFLOW.read_text()
     relevance_job = _workflow_job(workflow, "relevance")
@@ -146,8 +159,9 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "- python: '3.14t'\n            name: Backend unit tests (Python 3.14t)\n" in backend_job
     assert "name: ${{ matrix.name }}" in backend_job
     assert "pytest-xdist" not in workflow
-    assert "timeout-minutes: 35" in backend_job
-    assert "name: Run backend tests\n        # Leave time inside the job's existing limit to upload stalled-shard logs.\n        timeout-minutes: 30" in backend_job
+    # Diagnostic head: the standard leg retains 35/30 minutes; 3.14t gets 60/55.
+    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 60 || 35 }}" in backend_job
+    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 55 || 30 }}" in backend_job
     assert "run_backend_shard()" in workflow
     assert "mapfile -t cdgmr_files < <(linux_files backend/tests/test_[cdgmr]*.py)" in workflow
     assert "mapfile -t aehilostuw_files < <(linux_files backend/tests/test_[aehilostuw]*.py)" in workflow
@@ -159,7 +173,9 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     # test file runs once.
     assert "'--ignore-glob=backend/tests/test_[cdgmr]*.py'" in workflow
     assert "'--ignore-glob=backend/tests/test_[aehilostuw]*.py'" in workflow
-    assert workflow.count("--ignore-glob=") == 2
+    assert workflow.count("--ignore-glob=") == 3
+    assert "mapfile -t first_half < <(linux_files backend/tests/test_[a-m]*.py)" in workflow
+    assert "'--ignore-glob=backend/tests/test_[a-m]*.py'" in workflow
     assert 'pids+=("$!")' in workflow
     assert 'wait "${pids[$index]}"' in workflow
     assert "run_with_test_capacity.py" not in workflow
