@@ -2,7 +2,7 @@
 
 A login's password is a key store value (``infra.key_store_values``): it lives
 only in the values file in CORSIA's private state, under the key store entry
-``saved-login-<id>``. That entry has no label, so Settings › Keys never lists
+``saved-login-<id>``. That entry has no label, so Settings › Credentials never lists
 it, and ``infra.key_store`` refuses to list, set, clear, remove or resolve it
 for anyone. The ``saved_logins`` table (``infra.key_store_schema``) holds what
 may be shown: the site, the username, whether the login is out of date, who

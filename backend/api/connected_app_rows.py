@@ -68,12 +68,12 @@ def _agent_next_step(
         return f'Load its tools with tools_load(server="{label}").'
     if state == "needs_token":
         return (
-            f"{label} needs a key. Ask the person to open Settings › Keys, find the {label} key card, and press Set. "
+            f"{label} needs a key. Ask the person to open Settings › Credentials, find the {label} key card, and press Set. "
             "Please don't paste it here."
         )
     if state == "token_rejected":
         return (
-            f"{label} didn't accept its key. Ask the person to open Settings › Keys, find the {label} key card, "
+            f"{label} didn't accept its key. Ask the person to open Settings › Credentials, find the {label} key card, "
             "and press Replace."
         )
     if state == "needs_sign_in":

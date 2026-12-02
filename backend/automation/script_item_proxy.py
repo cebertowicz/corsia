@@ -3,7 +3,7 @@
 An approved run whose approval names a saved item with a place gets this h11 server on its own socket
 (``socket_dir/"s"``, mode 0600), built like ``script_github_proxy``. The script (``corsia send``) asks it for one
 request in absolute form, ``https://<place>/<path>``, naming each item by a placeholder: ``{{corsia-item:<name>}}``
-for a Settings › Keys item, ``{{corsia-login:<id>}}`` for a saved login's password. A placeholder may sit in a
+for a Settings › Credentials item, ``{{corsia-login:<id>}}`` for a saved login's password. A placeholder may sit in a
 header value, where the value goes in as it is, or in a JSON body, where it goes in JSON-escaped; anywhere else
 the request is refused. Every item the request names must be one the approval lists with this place, and must
 still pass the fills' own check for the owner; otherwise nothing is sent.

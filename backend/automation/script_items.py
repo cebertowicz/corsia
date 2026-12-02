@@ -2,9 +2,9 @@
 
 A script names each saved item it uses (``automation_schedule``'s ``saved_items``):
 
-- ``{"name": <Settings › Keys entry>, "place": <host>}``: CORSIA sends the value for the script, only to that host
+- ``{"name": <Settings › Credentials entry>, "place": <host>}``: CORSIA sends the value for the script, only to that host
   (``automation.script_item_proxy``);
-- ``{"name": <Settings › Keys entry>, "given": true}``: the script holds the value (``automation.script_item_given``);
+- ``{"name": <Settings › Credentials entry>, "given": true}``: the script holds the value (``automation.script_item_given``);
 - ``{"login": <saved login id>}``: a saved login's password, sent only to the host of the site it was saved for.
 
 The declared list is in the application the reviewer reads and the person approves, so it is inside
