@@ -29,6 +29,16 @@ from registry.path_access import path_allowed
 router = APIRouter(prefix="/api/files", tags=["files"])
 
 
+class ImageFileResponse(FileResponse):
+    """Stream images with fewer worker handoffs while retaining FileResponse semantics."""
+
+    # Basis: paired in-process timing against Starlette's 64 KiB default, four
+    # competing threads at a 20 us switch interval: 1 MiB won 5/5 pairs, median
+    # elapsed ratio 0.177 (one 4.7 MB image) and 0.166 (three at once). Method,
+    # host load and numbers: cebertowicz/corsia#3639 description.
+    chunk_size = 1024 * 1024
+
+
 @router.get("/tree")
 async def tree(token: str, project_id: str | None = None, nodes: bool = True):
     """The scope's doc roots, each a flat (pruned, capped) node list.
@@ -78,7 +88,7 @@ async def content(token: str, path: str, project_id: str | None = None, thread_i
         image, media_type = await run_in_db(read_image_file, path, project_id)
         # nosniff keeps the declared type authoritative; the sandboxed policy makes
         # a scripted SVG inert even if someone navigates to this URL directly.
-        return FileResponse(image, media_type=media_type, headers={
+        return ImageFileResponse(image, media_type=media_type, headers={
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
             "Cache-Control": "private, no-cache",
