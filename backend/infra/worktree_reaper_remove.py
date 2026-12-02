@@ -93,6 +93,11 @@ def delete_quarantined(repo: Path, path: Path) -> bool:
     root = quarantine_root(repo)
     if path.parent != root or path.is_symlink():
         raise ValueError(f"{path} is not a quarantine entry")
+    return delete_tree(path)
+
+
+def delete_tree(path: Path) -> bool:
+    """Remove a verified tree, granting directory access only after refusal."""
     try:
         shutil.rmtree(path)
     except PermissionError:

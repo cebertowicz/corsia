@@ -33,6 +33,7 @@ from infra.worktree_reaper_checks import (
     recheck_before_removal,
     status_at,
 )
+from infra.worktree_reaper_expiry import expire_salvage
 from infra.worktree_reaper_orphans import orphan_skip_reason
 from infra.worktree_reaper_probe import ProcessProbe, ReaperGitError, generated_trees
 from infra.worktree_reaper_remove import quarantine_entries, remove_orphan, remove_worktree, sweep_quarantine
@@ -75,6 +76,8 @@ class RepoReport:
     discarded: list[str] = field(default_factory=list)  # gone owners' trees, nothing copied
     orphan_removed: int = 0
     quarantine_removed: int = 0
+    salvage_folders_removed: int = 0
+    salvage_pins_removed: int = 0
     quarantine_entries: list[str] = field(default_factory=list)
     error: str | None = None
     skips: list[Skip] = field(default_factory=list)
@@ -121,6 +124,8 @@ def emit_report(report: RepoReport) -> None:
         "remaining_count": report.remaining_count,
         "orphan_removed": report.orphan_removed,
         "quarantine_removed": report.quarantine_removed,
+        "salvage_folders_removed": report.salvage_folders_removed,
+        "salvage_pins_removed": report.salvage_pins_removed,
         "quarantine_entry_count": len(entries),
         "quarantine_entries": entries[:METRIC_ITEM_CAP],
         "error": report.error,
@@ -331,6 +336,7 @@ def reap(
         repo, report, ctx, mode, pr_sha, deferred, selected)
     if mode == "idle":  # after the cheap removals, before the slow copies
         report.quarantine_removed = sweep_quarantine(repo)
+        report.salvage_folders_removed, report.salvage_pins_removed = expire_salvage(repo, ctx.now)
     if halted:  # the repository lock is held elsewhere; nothing else can be removed
         _skip_queued(report, salvage_queue, "repo_busy")
     else:
