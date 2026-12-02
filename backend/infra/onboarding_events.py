@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
 from datetime import datetime, timezone
 
+from infra import analytics_db
 from infra.presence_time import parse
 from infra.product_events import analytics_disabled, emit_product_event
 from infra.ui_labels import SETTINGS_KEYS
@@ -78,6 +80,9 @@ SELECT date_diff('second',
 """
 
 _emitted: set[str] = set()
+# Lock order: onboarding first, then analytics_db; analytics operations never
+# call back into onboarding while holding the connection lock.
+_emit_lock = threading.Lock()
 
 
 def first_run_message_id(conductor_id: str) -> str:
@@ -254,13 +259,12 @@ def _already_emitted(action: str) -> bool | None:
     """Return whether an event exists, or ``None`` when analytics is unreadable."""
     if action in _emitted:
         return True
-    from infra import analytics_db
-
     try:
-        row = analytics_db.get_db().execute(
-            "SELECT 1 FROM product_events WHERE category = ? AND action = ? LIMIT 1",
-            (CATEGORY, action),
-        ).fetchone()
+        with analytics_db.connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM product_events WHERE category = ? AND action = ? LIMIT 1",
+                (CATEGORY, action),
+            ).fetchone()
     except Exception:  # noqa: BLE001 - analytics must not break onboarding
         log.warning("onboarding %s emission lookup failed", action, exc_info=True)
         return None
@@ -286,11 +290,12 @@ def _seconds_since_account(db: sqlite3.Connection, now: datetime) -> int | None:
 def _emit_first(action: str, **properties: object) -> None:
     if analytics_disabled():
         return
-    emitted = _already_emitted(action)
-    if emitted is not False:
-        return
-    if emit(action, **properties):
-        _emitted.add(action)
+    with _emit_lock:
+        emitted = _already_emitted(action)
+        if emitted is not False:
+            return
+        if emit(action, **properties):
+            _emitted.add(action)
 
 
 def _is_corsia_agent(thread_id: str, db: sqlite3.Connection) -> bool:
