@@ -276,7 +276,7 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
         db.executescript("""
             CREATE TABLE plans (id TEXT);
             CREATE TABLE plan_nodes (plan_id TEXT, assignee TEXT, kind TEXT, state TEXT, archived_at TEXT);
-            CREATE TABLE artifact_identities (metadata TEXT, state TEXT);
+            CREATE TABLE artifact_identities (metadata TEXT, state TEXT, external_id TEXT);
             CREATE TABLE action_drafts (id TEXT PRIMARY KEY);
             CREATE TABLE saved_login_fill_audit (login_id TEXT NOT NULL);
             CREATE TABLE host_access_leases (id TEXT PRIMARY KEY);
