@@ -1,13 +1,13 @@
 """Browser fill resolves scope from the registry's trusted caller, never a forged argument."""
 import pytest
 
-from infra import saved_login_fills, state
+from infra import saved_login_fills, saved_login_scope, state
 from infra.database import get_db, write_transaction
 from test_browser_login_fill import SITE, USER, world  # noqa: F401 - real fill, disposable browser fixture
 from tools.browser_actions import BrowserFillTool
 from tools.registry import ToolRegistry
 
-_REAL_MAY_FILL = saved_login_fills.may_fill
+_REAL_MAY_FILL = saved_login_scope.may_fill
 
 
 @pytest.mark.asyncio
@@ -23,7 +23,7 @@ async def test_forged_in_scope_thread_does_not_grant_browser_fill(world, monkeyp
             {'everyone': False, 'projects': [], 'outside': False, 'agents': ['selected']}, expected_revision=0)
         assert credential_scope.check(conn, 'login', world.login_id, 'selected').standing
         assert credential_scope.check(conn, 'login', world.login_id, 'actual').status == 'outside'
-    monkeypatch.setattr(saved_login_fills, 'may_fill', _REAL_MAY_FILL)
+    monkeypatch.setattr(saved_login_scope, 'may_fill', _REAL_MAY_FILL)
     registry = ToolRegistry()
     registry.register(BrowserFillTool())
     token = state._current_thread_id.set('actual')

@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Any
 
 import infra.saved_items as saved_items  # mypy resolves a new submodule only this way
-from infra import saved_login_fills, saved_logins
+from infra import saved_login_fills, saved_login_scope, saved_logins
 from infra.key_store_values import KeyStoreError
 from infra.saved_fill_identity import FillApprovalError, duration, own_thread
 from infra.saved_login_fills import ITEM
@@ -102,7 +102,7 @@ def granted_site(thread_id: str, name: str, *, site: str | None = None, db=None)
         return None
     if decision.standing:
         return clean_site
-    grant = saved_login_fills.live_grant(
+    grant = saved_login_scope.live_grant(
         thread_id, lambda approval: _same(name)(approval) and (clean_site is None or approval.site == clean_site),
         db=conn,
     )
@@ -111,7 +111,7 @@ def granted_site(thread_id: str, name: str, *, site: str | None = None, db=None)
 
 def stage_end_for_item(db, name: str) -> None:
     """End an item's approvals only if the enclosing credential write commits."""
-    saved_login_fills.stage_credential_end(db, ITEM, name)
+    saved_login_scope.stage_credential_end(db, ITEM, name)
 
 
 def end_for_item(name: str) -> None:

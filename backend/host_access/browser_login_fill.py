@@ -24,7 +24,7 @@ from host_access import browser_cdp, browser_control, browser_fill_marks, browse
 from host_access import browser_saved_fills, browser_session_commands, browser_step_lifecycle
 from host_access.browser_domain import registrable_domain
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
-from infra import saved_login_fills, saved_login_results, saved_logins
+from infra import saved_login_fills, saved_login_results, saved_login_scope, saved_logins
 from infra.database import write_transaction
 
 log = logging.getLogger(__name__)
@@ -115,7 +115,7 @@ async def fill_saved_login(thread_id: str, login_id: str, *, requested_seconds: 
 
     ``requested_seconds`` is only the duration a new request asks for; a live grant is used as it is.
     """
-    if not await asyncio.to_thread(saved_login_fills.may_fill, thread_id, login_id):
+    if not await asyncio.to_thread(saved_login_scope.may_fill, thread_id, login_id):
         return await _ask(thread_id, login_id, requested_seconds)
     try:
         login = await asyncio.to_thread(saved_logins.get_login, login_id)
@@ -269,7 +269,7 @@ def _saved_value(thread_id: str, login_id: str) -> str | None:
     """The saved value, only under a live approval checked immediately before it is read."""
     try:
         with write_transaction(None, scope='saved_login_fill_read') as db:
-            if not saved_login_fills.may_fill(thread_id, login_id, db=db):
+            if not saved_login_scope.may_fill(thread_id, login_id, db=db):
                 return None
             return saved_logins.password_for_fill(login_id, db=db)
     except ValueError:

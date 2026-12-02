@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from infra import saved_login_scope as fill_scope
 from infra.database import get_db, write_transaction
 
 
@@ -99,10 +100,10 @@ def test_login_scope_allows_visible_root_and_child_but_not_other_person(world, t
         scope.set_selection(conn, 'login', login,
                             {'everyone': False, 'projects': [], 'outside': False, 'agents': ['root']},
                             expected_revision=0)
-    assert fills.may_fill('root', login)
-    assert fills.may_fill('child', login)
-    assert not fills.may_fill('other', login)
-    assert not fills.may_fill('foreign', login)
+    assert fill_scope.may_fill('root', login)
+    assert fill_scope.may_fill('child', login)
+    assert not fill_scope.may_fill('other', login)
+    assert not fill_scope.may_fill('foreign', login)
     db.close()
 
 
@@ -122,9 +123,9 @@ def test_narrowing_ends_only_grants_and_requests_of_agents_losing_scope(world, t
         fills.approve_fill(request['id'], user_id='person', revision=request['revision'],
                            application_hash=request['application_hash'], duration_seconds=60)
     pending = fills.request_fill('child', login)
-    fills.change_scope('login', login, {**selection, 'agents': []}, expected_revision=revision)
-    assert not fills.may_fill('root', login)
-    assert fills.may_fill('other', login)
+    fill_scope.change_scope('login', login, {**selection, 'agents': []}, expected_revision=revision)
+    assert not fill_scope.may_fill('root', login)
+    assert fill_scope.may_fill('other', login)
     with pytest.raises(fills.FillApprovalNotFound):
         fills.get(pending['id'], user_id='person')
     db.close()
@@ -151,15 +152,15 @@ def test_narrowing_still_blocks_removed_grant_when_cleanup_fails(world, tmp_path
         fills.approve_fill(request['id'], user_id='person', revision=request['revision'],
                            application_hash=request['application_hash'], duration_seconds=60)
     with pytest.raises(RuntimeError, match='cleanup failed'):
-        fills.change_scope('login', login, {**selection, 'agents': []}, expected_revision=revision)
-    assert not fills.may_fill('root', login)
-    assert fills.may_fill('other', login)
+        fill_scope.change_scope('login', login, {**selection, 'agents': []}, expected_revision=revision)
+    assert not fill_scope.may_fill('root', login)
+    assert fill_scope.may_fill('other', login)
     monkeypatch.setattr(fills, '_approvals', dict(fills._approvals))
     request = fills.request_fill('root', login)
     assert request['state'] == fills.AWAITING_USER
     fills.approve_fill(request['id'], user_id='person', revision=request['revision'],
                        application_hash=request['application_hash'], duration_seconds=60)
-    assert fills.may_fill('root', login)
+    assert fill_scope.may_fill('root', login)
     captured = capfd.readouterr()
     assert 'test-password-only' not in captured.out + captured.err
     db.close()
@@ -185,12 +186,12 @@ def test_item_readd_needs_fresh_grant_and_recreation_orders_markers(world, tmp_p
     fills.approve_fill(request['id'], user_id='person', revision=request['revision'],
                        application_hash=request['application_hash'], duration_seconds=60)
     with pytest.raises(RuntimeError, match='cleanup failed'):
-        fills.change_scope('item', 'membership', {**selection, 'agents': []}, expected_revision=revision)
+        fill_scope.change_scope('item', 'membership', {**selection, 'agents': []}, expected_revision=revision)
     old_marker = db.execute("SELECT revision FROM credential_scope_removals WHERE kind='item' "
                             "AND credential_id='membership' AND agent_id='root'").fetchone()[0]
     monkeypatch.setattr(fills, '_approvals', dict(fills._approvals))
     revision = scope.get(db, 'item', 'membership')['revision']
-    fills.change_scope('item', 'membership', selection, expected_revision=revision)
+    fill_scope.change_scope('item', 'membership', selection, expected_revision=revision)
     assert saved_item_fills.granted_site('root', 'membership', site='https://example.com') is None
     request = saved_item_fills.request_item_fill('root', 'membership', 'https://example.com')
     fills.approve_fill(request['id'], user_id='person', revision=request['revision'],
@@ -202,7 +203,7 @@ def test_item_readd_needs_fresh_grant_and_recreation_orders_markers(world, tmp_p
     with write_transaction(db, scope='test_recreated_choice') as conn:
         scope.set_selection(conn, 'item', 'membership', selection, expected_revision=0)
     revision = scope.get(db, 'item', 'membership')['revision']
-    fills.change_scope('item', 'membership', {**selection, 'agents': []}, expected_revision=revision)
+    fill_scope.change_scope('item', 'membership', {**selection, 'agents': []}, expected_revision=revision)
     new_marker = db.execute("SELECT revision FROM credential_scope_removals WHERE kind='item' "
                             "AND credential_id='membership' AND agent_id='root'").fetchone()[0]
     assert new_marker > old_marker
@@ -227,11 +228,11 @@ def test_pending_request_cannot_be_approved_after_failed_narrowing_cleanup(world
     revision = scope.get(db, 'login', login)['revision']
     request = fills.request_fill('child', login)
     with pytest.raises(RuntimeError, match='cleanup failed'):
-        fills.change_scope('login', login, {**selection, 'agents': []}, expected_revision=revision)
+        fill_scope.change_scope('login', login, {**selection, 'agents': []}, expected_revision=revision)
     with pytest.raises(fills.FillApprovalError):
         fills.approve_fill(request['id'], user_id='person', revision=request['revision'],
                            application_hash=request['application_hash'], duration_seconds=60)
-    assert not fills.may_fill('child', login)
+    assert not fill_scope.may_fill('child', login)
     db.close()
 
 
@@ -269,7 +270,7 @@ def test_approval_racing_narrowing_cannot_revive_request(world, tmp_path, monkey
 
     monkeypatch.setattr(scope, '_mark_removed', pause_marker)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        narrow = pool.submit(fills.change_scope, 'login', login, {**selection, 'agents': []},
+        narrow = pool.submit(fill_scope.change_scope, 'login', login, {**selection, 'agents': []},
                              expected_revision=revision)
         assert entered.wait(5)
         approval = pool.submit(approve)
@@ -282,7 +283,7 @@ def test_approval_racing_narrowing_cannot_revive_request(world, tmp_path, monkey
             narrow.result(timeout=5)
         with pytest.raises(fills.FillApprovalError):
             approval.result(timeout=5)
-    assert not fills.may_fill('root', login)
+    assert not fill_scope.may_fill('root', login)
     db.close()
 
 
@@ -294,12 +295,12 @@ def test_stale_request_cannot_restore_an_older_choice(world, tmp_path, monkeypat
                                     password='test-value-only', saved_by='person')
     request = fills.request_fill('other', login)
     selected = {'everyone': False, 'projects': [], 'outside': False, 'agents': ['root']}
-    fills.change_scope('login', login, selected, expected_revision=0)
+    fill_scope.change_scope('login', login, selected, expected_revision=0)
     with pytest.raises(fills.FillApprovalError):
         fills.approve_fill(request['id'], user_id='person', revision=request['revision'],
                            application_hash=request['application_hash'], until_revoked=True)
-    assert not fills.may_fill('other', login)
-    assert fills.may_fill('root', login)
+    assert not fill_scope.may_fill('other', login)
+    assert fill_scope.may_fill('root', login)
 
 
 def test_standing_approval_cannot_add_agent_after_project_archive(world, tmp_path, monkeypatch):
@@ -332,9 +333,9 @@ def test_standing_approval_persists_for_visible_root(world, tmp_path, monkeypatc
     fills.approve_fill(request['id'], user_id='person', revision=request['revision'],
                        application_hash=request['application_hash'], until_revoked=True)
     fills._approvals.clear()
-    assert fills.may_fill('root', login)
-    assert fills.may_fill('child', login)
-    assert not fills.may_fill('other', login)
+    assert fill_scope.may_fill('root', login)
+    assert fill_scope.may_fill('child', login)
+    assert not fill_scope.may_fill('other', login)
 
 
 def test_human_standing_approval_adds_visible_root_and_item_site(world):
@@ -496,7 +497,7 @@ def test_request_creation_serializes_with_narrowing(world, tmp_path, monkeypatch
 
     def narrow():
         started.set()
-        fills.change_scope('login', login, {**allowed, 'agents': []}, expected_revision=revision)
+        fill_scope.change_scope('login', login, {**allowed, 'agents': []}, expected_revision=revision)
         narrowed.set()
 
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix='request-test') as requests, \
@@ -543,7 +544,7 @@ def test_rejected_login_resave_cannot_revive_grant_before_cleanup(world, tmp_pat
             assert entered.wait(5)
             assert saved_logins.save_login(site='https://example.com', username='name',
                                            password='replacement-only', saved_by='person') == login
-            assert not fills.may_fill('root', login)
+            assert not fill_scope.may_fill('root', login)
         finally:
             release.set()
             rejected.result(timeout=5)
@@ -567,7 +568,7 @@ def test_rejected_login_rollback_preserves_timed_grant(world, tmp_path, monkeypa
     with pytest.raises(RuntimeError, match='audit failed'):
         saved_login_results.fill_failed('root', login)
     assert saved_logins.get_login(login).status == saved_logins.STATUS_OK
-    assert fills.may_fill('root', login)
+    assert fill_scope.may_fill('root', login)
 
 
 @pytest.mark.parametrize('change', ['login_rejected', 'login_deleted', 'item_cleared', 'item_deleted'])
@@ -603,7 +604,7 @@ def test_recreated_credential_cannot_use_grant_when_cleanup_fails(world, tmp_pat
         current = saved_logins.save_login(site='https://example.com', username='name',
                                            password='replacement-only', saved_by='person')
         assert (current == credential) == (change == 'login_rejected')
-        assert not fills.may_fill('root', current)
+        assert not fill_scope.may_fill('root', current)
     else:
         if change == 'item_deleted':
             key_store.add_entry(credential, 'Membership', '', added_by_thread_id=None, added_by_name=None)
@@ -625,10 +626,10 @@ def test_login_deletion_ends_timed_grant_only_on_commit(world, tmp_path, monkeyp
         with write_transaction(None, scope='test_rollback_login_delete') as db:
             saved_logins.delete_login(login, db=db)
             raise RuntimeError('abort deletion')
-    assert fills.may_fill('root', login)
+    assert fill_scope.may_fill('root', login)
     saved_logins.delete_login(login)
     assert fills.listed('person') == []
-    assert not fills.may_fill('root', login)
+    assert not fill_scope.may_fill('root', login)
 
 
 def test_rolled_back_item_deletion_preserves_timed_grant(world, tmp_path, monkeypatch):

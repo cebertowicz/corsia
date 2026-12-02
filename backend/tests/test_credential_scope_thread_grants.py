@@ -3,6 +3,8 @@ import asyncio
 
 import pytest
 
+from infra import saved_login_scope as fill_scope
+
 
 @pytest.mark.asyncio
 async def test_child_delete_ends_only_its_approvals_after_commit(isolated_db, tmp_path, monkeypatch):
@@ -40,7 +42,7 @@ async def test_child_delete_ends_only_its_approvals_after_commit(isolated_db, tm
     def rolled_back():
         with pytest.raises(RuntimeError, match='abort'):
             with write_transaction(None, scope='test_thread_approval_rollback') as db:
-                fills.stage_thread_end(db, 'child')
+                fill_scope.stage_thread_end(db, 'child')
                 raise RuntimeError('abort')
         assert len(fills.listed('user')) == 3
 
@@ -54,6 +56,6 @@ async def test_child_delete_ends_only_its_approvals_after_commit(isolated_db, tm
     monkeypatch.setattr(thread_mutations.runtime_boundary, 'quiesce_thread_runtimes', quiesce)
     await thread_mutations.delete_thread('child', 'token')
     assert [(item['thread_id'], item['state']) for item in fills.listed('user')] == [('parent', fills.ACTIVE)]
-    assert fills.may_fill('parent', login)
+    assert fill_scope.may_fill('parent', login)
     assert events.count(('fill_revoked', 'child')) == 2
     assert ('fill_revoked', 'parent') not in events

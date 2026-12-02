@@ -164,69 +164,11 @@ def _remove(predicate) -> list[_Approval]:
     return ended
 
 
-def _stage_end(db, predicate, *, deleted: bool = True) -> None:
-    """End matching approvals at commit, retaining them if the write rolls back."""
-    from infra import write_effects
-
-    with _lock:
-        prior = {item.id: item for item in _approvals.values() if predicate(item)}
-
-    def finish() -> None:
-        ended = _remove(lambda item: prior.get(item.id) is item)
-        _ended(ended, deleted=deleted)
-
-    write_effects.after_commit(db, finish)
-
-
-def stage_credential_end(db, kind: str, credential_id: str, *, deleted: bool = True) -> None:
-    """End this credential's approvals when its change commits."""
-    _stage_end(db, lambda item: item.kind == kind and
-               (item.login_id if kind == LOGIN else item.item) == credential_id, deleted=deleted)
-
-
-def stage_thread_end(db, thread_id: str) -> None:
-    """End only this deleted thread's approvals, regardless of credential kind."""
-    _stage_end(db, lambda item: item.thread_id == thread_id)
-
-
 def end_for_login(login_id: str, *, deleted: bool) -> None:
     """End every request and grant for the login, standing ones included: ``fill_revoked`` on a delete,
     ``fill_expired`` when it goes out of date. The paths that make a login unusable call this as they do,
     so a re-save can't revive a grant."""
     _ended(_remove(lambda item: item.kind == LOGIN and item.login_id == login_id), deleted)
-
-
-def change_scope(kind: str, credential_id: str, selection: object, *, expected_revision: int,
-                 validate=None) -> dict:
-    """Commit a choice and end approvals of agents who lose it in one serialized operation."""
-    from infra import credential_scope
-    from infra.database import write_transaction
-
-    ended: list[_Approval] = []
-    locked = False
-    try:
-        with write_transaction(None, scope='credential_scope_change') as db:
-            if validate is not None:
-                validate(db)
-            _lock.acquire()
-            locked = True
-            old = credential_scope.get(db, kind, credential_id)
-            credential_scope.set_selection(db, kind, credential_id, selection, expected_revision=expected_revision)
-            new = credential_scope.get(db, kind, credential_id)
-            assert new is not None
-            old_selection = old['selection'] if old else None
-            ended = [item for item in _approvals.values()
-                     if item.kind == kind and (item.login_id if kind == LOGIN else item.item) == credential_id
-                     and credential_scope.loses_access(db, old_selection, new['selection'], item.thread_id)]
-        # Hold the approval lock through the database commit, so a final read cannot observe
-        # the new choice while still consuming a timed grant that the choice just ended.
-        for item in ended:
-            del _approvals[item.id]
-    finally:
-        if locked:
-            _lock.release()
-    _ended(ended, deleted=True)
-    return new
 
 
 def _ended(ended: list[_Approval], deleted: bool) -> None:
@@ -297,10 +239,8 @@ def open_request(clean_thread: str, record: tuple[str, str, str], requested: int
     """Raise a waiting request with ``fields`` (login or item) for an already-checked thread, or return the
     request waiting or grant live for this thread that ``same`` matches, as it is. For this module and
     ``infra.saved_item_fills`` only."""
-    from core.thread_identity import root_visible_thread_id
-    from infra import credential_generations, credential_scope, saved_items
     from infra.database import write_transaction
-    from infra.thread_title_constants import DEFAULT_THREAD_TITLE
+    from infra.saved_login_scope import matching_requests, request_state
 
     user_id, root, agent = record
     kind = fields.get('kind', LOGIN)
@@ -308,44 +248,12 @@ def open_request(clean_thread: str, record: tuple[str, str, str], requested: int
     locked = False
     try:
         with write_transaction(None, scope='saved_fill_request') as db:
-            row = db.execute('SELECT user_id FROM threads WHERE id=?', (clean_thread,)).fetchone()
-            if row is None or row['user_id'] != user_id or root_visible_thread_id(clean_thread, db=db) != root:
-                raise FillApprovalNotFound(_NO_REQUEST)
-            root_row = db.execute('SELECT title FROM threads WHERE id=? AND user_id=?', (root, user_id)).fetchone()
-            if root_row is None:
-                raise FillApprovalNotFound(_NO_REQUEST)
-            root_agent = (root_row['title'] or '').strip() or DEFAULT_THREAD_TITLE
-            try:
-                if kind == LOGIN:
-                    login = saved_logins.get_login(credential_id, db=db)
-                    if (login.saved_by != user_id or login.status != saved_logins.STATUS_OK or
-                            login.site != fields['site'] or login.username != fields['username']):
-                        raise FillApprovalError(_NOT_CURRENT)
-                else:
-                    saved_item = saved_items.get_item(credential_id, db=db)
-                    if not saved_item.is_set or saved_item.label != fields['item_label']:
-                        raise FillApprovalError(_NOT_CURRENT)
-            except KeyStoreError:
-                raise FillApprovalNotFound(_NO_REQUEST) from None
-            generation = credential_generations.ensure(db, kind, credential_id)
-            scope_record = credential_scope.get(db, kind, credential_id)
-            scope_revision = scope_record['revision'] if scope_record else 0
-            thread_sequence = credential_generations.current(db)
-            thread_removed = db.execute('SELECT revision FROM credential_thread_removals WHERE thread_id=?',
-                                        (clean_thread,)).fetchone()
+            root_agent, generation, scope_revision, thread_sequence, thread_removed = request_state(
+                db, clean_thread, user_id, root, kind, credential_id, fields)
             _lock.acquire()
             locked = True
-            removed = db.execute(
-                'SELECT revision FROM credential_scope_removals WHERE kind=? AND credential_id=? AND agent_id=?',
-                (kind, credential_id, root),
-            ).fetchone()
-            matches = [item for item in _approvals.values() if item.thread_id == clean_thread and same(item)]
-            stale = [item for item in matches if item.root_thread_id != root or
-                     item.credential_generation != generation or
-                     (thread_removed is not None and item.thread_sequence < thread_removed['revision']) or
-                     (removed is not None and item.scope_revision < removed['revision']) or
-                     (item.state == AWAITING_USER and item.scope_revision != scope_revision)]
-            existing = next((item for item in matches if item not in stale and item.live(time.monotonic())), None)
+            stale, existing = matching_requests(
+                db, clean_thread, root, kind, credential_id, generation, scope_revision, thread_removed, same)
         now_iso = utc_now_iso()
         expired = _prune(time.monotonic())
         for old in stale:
@@ -371,103 +279,9 @@ def open_request(clean_thread: str, record: tuple[str, str, str], requested: int
     return _public(item)
 
 
-def may_fill(thread_id: str, login_id: str, *, db=None) -> bool:
-    """Allow a current standing choice or an exact-thread timed grant for a usable login."""
-    from infra import credential_scope
-    from infra.database import get_db
-
-    if not isinstance(thread_id, str) or not thread_id or not isinstance(login_id, str) or not login_id:
-        return False
-    running = _context_thread()
-    if running is not None and running != thread_id:
-        return False
-    conn = db or get_db()
-    result = credential_scope.check(conn, LOGIN, login_id, thread_id)
-    if result.status == 'unavailable':
-        return False
-    row = conn.execute('SELECT user_id FROM threads WHERE id=?', (thread_id,)).fetchone()
-    if row is None:
-        return False
-    if result.standing:
-        try:
-            login = saved_logins.get_login(login_id, db=conn)
-        except KeyStoreError:
-            return False
-        if login.saved_by == row['user_id'] and login.status == saved_logins.STATUS_OK:
-            return True
-    grant = live_grant(thread_id, lambda item: item.kind == LOGIN and item.login_id == login_id, db=conn)
-    if grant is None:
-        return False
-    if row['user_id'] == grant.user_id and _login_usable(login_id, grant.user_id):
-        return True
-    end_for_login(login_id, deleted=False)
-    return False
-
-
-def live_grant(thread_id: object, same, *, db) -> _Approval | None:
-    """Return a live exact-thread grant only while its credential and choice remain current."""
-    from infra import credential_generations
-
-    if not isinstance(thread_id, str) or not thread_id:
-        return None
-    running = _context_thread()
-    if running is not None and running != thread_id:
-        return None
-    now = time.monotonic()
-    with _lock:
-        grant = next((
-            item for item in _approvals.values()
-            if item.state == ACTIVE and item.live(now) and item.thread_id == thread_id and same(item)
-        ), None)
-    if grant is None:
-        return None
-    credential_id = grant.login_id if grant.kind == LOGIN else grant.item
-    if credential_generations.get(db, grant.kind, credential_id) != grant.credential_generation:
-        return None
-    thread_removed = db.execute('SELECT revision FROM credential_thread_removals WHERE thread_id=?',
-                                (grant.thread_id,)).fetchone()
-    if thread_removed is not None and grant.thread_sequence < thread_removed['revision']:
-        return None
-    removed = db.execute(
-        'SELECT revision FROM credential_scope_removals WHERE kind=? AND credential_id=? AND agent_id=?',
-        (grant.kind, credential_id, grant.root_thread_id),
-    ).fetchone()
-    return grant if removed is None or grant.scope_revision >= removed['revision'] else None
-
-
 def end_where(same, *, deleted: bool) -> None:
     """End every request and grant ``same`` matches, as :func:`end_for_login` does. For ``infra.saved_item_fills``."""
     _ended(_remove(same), deleted)
-
-
-def _current_views(items: list[_Approval]) -> list[_Approval]:
-    """Hide approvals invalidated by a credential change even if cleanup failed."""
-    if not items:
-        return []
-    from infra.database import get_db
-
-    values = [{'id': item.id, 'kind': item.kind,
-               'credential': item.login_id if item.kind == LOGIN else item.item,
-               'agent': item.root_thread_id, 'thread': item.thread_id, 'generation': item.credential_generation,
-               'thread_sequence': item.thread_sequence, 'revision': item.scope_revision, 'state': item.state}
-              for item in items]
-    rows = get_db().execute(
-        "SELECT json_extract(j.value, '$.id') AS id FROM json_each(?) j "
-        "JOIN credential_generations g ON g.kind=json_extract(j.value, '$.kind') "
-        "AND g.credential_id=json_extract(j.value, '$.credential') "
-        "LEFT JOIN credential_scope_removals r ON r.kind=g.kind AND r.credential_id=g.credential_id "
-        "AND r.agent_id=json_extract(j.value, '$.agent') "
-        "LEFT JOIN credential_scopes s ON s.kind=g.kind AND s.credential_id=g.credential_id "
-        "LEFT JOIN credential_thread_removals t ON t.thread_id=json_extract(j.value, '$.thread') "
-        "WHERE g.generation=json_extract(j.value, '$.generation') "
-        "AND (t.revision IS NULL OR t.revision <= json_extract(j.value, '$.thread_sequence')) "
-        "AND (r.revision IS NULL OR r.revision <= json_extract(j.value, '$.revision')) "
-        "AND (json_extract(j.value, '$.state') != ? OR "
-        "COALESCE(s.revision, 0)=json_extract(j.value, '$.revision'))",
-        (json.dumps(values), AWAITING_USER),
-    ).fetchall()
-    current = {row['id'] for row in rows}
-    return [item for item in items if item.id in current]
 
 
 def listed(user_id: str, root_thread_id: str | None = None) -> list[dict[str, Any]]:
@@ -475,6 +289,8 @@ def listed(user_id: str, root_thread_id: str | None = None) -> list[dict[str, An
 
     A standing grant is left out: the chat's lock chip is for timed grants only.
     """
+    from infra.saved_login_scope import current_views
+
     with _lock:
         expired = _prune(time.monotonic())
         items = [
@@ -483,18 +299,20 @@ def listed(user_id: str, root_thread_id: str | None = None) -> list[dict[str, An
             and (root_thread_id is None or root_thread_id in (item.root_thread_id, item.thread_id))
         ]
     _emit_expired(expired)
-    items = _current_views(items)
+    items = current_views(items)
     items.sort(key=lambda item: (item.created_at, item.id))
     return [_public(item) for item in items]
 
 
 def get(approval_id: str, *, user_id: str) -> dict[str, Any]:
     """One of this person's requests or grants, or :class:`FillApprovalNotFound`."""
+    from infra.saved_login_scope import current_views
+
     with _lock:
         expired = _prune(time.monotonic())
         item = _approvals.get(approval_id)
     _emit_expired(expired)
-    if item is None or item.user_id != user_id or not _current_views([item]):
+    if item is None or item.user_id != user_id or not current_views([item]):
         raise FillApprovalNotFound(_NO_REQUEST)
     return _public(item)
 
@@ -519,9 +337,8 @@ def approve_fill(
         seconds = _duration(duration_seconds)
     else:
         raise FillDurationError(_DURATION)
-    from core.thread_identity import root_visible_thread_id
-    from infra import credential_generations, credential_scope, saved_items
     from infra.database import write_transaction
+    from infra.saved_login_scope import validate_approval
 
     locked = False
     try:
@@ -529,36 +346,7 @@ def approve_fill(
             _lock.acquire()
             locked = True
             item = _current(approval_id, user_id, AWAITING_USER, revision, application_hash)
-            credential_id = item.login_id if item.kind == LOGIN else item.item
-            if credential_generations.get(db, item.kind, credential_id) != item.credential_generation:
-                raise FillApprovalError(_NOT_CURRENT)
-            thread_removed = db.execute('SELECT revision FROM credential_thread_removals WHERE thread_id=?',
-                                        (item.thread_id,)).fetchone()
-            if thread_removed is not None and item.thread_sequence < thread_removed['revision']:
-                raise FillApprovalError(_NOT_CURRENT)
-            choice = credential_scope.get(db, item.kind, credential_id)
-            if (choice['revision'] if choice else 0) != item.scope_revision:
-                raise FillApprovalError(_NOT_CURRENT)
-            row = db.execute('SELECT user_id FROM threads WHERE id=?', (item.thread_id,)).fetchone()
-            if (row is None or row['user_id'] != user_id or
-                    root_visible_thread_id(item.thread_id, db=db) != item.root_thread_id):
-                raise FillApprovalNotFound(_NO_REQUEST)
-            try:
-                if item.kind == LOGIN:
-                    login = saved_logins.get_login(credential_id, db=db)
-                    if (login.saved_by != user_id or login.status != saved_logins.STATUS_OK or
-                            login.site != item.site or login.username != item.username):
-                        raise FillApprovalError(_NOT_CURRENT)
-                elif not saved_items.get_item(credential_id, db=db).is_set:
-                    raise FillApprovalError(_NOT_CURRENT)
-            except KeyStoreError:
-                raise FillApprovalNotFound(_NO_REQUEST) from None
-            if seconds is None:
-                try:
-                    credential_scope.add_standing(db, item.kind, credential_id, item.thread_id, item.site,
-                                                  expected_revision=item.scope_revision)
-                except ValueError:
-                    raise FillApprovalError(_NOT_CURRENT) from None
+            validate_approval(db, item, user_id, seconds)
         now_iso = utc_now_iso()
         if seconds is None:
             item = replace(item, state=ACTIVE, revision=item.revision + 1, updated_at=now_iso, standing=True)

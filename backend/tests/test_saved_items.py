@@ -13,6 +13,7 @@ import uuid
 import pytest
 
 import infra.saved_login_fills as fills
+import infra.saved_login_scope as fill_scope
 from auth_fixtures import OWNER_USER as PERSON
 import infra.saved_items as saved_items  # mypy resolves a new submodule only this way
 from infra import key_store, key_store_values, saved_item_fills, saved_login_results, saved_logins
@@ -170,9 +171,9 @@ def test_ending_an_item_leaves_a_login_grant_alone(world):
     _approve(fills.request_fill(THREAD, login))
     _approve(saved_item_fills.request_item_fill(THREAD, "member-number", SITE))
     key_store.clear_value("member-number")
-    assert fills.may_fill(THREAD, login) is True
+    assert fill_scope.may_fill(THREAD, login) is True
     fills.end_for_login(login, deleted=True)
-    assert fills.may_fill(THREAD, login) is False
+    assert fill_scope.may_fill(THREAD, login) is False
 
 
 def test_an_item_fill_writes_one_audit_row_with_its_name_and_never_its_value(world):

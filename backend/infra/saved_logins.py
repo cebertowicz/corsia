@@ -235,11 +235,11 @@ def record_use(login_id: object, thread_id: object, *, db: sqlite3.Connection | 
 
 def delete_login(login_id: object, *, db: sqlite3.Connection | None = None) -> None:
     """Delete a login; its password leaves the values file in the sweep after the commit."""
-    from infra import saved_login_fills
+    from infra import saved_login_scope
 
     clean_id = _login_id(login_id)
     with write_transaction(db, scope="saved_login_delete") as conn:
-        saved_login_fills.stage_credential_end(conn, 'login', clean_id)
+        saved_login_scope.stage_credential_end(conn, 'login', clean_id)
         if conn.execute("DELETE FROM saved_logins WHERE id = ?", (clean_id,)).rowcount == 0:
             raise KeyStoreError(_NO_LOGIN)
         conn.execute("DELETE FROM key_store_entries WHERE name = ?", (entry_name(clean_id),))

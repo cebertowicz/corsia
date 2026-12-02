@@ -5,6 +5,7 @@
 	import SettingsRow from './SettingsRow.svelte';
 	import SettingsLogins from './SettingsLogins.svelte';
 	import CredentialScopePicker from './CredentialScopePicker.svelte';
+	import { entryLine } from './credentialKeyLabels';
 	import { appReachSummary, loadCredentialChoices, scopeSummary, type AppKeyReach, type CredentialChoices, type ScopeOptions } from '$lib/api/credentialScope';
 	import {
 		checkKey,
@@ -108,22 +109,6 @@
 		// An account's key names its account (`iCloud key: you@icloud.com`), as its Keys entry does.
 		if (connectedAppKey.account) return entry.label;
 		return connectedAppKey.refs.length > 1 ? `${connectedAppKey.app} key: ${ref.name}` : `${connectedAppKey.app} key`;
-	}
-
-	function status(entry: KeyEntry): string {
-		if (!entry.is_set) return 'Not set';
-		if (!entry.set_at) return 'Set';
-		const date = new Date(entry.set_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-		return `Set ${date}`;
-	}
-
-	function entryLine(entry: KeyEntry): string {
-		return [
-			status(entry),
-			entry.description,
-			entry.used_by ? `Used by: ${entry.used_by}` : '',
-			entry.added_by ? `Added by ${entry.added_by}` : '',
-		].filter(Boolean).join(' · ');
 	}
 
 	function openForm(name: string, action: Action) {

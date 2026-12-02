@@ -1,6 +1,7 @@
 """Invalidated approvals must not remain visible after cleanup fails."""
 import pytest
 
+from infra import saved_login_scope as fill_scope
 from infra.database import get_db, write_transaction
 
 
@@ -40,7 +41,7 @@ def test_narrowing_cleanup_failure_hides_only_invalid_approvals(world, tmp_path,
             requests[thread] = fills.approve_fill(request['id'], user_id='person', revision=request['revision'],
                                                   application_hash=request['application_hash'], duration_seconds=60)
         with pytest.raises(RuntimeError, match='cleanup failed'):
-            fills.change_scope('login', login, {**selected, 'agents': []}, expected_revision=revision)
+            fill_scope.change_scope('login', login, {**selected, 'agents': []}, expected_revision=revision)
         assert [row['id'] for row in fills.listed('person')] == [requests['other']['id']]
         with pytest.raises(fills.FillApprovalNotFound):
             fills.get(requests['root']['id'], user_id='person')
@@ -74,10 +75,10 @@ def test_archived_project_narrowing_invalidates_grant_even_if_cleanup_fails(worl
         db.execute("UPDATE projects SET status='archived' WHERE id='p'")
         db.commit()
         with pytest.raises(RuntimeError, match='cleanup failed'):
-            fills.change_scope('login', login, {**selected, 'projects': []}, expected_revision=revision)
+            fill_scope.change_scope('login', login, {**selected, 'projects': []}, expected_revision=revision)
         db.execute("UPDATE projects SET status='active' WHERE id='p'")
         db.commit()
-        assert not fills.may_fill('root', login)
+        assert not fill_scope.may_fill('root', login)
         with pytest.raises(fills.FillApprovalNotFound):
             fills.get(grant['id'], user_id='person')
     finally:
@@ -106,7 +107,7 @@ def test_failed_cleanup_refuses_grant_and_runs_unrelated_effect(world, tmp_path,
     replacement = saved_logins.save_login(site='https://example.com', username='name',
                                           password='replacement-only', saved_by='person')
     assert events == ['unrelated effect']
-    assert not fills.may_fill('root', replacement)
+    assert not fill_scope.may_fill('root', replacement)
 
 
 def test_late_cleanup_does_not_end_new_request(world, tmp_path, monkeypatch):

@@ -20,7 +20,7 @@ from host_access import (
 )
 from host_access.browser_session_state import BrowserSessionError
 from host_access.browser_shown import SHOWN
-from infra import key_store_values, saved_login_fills, saved_login_results, saved_logins
+from infra import key_store_values, saved_login_fills, saved_login_results, saved_login_scope, saved_logins
 from infra.database import get_db
 
 THREAD = "thread-fill"
@@ -138,7 +138,7 @@ def world(isolated_db, tmp_path, monkeypatch, caplog):
         return w.linked
 
     monkeypatch.setattr(fill, "_owner", lambda: w.owner)
-    monkeypatch.setattr(saved_login_fills, "may_fill", may_fill)
+    monkeypatch.setattr(saved_login_scope, "may_fill", may_fill)
     monkeypatch.setattr(key_store_values, "resolve", resolve)
     monkeypatch.setattr(browser_saved_fills, "mark_saved_fill", mark)
     monkeypatch.setattr(browser_cdp, "page_endpoint", endpoint)

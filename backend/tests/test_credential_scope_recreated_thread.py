@@ -4,6 +4,8 @@ from threading import Event
 
 import pytest
 
+from infra import saved_login_scope as fill_scope
+
 
 @pytest.mark.parametrize('approve_old', [False, True])
 def test_recreated_thread_does_not_inherit_timed_or_standing_access(isolated_db, tmp_path, monkeypatch, approve_old):
@@ -44,15 +46,15 @@ def test_recreated_thread_does_not_inherit_timed_or_standing_access(isolated_db,
             assert entered.wait(5)
             fresh_threads.create_fresh_thread(user_id='person', thread_id='same-id', title='New')
             assert credential_scope.check(db, 'login', login, 'same-id').status == 'outside'
-            assert not fills.may_fill('same-id', login)
+            assert not fill_scope.may_fill('same-id', login)
             with pytest.raises(fills.FillApprovalNotFound):
                 fills.get(request['id'], user_id='person')
             fresh = fills.request_fill('same-id', login)
             fills.approve_fill(fresh['id'], user_id='person', revision=fresh['revision'],
                                application_hash=fresh['application_hash'], duration_seconds=60)
-            assert fills.may_fill('same-id', login)
+            assert fill_scope.may_fill('same-id', login)
         finally:
             release.set()
             deletion.result(timeout=5)
-    assert fills.may_fill('same-id', login)
+    assert fill_scope.may_fill('same-id', login)
     db.close()

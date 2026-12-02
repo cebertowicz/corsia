@@ -10,7 +10,7 @@ import logging
 import pytest
 
 from host_access import browser_login_fill as fill
-from infra import product_events, saved_fill_identity, saved_login_fills, saved_logins
+from infra import product_events, saved_fill_identity, saved_login_fills, saved_login_scope, saved_logins
 from infra.database import get_db
 from test_browser_login_fill import SITE, USER, world  # noqa: F401 - the fixture
 import tools.browser_saved_login as choice
@@ -18,7 +18,7 @@ from tools.browser_actions import BrowserFillTool
 
 THREAD = "thread-fill"
 PERSON = "person"
-REAL_MAY_FILL = saved_login_fills.may_fill
+REAL_MAY_FILL = saved_login_scope.may_fill
 REAL_PAGE_URL = choice._page_url
 
 
@@ -30,7 +30,7 @@ def agent(world, monkeypatch):  # noqa: F811
                (THREAD, PERSON, "Bookkeeper", "t", "t"))
     db.commit()
     db.close()
-    monkeypatch.setattr(saved_login_fills, "may_fill", REAL_MAY_FILL)
+    monkeypatch.setattr(saved_login_scope, "may_fill", REAL_MAY_FILL)
     monkeypatch.setattr(saved_login_fills, "_approvals", {})
     world.page_url = f"{SITE}/login"
 
@@ -113,7 +113,7 @@ async def test_a_grant_for_a_login_now_saved_by_someone_else_fills_nothing(agent
     db.execute("UPDATE saved_logins SET saved_by = 'someone' WHERE id = ?", (agent.login_id,))
     db.commit()
     db.close()
-    assert saved_login_fills.may_fill(THREAD, agent.login_id) is False
+    assert saved_login_scope.may_fill(THREAD, agent.login_id) is False
     assert agent.typed == []
 
 

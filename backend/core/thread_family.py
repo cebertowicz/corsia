@@ -60,7 +60,7 @@ def _delete_one_thread_rows(
     entry index derived from it, the continuity store, and the chat-comment
     answer index and read stamps, through the same helpers retention uses (#2291).
     """
-    from infra import saved_login_fills
+    from infra import saved_login_scope
     from infra.chat_comment_answers import delete_thread_chat_comment_index_rows
     from infra.checkpoint_entry_index import delete_thread_checkpoints
     from infra.continuity_store import delete_thread_continuity
@@ -120,7 +120,7 @@ def _delete_one_thread_rows(
     # Ending a child can settle plan work and project an update card. Remove
     # updates only after that final plan-side effect, still before the thread.
     delete_thread_updates(db, thread_id)
-    saved_login_fills.stage_thread_end(db, thread_id)
+    saved_login_scope.stage_thread_end(db, thread_id)
     mark_thread_deleted(db, thread_id)
     remove_agent(db, thread_id)
     db.execute("DELETE FROM threads WHERE id = ?", (thread_id,))

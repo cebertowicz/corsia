@@ -170,7 +170,7 @@ async def put_scope(kind: str, credential_id: str, request: Request,
             raise ValueError('Invalid credential scope')
 
         def change() -> dict:
-            from infra import saved_login_fills
+            from infra import saved_login_scope
 
             def validate(db) -> None:
                 _eligible(db, kind, credential_id, user['id'])
@@ -178,7 +178,7 @@ async def put_scope(kind: str, credential_id: str, request: Request,
                 if _choice(db, kind, credential_id)['revision'] != revision:
                     raise credential_scope.ScopeConflict('The credential choice changed. Review it and try again.')
 
-            return saved_login_fills.change_scope(kind, credential_id, selection,
+            return saved_login_scope.change_scope(kind, credential_id, selection,
                                                   expected_revision=max(revision, 0), validate=validate)
 
         return await run_in_db(change)

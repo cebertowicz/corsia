@@ -3,7 +3,7 @@
 from sqlite3 import Connection
 from typing import Literal
 
-from infra import saved_login_fills, saved_logins
+from infra import saved_login_fills, saved_login_scope, saved_logins
 from infra.database import write_transaction
 from infra.key_store_values import KeyStoreError
 from infra.time import utc_now_iso
@@ -23,7 +23,7 @@ def _record(thread_id: str, login_id: str, result: Literal["filled", "rejected",
             from infra import credential_generations
             saved_logins.mark_out_of_date(login_id, db=conn)
             credential_generations.advance(conn, 'login', login_id)
-            saved_login_fills.stage_credential_end(conn, saved_login_fills.LOGIN, login_id, deleted=False)
+            saved_login_scope.stage_credential_end(conn, saved_login_fills.LOGIN, login_id, deleted=False)
         audit(conn, login_id=login.id, site=login.site, thread_id=thread_id, result=result)
     return login
 
