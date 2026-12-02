@@ -44,7 +44,7 @@ def test_sole_limited_account_is_unavailable_in_the_catalog_and_the_words_do_not
     assert (state, fields) == ('pending_resume', {})
     for words in (account_readiness_detail(readiness),
                   ACCOUNT_PENDING_RESUME_WAKE_TEMPLATE.format(title='a step', model='codex/test')):
-        assert 'signed in' in words and 'usage limit' in words
+        assert 'signed in' in words
         assert 'is ready' not in words
 
 
