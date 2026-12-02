@@ -60,7 +60,11 @@ class FrameConnection:
 
     def close(self) -> None:
         self.reader.close()
-        self.writer.close()
+        try:
+            self.writer.close()
+        except (BrokenPipeError, ConnectionResetError):
+            # The child may have exited before the buffered writer's final flush.
+            pass
 
 
 class ChildSelfTestError(Exception):
