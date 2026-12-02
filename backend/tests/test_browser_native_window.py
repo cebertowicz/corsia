@@ -1,4 +1,4 @@
-"""Readiness waits for the owned Chrome window and a frame in one budget."""
+"""Readiness bounds the owned Chrome window and its first frame separately."""
 import asyncio
 
 import pytest
@@ -100,7 +100,7 @@ async def test_a_screencast_that_ends_before_its_first_frame_names_its_own_error
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('phase', ['discovery', 'map', 'frame'])
-async def test_one_budget_covers_each_readiness_phase(monkeypatch, phase):
+async def test_each_readiness_phase_has_its_own_budget(monkeypatch, phase):
     real_timeout = asyncio.timeout
     budgets = []
 
@@ -134,10 +134,14 @@ async def test_one_budget_covers_each_readiness_phase(monkeypatch, phase):
 
     monkeypatch.setattr(window, 'x_command', command)
     monkeypatch.setattr(window.browser_screencast, 'PaneScreencast', Cast)
-    message = 'no owned X display' if phase == 'discovery' else 'window or frame did not become ready'
-    with pytest.raises(AssertionError, match=message):
+    message = {'discovery': 'no owned X display', 'map': 'window never mapped',
+               'frame': 'window or frame did not become ready'}[phase]
+    with pytest.raises(AssertionError, match=message) as raised:
         await window.wait_for_headed_window('endpoint', '/owned/sockets')
-    # One 10 s budget covers readiness; a frame timeout's page-state diagnostic runs after it with its own.
-    assert budgets[0] == 10 and budgets.count(10) == 1
-    if phase != 'frame':
+    if phase == 'frame':
+        assert budgets[:2] == [10, 10]
+        assert 'window mapped in ' in str(raised.value)
+        assert 'frame waited ' in str(raised.value)
+        assert 'draw reply None' in str(raised.value)
+    else:
         assert budgets == [10]

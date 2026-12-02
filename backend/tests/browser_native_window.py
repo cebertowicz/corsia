@@ -49,14 +49,12 @@ def x_environment(socket_dir):
     return None
 
 
-async def wait_for_headed_window(endpoint, socket_dir):
-    # A real pane cannot be pressed until it shows a frame. In the native test,
-    # open() can finish while X is still mapping Chrome; that map sends a native
-    # buttonless mouse move which can interrupt an already-started CDP drag.
+async def wait_for_window_map(socket_dir):
+    """Wait for the owned Chrome window to map, independently of frame readiness."""
     executable = shutil.which('xwininfo')
     assert executable, 'headed fixture requires xwininfo'
     owned = None
-    cast = None
+    started = asyncio.get_running_loop().time()
     try:
         async with asyncio.timeout(10):
             while True:
@@ -71,11 +69,26 @@ async def wait_for_headed_window(endpoint, socket_dir):
                         if windows:
                             info = await x_command(executable, '-id', windows[0], environment=environment)
                             if info['exit'] == 0 and 'Map State: IsViewable' in info['output']:
-                                break
+                                return
                     except TimeoutError:
                         pass  # A single X probe timed out; the overall budget still applies.
                 await asyncio.sleep(0.02)
-            # Consume an actual rendered frame after the map, as the pane does.
+    except TimeoutError as exc:
+        detail = 'no owned X display' if owned is None else 'window never mapped'
+        elapsed = asyncio.get_running_loop().time() - started
+        raise AssertionError(f'headed fixture {detail}; mapping waited {elapsed:.2f}s; frame not started; draw reply None') from exc
+
+
+async def wait_for_headed_window(endpoint, socket_dir):
+    # A real pane cannot be pressed until it shows a frame. Mapping can send a
+    # buttonless mouse move that interrupts an already-started CDP drag.
+    clock = asyncio.get_running_loop().time
+    started = clock()
+    await wait_for_window_map(socket_dir)
+    mapped = clock()
+    cast = None
+    try:
+        async with asyncio.timeout(10):
             frames = asyncio.Queue()
             cast = browser_screencast.PaneScreencast(endpoint, lambda message: frames.put_nowait(json.loads(message)))
             running = asyncio.create_task(cast.run())
@@ -83,7 +96,6 @@ async def wait_for_headed_window(endpoint, socket_dir):
             try:
                 await asyncio.wait({arrived, running}, return_when=asyncio.FIRST_COMPLETED)
                 if not arrived.done():
-                    # A screencast that ended explains the missing frame better than a timeout.
                     error = running.exception()
                     raise AssertionError(f'headed fixture screencast ended before its first frame: {error!r}') from error
                 assert arrived.result()['data']
@@ -92,12 +104,11 @@ async def wait_for_headed_window(endpoint, socket_dir):
                 running.cancel()
                 await asyncio.gather(arrived, running, return_exceptions=True)
     except TimeoutError as exc:
-        if owned is None:
-            raise AssertionError('headed fixture has no owned X display') from exc
-        # Which half timed out, and whether Chrome sent a frame the screencast then did not show.
-        detail = ('window never mapped' if cast is None else
-                  f'window mapped; Chrome sent {getattr(cast, "received", "?")} frames; page measured {getattr(cast, "_page", "?")}; '
-                  f'{await _page_state(endpoint)}')
+        waited = clock() - mapped
+        detail = (f'window mapped in {mapped - started:.2f}s; frame waited {waited:.2f}s; '
+                  f'Chrome sent {getattr(cast, "received", "?")} frames; '
+                  f'draw reply {getattr(cast, "draw_reply", None)!r}; '
+                  f'page measured {getattr(cast, "_page", "?")}; {await _page_state(endpoint)}')
         raise AssertionError(f'headed fixture window or frame did not become ready: {detail}') from exc
 
 
