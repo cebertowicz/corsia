@@ -8,7 +8,9 @@ screen, whose clicks are the person's too. No <form> element.
 The person signs in alone through the pane's input hook (no agent command after the page opens), and again after an
 agent's snapshot. The offer is read the way the pane reads it (saved_login_offers.pending_offer, polled while the
 pane's re-probe settles the step) and saved. Then an agent's saved-login fill finds no field on the email page, and
-fills only the shown password field once the agent itself has typed the email and pressed Continue.
+fills only the shown password field once the agent itself has typed the email and pressed Continue. With no submit
+button in the frame, the fill sends the sign-in with Enter only while the top page's focus is on the frame; the result
+is recorded, so a wrong saved password marks the login out of date.
 
 Runs only when CORSIA_TEST_CHROME names a Chrome or Chromium binary (as test_browser_login_frames_real.py). The
 fixture origins are plain http, so the test admits exactly them through the https checks of capture, the offer
@@ -29,9 +31,15 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+import infra.saved_login_fills as fills
+from auth_fixtures import OWNER_USER as PERSON
 from host_access import browser_cdp, browser_control, browser_login_capture as capture, browser_login_page as page
+from host_access import browser_login_fill as login_fill
 from host_access import browser_pane, browser_steps, browser_step_lifecycle as lifecycle
+from host_access.browser_domain import registrable_domain
+from host_access.browser_session_state import COMMAND_TIMEOUT
 from infra import saved_login_offers, saved_logins
+from infra.database import get_db
 from tests.test_browser_frame_password_real import CHROME, _chrome, _until
 from tests.test_browser_login_frames_real import _frame_eval, _landed
 from tests.test_browser_shared_e2e import _quiet_password_steps
@@ -43,6 +51,8 @@ KEY = saved_login_offers.session_key(THREAD, "session-1")
 ACCOUNT = "person@example.com"
 # What the person types, or what a fill types: a unique value that must reach the offer or the field and nowhere else.
 MARKER = "zq-marker-0c7e5b19-only-in-the-offer"
+# A password the fixture's site refuses: it sends the request, then keeps the password field shown and empty.
+WRONG = "zq-wrong-4d2a91e6-refused-by-the-site"
 _BOX = "display:block;width:200px;height:24px"
 
 SIGN_IN = f"""<!doctype html><title>Sign in</title><body style="margin:0">
@@ -54,11 +64,15 @@ style="{_BOX}"></div>
 <button id=done type=button style="{_BOX}">Done</button></div>
 <script>
 let stage = 'email';
-go.addEventListener('click', () => {{
+const next = () => {{
   if (stage === 'email') {{ wrap.style.height = 'auto'; stage = 'password'; return; }}
   fetch('/signin', {{method: 'POST', body: new URLSearchParams({{user: user.value, pw: pw.value}})}});
+  if (pw.value === {json.dumps(WRONG)}) {{ pw.value = ''; return; }}
   pw.value = ''; wrap.style.height = '0'; user.style.display = 'none'; go.style.display = 'none'; verify.hidden = false;
-}});
+}};
+go.addEventListener('click', next);
+// Enter in the password field signs in, as on sign-ins with no <form> and no submit button.
+pw.addEventListener('keydown', e => {{ if (e.key === 'Enter') next(); }});
 done.addEventListener('click', () => parent.postMessage('signed-in', '*'));
 </script>"""
 WELCOME = "<!doctype html><title>Welcome</title><p>Signed in</p>"
@@ -288,3 +302,95 @@ async def test_the_fill_skips_the_clipped_field_and_fills_it_once_shown(clipped)
             assert await page.type_values(cdp, form, ACCOUNT, MARKER) == "typed"
         assert await _frame_eval(endpoint, frame, "[user.value, pw.value]") == [ACCOUNT, MARKER]
     assert posts == []
+
+
+class _Owner:
+    """The browser's owner as the fill's result needs it: the person's sign-in step is declared and recorded."""
+
+    def __init__(self) -> None:
+        self.steps: list[str] = []
+
+    async def declare_person_step(self, _thread: str, text: str) -> None:
+        self.steps.append(text)
+
+
+def _granted(frame: str, saved: str) -> saved_logins.SavedLogin:
+    """A login saved for the frame's site with `saved` as its value, and the person's timed grant for THREAD."""
+    db = get_db()
+    db.execute("INSERT INTO threads (id,user_id,title,spawned_by,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+               (THREAD, PERSON, "Agent", None, "t", "t"))
+    db.commit()
+    db.close()
+    login_id = saved_logins.save_login(site=_https(frame), username=ACCOUNT, password=saved, saved_by=PERSON)
+    row = fills.request_fill(THREAD, login_id)
+    fills.approve_fill(row["id"], user_id=PERSON, revision=row["revision"], application_hash=row["application_hash"],
+                       duration_seconds=600)
+    return saved_logins.get_login(login_id)
+
+
+async def _agent_fill(endpoint: str, frame: str, login: saved_logins.SavedLogin) -> str:
+    """The agent types the email and presses Continue, then the saved-login fill runs on the page as it is."""
+    await _until(lambda: _shows(endpoint, frame, "document.readyState === 'complete' && !!window.pw"))
+    await _frame_eval(endpoint, frame, f"user.value = {json.dumps(ACCOUNT)}; go.click(); true")
+    await _until(lambda: _shows(endpoint, frame, "wrap.getBoundingClientRect().height > 0"))
+    site = saved_logins.normalized_site(login.site)
+    domain = registrable_domain(urlsplit(site).hostname or "")
+    deadline = asyncio.get_running_loop().time() + COMMAND_TIMEOUT
+    async with browser_cdp.CdpClient(endpoint) as cdp:
+        tree = await cdp.call("Page.getFrameTree")
+        loader = browser_cdp.loader_id(tree)
+        page_site = registrable_domain(browser_cdp.main_host(tree))
+        return await login_fill._fill_on(cdp, THREAD, login, "session-1", endpoint, loader, domain, deadline, page_site)
+
+
+@pytest.mark.asyncio
+async def test_a_frame_sign_in_with_no_submit_button_is_sent_with_enter_and_signs_in(clipped, monkeypatch, caplog):
+    """The fields in another site's frame, with no <form> and no submit button: the fill presses Enter."""
+    caplog.set_level(logging.DEBUG)
+    top, frame, posts = clipped
+    monkeypatch.setattr(fills, "_approvals", {})
+    login = _granted(frame, MARKER)
+    with _chrome(f"{top}/top.html") as endpoint:
+        status = await _agent_fill(endpoint, frame, login)
+    result = await login_fill._result(_Owner(), THREAD, login, status)
+    assert status == "signed_in"
+    assert posts == [{"user": [ACCOUNT], "pw": [MARKER]}]
+    assert saved_logins.get_login(login.id).status == saved_logins.STATUS_OK
+    assert MARKER not in caplog.text and MARKER not in result
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_saved_password_sent_with_enter_marks_the_login_out_of_date(clipped, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    top, frame, posts = clipped
+    monkeypatch.setattr(fills, "_approvals", {})
+    login = _granted(frame, WRONG)
+    owner = _Owner()
+    with _chrome(f"{top}/top.html") as endpoint:
+        status = await _agent_fill(endpoint, frame, login)
+    result = await login_fill._result(owner, THREAD, login, status)
+    assert status == "rejected"
+    assert posts == [{"user": [ACCOUNT], "pw": [WRONG]}]
+    assert saved_logins.get_login(login.id).status == saved_logins.STATUS_OUT_OF_DATE
+    assert not fills.may_fill(THREAD, login.id)
+    assert owner.steps and "marked out of date" in result
+    assert WRONG not in caplog.text and WRONG not in result
+
+
+@pytest.mark.asyncio
+async def test_enter_is_sent_into_a_frame_only_while_the_top_page_focus_is_on_it(clipped):
+    top, frame, _posts = clipped
+    with _chrome(f"{top}/top.html") as endpoint:
+        await _until(lambda: _shows(endpoint, frame, "document.readyState === 'complete' && !!window.pw"))
+        await _frame_eval(endpoint, frame, "go.click(); true")
+        await _until(lambda: _shows(endpoint, frame, "wrap.getBoundingClientRect().height > 0"))
+        async with browser_cdp.CdpClient(endpoint) as cdp:
+            form = await page.find_form(cdp, _https(frame), saved_logins.normalized_site)
+            assert isinstance(form, page.SignInForm) and form.top is False and form.frame_id, form
+            await _frame_eval(endpoint, frame, "pw.focus(); true")
+            assert await page._top_focus_on(cdp, form.frame_id) is True
+            await cdp.call("Runtime.evaluate", expression="document.body.tabIndex = 0; document.body.focus()")
+            assert await page._top_focus_on(cdp, form.frame_id) is False
+            top_id = (await cdp.call("Page.getFrameTree"))["frameTree"]["frame"]["id"]
+            assert await page._top_focus_on(cdp, top_id) is False
+            assert await page._top_focus_on(cdp, None) is False
