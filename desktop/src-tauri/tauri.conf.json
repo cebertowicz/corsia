@@ -58,7 +58,7 @@
       "../bundle/share": "share",
       "../bundle/licenses": "licenses",
       "../bundle/python": "python",
-      "../bundle/python311": "python311",
+      "../bundle/python314t": "python314t",
       "../bundle/backend": "backend",
       "../bundle/docs": "docs",
       "../bundle/frontend": "frontend",

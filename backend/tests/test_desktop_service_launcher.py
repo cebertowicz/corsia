@@ -21,8 +21,8 @@ LAUNCHER = BACKEND.parent / "desktop" / "scripts" / "corsia-service"
 def _bundle_with_recording_python(contents: Path) -> Path:
     resources = contents / "Resources"
     (resources / "bin").mkdir(parents=True)
-    (resources / "python" / "bin").mkdir(parents=True)
-    (resources / "python" / "libexec").mkdir(parents=True)
+    (resources / "python314t" / "bin").mkdir(parents=True)
+    (resources / "python314t" / "libexec").mkdir(parents=True)
     # The launcher asks the bundled backend for its state root, so the fake
     # bundle carries the real resolver, in app-bundle position.
     infra = resources / "backend" / "infra"
@@ -46,7 +46,7 @@ def _bundle_with_recording_python(contents: Path) -> Path:
     launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
     # The server starts through the named interpreter; python3 only runs the
     # launcher's helper reads, so it refuses a uvicorn start.
-    python3 = resources / "python" / "bin" / "python3"
+    python3 = resources / "python314t" / "bin" / "python3"
     python3.write_text(
         "#!/bin/sh\n"
         'case "$*" in\n'
@@ -55,7 +55,7 @@ def _bundle_with_recording_python(contents: Path) -> Path:
         "esac\n"
     )
     python3.chmod(python3.stat().st_mode | stat.S_IXUSR)
-    interpreter = resources / "python" / "libexec" / "CORSIA"
+    interpreter = resources / "python314t" / "libexec" / "CORSIA"
     # Only the service start is faked. Anything else runs on a real interpreter.
     interpreter.write_text(
         "#!/bin/sh\n"
@@ -142,7 +142,7 @@ def test_launcher_selects_free_threaded_backend_and_classifier_helper(tmp_path):
     log = _launch(launcher, tmp_path / "state")
 
     assert "PYTHON_GIL=0" in log.splitlines()
-    assert f"CORSIA_ONNX_PYTHON={contents / 'Resources/python311/bin/python3'}" in log.splitlines()
+    assert f"CORSIA_ONNX_PYTHON={contents / 'Resources/python/bin/python3'}" in log.splitlines()
 
 
 def test_launcher_moves_a_preview_flat_folder_into_state_before_starting(tmp_path):

@@ -37,7 +37,7 @@ def _bundle_resources() -> Path | None:
 
 def _bundled_python_dir() -> Path | None:
     resources = _bundle_resources()
-    directory = None if resources is None else resources / "python" / "bin"
+    directory = None if resources is None else resources / "python314t" / "bin"
     return directory if directory is not None and (directory / "python3").is_file() else None
 
 

@@ -5,9 +5,8 @@ set -euo pipefail
 readonly ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 readonly BUILD_ROOT="$ROOT/desktop/.build-macos"
 readonly BUNDLE_ROOT="$ROOT/desktop/bundle"
-# Fill these from the release's published checksums before building.
-readonly PYTHON_URL=""
-readonly PYTHON_SHA256=""
+readonly PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261013/cpython-3.14.8%2B20261013-aarch64-apple-darwin-freethreaded-install_only.tar.gz"
+readonly PYTHON_SHA256="997a88ab949e3bb01a7c07c85401c4d2ebf732802327510a83ee5ff15462d599"
 readonly PYTHON_ARCHIVE="python-3.14t.tar.gz"
 readonly HELPER_PYTHON_VERSION="3.11.17+20261013"
 readonly HELPER_PYTHON_ARCHIVE="cpython-${HELPER_PYTHON_VERSION}-aarch64-apple-darwin-install_only.tar.gz"
@@ -186,37 +185,44 @@ bash "$ROOT/desktop/scripts/write-updater-endpoint-resource.sh" \
   "$ROOT/desktop/src-tauri/tauri.conf.json" "$BUNDLE_ROOT/updater-endpoint.json"
 mkdir -p "$BUILD_ROOT/downloads/backend-python" "$BUILD_ROOT/downloads/helper-python"
 fetch_verified "$PYTHON_URL" "$BUILD_ROOT/downloads/backend-python/$PYTHON_ARCHIVE" "$PYTHON_SHA256"
-tar -xzf "$BUILD_ROOT/downloads/backend-python/$PYTHON_ARCHIVE" -C "$BUNDLE_ROOT"
-readonly PYTHON="$BUNDLE_ROOT/python/bin/python3"
+tar -xzf "$BUILD_ROOT/downloads/backend-python/$PYTHON_ARCHIVE" -C "$BUILD_ROOT/downloads/backend-python"
+mv "$BUILD_ROOT/downloads/backend-python/python" "$BUNDLE_ROOT/python314t"
+readonly PYTHON="$BUNDLE_ROOT/python314t/bin/python3"
 [ -x "$PYTHON" ] || fail "standalone Python did not contain python/bin/python3"
 "$PYTHON" -I -c 'import sys, sysconfig; assert sys.version_info[:2] == (3, 14), sys.version; assert sysconfig.get_config_var("Py_GIL_DISABLED") == 1'
 mkdir -p "$BUILD_ROOT/helper"
 fetch_verified "$HELPER_PYTHON_URL" "$BUILD_ROOT/downloads/helper-python/$HELPER_PYTHON_ARCHIVE" "$HELPER_PYTHON_SHA256"
 tar -xzf "$BUILD_ROOT/downloads/helper-python/$HELPER_PYTHON_ARCHIVE" -C "$BUILD_ROOT/helper"
-mv "$BUILD_ROOT/helper/python" "$BUNDLE_ROOT/python311"
-readonly HELPER_PYTHON="$BUNDLE_ROOT/python311/bin/python3"
+mv "$BUILD_ROOT/helper/python" "$BUNDLE_ROOT/python"
+readonly HELPER_PYTHON="$BUNDLE_ROOT/python/bin/python3"
 "$HELPER_PYTHON" -I -c 'import sys; assert sys.version_info[:2] == (3, 11), sys.version'
 # The server's named interpreter lives outside python/bin: agent shells put that folder on PATH,
 # and on a case-insensitive volume a CORSIA there would answer for the corsia command.
-mkdir -p "$BUNDLE_ROOT/python/libexec"
-cp "$PYTHON" "$BUNDLE_ROOT/python/libexec/CORSIA"
-[ -x "$BUNDLE_ROOT/python/libexec/CORSIA" ] || fail "named Python interpreter is not executable"
-"$BUNDLE_ROOT/python/libexec/CORSIA" -I -c 'import sys; assert sys.prefix.endswith("/python"), sys.prefix'
+mkdir -p "$BUNDLE_ROOT/python314t/libexec"
+cp "$PYTHON" "$BUNDLE_ROOT/python314t/libexec/CORSIA"
+[ -x "$BUNDLE_ROOT/python314t/libexec/CORSIA" ] || fail "named Python interpreter is not executable"
+"$BUNDLE_ROOT/python314t/libexec/CORSIA" -I -c 'import sys; assert sys.prefix.endswith("/python314t"), sys.prefix'
 
 fetch_verified "$OMLX_URL" "$BUILD_ROOT/downloads/$OMLX_WHEEL" "$OMLX_SHA256"
-# ONNX Runtime runs in the 3.11 child; the remaining locked dependencies,
-# including LiteLLM's tokenizers dependency, belong to the 3.14t backend.
-grep -v '^onnxruntime==' "$ROOT/backend/requirements.lock" > "$BUILD_ROOT/backend-requirements.txt"
-"$PYTHON" -m pip install --no-cache-dir --only-binary :all: --no-binary duckdb,fastuuid,pycrdt,tokenizers,zstandard \
-  --target "$BUNDLE_ROOT/python/backend-packages" --requirement "$BUILD_ROOT/backend-requirements.txt"
-"$HELPER_PYTHON" -m pip install --no-cache-dir --target "$BUNDLE_ROOT/python311/omlx-packages" "$BUILD_ROOT/downloads/$OMLX_WHEEL"
+# ONNX Runtime runs in the 3.11 child. The 3.14t backend needs a newer
+# tokenizers wheel; the child continues to use the lock's 0.23.1 pin.
+# LiteLLM's pinned source declares Python <3.14; its runtime dependencies are
+# individually pinned in the lock and are installed with the rest below.
+grep -v -E '^(onnxruntime|tokenizers)==|^litellm @ ' "$ROOT/backend/requirements.lock" > "$BUILD_ROOT/backend-requirements.txt"
+grep '^litellm @ ' "$ROOT/backend/requirements.lock" > "$BUILD_ROOT/litellm-requirement.txt"
+printf '%s\n' 'tokenizers==0.23.3' >> "$BUILD_ROOT/backend-requirements.txt"
+"$PYTHON" -m pip install --no-cache-dir --only-binary :all: --no-binary duckdb,fastuuid,pycrdt,zstandard \
+  --target "$BUNDLE_ROOT/python314t/backend-packages" --requirement "$BUILD_ROOT/backend-requirements.txt"
+"$PYTHON" -m pip install --no-cache-dir --no-deps --ignore-requires-python \
+  --target "$BUNDLE_ROOT/python314t/backend-packages" --requirement "$BUILD_ROOT/litellm-requirement.txt"
+"$HELPER_PYTHON" -m pip install --no-cache-dir --target "$BUNDLE_ROOT/python/omlx-packages" "$BUILD_ROOT/downloads/$OMLX_WHEEL"
 # The classifier's direct dependencies are pinned by the same lock as the backend.
 grep -E '^(loguru|numpy|onnxruntime|psutil|tokenizers)==' "$ROOT/backend/requirements.lock" > "$BUILD_ROOT/classifier-requirements.txt"
-"$HELPER_PYTHON" -m pip install --no-cache-dir --only-binary :all: --target "$BUNDLE_ROOT/python311/classifier-packages" \
+"$HELPER_PYTHON" -m pip install --no-cache-dir --only-binary :all: --target "$BUNDLE_ROOT/python/classifier-packages" \
   --constraint "$ROOT/backend/requirements.lock" --requirement "$BUILD_ROOT/classifier-requirements.txt"
-PYTHONPATH="$BUNDLE_ROOT/python/backend-packages" "$PYTHON" -m pip check
-PYTHONPATH="$BUNDLE_ROOT/python311/omlx-packages" "$HELPER_PYTHON" -m pip check
-PYTHONPATH="$BUNDLE_ROOT/python311/classifier-packages" "$HELPER_PYTHON" -m pip check
+PYTHONPATH="$BUNDLE_ROOT/python314t/backend-packages" "$PYTHON" -m pip check
+PYTHONPATH="$BUNDLE_ROOT/python/omlx-packages" "$HELPER_PYTHON" -m pip check
+PYTHONPATH="$BUNDLE_ROOT/python/classifier-packages" "$HELPER_PYTHON" -m pip check
 build_git_runtime
 fetch_agent_browser
 fetch_safehouse
@@ -235,7 +241,7 @@ sys.path[:0] = sys.argv[1:]
 import main
 assert "tokenizers" in sys.modules, "LiteLLM did not load tokenizers"
 assert not sys._is_gil_enabled(), "GIL enabled after backend import"
-' "$BUNDLE_ROOT/backend" "$BUNDLE_ROOT/python/backend-packages"
+' "$BUNDLE_ROOT/backend" "$BUNDLE_ROOT/python314t/backend-packages"
 # The published coordination models the System manifest declares. backend/infra/system_package.py
 # finds them at docs/coordination-models beside backend/, so they sit there in Resources too.
 mkdir -p "$BUNDLE_ROOT/docs"
@@ -258,7 +264,7 @@ rsync -a --delete "$ROOT/scripts/corsia.d/" "$BUNDLE_ROOT/scripts/corsia.d/"
 # using unchecked hashes so a later mtime change cannot make a cache stale.
 # The staged-app proof below checks every source on the finished app.
 "$PYTHON" -m compileall -q -f --invalidation-mode unchecked-hash "$BUNDLE_ROOT"
-"$HELPER_PYTHON" -m compileall -q -f --invalidation-mode unchecked-hash "$BUNDLE_ROOT/python311" "$BUNDLE_ROOT/backend" "$BUNDLE_ROOT/scripts"
+"$HELPER_PYTHON" -m compileall -q -f --invalidation-mode unchecked-hash "$BUNDLE_ROOT/python" "$BUNDLE_ROOT/backend" "$BUNDLE_ROOT/scripts"
 
 node "$ROOT/desktop/scripts/gen-shell-tokens.mjs"
 node "$ROOT/desktop/scripts/gen-shell-logo.mjs"

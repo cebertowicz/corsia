@@ -5,5 +5,5 @@ resources="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)"
 export PATH="$resources/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export PYTHONNOUSERSITE=1
 export PYTHONDONTWRITEBYTECODE=1
-export PYTHONPATH="$resources/python311/omlx-packages"
-exec "$resources/python311/bin/python3" -m omlx.cli "$@"
+export PYTHONPATH="$resources/python/omlx-packages"
+exec "$resources/python/bin/python3" -m omlx.cli "$@"
