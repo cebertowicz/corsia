@@ -31,10 +31,13 @@ router = APIRouter(prefix="/api/files", tags=["files"])
 def _writable(path: Path, bases: list[Path]) -> bool:
     """Whether the doc API would accept a write here.
 
-    Mirrors the two refusals ``PUT /content`` enforces: the generated System
-    projection is never saved through this API, and everything must sit inside a
+    Mirrors the refusals ``PUT /content`` applies to the person's editor: the generated
+    System projection is never saved through this API, and everything must sit inside a
     write-allowed scope root. Reporting it on read lets the editor open a tab as ``readonly``
-    instead of discovering it only when the first autosave fails.
+    instead of discovering it only when the first autosave fails. Not mirrored: an agent's
+    in-process call (``corsia_api``) is also refused on a workspace context file at save
+    time, so for that caller this can read ``True`` where the save fails with
+    ``context_read_only``.
     """
     if is_system_projection_path(path, config.WORKSPACE):
         return False
