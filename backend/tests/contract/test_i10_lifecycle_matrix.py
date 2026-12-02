@@ -156,6 +156,7 @@ async def test_recovery_observation_waits_for_snapshot_active_turn(
         return list(received)
 
     async def collect(*args, **kwargs) -> list[dict]:
+        assert kwargs["turn_id"] == "active"
         return [active_terminal]
 
     monkeypatch.setattr(driver, "subscribe", subscribe)
@@ -165,6 +166,44 @@ async def test_recovery_observation_waits_for_snapshot_active_turn(
 
     assert recovered == received + [active_terminal]
     assert violation is None
+
+
+@pytest.mark.asyncio
+async def test_recovery_failure_reports_frame_turn_matches(monkeypatch) -> None:
+    driver = TurnDriver.__new__(TurnDriver)
+
+    async def subscribe(thread_id: str) -> list[dict]:
+        return [{"type": "session_snapshot", "turn_id": "active"}]
+
+    async def collect(*args, **kwargs) -> list[dict]:
+        return [{"type": "turn_complete", "turn_id": "old"}]
+
+    monkeypatch.setattr(driver, "subscribe", subscribe)
+    monkeypatch.setattr(driver, "collect", collect)
+    _, violation = await driver.observe_recovery("s1", timeout=0.01)
+    assert violation is not None
+    assert "('session_snapshot', True)" in violation
+    assert "('turn_complete', False)" in violation
+
+
+@pytest.mark.asyncio
+async def test_recovery_collector_waits_past_unmatched_terminal() -> None:
+    driver = TurnDriver.__new__(TurnDriver)
+    driver.frames = []
+    frames = iter([
+        {"type": "turn_complete", "thread_id": "s1", "turn_id": "old"},
+        {"type": "error", "thread_id": "s1", "turn_id": "active"},
+    ])
+
+    class Socket:
+        async def recv(self) -> str:
+            return json.dumps(next(frames))
+
+    driver._ws = Socket()
+    recovered = await driver.collect(
+        "s1", until=("turn_complete", "error"), timeout=1, turn_id="active",
+    )
+    assert [frame["turn_id"] for frame in recovered] == ["old", "active"]
 
 
 @pytest.mark.asyncio
