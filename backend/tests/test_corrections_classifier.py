@@ -38,10 +38,6 @@ def _classifier_version(manifest, head="correction"):
     return ClassifierVersion(**manifest.head_version(head))
 
 
-def _exit_before_load_reply(_connection, _manifest_path, _spec):
-    """Exit without writing the load reply, like a native child crash."""
-
-
 def _manifest(root, *, version="v1", policy="modernbert-owner-context-v2-2048", threshold=0.595681):
     model = root / "model.onnx"
     tokenizer = root / "tokenizer.json"
@@ -387,6 +383,18 @@ def test_child_marks_a_load_time_rss_breach_deterministic(self_test_asset, monke
     from core import onnx_child
     from core.onnx_child import child_main
 
+    import sys
+
+    onnx = SimpleNamespace(
+        disable_telemetry_events=lambda: None,
+        SessionOptions=lambda: SimpleNamespace(),
+        ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL="sequential"),
+        InferenceSession=lambda *_a, **_kw: _FakeSession(),
+    )
+    monkeypatch.setitem(sys.modules, "onnxruntime", onnx)
+    monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(
+        Tokenizer=SimpleNamespace(from_file=lambda _path: _FakeTokenizer()),
+    ))
     sent = []
     connection = SimpleNamespace(send=sent.append, poll=lambda _timeout: False)
     original_connect = socket.socket.connect
@@ -413,27 +421,15 @@ class _FakeSession:
 @pytest.fixture
 def self_test_asset(monkeypatch, tmp_path):
     """A pinned four-vector asset under a fake ORT and tokenizer; scores are 0.5."""
-    import numpy
-    import sys
-    from types import SimpleNamespace
-
     from core import corrections_asset_pins
 
     root = tmp_path / "v1"
     root.mkdir()
     path = _manifest(root)
     monkeypatch.setitem(corrections_asset_pins.PINNED_MANIFESTS, "v1", hashlib.sha256(path.read_bytes()).hexdigest())
-    _FakeSession.instances = []
-    onnx = SimpleNamespace(
-        disable_telemetry_events=lambda: None,
-        SessionOptions=lambda: SimpleNamespace(),
-        ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL="sequential"),
-        InferenceSession=lambda *_a, **_kw: _FakeSession(),
-    )
-    tokenizer = SimpleNamespace(from_file=lambda _path: _FakeTokenizer())
-    monkeypatch.setitem(sys.modules, "onnxruntime", onnx)
-    monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=tokenizer))
-    monkeypatch.setitem(sys.modules, "numpy", numpy)
+    from onnx_test_runtime import install_fake_runtime
+
+    install_fake_runtime(monkeypatch, tmp_path)
     return root
 
 
@@ -448,16 +444,8 @@ def _rewrite_manifest(root, mutate):
 
 
 def test_self_test_passes_and_releases_its_session(self_test_asset):
-    import gc
-    import weakref
-
-    from core.onnx_asset import run_self_test
-
     assert _run_self_test(self_test_asset) is None
-    assert len(_FakeSession.instances) == 1
-    reference = weakref.ref(_FakeSession.instances.pop())
-    gc.collect()
-    assert reference() is None
+    assert (self_test_asset.parent / "session-marker").read_text().splitlines() == ["started", "released"]
 
 
 def test_self_test_refuses_a_second_session_while_one_is_running(self_test_asset):
@@ -471,7 +459,7 @@ def test_self_test_refuses_a_second_session_while_one_is_running(self_test_asset
             _run_self_test(self_test_asset)
     finally:
         lock.release()
-    assert _FakeSession.instances == []
+    assert not (self_test_asset.parent / "session-marker").exists()
     _run_self_test(self_test_asset)
 
 
@@ -485,7 +473,7 @@ def test_self_test_wrong_size_says_the_download_is_incomplete(self_test_asset):
         "The corrections classifier download is incomplete (the model file is missing or has the "
         "wrong size). Retry setup."
     )
-    assert _FakeSession.instances == []
+    assert not (self_test_asset.parent / "session-marker").exists()
 
 
 def test_self_test_sha_mismatch_says_the_download_is_damaged(self_test_asset):
@@ -550,20 +538,15 @@ def test_self_test_score_mismatch_says_the_answers_were_unexpected(self_test_ass
     _rewrite_manifest(self_test_asset, lambda value: value["self_test"][2].update(expected_score=0.9))
     with pytest.raises(AssetError, match="unexpected answers"):
         _run_self_test(self_test_asset)
-    assert len(_FakeSession.instances) == 1
+    assert (self_test_asset.parent / "session-marker").read_text().splitlines().count("started") == 1
 
 
 def test_self_test_logs_the_cause_but_shows_people_only_the_readable_sentence(self_test_asset, monkeypatch):
-    import sys
-
     from loguru import logger
 
     from core.onnx_asset import AssetError
 
-    def explode(*_args, **_kwargs):
-        raise ValueError("session detail")
-
-    monkeypatch.setattr(sys.modules["onnxruntime"], "InferenceSession", explode)
+    monkeypatch.setenv("TEST_ONNX_ERROR", "1")
     lines: list[str] = []
     sink = logger.add(lines.append, format="{level}|{message}", level="ERROR")
     try:
@@ -671,8 +654,9 @@ class _FakeProcess:
 def _child_with(monkeypatch, tmp_path, connection):
     from core import onnx_child
 
-    monkeypatch.setattr(onnx_child, "Process", _FakeProcess)
-    monkeypatch.setattr(onnx_child, "Pipe", lambda: (connection, _FakeConnection([])))
+    from core import onnx_subprocess
+
+    monkeypatch.setattr(onnx_subprocess, "start", lambda *_args, **_kwargs: (_FakeProcess(), connection))
     monkeypatch.setattr(onnx_child, "_child_rss_bytes", lambda _process: 0)
     return onnx_child.OnnxChild(_load_manifest(_manifest(tmp_path)), _corrections_spec())
 
@@ -721,10 +705,15 @@ def test_pipe_failure_is_an_outage_during_load_and_a_message_failure_after_it(mo
     assert not child.loaded and not child.running
 
 
-def test_real_child_exit_during_load_carries_its_structured_cause(tmp_path):
+def test_real_child_exit_during_load_carries_its_structured_cause(monkeypatch, tmp_path):
     from core.onnx_child import OnnxChild, OnnxUnavailable
+    from onnx_test_runtime import install_fake_runtime
 
-    child = OnnxChild(_load_manifest(_manifest(tmp_path)), _corrections_spec(), target=_exit_before_load_reply)
+    install_fake_runtime(monkeypatch, tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path / "classifier-python" / "classifier-packages"))
+    from test_onnx_support import exit_before_reply
+
+    child = OnnxChild(_load_manifest(_manifest(tmp_path)), _corrections_spec(), target=exit_before_reply)
 
     with pytest.raises(OnnxUnavailable, match="child_exited") as raised:
         child.ensure_loaded()

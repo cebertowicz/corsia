@@ -36,7 +36,8 @@ def test_subprocess_starts_without_importing_onnx_in_parent(monkeypatch, tmp_pat
     from core.onnx_asset import AssetManifest
     from core.onnx_child import OnnxChild, OnnxUnavailable
 
-    monkeypatch.setenv("CORSIA_ONNX_PYTHON", sys.executable)
+    monkeypatch.delenv("CORSIA_ONNX_PYTHON", raising=False)
+    assert not (Path(sys.executable).parent.parent / "classifier-packages").exists()
     started = []
     real_popen = subprocess.Popen
 

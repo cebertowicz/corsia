@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-import multiprocessing
 import os
 import resource
+import sys
 import threading
 import time
-from multiprocessing.connection import Connection
-from multiprocessing.context import SpawnProcess
 from pathlib import Path
 from typing import Any, Callable
 
 import psutil
+from loguru import logger
 
 from core.onnx_asset import (
     AssetManifest,
@@ -22,13 +21,7 @@ from core.onnx_asset import (
     load_tokenizer,
     open_session,
 )
-
-# Spawn, never the Linux default fork: a forked child inherits every open parent socket
-# (listeners, keep-alive connections, websockets), so the peer never sees a FIN after the
-# parent closes one while this long-lived child still holds a copy.
-_SPAWN = multiprocessing.get_context("spawn")
-Pipe = _SPAWN.Pipe
-Process = _SPAWN.Process
+from core.onnx_subprocess import ChildProcess, FrameConnection
 
 RSS_POLL_SECONDS = 0.05
 CLOSE_JOIN_SECONDS = 1.0
@@ -102,8 +95,8 @@ class OnnxChild:
         self._target = target
         self._target_args = target_args
         self._lock = threading.Lock()
-        self._process: SpawnProcess | None = None
-        self._connection: Connection[Any, Any] | None = None
+        self._process: ChildProcess | None = None
+        self._connection: FrameConnection | None = None
         self._killed = False
         self.loaded = False
         self.last_used = 0.0
@@ -165,23 +158,13 @@ class OnnxChild:
         if self._killed:
             raise OnnxUnavailable("closed")
         self._stop(graceful=False)
-        executable = os.environ.get("CORSIA_ONNX_PYTHON")
-        if executable:
-            from core.onnx_subprocess import start
+        from core.onnx_subprocess import start
 
-            process, parent = start(
-                executable, "inference", str(self._manifest.path), self._spec,
-                target=self._target, target_args=self._target_args,
-            )
-        else:
-            parent, child = Pipe()
-            process = Process(
-                target=self._target,
-                args=(child, str(self._manifest.path), self._spec, *self._target_args),
-                daemon=True,
-            )
-            process.start()
-            child.close()
+        process, parent = start(
+            os.environ.get("CORSIA_ONNX_PYTHON") or sys.executable,
+            "inference", str(self._manifest.path), self._spec,
+            target=self._target, target_args=self._target_args,
+        )
         self._process, self._connection, self.loaded = process, parent, False
         if self._killed:
             process.kill()
@@ -191,10 +174,20 @@ class OnnxChild:
         connection = self._connection
         if connection is None or self._killed:
             raise OnnxUnavailable("closed")
-        try:
-            if request is not None:
-                self._check_rss(request)
+        if request is not None:
+            self._check_rss(request)
+            try:
                 connection.send(request)
+            except (ValueError, TypeError) as error:
+                logger.exception("classifier request serialization failed")
+                self._stop(graceful=False)
+                raise OnnxMessageFailed("request_serialization_error") from error
+            except (EOFError, OSError):
+                self._stop(graceful=False)
+                if self._killed:
+                    raise OnnxUnavailable("closed")
+                return {"error": "child_exited", "kind": "transient", "cause": "child_exited"}
+        try:
             deadline = time.monotonic() + timeout
             while True:
                 self._check_rss(request)
@@ -205,8 +198,11 @@ class OnnxChild:
                 if connection.poll(min(RSS_POLL_SECONDS, remaining)):
                     reply = connection.recv()
                     break
-        except (EOFError, OSError, ValueError, TypeError):
+        except (EOFError, OSError):
             reply = {"error": "child_exited", "kind": "transient", "cause": "child_exited"}
+        except (ValueError, TypeError) as error:
+            self._stop(graceful=False)
+            raise OnnxUnavailable("classifier transport error", cause=type(error).__name__) from error
         if self._killed:
             raise OnnxUnavailable("closed")
         if "error" in reply:
@@ -251,7 +247,7 @@ class OnnxChild:
         self._process, self._connection, self.loaded = None, None, False
 
 
-def _child_rss_bytes(process: SpawnProcess | None) -> int:
+def _child_rss_bytes(process: ChildProcess | None) -> int:
     """Read the child RSS or fail rather than permit an uncapped process to continue."""
     if process is None:
         raise RuntimeError("child has no process")

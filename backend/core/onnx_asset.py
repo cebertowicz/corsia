@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -189,25 +190,17 @@ def check_self_test(manifest: AssetManifest, spec: OnnxAssetSpec, session: Any, 
 
 
 def run_self_test(asset_dir: Path, spec: OnnxAssetSpec) -> None:
-    """Load and self-test one installed asset in this process without a partial pass."""
+    """Self-test one installed asset in an isolated child without a partial pass."""
+    from core.onnx_subprocess import ChildSelfTestError, self_test
+
     lock = _SELF_TEST_LOCKS.setdefault(spec.asset_id, threading.Lock())
     if not lock.acquire(blocking=False):
         raise AssetError(f"The {spec.display_name} is already being checked. Try again in a moment.")
-    session = None
     try:
-        executable = os.environ.get("CORSIA_ONNX_PYTHON")
-        if executable:
-            from core.onnx_subprocess import self_test
-
-            self_test(executable, asset_dir, spec)
-            return
-        manifest = load_pinned_manifest(asset_dir, spec)
-        manifest.verify_files(spec)
-        import numpy as np
-        import onnxruntime as ort
-
-        session = open_session(manifest, ort)
-        check_self_test(manifest, spec, session, np, load_tokenizer(manifest))
+        self_test(os.environ.get("CORSIA_ONNX_PYTHON") or sys.executable, asset_dir, spec)
+    except ChildSelfTestError as error:
+        logger.error("{} self-test failed: {}: {}\n{}", spec.display_name, error.error_type, error, error.traceback_text)
+        raise AssetError(_generic_reader(spec)) from None
     except AssetError as error:
         logger.warning("{} self-test refused the asset: {}", spec.display_name, error)
         raise AssetError(error.reader or _generic_reader(spec)) from None
@@ -215,7 +208,6 @@ def run_self_test(asset_dir: Path, spec: OnnxAssetSpec) -> None:
         logger.exception("{} self-test failed: {}: {}", spec.display_name, type(error).__name__, error)
         raise AssetError(_generic_reader(spec)) from None
     finally:
-        del session
         lock.release()
 
 

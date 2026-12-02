@@ -9,6 +9,7 @@ import select
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +63,15 @@ class FrameConnection:
         self.writer.close()
 
 
+class ChildSelfTestError(Exception):
+    """Unexpected self-test exception reported by the classifier child."""
+
+    def __init__(self, error_type: str, message: str, traceback_text: str) -> None:
+        super().__init__(message)
+        self.error_type = error_type
+        self.traceback_text = traceback_text
+
+
 class ChildProcess:
     """Expose the lifecycle used by OnnxChild for a subprocess."""
 
@@ -98,12 +108,9 @@ def start(executable: str, mode: str, path: str, spec: Any, *, target: Any = Non
     backend = Path(__file__).resolve().parent.parent
     packages = Path(executable).parent.parent / "classifier-packages"
     bootstrap = backend / "core" / "onnx_bootstrap.py"
-    env = os.environ.copy()
-    env.pop("PYTHONPATH", None)
-    env.pop("PYTHONHOME", None)
     process = subprocess.Popen(
         [executable, "-I", str(bootstrap), str(backend), str(packages)],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
     )
     assert process.stdout is not None and process.stdin is not None
     child, connection = ChildProcess(process), FrameConnection(process.stdout, process.stdin)
@@ -127,6 +134,9 @@ def self_test(executable: str, asset_dir: Path, spec: Any) -> None:
     child, connection = start(executable, "self_test", str(asset_dir), spec)
     try:
         reply = connection.recv()
+        if "exception" in reply:
+            detail = reply["exception"]
+            raise ChildSelfTestError(detail["type"], detail["message"], detail["traceback"])
         if "error" in reply:
             raise AssetError(reply["error"], reader=reply.get("reader") or reply["error"])
         if reply != {"ok": True}:
@@ -155,20 +165,32 @@ def _read_spec(value: dict[str, Any]) -> Any:
 
 
 def main() -> None:
-    output = sys.stdout.buffer
+    output = os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0)
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     sys.stdout = sys.stderr
     connection = FrameConnection(sys.stdin.buffer, output)
     try:
         message = connection.recv()
         spec = _read_spec(message["spec"])
         if message["mode"] == "self_test":
-            from core.onnx_asset import AssetError, run_self_test
+            from core.onnx_asset import AssetError, check_self_test, load_pinned_manifest, load_tokenizer, open_session
 
-            os.environ.pop("CORSIA_ONNX_PYTHON", None)
             try:
-                run_self_test(Path(message["path"]), spec)
+                manifest = load_pinned_manifest(Path(message["path"]), spec)
+                manifest.verify_files(spec)
+                import numpy as np
+                import onnxruntime as ort
+
+                session = open_session(manifest, ort)
+                try:
+                    check_self_test(manifest, spec, session, np, load_tokenizer(manifest))
+                finally:
+                    del session
             except AssetError as error:
                 connection.send({"error": str(error), "reader": error.reader})
+            except Exception as error:
+                connection.send({"exception": {"type": type(error).__name__, "message": str(error),
+                                               "traceback": traceback.format_exc()}})
             else:
                 connection.send({"ok": True})
         else:
