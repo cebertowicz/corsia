@@ -40,6 +40,7 @@ DOCUMENTED = {
     "CORSIA_GITHUB_REPO_ACTIVITY_DISABLE": "Disables GitHub repository activity polling when set to 1.",
     "CORSIA_MAIL_POLLER_DISABLE": "Disables mail polling when set to 1.",
     "CORSIA_MODEL_CATALOG_URL": "Sets the URL for a mirror of the public model catalog.",
+    "CORSIA_ONNX_PYTHON": "Selects the Python interpreter for the isolated ONNX classifier process.",
     "CORSIA_OTLP_PORT": "Sets the local port that receives measures from external tools.",
     "CORSIA_PROVIDER_STREAM_CAPTURE_DIR": "Sets the directory for captured provider streams.",
     "CORSIA_PROVIDER_STREAM_CAPTURE_THREADS": "Selects chats whose provider streams are captured.",

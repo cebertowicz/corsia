@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import threading
 from dataclasses import dataclass
@@ -194,6 +195,12 @@ def run_self_test(asset_dir: Path, spec: OnnxAssetSpec) -> None:
         raise AssetError(f"The {spec.display_name} is already being checked. Try again in a moment.")
     session = None
     try:
+        executable = os.environ.get("CORSIA_ONNX_PYTHON")
+        if executable:
+            from core.onnx_subprocess import self_test
+
+            self_test(executable, asset_dir, spec)
+            return
         manifest = load_pinned_manifest(asset_dir, spec)
         manifest.verify_files(spec)
         import numpy as np

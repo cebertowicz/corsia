@@ -165,14 +165,23 @@ class OnnxChild:
         if self._killed:
             raise OnnxUnavailable("closed")
         self._stop(graceful=False)
-        parent, child = Pipe()
-        process = Process(
-            target=self._target,
-            args=(child, str(self._manifest.path), self._spec, *self._target_args),
-            daemon=True,
-        )
-        process.start()
-        child.close()
+        executable = os.environ.get("CORSIA_ONNX_PYTHON")
+        if executable:
+            from core.onnx_subprocess import start
+
+            process, parent = start(
+                executable, "inference", str(self._manifest.path), self._spec,
+                target=self._target, target_args=self._target_args,
+            )
+        else:
+            parent, child = Pipe()
+            process = Process(
+                target=self._target,
+                args=(child, str(self._manifest.path), self._spec, *self._target_args),
+                daemon=True,
+            )
+            process.start()
+            child.close()
         self._process, self._connection, self.loaded = process, parent, False
         if self._killed:
             process.kill()
@@ -196,7 +205,7 @@ class OnnxChild:
                 if connection.poll(min(RSS_POLL_SECONDS, remaining)):
                     reply = connection.recv()
                     break
-        except (EOFError, OSError):
+        except (EOFError, OSError, ValueError, TypeError):
             reply = {"error": "child_exited", "kind": "transient", "cause": "child_exited"}
         if self._killed:
             raise OnnxUnavailable("closed")
