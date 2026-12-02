@@ -241,14 +241,13 @@ async def submit(cdp: CdpClient, form: SignInForm) -> str:
 
 
 async def _top_focus_on(cdp: CdpClient, frame_id: str | None) -> bool:
-    """Whether the page's Enter would reach `frame_id`'s focused field: the frame is a child of the top frame (one
-    level only) and the top document's focused element is that frame's own element. Anything unread is False."""
+    """Whether the page's Enter would reach `frame_id`'s focused field: the top document's focused element is that
+    frame's own element, which also makes it a child of the top frame. (The top frame tree doesn't list a frame another
+    process renders, so the owner element is compared instead.) Anything unread is False."""
     try:
         root = (await cdp.call("Page.getFrameTree")).get("frameTree") or {}
         top_id = (root.get("frame") or {}).get("id")
-        children = {(child.get("frame") or {}).get("id") for child in root.get("childFrames") or []
-                    if isinstance(child, dict)}
-        if not isinstance(frame_id, str) or not isinstance(top_id, str) or frame_id not in children:
+        if not isinstance(frame_id, str) or not isinstance(top_id, str) or frame_id == top_id:
             return False
         owner = (await cdp.call("DOM.getFrameOwner", frameId=frame_id)).get("backendNodeId")
         world = await cdp.call("Page.createIsolatedWorld", frameId=top_id, worldName=_WORLD,
