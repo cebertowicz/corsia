@@ -8,7 +8,7 @@ reachable once the worktree is gone.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 import os
 from pathlib import Path
 import shutil
@@ -21,6 +21,28 @@ from infra.worktree_reaper_probe import (
     is_tool_output_dir,
     worktree_git_env,
 )
+
+
+SALVAGE_REF_PREFIX = "refs/corsia-salvage/"
+
+
+def salvage_root(repo: Path) -> Path:
+    """Return the shared root of a repository's saved copies."""
+    return repo.parent / f"{repo.name}-salvage"
+
+
+def salvage_day(now: float) -> str:
+    """Format a saved-copy day in the local calendar."""
+    return datetime.fromtimestamp(now).date().isoformat()
+
+
+def parse_salvage_day(name: str) -> date | None:
+    """Parse only the canonical saved-copy day format."""
+    try:
+        day = date.fromisoformat(name)
+    except ValueError:
+        return None
+    return day if day.isoformat() == name else None
 
 
 class SalvageError(RuntimeError):
@@ -115,8 +137,8 @@ def salvage_worktree(
     ``generated`` the repository's ``generated_trees``.
     """
     git_env = worktree_git_env(repo, admin, worktree)
-    day = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
-    root = repo.parent / f"{repo.name}-salvage" / day
+    day = salvage_day(now)
+    root = salvage_root(repo) / day
     destination = root / name
     suffix = 1
     while os.path.lexists(destination):
@@ -130,7 +152,7 @@ def salvage_worktree(
             _git_output(worktree, git_env, ["rev-parse", "--abbrev-ref", "HEAD"]),
         ).strip()
         head = os.fsdecode(_git_output(worktree, git_env, ["rev-parse", "HEAD"])).strip()
-        pin = f"refs/corsia-salvage/{day}/{destination.name}"
+        pin = f"{SALVAGE_REF_PREFIX}{day}/{destination.name}"
         # The person's diff settings (external tool, textconv, color) would
         # write display output instead of a patch that applies.
         patch = _git_output(worktree, git_env, [

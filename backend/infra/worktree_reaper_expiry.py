@@ -3,33 +3,27 @@
 from datetime import date, datetime, timedelta
 import os
 from pathlib import Path
-import re
 
 from loguru import logger
 
 from infra.repo_flock import RepoBusyError, repo_lock
 from infra.worktree_reaper_probe import ReaperGitError, git, git_detail
 from infra.worktree_reaper_remove import delete_tree
+from infra.worktree_reaper_salvage import SALVAGE_REF_PREFIX, parse_salvage_day, salvage_root
 
 # Basis: the full-day worktree idle rule and the recorded one-day discovery of lost work.
 # Waiting for two calendar dates ensures even a late copy survives a full day.
 SALVAGE_RETENTION_CALENDAR_DAYS = 2
-_REF_PREFIX = "refs/corsia-salvage/"
-_DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
 
 
 def _expired(name: str, cutoff: date) -> bool:
-    if not _DATE.fullmatch(name):
-        return False
-    try:
-        return date.fromisoformat(name) <= cutoff
-    except ValueError:
-        return False
+    day = parse_salvage_day(name)
+    return day is not None and day <= cutoff
 
 
 def expire_salvage(repo: Path, now: float) -> tuple[int, int]:
     """Remove expired dated folders and only pins whose folder is gone."""
-    root = repo.parent / f"{repo.name}-salvage"
+    root = salvage_root(repo)
     cutoff = datetime.fromtimestamp(now).date() - timedelta(days=SALVAGE_RETENTION_CALENDAR_DAYS)
     folders = pins = 0
     try:
@@ -50,12 +44,12 @@ def expire_salvage(repo: Path, now: float) -> tuple[int, int]:
                 logger.warning("worktree_reaper: salvage folder deletion failed: {}", entry)
         with repo_lock(repo):
             env = {"GIT_DIR": str(repo / ".git")}
-            listing = git(repo, ["for-each-ref", "--format=%(refname)", _REF_PREFIX], git_env=env)
+            listing = git(repo, ["for-each-ref", "--format=%(refname)", SALVAGE_REF_PREFIX], git_env=env)
             if listing.returncode:
                 logger.warning("worktree_reaper: salvage pin listing failed: {}", git_detail(listing))
                 return folders, pins
             for ref in listing.stdout.splitlines():
-                parts = ref.removeprefix(_REF_PREFIX).split("/")
+                parts = ref.removeprefix(SALVAGE_REF_PREFIX).split("/")
                 if len(parts) < 2 or not _expired(parts[0], cutoff):
                     continue
                 if os.path.lexists(root / parts[0]):

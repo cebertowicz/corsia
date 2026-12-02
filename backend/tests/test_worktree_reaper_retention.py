@@ -8,6 +8,7 @@ import pytest
 
 from infra import repo_flock, worktree_reaper, worktree_reaper_expiry
 from infra.project_repo_policy import RepoPolicy
+from infra.worktree_reaper_salvage import salvage_worktree
 
 
 def git(repo: Path, *args: str) -> str:
@@ -36,6 +37,18 @@ def pin(repo, day, name="saved"):
 
 def refs(repo):
     return git(repo, "for-each-ref", "--format=%(refname)", "refs/corsia-salvage/").splitlines()
+
+
+def test_expiry_removes_copy_and_pin_written_by_salvage(repo, tmp_path):
+    worktree = tmp_path / "worktree"
+    git(repo, "worktree", "add", "--detach", str(worktree))
+    admin = Path(git(worktree, "rev-parse", "--absolute-git-dir"))
+    (worktree / "notes").write_text("saved work")
+    copied = salvage_worktree(repo, worktree, admin, "saved", datetime(2026, 11, 30).timestamp(), worktree)
+    assert (copied / "files" / "notes").read_text() == "saved work"
+    assert len(refs(repo)) == 1
+    assert worktree_reaper_expiry.expire_salvage(repo, datetime(2026, 12, 3).timestamp()) == (1, 1)
+    assert not copied.exists() and not refs(repo)
 
 
 def test_nightly_removes_expired_copies_and_pins_only(repo, monkeypatch):
