@@ -135,13 +135,13 @@ async def test_each_readiness_phase_has_its_own_budget(monkeypatch, phase):
     monkeypatch.setattr(window, 'x_command', command)
     monkeypatch.setattr(window.browser_screencast, 'PaneScreencast', Cast)
     message = {'discovery': 'no owned X display', 'map': 'window never mapped',
-               'frame': 'window or frame did not become ready'}[phase]
+               'frame': 'first frame did not arrive'}[phase]
     with pytest.raises(AssertionError, match=message) as raised:
         await window.wait_for_headed_window('endpoint', '/owned/sockets')
     if phase == 'frame':
-        assert budgets[:2] == [10, 10]
+        assert budgets[:2] == [window.PHASE_SECONDS] * 2
         assert 'window mapped in ' in str(raised.value)
         assert 'frame waited ' in str(raised.value)
-        assert 'draw reply None' in str(raised.value)
     else:
-        assert budgets == [10]
+        assert budgets == [window.PHASE_SECONDS]
+        assert 'frame' not in str(raised.value)

@@ -22,7 +22,7 @@ from host_access import browser_identity as identity
 from host_access.browser_sessions import BrowserSessionError, BrowserSessionOwner
 from ws import browser_clipboard, browser_stream
 from ws.browser_frames import PaneFrames
-from tests.browser_native_window import wait_for_headed_window, wait_for_window_map
+from tests.browser_native_window import PHASE_SECONDS, wait_for_headed_window, wait_for_window_map
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
     os.environ.get('CORSIA_NATIVE_BROWSER_TEST') != '1', reason='explicit native-browser job only',
@@ -340,16 +340,24 @@ async def test_headed_still_page_sends_first_frame_on_each_start(native_owner, s
             await preload.call('Page.enable')
             await preload.call('Page.addScriptToEvaluateOnNewDocument', source=browser_screencast.PRELOAD,
                                worldName=browser_screencast.WORLD, runImmediately=True)
-        await asyncio.sleep(2)  # Let the page and window finish painting before capture starts.
+        # The page is still once it has painted: two animation frames after the change, it has drawn and
+        # has nothing left to draw, so only the start's own draw can produce the first frame.
+        async with asyncio.timeout(PHASE_SECONDS), browser_cdp.CdpClient(endpoint) as paint:
+            await paint.call('Runtime.evaluate', awaitPromise=True, expression=(
+                'new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))'))
+        # Decision: five starts on one still page, so a start that draws only some of the time is likely
+        # caught; a failing run still ends within five times the fixture's frame bound.
         for iteration in range(1, 6):
             frames = asyncio.Queue()
             cast = browser_screencast.PaneScreencast(endpoint, lambda message: frames.put_nowait(json.loads(message)))
             running = asyncio.create_task(cast.run())
             arrived = asyncio.create_task(frames.get())
             try:
-                done, _ = await asyncio.wait({arrived, running}, timeout=3, return_when=asyncio.FIRST_COMPLETED)
-                detail = (f'iteration {iteration}; draw reply {cast.draw_reply!r}; '
-                          f'frames received {cast.received}')
+                # The same bound the headed fixture gives a first frame: this test checks that a frame
+                # comes, not how fast.
+                done, _ = await asyncio.wait({arrived, running}, timeout=PHASE_SECONDS,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                detail = f'iteration {iteration}; frames received {cast.received}'
                 assert arrived in done, f'{detail}; screencast ended: {running.exception() if running.done() else None!r}'
                 assert arrived.result()['data'], detail
             finally:

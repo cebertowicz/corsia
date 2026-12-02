@@ -358,4 +358,3 @@ async def test_every_start_asks_chrome_to_draw_once_and_a_refused_draw_is_logged
     assert methods == ["Page.startScreencast", "Page.captureScreenshot"] * 2
     assert [entry[1]["data"] for entry in log if entry[0] == "pane"] == ["jpeg-1"]
     assert ("Chrome refused the draw" in caplog.text) is refused
-    assert cast.draw_reply == ("{'message': 'Unable to capture screenshot'}" if refused else 'ok')

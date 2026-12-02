@@ -49,6 +49,11 @@ def x_environment(socket_dir):
     return None
 
 
+# Each readiness phase keeps the 10 s that the fixture's single readiness budget had before
+# the two phases were split (#3630). That way, splitting the budget made no phase's bound tighter.
+PHASE_SECONDS = 10
+
+
 async def wait_for_window_map(socket_dir):
     """Wait for the owned Chrome window to map, independently of frame readiness."""
     executable = shutil.which('xwininfo')
@@ -56,7 +61,7 @@ async def wait_for_window_map(socket_dir):
     owned = None
     started = asyncio.get_running_loop().time()
     try:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(PHASE_SECONDS):
             while True:
                 owned = await asyncio.to_thread(x_environment, socket_dir)
                 if owned:
@@ -76,7 +81,7 @@ async def wait_for_window_map(socket_dir):
     except TimeoutError as exc:
         detail = 'no owned X display' if owned is None else 'window never mapped'
         elapsed = asyncio.get_running_loop().time() - started
-        raise AssertionError(f'headed fixture {detail}; mapping waited {elapsed:.2f}s; frame not started; draw reply None') from exc
+        raise AssertionError(f'headed fixture {detail}; mapping waited {elapsed:.2f}s') from exc
 
 
 async def wait_for_headed_window(endpoint, socket_dir):
@@ -88,7 +93,7 @@ async def wait_for_headed_window(endpoint, socket_dir):
     mapped = clock()
     cast = None
     try:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(PHASE_SECONDS):
             frames = asyncio.Queue()
             cast = browser_screencast.PaneScreencast(endpoint, lambda message: frames.put_nowait(json.loads(message)))
             running = asyncio.create_task(cast.run())
@@ -107,9 +112,8 @@ async def wait_for_headed_window(endpoint, socket_dir):
         waited = clock() - mapped
         detail = (f'window mapped in {mapped - started:.2f}s; frame waited {waited:.2f}s; '
                   f'Chrome sent {getattr(cast, "received", "?")} frames; '
-                  f'draw reply {getattr(cast, "draw_reply", None)!r}; '
                   f'page measured {getattr(cast, "_page", "?")}; {await _page_state(endpoint)}')
-        raise AssertionError(f'headed fixture window or frame did not become ready: {detail}') from exc
+        raise AssertionError(f'headed fixture first frame did not arrive: {detail}') from exc
 
 
 async def _page_state(endpoint):

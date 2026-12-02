@@ -59,8 +59,6 @@ class PaneScreencast:
         self._starts: set[int] = set()
         self._measures: set[int] = set()
         self._draws: set[int] = set()
-        self._last_draw: int | None = None
-        self.draw_reply: str | None = None  # Latest start's screenshot reply, for readiness diagnostics.
         self.received = 0  # Frames Chrome has sent, shown or not: tells a missing frame from a held one.
 
     async def run(self) -> None:
@@ -81,8 +79,6 @@ class PaneScreencast:
                         await self.restart()
                     elif (answered := message.get("id")) in self._draws:
                         self._draws.discard(answered)
-                        if answered == self._last_draw:
-                            self.draw_reply = str(message["error"]) if "error" in message else "ok"
                         if "error" in message:
                             # The capture still runs and shows the page's next drawing, so the pane stays open.
                             logger.warning("Chrome refused the draw after a screencast start: %s", message["error"])
@@ -141,9 +137,7 @@ class PaneScreencast:
         self._starts.add(cdp.next_request())
         await cdp.send("Page.startScreencast", **params)
         # Chrome answers in order, so this draw comes after the capture has started and reaches it as a frame.
-        self._last_draw = cdp.next_request()
-        self.draw_reply = None
-        self._draws.add(self._last_draw)
+        self._draws.add(cdp.next_request())
         await cdp.send("Page.captureScreenshot", format="jpeg", quality=10)
 
     def _quality(self) -> int:
