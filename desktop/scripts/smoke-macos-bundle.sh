@@ -203,7 +203,7 @@ sandbox_out="$("$RESOURCES/bin/safehouse" --workdir= --trust-workdir-config=fals
   || { echo "error: the bundled safehouse could not run the bundled Python" >&2; exit 1; }
 printf 'sandboxed-python=%s\n' "$sandbox_out"
 case "$sandbox_out" in 1$'\n'pip\ *) ;; *) echo "error: unexpected sandboxed Python output" >&2; exit 1 ;; esac
-PYTHONPATH="$RESOURCES/python/omlx-packages" "$PYTHON" -c 'import mlx.core as mx; value = mx.sum(mx.ones((1024, 1024)) @ mx.ones((1024, 1024))); mx.eval(value); print(f"MLX device={mx.default_device()} value={value.item()}")'
+PYTHONPATH="$RESOURCES/python311/omlx-packages" "$RESOURCES/python311/bin/python3" -c 'import mlx.core as mx; value = mx.sum(mx.ones((1024, 1024)) @ mx.ones((1024, 1024))); mx.eval(value); print(f"MLX device={mx.default_device()} value={value.item()}")'
 codesign --verify --deep --strict --verbose=2 "$APP"
 [ ! -e "$SYSTEM_GIT_CALLS" ] || { echo "error: a system Git shim ran:" >&2; cat "$SYSTEM_GIT_CALLS" >&2; exit 1; }
 printf 'health=%s\n' "$(cat "$TEMP_ROOT/health.json")"

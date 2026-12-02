@@ -5,10 +5,14 @@ set -euo pipefail
 readonly ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 readonly BUILD_ROOT="$ROOT/desktop/.build-macos"
 readonly BUNDLE_ROOT="$ROOT/desktop/bundle"
-readonly PYTHON_VERSION="3.11.17+20261013"
-readonly PYTHON_ARCHIVE="cpython-${PYTHON_VERSION}-aarch64-apple-darwin-install_only.tar.gz"
-readonly PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261013/cpython-3.11.17%2B20261013-aarch64-apple-darwin-install_only.tar.gz"
-readonly PYTHON_SHA256="d81d757a9785850393cd695a9a686c765a6370fbdc83738589ef2ecd3e5c44b3"
+# Fill these from the release's published checksums before building.
+readonly PYTHON_URL=""
+readonly PYTHON_SHA256=""
+readonly PYTHON_ARCHIVE="python-3.14t.tar.gz"
+readonly HELPER_PYTHON_VERSION="3.11.17+20261013"
+readonly HELPER_PYTHON_ARCHIVE="cpython-${HELPER_PYTHON_VERSION}-aarch64-apple-darwin-install_only.tar.gz"
+readonly HELPER_PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261013/cpython-3.11.17%2B20261013-aarch64-apple-darwin-install_only.tar.gz"
+readonly HELPER_PYTHON_SHA256="d81d757a9785850393cd695a9a686c765a6370fbdc83738589ef2ecd3e5c44b3"
 # Shared with source setup; this file is valid both as shell and Python.
 source "$ROOT/backend/llm/omlx_release.py"
 readonly OMLX_VERSION OMLX_SHA256
@@ -156,6 +160,7 @@ build_git_runtime() {
     "$GIT_VERSION" "$GIT_URL" "$GIT_SHA256" "${git_make_args[*]:1}" > "$BUNDLE_ROOT/licenses/git/SOURCE"
 }
 
+[ -n "$PYTHON_URL" ] && [ -n "$PYTHON_SHA256" ] || fail "set the verified 3.14t archive URL and published SHA-256"
 [ "$(uname -s)" = "Darwin" ] || fail "macOS is required"
 [ "$(uname -m)" = "arm64" ] || fail "Apple silicon is required"
 command -v npm >/dev/null || fail "npm is required"
@@ -179,11 +184,18 @@ rm -rf "$BUILD_ROOT" "$BUNDLE_ROOT"
 mkdir -p "$BUILD_ROOT/downloads" "$BUNDLE_ROOT/bin"
 bash "$ROOT/desktop/scripts/write-updater-endpoint-resource.sh" \
   "$ROOT/desktop/src-tauri/tauri.conf.json" "$BUNDLE_ROOT/updater-endpoint.json"
-fetch_verified "$PYTHON_URL" "$BUILD_ROOT/downloads/$PYTHON_ARCHIVE" "$PYTHON_SHA256"
-tar -xzf "$BUILD_ROOT/downloads/$PYTHON_ARCHIVE" -C "$BUNDLE_ROOT"
+mkdir -p "$BUILD_ROOT/downloads/backend-python" "$BUILD_ROOT/downloads/helper-python"
+fetch_verified "$PYTHON_URL" "$BUILD_ROOT/downloads/backend-python/$PYTHON_ARCHIVE" "$PYTHON_SHA256"
+tar -xzf "$BUILD_ROOT/downloads/backend-python/$PYTHON_ARCHIVE" -C "$BUNDLE_ROOT"
 readonly PYTHON="$BUNDLE_ROOT/python/bin/python3"
 [ -x "$PYTHON" ] || fail "standalone Python did not contain python/bin/python3"
-"$PYTHON" -c 'import sys; assert sys.version_info[:2] == (3, 11), sys.version'
+"$PYTHON" -I -c 'import sys, sysconfig; assert sys.version_info[:2] == (3, 14), sys.version; assert sysconfig.get_config_var("Py_GIL_DISABLED") == 1'
+mkdir -p "$BUILD_ROOT/helper"
+fetch_verified "$HELPER_PYTHON_URL" "$BUILD_ROOT/downloads/helper-python/$HELPER_PYTHON_ARCHIVE" "$HELPER_PYTHON_SHA256"
+tar -xzf "$BUILD_ROOT/downloads/helper-python/$HELPER_PYTHON_ARCHIVE" -C "$BUILD_ROOT/helper"
+mv "$BUILD_ROOT/helper/python" "$BUNDLE_ROOT/python311"
+readonly HELPER_PYTHON="$BUNDLE_ROOT/python311/bin/python3"
+"$HELPER_PYTHON" -I -c 'import sys; assert sys.version_info[:2] == (3, 11), sys.version'
 # The server's named interpreter lives outside python/bin: agent shells put that folder on PATH,
 # and on a case-insensitive volume a CORSIA there would answer for the corsia command.
 mkdir -p "$BUNDLE_ROOT/python/libexec"
@@ -192,11 +204,19 @@ cp "$PYTHON" "$BUNDLE_ROOT/python/libexec/CORSIA"
 "$BUNDLE_ROOT/python/libexec/CORSIA" -I -c 'import sys; assert sys.prefix.endswith("/python"), sys.prefix'
 
 fetch_verified "$OMLX_URL" "$BUILD_ROOT/downloads/$OMLX_WHEEL" "$OMLX_SHA256"
-"$PYTHON" -m pip install --no-cache-dir --target "$BUNDLE_ROOT/python/backend-packages" --requirement "$ROOT/backend/requirements.lock"
-"$PYTHON" -m pip install --no-cache-dir --target "$BUNDLE_ROOT/python/omlx-packages" "$BUILD_ROOT/downloads/$OMLX_WHEEL"
+# ONNX Runtime runs in the 3.11 child; the remaining locked dependencies,
+# including LiteLLM's tokenizers dependency, belong to the 3.14t backend.
+grep -v '^onnxruntime==' "$ROOT/backend/requirements.lock" > "$BUILD_ROOT/backend-requirements.txt"
+"$PYTHON" -m pip install --no-cache-dir --only-binary :all: --no-binary duckdb,fastuuid,pycrdt,tokenizers,zstandard \
+  --target "$BUNDLE_ROOT/python/backend-packages" --requirement "$BUILD_ROOT/backend-requirements.txt"
+"$HELPER_PYTHON" -m pip install --no-cache-dir --target "$BUNDLE_ROOT/python311/omlx-packages" "$BUILD_ROOT/downloads/$OMLX_WHEEL"
+# The classifier's direct dependencies are pinned by the same lock as the backend.
+grep -E '^(loguru|numpy|onnxruntime|psutil|tokenizers)==' "$ROOT/backend/requirements.lock" > "$BUILD_ROOT/classifier-requirements.txt"
+"$HELPER_PYTHON" -m pip install --no-cache-dir --only-binary :all: --target "$BUNDLE_ROOT/python311/classifier-packages" \
+  --constraint "$ROOT/backend/requirements.lock" --requirement "$BUILD_ROOT/classifier-requirements.txt"
 PYTHONPATH="$BUNDLE_ROOT/python/backend-packages" "$PYTHON" -m pip check
-PYTHONPATH="$BUNDLE_ROOT/python/omlx-packages" "$PYTHON" -m pip check
-
+PYTHONPATH="$BUNDLE_ROOT/python311/omlx-packages" "$HELPER_PYTHON" -m pip check
+PYTHONPATH="$BUNDLE_ROOT/python311/classifier-packages" "$HELPER_PYTHON" -m pip check
 build_git_runtime
 fetch_agent_browser
 fetch_safehouse
@@ -204,6 +224,18 @@ fetch_gws
 # The licence text of every package the app bundles, beside the per-tool licences above.
 install -m 0644 "$ROOT/THIRD-PARTY-NOTICES.md" "$BUNDLE_ROOT/licenses/THIRD-PARTY-NOTICES.md"
 rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' "$ROOT/backend/" "$BUNDLE_ROOT/backend/"
+# -I ignores PYTHON_GIL, so force it explicitly for the import proof.
+proof_root="$(mktemp -d /tmp/corsia-bundle-proof.XXXXXX)"
+trap 'rm -rf "$proof_root"' EXIT
+mkdir -p "$proof_root/workspace" "$proof_root/state"
+CORSIA_WORKSPACE="$proof_root/workspace" CORSIA_STATE_DIR="$proof_root/state" \
+CORSIA_TEST_MODE=1 CORSIA_ANALYTICS_DISABLE=1 "$PYTHON" -I -B -X gil=0 -c '
+import sys
+sys.path[:0] = sys.argv[1:]
+import main
+assert "tokenizers" in sys.modules, "LiteLLM did not load tokenizers"
+assert not sys._is_gil_enabled(), "GIL enabled after backend import"
+' "$BUNDLE_ROOT/backend" "$BUNDLE_ROOT/python/backend-packages"
 # The published coordination models the System manifest declares. backend/infra/system_package.py
 # finds them at docs/coordination-models beside backend/, so they sit there in Resources too.
 mkdir -p "$BUNDLE_ROOT/docs"
@@ -226,6 +258,7 @@ rsync -a --delete "$ROOT/scripts/corsia.d/" "$BUNDLE_ROOT/scripts/corsia.d/"
 # using unchecked hashes so a later mtime change cannot make a cache stale.
 # The staged-app proof below checks every source on the finished app.
 "$PYTHON" -m compileall -q -f --invalidation-mode unchecked-hash "$BUNDLE_ROOT"
+"$HELPER_PYTHON" -m compileall -q -f --invalidation-mode unchecked-hash "$BUNDLE_ROOT/python311" "$BUNDLE_ROOT/backend" "$BUNDLE_ROOT/scripts"
 
 node "$ROOT/desktop/scripts/gen-shell-tokens.mjs"
 node "$ROOT/desktop/scripts/gen-shell-logo.mjs"

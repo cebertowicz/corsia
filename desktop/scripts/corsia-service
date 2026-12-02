@@ -42,6 +42,8 @@ export PATH="$CORSIA_SERVICE_PATH"
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_TERMINAL_PROMPT=0
 export PYTHONPATH="$resources/python/backend-packages"
+export PYTHON_GIL=0
+export CORSIA_ONNX_PYTHON="$resources/python311/bin/python3"
 
 # service.json (written once by the app shell) names the adopted state root,
 # workspace and port. It is parsed, never sourced, by the backend's one reader.

@@ -16,11 +16,16 @@ readonly RESOURCES="$APP/Contents/Resources"
 readonly PYTHON_ROOT="$RESOURCES/python"
 readonly PYTHON="$PYTHON_ROOT/bin/python3"
 readonly BACKEND_PACKAGES="$PYTHON_ROOT/backend-packages"
-readonly OMLX_PACKAGES="$PYTHON_ROOT/omlx-packages"
+readonly HELPER_ROOT="$RESOURCES/python311"
+readonly HELPER_PYTHON="$HELPER_ROOT/bin/python3"
+readonly OMLX_PACKAGES="$HELPER_ROOT/omlx-packages"
+readonly CLASSIFIER_PACKAGES="$HELPER_ROOT/classifier-packages"
 readonly BACKEND_ROOT="$RESOURCES/backend"
 [ -x "$PYTHON" ] || { echo "error: bundled Python is missing: $PYTHON" >&2; exit 1; }
 [ -d "$BACKEND_PACKAGES" ] || { echo "error: bundled site-packages are missing: $BACKEND_PACKAGES" >&2; exit 1; }
+[ -x "$HELPER_PYTHON" ] || { echo "error: helper Python is missing: $HELPER_PYTHON" >&2; exit 1; }
 [ -d "$OMLX_PACKAGES" ] || { echo "error: bundled MLX packages are missing: $OMLX_PACKAGES" >&2; exit 1; }
+[ -d "$CLASSIFIER_PACKAGES" ] || { echo "error: classifier packages are missing: $CLASSIFIER_PACKAGES" >&2; exit 1; }
 [ -d "$BACKEND_ROOT" ] || { echo "error: bundled backend is missing: $BACKEND_ROOT" >&2; exit 1; }
 
 snapshot() {
@@ -47,18 +52,23 @@ python_sources="$(find "$RESOURCES" -type f -name '*.py' | wc -l | tr -d ' ')"
 python_bytecode="$(find "$RESOURCES" -type f -name '*.pyc' | wc -l | tr -d ' ')"
 printf 'bundled-python-py=%s\n' "$python_sources"
 printf 'bundled-python-pyc=%s\n' "$python_bytecode"
-"$PYTHON" -I -B - "$RESOURCES" <<'PY'
+check_bytecode() {
+  local interpreter="$1"; shift
+  "$interpreter" -I -B - "$@" <<'PY'
 from importlib.util import cache_from_source
 from pathlib import Path
 import sys
 
-root = Path(sys.argv[1])
-missing = [source for source in root.rglob("*.py") if not Path(cache_from_source(str(source))).is_file()]
+missing = [source for root in map(Path, sys.argv[1:]) for source in root.rglob("*.py")
+           if not Path(cache_from_source(str(source))).is_file()]
 if missing:
     for source in missing:
         print(f"missing bytecode: {source}", file=sys.stderr)
     raise SystemExit(1)
 PY
+}
+check_bytecode "$PYTHON" "$PYTHON_ROOT" "$BACKEND_ROOT" "$RESOURCES/scripts"
+check_bytecode "$HELPER_PYTHON" "$HELPER_ROOT" "$BACKEND_ROOT" "$RESOURCES/scripts"
 
 env -i PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$PYTHON" -I -c '
 import sys
@@ -66,10 +76,17 @@ sys.path[:0] = sys.argv[1:]
 import json
 import ssl
 import fastapi
-import mlx
 import core
-print("bundled-python-imports=json,ssl,fastapi,mlx,core")
-' "$BACKEND_PACKAGES" "$OMLX_PACKAGES" "$BACKEND_ROOT"
+print("bundled-backend-imports=json,ssl,fastapi,core")
+' "$BACKEND_PACKAGES" "$BACKEND_ROOT"
+env -i PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$HELPER_PYTHON" -I -c '
+import sys
+sys.path[:0] = sys.argv[1:]
+import mlx
+import onnxruntime
+import tokenizers
+print("bundled-helper-imports=mlx,onnxruntime,tokenizers")
+' "$OMLX_PACKAGES" "$CLASSIFIER_PACKAGES"
 
 snapshot > "$AFTER"
 if ! cmp -s "$BEFORE" "$AFTER"; then

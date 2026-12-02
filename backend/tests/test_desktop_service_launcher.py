@@ -66,6 +66,8 @@ def _bundle_with_recording_python(contents: Path) -> Path:
         '    printf "CORSIA_SERVICE_GENERATION=%s\\n" "${CORSIA_SERVICE_GENERATION-unset}"\n'
         '    printf "CORSIA_STATE_DIR=%s\\n" "${CORSIA_STATE_DIR-unset}"\n'
         '    printf "CORSIA_DESKTOP_BUNDLE=%s\\n" "${CORSIA_DESKTOP_BUNDLE-unset}"\n'
+        '    printf "PYTHON_GIL=%s\\n" "${PYTHON_GIL-unset}"\n'
+        '    printf "CORSIA_ONNX_PYTHON=%s\\n" "${CORSIA_ONNX_PYTHON-unset}"\n'
         '    printf "PATH=%s\\n" "$PATH"\n'
         '    printf "GIT_CONFIG_NOSYSTEM=%s\\n" "${GIT_CONFIG_NOSYSTEM-unset}"\n'
         '    printf "GIT_TERMINAL_PROMPT=%s\\n" "${GIT_TERMINAL_PROMPT-unset}"\n'
@@ -132,6 +134,15 @@ def test_launcher_defaults_state_to_the_app_folder_child_and_exports_no_override
     # The backend derives the same root itself; the rule lives in one place.
     assert "CORSIA_STATE_DIR=unset" in log
     assert "CORSIA_DESKTOP_BUNDLE=unset" in log
+
+
+def test_launcher_selects_free_threaded_backend_and_classifier_helper(tmp_path):
+    contents = tmp_path / "CORSIA.app" / "Contents"
+    launcher = _bundle_with_recording_python(contents)
+    log = _launch(launcher, tmp_path / "state")
+
+    assert "PYTHON_GIL=0" in log.splitlines()
+    assert f"CORSIA_ONNX_PYTHON={contents / 'Resources/python311/bin/python3'}" in log.splitlines()
 
 
 def test_launcher_moves_a_preview_flat_folder_into_state_before_starting(tmp_path):
