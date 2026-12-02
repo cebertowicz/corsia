@@ -610,8 +610,8 @@ describe('Settings › Credentials', () => {
 		it('marks an out-of-date login on its own line and leaves the others unmarked', async () => {
 			savedLogins = [github, linear];
 			await mountLogins(2);
-			expect(loginRow('b2').querySelector('.stale')?.textContent).toBe('Out of date. It updates the next time you sign in there.');
-			expect(loginRow('a1').querySelector('.stale')).toBeNull();
+			expect(loginRow('b2').querySelector('[data-row-note]')?.textContent).toBe('Out of date. It updates the next time you sign in there.');
+			expect(loginRow('a1').querySelector('[data-row-note]')).toBeNull();
 		});
 
 		it('keeps the full site and username for hover and screen readers when they are long', async () => {

@@ -148,8 +148,8 @@
 		{@const host = siteHost(login.site)}
 		{@const parts = splitEnd(host)}
 		{@const who = splitUsername(login.username)}
-		<div class="entry" data-login={login.id}>
-			<SettingsRow name={siteName} sub={detail} ariaLabel={host} stackActions>
+		<div class="entry" class:stale={login.status === 'out_of_date'} data-login={login.id}>
+			<SettingsRow name={siteName} sub={detail} ariaLabel={host} stackActions note={login.status === 'out_of_date' ? 'Out of date. It updates the next time you sign in there.' : ''}>
 				{#snippet actions()}
 					{#if removing !== login.id}
 						<Button variant="ghost" size="sm" ariaLabel={`Where it works for ${host}`} onclick={() => editing = login}>Where it works</Button>
@@ -163,7 +163,6 @@
 			{#snippet detail()}
 				<span class="line who" use:watchWrap><span class="who-user"><span class="user" title={login.username}><span class="ustart" use:fitMiddleEllipsis={who.head}>{who.head}</span>{#if who.tail}<span class="uend">{who.tail}</span>{/if}</span><span class="sep">{' · '}</span></span><span class="rest">{`${scopeSummary(choices[login.id], names, choicesLoading)} · ${usedAgo(login.last_used_at)}`}</span></span>
 			{/snippet}
-			{#if login.status === 'out_of_date'}<p class="note stale">Out of date. It updates the next time you sign in there.</p>{/if}
 			{#if removing === login.id}
 				<form class="key-form" use:showForm onsubmit={(event) => submit(event, login.id)}>
 					<Field label="CORSIA password">
@@ -196,8 +195,7 @@
 	/* The ghost Button carries its own horizontal padding; pull it back so the word starts where the line above it does. */
 	.retry > :global(.btn.ghost) { margin-left: calc(-1 * var(--button-pad-x-sm)); }
 	.line { display: block; }
-	/* Full width under the row, outside the column beside Remove, so the one line that needs the person never wraps in a narrow column. */
-	.note.stale { color: var(--amber-text); }
+	.stale :global([data-row-note]) { color: var(--amber-text); }
 	/* One item shortened per line, in the middle, so an address keeps its domain. */
 	.site { display: flex; min-width: 0; }
 	.start { min-width: 0; overflow: hidden; white-space: nowrap; }
