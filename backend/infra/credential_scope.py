@@ -160,7 +160,7 @@ def add_standing(db: sqlite3.Connection, kind: str, credential_id: str, thread_i
             raise ValueError('A site is required')
         site = normalized_site(site)
     record = get(db, kind, credential_id)
-    selection = record['selection'] if record else {
+    selection: dict = record['selection'] if record else {
         'everyone': False, 'projects': [], 'outside': False, 'agents': [],
     }
     if current.status != 'inside' and not selection['everyone']:

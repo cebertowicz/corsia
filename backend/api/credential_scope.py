@@ -111,12 +111,12 @@ def _choices(user_id: str) -> dict:
     projects = [dict(row) for row in db.execute('SELECT id,name,status FROM projects')]
     project_names = {row['id']: row['name'] for row in projects if row['id'] in project_ids}
     app_project_ids = {identifier for app in app_keys.values() for identifier in app['reach']['project_ids']}
-    app_projects = [row for row in projects if row['status'] == 'active' or row['id'] in app_project_ids]
+    visible_app_projects = [row for row in projects if row['status'] == 'active' or row['id'] in app_project_ids]
     agent_names = {row['id']: (row['title'] or '').strip() or DEFAULT_THREAD_TITLE for row in db.execute(
         'SELECT t.id,t.title FROM threads t WHERE t.user_id=? AND t.spawned_by IS NULL '
         f'AND {thread_available_sql("t", include_explicit_archives=True)}', (user_id,))
         if row['id'] in agent_ids}
-    return {'logins': login_choices, 'items': item_choices, 'app_keys': app_keys, 'app_projects': app_projects,
+    return {'logins': login_choices, 'items': item_choices, 'app_keys': app_keys, 'app_projects': visible_app_projects,
             'project_names': project_names, 'agent_names': agent_names}
 
 

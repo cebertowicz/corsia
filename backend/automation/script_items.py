@@ -18,7 +18,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 from infra import saved_fill_identity, saved_item_fills, saved_logins
@@ -153,7 +153,7 @@ def declared(thread_id: str, raw: object, *, authenticated: bool) -> list[dict[s
             raise ValueError(_TWICE.format(name=key.removeprefix("login:")))
     for entry in entries:
         require_scope(thread_id, 'item' if 'name' in entry else 'login',
-                      entry.get('name') or entry.get('login'), entry['label'])
+                      cast(str, entry.get('name') or entry.get('login')), entry['label'])
     return sorted(entries, key=lambda entry: ("login" in entry, entry.get("name") or entry.get("login")))
 
 
@@ -179,7 +179,7 @@ def check_use(owner: str, use: ItemUse, *, db=None) -> None:
     """Check the approved owner and current credential choice before a script or command use."""
     try:
         require_scope(owner, 'item' if use.name is not None else 'login',
-                      use.name if use.name is not None else use.login, use.label, db=db)
+                      use.name if use.name is not None else cast(str, use.login), use.label, db=db)
         if use.name is not None:
             saved_item_fills.usable_item(owner, use.name)
         else:
