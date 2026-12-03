@@ -257,7 +257,7 @@ async def sweep_candidate(
         return []
     head = ((pr or {}).get("head") or {}).get("sha") if isinstance(pr, dict) else None
     if not isinstance(pr, dict) or pr.get("state") != "open" or not head:
-        await run_in_db(rows.forget, candidate.external_id)
+        await run_in_db(rows.forget, candidate.external_id, pr)
         return []
     view = reasons.PrView(
         candidate.repo, candidate.number, head, bool(pr.get("draft")),
