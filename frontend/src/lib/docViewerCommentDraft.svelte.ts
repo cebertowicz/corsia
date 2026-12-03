@@ -233,6 +233,9 @@ export function createViewerCommentDraft(context: Context) {
 	function restore(pressedOnly = false): boolean {
 		const documentKey = keepKey();
 		if (!documentKey || !context.ready() || context.isOpen() || context.draft()?.scope === context.scope()) return false;
+		// A draft of this document already held, by this viewer or another one of it, is not opened a second time.
+		const held = context.draft()?.key;
+		if (held && isDocumentDraft(held, documentKey)) return false;
 		const key = keptCommentDrafts.keys().filter(key => isDocumentDraft(key, documentKey)).sort().find(key => {
 			const draft = keptCommentDrafts.get(key);
 			return !!draft?.body.trim() && !!(draft.place || draft.send) && (!pressedOnly || !!(draft.send || draft.error));
