@@ -123,18 +123,18 @@ it('warns when removing outside access from an archived unlisted agent', async (
 	expect(footer.textContent).not.toContain('Saving signs the shared browser out of');
 });
 
-it('reloads the choice and options after a conflict', async () => {
+it('keeps the edit and shows a conflict next to Save', async () => {
 	const saved = await open();
 	checkbox('Project').click();
 	flushSync();
-	vi.mocked(loadCredentialChoice).mockResolvedValue({ selection: { ...selection, projects: [] }, revision: 14 });
-	vi.mocked(loadScopeOptions).mockResolvedValue({ ...options, projects: [{ id: 'p', name: 'Renamed', status: 'active' }] });
 	vi.mocked(saveCredentialChoice).mockRejectedValue(new CredentialChoiceConflict('Review the changed choice.'));
 	[...document.body.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Save')!.click();
 	await vi.waitFor(() => expect(document.body.textContent).toContain('Review the changed choice.'));
-	expect(loadCredentialChoice).toHaveBeenCalledTimes(2);
-	expect(loadScopeOptions).toHaveBeenCalledTimes(2);
-	expect(checkbox('Renamed').checked).toBe(false);
+	expect(loadCredentialChoice).toHaveBeenCalledOnce();
+	expect(loadScopeOptions).toHaveBeenCalledOnce();
+	expect(checkbox('Project').checked).toBe(false);
+	expect(document.body.querySelector('.foot-content [role="alert"]')?.textContent).toBe('Review the changed choice.');
+	expect(document.body.querySelector('.picker [role="alert"]')).toBeNull();
 	expect(saved).not.toHaveBeenCalled();
 });
 

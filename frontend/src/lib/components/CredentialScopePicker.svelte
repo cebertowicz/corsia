@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { Button, Modal } from '$lib/components/ui';
 	import ProjectReachChoice from './ProjectReachChoice.svelte';
-	import { CredentialChoiceConflict, loadCredentialChoice, loadScopeOptions, saveCredentialChoice, type CredentialChoice, type CredentialKind, type CredentialSelection, type ScopeAgent, type ScopeOptions, type ScopeProject } from '$lib/api/credentialScope';
+	import { loadCredentialChoice, loadScopeOptions, saveCredentialChoice, type CredentialChoice, type CredentialKind, type CredentialSelection, type ScopeAgent, type ScopeOptions, type ScopeProject } from '$lib/api/credentialScope';
 
 	let { kind, id, name, site = '', onClose, onSaved }: { kind: CredentialKind; id: string; name: string; site?: string; onClose: () => void; onSaved: (choice: CredentialChoice, options: ScopeOptions) => void } = $props();
 	let choice = $state<CredentialChoice | null>(null);
@@ -95,9 +95,7 @@
 		error = '';
 		try { onSaved(await saveCredentialChoice(kind, id, { selection, revision: choice.revision, signs_out: kind === 'login' && removesAgent }), options); }
 		catch (cause) {
-			if (!(cause instanceof CredentialChoiceConflict) || await load()) {
-				error = cause instanceof Error ? cause.message : 'Couldn’t save this choice. Try again.';
-			}
+			error = cause instanceof Error ? cause.message : 'Couldn’t save this choice. Try again.';
 		}
 		finally { saving = false; }
 	}
@@ -144,11 +142,11 @@
 					{/each}
 				{/if}
 			{/if}
-			{#if error}<p class="error" role="alert">{error}</p>{/if}
 		</div>
 	{/if}
 	{#snippet foot()}
 		<div class="foot-content">
+			{#if choice && error}<p class="error" role="alert">{error}</p>{/if}
 			{#if losses.length}<p class="note" role="status">Access will be removed from {losses.join(', ')}.</p>{/if}
 			{#if kind === 'login' && removesAgent}<p class="note" role="status">Saving signs the shared browser out of {site}.</p>{/if}
 			<div class="foot"><span class="note">{choice ? summary : ''}</span><div class="actions"><Button variant="ghost" onclick={close} disabled={saving}>Cancel</Button><Button variant="primary" onclick={save} disabled={!choice || loading} loading={saving}>Save</Button></div></div>
