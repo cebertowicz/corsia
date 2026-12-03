@@ -234,6 +234,19 @@ async def test_the_document_and_session_are_marked_and_the_approval_checked_just
 
 
 @pytest.mark.asyncio
+async def test_missing_password_does_not_ask_type_submit_or_record(world, monkeypatch):
+    key_store_values._write({})
+    results = _results(monkeypatch)
+    async def unexpected_ask(*args, **kwargs):
+        pytest.fail('missing value opened an approval request')
+    monkeypatch.setattr(fill, '_ask', unexpected_ask)
+    text = await fill.fill_saved_login(THREAD, world.login_id)
+    assert text == (f"The saved login for {SITE} wasn't filled: its saved password is missing. "
+                    'Ask the person to save it again in Settings › Credentials.')
+    assert not world.typed and 'submit' not in world.steps and results == []
+
+
+@pytest.mark.asyncio
 async def test_an_approval_that_ends_before_typing_types_nothing(world, caplog):
     world.grants = [True, False]
     text = await fill.fill_saved_login(THREAD, world.login_id)
