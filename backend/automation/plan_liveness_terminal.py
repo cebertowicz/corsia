@@ -244,9 +244,7 @@ def on_thread_turn_complete(
     ):
         with span("harvest"):
             public.harvest_ready_children(
-                db=connection,
-                drives=effects.drives,
-                worker_thread_id=thread_id,
+                db=connection, drives=effects.drives, worker_thread_id=thread_id,
                 changed_plan_ids=effects.changed_plan_ids,
             )
         if outcome == "error":
@@ -275,8 +273,7 @@ def on_thread_turn_complete(
                 )
             with span("worker_end"):
                 public.on_worker_turn_end(
-                    connection, thread_id, changed_plan_ids=effects.changed_plan_ids,
-                    turn_errored=True,
+                    connection, thread_id, changed_plan_ids=effects.changed_plan_ids, turn_errored=True,
                 )
             return wake
         # Any success proves the provider serves this thread again, whether or

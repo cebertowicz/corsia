@@ -135,8 +135,7 @@ def mutate(
         else:
             with span("dispatch"):
                 result = _authorize_and_dispatch(
-                    db, plan_id, operation, params, actor, provenance, plan,
-                    workflow_version, workflow_steps,
+                    db, plan_id, operation, params, actor, provenance, plan, workflow_version, workflow_steps,
                 )
             receipts.record(
                 db, plan_id=plan_id, mutation_id=mutation_id,
