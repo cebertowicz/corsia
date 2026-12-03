@@ -170,10 +170,10 @@ async def put_scope(kind: str, credential_id: str, request: Request,
                     user: dict = Depends(require_person_write)) -> dict:
     try:
         body = await request.json()
-        if not isinstance(body, dict) or set(body) != {'selection', 'revision'}:
+        if not isinstance(body, dict) or set(body) != {'selection', 'revision', 'signs_out'}:
             raise ValueError('Invalid credential scope')
-        selection, revision = body['selection'], body['revision']
-        if isinstance(revision, bool) or not isinstance(revision, int):
+        selection, revision, signs_out = body['selection'], body['revision'], body['signs_out']
+        if not isinstance(signs_out, bool) or isinstance(revision, bool) or not isinstance(revision, int):
             raise ValueError('Invalid credential scope')
 
         def change() -> dict:
@@ -182,7 +182,11 @@ async def put_scope(kind: str, credential_id: str, request: Request,
             def validate(db) -> None:
                 _eligible(db, kind, credential_id, user['id'])
                 _validate_selection(db, selection, user['id'], kind, credential_id)
-                if _choice(db, kind, credential_id)['revision'] != revision:
+                old = _choice(db, kind, credential_id)
+                if old['revision'] != revision:
+                    raise credential_scope.ScopeConflict('The credential choice changed. Review it and try again.')
+                if credential_scope.signs_out(db, kind, credential_id, old['selection'],
+                                              credential_scope._selection(selection)) != signs_out:
                     raise credential_scope.ScopeConflict('The credential choice changed. Review it and try again.')
 
             return saved_login_scope.change_scope(kind, credential_id, selection,

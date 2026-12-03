@@ -47,7 +47,7 @@ async def test_choice_routes_and_approval_read_statement_counts(client, monkeypa
     await measure('choices', client.get('/api/credential-scope/choices', headers=headers))
     await measure('options', client.get(path + '/options', headers=headers))
     selection = {'everyone': False, 'projects': [], 'outside': False, 'agents': ['visible']}
-    await measure('put', client.put(path, headers=headers, json={'selection': selection, 'revision': choice['revision']}))
+    await measure('put', client.put(path, headers=headers, json={'selection': selection, 'revision': choice['revision'], 'signs_out': False}))
 
     statements.clear()
     request = await run_in_db(traced, saved_login_fills.open_request, 'visible', (OWNER_USER, 'visible', 'visible'),

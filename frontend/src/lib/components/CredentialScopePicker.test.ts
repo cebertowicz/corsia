@@ -1,9 +1,10 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import CredentialScopePicker from './CredentialScopePicker.svelte';
-import { loadCredentialChoice, loadScopeOptions, saveCredentialChoice } from '$lib/api/credentialScope';
+import { CredentialChoiceConflict, loadCredentialChoice, loadScopeOptions, saveCredentialChoice } from '$lib/api/credentialScope';
 
 vi.mock('$lib/api/credentialScope', () => ({
+	CredentialChoiceConflict: class extends Error {},
 	loadCredentialChoice: vi.fn(), loadScopeOptions: vi.fn(), saveCredentialChoice: vi.fn(),
 }));
 
@@ -49,7 +50,7 @@ it('expands agents, previews narrowing and saves the revision the person saw', a
 	vi.mocked(saveCredentialChoice).mockResolvedValue({ selection: { ...selection, projects: [], agents: ['a'] }, revision: 13 });
 	[...document.body.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Save')!.click();
 	await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
-	expect(saveCredentialChoice).toHaveBeenCalledWith('login', 'id', { selection: { ...selection, projects: [], agents: ['a'] }, revision: 12 });
+	expect(saveCredentialChoice).toHaveBeenCalledWith('login', 'id', { selection: { ...selection, projects: [], agents: ['a'] }, revision: 12, signs_out: false });
 });
 
 it('treats Everyone as exclusive and keeps the prior checks when toggled back', async () => {
@@ -84,6 +85,16 @@ it.each(['login', 'item'] as const)('shows sign-out warning only for a narrowed 
 	expect(document.body.textContent).not.toContain(warning);
 });
 
+it.each(['login', 'item'] as const)('sends whether the sign-out warning is shown (%s)', async (kind) => {
+	await open(kind);
+	checkbox('Project').click();
+	flushSync();
+	const shown = document.body.textContent!.includes('Saving signs the shared browser out of example.com.');
+	vi.mocked(saveCredentialChoice).mockResolvedValue({ selection: { ...selection, projects: [] }, revision: 13 });
+	[...document.body.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Save')!.click();
+	await vi.waitFor(() => expect(saveCredentialChoice).toHaveBeenCalledWith(kind, 'id', expect.objectContaining({ signs_out: shown })));
+});
+
 it('warns when Everyone becomes narrower, even with no listed agents', async () => {
 	vi.mocked(loadCredentialChoice).mockResolvedValue({ selection: { everyone: true, projects: [], outside: false, agents: [] }, revision: 12 });
 	vi.mocked(loadScopeOptions).mockResolvedValue({ projects: [], agents: [], hidden_matched_agents: [] });
@@ -110,6 +121,21 @@ it('warns when removing outside access from an archived unlisted agent', async (
 	checkbox('Outside projects').click();
 	flushSync();
 	expect(footer.textContent).not.toContain('Saving signs the shared browser out of');
+});
+
+it('reloads the choice and options after a conflict', async () => {
+	const saved = await open();
+	checkbox('Project').click();
+	flushSync();
+	vi.mocked(loadCredentialChoice).mockResolvedValue({ selection: { ...selection, projects: [] }, revision: 14 });
+	vi.mocked(loadScopeOptions).mockResolvedValue({ ...options, projects: [{ id: 'p', name: 'Renamed', status: 'active' }] });
+	vi.mocked(saveCredentialChoice).mockRejectedValue(new CredentialChoiceConflict('Review the changed choice.'));
+	[...document.body.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Save')!.click();
+	await vi.waitFor(() => expect(document.body.textContent).toContain('Review the changed choice.'));
+	expect(loadCredentialChoice).toHaveBeenCalledTimes(2);
+	expect(loadScopeOptions).toHaveBeenCalledTimes(2);
+	expect(checkbox('Renamed').checked).toBe(false);
+	expect(saved).not.toHaveBeenCalled();
 });
 
 it('shows a stale-save error without claiming the choice saved', async () => {

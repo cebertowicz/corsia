@@ -65,13 +65,15 @@ export async function loadCredentialChoice(kind: CredentialKind, id: string): Pr
 	return await response.json() as CredentialChoice;
 }
 
-export async function saveCredentialChoice(kind: CredentialKind, id: string, choice: CredentialChoice): Promise<CredentialChoice> {
+export class CredentialChoiceConflict extends Error {}
+
+export async function saveCredentialChoice(kind: CredentialKind, id: string, choice: CredentialChoice & { signs_out: boolean }): Promise<CredentialChoice> {
 	const response = await apiFetch(path(kind, id), {
 		method: 'PUT',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify(choice),
 	});
-	if (response.status === 409) throw new Error('This choice changed. Close and open it again to review the latest choice.');
+	if (response.status === 409) throw new CredentialChoiceConflict('This choice changed. Close and open it again to review the latest choice.');
 	if (!response.ok) throw new Error('Couldn’t save this choice. Try again.');
 	return await response.json() as CredentialChoice;
 }

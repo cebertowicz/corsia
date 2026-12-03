@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { Button, Modal } from '$lib/components/ui';
 	import ProjectReachChoice from './ProjectReachChoice.svelte';
-	import { loadCredentialChoice, loadScopeOptions, saveCredentialChoice, type CredentialChoice, type CredentialKind, type CredentialSelection, type ScopeAgent, type ScopeOptions, type ScopeProject } from '$lib/api/credentialScope';
+	import { CredentialChoiceConflict, loadCredentialChoice, loadScopeOptions, saveCredentialChoice, type CredentialChoice, type CredentialKind, type CredentialSelection, type ScopeAgent, type ScopeOptions, type ScopeProject } from '$lib/api/credentialScope';
 
 	let { kind, id, name, site = '', onClose, onSaved }: { kind: CredentialKind; id: string; name: string; site?: string; onClose: () => void; onSaved: (choice: CredentialChoice, options: ScopeOptions) => void } = $props();
 	let choice = $state<CredentialChoice | null>(null);
@@ -29,8 +29,11 @@
 			selectedProjects = new Set(current.selection?.projects ?? []);
 			selectedAgents = new Set(current.selection?.agents ?? []);
 			outside = current.selection?.outside ?? false;
+			return true;
 		} catch (cause) {
+			choice = null;
 			error = cause instanceof Error ? cause.message : 'Couldn’t load this choice. Try again.';
+			return false;
 		} finally { loading = false; }
 	}
 	onMount(load);
@@ -90,8 +93,12 @@
 		if (!choice || saving) return;
 		saving = true;
 		error = '';
-		try { onSaved(await saveCredentialChoice(kind, id, { selection, revision: choice.revision }), options); }
-		catch (cause) { error = cause instanceof Error ? cause.message : 'Couldn’t save this choice. Try again.'; }
+		try { onSaved(await saveCredentialChoice(kind, id, { selection, revision: choice.revision, signs_out: kind === 'login' && removesAgent }), options); }
+		catch (cause) {
+			if (!(cause instanceof CredentialChoiceConflict) || await load()) {
+				error = cause instanceof Error ? cause.message : 'Couldn’t save this choice. Try again.';
+			}
+		}
 		finally { saving = false; }
 	}
 </script>

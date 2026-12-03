@@ -54,7 +54,7 @@ async def test_person_save_checks_identity_eligibility_and_revision(client):
     assert options.status_code == 200
     assert {row['id'] for row in options.json()['agents']} == {'visible'}
     assert {row['id'] for row in options.json()['projects']} == {'p'}
-    body = {'selection': selection, 'revision': initial.json()['revision']}
+    body = {'selection': selection, 'revision': initial.json()['revision'], 'signs_out': False}
     hidden_project = {**selection, 'projects': ['old']}
     assert (await client.put(path, headers=person, json={**body, 'selection': hidden_project})).status_code == 400
     assert (await client.put(path, headers=agent, json=body)).status_code in (401, 403)
@@ -102,7 +102,7 @@ async def test_existing_inactive_selections_can_be_retained(client):
     assert choices['agent_names']['untitled'] == 'New Chat'
     assert next(row['title'] for row in options['agents'] if row['id'] == 'untitled') == 'New Chat'
     assert 'foreign' not in choices['agent_names']
-    result = await client.put(path, headers=person, json=choice)
+    result = await client.put(path, headers=person, json={**choice, 'signs_out': False})
     assert result.status_code == 200
     assert result.json()['selection'] == selection
 
@@ -220,12 +220,12 @@ async def test_scope_changes_do_not_expose_saved_secret(client, tmp_path, caplog
         path = f'/api/credential-scope/login/{login}'
         initial = await client.get(path, headers=headers)
         selected = {'everyone': False, 'projects': [], 'outside': False, 'agents': ['visible']}
-        saved = await client.put(path, headers=headers, json={'selection': selected, 'revision': initial.json()['revision']})
+        saved = await client.put(path, headers=headers, json={'selection': selected, 'revision': initial.json()['revision'], 'signs_out': False})
         assert saved.status_code == 200
         narrowed = await client.put(path, headers=headers, json={'selection': {**selected, 'agents': []},
-                                                                   'revision': saved.json()['revision']})
+                                                                   'revision': saved.json()['revision'], 'signs_out': True})
         assert narrowed.status_code == 200
-        stale = await client.put(path, headers=headers, json={'selection': selected, 'revision': saved.json()['revision']})
+        stale = await client.put(path, headers=headers, json={'selection': selected, 'revision': saved.json()['revision'], 'signs_out': False})
         assert stale.status_code == 409
         choices = await client.get('/api/credential-scope/choices', headers=headers)
         options = await client.get(path + '/options', headers=headers)
@@ -253,7 +253,7 @@ async def test_stale_choice_cannot_change_recreated_item(client):
     await run_in_db(lambda: key_store.remove_entry('example-key'))
     await run_in_db(add)
     selection = {'everyone': True, 'projects': [], 'outside': False, 'agents': []}
-    result = await client.put(path, headers=person, json={'selection': selection, 'revision': before.json()['revision']})
+    result = await client.put(path, headers=person, json={'selection': selection, 'revision': before.json()['revision'], 'signs_out': False})
     assert result.status_code == 409
 
 
@@ -290,6 +290,57 @@ async def test_item_eligibility_matches_prior_lookup_and_put_never_resolves_in_w
         choice = await client.get(path, headers=headers)
         assert choice.status_code == 200
         result = await client.put(path, headers=headers,
-                                  json={'selection': selection, 'revision': choice.json()['revision']})
+                                  json={'selection': selection, 'revision': choice.json()['revision'], 'signs_out': False})
         assert result.status_code == 200
     assert not any(calls_in_write)
+
+
+@pytest.mark.asyncio
+async def test_signout_confirmation_tracks_agents_at_save(client, monkeypatch):
+    from infra import credential_scope, saved_logins
+    from infra.database import write_transaction
+    from infra.db_async import run_in_db
+
+    login = await run_in_db(lambda: saved_logins.save_login(site='https://example.com', username='name',
+                                                            password='example', saved_by=OWNER_USER))
+    selected = {'everyone': False, 'projects': ['p'], 'outside': False, 'agents': []}
+    empty = {**selected, 'projects': []}
+    def seed():
+        with write_transaction(None, scope='test_signout_confirmation') as db:
+            credential_scope.set_selection(db, 'login', login, selected, expected_revision=0)
+    await run_in_db(seed)
+    headers = {'Authorization': f'Bearer {OWNER_SESSION_TOKEN}'}
+    path = f'/api/credential-scope/login/{login}'
+    choice = (await client.get(path, headers=headers)).json()
+    calls = []
+    monkeypatch.setattr('host_access.browser_grant_effects.stage_site_end', lambda *args, **kwargs: calls.append(args))
+    body = {'selection': empty, 'revision': choice['revision'], 'signs_out': False}
+    # An agent appears in the selected project after the picker was opened.
+    def move(project):
+        with write_transaction(None, scope='test_move_agent') as db:
+            db.execute('UPDATE threads SET project_id=? WHERE id=?', (project, 'visible'))
+    await run_in_db(move, None)
+    assert not await run_in_db(lambda: credential_scope.signs_out(get_db(), 'login', login, selected, empty))
+    await run_in_db(move, 'p')
+    assert (await client.put(path, headers=headers, json=body)).status_code == 409
+    assert (await client.get(path, headers=headers)).json() == choice
+    assert calls == []
+    # The reverse race is also rejected.
+    await run_in_db(move, None)
+    assert (await client.put(path, headers=headers, json={**body, 'signs_out': True})).status_code == 409
+    assert (await client.get(path, headers=headers)).json() == choice
+    assert calls == []
+    for invalid in (0, 1, 'false', None):
+        assert (await client.put(path, headers=headers, json={**body, 'signs_out': invalid})).status_code == 400
+    saved = await client.put(path, headers=headers, json=body)
+    assert saved.status_code == 200
+    assert calls == []
+    # A matching warning permits the removal and stages the sign-out.
+    await run_in_db(move, 'p')
+    restored = await client.put(path, headers=headers, json={
+        'selection': selected, 'revision': saved.json()['revision'], 'signs_out': False})
+    assert restored.status_code == 200
+    removed = await client.put(path, headers=headers, json={
+        'selection': empty, 'revision': restored.json()['revision'], 'signs_out': True})
+    assert removed.status_code == 200
+    assert len(calls) == 1

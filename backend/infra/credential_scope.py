@@ -80,19 +80,27 @@ def _remove_lost_sites(db: sqlite3.Connection, credential_id: str, old: dict, ne
                        (credential_id, agent))
 
 
-def _mark_removed(db: sqlite3.Connection, kind: str, credential_id: str,
-                  old: dict, new: dict, revision: int) -> None:
+def _removed_agents(db: sqlite3.Connection, kind: str, credential_id: str, old: dict, new: dict):
     if kind == 'login':
         rows = db.execute('SELECT id,project_id FROM threads WHERE spawned_by IS NULL AND user_id='
                           '(SELECT saved_by FROM saved_logins WHERE id=?)', (credential_id,)).fetchall()
     else:
         rows = db.execute('SELECT id,project_id FROM threads WHERE spawned_by IS NULL').fetchall()
-    for row in rows:
-        project = row['project_id']
-        if _matches(old, row['id'], project) and not _matches(new, row['id'], project):
-            db.execute('INSERT INTO credential_scope_removals (kind,credential_id,agent_id,revision) '
-                       'VALUES (?,?,?,?) ON CONFLICT(kind,credential_id,agent_id) '
-                       'DO UPDATE SET revision=excluded.revision', (kind, credential_id, row['id'], revision))
+    return [row['id'] for row in rows if _matches(old, row['id'], row['project_id'])
+            and not _matches(new, row['id'], row['project_id'])]
+
+
+def signs_out(db: sqlite3.Connection, kind: str, credential_id: str, old: dict | None, new: dict) -> bool:
+    return bool(kind == 'login' and old is not None and (
+        (old['everyone'] and not new['everyone']) or _removed_agents(db, kind, credential_id, old, new)))
+
+
+def _mark_removed(db: sqlite3.Connection, kind: str, credential_id: str,
+                  old: dict, new: dict, revision: int) -> None:
+    for agent_id in _removed_agents(db, kind, credential_id, old, new):
+        db.execute('INSERT INTO credential_scope_removals (kind,credential_id,agent_id,revision) '
+                   'VALUES (?,?,?,?) ON CONFLICT(kind,credential_id,agent_id) '
+                   'DO UPDATE SET revision=excluded.revision', (kind, credential_id, agent_id, revision))
 
 
 def set_selection(db: sqlite3.Connection, kind: str, credential_id: str, value: object,
