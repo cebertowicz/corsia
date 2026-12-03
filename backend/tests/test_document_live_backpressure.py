@@ -77,6 +77,9 @@ def operation(index: int):
     return Operation("flush", actor=USER)
 
 
+# Hang ceiling, not a speed bound: on 3.14t with the GIL off at host load 22-45,
+# the slowest such wait measured was 0.22 s and a whole test at most 0.66 s
+# (eight runs, Dec 3). 3 s fails a hang well before CI's 60 s faulthandler dump.
 async def until(predicate, timeout=3.0):
     async def poll():
         while not predicate():
@@ -323,6 +326,7 @@ async def test_production_bound_waits_for_a_healthy_publisher(tmp_path, monkeypa
         assert not waiting.done()
         assert owed_count(live) == OWED_ROW_BOUND
         registration.open.set()
+        # Same basis as until(): the whole test took at most 0.66 s when measured.
         assert (await asyncio.wait_for(waiting, 3)).outcome == "landed"
         await until(lambda: owed_count(live) == 0)
     finally:

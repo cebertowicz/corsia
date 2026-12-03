@@ -1576,6 +1576,9 @@ class TestLoudFailure:
                 exited.set()
 
         async def frame_after_exit(*args, **kwargs):
+            # Hang ceiling, not a speed bound: on 3.14t with the GIL off at host
+            # load 22-45, this wait took at most 0.15 s (eight runs, Dec 3). 15 s
+            # still fails a hang before CI's 60 s faulthandler dump.
             await asyncio.wait_for(exited.wait(), 15)
             return await original_frame(*args, **kwargs)
 
@@ -1648,6 +1651,7 @@ class TestLoudFailure:
                 claude_dir=str(tmp_path / "empty-claude-home"),
                 broadcast=lambda sid, m: casts.append((sid, m)),
             )
+        # Hang ceiling: measured at most 0.03 s under the same conditions as above.
         await asyncio.wait_for(exit_settled.wait(), 15)
         assert await _wait(lambda: any(
             (m.get("message", {}).get("metadata") or {}).get("type") == "tool_bridge_unavailable"
