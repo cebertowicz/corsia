@@ -62,6 +62,18 @@ def _discard_superseded_stage(account_id, old_receipt, db):
         return
 
 
+def _retain_committed_stage(stage, staged, context, receipt, prior_cache, db):
+    receipt['account_id'] = context.account_id
+
+    def still_current():
+        current = get_account(context.account_id, db=db)
+        return ((current.get('discovery') or {}).get('discovery') or {}).get('cache_receipt') == receipt
+
+    stage.keep_if = still_current
+    if isinstance(prior_cache, dict):
+        staged.cleanup_previous = lambda: _discard_superseded_stage(context.account_id, prior_cache, db)
+
+
 def commit_discovery_bundle(provider, staged, rows, *, context, harness_version, db=None):
     """Fence model, usage and recovery effects in one account writer, then publish the cache.
 
@@ -106,15 +118,7 @@ def commit_discovery_bundle(provider, staged, rows, *, context, harness_version,
         stage = staged.cache_stage
         cache_receipt = stage.receipt() if stage is not None else None
         if cache_receipt is not None:
-            cache_receipt['account_id'] = context.account_id
-
-            def still_current():
-                current = get_account(context.account_id, db=db)
-                return ((current.get('discovery') or {}).get('discovery') or {}).get('cache_receipt') == cache_receipt
-
-            stage.keep_if = still_current
-            if isinstance(prior_cache, dict):
-                staged.cleanup_previous = lambda: _discard_superseded_stage(context.account_id, prior_cache, db)
+            _retain_committed_stage(stage, staged, context, cache_receipt, prior_cache, db)
         if not mark_discovery(context.account_id, receipt=receipt, status='ready', models=models,
                               harness_version=harness_version, cache_receipt=cache_receipt, db=connection):
             raise RuntimeError('account_refresh_superseded')
