@@ -48,6 +48,27 @@ def test_spans_nested_hold_and_empty_hold(tmp_path, caplog, monkeypatch):
         db.close()
 
 
+def test_liveness_span_includes_child(tmp_path, caplog, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(database, "time", clock)
+    monkeypatch.setattr(database, "thread_time", clock.thread_time)
+    monkeypatch.setattr(db_hold_spans, "time", clock)
+    monkeypatch.setattr(database, "WRITE_TRANSACTION_SLOW_SECONDS", 0.01)
+    db = sqlite3.connect(tmp_path / "liveness.db")
+    try:
+        with database.write_transaction(db, scope="turn"):
+            with db_hold_spans.span("liveness"):
+                clock.now = 1
+                with db_hold_spans.span("harvest"):
+                    clock.now = 3
+                clock.now = 4
+        line = next(r.getMessage() for r in caplog.records if "scope=turn" in r.getMessage())
+        assert "harvest:1/2.000s" in line
+        assert "liveness:1/4.000s" in line
+    finally:
+        db.close()
+
+
 def test_foreign_thread_does_not_report_cpu(caplog, monkeypatch):
     monkeypatch.setattr(database, "WRITE_TRANSACTION_SLOW_SECONDS", 0)
     owner = threading.get_ident()

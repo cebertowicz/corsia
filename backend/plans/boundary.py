@@ -7,6 +7,7 @@ from typing import Any, cast
 
 import infra.config as config
 from infra.corsia_agent import get_corsia_agent
+from infra.db_hold_spans import span
 from infra.queries import user_in_project
 import plans.blocked_wait as blocked_wait
 import plans.boundary_actor as boundary_actor
@@ -132,17 +133,19 @@ def mutate(
         if replay is not None:
             result = replay
         else:
-            result = _authorize_and_dispatch(
-                db, plan_id, operation, params, actor, provenance, plan,
-                workflow_version, workflow_steps,
-            )
+            with span("dispatch"):
+                result = _authorize_and_dispatch(
+                    db, plan_id, operation, params, actor, provenance, plan,
+                    workflow_version, workflow_steps,
+                )
             receipts.record(
                 db, plan_id=plan_id, mutation_id=mutation_id,
                 actor_id=actor.audit_id, operation=operation,
                 fingerprint=fingerprint, result=result,
             )
             changed = True
-            drives = notifications.wake_recipients(message_floor, db=db)
+            with span("mut_wake"):
+                drives = notifications.wake_recipients(message_floor, db=db)
     if changed:
         # A bulk archive releases and reconciles inside its own dispatch, but
         # names no next task, so it has no close-next fact to record.
