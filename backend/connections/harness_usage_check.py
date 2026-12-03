@@ -10,7 +10,8 @@ checked through its own usage-only control read, with no catalog discovery or
 model turn, in its captured source home. A Codex account is read by its own
 account refresh, in its own home and login. Each account has one in-memory check
 at a time; scheduled reads of one account start at most once per five minutes, and a
-login check skips that throttle.
+login check skips that throttle. A check that stored a failure then asks the vendor's status
+command, outside the check itself, whether the login is signed in at all.
 """
 
 from __future__ import annotations
@@ -241,14 +242,21 @@ async def _read(provider: str, account_id: str) -> tuple[str, object]:
         if receipt is not None and store is not None:
             await _settle_check(provider, receipt, ok=store)
             if store is False:
-                await _verify_sign_in(provider, receipt)
+                _detach_sign_in_verify(provider, receipt)
+
+
+def _detach_sign_in_verify(provider: str, receipt) -> None:
+    """Start the sign-in verify after the check answers, so callers joined on the check never wait on it."""
+    from ws.ingress import track_background_task
+
+    track_background_task(asyncio.create_task(_verify_sign_in(provider, receipt)))
 
 
 async def _verify_sign_in(provider: str, receipt) -> None:
     """A check that did not prove the login asks the vendor whether it is signed in at all.
 
     The vendor's definite "not signed in" moves the account to signed out, so its row shows Sign in.
-    This rides the check's own single flight and throttle: one status read per account per check.
+    It starts once per check that stored a failure, so it keeps the check's five-minute throttle.
     """
     from connections import account_controls
 

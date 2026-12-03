@@ -161,6 +161,15 @@ async def test_a_new_sign_in_clears_a_failed_check(claude):
 # -------------------------------------------------------------- the real recheck (`_check`)
 
 
+async def _settle_detached_verify():
+    """The sign-in verify runs after the check answers; wait for it on this loop."""
+    import asyncio
+    from ws.ingress import background_tasks
+
+    loop = asyncio.get_running_loop()
+    await asyncio.gather(*[t for t in list(background_tasks) if t.get_loop() is loop and not t.done()])
+
+
 async def _recheck(claude, monkeypatch, outcome):
     """One canonical control read, with only the vendor's control process and binary faked."""
     from connections import claude_discovery
@@ -178,6 +187,7 @@ async def _recheck(claude, monkeypatch, outcome):
     monkeypatch.setattr(checks, "_binary_for", binary)
     await _clean_flight(monkeypatch)
     await checks._check("claude-code", claude.first)
+    await _settle_detached_verify()
 
 
 @pytest.mark.parametrize("prior", ["none", "passed", "failed"])
@@ -391,6 +401,41 @@ async def test_a_passing_or_unfinished_check_asks_the_vendor_nothing(claude, mon
 
     assert calls == []
     assert get_account(subject, db=db)["state"] == "signed_in"
+
+
+async def test_a_caller_joined_on_the_check_never_waits_on_the_sign_in_verify(claude, monkeypatch):
+    """The check answers inside the control read's own bound; the vendor status read follows it."""
+    import asyncio
+
+    from connections import account_controls, claude_discovery
+    from connections import harness_usage_check as checks
+
+    db, subject = claude.db, _bound(claude)
+    release = asyncio.Event()
+
+    async def status(_provider, _home, _binary):
+        await release.wait()
+        return False, {}, None
+
+    async def binary(_provider):
+        return "/synthetic/claude"
+
+    async def control(_binary, _frames, **_kwargs):
+        return _stream(_err("corsia-usage", "usage unavailable"))
+
+    monkeypatch.setattr(account_controls, "_binary", binary)
+    monkeypatch.setattr(account_controls, "_vendor_status", status)
+    monkeypatch.setattr(claude_discovery, "run_claude_control", control)
+    monkeypatch.setattr(checks, "_binary_for", binary)
+    await _clean_flight(monkeypatch)
+
+    verdict, _ = await asyncio.wait_for(checks._check("claude-code", claude.first), timeout=5)
+
+    assert verdict == "fail"
+    assert get_account(subject, db=db)["state"] == "signed_in"
+    release.set()
+    await _settle_detached_verify()
+    assert get_account(subject, db=db)["state"] == "signed_out"
 
 
 async def test_the_verify_never_signs_out_a_newer_login_than_the_one_that_failed(claude, monkeypatch):
