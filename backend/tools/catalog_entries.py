@@ -26,7 +26,7 @@ POST_UPDATE_WORTH_SENDING = (
 )
 
 POST_UPDATE_ATTENTION_GUIDANCE = (
-    "Working steps fold while replies and marked messages show. "
+    "Working steps collapse while replies and marked messages show. "
     + POST_UPDATE_WORTH_SENDING
     + " Silence never answers; raise a plan decision for a choice. " + REPLACE_RULE
 )
@@ -74,7 +74,7 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
         activity="Reading checkpoints",
     ),
     "request_checkpoint": _Entry(
-        "history", summary="Fold 32,768+ tokens after a finished phase",
+        "history", summary="Checkpoint 32,768+ tokens after a finished phase",
         activity="Requesting checkpoint",
     ),
     "bulletin_disposition": _Entry(

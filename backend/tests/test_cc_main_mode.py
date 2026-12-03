@@ -1630,11 +1630,32 @@ class TestLoudFailure:
 
     @pytest.mark.asyncio
     async def test_ready_but_toolless_corsia_bridge_never_runs_the_turn(
-        self, main_db, fake_claude_toolless_bridge, tmp_path
+        self, main_db, fake_claude_toolless_bridge, tmp_path, monkeypatch
     ):
         """#1137: a ready CORSIA server with zero CORSIA tools is refused, never run toolless."""
+        import subagents.cc_accept as cc_accept
         import subagents.cc_runtime as rt
+        import subagents.cc_startup_process as startup
 
+        exited = asyncio.Event()
+        original_exit = startup._handle_process_exit
+        original_frame = cc_accept._feed_frame
+
+        async def mark_exit(*args, **kwargs):
+            try:
+                return await original_exit(*args, **kwargs)
+            finally:
+                exited.set()
+
+        async def frame_after_exit(*args, **kwargs):
+            # Hang ceiling, not a speed bound: on 3.14t with the GIL off at host
+            # load 22-45, this wait took at most 0.15 s (eight runs, Dec 3). 15 s
+            # still fails a hang before CI's 60 s faulthandler dump.
+            await asyncio.wait_for(exited.wait(), 15)
+            return await original_frame(*args, **kwargs)
+
+        monkeypatch.setattr(startup, "_handle_process_exit", mark_exit)
+        monkeypatch.setattr(cc_accept, "_feed_frame", frame_after_exit)
         casts: list[tuple[str, dict]] = []
         try:
             await _feed_main(
@@ -1665,7 +1686,30 @@ class TestLoudFailure:
     ):
         from subagents.cc_stream import CCStreamSession
 
+        import subagents.cc_accept as cc_accept
+        import subagents.cc_startup_process as startup
+
         original_feed = CCStreamSession.feed
+        original_exit = startup._handle_process_exit
+        original_prewrite = cc_accept._report_prewrite_failure
+        prewrite_settled = asyncio.Event()
+        exit_settled = asyncio.Event()
+
+        async def ordered_exit(*args, **kwargs):
+            await prewrite_settled.wait()
+            try:
+                return await original_exit(*args, **kwargs)
+            finally:
+                exit_settled.set()
+
+        async def settle_prewrite(*args, **kwargs):
+            try:
+                return await original_prewrite(*args, **kwargs)
+            finally:
+                prewrite_settled.set()
+
+        monkeypatch.setattr(startup, "_handle_process_exit", ordered_exit)
+        monkeypatch.setattr(cc_accept, "_report_prewrite_failure", settle_prewrite)
 
         async def feed_after_exit(session, *args, **kwargs):
             await session._proc.wait()
@@ -1679,11 +1723,16 @@ class TestLoudFailure:
                 claude_dir=str(tmp_path / "empty-claude-home"),
                 broadcast=lambda sid, m: casts.append((sid, m)),
             )
+        # Hang ceiling: measured at most 0.03 s under the same conditions as above.
+        await asyncio.wait_for(exit_settled.wait(), 15)
         assert await _wait(lambda: any(
-            (m.get("message", {}).get("metadata") or {}).get("type") == "cc_error"
-            and "tool bridge is unavailable" in m.get("message", {}).get("content", "")
+            (m.get("message", {}).get("metadata") or {}).get("type") == "tool_bridge_unavailable"
+            and "did not report CORSIA tool bridge tools" in m.get("message", {}).get("content", "")
             for _, m in casts
         ))
+        errors = [(m.get("message", {}).get("metadata") or {}).get("type") for _, m in casts]
+        assert errors.count("tool_bridge_unavailable") == 1
+        assert "cc_error" not in errors
         assert not any(
             m.get("type") == "step_text" and "toolless answer" in (m.get("content") or "")
             for _, m in casts

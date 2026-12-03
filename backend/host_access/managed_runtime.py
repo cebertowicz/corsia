@@ -57,7 +57,7 @@ class ManagedRuntimeMixin:
 
         def _owned_group_exists(self, record: ProcessRecord) -> bool: ...
 
-        def _runtime_marker_processes(
+        async def _runtime_marker_processes(
             self, runtime: _RuntimeProcess,
         ) -> Any: ...
 
@@ -242,10 +242,15 @@ class ManagedRuntimeMixin:
         if runtime.spool_task is not None:
             await runtime.spool_task
         while runtime.record.terminal_state == "running":
-            if self._owned_group_exists(runtime.record):
+            async with runtime.cleanup_lock:
+                if runtime.record.terminal_state != "running":
+                    break
+                group_exists = await asyncio.to_thread(self._owned_group_exists, runtime.record)
+                marker_exists = False if group_exists else bool(await self._runtime_marker_processes(runtime))
+            if group_exists:
                 await asyncio.sleep(0.05)
                 continue
-            if self._runtime_marker_processes(runtime):
+            if marker_exists:
                 await asyncio.sleep(1.0)
                 continue
             break
