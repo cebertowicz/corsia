@@ -117,14 +117,13 @@ def test_free_threaded_shards_cover_each_test_once() -> None:
     tests_dir = REPO_ROOT / "backend/tests"
     all_tests = set(tests_dir.rglob("test_*.py"))
     macos_only = {REPO_ROOT / path for path in _macos_only_files()}
-    first = set(tests_dir.glob("test_[cdgmr]*.py")) - macos_only
-    second = set(tests_dir.glob("test_[aehilostuw]*.py")) - macos_only
-    patterns = ("backend/tests/test_[cdgmr]*.py", "backend/tests/test_[aehilostuw]*.py")
+    patterns = tuple(f"backend/tests/test_[{letters}]*.py" for letters in ("saweiq", "cdgtuzv", "mlrofkj"))
+    named = [set(tests_dir.glob(f"test_[{letters}]*.py")) - macos_only for letters in ("saweiq", "cdgtuzv", "mlrofkj")]
     remainder = {
         path for path in all_tests - macos_only
         if not any(fnmatch.fnmatchcase(str(path.relative_to(REPO_ROOT)), pattern) for pattern in patterns)
     }
-    groups = (first, second, remainder, macos_only)
+    groups = (*named, remainder, macos_only)
     assert all(groups)
     assert set.union(*groups) == all_tests
     assert sum(map(len, groups)) == len(all_tests)
@@ -145,7 +144,9 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     probe_step = backend_job.split("- name: Inventory native extensions", 1)[1].split("- name:", 1)[0]
     test_step = backend_job.split("- name: Run backend tests", 1)[1].split("- name:", 1)[0]
     assert "PYTHON_GIL: '0'" in probe_step
-    assert "PYTHON_GIL: '0'" in test_step
+    assert "PYTHON_GIL" not in test_step
+    assert ".venv/bin/python -X gil=0 -m pytest" in test_step
+    assert ".venv/bin/python -X gil=0 -m pytest" in macos_job
     assert MACOS_RUNNER in macos_job
     assert LINUX_RUNNER not in macos_job
     assert "self-hosted" not in workflow
@@ -170,7 +171,7 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert workflow.count("matrix:") == 1
     assert "matrix:" in backend_job
     assert "- python: '3.14t'\n            name: Backend unit tests\n            os: ubuntu-24.04\n" in backend_job
-    assert "- python: '3.14t'\n            name: Backend unit tests (macOS comparison)\n            os: macos-15\n" in backend_job
+    assert "Backend unit tests (macOS comparison)" not in workflow
     assert "scripts/ci/shard_sample.py" in backend_job
     assert 'WHEEL_CACHE_START' in backend_job
     assert 'backend-test-report-${{ runner.os }}-' in backend_job
@@ -180,19 +181,15 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "pytest-xdist" not in workflow
     assert "timeout-minutes:" in backend_job
     assert "run_backend_shard()" in workflow
-    assert 'cdgmr_files+=("$path"); done < <(non_macos_files backend/tests/test_[cdgmr]*.py)' in workflow
-    assert 'aehilostuw_files+=("$path"); done < <(non_macos_files backend/tests/test_[aehilostuw]*.py)' in workflow
-    assert 'run_backend_shard core-cdgmr "${cdgmr_files[@]}"' in workflow
-    assert 'run_backend_shard core-aehilostuw "${aehilostuw_files[@]}"' in workflow
+    for letters in ("saweiq", "cdgtuzv", "mlrofkj"):
+        assert f'{letters}_files+=("$path"); done < <(non_macos_files backend/tests/test_[{letters}]*.py)' in workflow
+        assert f'run_backend_shard core-{letters} "${{{letters}_files[@]}}"' in workflow
+        assert f"'--ignore-glob=backend/tests/test_[{letters}]*.py'" in workflow
     assert "run_backend_shard remainder backend/tests" in workflow
     assert '"${macos_ignores[@]}"' in workflow
-    # The remainder must skip exactly what the named shards run, so every
-    # test file runs once.
-    assert "'--ignore-glob=backend/tests/test_[cdgmr]*.py'" in workflow
-    assert "'--ignore-glob=backend/tests/test_[aehilostuw]*.py'" in workflow
-    assert workflow.count("--ignore-glob=") == 2
-    assert workflow.index('run_backend_shard core-aehilostuw') < workflow.index('for index in "${!pids[@]}"; do finish_shard "$index"; done')
-    assert 'shard_timeout=(timeout --kill-after=15s 60m)' in workflow
+    assert workflow.count("--ignore-glob=") == 3
+    assert workflow.index('run_backend_shard core-mlrofkj') < workflow.index('for index in "${!pids[@]}"; do finish_shard "$index"; done')
+    assert 'shard_timeout=(timeout --kill-after=15s 36m)' in workflow
     assert 'pids+=("$!")' in workflow
     assert 'wait "${pids[$index]}"' in workflow
     assert "run_with_test_capacity.py" not in workflow

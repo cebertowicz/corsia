@@ -405,7 +405,16 @@ async def test_a_websocket_peer_that_answers_pings_stays_connected_past_the_sile
         await listener.stop()
 
 
-async def test_requests_are_access_logged_like_the_main_servers_with_protocol_and_no_query(listener, caplog):
+@pytest.fixture
+def capture_access_log(caplog, monkeypatch):
+    logger = logging.getLogger("uvicorn.access")
+    monkeypatch.setattr(logger, "propagate", False)
+    logger.addHandler(caplog.handler)
+    yield
+    logger.removeHandler(caplog.handler)
+
+
+async def test_requests_are_access_logged_like_the_main_servers_with_protocol_and_no_query(listener, caplog, capture_access_log):
     from infra.access_log import install_access_log_redaction
 
     install_access_log_redaction()
@@ -426,7 +435,7 @@ async def test_requests_are_access_logged_like_the_main_servers_with_protocol_an
     assert "secret-session" not in caplog.text
 
 
-async def test_a_long_lived_http2_connection_is_not_closed_for_its_request_count(listener, caplog):
+async def test_a_long_lived_http2_connection_is_not_closed_for_its_request_count(listener, caplog, capture_access_log):
     base = await _started(listener)
     try:
         with caplog.at_level(logging.INFO, logger="uvicorn.access"):
