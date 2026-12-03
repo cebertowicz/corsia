@@ -129,9 +129,10 @@ describe('Settings › Credentials', () => {
 		scopeChoices.app_keys['app-key'] = { id: 'app', name: 'Example app', state: 'working', revision: 1,
 			reach: { mode: 'selected', project_ids: ['missing-id'], outside_projects: true } };
 		await mountKeys('app-key');
-		await vi.waitFor(() => expect(host.querySelector('[data-key-entry="app-key"]')?.textContent).toContain('1 more'));
+		await vi.waitFor(() => expect(host.querySelector('[data-key-entry="app-key"]')?.textContent).toContain('+1 more'));
 		expect(host.querySelector('[data-key-entry="app-key"]')?.textContent).not.toContain('missing-id');
-		button('app-key', 'Change in Connected apps').click();
+		expect(button('app-key', 'Connected apps').getAttribute('aria-label')).toBe('Change in Connected apps for App key');
+		button('app-key', 'Connected apps').click();
 		expect(get(settingsNavigation).section).toBe('connected-apps');
 		expect(get(settingsNavigation).connectedAppId).toBe('app');
 	});
@@ -572,9 +573,9 @@ describe('Settings › Credentials', () => {
 				c3: { selection: { everyone: false, projects: [], outside: false, agents: ['missing-id'] }, revision: 3 },
 			};
 			await mountLogins(3);
-			await vi.waitFor(() => expect(loginRow('a1').textContent).toContain('Archived project, 1 more'));
+			await vi.waitFor(() => expect(loginRow('a1').textContent).toContain('Archived project, +1 more'));
 			expect(loginRow('b2').textContent).toContain('All projects');
-			expect(loginRow('c3').textContent).toContain('1 more');
+			expect(loginRow('c3').textContent).toContain('+1 more');
 			expect(host.textContent).not.toContain('missing-id');
 		});
 
@@ -583,7 +584,7 @@ describe('Settings › Credentials', () => {
 			scopeChoices.project_names = { z: 'Alpha', a: 'Zulu', m: 'Middle' };
 			scopeChoices.logins = { a1: { selection: { everyone: false, projects: ['a', 'm', 'z'], outside: false, agents: [] }, revision: 1 } };
 			await mountLogins();
-			await vi.waitFor(() => expect(loginRow('a1').textContent).toContain('Alpha, Middle, 1 more'));
+			await vi.waitFor(() => expect(loginRow('a1').textContent).toContain('Alpha, Middle, +1 more'));
 		});
 
 		it('shows the server name for an untitled selected agent', async () => {

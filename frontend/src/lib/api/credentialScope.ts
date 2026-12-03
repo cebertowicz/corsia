@@ -23,7 +23,7 @@ export function scopeSummary(choice: CredentialChoice | undefined, names: ScopeN
 	const sorted = (values: (string | undefined)[]) => values.filter((name): name is string => Boolean(name)).sort((a, b) => a.localeCompare(b));
 	const known = [...sorted(projectNames), ...(choice.selection.outside ? ['Outside projects'] : []), ...sorted(agentNames)];
 	const unknown = [...projectNames, ...agentNames].filter((name) => !name).length;
-	return placeLine({ all: choice.selection.everyone, names: known, unknown, empty: 'No one' });
+	return placeLine({ all: choice.selection.everyone, names: known, unknown, empty: 'No one', plus: true });
 }
 
 export interface ScopeProject { id: string; name: string; status: string }
@@ -38,7 +38,7 @@ export function appReachSummary(app: AppKeyReach, names: ScopeNames): string {
 	const known = projects.filter((name): name is string => Boolean(name)).sort((a, b) => a.localeCompare(b));
 	const unknown = projects.length - known.length;
 	if (app.reach.outside_projects) known.push('Outside projects');
-	return placeLine({ all: app.reach.mode === 'all', names: known, unknown, empty: 'No one' });
+	return placeLine({ all: app.reach.mode === 'all', names: known, unknown, empty: 'No one', plus: true });
 }
 
 export async function loadCredentialChoices(): Promise<CredentialChoices> {
