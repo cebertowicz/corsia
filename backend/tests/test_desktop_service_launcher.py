@@ -139,9 +139,10 @@ def test_launcher_defaults_state_to_the_app_folder_child_and_exports_no_override
 def test_launcher_selects_free_threaded_backend_and_classifier_helper(tmp_path):
     contents = tmp_path / "CORSIA.app" / "Contents"
     launcher = _bundle_with_recording_python(contents)
-    log = _launch(launcher, tmp_path / "state")
+    log = _launch(launcher, tmp_path / "state", env={"PYTHON_GIL": "1"})
 
-    assert "PYTHON_GIL=0" in log.splitlines()
+    assert "PYTHON_GIL=unset" in log.splitlines()
+    assert any(line.startswith("ARGS=-X gil=0 -m uvicorn ") for line in log.splitlines())
     assert f"CORSIA_ONNX_PYTHON={contents / 'Resources/python/bin/python3'}" in log.splitlines()
 
 

@@ -48,7 +48,7 @@ readonly PYTHON="$RESOURCES/python314t/bin/python3"
 readonly SERVER="$RESOURCES/python314t/libexec/CORSIA"
 readonly PACKAGES="$RESOURCES/python314t/backend-packages"
 [ -x "$SERVER" ] || { echo "error: named interpreter is missing or not executable: $SERVER" >&2; exit 1; }
-[ ! -e "$RESOURCES/python314t/bin/CORSIA" ] || { echo "error: CORSIA in python/bin would shadow the corsia command on agent PATHs" >&2; exit 1; }
+[ ! -e "$RESOURCES/python/bin/CORSIA" ] || { echo "error: CORSIA in python/bin would shadow the corsia command on agent PATHs" >&2; exit 1; }
 codesign -d --entitlements :- "$SERVER" >"$TEMP_ROOT/entitlements.plist" 2>/dev/null
 "$PYTHON" -I -c 'import plistlib, sys; assert plistlib.load(open(sys.argv[1], "rb")) == plistlib.load(open(sys.argv[2], "rb"))' \
   "$TEMP_ROOT/entitlements.plist" "$ROOT/desktop/src-tauri/Entitlements.plist"
@@ -178,6 +178,8 @@ grep -q '"status":"ok"' "$TEMP_ROOT/health.json"
 server_name="$(process_name "$BACKEND_PID")"
 printf 'server-process-name=%s\n' "$server_name"
 [ "$server_name" = CORSIA ] || { echo "error: unexpected server process name" >&2; exit 1; }
+"$PYTHON" -I -c 'import sys; sys.path.insert(0, sys.argv[2]); import psutil; assert "PYTHON_GIL" not in psutil.Process(int(sys.argv[1])).environ(), "service leaked PYTHON_GIL"' "$BACKEND_PID" "$PACKAGES"
+grep -F 'backend startup: GIL enabled=False' "$service_log"
 curl --fail --silent "http://127.0.0.1:$port/api/version" >"$TEMP_ROOT/version.json"
 # Both the service's PATH and every Git its backend ran (version reads it) lead
 # to the bundle, not the shims ahead of the system paths.
@@ -197,7 +199,7 @@ done < <(sed -n 's/.*trace: resolved executable dir: //p' "$TEMP_ROOT/service-gi
 # The bundled sandbox really confines a shell that reaches the bundled Python read-only. This
 # runner is not itself inside a sandbox, so the nested run is real; it is what every agent shell is.
 "$RESOURCES/bin/safehouse" --version
-sandbox_python="$(cd "$RESOURCES/python314t" && pwd -P)"
+sandbox_python="$(cd "$RESOURCES/python" && pwd -P)"
 sandbox_out="$("$RESOURCES/bin/safehouse" --workdir= --trust-workdir-config=false --add-dirs-ro="$sandbox_python" -- \
   /bin/bash --noprofile --norc -c "\"$sandbox_python/bin/python3\" -c 'print(1)' && \"$sandbox_python/bin/python3\" -m pip --version")" \
   || { echo "error: the bundled safehouse could not run the bundled Python" >&2; exit 1; }

@@ -229,17 +229,22 @@ fetch_gws
 # The licence text of every package the app bundles, beside the per-tool licences above.
 install -m 0644 "$ROOT/THIRD-PARTY-NOTICES.md" "$BUNDLE_ROOT/licenses/THIRD-PARTY-NOTICES.md"
 rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' "$ROOT/backend/" "$BUNDLE_ROOT/backend/"
-# -I ignores PYTHON_GIL, so force it explicitly for the import proof.
+# Observe which native imports enable the GIL without overriding their safety declarations.
 proof_root="$(mktemp -d /tmp/corsia-bundle-proof.XXXXXX)"
 trap 'rm -rf "$proof_root"' EXIT
 mkdir -p "$proof_root/workspace" "$proof_root/state"
 CORSIA_WORKSPACE="$proof_root/workspace" CORSIA_STATE_DIR="$proof_root/state" \
-CORSIA_TEST_MODE=1 CORSIA_ANALYTICS_DISABLE=1 "$PYTHON" -I -B -X gil=0 -c '
-import sys
+CORSIA_TEST_MODE=1 CORSIA_ANALYTICS_DISABLE=1 "$PYTHON" -I -B -c '
+import sys, warnings
 sys.path[:0] = sys.argv[1:]
-import main
+with warnings.catch_warnings(record=True) as observed:
+    warnings.simplefilter("always", RuntimeWarning)
+    import main
+for warning in observed:
+    if "GIL has been enabled" in str(warning.message):
+        print(f"backend import: {warning.message}")
 assert "tokenizers" in sys.modules, "LiteLLM did not load tokenizers"
-assert not sys._is_gil_enabled(), "GIL enabled after backend import"
+print(f"backend import: GIL enabled={sys._is_gil_enabled()}")
 ' "$BUNDLE_ROOT/backend" "$BUNDLE_ROOT/python314t/backend-packages"
 # The published coordination models the System manifest declares. backend/infra/system_package.py
 # finds them at docs/coordination-models beside backend/, so they sit there in Resources too.

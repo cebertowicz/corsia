@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+# Do not leak a free-threaded-only setting to other Python programs or hooks.
+unset PYTHON_GIL
 
 resources="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)"
 contents="$(CDPATH= cd -- "$resources/.." && pwd -P)"
@@ -42,7 +44,6 @@ export PATH="$CORSIA_SERVICE_PATH"
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_TERMINAL_PROMPT=0
 export PYTHONPATH="$resources/python314t/backend-packages"
-export PYTHON_GIL=0
 export CORSIA_ONNX_PYTHON="$resources/python/bin/python3"
 
 # service.json (written once by the app shell) names the adopted state root,
@@ -240,4 +241,4 @@ printf 'CORSIA bundled backend: git=%s\n' "$(command -v git || echo none)"
 printf '%s' "$config_notes" | while IFS= read -r note; do
   if [ -n "$note" ]; then printf 'CORSIA bundled backend: %s\n' "$note"; fi
 done
-exec "$resources/python314t/libexec/CORSIA" -m uvicorn main:app --app-dir "$resources/backend" "$@"
+exec "$resources/python314t/libexec/CORSIA" -X gil=0 -m uvicorn main:app --app-dir "$resources/backend" "$@"
