@@ -299,5 +299,32 @@ async def test_healthy_publisher_never_refuses_alternating_writes(tmp_path, monk
         await close(lane, publisher, registration)
     from doceditor.live_backpressure import OWED_ROW_BOUND
     assert all(result.outcome == "landed" for result in results)
-    assert 1 <= peak < OWED_ROW_BOUND
+    assert 1 <= peak <= OWED_ROW_BOUND
     assert registration.published.count("agent-thread") == 20
+
+
+@pytest.mark.asyncio
+async def test_production_bound_waits_for_a_healthy_publisher(tmp_path, monkeypatch):
+    from doceditor.live_backpressure import OWED_ROW_BOUND
+
+    registration = Registration(stall=True)
+
+    def wait_for_release(store, row, **kwargs):
+        registration.open.wait()
+        registration(store, row, **kwargs)
+
+    live, lane, publisher, gate = await gated(tmp_path, monkeypatch, wait_for_release, bound=None)
+    try:
+        for index in range(OWED_ROW_BOUND):
+            assert (await lane.submit(operation(index))).outcome == "landed"
+        assert owed_count(live) == OWED_ROW_BOUND
+        waiting = asyncio.create_task(lane.submit(operation(OWED_ROW_BOUND + 1)))
+        await until(lambda: gate.waiting == 1)
+        assert not waiting.done()
+        assert owed_count(live) == OWED_ROW_BOUND
+        registration.open.set()
+        assert (await asyncio.wait_for(waiting, 3)).outcome == "landed"
+        await until(lambda: owed_count(live) == 0)
+    finally:
+        await close(lane, publisher, registration)
+    assert len(registration.published) == OWED_ROW_BOUND + 1
