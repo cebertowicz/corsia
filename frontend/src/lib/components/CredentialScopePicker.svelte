@@ -2,9 +2,9 @@
 	import { onMount } from 'svelte';
 	import { Button, Modal } from '$lib/components/ui';
 	import ProjectReachChoice from './ProjectReachChoice.svelte';
-	import { loadCredentialChoice, loadScopeOptions, saveCredentialChoice, type AppKeyReach, type CredentialChoice, type CredentialKind, type CredentialSelection, type ScopeAgent, type ScopeOptions, type ScopeProject } from '$lib/api/credentialScope';
+	import { loadCredentialChoice, loadScopeOptions, saveCredentialChoice, type CredentialChoice, type CredentialKind, type CredentialSelection, type ScopeAgent, type ScopeOptions, type ScopeProject } from '$lib/api/credentialScope';
 
-	let { kind, id, name, appReach = null, appProjects = [], onClose, onSaved }: { kind: CredentialKind; id: string; name: string; appReach?: AppKeyReach | null; appProjects?: ScopeProject[]; onClose: () => void; onSaved: (choice: CredentialChoice, options: ScopeOptions) => void } = $props();
+	let { kind, id, name, onClose, onSaved }: { kind: CredentialKind; id: string; name: string; onClose: () => void; onSaved: (choice: CredentialChoice, options: ScopeOptions) => void } = $props();
 	let choice = $state<CredentialChoice | null>(null);
 	let options = $state<ScopeOptions>({ projects: [], agents: [] });
 	let everyone = $state(false);
@@ -21,15 +21,6 @@
 		loading = true;
 		error = '';
 		try {
-			if (appReach) {
-				const selection = { everyone: appReach.reach.mode === 'all', projects: appReach.reach.project_ids, outside: appReach.reach.outside_projects, agents: [] };
-				choice = { selection, revision: appReach.revision };
-				options = { projects: appProjects.filter((project) => project.status === 'active' || selection.projects.includes(project.id)), agents: [] };
-				everyone = selection.everyone;
-				selectedProjects = new Set(selection.projects);
-				outside = selection.outside;
-				return;
-			}
 			const current = await loadCredentialChoice(kind, id);
 			const catalog = await loadScopeOptions(kind, id);
 			choice = current;
@@ -48,7 +39,6 @@
 		? { everyone: true, projects: [], outside: false, agents: [] }
 		: { everyone: false, projects: [...selectedProjects], outside, agents: [...selectedAgents] });
 	const query = $derived(search.trim().toLocaleLowerCase());
-	const unknownProjects = $derived([...selectedProjects].filter((id) => !options.projects.some((project) => project.id === id)).length);
 	const activeProjects = $derived(options.projects.filter((project) => project.status === 'active'));
 	const inactiveProjects = $derived(options.projects.filter((project) => project.status !== 'active'));
 	function agentsFor(projectId: string | null): ScopeAgent[] {
@@ -90,13 +80,12 @@
 			...(outside ? ['Outside projects'] : []),
 			...options.agents.filter((agent) => selectedAgents.has(agent.id) && !(agent.project_id ? selectedProjects.has(agent.project_id) : outside)).map((agent) => agent.title),
 		];
-		if (appReach && unknownProjects) names.push(`${unknownProjects} more`);
-		if (!names.length) return choice?.selection === null ? 'Not chosen: agents ask you each time.' : 'No one can use it.';
+		if (!names.length) return choice?.selection === null ? 'Not chosen: agents ask you each time.' : "Everyone you chose was removed. Agents ask you each time; scripts and commands can't use it.";
 		return names.length <= 3 ? names.join(', ') : `${names.length} selected`;
 	});
 	function close() { if (!saving) onClose(); }
 	async function save() {
-		if (appReach || !choice || saving) return;
+		if (!choice || saving) return;
 		saving = true;
 		error = '';
 		try { onSaved(await saveCredentialChoice(kind, id, { selection, revision: choice.revision }), options); }
@@ -112,13 +101,12 @@
 		<Button variant="ghost" onclick={load}>Retry</Button>
 	{:else}
 		<div class="picker">
-			{#if appReach}<p class="note">Change where it works in Connected apps.</p>{/if}
-			<input class="search" type="search" aria-label={appReach ? 'Search projects' : 'Search agents and projects'} placeholder={appReach ? 'Search projects' : 'Search agents and projects'} bind:value={search} />
-			<label class="row"><input type="checkbox" checked={everyone} disabled={!!appReach} onchange={() => everyone = !everyone} /><span>Everyone</span></label>
+			<input class="search" type="search" aria-label="Search agents and projects" placeholder="Search agents and projects" bind:value={search} />
+			<label class="row"><input type="checkbox" checked={everyone} onchange={() => everyone = !everyone} /><span>Everyone</span></label>
 			{#if inactiveProjects.some(visibleProject)}
 				<p class="heading">Not active</p>
 				{#each inactiveProjects.filter(visibleProject) as project (project.id)}
-					<ProjectReachChoice name={project.name} archived checked={everyone || selectedProjects.has(project.id)} disabled={!!appReach || everyone || !choice.selection?.projects.includes(project.id)} onchange={() => selectedProjects = toggle(selectedProjects, project.id)} />
+					<ProjectReachChoice name={project.name} archived checked={everyone || selectedProjects.has(project.id)} disabled={everyone || !choice.selection?.projects.includes(project.id)} onchange={() => selectedProjects = toggle(selectedProjects, project.id)} />
 					{#each agentsFor(project.id).filter((agent) => choice?.selection?.agents.includes(agent.id) && visibleAgent(agent, project.name)) as agent (agent.id)}
 						<label class="row child"><input type="checkbox" checked={everyone || selectedProjects.has(project.id) || selectedAgents.has(agent.id)} disabled={everyone || selectedProjects.has(project.id)} onchange={() => selectedAgents = toggle(selectedAgents, agent.id)} /><span>{agent.title}</span></label>
 					{/each}
@@ -127,8 +115,8 @@
 			{#if inactiveProjects.length}<p class="heading">Projects</p>{/if}
 			{#each activeProjects.filter(visibleProject) as project (project.id)}
 				<div class="group-row">
-					<ProjectReachChoice name={project.name} checked={everyone || selectedProjects.has(project.id)} disabled={!!appReach || everyone} onchange={() => selectedProjects = toggle(selectedProjects, project.id)} />
-					{#if !appReach}<button class="expand" type="button" aria-label={`${expanded.has(project.id) ? 'Collapse' : 'Expand'} ${project.name}`} aria-expanded={expanded.has(project.id) || !!query} onclick={() => expanded = toggle(expanded, project.id)}>{expanded.has(project.id) || query ? '⌄' : '›'}</button>{/if}
+					<ProjectReachChoice name={project.name} checked={everyone || selectedProjects.has(project.id)} disabled={everyone} onchange={() => selectedProjects = toggle(selectedProjects, project.id)} />
+					<button class="expand" type="button" aria-label={`${expanded.has(project.id) ? 'Collapse' : 'Expand'} ${project.name}`} aria-expanded={expanded.has(project.id) || !!query} onclick={() => expanded = toggle(expanded, project.id)}>{expanded.has(project.id) || query ? '⌄' : '›'}</button>
 				</div>
 				{#if expanded.has(project.id) || query}
 					{#each agentsFor(project.id).filter((agent) => visibleAgent(agent, project.name)) as agent (agent.id)}
@@ -138,8 +126,8 @@
 			{/each}
 			{#if !query || 'outside projects'.includes(query) || agentsFor(null).some((agent) => agent.title.toLocaleLowerCase().includes(query))}
 				<div class="group-row">
-					<label class="row"><input type="checkbox" checked={everyone || outside} disabled={!!appReach || everyone} onchange={() => outside = !outside} /><span>Outside projects</span></label>
-					{#if !appReach}<button class="expand" type="button" aria-label={`${expanded.has('outside') ? 'Collapse' : 'Expand'} Outside projects`} aria-expanded={expanded.has('outside') || !!query} onclick={() => expanded = toggle(expanded, 'outside')}>{expanded.has('outside') || query ? '⌄' : '›'}</button>{/if}
+					<label class="row"><input type="checkbox" checked={everyone || outside} disabled={everyone} onchange={() => outside = !outside} /><span>Outside projects</span></label>
+					<button class="expand" type="button" aria-label={`${expanded.has('outside') ? 'Collapse' : 'Expand'} Outside projects`} aria-expanded={expanded.has('outside') || !!query} onclick={() => expanded = toggle(expanded, 'outside')}>{expanded.has('outside') || query ? '⌄' : '›'}</button>
 				</div>
 				{#if expanded.has('outside') || query}
 					{#each agentsFor(null).filter((agent) => visibleAgent(agent, 'Outside projects')) as agent (agent.id)}
@@ -147,13 +135,12 @@
 					{/each}
 				{/if}
 			{/if}
-			{#if appReach && unknownProjects}<p class="note">{unknownProjects} more</p>{/if}
 			{#if losses.length}<p class="note" role="status">Access will be removed from {losses.join(', ')}.</p>{/if}
 			{#if error}<p class="error" role="alert">{error}</p>{/if}
 		</div>
 	{/if}
 	{#snippet foot()}
-		<div class="foot"><span class="note">{choice ? summary : ''}</span><div class="actions">{#if appReach}<Button variant="ghost" onclick={close}>Close</Button>{:else}<Button variant="ghost" onclick={close} disabled={saving}>Cancel</Button><Button variant="primary" onclick={save} disabled={!choice || loading} loading={saving}>Save</Button>{/if}</div></div>
+		<div class="foot"><span class="note">{choice ? summary : ''}</span><div class="actions"><Button variant="ghost" onclick={close} disabled={saving}>Cancel</Button><Button variant="primary" onclick={save} disabled={!choice || loading} loading={saving}>Save</Button></div></div>
 	{/snippet}
 </Modal>
 

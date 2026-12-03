@@ -130,14 +130,13 @@ describe('Settings › Credentials', () => {
 			reach: { mode: 'selected', project_ids: ['missing-id'], outside_projects: true } };
 		await mountKeys('app-key');
 		await vi.waitFor(() => expect(host.querySelector('[data-key-entry="app-key"]')?.textContent).toContain('1 more'));
-		button('app-key', 'Where it works').click();
-		flushSync();
-		const dialog = document.querySelector('[role="dialog"]')!;
-		expect(dialog.textContent).toContain('1 more');
-		expect(dialog.textContent).not.toContain('missing-id');
+		expect(host.querySelector('[data-key-entry="app-key"]')?.textContent).not.toContain('missing-id');
+		button('app-key', 'Change in Connected apps').click();
+		expect(get(settingsNavigation).section).toBe('connected-apps');
+		expect(get(settingsNavigation).connectedAppId).toBe('app');
 	});
 
-	it('shows a connected app key’s reach without allowing changes', async () => {
+	it('names an archived project in a connected app key’s reach', async () => {
 		entries = [{ ...maps, name: 'app-key', label: 'App key' }];
 		scopeChoices.app_keys['app-key'] = { id: 'app', name: 'Example app', state: 'disconnected', revision: 1,
 			reach: { mode: 'selected', project_ids: ['old'], outside_projects: false } };
@@ -145,13 +144,6 @@ describe('Settings › Credentials', () => {
 		scopeChoices.app_projects = [{ id: 'old', name: 'Archived project', status: 'archived' }];
 		await mountKeys('app-key');
 		await vi.waitFor(() => expect(host.querySelector('[data-key-entry="app-key"]')?.textContent).toContain('Archived project'));
-		button('app-key', 'Where it works').click();
-		flushSync();
-		const dialog = document.querySelector('[role="dialog"]')!;
-		expect(dialog.textContent).toContain('Archived project');
-		expect(dialog.textContent).toContain('Change where it works in Connected apps.');
-		expect([...dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].every((input) => input.disabled)).toBe(true);
-		expect(dialog.textContent).not.toContain('Save');
 	});
 
 	it('shows the help text and each row with its use or who added it', async () => {
@@ -454,6 +446,7 @@ describe('Settings › Credentials', () => {
 			expect(row('anthropic').textContent).toContain('Set');
 			expect(row('anthropic').textContent).toContain('Change in Providers');
 			expect(row('openai').textContent).toContain('Not set');
+			expect(row('openai').textContent).not.toContain('Everywhere');
 			expect(row('openai').textContent).toContain('Add in Providers');
 			expect(row('anthropic').querySelector('input')).toBeNull();
 			[...row('openai').querySelectorAll<HTMLButtonElement>('button')]

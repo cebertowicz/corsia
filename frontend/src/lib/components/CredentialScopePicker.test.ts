@@ -64,6 +64,13 @@ it('treats Everyone as exclusive and keeps the prior checks when toggled back', 
 	expect(checkbox('Project').disabled).toBe(false);
 });
 
+it('explains what happens when the last chosen recipient is removed', async () => {
+	await open();
+	checkbox('Project').click();
+	flushSync();
+	expect(document.body.textContent).toContain("Everyone you chose was removed. Agents ask you each time; scripts and commands can't use it.");
+});
+
 it('shows a stale-save error without claiming the choice saved', async () => {
 	const saved = await open();
 	vi.mocked(saveCredentialChoice).mockRejectedValue(new Error('This choice changed.'));

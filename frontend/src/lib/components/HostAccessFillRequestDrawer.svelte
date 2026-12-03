@@ -77,7 +77,7 @@
 					<Field variant="nested" layout="stacked" hideLabel label="Duration" labelFor={fieldId}>
 						<select id={fieldId} value={seconds === null ? '' : String(seconds)} onchange={pick}>
 							{#each options as choice (choice)}
-								<option value={String(choice)}>{choice === STANDING ? (request.thread_id !== request.root_thread_id ? `${UNTIL_TURNED_OFF_LABEL} (${request.root_agent || 'this agent'} can use it)` : UNTIL_TURNED_OFF_LABEL) : duration(choice)}</option>
+								<option value={String(choice)}>{choice === STANDING ? (request.thread_id !== request.root_thread_id && request.root_agent ? `${UNTIL_TURNED_OFF_LABEL} (${request.root_agent} can use it)` : UNTIL_TURNED_OFF_LABEL) : duration(choice)}</option>
 							{/each}
 						</select>
 					</Field>

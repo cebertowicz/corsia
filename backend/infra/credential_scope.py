@@ -2,8 +2,9 @@
 
 Callers provide an authoritative thread identity, never a tool argument. A missing
 row means the person has not chosen; a row with no selections is deliberately
-empty. Call checks and the corresponding private-store read under the same write
-transaction so scope changes and reads have a single order.
+empty. Check scope and snapshot the credential generation in one short write
+transaction, read the private value outside any write transaction, then check
+scope and generation again before returning it.
 """
 from __future__ import annotations
 

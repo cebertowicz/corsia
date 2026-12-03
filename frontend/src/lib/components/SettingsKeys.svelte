@@ -6,7 +6,7 @@
 	import SettingsLogins from './SettingsLogins.svelte';
 	import CredentialScopePicker from './CredentialScopePicker.svelte';
 	import { entryLine } from './credentialKeyLabels';
-	import { appReachSummary, loadCredentialChoices, scopeSummary, type AppKeyReach, type CredentialChoices, type ScopeOptions } from '$lib/api/credentialScope';
+	import { appReachSummary, loadCredentialChoices, scopeSummary, type CredentialChoices, type ScopeOptions } from '$lib/api/credentialScope';
 	import {
 		checkKey,
 		clearKeyValue,
@@ -22,7 +22,7 @@
 		type ProviderKeyRow,
 		type ServerKeyRow,
 	} from '$lib/stores/keys';
-	import { requestProviderCard, requestServerCard, settingsAnchor, settingsNavigation } from '$lib/stores/settingsNavigation';
+	import { requestConnectedApp, requestProviderCard, requestServerCard, settingsAnchor, settingsNavigation } from '$lib/stores/settingsNavigation';
 	import { connectedAppStateLine, loadConnectedAppsList, loadMailHostAccount } from '$lib/api/connectedApps';
 	import { mailHostStateLine } from '$lib/api/mailHostAccounts';
 
@@ -33,7 +33,6 @@
 	let choicesLoading = $state(true);
 	let choicesError = $state(false);
 	let editingScope = $state<KeyEntry | null>(null);
-	let viewingAppReach = $state<AppKeyReach | null>(null);
 	let providerRows = $state<ProviderKeyRow[]>([]);
 	let serverRows = $state<ServerKeyRow[]>([]);
 	let loadError = $state('');
@@ -302,7 +301,7 @@
 					{#snippet sub()}{entryLine(entry)}{#if choices.items[entry.name]} · {scopeSummary(choices.items[entry.name], choices)}{:else if choices.app_keys[entry.name]} · {appReachSummary(choices.app_keys[entry.name], choices)}{/if}{#if entry.destination_hosts?.length}<span class="line destination">{destination(entry.destination_hosts)}</span>{/if}{#if connectedAppKey?.entry === entry.name && reconnectStatus}<span class="line" role="status">{reconnectStatus}</span>{/if}{/snippet}
 					{#snippet actions()}
 						{#if open?.name !== entry.name}
-								{#if choices.items[entry.name]}<Button variant="ghost" size="sm" ariaLabel={`Where it works for ${entry.label}`} onclick={() => editingScope = entry}>Where it works</Button>{:else if choices.app_keys[entry.name]}<Button variant="ghost" size="sm" ariaLabel={`Where it works for ${entry.label}`} onclick={() => viewingAppReach = choices.app_keys[entry.name]}>Where it works</Button>{/if}
+								{#if choices.items[entry.name]}<Button variant="ghost" size="sm" ariaLabel={`Where it works for ${entry.label}`} onclick={() => editingScope = entry}>Where it works</Button>{:else if choices.app_keys[entry.name]}<Button variant="ghost" size="sm" ariaLabel={`Change in Connected apps for ${entry.label}`} onclick={() => requestConnectedApp(choices.app_keys[entry.name].id)}>Change in Connected apps</Button>{/if}
 							<Button variant="ghost" size="sm" onclick={() => openForm(entry.name, 'set')}>
 								{entry.is_set ? 'Replace' : 'Set'}
 							</Button>
@@ -332,7 +331,7 @@
 	<SettingsGroup label="Provider keys">
 		{#each providerRows as row (row.name)}
 			<div class="entry" data-provider-key={row.provider}>
-				<SettingsRow name={row.label} sub={`${row.is_set ? 'Set' : 'Not set'} · Everywhere`} note={row.ignored_env_var ? ignoredEnvironmentFact(row.ignored_env_var) : ''}>
+				<SettingsRow name={row.label} sub={row.is_set ? 'Set · Everywhere' : 'Not set'} note={row.ignored_env_var ? ignoredEnvironmentFact(row.ignored_env_var) : ''}>
 					{#snippet actions()}
 						{#if !row.unsupported}
 							<Button variant="ghost" size="sm" onclick={() => requestProviderCard(row.provider)}>
@@ -350,7 +349,7 @@
 		{/each}
 		{#each serverRows as row (row.name)}
 			<div class="entry" data-server-key={row.server_id}>
-				<SettingsRow name={row.label} sub={`${row.is_set ? 'Set' : 'Not set'} · Everywhere`}>
+				<SettingsRow name={row.label} sub={row.is_set ? 'Set · Everywhere' : 'Not set'}>
 					{#snippet actions()}
 						<Button variant="ghost" size="sm" onclick={() => requestServerCard(row.server_id)}>
 							{row.is_set ? 'Change in Providers' : 'Add in Providers'}
@@ -367,10 +366,6 @@
 	<Button variant="ghost" size="sm" onclick={loadChoices}>Retry</Button>
 {/if}
 <SettingsLogins choices={choices.logins} names={choices} {choicesLoading} onChoiceSaved={(id, choice, options) => { rememberNames(options); choices = { ...choices, logins: { ...choices.logins, [id]: choice } }; }} />
-
-{#if viewingAppReach}
-	<CredentialScopePicker kind="item" id={viewingAppReach.id} name={viewingAppReach.name} appReach={viewingAppReach} appProjects={choices.app_projects} onClose={() => viewingAppReach = null} onSaved={() => {}} />
-{/if}
 
 {#if editingScope}
 	<CredentialScopePicker kind="item" id={editingScope.name} name={editingScope.label} onClose={() => editingScope = null} onSaved={(choice, options) => { rememberNames(options); choices = { ...choices, items: { ...choices.items, [editingScope!.name]: choice } }; editingScope = null; }} />

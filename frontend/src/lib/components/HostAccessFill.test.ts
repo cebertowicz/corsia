@@ -15,7 +15,7 @@ afterEach(() => { for (const target of targets.splice(0)) target.remove(); });
 function fill(overrides: Partial<HostAccessFill> = {}): HostAccessFill {
 	return {
 		id: 'fill-1', kind: 'fill', state: 'awaiting_user', thread_id: 'agent', root_thread_id: 'agent',
-		agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', fill_kind: 'login', username: 'me@example.com', item_label: null,
+		agent: 'Bookkeeper', root_agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', fill_kind: 'login', username: 'me@example.com', item_label: null,
 		revision: 1, application_hash: 'a'.repeat(64), decision_capability: 'capability',
 		max_duration_seconds: 1800, requested_duration_seconds: null, duration_seconds: null, standing: false, expires_at: null,
 		created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
@@ -263,9 +263,9 @@ it('names the visible agent added by a standing choice for a temporary worker', 
 	await unmount(component);
 });
 
-it('uses the fallback when the visible agent has no name', async () => {
-	const { host, component } = pending(fill({ thread_id: 'child', root_thread_id: 'root', root_agent: '' }));
-	expect(optionTexts(host)).toContain('Until I turn it off (this agent can use it)');
+it('uses the plain label if a malformed request has no root agent', async () => {
+	const { host, component } = pending(fill({ thread_id: 'child', root_thread_id: 'root', root_agent: undefined }));
+	expect(optionTexts(host)).toContain('Until I turn it off');
 	await unmount(component);
 });
 
