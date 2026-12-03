@@ -1059,6 +1059,37 @@ class TestLoudFailure:
         await rt.retire("main-1")
 
     @pytest.mark.asyncio
+    async def test_non_refusal_exit_before_write_ends_the_turn(
+        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch
+    ):
+        """An ordinary process failure must not trigger resume reconstruction."""
+        from pathlib import Path
+        from subagents.cc_stream import CCStreamSession
+
+        launches, _ = _seed_native_resume(main_db, tmp_path, monkeypatch)
+        fake_claude = Path(fake_claude_reject_resume_once)
+        fake_claude.write_text(
+            f"#!{sys.executable}\nimport sys\nsys.stderr.write('provider crashed\\n')\nsys.exit(1)\n"
+        )
+        original = CCStreamSession.feed
+
+        async def feed_after_exit(session, *args, **kwargs):
+            assert session._proc is not None
+            await session._proc.wait()
+            return await original(session, *args, **kwargs)
+
+        monkeypatch.setattr(CCStreamSession, "feed", feed_after_exit)
+        turn_id = str(uuid.uuid4())
+        with pytest.raises(RuntimeError, match="feed to dead CC process"):
+            await _feed_main(
+                "main-1", "provider crash", binary=str(fake_claude),
+                claude_dir=str(tmp_path / "claude"),
+                broadcast=lambda *_: None, turn_id=turn_id, fenced_write=True,
+            )
+        assert self._turn_status(main_db, turn_id) == "error"
+        assert launches == [1]
+
+    @pytest.mark.asyncio
     async def test_a_refused_resume_that_closes_stdin_before_the_drain_still_rebuilds(
         self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch
     ):
