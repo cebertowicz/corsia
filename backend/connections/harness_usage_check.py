@@ -240,6 +240,22 @@ async def _read(provider: str, account_id: str) -> tuple[str, object]:
         # nothing and leaves the account with the verdict it had, so a loaded host invents no unready account.
         if receipt is not None and store is not None:
             await _settle_check(provider, receipt, ok=store)
+            if store is False:
+                await _verify_sign_in(provider, receipt)
+
+
+async def _verify_sign_in(provider: str, receipt) -> None:
+    """A check that did not prove the login asks the vendor whether it is signed in at all.
+
+    The vendor's definite "not signed in" moves the account to signed out, so its row shows Sign in.
+    This rides the check's own single flight and throttle: one status read per account per check.
+    """
+    from connections import account_controls
+
+    try:
+        await account_controls.verify_login(receipt)
+    except Exception as exc:  # the check already stored its verdict; a failed verify changes nothing
+        log.warning("%s sign-in verify failed for account %s: %s", provider, receipt.account_id, exc)
 
 
 async def _settle_check(provider: str, receipt, *, ok: bool) -> None:

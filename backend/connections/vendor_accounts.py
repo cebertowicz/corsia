@@ -317,9 +317,13 @@ def set_account_state(account_id: str, state: str, *, expected_revision: int, db
                 change_login(account, revision=expected_revision + 1, db=connection)
                 clear_account_usage(account["provider"], account_id, db=connection)
             else:
+                from connections.harness_usage import clear_account_usage
+
                 record = discovery_record(account)
                 invalidate_discovery(account, login_seq=record["login_seq"],
                     auth_state=record["auth_state"], db=connection)
+                # A login that is gone has no usage to show: the last reading would read as usable.
+                clear_account_usage(account["provider"], account_id, db=connection)
         return get_account(account_id, db=connection)
 
 
