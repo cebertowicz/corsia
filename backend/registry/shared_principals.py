@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -267,9 +268,35 @@ def shared_roots(*, workspace: Path, db) -> list[Path]:
     return [root / "shared" for root in roots]
 
 
-def is_under_shared_roots(path: str | Path, roots: list[Path]) -> bool:
-    """Return whether ``path`` is below one of the precomputed ``roots``."""
-    candidate = Path(path).expanduser().resolve(strict=False)
+def _resolved(path: str | Path, parents: dict[Path, Path] | None) -> Path:
+    """Resolve ``path`` as ``Path.resolve(strict=False)`` does.
+
+    With ``parents``, each distinct parent directory is resolved once per
+    caller and the leaf is appended: a realpath walks components left to
+    right, so it equals the resolved parent plus the leaf unless the leaf is
+    itself a symlink, which is followed. Relative paths and ``.``/``..``
+    leaves take the plain resolve.
+    """
+    plain = Path(path).expanduser()
+    if parents is None or not plain.is_absolute() or plain.name in ("", ".", ".."):
+        return plain.resolve(strict=False)
+    parent = parents.get(plain.parent)
+    if parent is None:
+        parent = parents[plain.parent] = plain.parent.resolve(strict=False)
+    leaf = parent / plain.name
+    return leaf.resolve(strict=False) if os.path.islink(leaf) else leaf
+
+
+def is_under_shared_roots(
+    path: str | Path, roots: list[Path], *, parents: dict[Path, Path] | None = None,
+) -> bool:
+    """Return whether ``path`` is below one of the precomputed ``roots``.
+
+    A caller checking many paths passes one ``parents`` dict for the batch, so
+    sibling files share their directory's resolve instead of each re-walking
+    every directory above it.
+    """
+    candidate = _resolved(path, parents)
     return any(
         candidate != root and candidate.is_relative_to(root) for root in roots
     )
