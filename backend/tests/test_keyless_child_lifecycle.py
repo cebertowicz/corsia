@@ -1,12 +1,13 @@
 """One-shot keyless children are concurrent and never outlive their callers."""
 import asyncio
+import sys
 
 import pytest
 
 from infra import agent_pool_route
 from tools import web_keyless_search as keyless
 from tools.web import WebFetchTool
-from tools.web_search_outcome import FAILED, REASON_PROVIDER, REASON_TIMEOUT
+from tools.web_search_outcome import FAILED, REASON_TIMEOUT
 
 
 @pytest.mark.asyncio
@@ -101,13 +102,27 @@ async def test_real_child_returns_search_result(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_child_crash_is_provider_failure(monkeypatch):
-    real_one_shot = keyless._one_shot
+async def test_child_crash_raises_and_logs_stderr_tail(monkeypatch, caplog):
+    real_spawn = asyncio.create_subprocess_exec
 
-    async def crashing(payload):
-        return await real_one_shot({**payload, "_test_crash": True})
+    async def crashing(*args, **kwargs):
+        return await real_spawn(sys.executable, "-c", "import sys; sys.stderr.write('x' * 100000 + 'crash tail'); sys.stderr.flush(); sys.exit(7)", **kwargs)
 
     monkeypatch.setattr(agent_pool_route, "enabled", lambda: False)
-    monkeypatch.setattr(keyless, "_one_shot", crashing)
-    result = await keyless.keyless_search("query")
-    assert (result.kind, result.reason) == (FAILED, REASON_PROVIDER)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", crashing)
+    with pytest.raises(RuntimeError, match="keyless search failed"):
+        await keyless.keyless_search("query")
+    assert "crash tail" in caplog.text
+    assert "x" * 8193 not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_spawn_error_raises(monkeypatch, caplog):
+    async def fail(*args, **kwargs):
+        raise OSError("spawn failed")
+
+    monkeypatch.setattr(agent_pool_route, "enabled", lambda: False)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fail)
+    with pytest.raises(RuntimeError, match="keyless search failed"):
+        await keyless.keyless_search("query")
+    assert "spawn failed" in caplog.text
