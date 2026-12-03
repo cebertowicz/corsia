@@ -536,11 +536,10 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         gate_write_fd: int | None = None
 
         async with self._owner_lock:
-            await self._require_process_admission(
+            self._require_process_admission(
                 thread_id=thread_id,
                 turn_id=turn_id,
                 lease_id=lease_id,
-                long_running=long_running,
             )
             self._prune_terminal_records()
             handle = secrets.token_urlsafe(24)
