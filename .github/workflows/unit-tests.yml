@@ -391,7 +391,7 @@ jobs:
     name: Backend unit tests (macOS-only files)
     # Run platform-specific files separately on the platform they exercise.
     runs-on: macos-15
-    # 5m18s job plus 9m52s cold build and nearly 5m headroom.
+    # 6m45s job plus 9m52s cold build and over 3m headroom.
     timeout-minutes: 20
     env:
       CORSIA_ANALYTICS_DISABLE: '1'
