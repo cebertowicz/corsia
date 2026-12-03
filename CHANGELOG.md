@@ -44,6 +44,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - Document tables no longer leave an empty band underneath on touch screens.
 - First run is shorter and shows how you steer your agents: your profile becomes yours when you approve your About you doc (or at the end of setup if you skip it), agents then suggest changes to it for you to accept, setup explains workflows, the access step drops the Auto-approve paragraph, and the opening message is cut from 241 words to 143: what an agent is, that CORSIA is one too, and a one-line project.
 - If an approved host-access request cannot start, CORSIA now says why and what to do next.
+- In the shared browser, typing and clicking keep working after you press Enter to sign in on a form from another site that is embedded in the page; before, the browser could stop taking keys and clicks until it was reopened.
 - On a touch screen, Comment is again the round accent button, centred at the bottom of the screen above the keyboard, with no bar behind it; a selected last line still never sits under it.
 - On a touch screen, the Comment button no longer covers the buttons of a task or review request at the bottom of a document, or the new-comments jump button on a narrow screen: it sits just above them while they show, and goes back to the bottom of the screen when they leave.
 - On a phone, the bar at the top of the screen is now evenly frosted over the chat as it scrolls beneath it; before, its lower part let the chat show through unblurred and ended in a hard line.
@@ -54,11 +55,13 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - Phone header sits closer to the top of the screen when CORSIA is added to the Home Screen.
 - Pressing a reply in the comment you are already reading no longer scrolls the document back to the comment's text; in a long thread the page used to jump when you pressed a later reply. Go to text still takes you to the text, and in a phone's comment list a press inside the comment you are reading now leaves the list and the document where they are.
 - Plan task details now show the reading of the goal the task works under and what done means.
+- A merged or closed pull request now leaves a chat's files within a few minutes even when GitHub's notice of the close never reached CORSIA, as long as the agent that opened it hasn't been archived. Before, it stayed listed as open.
 - Replies in a chat now show live within a few seconds of coming back to CORSIA after it was in the background, as a phone Home Screen app or a hidden browser tab; before, if the connection had dropped while it was away, new replies could take a minute or more to show unless you switched chats or reloaded.
 - Replies to your chat comments stay in their chat, where the new-replies button takes you to them; Activity lists replies in documents.
 - Revoke host access in its drawer is now a plain button; before, it was red.
 - Saved logins now work when a site's sign-in form is embedded in the page, including one from another site such as a sign-in provider's: sign in there yourself in the shared browser and CORSIA offers to save the login, and an agent can then fill it in, only on the site the form comes from. An agent no longer fills in a sign-in form that isn't showing; it asks you to open the sign-in first. Agents can now finish signing in with a saved login on sites like Apple's, where they used to stop after filling in the password; if the site refuses the saved password, the login is marked out of date.
 - Saved logins: the save offer now appears on sign-ins that keep the password field hidden until you enter your email or username, such as Apple's; a saved login fills that field only once it shows.
+- Selecting new text in a document while a comment is still posting now opens an empty comment box; before, the box showed the comment being posted, and the new comment was folded into it once the post finished. A comment that couldn't be posted comes back one at a time, oldest first.
 - Settings › Credentials now has a Logins group listing your saved logins, each with its username, a note that all agents can ask to fill it in, and when it was last used. A login that is out of date says so, until you next sign in there. Remove asks for your CORSIA password.
 - Settings › Keys is now called Settings › Credentials. It holds the same keys and saved logins as before.
 - Skills brought over from another agent tool are no longer left out because their example code shows a placeholder such as YOUR_API_KEY or $API_KEY.
@@ -106,6 +109,7 @@ Released 2026-11-24.
 - Plan Working and Waiting timers now account for the difference between your browser's clock and the main computer's.
 - Tasks an agent has parked in Later no longer show as needing you.
 - The plan chip at the bottom of a chat on a phone now turns orange when that chat's plan holds something for you, the same mark the chat carries in the left menu; pausing that plan clears both.
+- When an agent's timed permission to use a saved login ends (expiry, revoke, or the login is deleted or out of date), the agents' browser closes that site's tabs and signs out of it; revoking an always-allowed login does the same.
 - When you approve a workflow step with a long name, an offer to hand future approvals to the agent now fits its task's title and shows the full names below; before, creating the offer could fail your approval.
 
 ### Comments and suggestions

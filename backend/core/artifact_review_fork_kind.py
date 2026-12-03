@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from core.fork_runtime import ForkKind
-from core.checkpoint_fork_kind import REVIEW_FORK_STEP_LIMITS
+from core.checkpoint_fork_kind import FORK_STEP_LIMITS
 from core.artifact_review_capture import (
     preserve_on_shutdown, provider_failure, review_end_handler, review_limit_or_failure_handler,
 )
@@ -45,7 +45,7 @@ ARTIFACT_REVIEW_KIND = ForkKind(
         "leave your comments and call doc_feedback_send now."
     ),
     tool_executor=execute_review_tool,
-    step_limits=REVIEW_FORK_STEP_LIMITS,
+    step_limits=FORK_STEP_LIMITS,
     end_handler=review_end_handler,
     limit_or_failure_handler=review_limit_or_failure_handler,
     usage_binder=bind_usage,

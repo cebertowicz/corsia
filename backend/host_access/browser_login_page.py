@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from host_access import browser_login_frames
 from host_access.browser_cdp import CdpClient
+from host_access.browser_cdp_input import input_call
 from host_access.browser_domain import registrable_domain
 from host_access.browser_login_requests import Requests  # noqa: F401 - the fill's request watch, named here
 from host_access.browser_session_state import BrowserSessionError
@@ -235,7 +236,7 @@ async def submit(cdp: CdpClient, form: SignInForm) -> str:
         status = "unsubmitted"
     if status == "enter":
         for kind in ("keyDown", "keyUp"):
-            await cdp.call("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter",
+            await input_call(cdp, "Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter",
                            windowsVirtualKeyCode=13, **({"text": "\r"} if kind == "keyDown" else {}))
     return status if status in {"enter", "clicked", "changed", "unsubmitted"} else "unsubmitted"
 

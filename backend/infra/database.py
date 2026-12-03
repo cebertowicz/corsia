@@ -39,8 +39,9 @@ CONNECTION_BUSY_TIMEOUT_SECONDS = CONNECTION_BUSY_TIMEOUT_MS / 1000
 # that settles it (24 h of production with zero in-process lock refusals), and no later than
 # 2026-12-14.
 # (2) Slow write holds stall every other writer on the file. The slow-hold warning names the
-# holding callers (hold_callers), inclusive digest/status/commit and turn-end effect timings and process
-# CPU, page-ins and block I/O (db_hold_spans); status can be nested in digest. Delete them together once production logs show no hold over
+# holding callers (hold_callers), inclusive timings and process CPU, page-ins and block I/O (db_hold_spans).
+# Spans: digest, status, commit, turn-end effects, harvest, live_project, worker_end, rollup, deleg_facts, account_fs, dispatch, mut_wake, touched; status can nest in digest.
+# Delete them together once production logs show no hold over
 # WRITE_TRANSACTION_SLOW_SECONDS for 7 consecutive days, and no later than 2026-12-14.
 # Keeping either diagnostic past its date needs a reviewed change that says why and sets a new one.
 WRITE_TRANSACTION_SLOW_SECONDS = 1.0

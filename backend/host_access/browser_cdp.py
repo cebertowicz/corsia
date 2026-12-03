@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 import websockets
 
-from host_access import browser_cli, browser_cdp_frames, browser_shown
+from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_shown
 from host_access.browser_cdp_targets import page_targets
 from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError
@@ -277,7 +277,7 @@ async def dispatch_mouse_event(endpoint: str, event: dict) -> None:
                 raise BrowserSessionError("This page couldn't receive pointer input")
             params["clickCount"] = click_count
     async with CdpClient(endpoint) as cdp:
-        await cdp.call("Input.dispatchMouseEvent", **params)
+        await browser_cdp_input.input_call(cdp, "Input.dispatchMouseEvent", **params)
 
 
 async def dispatch_key_event(endpoint: str, event: dict) -> None:
@@ -307,7 +307,7 @@ async def dispatch_key_event(endpoint: str, event: dict) -> None:
     if event_type == "keyDown" and key.lower() == "a" and modifiers & 6:
         params["commands"] = ["selectAll"]
     async with CdpClient(endpoint) as cdp:
-        await cdp.call("Input.dispatchKeyEvent", **params)
+        await browser_cdp_input.input_call(cdp, "Input.dispatchKeyEvent", **params)
 
 
 async def _report_page_metadata(cdp: CdpClient, report: Callable[[dict], Awaitable[None]], url: object = None) -> None:

@@ -216,6 +216,7 @@ async def test_the_offer_survives_the_sign_in_landing_on_the_page_that_embedded_
         await capture.person_submit(THREAD, KEY, endpoint)
         while capture._tasks:
             await asyncio.gather(*list(capture._tasks))
+            await asyncio.sleep(0)  # allow task-removal callbacks to run
         assert holder.calls == [("offer_login", KEY, origin, ACCOUNT, MARKER)]
         await _frame_eval(endpoint, origin, "go.click(); true")
         await _until(lambda: _landed(endpoint, "/welcome.html"))
