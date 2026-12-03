@@ -236,7 +236,10 @@ export function createViewerCommentDraft(context: Context) {
 		// A draft of this document already held, by this viewer or another one of it, is not opened a second time.
 		const held = context.draft()?.key;
 		if (held && isDocumentDraft(held, documentKey)) return false;
-		const key = keptCommentDrafts.keys().filter(key => isDocumentDraft(key, documentKey)).sort().find(key => {
+		// A draft whose post is still out, and not yet refused, is not opened: its own press settles it, and a box opened on it
+		// would stay after it lands. A refusal keeps its reason before the post ends, so a refused one comes back with it.
+		const out = (key: string) => draftIsPosting(key) && !keptCommentDrafts.get(key)?.error;
+		const key = keptCommentDrafts.keys().filter(key => isDocumentDraft(key, documentKey) && !out(key)).sort().find(key => {
 			const draft = keptCommentDrafts.get(key);
 			return !!draft?.body.trim() && !!(draft.place || draft.send) && (!pressedOnly || !!(draft.send || draft.error));
 		});

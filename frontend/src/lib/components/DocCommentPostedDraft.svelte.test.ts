@@ -76,3 +76,44 @@ it.each([[false, false], [false, true], [true, false], [true, true]])('keeps a n
 	expect.soft(get(commentDraft)?.text).toBe('beta');
 	if (edited) expect.soft(keptCommentDrafts.get(get(commentDraft)?.key ?? '')?.body).toBe('Second comment');
 });
+
+it.each([false, true])('never reopens a comment whose post is still out when another draft is cancelled (live: %s)', async (live) => {
+	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+	host = document.createElement('div'); document.body.append(host);
+	const surface = createCommentSurfaceState(() => {}, () => true);
+	const liveDraft = fromStore(commentDraft);
+	const doc = new Y.Doc(), text = doc.getText('text'); text.insert(0, 'alpha beta');
+	const session = { artifactId: 'artifact', doc, text, releaseReservation: vi.fn() } as never;
+	let finish!: (id: string) => void;
+	post.add.mockReset().mockImplementation(() => new Promise<string>(resolve => { finish = resolve; }));
+	let controller!: ReturnType<typeof createViewerCommentDraft>;
+	teardown = $effect.root(() => {
+		controller = createViewerCommentDraft({
+			scope: () => commentDraftScope(target), target: () => target, draft: () => liveDraft.current,
+			session: () => live ? session : undefined, generation: () => 0, text: () => 'alpha beta', isOpen: () => surface.state?.kind === 'draft',
+			ensureArtifactId: async () => 'artifact', ready: () => true, offerFor: () => ({ from: 0, to: 5, text: 'alpha', top: 100, left: 100 }),
+			onStart: surface.openDraft, onClose: surface.close, awaitsMark: () => false,
+		});
+	});
+	let settled = false;
+	component = mount(DocCommentSurface, { target: host, props: {
+		get state() { return surface.state; }, get draft() { return liveDraft.current; }, get opened() { return surface.opened; },
+		anchor: () => new DOMRect(100, 100, 10, 10), narrow: false, phone: false, draftOverColumn: true,
+		comments: [], focusedId: null, onDraftBody: controller.setBody, onClose: surface.close, restoreFocus: () => {},
+		onFocus: () => {}, onSubmit: async (body: string) => { await controller.submit(body); settled = true; }, onReply: async () => {}, onResolve: () => {}, onAgree: () => {},
+		target, artifactId: 'artifact', draftScope: documentDraftKey(target),
+	} });
+	controller.select({ from: 0, to: 5, text: 'alpha', top: 100, left: 100 }); controller.start(); flushSync();
+	const first = document.querySelector<HTMLTextAreaElement>('.composer textarea')!;
+	first.value = 'First comment'; first.dispatchEvent(new Event('input', { bubbles: true })); flushSync();
+	document.querySelector<HTMLButtonElement>('.composer button.submit')!.click();
+	await vi.waitFor(() => expect(post.add).toHaveBeenCalledOnce());
+	// A second passage while the first is out, then Cancel on it.
+	controller.select({ from: 6, to: 10, text: 'beta', top: 100, left: 100 }); controller.start(); flushSync(); await tick();
+	controller.cancel(); flushSync(); await tick();
+	expect.soft(get(commentDraft)?.body ?? '').not.toBe('First comment');
+	finish('posted'); await vi.waitFor(() => expect(settled).toBe(true)); await tick(); flushSync();
+	// Once it lands, no box holds the text the server already has.
+	expect.soft(get(commentDraft)?.body ?? '').not.toBe('First comment');
+	expect.soft(document.querySelector<HTMLTextAreaElement>('.composer textarea')?.value ?? '').not.toBe('First comment');
+});

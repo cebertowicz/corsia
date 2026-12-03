@@ -9,6 +9,10 @@ export function documentDraftKey(target: Pick<DocViewerTarget, 'path' | 'project
 /** Distinct drafts on one document retain the document key as their prefix. */
 export const documentDraftPrefix = (key: string): string => `${key}:draft:`;
 export const isDocumentDraft = (key: string, documentKey: string): boolean => !!documentKey && (key === documentKey || key.startsWith(documentDraftPrefix(documentKey)));
+/** The document key a draft's key is under (`nextDocumentDraftKey`), or the key itself when it names no distinct draft. */
+export function documentKeyOf(key: string): string {
+	return /^(document:.*):draft:\d{16}:[0-9a-f-]{36}$/.exec(key)?.[1] ?? key;
+}
 let lastDraftTime = 0;
 export function nextDocumentDraftKey(documentKey: string): string {
 	lastDraftTime = Math.max(Date.now(), lastDraftTime + 1);
