@@ -108,6 +108,7 @@ Released 2026-11-24.
 - Plan Working and Waiting timers now account for the difference between your browser's clock and the main computer's.
 - Tasks an agent has parked in Later no longer show as needing you.
 - The plan chip at the bottom of a chat on a phone now turns orange when that chat's plan holds something for you, the same mark the chat carries in the left menu; pausing that plan clears both.
+- When an agent's timed permission to use a saved login ends (expiry, revoke, or the login is deleted or out of date), the agents' browser closes that site's tabs and signs out of it; revoking an always-allowed login does the same.
 - When you approve a workflow step with a long name, an offer to hand future approvals to the agent now fits its task's title and shows the full names below; before, creating the offer could fail your approval.
 
 ### Comments and suggestions
