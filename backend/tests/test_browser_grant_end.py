@@ -153,6 +153,46 @@ async def test_failed_revocation_commit_leaves_journal_for_restart(world, monkey
     assert not records.pending(profile)
 
 
+def request_item(seconds):
+    """A saved-item request on the login's site, opened as ``infra.saved_item_fills`` opens one."""
+    return fills.open_request(
+        AGENT_THREAD, fills.thread_record(AGENT_THREAD), seconds,
+        lambda approval: approval.kind == fills.ITEM and approval.item == "member-number",
+        kind=fills.ITEM, login_id=None, item="member-number", item_label="Member number",
+        site="https://example.com", username="",
+    )
+
+
+@pytest.mark.parametrize("standing", [False, True])
+def test_item_grant_writes_no_record_and_its_revoke_leaves_a_login_grant_armed(world, monkeypatch, standing):
+    submitted = []
+    def hold_clear(coro):
+        submitted.append(True)
+        coro.close()
+    monkeypatch.setattr(effects.app_loop, "submit", hold_clear)
+    profile = effects.profile(SimpleNamespace(user_id=PERSON))
+    key = (profile, "example.com")
+    timers = set(effects._timers)
+    request = request_item(None if standing else 60)
+    item_grant = fills.approve_fill(request["id"], user_id=PERSON, revision=request["revision"],
+                                    application_hash=request["application_hash"],
+                                    until_revoked=standing, duration_seconds=None if standing else 60)
+    assert records._read(profile) == []
+    assert records._grants == {} and records._states == {}
+    assert set(effects._timers) == timers
+    login_grant = approve(world["login"])
+    assert records._states[key] is records.SiteState.ARMED
+    count = records._grants[key]
+    revoke(item_grant)
+    assert item_grant["id"] not in fills._approvals
+    assert not records.pending(profile)
+    assert not submitted
+    assert records._states[key] is records.SiteState.ARMED
+    assert records._grants[key] == count
+    assert records._read(profile) == ["https://example.com"]
+    assert login_grant["id"] in fills._approvals
+
+
 def test_deadline_ends_grant_without_read(world, monkeypatch):
     ended = threading.Event()
     original = effects.end
