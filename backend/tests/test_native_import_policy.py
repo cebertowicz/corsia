@@ -12,7 +12,7 @@ def test_native_imports_stay_at_reviewed_entry_points():
     allowed = {
         "infra/analytics_db.py": {"duckdb"},
         "tools/web.py": {"readability", "markdownify"},
-        "tools/web_keyless_search.py": {"ddgs"},
+        "infra/agent_pool_keyless.py": {"ddgs"},
     }
     violations = []
     for path in backend.rglob("*.py"):
@@ -21,6 +21,16 @@ def test_native_imports_stay_at_reviewed_entry_points():
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(relative))
         for node in ast.walk(tree):
+            helper_import = (
+                isinstance(node, ast.Import) and any(a.name == "infra.agent_pool_keyless" for a in node.names)
+            ) or (
+                isinstance(node, ast.ImportFrom) and (
+                    node.module == "infra.agent_pool_keyless"
+                    or (node.module == "infra" and any(a.name == "agent_pool_keyless" for a in node.names))
+                )
+            )
+            if helper_import and relative.as_posix() != "infra/agent_pool_child.py":
+                violations.append(f"{relative}:{node.lineno}: keyless helper imported outside child")
             if isinstance(node, ast.Import):
                 imports = [alias.name.split(".")[0] for alias in node.names]
             elif isinstance(node, ast.ImportFrom) and node.module:

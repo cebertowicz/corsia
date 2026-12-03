@@ -29,9 +29,9 @@ def _tool(operation):
 
 
 def _keyless_search(payload):
-    from tools.web_keyless_search import _run_search
+    from infra.agent_pool_keyless import run_search
 
-    return _run_search(payload["query"], payload["count"], require_gil=True)
+    return run_search(payload["query"], payload["count"])
 
 
 DISPATCH = {"fixture.echo": lambda payload: payload, "search_history": _search, "keyless_search": _keyless_search,

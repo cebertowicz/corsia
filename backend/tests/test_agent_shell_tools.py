@@ -298,7 +298,9 @@ def test_the_build_precompiles_and_immutability_checks_bundled_python():
     build = _repo_file("desktop", "scripts", "build-macos-bundle.sh").read_text()
     test = _repo_file("desktop", "scripts", "test-bundled-python-immutability.sh").read_text()
 
-    assert '''"$PYTHON" -m compileall -q -f --invalidation-mode unchecked-hash -x '(^|/)python/' "$BUNDLE_ROOT"''' in build
+    # Anchor the exclusion to the bundle: an ancestor or package named python must still compile.
+    assert '''helper_exclude="$("$PYTHON" -I -c 'import re, sys; print("^" + re.escape(sys.argv[1]) + "/python/")' "$BUNDLE_ROOT")"''' in build
+    assert '''"$PYTHON" -m compileall -q -f --invalidation-mode unchecked-hash -x "$helper_exclude" "$BUNDLE_ROOT"''' in build
     assert '"$ROOT/desktop/scripts/test-bundled-python-immutability.sh" "$APP"' in build
     assert "cache_from_source" in test
     assert "env -i PATH=" in test

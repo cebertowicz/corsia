@@ -276,13 +276,13 @@ import sys
 allowed = {
     "fastuuid.fastuuid",     # reviewed fastuuid source
     "_duckdb",               # infra/analytics_db.py: _connection_lock
-    "lxml._elementpath",     # tools/html_parse_lock.py: HTML_PARSE_LOCK (fallback); ddgs helper uses GIL
-    "lxml.builder",          # tools/html_parse_lock.py: HTML_PARSE_LOCK (fallback); ddgs helper uses GIL
-    "lxml.etree",            # tools/html_parse_lock.py: HTML_PARSE_LOCK (fallback); ddgs helper uses GIL
-    "lxml.html._difflib",    # tools/html_parse_lock.py: HTML_PARSE_LOCK (fallback); ddgs helper uses GIL
-    "lxml.html.diff",        # tools/html_parse_lock.py: HTML_PARSE_LOCK (fallback); ddgs helper uses GIL
-    "lxml.objectify",        # tools/html_parse_lock.py: HTML_PARSE_LOCK (fallback); ddgs helper uses GIL
-    "lxml.sax",              # tools/html_parse_lock.py: HTML_PARSE_LOCK (fallback); ddgs helper uses GIL
+    "lxml._elementpath",     # web fetch uses HTML_PARSE_LOCK; all ddgs searches use a GIL-on helper
+    "lxml.builder",          # web fetch uses HTML_PARSE_LOCK; all ddgs searches use a GIL-on helper
+    "lxml.etree",            # web fetch uses HTML_PARSE_LOCK; all ddgs searches use a GIL-on helper
+    "lxml.html._difflib",    # web fetch uses HTML_PARSE_LOCK; all ddgs searches use a GIL-on helper
+    "lxml.html.diff",        # web fetch uses HTML_PARSE_LOCK; all ddgs searches use a GIL-on helper
+    "lxml.objectify",        # web fetch uses HTML_PARSE_LOCK; all ddgs searches use a GIL-on helper
+    "lxml.sax",              # web fetch uses HTML_PARSE_LOCK; all ddgs searches use a GIL-on helper
 }
 text = Path(sys.argv[1]).read_text(errors="replace")
 observed = set(re.findall(r"# loading module '([^']+)', which requires the GIL", text))
