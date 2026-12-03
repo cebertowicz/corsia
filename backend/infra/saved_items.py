@@ -116,9 +116,11 @@ def item_value_for_fill(name: object, *, db: sqlite3.Connection | None = None) -
     page and nowhere else: never a tool result, log, event or audit row.
     """
     conn = _db(db)
-    item = get_item(name, db=conn)
+    item = item_metadata(name, db=conn)
     value = key_store_values.resolve(conn, [item.name]).get(item.name)
     if not value:
+        if item.is_set:
+            raise key_store_values.MissingStoredValue(_NO_ITEM)
         raise KeyStoreError(_NO_ITEM)
     return value
 

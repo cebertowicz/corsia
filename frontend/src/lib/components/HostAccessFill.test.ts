@@ -259,7 +259,7 @@ function approve(host: HTMLElement): void {
 
 it('names the visible agent added by a standing choice for a temporary worker', async () => {
 	const { host, component } = pending(fill({ thread_id: 'child', root_thread_id: 'root', agent: 'Worker', root_agent: 'Bookkeeper' }));
-	expect(optionTexts(host)).toContain('Until I turn it off (adds Bookkeeper)');
+	expect(optionTexts(host)).toContain('Until I turn it off (Bookkeeper can use it)');
 	await unmount(component);
 });
 

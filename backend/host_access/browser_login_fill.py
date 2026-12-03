@@ -26,6 +26,7 @@ from host_access.browser_domain import registrable_domain
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
 from infra import credential_generations, saved_login_fills, saved_login_results, saved_login_scope, saved_logins
 from infra.database import write_transaction
+from infra.key_store_values import MissingStoredValue
 
 log = logging.getLogger(__name__)
 # How long after submitting the page may take to settle before the result counts as unknown: as long as an agent's
@@ -51,6 +52,8 @@ REFUSED = {
     "get_form": "The saved login for {site} wasn't filled: the sign-in form would put the password in the page address.",
     "changed": "The saved login for {site} wasn't filled: the sign-in form changed while it was being checked.",
     "no_grant": "The saved login for {site} wasn't filled: the person's approval ended before it could be used.",
+    "missing": ("The saved login for {site} wasn't filled: its saved password is missing. "
+                "Ask the person to save it again in Settings › Credentials."),
     "gone": "The saved login wasn't filled: it's no longer saved.",
     "page": ("The saved login for {site} wasn't filled: the page didn't respond as expected. Take a snapshot to see "
              "where it is."),
@@ -215,7 +218,7 @@ async def _fill_on(cdp: browser_cdp.CdpClient, thread_id: str, login: saved_logi
         # saved-sign-in command limit. An unread loader id counts as every document.
         browser_saved_fills.mark_saved_fill(thread_id, session, loader)
         status = await _type(cdp, form, thread_id, login, deadline)
-        if status == "no_grant":
+        if status in {"no_grant", "missing"}:
             return status
         try:
             # From here the value may be in the page, so every end records a result exactly once, and a failure
@@ -252,7 +255,10 @@ async def _record_unknown(thread_id: str, login: saved_logins.SavedLogin) -> Non
 async def _type(cdp: browser_cdp.CdpClient, form: page.SignInForm, thread_id: str, login: saved_logins.SavedLogin,
                 deadline: float) -> str:
     """'no_grant' when nothing was read, so nothing was typed; else type_values's status, or 'uncertain'."""
-    text = await asyncio.to_thread(_saved_value, thread_id, login.id)
+    try:
+        text = await asyncio.to_thread(_saved_value, thread_id, login.id)
+    except MissingValue:
+        return "missing"
     if text is None:
         return "no_grant"
     try:
@@ -265,6 +271,14 @@ async def _type(cdp: browser_cdp.CdpClient, form: page.SignInForm, thread_id: st
         del text
 
 
+class MissingValue(Exception):
+    """A live grant's saved value is missing."""
+
+
+class GrantEnded(Exception):
+    """Authorization changed while a value was read."""
+
+
 def _saved_value(thread_id: str, login_id: str) -> str | None:
     """The saved value, only under a live approval checked immediately before it is read."""
     try:
@@ -272,13 +286,17 @@ def _saved_value(thread_id: str, login_id: str) -> str | None:
             if not saved_login_scope.may_fill(thread_id, login_id, db=db):
                 return None
             before = credential_generations.read_snapshot(db, 'login', login_id, thread_id)
-        value = saved_logins.password_for_fill(login_id)
-        with write_transaction(None, scope='saved_login_fill_read') as db:
-            if (not saved_login_scope.may_fill(thread_id, login_id, db=db) or
-                    credential_generations.read_snapshot(db, 'login', login_id, thread_id) != before):
-                return None
+        try:
+            value = saved_logins.password_for_fill(login_id)
+        finally:
+            with write_transaction(None, scope='saved_login_fill_read') as db:
+                if (not saved_login_scope.may_fill(thread_id, login_id, db=db) or
+                        credential_generations.read_snapshot(db, 'login', login_id, thread_id) != before):
+                    raise GrantEnded
         return value
-    except ValueError:
+    except MissingStoredValue:
+        raise MissingValue from None
+    except (GrantEnded, ValueError):
         return None
 
 

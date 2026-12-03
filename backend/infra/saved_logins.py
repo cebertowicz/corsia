@@ -258,7 +258,7 @@ def password_for_fill(login_id: object, *, db: sqlite3.Connection | None = None)
     name = entry_name(_login_id(login_id))
     value = key_store_values.resolve(_db(db), [name]).get(name)
     if not value:
-        raise KeyStoreError(_NO_LOGIN)
+        raise key_store_values.MissingStoredValue(_NO_LOGIN)
     return value
 
 

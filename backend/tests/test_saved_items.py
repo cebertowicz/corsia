@@ -83,6 +83,19 @@ def test_items_are_the_entries_a_person_can_set_and_never_carry_a_value(world, c
     _never_shown(world, caplog, list(items.values()))
 
 
+def test_never_set_item_keeps_generic_error(world):
+    with pytest.raises(key_store_values.KeyStoreError) as error:
+        saved_items.item_value_for_fill('github-webhook')
+    assert type(error.value) is key_store_values.KeyStoreError
+
+
+def test_login_entry_is_not_an_item_value(world):
+    login = saved_logins.save_login(site=SITE, username='me', password=uuid.uuid4().hex, saved_by=PERSON)
+    with pytest.raises(key_store_values.KeyStoreError) as error:
+        saved_items.item_value_for_fill(saved_logins.entry_name(login))
+    assert type(error.value) is key_store_values.KeyStoreError
+
+
 def test_an_item_value_joins_the_blanking_set(world):
     assert world["sentinel"] in saved_logins.blanking_values()
     assert world["sentinel"] in saved_items.item_blanking_values()

@@ -51,6 +51,10 @@ class KeyStoreError(ValueError):
     """A key store request was refused. The text is safe to show; it never holds a value."""
 
 
+class MissingStoredValue(KeyStoreError):
+    """A saved credential has a reference but the key store holds no value for it. Never raised for an unreadable store."""
+
+
 def keys_dir() -> Path:
     """The private folder holding the values file, resolved at call time."""
     from infra import config
