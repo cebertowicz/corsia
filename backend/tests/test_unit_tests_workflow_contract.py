@@ -195,7 +195,9 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "backend-junit-*.xml" in workflow
     assert "backend-*.log" in workflow
     assert 'Backend shard ${names[$index]} exit code: $shard_exit' in backend_job
-    assert 'tail -n 200 "$RUNNER_TEMP/backend-${names[$index]}.log" | cut -c1-4000' in backend_job
+    assert 'tail -n "$BACKEND_LOG_TAIL_LINES" "$RUNNER_TEMP/backend-${names[$index]}.log" | cut -c"1-$BACKEND_LOG_LINE_CHARS"' in backend_job
+    assert "BACKEND_LOG_TAIL_LINES: '200'" in backend_job
+    assert "BACKEND_LOG_LINE_CHARS: '4000'" in backend_job
     assert '::warning::Native extension inventory failed or timed out' in backend_job
     assert "Summarize backend test shards" in workflow
     assert "continue-on-error: true" in workflow
@@ -210,7 +212,8 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert 'f"({status}; log follows)"' in workflow
     assert 'if log.with_suffix(".log.printed").exists():' in workflow
     assert 'with log.open(errors="replace") as source:' in workflow
-    assert 'deque(source, maxlen=200)' in workflow
+    assert 'deque(source, maxlen=int(os.environ["BACKEND_LOG_TAIL_LINES"]))' in workflow
+    assert 'line[:int(os.environ["BACKEND_LOG_LINE_CHARS"])]' in workflow
     assert 'print(f"::warning::Unable to read {log.name}: {error}")' in workflow
     assert "{len(complete_rows)}/{len(shards)} reports" in workflow
     assert "Test the 3.11 classifier child" in backend_job
