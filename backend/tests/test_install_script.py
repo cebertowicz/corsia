@@ -62,6 +62,7 @@ STUBS = {
         '*describe*) echo test-version ;; *rev-parse*) echo test-sha ;; esac'
     ),
     "curl": '[ "${STUB_RUNNING:-0}" = 1 ]',
+    "ps": '[ "${STUB_PS_FAIL:-0}" = 0 ] || exit 1; [ "${STUB_PS_EMPTY:-0}" = 0 ] || exit 0; printf "/usr/bin/ps\\n%s\\n" "${STUB_PROCESS_COMMAND:-}"',
     "node": 'echo v22.12.0',
     "safehouse": 'echo safehouse 0.11.1',
     "gh": 'echo gh version 2.60.0',
@@ -286,6 +287,60 @@ def test_running_service_prevents_rebuild(env):
     result = _run(env, STUB_RUNNING="1")
     assert result.returncode == 1
     assert "stop CORSIA" in result.stderr
+    assert (current / "old-environment").read_text() == "preserve me"
+    assert not current.with_name(".venv.prev").exists()
+
+
+def test_unhealthy_venv_process_prevents_rebuild(env):
+    current = _old_venv(env, matches=False)
+    result = _run(env, STUB_PROCESS_COMMAND=f"{current}/bin/python -m uvicorn main:app")
+    assert result.returncode == 1
+    assert "stop" in result.stderr.lower()
+    assert (current / "old-environment").read_text() == "preserve me"
+    assert not current.with_name(".venv.prev").exists()
+
+
+def test_process_using_physical_venv_path_prevents_rebuild(env, tmp_path):
+    current = _old_venv(env, matches=False)
+    physical = tmp_path / "physical-venv"
+    current.rename(physical)
+    current.symlink_to(physical, target_is_directory=True)
+    result = _run(env, STUB_PROCESS_COMMAND=f"{physical}/bin/python -m uvicorn main:app")
+    assert result.returncode == 1
+    assert (physical / "old-environment").read_text() == "preserve me"
+    assert current.is_symlink()
+
+
+@pytest.mark.parametrize("physical", [False, True])
+def test_process_using_previous_environment_prevents_recovery(env, tmp_path, physical):
+    previous = _old_venv(env, matches=False, name=".venv.prev")
+    target = previous
+    if physical:
+        target = tmp_path / "old environment"
+        previous.rename(target)
+        previous.symlink_to(target, target_is_directory=True)
+    transaction = previous.with_name(".venv-installing")
+    transaction.mkdir()
+    (transaction / "replace").touch()
+    result = _run(env, STUB_PROCESS_COMMAND=f"{target}/bin/python -m uvicorn main:app")
+    assert result.returncode == 1
+    assert (target / "old-environment").read_text() == "preserve me"
+    assert transaction.exists()
+
+
+def test_unrelated_sibling_environment_does_not_prevent_rebuild(env):
+    current = _old_venv(env, matches=False)
+    result = _run(env, STUB_PROCESS_COMMAND=f"{current}-other/bin/python -m uvicorn main:app")
+    assert result.returncode == 0, result.stderr
+    assert (current / ".corsia-install-complete").exists()
+
+
+@pytest.mark.parametrize("failure", ["STUB_PS_FAIL", "STUB_PS_EMPTY"])
+def test_unavailable_process_list_prevents_rebuild(env, failure):
+    current = _old_venv(env, matches=False)
+    result = _run(env, **{failure: "1"})
+    assert result.returncode == 1
+    assert "process" in result.stderr.lower()
     assert (current / "old-environment").read_text() == "preserve me"
     assert not current.with_name(".venv.prev").exists()
 

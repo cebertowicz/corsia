@@ -77,6 +77,7 @@ UV = (
 )
 
 STUBS = {
+    "ps": '[ "${STUB_PS_FAIL:-0}" = 0 ] || exit 1; printf "/usr/bin/ps\\n%s\\n" "${STUB_PROCESS_COMMAND:-}"',
     "agent-browser": 'echo "agent-browser 0.31.2"',
     "bwrap": 'if [ "$1" = --version ]; then echo "bubblewrap 0.9.0"; fi',
     "uname": 'case "$1" in -s) echo "${STUB_OS:-Linux}" ;; -m) echo "${STUB_ARCH:-aarch64}" ;; esac',
@@ -501,6 +502,18 @@ def test_running_service_prevents_rebuilding_python(env):
     result = _run(_everything_installed(env), STUB_RUNNING="1")
     assert result.returncode == 1
     assert "stop CORSIA" in result.stderr
+    assert python.read_text() == "#!/bin/bash\nexit 1\n"
+    assert not python.parents[1].with_name(".venv.prev").exists()
+
+
+def test_unhealthy_venv_process_prevents_rebuilding_python(env):
+    python = Path(env["HOME"]) / ".corsia" / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/bash\nexit 1\n")
+    python.chmod(0o755)
+    result = _run(_everything_installed(env), STUB_PROCESS_COMMAND=f"{python} -m uvicorn main:app")
+    assert result.returncode == 1
+    assert "stop" in result.stderr.lower()
     assert python.read_text() == "#!/bin/bash\nexit 1\n"
     assert not python.parents[1].with_name(".venv.prev").exists()
 

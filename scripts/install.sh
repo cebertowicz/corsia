@@ -287,12 +287,35 @@ fail() {
     esac
 }
 
+require_python_env_stopped() {
+    local processes checkout physical_env physical_previous
+    if ! processes="$(ps -ww -ax -o command= 2>/dev/null)" || [ -z "$processes" ]; then
+        stop "Couldn’t inspect running processes to safely rebuild CORSIA’s Python environment. Check process-list access, then run the installer again."
+    fi
+    checkout="$(cd -P "$CORSIA_HOME" && pwd)" || stop "Couldn’t resolve the CORSIA checkout."
+    physical_env="$checkout/.venv"
+    if [ -d "$CORSIA_HOME/.venv" ]; then
+        physical_env="$(cd -P "$CORSIA_HOME/.venv" && pwd)" || stop "Couldn’t resolve the Python environment."
+    fi
+    physical_previous="$checkout/.venv.prev"
+    if [ -d "$CORSIA_HOME/.venv.prev" ]; then
+        physical_previous="$(cd -P "$CORSIA_HOME/.venv.prev" && pwd)" || stop "Couldn’t resolve the previous Python environment."
+    fi
+    case "$processes" in
+        *"$CORSIA_HOME/.venv/"*|*"$physical_env/"*|*"$CORSIA_HOME/.venv.prev/"*|*"$physical_previous/"*)
+            stop "Please stop CORSIA and any process using $CORSIA_HOME/.venv or .venv.prev, then run the installer again. Run: $CORSIA_HOME/scripts/corsia stop. To identify other processes, run: ps -ww -ax -o pid=,command=" ;;
+    esac
+}
+
 ensure_python_env_locked() {
     local env="$CORSIA_HOME/.venv" previous="$CORSIA_HOME/.venv.prev"
     local transaction="$CORSIA_HOME/.venv-installing"
     # Recovery and rebuilding can replace files used by a running backend.
-    if { [ -d "$transaction" ] || ! python_env_ok "$env"; } && is_running; then
-        stop "Please stop CORSIA with ~/.corsia/scripts/corsia stop, then run the installer again."
+    if [ -d "$transaction" ] || ! python_env_ok "$env"; then
+        if is_running; then
+            stop "Please stop CORSIA with ~/.corsia/scripts/corsia stop, then run the installer again."
+        fi
+        require_python_env_stopped
     fi
     # Only recover backups that belong to an interrupted installer transaction.
     if [ -d "$transaction" ]; then
