@@ -3,8 +3,10 @@
 import time
 from unittest.mock import AsyncMock, Mock
 
+import ddgs
 import primp
 import pytest
+from ddgs.exceptions import DDGSException, TimeoutException
 
 from infra import key_store
 from tools import web, web_keyless_search as keyless, web_search_outcome as outcomes
@@ -33,24 +35,24 @@ async def test_brave_key_precedes_ddgs(store, monkeypatch):
 @pytest.mark.asyncio
 async def test_no_key_uses_ddgs_and_normalizes_results(store, monkeypatch):
     search = Mock(return_value=[{"title": "Hit", "href": "https://example.test", "body": "Snippet"}])
-    monkeypatch.setattr(keyless, "DDGS", Mock(return_value=Mock(text=search)))
+    monkeypatch.setattr(ddgs, "DDGS", Mock(return_value=Mock(text=search)))
     text = await WebSearchTool().execute("query", count=1)
     assert "1. Hit\n   https://example.test\n   Snippet" in text
-    search.assert_called_once_with("query", max_results=1)
+    search.assert_called_once_with("query", max_results=1, backend="duckduckgo")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("empty", [[], keyless.DDGSException("No results found.")])
+@pytest.mark.parametrize("empty", [[], DDGSException("No results found.")])
 async def test_an_empty_result_answers_once_as_working(monkeypatch, empty):
     search = Mock(side_effect=[empty])
-    monkeypatch.setattr(keyless, "DDGS", Mock(return_value=Mock(text=search)))
+    monkeypatch.setattr(ddgs, "DDGS", Mock(return_value=Mock(text=search)))
     result = await keyless.keyless_search("query")
     assert (result.kind, result.results, search.call_count) == (outcomes.WORKS, [], 1)
 
 
 @pytest.mark.asyncio
 async def test_ddgs_failure_returns_reason_without_exception_text(monkeypatch):
-    monkeypatch.setattr(keyless, "DDGS", Mock(side_effect=keyless.DDGSException("private error")))
+    monkeypatch.setattr(ddgs, "DDGS", Mock(side_effect=DDGSException("private error")))
     result = await keyless.keyless_search("query")
     assert (result.kind, result.reason) == (outcomes.FAILED, outcomes.REASON_PROVIDER)
     assert "private error" not in repr(result)
@@ -58,7 +60,7 @@ async def test_ddgs_failure_returns_reason_without_exception_text(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_non_ddgs_error_is_not_reported_as_provider_failure(monkeypatch):
-    monkeypatch.setattr(keyless, "DDGS", Mock(side_effect=TypeError("changed signature")))
+    monkeypatch.setattr(ddgs, "DDGS", Mock(side_effect=TypeError("changed signature")))
     with pytest.raises(TypeError):
         await keyless.keyless_search("query")
 
@@ -66,12 +68,42 @@ async def test_non_ddgs_error_is_not_reported_as_provider_failure(monkeypatch):
 @pytest.mark.asyncio
 async def test_keyless_timeout_returns_timeout_reason(monkeypatch):
     monkeypatch.setattr(keyless, "TIMEOUT_SECONDS", 0.01)
-    def slow_search(query, count):
+    def slow_search(query, count, backend):
         time.sleep(0.1)
         return []
     monkeypatch.setattr(keyless, "_search", slow_search)
     result = await keyless.keyless_search("query")
     assert (result.kind, result.reason) == (outcomes.FAILED, outcomes.REASON_TIMEOUT)
+
+
+def test_fallback_backend_is_registered():
+    from ddgs.engines import ENGINES
+
+    assert keyless.FALLBACK_BACKEND in ENGINES["text"]
+
+
+def test_missing_fallback_engine_refuses_without_search(monkeypatch):
+    from ddgs.engines import ENGINES
+
+    monkeypatch.setitem(ENGINES, "text", {})
+    search = Mock()
+    monkeypatch.setattr(keyless, "_run_search", search)
+    assert keyless._fallback("query", 5)["reason"] == outcomes.REASON_PROVIDER
+    search.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_pool_result_used_without_in_process_search(monkeypatch):
+    from infra import agent_pool_route
+
+    monkeypatch.setattr(agent_pool_route, "enabled", lambda: True)
+    monkeypatch.setattr(agent_pool_route, "target_payload", lambda **values: values)
+    call = AsyncMock(return_value={"kind": outcomes.WORKS, "reason": None, "results": [{"title": "pool"}]})
+    monkeypatch.setattr(agent_pool_route, "call", call)
+    monkeypatch.setattr(keyless, "_fallback", Mock(side_effect=AssertionError("fallback ran")))
+    result = await keyless.keyless_search("query", 1)
+    assert result.results == [{"title": "pool"}]
+    assert call.await_args.args[:2] == ("keyless_search", {"query": "query", "count": 1})
 
 
 class _RefusedClient:
@@ -121,12 +153,12 @@ async def test_engines_finding_nothing_through_the_real_library_is_working_and_e
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error,reason", [
-    (lambda: keyless.TimeoutException("timed out"), outcomes.REASON_TIMEOUT),
-    (lambda: keyless.DDGSException("unexpected page"), outcomes.REASON_PROVIDER),
+    (lambda: TimeoutException("timed out"), outcomes.REASON_TIMEOUT),
+    (lambda: DDGSException("unexpected page"), outcomes.REASON_PROVIDER),
 ])
 async def test_ddgs_failures_keep_their_class(monkeypatch, error, reason):
     search = Mock(side_effect=error())
-    monkeypatch.setattr(keyless, "DDGS", Mock(return_value=Mock(text=search)))
+    monkeypatch.setattr(ddgs, "DDGS", Mock(return_value=Mock(text=search)))
     result = await keyless.keyless_search("query")
     assert (result.kind, result.reason) == (outcomes.FAILED, reason)
     assert search.call_count == 1

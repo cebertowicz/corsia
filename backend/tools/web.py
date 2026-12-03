@@ -4,13 +4,13 @@ import asyncio
 import html
 import json
 import re
-import threading
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 
 from tools.base import Tool
+from tools.html_parse_lock import HTML_PARSE_LOCK as _HTML_PARSE_LOCK
 from tools.web_keyless_search import keyless_search
 from tools.web_search_outcome import WORKS, outcome_line, run_search
 
@@ -18,9 +18,7 @@ from tools.web_search_outcome import WORKS, outcome_line, run_search
 USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_2) AppleWebKit/537.36"
 MAX_REDIRECTS = 5
 
-# Readability and markdownify both parse through lxml; keep native parsing in
-# one critical section even when tools are invoked from different threads.
-_HTML_PARSE_LOCK = threading.RLock()
+# HTML parsing and keyless-search fallback share the same lock.
 
 
 def _strip_tags(text: str) -> str:
@@ -152,14 +150,24 @@ class WebFetchTool(Tool):
             return json.dumps({"error": str(e), "url": url}, ensure_ascii=False)
 
     def _extract_html(self, html_content: str, extract_mode: str) -> str:
-        """Extract and convert HTML while holding the shared lxml lock."""
+        """Extract and release native parser objects under the shared lock."""
         with _HTML_PARSE_LOCK:
+            text, error = self._extract_html_locked(html_content, extract_mode)
+        if error is not None:
+            raise RuntimeError(error)
+        return text
+
+    def _extract_html_locked(self, html_content: str, extract_mode: str) -> tuple[str, str | None]:
+        # Catch here so an exception traceback cannot carry a tree outside the lock.
+        try:
             from readability import Document
 
             doc = Document(html_content)
             content = self._to_markdown(doc.summary()) if extract_mode == "markdown" else _strip_tags(doc.summary())
             title = doc.title()
-            return f"# {title}\n\n{content}" if title else content
+            return (f"# {title}\n\n{content}" if title else content), None
+        except Exception as exc:
+            return "", str(exc)
 
     def _to_markdown(self, html_content: str) -> str:
         """Convert HTML to markdown using markdownify."""

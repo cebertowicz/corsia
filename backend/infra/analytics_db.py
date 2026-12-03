@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import traceback
 from contextlib import contextmanager
 from functools import wraps
 from typing import TYPE_CHECKING, Callable, Iterator, ParamSpec, TypeVar
@@ -135,6 +136,25 @@ def connection() -> Iterator["duckdb.DuckDBPyConnection"]:
     """Hold the connection lock through the caller's complete operation."""
     with _connection_lock:
         yield get_db()
+
+
+@contextmanager
+def cursor_connection() -> Iterator["duckdb.DuckDBPyConnection"]:
+    """Clear failed cursor operations' retained frames while the connection is locked.
+
+    Callers close and delete their cursor inside the context before an error leaves.
+    """
+    failure = None
+    with connection() as db:
+        try:
+            yield db
+        except Exception as exc:
+            log.exception("analytics cursor operation failed")
+            traceback.clear_frames(exc.__traceback__)
+            exc.__traceback__ = None
+            failure = exc
+    if failure is not None:
+        raise failure
 
 
 @serialized

@@ -229,23 +229,64 @@ fetch_gws
 # The licence text of every package the app bundles, beside the per-tool licences above.
 install -m 0644 "$ROOT/THIRD-PARTY-NOTICES.md" "$BUNDLE_ROOT/licenses/THIRD-PARTY-NOTICES.md"
 rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' "$ROOT/backend/" "$BUNDLE_ROOT/backend/"
-# Observe which native imports enable the GIL without overriding their safety declarations.
+# Inventory all staged native imports without forcing the GIL. Keep the backend
+# import-policy test in sync with the serialization points in the allowlist below.
 proof_root="$(mktemp -d /tmp/corsia-bundle-proof.XXXXXX)"
 trap 'rm -rf "$proof_root"' EXIT
 mkdir -p "$proof_root/workspace" "$proof_root/state"
 CORSIA_WORKSPACE="$proof_root/workspace" CORSIA_STATE_DIR="$proof_root/state" \
-CORSIA_TEST_MODE=1 CORSIA_ANALYTICS_DISABLE=1 "$PYTHON" -I -B -c '
-import sys, warnings
-sys.path[:0] = sys.argv[1:]
-with warnings.catch_warnings(record=True) as observed:
-    warnings.simplefilter("always", RuntimeWarning)
-    import main
-for warning in observed:
-    if "GIL has been enabled" in str(warning.message):
-        print(f"backend import: {warning.message}")
-assert "tokenizers" in sys.modules, "LiteLLM did not load tokenizers"
+XDG_CACHE_HOME="$proof_root/cache" HF_HOME="$proof_root/huggingface" HF_XET_CACHE="$proof_root/huggingface/xet" \
+CORSIA_TEST_MODE=1 CORSIA_ANALYTICS_DISABLE=1 "$PYTHON" -I -B -v - \
+  "$BUNDLE_ROOT/backend" "$BUNDLE_ROOT/python314t/backend-packages" 2>"$proof_root/import-verbose.log" <<'PY'
+import importlib
+import importlib.machinery
+from pathlib import Path
+import sys
+
+backend, packages = map(Path, sys.argv[1:])
+sys.path[:0] = [str(backend), str(packages)]
+# This SciPy helper imports its private extension during its own initialization.
+for name in ("main", "scipy.linalg._matfuncs_sqrtm"):
+    try:
+        importlib.import_module(name)
+    except Exception as exc:
+        print(f"IMPORT_FAILURE {name}: {type(exc).__name__}: {exc}", flush=True)
+for path in sorted(packages.rglob("*.so")):
+    relative = path.relative_to(packages)
+    # This debugpy library is an ELF Linux attach helper, not a macOS extension.
+    if relative.as_posix() == "debugpy/_vendored/pydevd/pydevd_attach_to_process/attach_linux_amd64.so":
+        continue
+    suffix = next((s for s in importlib.machinery.EXTENSION_SUFFIXES if relative.name.endswith(s)), ".so")
+    name = ".".join((*relative.parts[:-1], relative.name[:-len(suffix)]))
+    try:
+        importlib.import_module(name)  # importlib also accepts numeric-leading mypyc names.
+    except Exception as exc:
+        print(f"IMPORT_FAILURE {name}: {type(exc).__name__}: {exc}", flush=True)
 print(f"backend import: GIL enabled={sys._is_gil_enabled()}")
-' "$BUNDLE_ROOT/backend" "$BUNDLE_ROOT/python314t/backend-packages"
+PY
+"$PYTHON" -I -B - "$proof_root/import-verbose.log" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+# Update backend import-policy test whenever these serialization points change.
+allowed = {
+    "fastuuid.fastuuid",     # reviewed fastuuid source
+    "_duckdb",               # infra/analytics_db.py: _connection_lock
+    "lxml._elementpath",     # tools/html_parse_lock.py: HTML_PARSE_LOCK (fallback); ddgs helper uses GIL
+    "lxml.builder",          # tools/html_parse_lock.py: HTML_PARSE_LOCK (fallback); ddgs helper uses GIL
+    "lxml.etree",            # tools/html_parse_lock.py: HTML_PARSE_LOCK (fallback); ddgs helper uses GIL
+    "lxml.html._difflib",    # tools/html_parse_lock.py: HTML_PARSE_LOCK (fallback); ddgs helper uses GIL
+    "lxml.html.diff",        # tools/html_parse_lock.py: HTML_PARSE_LOCK (fallback); ddgs helper uses GIL
+    "lxml.objectify",        # tools/html_parse_lock.py: HTML_PARSE_LOCK (fallback); ddgs helper uses GIL
+    "lxml.sax",              # tools/html_parse_lock.py: HTML_PARSE_LOCK (fallback); ddgs helper uses GIL
+}
+text = Path(sys.argv[1]).read_text(errors="replace")
+observed = set(re.findall(r"# loading module '([^']+)', which requires the GIL", text))
+print("GIL-requiring modules:", ", ".join(sorted(observed)))
+if observed != allowed:
+    sys.exit(f"GIL import allowlist mismatch: unexpected={sorted(observed - allowed)}, missing={sorted(allowed - observed)}")
+PY
 # The published coordination models the System manifest declares. backend/infra/system_package.py
 # finds them at docs/coordination-models beside backend/, so they sit there in Resources too.
 mkdir -p "$BUNDLE_ROOT/docs"

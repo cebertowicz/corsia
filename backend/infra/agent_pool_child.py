@@ -28,7 +28,13 @@ def _tool(operation):
     return run
 
 
-DISPATCH = {"fixture.echo": lambda payload: payload, "search_history": _search,
+def _keyless_search(payload):
+    from tools.web_keyless_search import _run_search
+
+    return _run_search(payload["query"], payload["count"], require_gil=True)
+
+
+DISPATCH = {"fixture.echo": lambda payload: payload, "search_history": _search, "keyless_search": _keyless_search,
             **{name: _tool(name) for name in ("shared_write_scan", "lesson_report", "agent_kpis", "warm_boundary")}}
 OPERATIONS = frozenset(DISPATCH)
 
