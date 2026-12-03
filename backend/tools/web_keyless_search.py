@@ -1,6 +1,7 @@
 """Keyless web search in the helper pool, with a serialized fallback."""
 
 import asyncio
+import traceback
 from dataclasses import asdict
 
 from tools.html_parse_lock import HTML_PARSE_LOCK
@@ -15,7 +16,7 @@ def _search(query: str, count: int, backend: str | None = None) -> list[dict[str
     from ddgs.exceptions import DDGSException
 
     try:
-        kwargs = {"max_results": count}
+        kwargs: dict[str, int | str] = {"max_results": count}
         if backend is not None:
             kwargs["backend"] = backend
         results = DDGS(timeout=TIMEOUT_SECONDS).text(query, **kwargs)
@@ -51,11 +52,19 @@ def _fallback(query: str, count: int) -> dict:
     # DDGS auto runs several engines on separate threads. Explicitly select one
     # while holding the same lock used by page extraction. A missing name would
     # silently fall back to auto in DDGS, so refuse before invoking it.
+    failure = None
     with HTML_PARSE_LOCK:
         from ddgs.engines import ENGINES
         if FALLBACK_BACKEND not in ENGINES.get("text", {}):
             return asdict(SearchOutcome(FAILED, REASON_PROVIDER))
-        return _run_search(query, count, FALLBACK_BACKEND)
+        try:
+            return _run_search(query, count, FALLBACK_BACKEND)
+        except Exception as exc:
+            traceback.clear_frames(exc.__traceback__)
+            exc.__traceback__ = None
+            failure = exc
+    assert failure is not None
+    raise failure
 
 
 async def keyless_search(query: str, count: int = 5) -> SearchOutcome:

@@ -1,6 +1,7 @@
 """Keyless library search routing and outcomes."""
 
 import time
+import weakref
 from unittest.mock import AsyncMock, Mock
 
 import ddgs
@@ -74,6 +75,23 @@ async def test_keyless_timeout_returns_timeout_reason(monkeypatch):
     monkeypatch.setattr(keyless, "_search", slow_search)
     result = await keyless.keyless_search("query")
     assert (result.kind, result.reason) == (outcomes.FAILED, outcomes.REASON_TIMEOUT)
+
+
+def test_fallback_releases_failed_search_objects_under_lock(monkeypatch):
+    released = []
+
+    class ParserObject:
+        def __init__(self):
+            weakref.finalize(self, lambda: released.append(keyless.HTML_PARSE_LOCK._is_owned()))
+
+    def fail(query, count, backend):
+        parser = ParserObject()
+        raise TypeError("search failed")
+
+    monkeypatch.setattr(keyless, "_run_search", fail)
+    with pytest.raises(TypeError, match="search failed"):
+        keyless._fallback("query", 5)
+    assert released == [True]
 
 
 def test_fallback_backend_is_registered():

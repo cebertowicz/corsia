@@ -245,12 +245,11 @@ import sys
 
 backend, packages = map(Path, sys.argv[1:])
 sys.path[:0] = [str(backend), str(packages)]
+# Fail if the backend or its expected LiteLLM dependency does not import.
+importlib.import_module("main")
+assert "tokenizers" in sys.modules, "LiteLLM did not load tokenizers"
 # This SciPy helper imports its private extension during its own initialization.
-for name in ("main", "scipy.linalg._matfuncs_sqrtm"):
-    try:
-        importlib.import_module(name)
-    except Exception as exc:
-        print(f"IMPORT_FAILURE {name}: {type(exc).__name__}: {exc}", flush=True)
+importlib.import_module("scipy.linalg._matfuncs_sqrtm")
 for path in sorted(packages.rglob("*.so")):
     relative = path.relative_to(packages)
     # This debugpy library is an ELF Linux attach helper, not a macOS extension.
