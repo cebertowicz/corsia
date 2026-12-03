@@ -33,6 +33,23 @@ def ambiguous_stale_writes(db: sqlite3.Connection, turn_id: str, *, error: str) 
         )
 
 
+def _needs_recovery_registration(connection: sqlite3.Connection, turn_id: str) -> bool:
+    """Register only without a recovery input, registration, or unsettled write."""
+    recovery_input = connection.execute(
+        "SELECT 1 FROM messages WHERE active_turn_id=? "
+        "AND json_valid(metadata) AND json_extract(metadata,'$.kind')='restart_recovery' LIMIT 1",
+        (turn_id,),
+    ).fetchone()
+    registered = connection.execute(
+        "SELECT 1 FROM restart_wake_registrations WHERE turn_id=? LIMIT 1", (turn_id,),
+    ).fetchone()
+    unsettled_write = connection.execute(
+        "SELECT 1 FROM messages WHERE active_turn_id=? AND delivery_state='queued' "
+        "AND write_started_at IS NOT NULL AND write_outcome IS NULL LIMIT 1", (turn_id,),
+    ).fetchone()
+    return recovery_input is None and registered is None and unsettled_write is None
+
+
 def recover_threads(
     *,
     boot_epoch: str,
@@ -48,6 +65,7 @@ def recover_threads(
 
     settlements: list[TerminalSettlement] = []
     ended_turns: list[tuple[str, str]] = []
+    registered_recovery_turns: list[str] = []
     batches: list[TurnAdmission] = []
     with write_transaction(db, scope="recover_threads") as connection:
         # No dead epoch can own a Codex writer, so nothing would release these holds.
@@ -60,6 +78,11 @@ def recover_threads(
             turn_id = str(row["id"])
             if str(row["boot_epoch"]) == boot_epoch:
                 continue
+            if _needs_recovery_registration(connection, turn_id):
+                from automation.restart_wakes import register_hard_recovery
+
+                register_hard_recovery(str(row["thread_id"]), turn_id, db=connection)
+                registered_recovery_turns.append(turn_id)
             ambiguous_stale_writes(
                 connection, turn_id, error="backend restarted after provider dispatch",
             )
@@ -93,4 +116,7 @@ def recover_threads(
             )
             if batch is not None:
                 batches.append(batch)
-    return StartupRecovery(tuple(settlements), tuple(batches), tuple(ended_turns))
+    return StartupRecovery(
+        tuple(settlements), tuple(batches), tuple(ended_turns),
+        registered_recovery_turns=tuple(registered_recovery_turns),
+    )

@@ -55,8 +55,8 @@ describe('ProvidersPolicyBlock', () => {
 		stubPolicy({
 			scope: 'project', use_workspace: false, override_revision: 1,
 			providers: [
-				{ provider_key: 'claude-code', capabilities: { units: 'accounts', rollover: true }, rollover: false, order: null, disabled: [], revision: 1, units: [] },
-				{ provider_key: 'codex', capabilities: { units: 'accounts', rollover: true }, rollover: true, order: ['pro', 'lite'], disabled: ['pro'], revision: 1,
+				{ provider_key: 'claude-code', capabilities: { units: 'accounts', rollover: true }, rollover: false, disabled: [], revision: 1, units: [] },
+				{ provider_key: 'codex', capabilities: { units: 'accounts', rollover: true }, rollover: true, disabled: ['pro'], revision: 1,
 					units: [{ id: 'pro', label: 'Pro', enabled: false }, { id: 'lite', label: 'Lite', enabled: true }] },
 			],
 		});
@@ -78,7 +78,7 @@ describe('ProvidersPolicyBlock', () => {
 		component = mount(ProvidersPolicyBlock, { target: host, props: { projectId: 'project' } });
 		flushSync();
 
-		await vi.waitFor(() => expect(host.textContent).toContain("Use the workspace's account order and rollover."));
+		await vi.waitFor(() => expect(host.textContent).toContain("Use the workspace's rollover."));
 		expect(host.textContent).not.toContain('Turning this on replaces');
 	});
 
@@ -88,11 +88,11 @@ describe('ProvidersPolicyBlock', () => {
 		flushSync();
 
 		await vi.waitFor(() => expect(host.textContent).toContain("Turning this on replaces this project's settings with the workspace's. Turning it off again starts from the workspace values."));
-		expect(host.textContent).not.toContain("Use the workspace's account order and rollover.");
+		expect(host.textContent).not.toContain("Use the workspace's rollover.");
 	});
 
 	it('tells the person to check the connection when an account switch cannot reach the server', async () => {
-		const provider = { provider_key: 'claude-code', capabilities: { units: 'accounts' as const, rollover: true }, rollover: true, order: null, disabled: [], revision: 1,
+		const provider = { provider_key: 'claude-code', capabilities: { units: 'accounts' as const, rollover: true }, rollover: true, disabled: [], revision: 1,
 			units: [{ id: 'account-a', label: 'Account A', enabled: true }, { id: 'account-b', label: 'Account B', enabled: true }] };
 		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const path = input.toString();
@@ -110,7 +110,7 @@ describe('ProvidersPolicyBlock', () => {
 	});
 
 	it('shows both load errors above a single Retry button', async () => {
-		const provider = { provider_key: 'claude-code', capabilities: { units: 'accounts' as const, rollover: true }, rollover: true, order: null, disabled: [], revision: 1,
+		const provider = { provider_key: 'claude-code', capabilities: { units: 'accounts' as const, rollover: true }, rollover: true, disabled: [], revision: 1,
 			units: [{ id: 'account-a', label: 'Account A', enabled: true }, { id: 'account-b', label: 'Account B', enabled: true }] };
 		let policyReads = 0;
 		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -132,7 +132,7 @@ describe('ProvidersPolicyBlock', () => {
 	});
 
 	it('keeps the error and a Retry button when the policy cannot be re-read after a failed save', async () => {
-		const provider = { provider_key: 'claude-code', capabilities: { units: 'accounts' as const, rollover: true }, rollover: true, order: null, disabled: [], revision: 1,
+		const provider = { provider_key: 'claude-code', capabilities: { units: 'accounts' as const, rollover: true }, rollover: true, disabled: [], revision: 1,
 			units: [{ id: 'account-a', label: 'Account A', enabled: true }, { id: 'account-b', label: 'Account B', enabled: true }] };
 		let policyReads = 0;
 		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -159,7 +159,7 @@ describe('ProvidersPolicyBlock', () => {
 	});
 
 	it('lets a one-account Claude provider be disabled without rollover or order controls', async () => {
-		const provider = { provider_key: 'claude-code', capabilities: { units: 'accounts', rollover: true }, rollover: true, order: ['personal'], disabled: [], revision: 1,
+		const provider = { provider_key: 'claude-code', capabilities: { units: 'accounts', rollover: true }, rollover: true, disabled: [], revision: 1,
 			units: [{ id: 'personal', label: 'Personal Max', enabled: true }] };
 		stubPolicy({ scope: 'project', use_workspace: false, override_revision: 1, providers: [provider] }, (body) => ({ ...provider, disabled: body.disabled, units: [{ id: 'personal', label: 'Personal Max', enabled: !body.disabled.includes('personal') }] }));
 		component = mount(ProvidersPolicyBlock, { target: host, props: { projectId: 'project' } });
@@ -178,7 +178,7 @@ describe('ProvidersPolicyBlock', () => {
 	});
 
 	it('keeps both account toggles usable after saving either account', async () => {
-		const provider = { provider_key: 'codex', capabilities: { units: 'accounts' as const, rollover: true }, rollover: true, order: null, disabled: [], revision: 1,
+		const provider = { provider_key: 'codex', capabilities: { units: 'accounts' as const, rollover: true }, rollover: true, disabled: [], revision: 1,
 			units: [{ id: 'account-a', label: 'Account A', enabled: true }, { id: 'account-b', label: 'Account B', enabled: true }] };
 		stubPolicy({ scope: 'workspace', overriding_projects: [], providers: [provider] }, (body) => ({
 			...provider,
@@ -223,8 +223,8 @@ describe('ProvidersPolicyBlock', () => {
 
 	const projectPolicy = {
 		scope: 'project', use_workspace: false, override_revision: 1, providers: [
-			{ provider_key: 'claude-code', capabilities: { units: 'accounts', rollover: true }, rollover: false, order: null, disabled: [], revision: 1, units: [{ id: 'personal', label: 'Personal', enabled: true }] },
-			{ provider_key: 'codex', capabilities: { units: 'accounts', rollover: true }, rollover: false, order: null, disabled: [], revision: 1, units: [] },
+			{ provider_key: 'claude-code', capabilities: { units: 'accounts', rollover: true }, rollover: false, disabled: [], revision: 1, units: [{ id: 'personal', label: 'Personal', enabled: true }] },
+			{ provider_key: 'codex', capabilities: { units: 'accounts', rollover: true }, rollover: false, disabled: [], revision: 1, units: [] },
 		],
 	};
 	function stubProjectCloudOff(initial: boolean, save: 'ok' | 'fail' = 'ok', policy: object = projectPolicy) {
@@ -330,28 +330,27 @@ describe('ProvidersPolicyBlock', () => {
 			label: { name: id, email: null, text: id, custom: null },
 			usage: { state: 'allowed', usable: true, windows, checking: false, check: null } };
 	}
-	const rollover = (units: object[], order: string[] | null = null, disabled: string[] = []) => ({ scope: 'workspace', overriding_projects: [], providers: [
-		{ provider_key: 'codex', capabilities: { units: 'accounts', rollover: true }, rollover: true, order, disabled, revision: 1, units },
+	const rollover = (units: object[], disabled: string[] = []) => ({ scope: 'workspace', overriding_projects: [], providers: [
+		{ provider_key: 'codex', capabilities: { units: 'accounts', rollover: true }, rollover: true, disabled, revision: 1, units },
 	] });
 	const rowNames = () => Array.from(host.querySelectorAll('.account-usage-row strong')).map((row) => row.textContent);
 
 	it('lists accounts in the order the server sends, not a reordering of its own', async () => {
-		stubPolicy(rollover([{ id: 'b', label: 'b', enabled: true }, { id: 'a', label: 'a', enabled: true }], ['a', 'b']), undefined, [account('a'), account('b')]);
+		stubPolicy(rollover([{ id: 'b', label: 'b', enabled: true }, { id: 'a', label: 'a', enabled: true }]), undefined, [account('a'), account('b')]);
 		component = mount(ProvidersPolicyBlock, { target: host, props: { projectId: 'project' } });
 		flushSync();
 
 		await vi.waitFor(() => expect(rowNames()).toEqual(['b', 'a']));
 	});
 
-	it('keeps a switched-off account at its saved place in the order, as the approved design shows', async () => {
-		stubPolicy(rollover([{ id: 'a', label: 'a', enabled: true }, { id: 'b', label: 'b', enabled: false }, { id: 'c', label: 'c', enabled: true }], null, ['b']),
+	it('keeps a switched-off account in server order without order controls', async () => {
+		stubPolicy(rollover([{ id: 'a', label: 'a', enabled: true }, { id: 'b', label: 'b', enabled: false }, { id: 'c', label: 'c', enabled: true }], ['b']),
 			undefined, [account('a'), account('b'), account('c')]);
 		component = mount(ProvidersPolicyBlock, { target: host, props: { projectId: 'project' } });
 		flushSync();
 
 		await vi.waitFor(() => expect(host.querySelectorAll('.account-usage-row')).toHaveLength(3));
-		const numbers = Array.from(host.querySelectorAll('.account-usage-row')).map((row) => row.querySelector('.order')?.getAttribute('aria-label') ?? null);
-		expect(numbers).toEqual(['Rollover order 1', 'Rollover order 2', 'Rollover order 3']);
+		expect(rowNames()).toEqual(['a', 'b', 'c']);
 	});
 
 	it('reads account usage the way the model picker does', async () => {

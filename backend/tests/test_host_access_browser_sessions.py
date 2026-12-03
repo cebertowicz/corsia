@@ -203,10 +203,10 @@ async def test_lease_fences_new_and_unlabelled_bound_work(synthetic_browser, mon
     entered, release = asyncio.Event(), asyncio.Event()
     original = fake.owner._close_runtime
 
-    async def paused(runtime):
+    async def paused(runtime, *, shutdown=False):
         entered.set()
         await release.wait()
-        await original(runtime)
+        await original(runtime, shutdown=shutdown)
 
     monkeypatch.setattr(fake.owner, '_close_runtime', paused)
     task = asyncio.create_task(fake.owner.terminate_lease('lease'))
@@ -229,7 +229,8 @@ async def test_shutdown_cleanup_is_concurrent(synthetic_browser, monkeypatch):
     entered, release = asyncio.Event(), asyncio.Event()
     calls = []
 
-    async def prove(runtime):
+    async def prove(runtime, *, shutdown=False):
+        assert shutdown
         calls.append(runtime)
         if len(calls) == 2:
             entered.set()

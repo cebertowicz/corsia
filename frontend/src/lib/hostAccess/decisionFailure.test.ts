@@ -11,14 +11,10 @@ const offline = () => new TypeError('Failed to fetch');
 
 describe('decisionFailure', () => {
 	it('names what changed on a 409 by decision and kind, never the server line, and reads it again', () => {
-		for (const kind of ['lease', 'fill'] as const) {
+		for (const kind of ['lease', 'fill', 'script'] as const) {
 			for (const decision of ['approve', 'reject'] as const) {
-				expect(decisionFailure(refused(409), decision, kind)).toEqual({ notice: NEW_DETAILS, refresh: true, gone: false });
+				expect(decisionFailure(refused(409), decision, kind)).toEqual({ notice: kind === 'script' ? NEW_DETAILS_SCRIPT : NEW_DETAILS, refresh: true, gone: false });
 			}
-		}
-		for (const decision of ['approve', 'reject'] as const) {
-			expect(decisionFailure(refused(409), decision, 'script'))
-				.toEqual({ notice: NEW_DETAILS_SCRIPT, refresh: true, gone: false });
 		}
 		for (const kind of ['lease', 'fill'] as const) {
 			expect(decisionFailure(refused(409), 'revoke', kind)).toEqual({ notice: APPROVAL_CHANGED, refresh: true, gone: false });

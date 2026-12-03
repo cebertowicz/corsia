@@ -184,7 +184,6 @@ def preview_input_batch(
     )
 
 
-
 def invalidate_idle_checkpoint_markers(
     db: sqlite3.Connection, thread_id: str, *, reason: IdleCheckpointReason,
 ) -> None:
@@ -220,8 +219,7 @@ def _claimable_prefix(
     if selection is None:
         return None
     epoch, model, held = selection
-    rows = _queued_epoch_prefix(
-        connection, thread_id, expected_epoch=epoch, expected_model=model)
+    rows = _queued_epoch_prefix(connection, thread_id, expected_epoch=epoch, expected_model=model)
     from infra.send_target import lifted_hold_ids
 
     rows = still_claimable(connection, thread_id, rows)
@@ -244,9 +242,11 @@ def fail_claimable_prefix(
     if prefix is None:
         return None
     from infra.queued_input_settlement import fail_queued
+    from infra.failed_child_admission import record_failed_child
 
     message_ids = fail_queued(connection, thread_id, prefix[2], error=error)
-    return FailedInputBatch(thread_id, message_ids, error)
+    return FailedInputBatch(thread_id, message_ids, error,
+                            record_failed_child(connection, thread_id, error, message_ids=message_ids))
 
 
 def _clear_taken_lifted(connection, thread_id, epoch, model, rows, lifted):

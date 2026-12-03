@@ -17,13 +17,11 @@ from infra.managed_process_store import (
     record_event_message,
     stage_thread_family_retirements,
     unsettled_family_handles,
-    unsettled_handles,
     upsert_transition,
 )
 
 if TYPE_CHECKING:
     from host_access.managed_lifecycle import (
-        LongRunningReservation,
         ThreadCloseToken,
         Transition,
     )
@@ -214,25 +212,6 @@ def apply_transition(
     return str(row["thread_id"])
 
 
-async def durable_long_running_reservations(
-) -> tuple[LongRunningReservation, ...]:
-    """Read restart-surviving rows that still consume long-running capacity."""
-    from host_access.managed_lifecycle import LongRunningReservation
-    from infra.db_async import run_in_db
-
-    rows = await run_in_db(unsettled_handles)
-    return tuple(
-        LongRunningReservation(
-            handle=str(row["handle"]),
-            thread_id=str(row["thread_id"]),
-            description=str(row["description"] or row["handle"]),
-            state=str(row["state"]),
-        )
-        for row in rows
-        if bool(row["long_running"])
-    )
-
-
 async def on_background_transition(record: ProcessRecord, kind: Transition) -> None:
     from infra.db_async import run_in_db
     if kind == 'failed':
@@ -258,9 +237,6 @@ def install() -> None:
     from host_access import processes
 
     processes.PROCESS_OWNER.configure_transition_callback(on_background_transition)
-    processes.PROCESS_OWNER.configure_long_running_capacity_callback(
-        durable_long_running_reservations
-    )
 
 
 async def prepare_thread_close(thread_ids: Sequence[str]) -> ThreadCloseToken:

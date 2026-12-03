@@ -63,7 +63,7 @@ from pathlib import Path
 from typing import Any
 
 from events import report_payload
-from events.connectors.measurement import MOVEMENT_DIGEST_EVENT
+from events.connectors.measurement import AGENT_SCOPE_PREFIX, MOVEMENT_DIGEST_EVENT
 from events.platform import PlatformDelivery
 from events.report_delivery import deliver_direct_report_sync, deliver_measurement_report_sync
 from infra.db_async import run_in_db_unless_owned
@@ -73,9 +73,6 @@ CHANGE_KINDS = ("instruction", "skill", "workflow", "model", "roster")
 
 class MalformedMovementReport(ValueError):
     """A report that does not meet the payload contract; nothing is delivered."""
-
-
-AGENT_SCOPE_PREFIX = "agent:"
 
 
 def agent_scope_thread(scope: str) -> str | None:

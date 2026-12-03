@@ -491,6 +491,52 @@ async def test_policy_exceptions_always_require_a_user_decision(
 
 
 @pytest.mark.asyncio
+async def test_saved_items_always_require_a_user_decision(
+    isolated_db,
+    tmp_path,
+    monkeypatch,
+):
+    from host_access import supervisor
+    from infra import key_store
+    from infra.settings import save_agent_defaults
+
+    monkeypatch.setattr("infra.config.STATE_ROOT", tmp_path)
+    key_store.add_entry("deploy-token", "Deploy token", "", added_by_thread_id=None, added_by_name=None)
+    key_store.set_value("deploy-token", "Fake-deploy-value-0123456789")  # gitleaks:allow - a test fixture
+    _seed_session(isolated_db, "root")
+    save_agent_defaults({"host_access_auto_approve": True})
+    captured = {}
+
+    async def review(_target, payload, *, auto_approve=False):
+        captured["auto_approve"] = auto_approve
+        captured["saved_items"] = payload.get("saved_items")
+        return _application_review()
+
+    _configure_review_fakes(monkeypatch, supervisor)
+    monkeypatch.setattr(supervisor, "_invoke_application_review", review)
+    monkeypatch.setattr(
+        supervisor,
+        "_close_user_model_browsers",
+        lambda _user_id: asyncio.sleep(0),
+    )
+
+    lease = await supervisor.request_reviewed_lease(
+        "root",
+        purpose="Deploy the site",
+        plan=["Run the deploy with the deploy token"],
+        duration_seconds=60,
+        saved_items=["deploy-token"],
+    )
+
+    assert captured == {
+        "auto_approve": False,
+        "saved_items": [{"name": "deploy-token", "label": "Deploy token"}],
+    }
+    assert lease["state"] == "awaiting_user"
+    assert lease["application_review_result"]["approval_mode"] == "manual"
+
+
+@pytest.mark.asyncio
 async def test_external_agent_exception_always_requires_a_user_decision(
     isolated_db,
     tmp_path,

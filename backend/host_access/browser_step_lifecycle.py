@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import logging
 from dataclasses import dataclass, field, replace
 from typing import Literal, Mapping
@@ -10,13 +9,14 @@ from typing import Literal, Mapping
 from host_access import browser_login_capture, browser_pane_state
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_steps import DONE_STATES, BrowserStep, PasswordStep, PersonStep, open_steps
-from infra.database import get_db
+from host_access.browser_step_plan import plan_write as _plan_write, step_row_state as _step_row_state
+from host_access.browser_step_plan import write_interruption_wake as _write_interruption_wake
 from infra.product_events import emit_product_event
 
 log = logging.getLogger(__name__)
 REPROBE_AFTER_INPUT = 0.5
 REPROBE_EVERY = 2.0
-# Why a step's row closes when its browser session ends first; the agent's wake carries it.
+# Why a step's row closes when the agent closes its browser first; the agent's wake carries it.
 SESSION_ENDED_REASON = "The shared browser closed before this task was finished."
 Kind = Literal["password", "person"]
 
@@ -39,6 +39,8 @@ class Event:
     result: PasswordProbe | None = None
     session: str | None = None
     instruction: str = ""
+    agent_close: bool = False
+    shutdown: bool = False
 
 
 @dataclass(frozen=True)
@@ -79,11 +81,12 @@ def _session_changed(state: StepState, event: Event) -> bool:
 
 
 def decide(state: StepState, event: Event) -> Decision:
-    """R1-R14 in precedence order, plus one rule on every path: an event whose result shows no visible
-    password field names that visit in `forget_done`, so a field that shows again is asked about again.
-    No writes, clock, task scheduling or plan reads."""
+    """R1-R14 in precedence order, plus one rule on every path: an event whose result shows no password field
+    names that visit in `forget_done`, so a field that shows again is asked about again. Every rule here reads the
+    probe's shown fields (browser_shown), never its box-visible ones: a field the person can't see opens no step
+    and ends one. No writes, clock, task scheduling or plan reads."""
     decision = _decide_rules(state, event)
-    if (result := event.result) is not None and not result.visible_nodes:
+    if (result := event.result) is not None and not result.shown_nodes:
         decision = replace(decision, forget_done=result.visit)
     return decision
 
@@ -91,13 +94,14 @@ def decide(state: StepState, event: Event) -> Decision:
 def _decide_rules(state: StepState, event: Event) -> Decision:
     step, result = state.open, event.result
     if event.name == "session_ended":  # R1: no page observation can prove completion across sessions.
-        return Decision(("R1",), end="unsettled" if step else None, clear_answers=True)
+        return Decision(("R1",), end=("unsettled" if event.agent_close else "interrupted") if step else None,
+                        clear_answers=True)
     if event.name in {"pane_probe_available", "pane_probe_gone"}:
         return Decision(monitor=event.name == "pane_probe_available")
     if _session_changed(state, event):  # R2 also clears answers when the prior session had no open step.
         following = _decide_rules(StepState(session=event.session), event)
         return replace(following, rules=("R2",) + following.rules,
-                       end="unsettled" if step else None, clear_answers=True)
+                       end="interrupted" if step else None, clear_answers=True)
     end, rule = None, None
     if step is not None:
         if state.row_state is not None:
@@ -105,7 +109,7 @@ def _decide_rules(state: StepState, event: Event) -> Decision:
         elif result is not None and result.target == step.target:
             if result.visit != step.visit:
                 end, rule = "settle", "R5"
-            elif isinstance(step, PasswordStep) and not result.visible_nodes and event.name != "declare":
+            elif isinstance(step, PasswordStep) and not result.shown_nodes and event.name != "declare":
                 end, rule = "settle", "R6"
         if end is not None:
             assert rule is not None
@@ -125,17 +129,17 @@ def _decide_rules(state: StepState, event: Event) -> Decision:
             return Decision(("R12",))
         grown = None
         if (isinstance(step, PasswordStep) and result is not None and result.target == step.target
-                and not result.visible_nodes <= step.nodes):
-            grown = step.nodes | result.visible_nodes
+                and not result.shown_nodes <= step.nodes):
+            grown = step.nodes | result.shown_nodes
         return Decision(("R13", "R7") if event.name == "declare" else ("R7",),
                         refusal="password" if isinstance(step, PasswordStep) else "person", step_nodes=grown)
     if result is None:
         return Decision()
-    if result.visible_nodes:
+    if result.shown_nodes:
         answer = state.answers.get(("password", result.visit), Answer(0))
         if answer.declined:
             return Decision(("R8",), refusal="password_declined")
-        if not result.visible_nodes <= answer.nodes:
+        if not result.shown_nodes <= answer.nodes:
             # Listing tabs reads only each tab's title and address, so it is refused like any command here
             # but asks the person for nothing: an agent leaving a page it shouldn't be on gets no task for it.
             if event.name == "list_tabs":
@@ -190,6 +194,8 @@ async def step_event(thread_id: str, event: Event, *,
             step.ended(thread_id)
             if decision.end == "unsettled":
                 await _close_unfinished(step)
+            elif decision.end == "interrupted":
+                await _wake_interrupted(thread_id, step, shutdown=event.shutdown)
             if decision.answer is not None:
                 _answers.setdefault(thread_id, {})[(_kind(step), step.visit)] = decision.answer
             if decision.end == "declined":
@@ -204,7 +210,7 @@ async def step_event(thread_id: str, event: Event, *,
             if decision.open_kind == "password":
                 opened: BrowserStep = PasswordStep(result.visit, result.host, result.target,
                                                   session=event.session, occurrence=decision.occurrence,
-                                                  nodes=result.visible_nodes, page=page)
+                                                  nodes=result.shown_nodes, page=page)
             else:
                 opened = PersonStep(result.visit, result.host, result.target, instruction=event.instruction,
                                     session=event.session, occurrence=decision.occurrence, page=page)
@@ -216,7 +222,7 @@ async def step_event(thread_id: str, event: Event, *,
                 _stop_reprobe(current)
             elif decision.monitor is True and (current.reprobe is None or current.reprobe.done()):
                 _start_reprobe(thread_id, current)
-            if isinstance(current, PasswordStep) and decision.refusal == "password" and result is not None and result.visible_nodes:
+            if isinstance(current, PasswordStep) and decision.refusal == "password" and result is not None and result.shown_nodes:
                 current.shown(thread_id)
         if event.name == "session_ended":
             _sessions.pop(thread_id, None)
@@ -317,32 +323,21 @@ async def _reprobe(thread_id: str, step: BrowserStep) -> bool:
 async def _open_step(thread_id: str, step: BrowserStep) -> None:
     """One receipt per kind, visit and occurrence; publish state only after the write succeeds."""
     base = f"{step.event_prefix}:{step.visit}"
-    node_id = await asyncio.to_thread(
-        _plan_write, "open_user_step", thread_id,
-        key=base if step.occurrence == 1 else f"{base}:{step.occurrence}",
-        title=step.title(), description=step.description(), provenance=step.provenance,
-    )
+    node_id = await asyncio.to_thread(_plan_write, "reuse_open_user_step", thread_id,
+                                      provenance=step.provenance, title=step.title(),
+                                      description=step.description())
+    if node_id is None:
+        node_id = await asyncio.to_thread(
+            _plan_write, "open_user_step", thread_id,
+            key=base if step.occurrence == 1 else f"{base}:{step.occurrence}",
+            title=step.title(), description=step.description(), provenance=step.provenance,
+        )
     if not isinstance(node_id, str) or not node_id:
         raise RuntimeError("browser step row creation returned no node")
     step.node_id = node_id
     _steps[thread_id] = step
     _start_reprobe(thread_id, step)
     await _emit(f"{step.event_prefix}_opened", thread_id)
-
-
-def _step_row_state(node_id: str | None) -> str | None:
-    """The row's ended state, or None while it is still open."""
-    if node_id is None:
-        raise RuntimeError("browser step has no plan row")
-    public = importlib.import_module("plans.public")
-    db = get_db()
-    try:
-        node = public.node_row(db, node_id)
-    finally:
-        db.close()
-    if node["state"] in public.TERMINAL_STATES:
-        return str(node["state"])
-    return "archived" if node["archived_at"] is not None else None
 
 
 async def _settle_step(thread_id: str, step: BrowserStep) -> None:
@@ -367,14 +362,13 @@ async def _close_unfinished(step: BrowserStep) -> None:
         log.warning("browser step %s stays open after its session ended", step.node_id, exc_info=True)
 
 
-def _plan_write(operation: str, *args: object, **kwargs: object) -> str | None:
-    """Use plans.public in a dedicated off-loop connection."""
-    public = importlib.import_module("plans.public")
-    db = get_db()
+async def _wake_interrupted(thread_id: str, step: BrowserStep, *, shutdown: bool) -> None:
+    if step.node_id is None:
+        return
     try:
-        return getattr(public, operation)(db, *args, **kwargs)
-    finally:
-        db.close()
+        await asyncio.to_thread(_write_interruption_wake, thread_id, step.node_id, step.session, shutdown=shutdown)
+    except Exception:
+        log.warning("browser step %s interruption wake failed", step.node_id, exc_info=True)
 
 
 async def _emit(action: str, thread_id: str) -> None:

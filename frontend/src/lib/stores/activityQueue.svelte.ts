@@ -23,6 +23,8 @@ const RELOAD_EVENTS = [
 	'artifacts_changed',
 	'doc_comment_changed',
 	'chat_comments_changed',
+	// A fill approval is raised, answered or ended (the nudge the chat's approval chip also reads).
+	'host_access_changed',
 	'connected',
 ] as const;
 

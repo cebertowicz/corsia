@@ -146,6 +146,9 @@ def test_mcp_profile_denies_lexical_and_resolved_state_roots(monkeypatch, tmp_pa
     assert f'(deny file-write* (subpath "{application_cache_root()}"))' in profile
     assert '(deny process-info*)' in profile
     assert '(allow signal (target same-sandbox))' in profile
+    # The MCP app shares the agent shell's process-inspection block, so it
+    # cannot read the argv or environment of another process either.
+    assert '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))' in profile
 
 
 def test_mcp_profile_denies_the_cache_parent_but_allows_own_cache(monkeypatch, tmp_path):

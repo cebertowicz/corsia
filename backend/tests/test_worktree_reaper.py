@@ -32,7 +32,7 @@ from infra import (
 import infra.worktree_reaper_pr as worktree_reaper_pr
 from infra.project_repo_policy import RepoPolicy
 from infra.bulletins import PUBLIC_REPOSITORY
-from infra.worktree_reaper import RepoReport, RunBudget, emit_report, reap
+from infra.worktree_reaper import RepoReport, emit_report, reap
 from infra.worktree_reaper_probe import (
     WORKTREE_REMOVE_TIMEOUT_SECONDS,
     ProcessProbe,
@@ -267,7 +267,7 @@ def test_a_generated_build_tree_does_not_block_removal(repo, tree, inside):
     """A build's output is neither somebody's work nor a reason to keep a worktree.
 
     Salvage used to copy gigabytes of it to the salvage folder before deleting
-    the tree, which is where one nightly's budget went.
+    the tree, which is what used to fill a whole nightly run.
     """
     _as_corsia(repo)
     _exclude(repo, f"{tree}/")
@@ -1023,32 +1023,52 @@ def test_an_orphan_cut_off_mid_delete_is_finished_on_its_record(repo, monkeypatc
     assert second.quarantine_removed == 1 and _quarantine(repo) == []
 
 
-def test_the_budget_is_spent_on_removals_before_salvage_copies(repo, monkeypatch):
-    """One nightly that runs out of budget reclaims the cheap disk on the way.
+def test_clean_removals_run_before_the_salvage_copies(repo, monkeypatch):
+    """One nightly reclaims the cheap disk first and copies the expensive ones last.
 
     The walk is the same idle order as always; only a candidate whose work has to
     be copied out waits, and every removal still rechecks under the repo lock, so
-    the wait costs no safety.
+    the wait costs no safety. Nothing is deferred to a later run.
     """
     monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
+    removed_in_order: list[str] = []
+    real_remove = worktree_reaper.remove_worktree
+
+    def recording(repo_arg: Path, worktree: Path, name: str, clear) -> str:
+        removed_in_order.append(name)
+        return real_remove(repo_arg, worktree, name, clear)
+
+    monkeypatch.setattr(worktree_reaper, "remove_worktree", recording)
     keep = _add(repo, "keepable")
     (keep / "notes").write_text("keep")
     _age_all(repo, keep, 9 * DAY)  # the oldest candidate, and the expensive one
     cheap = _add(repo, "cheaper")
     _age(repo, cheap, 8 * DAY)
 
-    report = reap(_policy(repo), mode="idle", probe=FakeProbe(),
-                  budget=RunBudget(removals_left=1))
+    report = reap(_policy(repo), mode="idle", probe=FakeProbe())
 
-    assert report.removed == 1 and not cheap.exists()
-    assert keep.is_dir() and _reasons(report) == {"keepable": "cap_reached"}
-
-    second = _run(repo)
-
-    assert second.removed == 1 and not keep.exists()
+    assert report.removed == 2 and not cheap.exists() and not keep.exists()
+    assert removed_in_order == ["cheaper", "keepable"]
+    assert [item.name for item in report.salvaged] == ["keepable"]
 
 
-def test_the_sweep_runs_after_clean_removals_and_stops_with_the_budget(repo):
+def test_one_idle_run_clears_every_eligible_worktree_in_the_repo(repo):
+    """A run stops for no reason of its own: every eligible worktree goes in it.
+
+    A pass that left folders for a later night was a limit no one had approved,
+    so nothing here bounds the count, the elapsed time or one repository's share.
+    """
+    trees = [_add(repo, f"aged{index:03d}") for index in range(101)]
+    for tree in trees:
+        _age(repo, tree, 8 * DAY)
+
+    report = _run(repo)
+
+    assert report.removed == 101 and report.skips == []
+    assert not any(tree.exists() for tree in trees)
+
+
+def test_the_sweep_runs_after_clean_removals_and_finishes_every_entry(repo):
     entries = []
     for name in ("q1", "q2", "q3"):
         entries.append(_entry(repo, name))
@@ -1056,12 +1076,11 @@ def test_the_sweep_runs_after_clean_removals_and_stops_with_the_budget(repo):
     clean = _add(repo, "clean")
     _age(repo, clean, 8 * DAY)
 
-    report = reap(_policy(repo), mode="idle", probe=FakeProbe(),
-                  budget=RunBudget(removals_left=2))
+    report = reap(_policy(repo), mode="idle", probe=FakeProbe())
 
     assert report.removed == 1 and not clean.exists()
-    assert report.quarantine_removed == 1 and len(report.quarantine_entries) == 2
-    assert all(_record(entry).is_file() for entry in entries if entry.exists())
+    assert report.quarantine_removed == 3 and _quarantine(repo) == []
+    assert not any(_record(entry).is_file() for entry in entries)
 
 
 def test_file_written_after_the_precheck_moves_the_worktree_back(repo, monkeypatch):
@@ -1225,8 +1244,10 @@ async def test_nightly_reaper_failure_leaves_retention_status_ok(run_db, monkeyp
         raise RuntimeError("reaper exploded")
 
     monkeypatch.setattr(worktree_reaper, "reap_all_idle", _broken)
+    monkeypatch.setattr(nightly, "_REAPER_TASK", None)
 
     await nightly._run_job_safely()
+    await nightly._REAPER_TASK
 
     assert calls == ["retention", "reaper"]
     with sqlite3.connect(run_db) as db:
@@ -1389,8 +1410,10 @@ async def test_nightly_pass_failure_still_emits_the_metric(run_db, monkeypatch, 
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(worktree_reaper, "list_registered_repo_policies", _policies_unreadable)
+    monkeypatch.setattr(nightly, "_REAPER_TASK", None)
 
     await nightly._run_job_safely()
+    await nightly._REAPER_TASK
 
     assert len(isolated) == 1
     event = isolated[0]

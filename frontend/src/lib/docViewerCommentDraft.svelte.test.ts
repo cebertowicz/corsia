@@ -9,9 +9,12 @@ import { awaitsFirstMark } from './docCanvasComments';
 import type { DocComment } from '$lib/stores/docComments';
 import { RequestRefused } from '$lib/api/docs';
 import { toasts } from '$lib/stores/toast';
-import { documentDraftKey, keptCommentDrafts } from '$lib/stores/keptCommentDrafts.svelte';
+import { documentDraftKey, keptCommentDrafts, replyDraftKey } from '$lib/stores/keptCommentDrafts.svelte';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
-import { createViewerCommentDraft } from './docViewerCommentDraft.svelte';
+import { unsentComments } from '$lib/stores/unsentComments.svelte';
+import { createMentionSelection } from '$lib/components/comments/mentionSelection';
+import { placeOf } from '$lib/keptPlace';
+import { createViewerCommentDraft, UNPLACED } from './docViewerCommentDraft.svelte';
 
 vi.mock('$lib/stores/docComments', async (original) => ({
 	...await original<typeof import('$lib/stores/docComments')>(),
@@ -42,21 +45,22 @@ type Row = Pick<DocComment, 'placement' | 'orphaned'> | undefined;
 const targetOf = (path: string): DocViewerTarget => ({ instanceId: 'tab', path, name: path, projectId: 'p', threadId: null, artifactId: null });
 const keyOf = (path: string) => documentDraftKey(targetOf(path));
 
-function setup(inWidget: boolean, label?: string) {
+function setup(inWidget: boolean, label?: string, shown = 'alpha beta') {
 	let scope = $state('one'), live = $state.raw(session()), open = $state(false), drawn = $state(false);
-	let row = $state<Row>({ placement: 'placing' }), draft = $state.raw<CommentDraft | null>(null);
+	let row = $state<Row>({ placement: 'placing' }), draft = $state.raw<CommentDraft | null>(null), ready = $state(false);
 	const stop = commentDraft.subscribe((value) => { draft = value; });
 	let controller!: ReturnType<typeof createViewerCommentDraft>;
 	const teardown = $effect.root(() => {
 		controller = createViewerCommentDraft({
-			scope: () => commentDraftScope(targetOf(scope)), target: () => targetOf(scope), draft: () => draft, session: () => live, generation: () => 0, text: () => 'alpha beta',
-			isOpen: () => open, ensureArtifactId: async () => 'a', onStart: () => { open = true; },
+			scope: () => commentDraftScope(targetOf(scope)), target: () => targetOf(scope), draft: () => draft, session: () => live, generation: () => 0, text: () => shown,
+			isOpen: () => open, ensureArtifactId: async () => 'a', ready: () => ready, offerFor: (from, to) => ({ from, to, text: shown.slice(from, to), top: 0, left: 0 }), onStart: () => { open = true; },
 			onClose: () => { open = false; }, awaitsMark: () => awaitsFirstMark(row as DocComment | undefined, drawn),
 		});
 	});
 	flushSync();
 	return {
 		controller,
+		isOpen: () => open,
 		async post() {
 			controller.select({ from: 0, to: 5, text: 'alpha', top: 0, left: 0, label, inWidget });
 			controller.start(); flushSync();
@@ -64,8 +68,9 @@ function setup(inWidget: boolean, label?: string) {
 			// The viewer closes the sheet and drops the draft once the comment is posted.
 			open = false; commentDraft.set(null); flushSync();
 		},
-		set(next: { scope?: string; drawn?: boolean; row?: Row; replaceSession?: boolean }) {
+		set(next: { scope?: string; drawn?: boolean; row?: Row; replaceSession?: boolean; ready?: boolean }) {
 			if (next.scope !== undefined) { scope = next.scope; live = session(); }
+			if (next.ready !== undefined) ready = next.ready;
 			if (next.replaceSession) live = session();
 			if (next.drawn !== undefined) drawn = next.drawn;
 			if ('row' in next) row = next.row;
@@ -79,6 +84,20 @@ function setup(inWidget: boolean, label?: string) {
 
 let current: ReturnType<typeof setup> | undefined;
 afterEach(() => { current?.stop(); current = undefined; discardCommentDraft(); keptCommentDrafts.reset(); });
+
+it('posts a non-live first press without the kept sides the server would refuse', async () => {
+	current = setup(false, undefined, 'alpha beta');
+	current.controller.select({ from: 0, to: 5, text: 'alpha', top: 0, left: 0 });
+	current.controller.start();
+	commentDraft.update(draft => draft && { ...draft, selection: undefined }); flushSync();
+	// The server would reject stale kept sides; without them it uses the existing first-press path.
+	vi.mocked(addComment).mockImplementationOnce(async (...args) => {
+		if (args.length > 12) throw new Error('409 passage_gone');
+		return 'posted';
+	});
+	expect(await current.controller.submit('body')).toBe('posted');
+	expect(vi.mocked(addComment).mock.calls.at(-1)).toHaveLength(12);
+});
 
 describe('a posted widget comment keeps its pending mark', () => {
 	it('until its placed mark is drawn', async () => {
@@ -202,9 +221,22 @@ describe('a comment refused because the document no longer takes comments', () =
 	});
 });
 
+it.each([false, true])('carries an unsubmitted draft to another selection (new viewer: %s)', (newViewer) => {
+	current = setup(false);
+	current.controller.select({ from: 0, to: 5, text: 'alpha', top: 0, left: 0 });
+	current.controller.start(); flushSync();
+	current.controller.setBody('Unfinished'); flushSync();
+	if (newViewer) { current.stop(); commentDraft.set(null); current = setup(false); }
+	else current.escape();
+	current.controller.select({ from: 6, to: 10, text: 'beta', top: 0, left: 0 });
+	current.controller.start(); flushSync();
+	expect(current.controller.draft?.body).toBe('Unfinished');
+	expect(current.controller.draft?.key).toBe(keyOf('one'));
+});
+
 describe('a post that lands or fails after its composer closed and another opened', () => {
 	// Press Comment, Escape, select again and type more, then the first post ends.
-	const begin = async (outcome: 'lands' | 'fails', edit = true) => {
+	const begin = async (outcome: 'lands' | 'fails', edit = true, samePassage = false) => {
 		current = setup(false);
 		// The prose path posts under the draft's own id (the live path's capture is mocked to one fixed id).
 		const prose = () => commentDraft.update(draft => draft && { ...draft, selection: undefined });
@@ -218,18 +250,22 @@ describe('a post that lands or fails after its composer closed and another opene
 		const first = current.controller.submit('Too terse');
 		await Promise.resolve();
 		current.escape();
-		current.controller.select({ from: 6, to: 10, text: 'beta', top: 0, left: 0 });
+		current.controller.select(samePassage
+			? { from: 0, to: 5, text: 'alpha', top: 0, left: 0 }
+			: { from: 6, to: 10, text: 'beta', top: 0, left: 0 });
 		current.controller.start(); prose(); flushSync();
+		expect(current.controller.draft?.body).toBe('');
+		expect(current.controller.draft?.key).not.toBe(keyOf('one'));
 		if (edit) { current.controller.setBody('Too terse: say who reads it'); flushSync(); }
 		end();
 		return first;
 	};
 
-	it('lands: the newer text stays, with a fresh id for its own post, and nothing is stored twice', async () => {
+	it('lands: the new draft starts blank and its typed text stays under its own id', async () => {
 		expect(await begin('lands')).toBeNull();
 		expect(addComment).toHaveBeenCalledTimes(1);
 		expect(current!.controller.draft?.body).toBe('Too terse: say who reads it');
-		const kept = keptCommentDrafts.get(keyOf('one'));
+		const kept = keptCommentDrafts.get(current!.controller.draft!.key!);
 		expect(kept?.body).toBe('Too terse: say who reads it');
 		expect(kept?.clientId).toBeUndefined();
 		const firstId = vi.mocked(addComment).mock.calls[0][7];
@@ -239,18 +275,15 @@ describe('a post that lands or fails after its composer closed and another opene
 		expect(vi.mocked(addComment).mock.calls[1][11]).toBe(false);
 	});
 
-	it('lands unedited: the reopened composer is that draft and closes on the stored comment, so nothing is stored twice', async () => {
-		const first = await begin('lands', false);
+	it.each([false, true])('lands unedited: the new blank composer stays open (same passage: %s)', async (samePassage) => {
+		const first = await begin('lands', false, samePassage);
 		expect(addComment).toHaveBeenCalledTimes(1);
 		expect(keptCommentDrafts.get(keyOf('one'))).toBeUndefined();
-		// The press hands the stored id back while the reopened, unedited composer is the one open (the edited case above
-		// gets null and stays open). That id is what the viewer closes the open composer on (DocViewer submitComment); the
-		// close itself is the viewer's, so this unit test stops at the id.
-		expect(current!.controller.draft?.body).toBe('Too terse');
-		expect(first).toBe('posted');
+		expect(current!.controller.draft?.body).toBe('');
+		expect(first).toBeNull();
 	});
 
-	it('lands after its viewer closed: the composer reopened in a new viewer posts unedited under the same id, so the server answers with the stored comment', async () => {
+	it('lands after its viewer closed: a new viewer opens a blank draft that remains open', async () => {
 		current = setup(false);
 		const prose = () => commentDraft.update(draft => draft && { ...draft, selection: undefined });
 		current.controller.select({ from: 0, to: 5, text: 'alpha', top: 0, left: 0 });
@@ -266,15 +299,14 @@ describe('a post that lands or fails after its composer closed and another opene
 		current = setup(false);
 		current.controller.select({ from: 6, to: 10, text: 'beta', top: 0, left: 0 });
 		current.controller.start(); prose(); flushSync();
-		expect(current.controller.draft?.body).toBe('Too terse');
+		expect(current.controller.draft?.body).toBe('');
+		expect(current.controller.draft?.key).not.toBe(keyOf('one'));
 		end(); await first;
-		expect(await current.controller.submit('Too terse')).toBe('posted');
-		const [earlier, again] = vi.mocked(addComment).mock.calls;
-		expect(again[7]).toBe(earlier[7]);
-		expect(again[11]).toBe(true);
+		expect(current.controller.draft?.body).toBe('');
+		expect(addComment).toHaveBeenCalledTimes(1);
 	});
 
-	it('lands after its viewer closed, and the reopened press fails: the next press reuses the same id, so the server holds one comment', async () => {
+	it('fails after its viewer closed: recovery retries the original id and stores one comment', async () => {
 		// The server stores one comment per client id, as its dedupe does.
 		const stored = new Map<string, string>();
 		const store = (clientId: string) => { if (!stored.has(clientId)) stored.set(clientId, `c${stored.size + 1}`); return stored.get(clientId)!; };
@@ -286,21 +318,24 @@ describe('a post that lands or fails after its composer closed and another opene
 		vi.mocked(addComment).mockClear();
 		let end!: () => void;
 		const held = new Promise<void>(resolve => { end = resolve; });
-		vi.mocked(addComment).mockImplementationOnce(async (...args) => { await held; return store(args[7] as string); });
+		vi.mocked(addComment).mockImplementationOnce(async (...args) => { await held; store(args[7] as string); throw new Error('400 boom'); });
 		const first = current.controller.submit('Too terse');
 		await Promise.resolve();
 		current.stop();
 		current = setup(false);
 		current.controller.select({ from: 6, to: 10, text: 'beta', top: 0, left: 0 });
 		current.controller.start(); prose(); flushSync();
-		end(); await first;
-		vi.mocked(addComment).mockRejectedValueOnce(new Error('500 boom'));
-		await expect(current.controller.submit('Too terse')).rejects.toThrow('500');
+		expect(current.controller.draft?.body).toBe('');
+		end(); await expect(first).rejects.toThrow('400');
+		current.escape(); commentDraft.set(null); current.set({ ready: true });
+		expect(current.controller.draft?.body).toBe('Too terse');
+		// This fixture's live capture mock returns a fixed id; keep the retry on the prose path used by the first press.
+		prose(); flushSync();
 		vi.mocked(addComment).mockImplementationOnce(async (...args) => store(args[7] as string));
 		expect(await current.controller.submit('Too terse')).toBe('c1');
-		const [earlier, failed, again] = vi.mocked(addComment).mock.calls;
-		expect(failed[7]).toBe(earlier[7]);
+		const [earlier, again] = vi.mocked(addComment).mock.calls;
 		expect(again[7]).toBe(earlier[7]);
+		expect(again).toHaveLength(12);
 		expect(stored.size).toBe(1);
 		expect(keptCommentDrafts.get(keyOf('one'))).toBeUndefined();
 	});
@@ -325,25 +360,31 @@ describe('a post that lands or fails after its composer closed and another opene
 		expect(kept.mentionSelection.occurrences(kept.body).map((item) => item.agent_id)).toEqual(['agent-ada']);
 	});
 
-	it('fails: what the field holds now is kept with the reason, not the text that was sent', async () => {
+	it('fails: the submitted draft keeps its own text and reason for recovery', async () => {
 		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 		await expect(begin('fails')).rejects.toThrow('500');
-		expect(keptCommentDrafts.get(keyOf('one'))).toMatchObject({ body: 'Too terse: say who reads it' });
+		expect(keptCommentDrafts.get(keyOf('one'))).toMatchObject({ body: 'Too terse' });
 		expect(keptCommentDrafts.get(keyOf('one'))?.error).toBeTruthy();
 		expect(current!.controller.draft?.body).toBe('Too terse: say who reads it');
+		current!.escape(); commentDraft.set(null); current!.set({ ready: true });
+		expect(current!.controller.draft).toMatchObject({ body: 'Too terse', error: expect.any(String) });
 		log.mockRestore();
 	});
 });
 
+/** A passage that cannot be told apart: another copy of `alpha` has the same text after it, so the draft keeps no place. */
+const REPEATED = 'alpha, and the words that come after it. alpha, and the words that come after it.';
+
+// A draft with no place does not go on its own, so a failure that passes is told as before.
 describe('a failed post says why in one place, decided as it fails', () => {
 	const REASON = 'Couldn’t post the comment. Your draft is kept. Try again.';
 	const show = vi.spyOn(toasts, 'show');
 	let drop = () => {};
 	/** The composer's root, mounted on screen for this document's draft (CommentComposer `use:showsDraft`). */
-	const composerOnScreen = () => {
+	const composerOnScreen = (key = keyOf('one')) => {
 		const node = document.createElement('div');
 		node.getBoundingClientRect = () => new DOMRect(20, 100, 300, 160);
-		drop = keptCommentDrafts.shown(keyOf('one'), node);
+		drop = keptCommentDrafts.shown(key, node);
 	};
 	const open = () => {
 		current!.controller.select({ from: 0, to: 5, text: 'alpha', top: 0, left: 0 });
@@ -356,7 +397,7 @@ describe('a failed post says why in one place, decided as it fails', () => {
 		return () => end();
 	};
 	let log: ReturnType<typeof vi.spyOn>;
-	beforeEach(() => { show.mockReset(); show.mockImplementation(() => 'toast'); log = vi.spyOn(console, 'error').mockImplementation(() => {}); current = setup(false); });
+	beforeEach(() => { show.mockReset(); show.mockImplementation(() => 'toast'); log = vi.spyOn(console, 'error').mockImplementation(() => {}); current = setup(false, undefined, REPEATED); });
 	afterEach(() => { drop(); drop = () => {}; log.mockRestore(); show.mockReset(); });
 
 	it('in the open composer, with no toast, while the composer is on screen', async () => {
@@ -407,20 +448,20 @@ describe('a failed post says why in one place, decided as it fails', () => {
 		}
 	});
 
-	it('in the composer opened again from the kept draft while it posted, when that one is on screen', async () => {
+	it('notifies once when another draft is on screen, without putting the failure in its box', async () => {
 		open(); composerOnScreen();
 		current!.controller.setBody('Too terse'); flushSync();
 		const end = held();
 		const posting = current!.controller.submit('Too terse');
 		await Promise.resolve();
 		current!.escape(); drop();
-		current!.controller.select({ from: 6, to: 10, text: 'beta', top: 0, left: 0 });
+		current!.controller.select({ from: 7, to: 10, text: REPEATED.slice(7, 10), top: 0, left: 0 });
 		current!.controller.start(); commentDraft.update(draft => draft && { ...draft, selection: undefined }); flushSync();
-		composerOnScreen();
+		composerOnScreen(current!.controller.draft!.key!);
 		end();
 		await expect(posting).rejects.toThrow('500');
-		expect(show).not.toHaveBeenCalled();
-		expect(current!.controller.draft).toMatchObject({ body: 'Too terse', error: REASON });
+		expect(show).toHaveBeenCalledExactlyOnceWith(REASON, 'error');
+		expect(current!.controller.draft).toMatchObject({ body: '', error: undefined });
 	});
 
 	/** The press goes out, its composer closes, and `next` is the composer open on the page when the post fails. */
@@ -450,6 +491,180 @@ describe('a failed post says why in one place, decided as it fails', () => {
 		expect(show).toHaveBeenCalledExactlyOnceWith(REASON, 'error');
 		expect(get(commentDraft)?.error).toBeUndefined();
 		expect(keptCommentDrafts.get(keyOf('one'))?.error).toBe(REASON);
+	});
+});
+
+it('resumes pressed replies for the opened document, leaving unpressed replies alone', () => {
+	const pressed = replyDraftKey(keyOf('one'), 'root'), typed = replyDraftKey(keyOf('one'), 'other');
+	const tags = createMentionSelection('reply');
+	keptCommentDrafts.keepReply(pressed, 'reply', tags);
+	keptCommentDrafts.claim(pressed, 'reply', tags, undefined, { artifactId: 'a', threadId: null });
+	keptCommentDrafts.keepReply(typed, 'reply', tags);
+	const open = vi.spyOn(unsentComments, 'open').mockImplementation(() => {});
+	current = setup(false); current.set({ ready: true });
+	expect(open).toHaveBeenCalledWith(pressed);
+	expect(open).not.toHaveBeenCalledWith(typed);
+	expect(keptCommentDrafts.get(typed)?.body).toBe('reply');
+	open.mockRestore();
+});
+
+it('does not reopen a deliberately closed unsent draft when an earlier post succeeds', async () => {
+	current = setup(false); current.set({ ready: true });
+	const prose = () => commentDraft.update(draft => draft && { ...draft, selection: undefined });
+	current.controller.select({ from: 0, to: 5, text: 'alpha', top: 0, left: 0 });
+	current.controller.start(); prose(); flushSync();
+	current.controller.setBody('First'); flushSync();
+	let end!: () => void;
+	const held = new Promise<void>(resolve => { end = resolve; });
+	vi.mocked(addComment).mockImplementationOnce(async () => { await held; return 'posted'; });
+	const first = current.controller.submit('First'); await Promise.resolve();
+	current.controller.select({ from: 6, to: 10, text: 'beta', top: 0, left: 0 });
+	current.controller.start(); prose(); flushSync();
+	current.controller.setBody('Second'); flushSync();
+	const secondKey = current.controller.draft!.key!;
+	current.escape(); flushSync();
+	end(); await first; flushSync();
+	commentDraft.set(null); flushSync();
+	current.controller.restore(true); flushSync();
+	expect(current.isOpen()).toBe(false);
+	expect(current.controller.draft).toBeNull();
+	expect(keptCommentDrafts.get(secondKey)?.body).toBe('Second');
+});
+
+it('restores the refused first draft after the second draft posts', async () => {
+	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+	try {
+		current = setup(false); current.set({ ready: true });
+		const prose = () => commentDraft.update(draft => draft && { ...draft, selection: undefined });
+		current.controller.select({ from: 0, to: 5, text: 'alpha', top: 0, left: 0 });
+		current.controller.start(); prose(); flushSync();
+		current.controller.setBody('First'); flushSync();
+		let end!: () => void;
+		const held = new Promise<void>(resolve => { end = resolve; });
+		vi.mocked(addComment).mockImplementationOnce(async () => { await held; throw new Error('400 refusal'); });
+		const first = current.controller.submit('First'); await Promise.resolve();
+		current.controller.select({ from: 6, to: 10, text: 'beta', top: 0, left: 0 });
+		current.controller.start(); prose(); flushSync();
+		current.controller.setBody('Second'); flushSync();
+		end(); await expect(first).rejects.toThrow('400');
+		expect(current.controller.draft?.body).toBe('Second');
+		expect(await current.controller.submit('Second')).toBe('posted');
+		current.escape(); commentDraft.set(null); flushSync();
+		current.controller.restore(true); flushSync();
+		expect(current.controller.draft).toMatchObject({ body: 'First', error: expect.any(String) });
+	} finally { log.mockRestore(); }
+});
+
+it('reopens a refused closed post with its reason, as dev does', async () => {
+	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+	const show = vi.spyOn(toasts, 'show').mockReset().mockReturnValue('toast');
+	try {
+		current = setup(false); current.set({ ready: true });
+		current.controller.select({ from: 0, to: 5, text: 'alpha', top: 0, left: 0 });
+		current.controller.start(); commentDraft.update(draft => draft && { ...draft, selection: undefined }); flushSync();
+		current.controller.setBody('Unfinished'); flushSync();
+		let end!: () => void;
+		const held = new Promise<void>(resolve => { end = resolve; });
+		vi.mocked(addComment).mockImplementationOnce(async () => { await held; throw new Error('400 refusal'); });
+		const posting = current.controller.submit('Unfinished');
+		await Promise.resolve();
+		current.escape(); commentDraft.set(null); flushSync();
+		end(); await expect(posting).rejects.toThrow('400'); flushSync();
+		expect(current.controller.draft).toMatchObject({ body: 'Unfinished', error: expect.any(String) });
+		expect(keptCommentDrafts.get(keyOf('one'))).toMatchObject({ body: 'Unfinished', error: expect.any(String) });
+		expect(show).toHaveBeenCalledOnce();
+	} finally { show.mockRestore(); log.mockRestore(); }
+});
+
+describe('a kept draft with a passage comes back in its box once its document is shown', () => {
+	const body = 'Say who reads it';
+	const keep = (shown: string) => {
+		const tags = createMentionSelection(body);
+		keptCommentDrafts.keep(keyOf('one'), body, tags, placeOf('alpha beta', 0, 5));
+		keptCommentDrafts.claim(keyOf('one'), body, tags, undefined, { artifactId: 'a', threadId: null });
+		current = setup(false, undefined, shown);
+	};
+
+	it('not before the document is shown with its live text', () => {
+		keep('alpha beta');
+		expect(current!.controller.draft).toBeNull();
+	});
+
+	it('on its passage, sending, when the passage is found as kept', () => {
+		keep('alpha beta');
+		current!.set({ ready: true });
+		expect(current!.controller.draft).toMatchObject({ body, from: 0, to: 5, text: 'alpha' });
+		expect(current!.controller.draft?.unplaced).toBeUndefined();
+		expect(unsentComments.sending(keyOf('one'))).toBe(true);
+	});
+
+	it('on no text, with why, and not sent, when its passage changed before it went', () => {
+		keep('gamma beta');
+		current!.set({ ready: true });
+		expect(current!.controller.draft).toMatchObject({ body, unplaced: true, error: UNPLACED });
+		expect(unsentComments.sending(keyOf('one'))).toBe(false);
+	});
+});
+
+describe('a pressed comment on a passage it can be told by', () => {
+	let log: ReturnType<typeof vi.spyOn>;
+	const show = vi.spyOn(toasts, 'show');
+	const key = keyOf('one');
+	const press = (failure: Error) => {
+		current!.controller.select({ from: 0, to: 5, text: 'alpha', top: 0, left: 0 });
+		current!.controller.start(); commentDraft.update(draft => draft && { ...draft, selection: undefined }); flushSync();
+		current!.controller.setBody('Too terse'); flushSync();
+		vi.mocked(addComment).mockRejectedValueOnce(failure);
+		return current!.controller.submit('Too terse');
+	};
+	beforeEach(() => { show.mockReset(); show.mockImplementation(() => 'toast'); log = vi.spyOn(console, 'error').mockImplementation(() => {}); current = setup(false); });
+	afterEach(() => { log.mockRestore(); show.mockReset(); });
+
+	it('reads "Sending…" when its post fails for a reason that passes: no reason, no toast, and it goes again on its own', async () => {
+		await expect(press(new Error('503 boom'))).rejects.toThrow('503');
+		expect(show).not.toHaveBeenCalled();
+		expect(keptCommentDrafts.get(key)?.error).toBeUndefined();
+		expect(current!.controller.draft?.error).toBeUndefined();
+		expect(unsentComments.sending(key)).toBe(true);
+	});
+
+	it('says nothing either when its box closed while it posted', async () => {
+		let end!: () => void;
+		const wait = new Promise<void>(resolve => { end = resolve; });
+		current!.controller.select({ from: 0, to: 5, text: 'alpha', top: 0, left: 0 });
+		current!.controller.start(); commentDraft.update(draft => draft && { ...draft, selection: undefined }); flushSync();
+		current!.controller.setBody('Too terse'); flushSync();
+		vi.mocked(addComment).mockImplementationOnce(async () => { await wait; throw new Error('504 timeout'); });
+		const posting = current!.controller.submit('Too terse');
+		await Promise.resolve();
+		current!.escape(); commentDraft.set(null); flushSync();
+		end();
+		await expect(posting).rejects.toThrow('504');
+		expect(show).not.toHaveBeenCalled();
+		expect(unsentComments.sending(key)).toBe(true);
+	});
+
+	it('is told why when the server refuses it, and then waits for the person', async () => {
+		await expect(press(new Error('400 {"detail":"the image shots/a.png couldn’t be found.","kind":"region_target"}'))).rejects.toThrow('400');
+		expect(current!.controller.draft?.error).toBe('Couldn’t post the comment: the image shots/a.png couldn’t be found. Your draft is kept.');
+		expect(unsentComments.sending(key)).toBe(false);
+	});
+});
+
+describe('a pressed comment on a passage it cannot be told by', () => {
+	it('shows the failure line when its post fails for a reason that passes, keeps Comment, and does not go on its own', async () => {
+		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+		current = setup(false, undefined, REPEATED);
+		current.controller.select({ from: 0, to: 5, text: 'alpha', top: 0, left: 0 });
+		current.controller.start(); commentDraft.update(draft => draft && { ...draft, selection: undefined }); flushSync();
+		current.controller.setBody('Too terse'); flushSync();
+		vi.mocked(addComment).mockRejectedValueOnce(new Error('500 boom'));
+		await expect(current.controller.submit('Too terse')).rejects.toThrow('500');
+		expect(current.controller.draft?.error).toBe('Couldn’t post the comment. Your draft is kept. Try again.');
+		expect(unsentComments.sending(keyOf('one'))).toBe(false);
+		// Comment stays pressable: the next press posts under the same draft.
+		expect(await current.controller.submit('Too terse')).toBe('posted');
+		log.mockRestore();
 	});
 });
 

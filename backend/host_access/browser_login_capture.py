@@ -11,7 +11,7 @@ offer waiting and its site's domain, and which documents an agent may have typed
 
 Offer transitions (flight and pending are exclusive: flight is forgotten before pending is set):
     submit -> flight; read failed/timeout -> none after queued drop; read done -> holder call
-    offer made -> waiting, refused -> none; probe of another domain -> dropped
+    offer made -> waiting, refused -> none; probe of a domain neither the field frame's nor the page's -> dropped
     step settles without a field -> confirmed; other step end -> dropped
     new step/session -> old offer dropped in queue order; session end -> dropped or skipped
 Confirmed and dropped offers leave capture's pending state; the holder owns confirmed offers.
@@ -22,19 +22,17 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Sequence
+from typing import Awaitable, Callable, Sequence
 from urllib.parse import urlsplit
 
-from host_access import browser_cdp_frames, browser_login_capture_queue as _queue_state, browser_page_watch
-from host_access.browser_cdp import CdpClient, PasswordProbe, border_rect
-from host_access.browser_login_capture_cdp import call_on as _call_on, frame_tree as _frame_tree, world as _world
-from host_access.browser_login_capture_cdp import READ_ACCOUNT as _READ_ACCOUNT, READ_LOGIN as _READ_LOGIN
+from host_access import browser_login_capture_queue as _queue_state, browser_page_watch
+from host_access.browser_cdp import CdpClient, PasswordProbe
+from host_access.browser_login_capture_cdp import frame_tree as _frame_tree, read_account, read_login
 from host_access.browser_login_capture_policy import is_submit, switches_tab, writes_value
 from host_access.browser_login_capture_queue import QueueItem as _QueueItem, enqueue as _queue, tasks as _tasks
 from host_access.browser_page_watch import ANY_DOCUMENT as _ANY_DOCUMENT, NoWatch, PageWatch
 from host_access.browser_domain import registrable_domain
 from host_access.browser_steps import password_step
-from host_access.browser_session_state import BrowserSessionError
 from infra import saved_login_offers
 
 log = logging.getLogger(__name__)
@@ -51,6 +49,7 @@ class _Pending:
 
     session_key: str
     domain: str
+    sites: frozenset[str] = frozenset()  # also the page that embedded the field's frame: the sign-in may land there
 
 
 @dataclass
@@ -66,7 +65,7 @@ class _Flight:
     group: _StepSubmits
     number: int
     session_key: str
-    domain: str | None = None
+    domains: frozenset[str] | None = None  # the field frame's site and the step page's, once read
     verdict: bool | None = None
     probe_domains: set[str] = field(default_factory=set)
     replaced_group: _StepSubmits | None = None
@@ -136,14 +135,27 @@ def _marked(thread_id: str, loader: str) -> bool:
     return not loader or loader in marks or _ANY_DOCUMENT in marks
 
 
-async def person_submit(thread_id: str, session_key: str, endpoint: str) -> None:
-    """Read before delivering input, then queue holder work without holding the input."""
+async def person_submit(thread_id: str, session_key: str, endpoint: str,
+                        open_step: Callable[[], Awaitable[None]] | None = None) -> None:
+    """Read before delivering input, then queue holder work without holding the input.
+
+    With no step held, ``open_step`` (the lifecycle's, which imports this module) first lets a shown password
+    field open its step, inside the same CAPTURE_TIMEOUT as the read.
+    """
+    clock = asyncio.get_running_loop().time
+    deadline = clock() + CAPTURE_TIMEOUT
+    if open_step is not None and password_step(thread_id) is None:
+        try:
+            async with asyncio.timeout_at(deadline):
+                await open_step()
+        except Exception as exc:  # the type only: an error's text can quote the page
+            log.warning("saved-login capture couldn't check the page before a submit (%s)", type(exc).__name__)
     step = password_step(thread_id)
     item, previous, finished = _queue_state.begin(thread_id, session_key)
     flight = _start_submit(thread_id, session_key, step) if step is not None else None
     read = None
     try:
-        read = await asyncio.wait_for(_submit(thread_id, endpoint, step), CAPTURE_TIMEOUT)
+        read = await asyncio.wait_for(_submit(thread_id, endpoint, step), max(0.0, deadline - clock()))
     except asyncio.CancelledError:
         _queue(thread_id, item, previous, finished, _discard(thread_id, flight), lambda: _skipped(thread_id, flight))
         raise
@@ -153,8 +165,8 @@ async def person_submit(thread_id: str, session_key: str, endpoint: str) -> None
         if read is None or password_step(thread_id) is not step:
             work = _discard(thread_id, flight)
         else:
-            flight.domain = _site_domain(read[0])
-            if any(domain != flight.domain for domain in flight.probe_domains):
+            flight.domains = frozenset({_site_domain(read[0]), registrable_domain(step.host)} - {""})
+            if any(domain not in flight.domains for domain in flight.probe_domains):
                 flight.verdict = False
             work = _offer(thread_id, item, flight, read)
     else:
@@ -194,8 +206,8 @@ async def _submit(thread_id: str, endpoint: str, step):
         if _marked(thread_id, loader):
             return None
         if step is None:
-            return await _read_account(cdp, frames)
-        return await _read_login(cdp, step.nodes, frames)
+            return await read_account(cdp, frames, _WORLD, _secure_site)
+        return await read_login(cdp, step.nodes, frames, _WORLD, _secure_site)
 
 
 async def _note(session_key, account) -> None:
@@ -261,52 +273,7 @@ async def _offer(thread_id: str, item: _QueueItem, flight: _Flight, login: tuple
         _settle(flight.session_key, confirm=False)
         flight.group.offered = False
     else:
-        _state(thread_id).pending = _Pending(flight.session_key, flight.domain or "")
-
-
-async def _read_login(cdp: CdpClient, nodes: frozenset[int],
-                      frames: list[tuple[str, str]]) -> tuple[str, str, str] | None:
-    """(site, username, typed) from the step's visible fields in the top document or an in-process frame.
-
-    A field in an out-of-process frame is skipped (no capture in v1), and so is a frame that isn't https.
-    Two filled fields holding different values (a change-password form) make no offer.
-    """
-    worlds: dict[str, int | None] = {}
-    found: list[tuple[str, str, str]] = []
-    for key in sorted(nodes):
-        document, node = browser_cdp_frames.split_key(key)
-        rect = await border_rect(cdp, backendNodeId=node) if document is None else None
-        if rect is None or rect["width"] <= 0 or rect["height"] <= 0:
-            continue
-        for frame_id, origin in frames:
-            if not _secure_site(origin):
-                continue
-            if frame_id not in worlds:
-                worlds[frame_id] = await _world(cdp, frame_id, _WORLD)
-            read = await _call_on(cdp, node, worlds[frame_id], _READ_LOGIN)
-            if read is not None:
-                if read[0]:
-                    found.append((origin, read[1], read[0]))
-                break
-    if len({entry[2] for entry in found}) != 1:
-        return None
-    return found[0]
-
-
-async def _read_account(cdp: CdpClient, frames: list[tuple[str, str]]) -> tuple[str, str] | None:
-    """(site, username) the person filled in on a page with no password step, from the first frame holding one."""
-    for frame_id, origin in frames:
-        if not _secure_site(origin) or (context := await _world(cdp, frame_id, _WORLD)) is None:
-            continue
-        try:
-            outcome = await cdp.call("Runtime.evaluate", expression=_READ_ACCOUNT, contextId=context,
-                                     returnByValue=True, silent=True)
-        except BrowserSessionError:
-            continue
-        value = (outcome.get("result") or {}).get("value") if "exceptionDetails" not in outcome else None
-        if isinstance(value, str) and value:
-            return origin, value
-    return None
+        _state(thread_id).pending = _Pending(flight.session_key, _site_domain(login[0]), flight.domains or frozenset())
 
 
 def _secure_site(origin: str) -> bool:
@@ -321,7 +288,7 @@ def _site_domain(site: str) -> str:
 def step_decided(thread_id: str, result: PasswordProbe | None, end: str | None, opened: str | None) -> None:
     """Settle a waiting offer from one step event (rules 5 and 6); never raises into the lifecycle.
 
-    A probe of another registrable domain drops it. Otherwise the step's ending confirms it only when the step
+    A probe of a registrable domain other than the field frame's or the step page's drops it. Otherwise the step's ending confirms it only when the step
     settled, this event's page shows no password field, and no new step opened; any other ending drops it.
     """
     try:
@@ -333,18 +300,18 @@ def step_decided(thread_id: str, result: PasswordProbe | None, end: str | None, 
             if result is not None:
                 domain = registrable_domain(result.host)
                 flight.probe_domains.add(domain)
-                if flight.domain is not None and flight.domain != domain:
+                if flight.domains is not None and domain not in flight.domains:
                     flight.verdict = False
             if end is not None and flight.verdict is not False:
-                flight.verdict = (end == "settle" and result is not None and not result.visible_nodes
+                flight.verdict = (end == "settle" and result is not None and not result.shown_nodes
                                   and opened is None)
             return
         if (pending := state.pending) is None:
             return
-        if result is not None and registrable_domain(result.host) != pending.domain:
+        if result is not None and registrable_domain(result.host) not in pending.sites | {pending.domain}:
             _resolve(thread_id, confirm=False)
         elif end is not None:
-            _resolve(thread_id, confirm=end == "settle" and result is not None and not result.visible_nodes
+            _resolve(thread_id, confirm=end == "settle" and result is not None and not result.shown_nodes
                      and opened is None)
     except Exception:
         log.warning("saved-login capture couldn't settle an offer after a browser step event")

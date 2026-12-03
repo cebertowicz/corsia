@@ -15,9 +15,11 @@ import pytest
 
 from host_access import (
     browser_cdp, browser_control, browser_fill_marks, browser_login_fill as fill, browser_login_page as page,
+    browser_login_requests,
     browser_saved_fills, browser_session_commands, browser_step_lifecycle,
 )
 from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_shown import SHOWN
 from infra import key_store_values, saved_login_fills, saved_login_results, saved_logins
 from infra.database import get_db
 
@@ -72,7 +74,7 @@ def world(isolated_db, tmp_path, monkeypatch, caplog):
     sentinel = f"Sentinel-{uuid.uuid4().hex}"
     login_id = saved_logins.save_login(site=SITE, username=USER, password=sentinel, saved_by="person")
     caplog.set_level(logging.DEBUG)
-    w = SimpleNamespace(login_id=login_id, sentinel=sentinel, owner=Owner(), steps=[], typed=[], loaders=["L1"],
+    w = SimpleNamespace(login_id=login_id, sentinel=sentinel, owner=Owner(), steps=[], typed=[], sites=[], loaders=["L1"],
                         grants=[True], form=page.SignInForm(7, True), outcome="signed_in", linked=False)
     _clear_marks()
 
@@ -128,7 +130,8 @@ def world(isolated_db, tmp_path, monkeypatch, caplog):
         w.steps.append("submit")
         return "enter"
 
-    async def settled(_endpoint, _domain, _requests):
+    async def settled(_endpoint, _domain, _requests, sites=frozenset()):
+        w.sites.append(sites)
         return w.outcome
 
     async def linked(_cdp, _target):
@@ -243,6 +246,7 @@ async def test_a_sign_in_that_worked_calls_only_fill_succeeded(world, monkeypatc
     text = await fill.fill_saved_login(THREAD, world.login_id)
     assert called == ["fill_succeeded"]
     assert text == f"Signed in to {SITE} as {USER} with the saved login."
+    assert world.sites == [frozenset({"example.com"})]  # the page's own site, read from its frame tree
     _never_shown(world, caplog, text)
 
 
@@ -451,7 +455,7 @@ async def test_a_requests_watch_that_fails_to_start_still_closes_its_socket(worl
             raise BrowserSessionError(page.PAGE_CHECK_FAILED)
 
     monkeypatch.setattr(page, "Requests", REAL_REQUESTS)
-    monkeypatch.setattr(page, "CdpClient", Failing)
+    monkeypatch.setattr(browser_login_requests, "CdpClient", Failing)
     text = await fill.fill_saved_login(THREAD, world.login_id)
     assert text == fill.REFUSED["page"].format(site=SITE)
     assert closed == [True] and "read" not in world.steps and not world.typed
@@ -478,10 +482,30 @@ async def test_no_open_browser_fills_nothing(world, monkeypatch):
 
 # find_form: the frame and form checks, with the isolated-world script's answer faked per frame.
 class FrameCdp:
-    def __init__(self, frames: list[tuple[str, dict]]) -> None:
-        self.frames = frames
+    """A page whose frames all run in its own process; every frame element shows unless `hidden` names it."""
+
+    def __init__(self, frames: list[tuple[str, dict]], hidden: frozenset[str] = frozenset()) -> None:
+        self.frames, self.hidden = frames, hidden
+        self.attached: list[dict] = []
+        self.session_id: str | None = None
+        self.parents: dict[int, int] = {}
+
+    def session_parents(self, _session_id):
+        return {}
+
+    async def call_in(self, _session_id, method, **params):
+        return await self.call(method, **params)
 
     async def call(self, method, **params):
+        if method == "Target.setAutoAttach":
+            return {}
+        if method == "DOM.getFrameOwner":
+            return {"backendNodeId": int(params["frameId"][1:]) + 1}
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": str(params["backendNodeId"])}}
+        if method == "Runtime.callFunctionOn":  # the frame element's shown test (browser_shown)
+            assert SHOWN in params["functionDeclaration"]
+            return {"result": {"value": f"F{int(params['objectId']) - 1}" not in self.hidden}}
         if method == "Page.getFrameTree":
             (origin, _), *children = self.frames
             child = [{"frame": {"id": f"F{i}", "securityOrigin": o}} for i, (o, _) in enumerate(children, 1)]
@@ -519,16 +543,28 @@ async def test_the_field_must_be_in_an_https_frame_of_the_saved_site_and_its_for
     assert await page.find_form(FrameCdp(frames), SITE, saved_logins.normalized_site) == expected
 
 
+@pytest.mark.asyncio
+async def test_a_field_in_a_frame_whose_element_doesnt_show_is_refused():
+    frames = [("https://example.com", {"passwords": 0}), ("https://example.com", ONE)]
+    cdp = FrameCdp(frames, hidden=frozenset({"F1"}))
+    assert await page.find_form(cdp, SITE, saved_logins.normalized_site) == "hidden_frame"
+    assert "hidden_frame" in fill.REFUSED
+
+
 # _settled: the password step's settle, with the page's probes and requests faked.
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("probes", "requests_seen", "expected"), [
-    ([("L1", "example.com", True)] * 2 + [("L2", "example.com", False)] * 9, 1, "signed_in"),
-    ([("L1", "example.com", True)] * 12, 1, "rejected"),
-    ([("L1", "example.com", True)] * 2 + [("L2", "example.com", True)] * 9, 1, "rejected"),
-    ([("L1", "example.com", True)] * 40, 0, "unknown"),
-    ([("L1", "example.com", True)] * 2 + [("L2", "idp.example.net", False)] * 9, 1, "unknown"),
+@pytest.mark.parametrize(("probes", "requests_seen", "expected", "sites"), [
+    ([("L1", "example.com", True)] * 2 + [("L2", "example.com", False)] * 9, 1, "signed_in", set()),
+    ([("L1", "example.com", True)] * 12, 1, "rejected", set()),
+    ([("L1", "example.com", True)] * 2 + [("L2", "example.com", True)] * 9, 1, "rejected", set()),
+    ([("L1", "example.com", True)] * 40, 0, "unknown", set()),
+    ([("L1", "example.com", True)] * 2 + [("L2", "idp.example.net", False)] * 9, 1, "unknown", set()),
+    # The sign-in was in a frame of example.com on a shop.example.net page, and the tab lands back on the shop.
+    ([("L1", "example.net", True)] * 2 + [("L2", "shop.example.net", False)] * 9, 1, "signed_in", {"example.net"}),
+    ([("L1", "example.net", True)] * 2 + [("L2", "shop.example.org", False)] * 9, 1, "unknown", {"example.net"}),
 ])
-async def test_the_result_waits_for_the_page_to_settle_as_the_password_step_does(monkeypatch, probes, requests_seen, expected):
+async def test_the_result_waits_for_the_page_to_settle_as_the_password_step_does(monkeypatch, probes, requests_seen, expected,
+                                                                                 sites):
     monkeypatch.setattr(browser_step_lifecycle, "REPROBE_AFTER_INPUT", 0.01)
     monkeypatch.setattr(browser_step_lifecycle, "REPROBE_EVERY", 0.03)
     monkeypatch.setattr(fill, "SETTLE_LIMIT", 0.3)
@@ -537,7 +573,7 @@ async def test_the_result_waits_for_the_page_to_settle_as_the_password_step_does
     async def probe(_endpoint, _known):
         visit, host, shown = pending.pop(0) if len(pending) > 1 else pending[0]
         return browser_cdp.PasswordProbe(visit, host, frozenset({1}) if shown else frozenset(), "T1",
-                                         present_nodes=frozenset())
+                                         present_nodes=frozenset(), shown_nodes=frozenset({1}) if shown else frozenset())
 
     # A clock that moves only by the settle's own sleeps, so a loaded machine can't stretch a 0.01 s sleep
     # past REPROBE_EVERY and settle on the page before it changed.
@@ -552,7 +588,7 @@ async def test_the_result_waits_for_the_page_to_settle_as_the_password_step_does
                                                        get_running_loop=lambda: SimpleNamespace(time=lambda: now[0])))
     tracker = page.Requests("example.com")
     tracker.seen = requests_seen
-    assert await fill._settled(ENDPOINT, "example.com", tracker) == expected
+    assert await fill._settled(ENDPOINT, "example.com", tracker, frozenset(sites)) == expected
 
 
 def _sent(tracker: page.Requests, request: str, now: float, kind: str = "XHR", method: str = "POST",
@@ -635,7 +671,7 @@ async def _settle(monkeypatch, tracker: page.Requests, probes, on_probe=None) ->
             on_probe(count[0], tracker, asyncio.get_running_loop().time())
         visit, host, shown = pending.pop(0) if len(pending) > 1 else pending[0]
         return browser_cdp.PasswordProbe(visit, host, frozenset({1}) if shown else frozenset(), "T1",
-                                         present_nodes=frozenset())
+                                         present_nodes=frozenset(), shown_nodes=frozenset({1}) if shown else frozenset())
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
     return await fill._settled(ENDPOINT, "example.com", tracker)
@@ -705,7 +741,7 @@ async def test_a_slow_correct_sign_in_marks_nothing_out_of_date_and_records_unkn
 
     async def probe(_endpoint, _known):
         # The sign-in page still shows its password field: only the open request keeps this from 'rejected'.
-        return browser_cdp.PasswordProbe("L1", "example.com", frozenset({1}), "T1", present_nodes=frozenset())
+        return browser_cdp.PasswordProbe("L1", "example.com", frozenset({1}), "T1", present_nodes=frozenset(), shown_nodes=frozenset({1}))
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
     text = await fill.fill_saved_login(THREAD, world.login_id)
@@ -740,7 +776,7 @@ async def test_an_analytics_post_after_the_submit_marks_nothing_out_of_date(worl
     monkeypatch.setattr(fill, "SETTLE_LIMIT", 0.3)
 
     async def probe(_endpoint, _known):
-        return browser_cdp.PasswordProbe("L1", "example.com", frozenset({1}), "T1", present_nodes=frozenset())
+        return browser_cdp.PasswordProbe("L1", "example.com", frozenset({1}), "T1", present_nodes=frozenset(), shown_nodes=frozenset({1}))
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
     text = await fill.fill_saved_login(THREAD, world.login_id)

@@ -4,7 +4,7 @@ import type {
 	HostAccessTimed,
 	HostAccessPolicyException,
 	HostAccessRepoPolicy,
-	HostAccessLeaseDecision,
+	HostAccessScriptRule,
 } from '$lib/api/hostAccess';
 
 export function text(value: unknown): value is string {
@@ -100,25 +100,17 @@ export function casReady(lease: HostAccessItem | null): boolean {
  */
 export function decisionBlocked(
 	lease: HostAccessItem | null,
-	stale: boolean,
 	blockingLeaseId: string | null,
 ): boolean {
-	return stale || blockingLeaseId !== null || !casReady(lease);
-}
-
-/**
- * Whether a failed read blocks this decision: Approve and Revoke, never Reject. Every reject route checks
- * the request's revision and hash on the server, so a Reject sent from the last view either ends that same
- * request or is refused as changed, and the person can always say no.
- */
-export function staleBlocks(stale: boolean, decision: HostAccessLeaseDecision): boolean {
-	return stale && decision !== 'reject';
+	return blockingLeaseId !== null || !casReady(lease);
 }
 
 export function approvalReady(lease: HostAccessItem | null): boolean {
 	if (lease?.kind === 'fill') {
 		return lease.state === 'awaiting_user' && casReady(lease)
-			&& text(lease.agent) && text(lease.site) && text(lease.username)
+			// A login names its username; a saved item its label instead.
+			&& text(lease.agent) && text(lease.site)
+			&& (lease.fill_kind === 'item' ? text(lease.item_label) : lease.fill_kind === 'login' && text(lease.username))
 			// The server always offers the shortest choice; a request that doesn't is not approvable, and the
 			// drawer says so rather than dropping Approve with no word.
 			&& Number.isInteger(lease.max_duration_seconds) && lease.max_duration_seconds >= FILL_DURATIONS_SECONDS[0]
@@ -165,9 +157,11 @@ export function owner(lease: HostAccessItem): string {
 
 /** The pending chip's and drawer's accessible name. */
 export function pendingLabel(request: HostAccessItem): string {
-	if (request.kind === 'fill') return 'Review a request to sign in with a saved login';
+	if (request.kind === 'fill') {
+		return request.fill_kind === 'item' ? 'Review a request to use a saved item' : 'Review a request to sign in with a saved login';
+	}
 	return request.kind === 'script'
-		? 'Review permission for this script to act as your agent and use the agents’ GitHub account'
+		? 'Script approval'
 		: 'Review temporary host access';
 }
 
@@ -186,6 +180,59 @@ export function cadence(seconds: number | null): string {
 		.find(([size]) => seconds % size === 0) ?? [1, 'second'];
 	const count = seconds / size;
 	return count === 1 ? `Every ${unit}` : `Every ${count} ${unit}s`;
+}
+
+const RULE_TESTS: Record<string, string> = { eq: 'is', not_eq: 'isn’t', in: 'is', prefix: 'starts with' };
+
+/** A stored name a source doesn't declare, in words: `base_sha` reads "base sha". */
+function plain(id: string): string {
+	return id.replace(/[._]+/g, ' ').trim();
+}
+
+/** Read the tests a connector supplied using its declared field names and value labels. */
+export function ruleTests(rule: HostAccessScriptRule): string[] {
+	return rule.match.map((test) => {
+		const field = rule.field_labels?.[test.field] ?? plain(test.field);
+		const said = (value: unknown) => rule.value_labels?.[test.field]?.[String(value)] ?? String(value);
+		const phrase = rule.field_phrases?.[test.field];
+		if (test.field === 'labels' && test.op === 'in' && Array.isArray(test.value) && test.value.length) {
+			const labels = test.value.map(said);
+			return `it has the label ${labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(', ')} or ${labels.at(-1)}`}`;
+		}
+		if (test.op === 'in' && Array.isArray(test.value) && test.value.length) {
+			const values = test.value.map(said);
+			return `${field} is ${values.length === 1 ? values[0] : `${values.slice(0, -1).join(', ')} or ${values.at(-1)}`}`;
+		}
+		if (phrase && typeof test.value === 'boolean' && (test.op === 'eq' || test.op === 'not_eq')) {
+			return phrase[test.value === (test.op === 'eq') ? 0 : 1];
+		}
+		return test.op === 'present'
+			? `${field} has any value`
+			: `${field} ${RULE_TESTS[test.op] ?? test.op} ${Array.isArray(test.value) ? test.value.map(said).join(', ') : said(test.value)}`;
+	});
+}
+
+/** The source and event named by a trigger's connector. */
+export function ruleSource(rule: HostAccessScriptRule): string {
+	return text(rule.source_label) ? rule.source_label : rule.connector;
+}
+
+export function ruleEvent(rule: HostAccessScriptRule): string {
+	return text(rule.event_label) ? rule.event_label : plain(rule.event_type);
+}
+
+/** Put triggers under their source and writer, so each caption names only its own triggers. */
+export function ruleGroups(rules: HostAccessScriptRule[]) {
+	const groups = new Map<string, { connector: string; source: string; writers: { chat: string | null; rules: HostAccessScriptRule[] }[] }>();
+	for (const rule of rules) {
+		const group = groups.get(rule.connector) ?? { connector: rule.connector, source: ruleSource(rule), writers: [] };
+		const chat = text(rule.written_by) ? rule.written_by : null;
+		let writer = group.writers.find((item) => item.chat === chat);
+		if (!writer) { writer = { chat, rules: [] }; group.writers.push(writer); }
+		writer.rules.push(rule);
+		groups.set(rule.connector, group);
+	}
+	return [...groups.values()];
 }
 
 /**
@@ -222,4 +269,25 @@ export function remaining(lease: HostAccessTimed, nowMs: number): string {
 	const minutes = Math.floor(total / 60);
 	const seconds = total % 60;
 	return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+/**
+ * The longest run without spaces that wraps whole; a longer one may also break before a dot and after an at-sign.
+ * Measured 2026-12-01: the narrowest column the rule serves is an ended ask's heading, 280 px at a 320 px viewport in
+ * 20px bold system UI text, and a domain or address averages about 10.7 px per character there, so 26 characters fit on one line.
+ */
+const WHOLE_RUN = 26;
+
+/**
+ * A title's pieces, to break between. Only inside a run with no spaces longer than 26 characters: before each dot and
+ * after each at-sign, so a line that starts with a dot shows the address goes on. Shorter runs wrap whole.
+ */
+export function titleBreaks(title: string): string[] {
+	const pieces: string[] = [''];
+	for (const run of title.split(/( +)/)) {
+		const parts = run.length > WHOLE_RUN ? run.split(/(?=\.)|(?<=@)/).filter(Boolean) : [run];
+		pieces[pieces.length - 1] += parts[0] ?? '';
+		pieces.push(...parts.slice(1));
+	}
+	return pieces;
 }

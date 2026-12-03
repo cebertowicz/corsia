@@ -50,4 +50,5 @@ def _application_payload(lease: dict[str, Any]) -> dict[str, Any]:
         "requested_policy_exceptions": lease[
             "requested_policy_exceptions"
         ],
+        **({"saved_items": lease["saved_items"]} if lease.get("saved_items") else {}),
     }

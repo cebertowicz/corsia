@@ -14,6 +14,7 @@ from pathlib import Path
 from infra.guidance_git import digest, save_with_history
 from infra.guidance_targets import guidance_target
 from infra.guidance_messages import saver_author
+from tools.file_write_receipt import BANNER_DROPPED_NOTE, write_success_path
 
 
 _NOTICE_FAILURE = (
@@ -88,6 +89,19 @@ def _with_line(result: str, key: str, line: str) -> str:
         receipt[key] = line
         return json.dumps(receipt, sort_keys=True)
     return f"{result}\n\n{line}"
+
+
+def note_dropped_banner(result: str) -> str:
+    """Say line 1 was left out, on the receipt of a write that landed; any other result is returned as is."""
+    try:
+        receipt = json.loads(result)
+    except (TypeError, ValueError):
+        receipt = None
+    if isinstance(receipt, dict):
+        landed = receipt.get("registry_managed") is True and receipt.get("outcome") not in ("pending", "not_started")
+    else:
+        landed = write_success_path(result) is not None
+    return _with_line(result, "note", BANNER_DROPPED_NOTE) if landed else result
 
 
 def managed_write(

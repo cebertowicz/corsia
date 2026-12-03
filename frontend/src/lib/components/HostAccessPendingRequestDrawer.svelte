@@ -3,23 +3,19 @@
 	import HostAccessScriptRequestDrawer from './HostAccessScriptRequestDrawer.svelte';
 	import HostAccessFillRequestDrawer from './HostAccessFillRequestDrawer.svelte';
 	import HostAccessBlockedLine from './HostAccessBlockedLine.svelte';
-	import HostAccessDrawerHead from './HostAccessDrawerHead.svelte';
 	import { text, duration, policyLabel, approvalReady, casReady, owner } from '$lib/hostAccess/leaseFormat';
 	import type { FillChoice, HostAccessItem } from '$lib/api/hostAccess';
 	let {
 		lease,
-		stale,
 		deciding,
 		rejectDisabled,
 		approveDisabled,
 		notice = null,
 		onApprove,
 		onReject,
-		onRetry,
 		onClose,
 	}: {
 		lease: HostAccessItem;
-		stale: boolean;
 		/** Whether this lease's own decision is in flight, vs. another lease's. */
 		deciding: boolean;
 		/** Mirrors the parent decide() guard so a visibly-enabled control never silently no-ops. */
@@ -30,15 +26,16 @@
 		/** A fill approval passes the duration the person picked; nothing else does. */
 		onApprove: (event: MouseEvent, durationSeconds?: FillChoice) => void;
 		onReject: (event: MouseEvent) => void;
-		onRetry: () => void;
 		/** Done, on the sheet's own head row. */
-		onClose: () => void;
+		onClose?: () => void;
 	} = $props();
 
 	const ready = $derived(approvalReady(lease));
 	const exceptions = $derived(lease.kind !== 'script' && lease.kind !== 'fill' && Array.isArray(lease.requested_policy_exceptions)
 		? lease.requested_policy_exceptions : []);
 	const external = $derived(exceptions.some((exception) => exception?.policy === 'external_agent'));
+	/** The saved items a command under this access gets, each by its label in full (host_access.command_items). */
+	const items = $derived(lease.kind !== 'script' && lease.kind !== 'fill' && Array.isArray(lease.saved_items) ? lease.saved_items : []);
 </script>
 
 {#snippet policyExceptions()}
@@ -81,14 +78,13 @@
 {/snippet}
 
 {#if lease.kind === 'script'}
-	<HostAccessScriptRequestDrawer request={lease} {stale} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {onRetry} {onClose} />
+	<HostAccessScriptRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} />
 {:else if lease.kind === 'fill'}
-	<HostAccessFillRequestDrawer request={lease} {stale} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {onRetry} {onClose} />
+	<HostAccessFillRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {onClose} />
 {:else}
 <div class="pending-drawer">
-	<HostAccessDrawerHead label="Temporary host access" title={owner(lease)} status={stale ? 'Couldn’t check' : 'Needs approval'} {stale} {onClose} />
-
 	<div class="decision-body">
+		<div class="lease-heading"><div class="lease-owner">{owner(lease)}</div></div>
 		{#if !external}
 			{@render explainer()}
 		{/if}
@@ -116,6 +112,18 @@
 				<p>Unavailable</p>
 			{/if}
 		</section>
+
+		{#if items.length}
+			<section class="saved-items">
+				<span class="label">Saved items</span>
+				<p>{items.length === 1 ? 'The command gets the value of the saved item below and can send it to any site.' : 'The command gets the value of each saved item below and can send it to any site.'}</p>
+				<ul>
+					{#each items as item (item.name)}
+						<li>{item.label}</li>
+					{/each}
+				</ul>
+			</section>
+		{/if}
 
 		<div class="risk-grid">
 			<section><span class="label">Duration</span><p>{duration(lease.requested_duration_seconds)}</p></section>
@@ -172,7 +180,7 @@
 	</div>
 
 	<footer class="decision-actions">
-		<HostAccessBlockedLine {stale} incomplete={!ready} kind="lease" rejectable={casReady(lease)} {notice} {onRetry} />
+		<HostAccessBlockedLine incomplete={!ready} kind="lease" rejectable={casReady(lease)} {notice} />
 		<!-- Approve is always there, disabled when it can't be used, so Reject never moves. -->
 		<div class="decision-buttons">
 			<span class="decision-spacer"></span>
@@ -191,8 +199,8 @@
 		flex-direction: column;
 		min-height: 0;
 	}
-	/* The head (HostAccessDrawerHead) and the footer are sticky within AdaptiveDrawer's own .drawer-body
-	   scroll, not a second nested scroller: a flex height chain through .drawer-body's max-height-capped
+	/* The title sits in AdaptiveDrawer's own .drawer-head, outside the scroll; the footer is sticky within
+	   its .drawer-body scroll, not a second nested scroller: a flex height chain through .drawer-body's max-height-capped
 	   flex item does not reliably resolve, so sticky is the robust fix. */
 	:global(.pending-drawer .decision-body) {
 		display: grid;
@@ -244,7 +252,9 @@
 		font-weight: var(--fw-semibold);
 	}
 	.decision-body .explainer { margin: 0; }
-	ol {
+	/* The agent heads the body, as the script drawer's name does; the sheet's own head carries the title. */
+	.lease-owner { color: var(--text-primary); font-size: var(--text-title3); font-weight: var(--fw-semibold); letter-spacing: -0.02em; overflow-wrap: anywhere; }
+	ol, .saved-items ul {
 		margin: 7px 0 0;
 		padding-left: 22px;
 		display: grid;
@@ -252,6 +262,7 @@
 		color: var(--text-secondary);
 		line-height: 1.45;
 	}
+	.saved-items li { overflow-wrap: anywhere; }
 	.risk-grid {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));

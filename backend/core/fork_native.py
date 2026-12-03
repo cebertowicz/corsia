@@ -74,7 +74,7 @@ async def _get_agent():
 
 
 async def _chat_completion(**kwargs):
-    from llm import chat_completion
+    from llm.router import chat_completion
 
     return await chat_completion(**kwargs)
 

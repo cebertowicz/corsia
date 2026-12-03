@@ -89,7 +89,7 @@ def _delete_owner() -> None:
         family = thread_family_ids(db, "owner")
     finally:
         db.close()
-    assert delete_thread_rows("owner", "user", family_versions(family)) == "ok"
+    assert delete_thread_rows("owner", "user", family_versions(family))[0] == "ok"
 
 
 def test_deleting_a_spawner_deletes_its_subagent_and_leaves_that_plan_to_plans(isolated_db):

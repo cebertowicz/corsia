@@ -7,15 +7,10 @@ import logging
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
-from host_access.processes import (
-    BackgroundProcessResult,
-    ForegroundProcessResult,
-    PROCESS_OWNER,
-)
+from host_access.processes import ForegroundProcessResult, PROCESS_OWNER
 from connections import github_agent
 from infra.db_async import run_in_db, run_off_db
 from infra.project_repo_policy import (
@@ -39,10 +34,7 @@ from tools.shell_cwd import (
     _resolve_execution_cwd,
     _thread_has_live_lease,
 )
-from tools.shell_envelope import (
-    execution_envelope_for_consumed_action,
-    prepare_execution_envelope,
-)
+from tools.shell_host_run import spawn_command
 from tools.shell_environment import (
     bind_agent_account,
     shell_execution_context,
@@ -254,7 +246,6 @@ class BashTool(Tool):
         if long_call.refusal:
             return long_call.refusal
         agent_account = await bind_agent_account(env)
-        profile_path: Path | None = None
         cwd_fd: int | None = None
 
         try:
@@ -399,44 +390,16 @@ class BashTool(Tool):
             if cwd_denial is not None:
                 return cwd_denial
             await agent_shell_tools.wait_for_prefetch()
-            envelope = execution_envelope_for_consumed_action(
-                consumed,
-                leased=leased, thread_id=thread_id,
-                grant_policies=grant_policies,
-                policies=policies,
-                agent_account=agent_account,
-                env=env,
-                build_profile=execution_envelope_profile,
-                build_argv=safehouse_argv,
+            ran = await spawn_command(
+                command, canonical_cwd, consumed, owner=PROCESS_OWNER, leased=leased, thread_id=thread_id,
+                turn_id=authoritative_turn_id, grant_policies=grant_policies, policies=policies,
+                agent_account=agent_account, env=env, cwd_fd=cwd_fd, timeout_seconds=effective_timeout,
+                background=background, long_call=long_call,
+                build_profile=execution_envelope_profile, build_argv=safehouse_argv,
             )
-            profile_path, argv = await prepare_execution_envelope(
-                command, canonical_cwd, envelope,
-            )
-            shared_write_started_at_ns = time.time_ns()
-            owned = await PROCESS_OWNER.spawn(
-                argv,
-                thread_id=thread_id,
-                turn_id=authoritative_turn_id,
-                lease_id=getattr(consumed, "lease_id", None),
-                lease_revision=getattr(consumed, "lease_revision", None),
-                permit_id=getattr(consumed, "permit_id", None),
-                cwd=canonical_cwd,
-                cwd_fd=cwd_fd,
-                env=env,
-                timeout_seconds=effective_timeout,
-                background=background,
-                cleanup_paths=(profile_path,) if background and profile_path is not None else (),
-                **long_call.spawn_options,
-            )
-            if isinstance(owned, BackgroundProcessResult):
-                # ProcessOwner now owns the profile through terminal cleanup.
-                profile_path = None
-                return long_call.started_message(owned.handle)
-            if not isinstance(owned, ForegroundProcessResult):
-                raise RuntimeError("process owner returned an invalid result")
-            await shell_sandbox.recheck_after(owned, leased=leased)
-            if owned.timed_out:
-                return f"Error: Command timed out after {effective_timeout} seconds"
+            if isinstance(ran, str):
+                return ran
+            owned, shared_write_started_at_ns = ran
 
             output_parts, stdout_text, stderr_text = foreground_output_parts(owned)
             combined_output = stdout_text + stderr_text
@@ -481,8 +444,6 @@ class BashTool(Tool):
                     os.close(cwd_fd)
                 except OSError:
                     pass
-            if profile_path is not None:
-                profile_path.unlink(missing_ok=True)
 
     def _guard_command(self, command: str, cwd: str) -> str | None:
         """Apply protected-mode terminal and literal-Git repository guards."""

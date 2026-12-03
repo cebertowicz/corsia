@@ -246,9 +246,7 @@ async def maintain_external_tool_boundary(
         thread_id=thread_id,
         turn=identity,
         context_window=window,
-        canonical_input_tokens=(
-            current.rendered.input_tokens if current is not None else None
-        ),
+        canonical_input_tokens=current.rendered.input_tokens if current is not None else None,
         provider_input_tokens=correlated,
         minimum_input_tokens=_minimum_external_input(current, checkpoint_context),
         adopted_checkpoint_id=checkpoint_context.registered_checkpoint_id,
@@ -259,6 +257,7 @@ async def maintain_external_tool_boundary(
         wait_scope=scope,
         eager_checkpoint_id=checkpoint_context.eager_checkpoint_id,
         recovery_input_tokens=recovery_tokens,
+        boundary_kind=f"{harness}:tool",
     ), must_adopt=must_adopt)
     if continuation.payload is None:
         return False
@@ -367,5 +366,6 @@ async def maintain_external_initial_boundary(
         render_installed=render,
         wait_scope=scope,
         eager_checkpoint_id=context.eager_checkpoint_id,
+        boundary_kind=f"{harness}:initial",
     ))
     return continuation.payload

@@ -126,7 +126,8 @@ def test_post_stores_and_merges_rows(analytics):
     assert _post(client, [_item()]).json() == {"kept": 1, "dropped": 0}
     _post(client, [_item(max_ms=9.0)])
 
-    rows = client.get("/api/system/perf/client-timing?days=1").json()["rows"]
+    # _TODAY is fixed at import; a two-day window still holds its row when the run crosses UTC midnight.
+    rows = client.get("/api/system/perf/client-timing?days=2").json()["rows"]
     assert rows == [[_TODAY, "webkit", "GET", _ROUTE, "wait", 4, 15.0, 9.0, [0, 4] + [0] * 15]]
 
 

@@ -11,22 +11,32 @@ from tools.catalog import normalize_tool_name
 
 async def execute_fork_tool(kind, request, registry, cancel_event, name, arguments):
     """Apply the kind before dispatch; its executor owns mutation scope."""
+    from core.fork_native_tools import log_tool_call
     from infra import state
+    from infra.tool_result_errors import is_error_result
 
     if cancel_event.is_set():
         raise asyncio.CancelledError
     name = normalize_tool_name(name)
     if name not in kind.tool_allowlist:
+        log_tool_call(request, kind, name, arguments, "refused", kind.tool_refusal)
         return kind.tool_refusal
+    outcome, result = "raised", None
     thread_token = state._current_thread_id.set(request.thread_id)
     turn_token = state._current_turn_identity.set(None)
     try:
-        return await kind.tool_executor(
+        result = await kind.tool_executor(
             SimpleNamespace(tools=registry), name, arguments, cancel_event, request,
         )
+        outcome = "error" if is_error_result(result) else "ok"
+        return result
+    except asyncio.CancelledError:
+        outcome = "cancelled"
+        raise
     finally:
         state._current_turn_identity.reset(turn_token)
         state._current_thread_id.reset(thread_token)
+        log_tool_call(request, kind, name, arguments, outcome, result)
 
 
 class ForkToolBoundary:

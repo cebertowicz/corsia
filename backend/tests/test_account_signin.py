@@ -1954,6 +1954,8 @@ def test_paged_out_initial_anchor_remains_raw_and_private(accounts):
 
     db, default, _, _ = accounts
     _known_default(db, default)
+    from connections.account_policy import select_account
+    select_account('destination', 'codex', account_id=default['id'], db=db)
     _accept(db, 'initial', {'visible': {'exact': [False, None, 1]}})
     batch = _start(db, 'T1')
     db.execute("UPDATE messages SET delivery_state='delivered' WHERE id='initial'")
@@ -1979,6 +1981,8 @@ def test_sessionless_restart_uses_frozen_receipt_and_conflicts_refuse(accounts):
 
     db, default, _, _ = accounts
     _known_default(db, default)
+    from connections.account_policy import select_account
+    select_account('destination', 'codex', account_id=default['id'], db=db)
     _accept(db, 'initial')
     batch = _start(db, 'T1')
     path = db.execute('PRAGMA database_list').fetchone()[2]
@@ -2149,9 +2153,7 @@ async def test_startup_removes_only_unreferenced_never_signed_in_accounts(script
     prior = add_account(provider, 'Previously signed in')
     prior = set_account_state(prior['id'], 'signed_in', expected_revision=prior['revision'])
     prior = set_account_state(prior['id'], 'signed_out', expected_revision=prior['revision'])
-    default = scripted_vendor_clis['default'][provider]
-    order = [leftover['id'], default['id'], disabled['id'], prior['id']]
-    set_policy(None, provider, rollover=True, order=order, disabled=[disabled['id']], expected_revision=0)
+    set_policy(None, provider, rollover=True, disabled=[disabled['id']], expected_revision=0)
     await remove_startup_leftovers()
     assert _account(leftover['id'])['state'] == 'removed'
     assert _account(disabled['id'])['state'] == 'signed_out'
@@ -2162,9 +2164,9 @@ async def test_startup_removes_only_unreferenced_never_signed_in_accounts(script
         policy = effective_policy(None, provider, db=db)
     finally:
         db.close()
-    saved = set_policy(None, provider, rollover=policy['rollover'], order=policy['order'],
+    saved = set_policy(None, provider, rollover=policy['rollover'],
                        disabled=policy['disabled'], expected_revision=policy['revision'])
-    assert leftover['id'] not in saved['order']
+    assert saved['disabled'] == [disabled['id']]
 
 
 @pytest.mark.asyncio
@@ -2207,7 +2209,7 @@ async def test_cancel_keeps_a_never_signed_in_account_referenced_by_policy(scrip
     from connections.provider_policy import set_policy
 
     account = scripted_vendor_clis[provider]
-    set_policy(None, provider, rollover=False, order=None, disabled=[account['id']], expected_revision=0)
+    set_policy(None, provider, rollover=False, disabled=[account['id']], expected_revision=0)
     monkeypatch.setenv('LOGIN_HOLD', str(tmp_path / 'never'))
     await start_signin(account['id'])
     assert (await cancel_signin(account['id']))['status'] == 'cancelled'

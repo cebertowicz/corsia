@@ -57,7 +57,7 @@ The same three lines install the server and web app on Ubuntu 24.04 or later and
 | Agent Safehouse 0.11.1+, on `PATH` as `safehouse` | `brew install eugene1g/safehouse/agent-safehouse` |
 | GitHub CLI, signed in with `gh auth login` | `brew install gh` |
 | `agent-browser` 0.31.x (the installer adds it) | `npm install -g agent-browser@0.31 && agent-browser install` |
-| Optional: web search | A Brave Search API key (entered in **Settings → Keys**) |
+| Optional: web search | A Brave Search API key (entered in **Settings → Credentials**) |
 
 ```bash
 git clone --branch main https://github.com/cebertowicz/corsia.git ~/.corsia

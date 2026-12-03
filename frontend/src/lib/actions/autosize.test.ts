@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { autosize } from './autosize';
 
-function field(scrollHeight: () => number, maxHeight = '100px') {
+/** A field whose text is `scrollHeight` tall. jsdom lays nothing out, so the height it shows is the height written to it, or
+ * less where what holds it gives it less (`given`). */
+function field(scrollHeight: () => number, maxHeight = '100px', given: () => number = () => Infinity) {
 	const node = document.createElement('textarea');
 	document.body.append(node);
 	Object.defineProperty(node, 'scrollHeight', { get: scrollHeight, configurable: true });
+	Object.defineProperty(node, 'clientHeight', { get: () => Math.min(Number.parseFloat(node.style.height) || 0, given()), configurable: true });
 	node.style.maxHeight = maxHeight;
 	node.style.boxSizing = 'border-box';
 	return node;
@@ -34,6 +37,21 @@ describe('autosize', () => {
 		const sixth = field(() => 148, '125.953px');
 		autosize(sixth, 'six lines');
 		expect(sixth.style.overflowY).toBe('auto');
+	});
+
+	it('scrolls below its cap when what holds it shrinks it below its text, so the line being typed can be shown', () => {
+		// A sheet that fills its room gives way in the field first: six lines of text under a 156px cap, shown in 121px.
+		let room = Infinity;
+		const node = field(() => 134, '155.953px', () => room);
+		const action = autosize(node, 'six lines');
+		expect(node.style.overflowY).toBe('hidden');
+		room = 121;
+		action.update?.('six lines');
+		expect(node.style.height).toBe('134px');
+		expect(node.style.overflowY).toBe('auto');
+		// Scrolling it to the caret is kept, not put back to the top.
+		node.scrollTop = 13; node.dispatchEvent(new Event('scroll'));
+		expect(node.scrollTop).toBe(13);
 	});
 
 	it('keeps the text at the top while the height eases below the cap, and scrolls freely past it', () => {
@@ -86,6 +104,54 @@ describe('autosize', () => {
 		node.scrollTop = 0;
 		action.update(node.value);
 		expect(node.scrollTop).toBe(240);
+	});
+
+	it('shows the end of a kept draft nobody is typing in when a refit finds it scrolling', () => {
+		// A sheet opened again on a long draft: the field is not focused, so no caret to follow, and its last line is shown.
+		let room = Infinity;
+		const node = field(() => 112, '155.953px', () => room);
+		node.value = 'a kept draft longer than the room';
+		const action = autosize(node, node.value);
+		node.scrollTop = 0;
+		room = 105;
+		action.update(node.value);
+		expect(node.style.overflowY).toBe('auto');
+		expect(node.scrollTop).toBe(112);
+	});
+
+	it('leaves a caret the person put mid-text where it is when a refit finds the field scrolling', () => {
+		const node = field(() => 240);
+		node.value = 'a long draft with the caret in the middle';
+		const action = autosize(node, node.value);
+		node.focus();
+		node.setSelectionRange(6, 6);
+		node.scrollTop = 30;
+		action.update(node.value);
+		expect(node.scrollTop).toBe(30);
+		expect(node.selectionStart).toBe(6);
+	});
+
+	it('shows the whole last line when focus is given with the caret at the end', () => {
+		// The browser's own reveal stops at the caret, a few pixels short of the line; a sheet's autofocus or a Tab gets the rest.
+		const node = field(() => 240);
+		node.value = 'a kept draft longer than the field';
+		autosize(node, node.value);
+		node.setSelectionRange(node.value.length, node.value.length);
+		node.scrollTop = 5;
+		node.focus();
+		expect(node.scrollTop).toBe(240);
+	});
+
+	it('leaves the scroll alone when the focus comes from a press on the field', () => {
+		// The selection still holds its old end when a tap focuses the field; the browser then puts the caret under the finger.
+		const node = field(() => 240);
+		node.value = 'a kept draft longer than the field';
+		autosize(node, node.value);
+		node.setSelectionRange(node.value.length, node.value.length);
+		node.scrollTop = 5;
+		node.dispatchEvent(new Event('pointerdown'));
+		node.focus();
+		expect(node.scrollTop).toBe(5);
 	});
 
 	it('refits when the value changes, and leaves the transition to CSS', () => {

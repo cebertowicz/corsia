@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from host_access import browser_cli, browser_control, browser_output_blanking
 from host_access.browser_identity import BrowserIdentityError
@@ -75,6 +75,16 @@ async def _run_owned(args: list[str], *, thread_id: str, lease_id: str | None = 
     The one place a browser command's text goes back to an agent: its result and any error's text have every
     saved password blanked (C6, browser_output_blanking), once per command.
     """
+    text, _ = await _run_owned_checked(args, thread_id=thread_id, lease_id=lease_id, timeout=timeout,
+                                       show_window=show_window, navigation_url=navigation_url, notice=notice)
+    return text
+
+
+async def _run_owned_checked(args: list[str], *, thread_id: str, lease_id: str | None = None,
+                             timeout: int = _DEFAULT_TIMEOUT, show_window: bool | None = None,
+                             navigation_url: str | None = None, notice: bool = True,
+                             trusted_check: Callable[[str], bool] | None = None) -> tuple[str, bool]:
+    """Run the owner and expose only the blanked result and a trusted check's boolean."""
     err = _check_installed()
     if err:
         raise BrowserOwnerError(err)
@@ -94,11 +104,21 @@ async def _run_owned(args: list[str], *, thread_id: str, lease_id: str | None = 
         # text or a typed value, so neither reaches a log.
         log.error("browser command %s failed for thread %s: %s", args[0] if args else "", thread_id, type(exc).__name__)
         raise BrowserOwnerError(f"Error: {COMMAND_FAILED}") from exc
-    return await _blanked(result)
+    checked = False
+    if trusted_check is not None:
+        try:
+            checked = trusted_check(result)
+        except Exception:  # noqa: BLE001 - a check failure may quote the raw address
+            checked = False
+    is_snapshot = bool(args and args[0] == "snapshot" and not result.startswith("Error:"))
+    safe = await _blanked(result, snapshot=True) if is_snapshot else await _blanked(result)
+    return safe, checked and safe != browser_output_blanking.UNCHECKED
 
 
-async def _blanked(text: str) -> str:
+async def _blanked(text: str, *, snapshot: bool = False) -> str:
     """The agent's copy of a command's text, with saved passwords blanked off the event loop."""
+    if snapshot:
+        return await asyncio.to_thread(browser_output_blanking.blank_output, text, snapshot=True)
     return await asyncio.to_thread(browser_output_blanking.blank_output, text)
 
 
@@ -140,7 +160,7 @@ class BrowserCloseTool(Tool):
     async def execute(self, **kwargs: Any) -> str:
         thread_id, _project_id = _execution_context(kwargs)
         try:
-            return await PROCESS_OWNER.close_browser(thread_id)
+            return await PROCESS_OWNER.close_browser(thread_id, agent_close=True)
         except BrowserSessionCleanupError as exc:
             return exc.tool_message
         except BrowserSessionError as exc:

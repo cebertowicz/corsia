@@ -293,7 +293,7 @@ def _leaf_ids(nodes: list[dict], tree: open_tree.OpenTree | None = None) -> set[
 
 
 def present_plan(
-    projected: rollup.PlanRollup,
+    projected: rollup.PlanProjection,
     owner: dict | None,
     review_targets: dict[str, dict],
     states: dict[str, dict],
@@ -332,7 +332,9 @@ def present_plan(
     users = frozenset(node["id"] for node in projected.nodes if node["assignee"] == "user")
     below_cut = frozenset(str(node["id"]) for node in projected.nodes if node.get("later"))
     next_ids = node_state.next_node_ids([n for n in nodes if n["id"] not in users | below_cut])
-    progress = {**projected.progress, "distribution": counts}
+    progress: dict = {"distribution": counts}
+    if isinstance(projected, rollup.PlanRollup):
+        progress = {**projected.progress, "open_above": projected.open_above, **progress}
     display = plan_header.plan_display(projected.plan, counts, nodes, users, below_cut)
     # Each outside-wait row reads the same value as the sidebar and chip (EW11).
     for node in nodes:

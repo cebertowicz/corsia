@@ -26,6 +26,7 @@ from events.identity import (
 )
 from events.connectors.github_artifacts import pr_artifact_in_result
 from events.connectors.github_label_events import IDENTITY, change_event
+from events.connectors.github_labels import LABELS
 from events.connectors.github_ownership import declaration_facts
 from events.connectors.github_pr_facts import HEAD_FACTS, PAYLOAD_FACTS, pull_facts
 from events.connectors.github_observe_rules import GITHUB_OBSERVE_RULES
@@ -323,6 +324,7 @@ MANIFEST = register(ConnectorManifest(
     extract_facts=_extract_facts,
     build_artifact_ref=_artifact_ref,
     artifact_extractors={PR_TYPE: pr_artifact_in_result},
+    **LABELS,
     app_identities=frozenset({"https://api.githubcopilot.com", "ghcr.io/github/github-mcp-server"}),
     shipped_observe_rules=GITHUB_OBSERVE_RULES,
     shipped_workflows={"github-pr-screen": ShippedWorkflowDecl(

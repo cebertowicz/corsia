@@ -20,6 +20,8 @@ from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from api.key_write_guard import verified_write
+from api.keys import _body, _human_session
 from infra import saved_login_fills, saved_login_offers, saved_logins
 from infra.auth import require_human_user, require_user_header_only
 from infra.db_async import run_in_db
@@ -111,10 +113,19 @@ async def list_saved_logins(_user: dict = Depends(require_human_user)) -> dict:
 
 
 @router.delete("/{login_id}")
-async def delete_saved_login(login_id: str, _user: dict = Depends(require_person_write)) -> dict:
-    """Delete one saved login and its password, ending every request and grant to fill it; 404 when there is none."""
+async def delete_saved_login(
+    login_id: str, request: Request, session: tuple[dict, str] = Depends(_human_session),
+) -> dict:
+    """Delete one saved login and its password, ending every request and grant to fill it; 404 when there is none.
+
+    Needs the account password in the body, checked as Settings › Credentials checks it
+    (``api.key_write_guard``): an agent driving a browser that holds the person's
+    session cannot remove a login with the session alone.
+    """
+    user, token = session
+    body = await _body(request)
     try:
-        await run_in_db(saved_logins.delete_login, login_id)
+        await verified_write(token, user["id"], body.get("password"), lambda: saved_logins.delete_login(login_id))
     except KeyStoreError:
         raise HTTPException(404, _NO_LOGIN_TO_DELETE) from None
     # A worker thread: ending them records product events, a blocking write.

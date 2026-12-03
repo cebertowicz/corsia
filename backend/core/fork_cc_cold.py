@@ -44,7 +44,7 @@ def _admission_detail(reason: str, spawned_at: float, status: str, *, source: st
 
 
 async def _control_response(
-    process: Any, request_id: str, spawned_at: float, diagnostics: dict[str, str],
+    process: Any, request_id: str, spawned_at: float, diagnostics: dict[str, Any],
 ) -> dict:
     while True:
         line = await process.stdout.readline()
@@ -63,6 +63,7 @@ async def _control_response(
             raise ProviderForkRejected("Claude returned invalid cold context data")
         if record.get("type") == "system" and record.get("subtype") == "init":
             diagnostics["init_status"] = _corsia_mcp_status(record, key="mcp_servers")
+            diagnostics["init_elapsed"] = time.monotonic() - spawned_at
             continue
         if record.get("type") in {"assistant", "result"}:
             raise ProviderForkRejected("Claude generated before cold context admission")
@@ -72,6 +73,8 @@ async def _control_response(
             and isinstance(response, dict)
             and response.get("request_id") == request_id
         ):
+            if request_id == "corsia-fork-context":
+                diagnostics["context_elapsed"] = time.monotonic() - spawned_at
             return response
 
 
@@ -119,7 +122,7 @@ async def _request_control(
     subtype: str,
     spawned_at: float,
     deadline_at: float,
-    diagnostics: dict[str, str],
+    diagnostics: dict[str, Any],
 ) -> dict:
     frame = {
         "type": "control_request",
@@ -137,7 +140,7 @@ async def _request_control(
 
 
 async def _mcp_status(
-    process: Any, spawned_at: float, deadline_at: float, diagnostics: dict[str, str],
+    process: Any, spawned_at: float, deadline_at: float, diagnostics: dict[str, Any],
 ) -> str:
     """Read dynamic MCP status after a configured server is absent from context."""
     try:
@@ -158,11 +161,34 @@ async def _mcp_status(
 
 
 async def _loaded_context(
-    process: Any, request: ProviderForkRequest, spawned_at: float,
+    process: Any, request: ProviderForkRequest, spawned_at: float, *, log_cold: bool = False,
 ) -> tuple[int, int]:
     """Read context under the established write-relative admission deadline."""
-    diagnostics = {"init_status": "not received"}
+    diagnostics: dict[str, Any] = {"init_status": "not received"}
     deadline_at = time.monotonic() + _CONTEXT_ADMISSION_TIMEOUT_S
+    outcome = "failure"
+    try:
+        result = await _read_loaded_context(process, request, spawned_at, deadline_at, diagnostics)
+        outcome = "success"
+        return result
+    except asyncio.CancelledError:
+        outcome = "cancelled"
+        raise
+    finally:
+        if log_cold:
+            logger.info(
+                "checkpoint.cold_admission thread={} checkpoint={} outcome={} init_status={} "
+                "spawn_to_init_s={} spawn_to_context_s={} elapsed_s={}",
+                request.thread_id, request.fork_id, outcome, diagnostics["init_status"],
+                diagnostics.get("init_elapsed"), diagnostics.get("context_elapsed"),
+                time.monotonic() - spawned_at,
+            )
+
+
+async def _read_loaded_context(
+    process: Any, request: ProviderForkRequest, spawned_at: float, deadline_at: float,
+    diagnostics: dict[str, Any],
+) -> tuple[int, int]:
     try:
         response = await _request_control(
             process,
@@ -235,7 +261,7 @@ async def prepare_cold_payload(
     from core.fork_render import fit_cold_fork_input
     from subagents.cc_stream_frames import build_user_frame
 
-    tokens, window = await _loaded_context(process, request, spawned_at)
+    tokens, window = await _loaded_context(process, request, spawned_at, log_cold=True)
     bounded = replace(request, target=replace(request.target, context_window=window))
     fitted = await asyncio.to_thread(
         fit_cold_fork_input, bounded, provider_surface_tokens=tokens,

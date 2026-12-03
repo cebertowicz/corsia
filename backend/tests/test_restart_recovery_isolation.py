@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from loguru import logger
+from infra.thread_driver_types import StartupRecovery
 
 
 @pytest.mark.asyncio
@@ -77,7 +78,7 @@ async def test_startup_broadcasts_committed_admission_failures(monkeypatch):
     monkeypatch.setattr(turn_admission_driver, "drive_turn_admission", drive)
     monkeypatch.setattr(thread_execution, "drive_thread", wake)
     monkeypatch.setattr(restart_startup, "_replay_held_webhooks", replay)
-    recovery = SimpleNamespace(
+    recovery = StartupRecovery(
         settlements=(),
         ended_turns=(),
         batches=(FailedInputBatch("failed", ("input",), "plan admission failed"),),
@@ -115,7 +116,7 @@ async def test_stalled_or_failed_recovery_does_not_block_sibling(monkeypatch, fa
     monkeypatch.setattr(thread_execution, "drive_claimed_batch", provider)
     monkeypatch.setattr(restart_startup, "_replay_held_webhooks", replay)
     monkeypatch.setattr(restart_startup, "_complete_restart_operation", lambda: None)
-    recovery = SimpleNamespace(
+    recovery = StartupRecovery(
         settlements=(),
         ended_turns=(),
         batches=tuple(SimpleNamespace(thread_id=t, turn_id=t)
@@ -244,7 +245,7 @@ async def test_shutdown_cancels_all_recovery_children_without_duplicate_wakes(mo
     monkeypatch.setattr(thread_execution, "drive_claimed_batch", drive)
     monkeypatch.setattr(thread_execution, "drive_thread", duplicate_wake)
     monkeypatch.setattr(restart_startup, "_replay_held_webhooks", no_work)
-    recovery = SimpleNamespace(
+    recovery = StartupRecovery(
         settlements=(),
         ended_turns=(),
         batches=tuple(SimpleNamespace(thread_id=t, turn_id=t) for t in ("cc", "native")),
@@ -279,7 +280,7 @@ async def test_independent_recovery_cancellation_is_not_success(monkeypatch):
 
     monkeypatch.setattr(thread_execution, "drive_claimed_batch", drive)
     monkeypatch.setattr(restart_startup, "_replay_held_webhooks", no_work)
-    recovery = SimpleNamespace(
+    recovery = StartupRecovery(
         settlements=(),
         ended_turns=(),
         batches=tuple(SimpleNamespace(thread_id=t, turn_id=t) for t in ("cancelled", "sibling")),

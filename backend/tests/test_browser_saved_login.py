@@ -10,11 +10,34 @@ import logging
 import pytest
 
 from host_access import browser_login_fill as fill
-from infra import product_events, saved_login_fills, saved_logins
+from infra import product_events, saved_fill_identity, saved_login_fills, saved_logins
 from infra.database import get_db
 from test_browser_login_fill import SITE, USER, world  # noqa: F401 - the fixture
 import tools.browser_saved_login as choice
 from tools.browser_actions import BrowserFillTool
+
+@pytest.mark.asyncio
+async def test_top_form_submit_returns_enter_after_unacknowledged_key_up(monkeypatch, caplog):
+    import asyncio
+    from host_access import browser_cdp, browser_login_page
+
+    calls = []
+    class Client:
+        async def call(self, method, **params):
+            calls.append((method, params))
+            if method == "Runtime.callFunctionOn":
+                return {"result": {"value": "enter"}}
+            if params["type"] == "keyUp":
+                await asyncio.Event().wait()
+            return {}
+
+    monkeypatch.setattr(browser_cdp.browser_cdp_input, "INPUT_ACK_TIMEOUT", 0.02)
+    caplog.set_level(logging.INFO, logger=browser_cdp.browser_cdp_input.__name__)
+    status = await asyncio.wait_for(browser_login_page.submit(Client(), browser_login_page.SignInForm(1, True)), 0.5)
+    assert status == "enter"
+    assert [params["type"] for method, params in calls if method == "Input.dispatchKeyEvent"] == ["keyDown", "keyUp"]
+    assert "input acknowledgement timed out: Input.dispatchKeyEvent keyUp" in caplog.text
+
 
 THREAD = "thread-fill"
 PERSON = "person"
@@ -143,7 +166,7 @@ async def test_the_executor_answers_another_persons_out_of_date_login_with_no_st
 
     monkeypatch.setattr(fill, "_person_step", person_step)
     text = await fill.fill_saved_login(THREAD, theirs)
-    assert declared == [] and text == saved_login_fills._NOT_THEIRS
+    assert declared == [] and text == saved_fill_identity._NOT_THEIRS
     assert _requests() == []
 
 
@@ -174,7 +197,7 @@ async def test_a_browser_that_never_answers_the_page_read_leaves_the_list_out_wi
 
     class Silent:
         def __init__(self, _endpoint):
-            pass
+            self.attached, self.session_id, self.parents = [], None, {}
 
         async def __aenter__(self):
             return self
@@ -182,7 +205,7 @@ async def test_a_browser_that_never_answers_the_page_read_leaves_the_list_out_wi
         async def __aexit__(self, *_):
             return None
 
-        async def call(self, _method):
+        async def call(self, _method, **_params):
             await asyncio.Event().wait()
 
     async def yes(_thread_id):
@@ -196,6 +219,49 @@ async def test_a_browser_that_never_answers_the_page_read_leaves_the_list_out_wi
     monkeypatch.setattr(browser_cdp, "CdpClient", Silent)
     monkeypatch.setattr(browser_cdp, "BROWSER_CALL_TIMEOUT", 0.05)
     assert await asyncio.wait_for(REAL_PAGE_URL(THREAD), 2) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("listed", "expected"), [
+    # The sign-in field is in a frame: its frame's origin chooses the list, never the page's address.
+    ("https://id.example.com", "https://id.example.com"),
+    ("page", "https://shop.example.net/checkout"),
+    # Fields in more than one frame, or a frame that isn't https: nothing is listed.
+    (None, None),
+])
+async def test_the_list_is_chosen_by_the_sign_in_fields_frame_then_the_page_address(monkeypatch, listed, expected):
+    from types import SimpleNamespace
+
+    from host_access import browser_cdp, browser_login_page, processes
+
+    class Page:
+        def __init__(self, _endpoint):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def call(self, method, **_params):
+            assert method == "Target.getTargetInfo"
+            return {"targetInfo": {"url": "https://shop.example.net/checkout"}}
+
+    async def yes(_thread_id):
+        return True
+
+    async def endpoint(_thread_id):
+        return "ws://page.test/current"
+
+    async def listing_origin(_cdp):
+        return listed
+
+    sessions = SimpleNamespace(has_session=yes, page_endpoint=endpoint)
+    monkeypatch.setattr(processes, "PROCESS_OWNER", SimpleNamespace(browser_sessions=lambda: sessions))
+    monkeypatch.setattr(browser_cdp, "CdpClient", Page)
+    monkeypatch.setattr(browser_login_page, "listing_origin", listing_origin)
+    assert await REAL_PAGE_URL(THREAD) == expected
 
 
 def _never_shown(w, caplog, *texts: str) -> None:

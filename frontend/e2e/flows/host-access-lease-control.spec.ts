@@ -380,11 +380,13 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 			await expect(section).toHaveCSS('border-top-width', '0px');
 			await expect(section).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
 		}
-		// With no box, the exceptions label keeps the warning colour the pending status uses.
-		const warningColor = await dialog.locator('.decision-head .status').evaluate((element) => getComputedStyle(element).color);
-		await expect(dialog.locator('.policy-exceptions .exceptions-label')).toHaveCSS('color', warningColor);
-		await expect(dialog.locator('.decision-head .status')).toHaveText('Needs approval');
-		// The header carries the state; the asked duration is body text, not a second amber.
+		// With no box, the exceptions label keeps its warning colour, apart from every other label's.
+		const warningColor = await dialog.locator('.policy-exceptions .exceptions-label').evaluate((element) => getComputedStyle(element).color);
+		await expect(dialog.locator('.risk-grid section').first().locator('.label')).not.toHaveCSS('color', warningColor);
+		// The sheet's standard head names the approval; the agent heads the body.
+		await expect(dialog.locator('.drawer-head h2')).toHaveText('Host access approval');
+		await expect(dialog.locator('.decision-body > .lease-heading .lease-owner')).toBeVisible();
+		// The asked duration is body text, not a second amber.
 		await expect(dialog.locator('.risk-grid section').first().locator('.label')).toHaveText('Duration');
 		await expect(dialog.locator('.risk-grid section').first().locator('p')).not.toHaveCSS('color', warningColor);
 
@@ -427,10 +429,9 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 		const expectedGap = viewport!.width <= 720 ? 44 : 12;
 		expect(besideGap).toBeGreaterThanOrEqual(expectedGap);
 		expect(besideGap).toBeLessThanOrEqual(expectedGap + 1);
-		// The pinned head keeps 12px under its title at every width; both pinned strips end at a hairline
-		// over the scrolling content, as the decision drawer's do.
-		await expect(dialog.locator('.decision-head')).toHaveCSS('padding-bottom', '12px');
-		await expect(dialog.locator('.decision-head')).toHaveCSS('border-bottom-width', '1px');
+		// The head sits above the scrolling body, not in it; the pinned footer ends at a hairline over the
+		// scrolling content, as the decision drawer's does.
+		await expect(dialog.locator('.drawer-body .drawer-head')).toHaveCount(0);
 		await expect(dialog.locator('.decision-actions')).toHaveCSS('border-top-width', '1px');
 		// The keyboard reaches Reject, then Approve, and each shows a focus ring.
 		await dialog.getByRole('button', { name: 'Reject' }).focus();
@@ -586,7 +587,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 	function fillRequest(threadId: string, n: number, overrides: Record<string, unknown> = {}) {
 		return {
 			id: `fill-e2e-${n}`, kind: 'fill', state: 'awaiting_user', thread_id: threadId, root_thread_id: threadId,
-			agent: 'Bookkeeper', site: LONG_SITE, domain: 'example.com', username: 'accounts-payable@example.com',
+			agent: 'Bookkeeper', site: LONG_SITE, domain: 'example.com', fill_kind: 'login', username: 'accounts-payable@example.com', item_label: null,
 			revision: 1, application_hash: `hash-fill-e2e-${n}`, decision_capability: `decision-fill-e2e-${n}`,
 			max_duration_seconds: 1800, requested_duration_seconds: null, duration_seconds: null, standing: false, expires_at: null,
 			created_at: `2026-07-18T16:0${n}:00.000Z`, updated_at: `2026-07-18T16:0${n}:00.000Z`,
@@ -937,7 +938,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 			expect(box.chevron, JSON.stringify(box)).toContain('url(');
 			if (box.coarse) expect(box.height, JSON.stringify(box)).toBeGreaterThanOrEqual(box.touchTarget);
 			await expect(select).toBeInViewport({ ratio: 1 });
-			await expect(dialog.getByText('CORSIA types the password into this site for the agent. The agent never sees it.', { exact: true })).toBeVisible();
+			await expect(dialog.getByText('CORSIA fills in the password on this site for the agent. The agent never sees it.', { exact: true })).toBeVisible();
 			await expect(dialog).not.toContainText('revoke');
 			await page.screenshot({ path: testInfo.outputPath(`requested-15-${viewport.width}.png`), animations: 'disabled' });
 

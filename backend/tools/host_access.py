@@ -30,6 +30,7 @@ from infra.host_access_leases import (
     MAX_POLICY_EXCEPTIONS,
     LeaseError,
 )
+from infra.host_access_lease_types import MAX_SAVED_ITEMS
 from tools.base import Tool
 from tools.host_access_exception_schema import policy_exception_schema
 
@@ -201,6 +202,21 @@ class RequestHostAccessTool(Tool):
                         "A repository override or an immutable external-agent launch. "
                         "An external launch requires exact command and existing absolute "
                         "working_directory, never repo_name; approval always awaits the human."
+                    ),
+                },
+                "saved_items": {
+                    "type": "array",
+                    "maxItems": MAX_SAVED_ITEMS,
+                    "items": {"type": "string", "minLength": 1},
+                    "description": (
+                        "Short names of the Settings › Credentials items the plan's commands use. "
+                        "A command uses one only as \"$(corsia item NAME)\" in its own double "
+                        "quotes, with host: true, in the foreground and with no output redirected "
+                        "to a file: as an argument, or into a program's input as exactly "
+                        "printf '%s' \"$(corsia item NAME)\" | PROGRAM, where the value never "
+                        "enters any process's argument list. The person "
+                        "always decides a request that lists one, and CORSIA hides each value "
+                        "in the command's output."
                     ),
                 },
             },

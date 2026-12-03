@@ -128,6 +128,27 @@ async def shown_keys(documents: Documents, keys: set[int] | frozenset[int],
     return frozenset(shown_now)
 
 
+async def shown_documents(documents: Documents, keys: frozenset[int],
+                          shown: Callable[[Session, int], Awaitable[bool]]) -> Documents:
+    """The documents holding `keys`, each with whether every frame element above it passes `shown` as well."""
+    checked: Documents = {None: documents[None]}
+
+    async def chain(document: int | None) -> bool:
+        if document not in documents:
+            return False  # a document its frame has since navigated away from
+        if document not in checked:
+            session, up = documents[document]
+            if up and document is not None:
+                parent, owner = document_owner(document)
+                up = await chain(parent) and await shown(documents[parent][0], owner)
+            checked[document] = (session, up)
+        return checked[document][1]
+
+    for key in keys:
+        await chain(split_key(key)[0])
+    return checked
+
+
 async def child_frames(client: Attaching, session: Session, *, limit: int | None = None) -> list[tuple[FrameSession, int, object]]:
     """Each out-of-process frame directly inside `session`'s document: its session, its frame element's
     backendNodeId and the loader id of the document it shows.

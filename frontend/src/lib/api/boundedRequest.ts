@@ -1,5 +1,18 @@
 import { apiFetch, type ApiInit } from './request';
 
+/** A rejected fetch for a comment request, distinguished from errors in application code. */
+export class CommentConnectionError extends Error {
+	constructor() { super('Comment connection unavailable'); }
+}
+
+/** Mark a browser fetch rejection at the request boundary, before application code reads the response. */
+export function commentFetch(input: string, init: ApiInit): Promise<Response> {
+	return apiFetch(input, init).catch((error: unknown) => {
+		if (error instanceof TypeError) throw new CommentConnectionError();
+		throw error;
+	});
+}
+
 export class PostTimeoutError extends Error {
 	constructor(ms: number) {
 		super(`request timed out after ${ms}ms (may have committed server-side)`);
@@ -15,11 +28,17 @@ export class PostTimeoutError extends Error {
  */
 const CONNECTION_WAIT_MS = 50_000;
 /**
- * How long a comment's POST (and the document registration it waits on) has, from the call to its whole answer: the
- * connection wait above, plus the server's own save (the slowest measured took 2.2 s, 2026-11-18), rounded up to a
- * minute. Cost: a server that never answers takes this long to end the post failed.
+ * How long the server has for its own part of a comment request once the request reaches it: 10 s, against the slowest
+ * measured comment save of 2.2 s (2026-11-18). A live document's capture gives its ask for the comment's range the same
+ * allowance, since that ask never waits for a browser connection.
  */
-export const COMMENT_POST_TIMEOUT_MS = 60_000;
+export const SERVER_SAVE_MS = 10_000;
+/**
+ * How long a comment's POST (and the document registration it waits on) has, from the call to its whole answer: the
+ * connection wait above, plus the server's own allowance. Cost: a server that never answers takes this long to end the
+ * post failed.
+ */
+export const COMMENT_POST_TIMEOUT_MS = CONNECTION_WAIT_MS + SERVER_SAVE_MS;
 /**
  * How long the look for a comment an unanswered post may have stored waits before the post ends failed: the
  * connection wait above, since the look sits in the same queue as the post it follows, plus 5 s for the server (about
@@ -27,8 +46,9 @@ export const COMMENT_POST_TIMEOUT_MS = 60_000;
  */
 export const COMMENT_LOOKUP_TIMEOUT_MS = CONNECTION_WAIT_MS + 5_000;
 /**
- * The limit of the document review requests (the review bar and document reviews). They shared the comment post's
- * limit until it began counting the connection wait, and keep the 12 s they had.
+ * The limit of the document review requests (the review bar and document reviews), from the call to the answer's
+ * headers. It does not count the browser's connection wait, so a review request queued behind slow reads can end
+ * failed before it is sent; giving these requests the comment's wait is outside the comment-post fix.
  */
 export const REVIEW_REQUEST_TIMEOUT_MS = 12_000;
 
@@ -57,7 +77,7 @@ export async function readWithin<T>(input: string, init: ApiInit, ms: number, re
 		timer = setTimeout(() => { ctrl.abort(); reject(new PostTimeoutError(ms)); }, ms);
 	});
 	try {
-		return await Promise.race([apiFetch(input, { ...init, signal: ctrl.signal }).then(read), expired]);
+		return await Promise.race([commentFetch(input, { ...init, signal: ctrl.signal }).then(read), expired]);
 	} catch (e) {
 		if (e instanceof DOMException && e.name === 'AbortError') throw new PostTimeoutError(ms);
 		throw e;

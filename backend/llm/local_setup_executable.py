@@ -18,6 +18,7 @@ from llm.omlx_release import OMLX_SHA256, OMLX_VERSION
 
 _BROKEN_RETURN_CODES = (126, 127)
 _broken_cache: dict[tuple, bool] = {}
+_broken_cache_lock = threading.Lock()
 PROBE_TIMEOUT_SECONDS = 15
 STREAM_COMMAND_OUTPUT = False
 STREAMING = threading.Event()
@@ -34,8 +35,9 @@ def _is_broken_leftover(path: str) -> bool:
         key = (path, Path(path).stat().st_mtime_ns)
     except OSError:
         return True
-    if key in _broken_cache:
-        return _broken_cache[key]
+    with _broken_cache_lock:
+        if key in _broken_cache:
+            return _broken_cache[key]
     try:
         result = subprocess.run([path, "--version"], capture_output=True, text=True,
                                 timeout=PROBE_TIMEOUT_SECONDS, check=False)
@@ -46,8 +48,9 @@ def _is_broken_leftover(path: str) -> bool:
     else:
         broken = (result.returncode in _BROKEN_RETURN_CODES
                   or "bad interpreter" in (result.stderr or "").lower())
-    _broken_cache.clear()
-    _broken_cache[key] = broken
+    with _broken_cache_lock:
+        _broken_cache.clear()
+        _broken_cache[key] = broken
     return broken
 
 

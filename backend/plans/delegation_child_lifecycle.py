@@ -21,9 +21,9 @@ def notify_turn_error(
     connection,
     thread_id: str,
     *,
-    turn_id: str | None = None,
-    error: str,
+    turn_id: str | None = None, error: str,
     resumes_at: str | None = None,
+    message_ids: tuple[str, ...] = (),
 ) -> None:
     """Notify open delegated work, including pre-Turn account heads, once per episode.
     Plan, fixed cause and parent's last message identify the existing episode. ``resumes_at`` is the reset wait the worker's liveness actually armed, never a time merely quoted.
@@ -31,6 +31,7 @@ def notify_turn_error(
     from datetime import datetime, timezone
 
     from infra.plan_limit_continue import rerun_queued
+    from infra.failed_wake_surface import child_failure_reported
     from infra.thread_confinement import ChildOutput
     from plans import delegation_turn_end, wait_causes
     from plans.delegation_child_rollover import has_rollover_successor
@@ -63,6 +64,8 @@ def notify_turn_error(
                        subject_id=error_episode(connection, parent_plan_id, worker, f'locality\n{refused_on}'))
         return
     if held_kind != 'account' and not held and not provider_limit:
+        if child_failure_reported(connection, parent_plan_id, turn_id, message_ids):
+            return
         if turn_id is not None and rerun_queued(turn_id, db=connection):
             return  # its one re-run is queued: the re-run answers
         _wake_parent(

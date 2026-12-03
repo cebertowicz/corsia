@@ -107,17 +107,21 @@ def test_remote_access_never_reuses_or_adds_to_a_funnel_port():
 
 
 def test_settings_keys_is_spelled_by_the_one_constant():
-    from infra.ui_labels import SETTINGS_KEYS
+    from infra.ui_labels import SETTINGS_CREDENTIALS
 
-    for path in (FIRST_RUN, REMOTE_ACCESS, WEB_SEARCH):
+    coordination_api = ROOT / "backend/prompts/system/v1/skills/coordination-api/SKILL.md"
+    for path in (FIRST_RUN, FIRST_RUN_APP, WEB_SEARCH, coordination_api):
         text = path.read_text(encoding="utf-8")
-        for spelling in re.findall(r"Settings\s*[^\w\s`\[\]]\s*Keys", text):
-            assert spelling == SETTINGS_KEYS
+        spellings = re.findall(r"Settings\s*[^\w\s`\[\]]\s*Credentials", text)
+        assert spellings
+        assert all(spelling == SETTINGS_CREDENTIALS for spelling in spellings)
+    remote_text = REMOTE_ACCESS.read_text(encoding="utf-8")
+    assert all(spelling == SETTINGS_CREDENTIALS for spelling in re.findall(r"Settings\s*[^\w\s`\[\]]\s*Credentials", remote_text))
 
 
 def test_the_key_how_to_says_never_in_chat_before_where_to_find_the_key():
     web_search = WEB_SEARCH.read_text(encoding="utf-8")
-    warning = web_search.index("The key goes only in Settings › Keys, never here in chat.")
+    warning = web_search.index("The key goes only in Settings › Credentials, never here in chat.")
     assert warning < web_search.index("Press Add API Key")
 
 
@@ -185,7 +189,7 @@ def test_each_declined_setup_task_closes_with_where_to_find_it():
 
     assert "`You chose not now. Settings \u203a Providers has it.`" in first_run
     assert first_run.count("`You chose not now. Ask me any time.`") >= 3
-    assert "Settings \u203a Keys has it." in first_run
+    assert "Settings \u203a Credentials has it." in first_run
 
 
 def test_every_settings_link_in_first_run_opens_a_real_section_and_anchor():
@@ -215,7 +219,7 @@ def test_every_settings_link_in_first_run_opens_a_real_section_and_anchor():
 def test_first_run_stays_within_its_body_size():
     # Its size after the fuller conductor-role intro and the MCP import consent step (#690),
     # rounded up; #674 tracks the real cap.
-    assert len(FIRST_RUN.read_bytes()) <= 17900  # +the Auto-approve state branch, +the router to first-run-app.md, +where keyless searches go (#1537), +the goal-owning welcome line (#1599)
+    assert len(FIRST_RUN.read_bytes()) <= 17906  # +the Auto-approve state branch, +the router to first-run-app.md, +where keyless searches go (#1537), +the goal-owning welcome line (#1599), +the Credentials rename (#3659)
 
 
 LOCAL_MODEL_OFFER = BOOTSTRAP_SKILL.parent / "references/local-model-offer.md"
@@ -397,12 +401,12 @@ def test_web_search_guidance_distinguishes_keyless_readiness_from_key_setup():
     after_key = web.split("## 5. After they say it's in", 1)[1]
     assert "`corsia_api` with `GET /api/keys`" in after_key
     assert "`name` `web-search` and read `is_set`" in after_key
-    assert "| Key check failed | `I couldn't check Settings › Keys just now. I'll check again next time I'm working.`" in after_key
+    assert "| Key check failed | `I couldn't check Settings › Credentials just now. I'll check again next time I'm working.`" in after_key
     assert "If false, use the No key found row without searching." in after_key
     assert "If true, run one `web_search` for `CORSIA`" in after_key
     assert "If the read fails, or the entry or `is_set` is missing, use the Key check failed row." in after_key
     assert "| Results, or none | `Web search works.` |" in after_key
-    assert "`OK. Ask me any time to try search again; Settings › Keys has the optional Brave key whenever you want it.`" in _step(4)
+    assert "`OK. Ask me any time to try search again; Settings › Credentials has the optional Brave key whenever you want it.`" in _step(4)
     assert "Until then I can't search the web." not in _step(4)
 
 
@@ -425,7 +429,7 @@ def test_the_community_step_explains_asks_one_decision_and_writes_the_profile_li
     assert "Use and share improvements with the CORSIA community?" in step
     assert "**Use and share** writes Yes and Yes; **Only use** writes Yes and No; **Neither** writes No and No" in step
     assert "`Choose it on the card, and it's saved to your profile.` Leave the card open and write nothing." in step
-    assert "write no line, and agents share nothing and take nothing until it is answered" in step
+    assert "write no line, and agents share nothing and take nothing other users shared until it is answered" in step
     assert "Got it. Your agents keep their improvements here and don't take the community's. Ask me any time to change that." in step
     assert "no GitHub" in step
     assert "**Only use:** no GitHub question." in step

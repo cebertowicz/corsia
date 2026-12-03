@@ -37,7 +37,10 @@ class FakeSocket {
 	sent: Record<string, unknown>[] = [];
 	constructor(_url: string) { FakeSocket.instances.push(this); }
 	send(raw: string) { this.sent.push(JSON.parse(raw)); }
-	close() { this.readyState = FakeSocket.CLOSED; this.onclose?.(); }
+	// Like a WebSocket: a close the page asks for is reported once, after the code that asked has run.
+	close() { if (this.readyState === FakeSocket.CLOSED) return; this.readyState = FakeSocket.CLOSED; queueMicrotask(() => this.onclose?.()); }
+	// The server or the network ends the connection.
+	drop() { this.readyState = FakeSocket.CLOSED; this.onclose?.(); }
 	open() { this.readyState = FakeSocket.OPEN; this.onopen?.(); }
 	receive(message: Record<string, unknown>) { this.onmessage?.({ data: JSON.stringify(message) }); }
 }
@@ -703,7 +706,7 @@ describe('save-login offer: Save, Not now and closing', () => {
 		await signIn(socket, canvas);
 		button('Save').click();
 		await settle();
-		socket.close();
+		socket.drop();
 		await settle();
 		release({ ok: true, status: 200, json: async () => ({ saved: true }) });
 		await settle();
@@ -729,7 +732,7 @@ describe('save-login offer: Save, Not now and closing', () => {
 	it('closes when the pane disconnects', async () => {
 		const { socket, canvas } = render();
 		await signIn(socket, canvas);
-		socket.close();
+		socket.drop();
 		await settle();
 		expect(dock()).toBeNull();
 	});

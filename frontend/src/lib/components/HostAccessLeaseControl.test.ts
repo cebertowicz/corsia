@@ -266,7 +266,7 @@ describe('HostAccessLeaseControl', () => {
 	it('approves a saved-login fill for the picked duration, then revokes it from its chip', async () => {
 		const waitingFill: HostAccessFill = {
 			id: 'fill-1', kind: 'fill', state: 'awaiting_user', thread_id: 'thread-1', root_thread_id: 'thread-1',
-			agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', username: 'me@example.com',
+			agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', fill_kind: 'login', username: 'me@example.com', item_label: null,
 			revision: 1, application_hash: 'fill-hash', decision_capability: 'fill-decision',
 			max_duration_seconds: 1800, requested_duration_seconds: null, duration_seconds: null, standing: false, expires_at: null,
 			created_at: '2026-07-18T16:00:00Z', updated_at: '2026-07-18T16:00:00Z',
@@ -921,7 +921,8 @@ describe('HostAccessLeaseControl', () => {
 		flushSync();
 		await vi.waitFor(() => expect(host.textContent).toContain('Home Assistant'));
 		emit('host_access_changed', { lease_id: 'lease-1' });
-		await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t check'));
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
 		const dialog = await openPendingDrawer();
 		Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
 			.find((button) => button.textContent?.trim() === 'Reject')!.click();
@@ -932,7 +933,6 @@ describe('HostAccessLeaseControl', () => {
 		expect(notice?.textContent).toBe('This request has new details. Review them, then approve or reject it.');
 		expect(dialog.textContent).not.toContain('Lease changed.');
 		expect(notice?.getAttribute('role')).toBe('alert');
-		expect(dialog.querySelector('.decision-head .status')?.textContent?.trim()).toBe('Needs approval');
 		const approve = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
 			.find((button) => button.textContent?.trim() === 'Approve');
 		expect(approve?.disabled).toBe(false);
@@ -961,7 +961,6 @@ describe('HostAccessLeaseControl', () => {
 			.toBe('Couldn’t approve the request. Try again.'));
 		// Never the server's own words, and the person can try again straight away.
 		expect(dialog.textContent).not.toContain('Host access could not start');
-		expect(dialog.querySelector('.decision-head .status')?.textContent?.trim()).toBe('Needs approval');
 		expect(button('Approve').disabled).toBe(false);
 		expect(fetchMock.mock.calls.map((call) => call[1]?.method ?? 'GET')).toEqual(['GET', 'POST']);
 
@@ -995,7 +994,7 @@ describe('HostAccessLeaseControl', () => {
 		expect(fetchMock.mock.calls.map((call) => call[1]?.method ?? 'GET')).toEqual(['GET', 'POST', 'GET']);
 	});
 
-	it('disables approval when the selected thread truth becomes stale', async () => {
+	it('keeps the lease request and its buttons available when refresh fails', async () => {
 		const fetchMock = vi.fn()
 			.mockResolvedValueOnce(response({ leases: [waitingLease] }))
 			.mockResolvedValueOnce(response({ detail: 'offline' }, false, 503));
@@ -1006,27 +1005,18 @@ describe('HostAccessLeaseControl', () => {
 		await vi.waitFor(() => expect(host.textContent).toContain('Home Assistant'));
 
 		emit('host_access_changed', { lease_id: 'lease-1' });
-		await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t check'));
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
+		expect(host.textContent).not.toContain('Couldn’t check');
 		const dialog = await openPendingDrawer();
-		const approve = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
-			.find((button) => button.textContent?.trim() === 'Approve');
-		expect(approve?.disabled).toBe(true);
-		// The drawer's status is coloured text, not a pill, and its Retry is a text action.
-		const status = dialog.querySelector('.decision-head .status');
-		expect(status?.textContent?.trim()).toBe('Couldn’t check');
-		expect(status?.classList.contains('stale')).toBe(true);
-		expect(dialog.querySelector('.pill')).toBeNull();
-		const retry = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
-			.find((button) => button.textContent?.trim() === 'Retry');
-		expect(retry?.className).toContain('ghost');
+		const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'));
+		expect(buttons.find((button) => button.textContent?.trim() === 'Approve')?.disabled).toBe(false);
+		expect(buttons.find((button) => button.textContent?.trim() === 'Reject')?.disabled).toBe(false);
+		expect(dialog.textContent).not.toContain('Couldn’t check');
+		expect(dialog.querySelector('.lease-heading .lease-owner')).not.toBeNull();
 	});
 
-	it('takes the full mobile band for the stale notice, not the narrow chip slot', async () => {
-		// The stale notice is prose and outranks the transitional row, so it is a
-		// wide shape in its own right. `wide` is what ChatAttentionStack styles as
-		// a full-band occupant; without it this text lands in a ~94px track.
-		// The lease is active, not awaiting: the only other content is the compact
-		// chip, so `wide` here can only be coming from the stale notice itself.
+	it('keeps Revoke available when refresh fails', async () => {
 		const fetchMock = vi.fn()
 			.mockResolvedValueOnce(response({ leases: [activeLease()] }))
 			.mockResolvedValueOnce(response({ detail: 'offline' }, false, 503));
@@ -1037,14 +1027,13 @@ describe('HostAccessLeaseControl', () => {
 		await vi.waitFor(() => expect(host.querySelector('.active-chip')).toBeTruthy());
 
 		emit('host_access_changed', { lease_id: 'lease-1' });
-		await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t check host access.'));
-
-		expect(host.querySelector('.thread-host-access')!.classList).toContain('wide');
-		// With only a countdown on screen the row is the sentence and Retry: no pill, no server words.
-		const row = host.querySelector('.status-row.stale')!;
-		expect(row.querySelector('.dotmark')).toBeNull();
-		expect(row.textContent?.replace(/\s+/g, ' ').trim()).toBe('Couldn’t check host access. Retry');
-		expect(host.textContent).not.toContain('offline');
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
+		expect(host.textContent).not.toContain('Couldn’t check');
+		const dialog = await openActiveDrawer();
+		const revoke = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
+			.find((button) => button.textContent?.trim() === 'Revoke host access');
+		expect(revoke?.disabled).toBe(false);
 	});
 
 	it('does not fetch or render without a selected thread', async () => {
@@ -1295,7 +1284,7 @@ describe('HostAccessLeaseControl', () => {
 
 	it('keeps Reject enabled when the selected thread truth becomes stale, and sends the last view', async () => {
 		// The server checks the revision and hash it is sent, so a Reject from the last view either ends
-		// that same request or comes back refused as changed; Approve stays disabled.
+		// that same request or comes back refused as changed.
 		const fetchMock = vi.fn()
 			.mockResolvedValueOnce(response({ leases: [waitingLease] }))
 			.mockResolvedValueOnce(response({ detail: 'offline' }, false, 503))
@@ -1308,10 +1297,11 @@ describe('HostAccessLeaseControl', () => {
 		await vi.waitFor(() => expect(host.textContent).toContain('Home Assistant'));
 
 		emit('host_access_changed', { lease_id: 'lease-1' });
-		await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t check'));
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
 		const dialog = await openPendingDrawer();
 		const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'));
-		expect(buttons.find((button) => button.textContent?.trim() === 'Approve')?.disabled).toBe(true);
+		expect(buttons.find((button) => button.textContent?.trim() === 'Approve')?.disabled).toBe(false);
 		const reject = buttons.find((button) => button.textContent?.trim() === 'Reject');
 		expect(reject?.disabled).toBe(false);
 		reject!.click();
@@ -1325,7 +1315,7 @@ describe('HostAccessLeaseControl', () => {
 	it('keeps a stale saved-login fill rejectable through its own route', async () => {
 		const waitingFill: HostAccessFill = {
 			id: 'fill-1', kind: 'fill', state: 'awaiting_user', thread_id: 'thread-1', root_thread_id: 'thread-1',
-			agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', username: 'me@example.com',
+			agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', fill_kind: 'login', username: 'me@example.com', item_label: null,
 			revision: 1, application_hash: 'fill-hash', decision_capability: 'fill-decision',
 			max_duration_seconds: 1800, requested_duration_seconds: null, duration_seconds: null, standing: false, expires_at: null,
 			created_at: '2026-07-18T16:00:00Z', updated_at: '2026-07-18T16:00:00Z',
@@ -1345,13 +1335,16 @@ describe('HostAccessLeaseControl', () => {
 			return found!;
 		});
 		emit('host_access_changed', { lease_id: 'fill-1' });
-		await vi.waitFor(() => expect(trigger.textContent).toContain('Couldn’t check'));
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
+		expect(trigger.textContent).not.toContain('Couldn’t check');
 		trigger.click();
 		flushSync();
 		await tick();
 		const dialog = host.querySelector('[role="dialog"]')!;
 		const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'));
-		expect(buttons.find((button) => button.textContent?.trim() === 'Approve')?.disabled).toBe(true);
+		expect(dialog.textContent).not.toContain('Couldn’t check');
+		expect(buttons.find((button) => button.textContent?.trim() === 'Approve')?.disabled).toBe(false);
 		const reject = buttons.find((button) => button.textContent?.trim() === 'Reject')!;
 		expect(reject.disabled).toBe(false);
 		reject.click();
@@ -1429,19 +1422,19 @@ describe('HostAccessLeaseControl', () => {
 	});
 
 	const waitingScript: HostAccessScript = {
-		id: 'script-1', kind: 'script', state: 'awaiting_user', thread_id: 'thread-1', root_thread_id: 'thread-1',
+		id: 'script-1', kind: 'script', state: 'awaiting_user', thread_id: 'thread-1', root_thread_id: 'thread-1', script_chat: null,
 		application_hash: 'script-hash', decision_capability: 'script-decision',
-		script_name: 'task.py', script_path: '/workspace/task.py', trigger: { cadence_seconds: 600 },
+		script_name: 'task.py', script_path: '/workspace/task.py', rules_hash: 'rules-1', saved_items: [], trigger: { cadence_seconds: 600 },
 		purpose: 'Check the result', user_request: 'Please check the result', reviewer_reason: 'Matches the request',
 		created_at: '2026-07-18T16:00:00Z', updated_at: '2026-07-18T16:00:00Z',
 	};
-	const SCRIPT_TRIGGER = 'Review permission for this script to act as your agent and use the agents’ GitHub account';
+	const SCRIPT_TRIGGER = 'Script approval';
 	const press = (dialog: Element, name: string) => Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
 		.find((button) => button.textContent?.trim() === name)!;
 	const FILL_TRIGGER = 'Review a request to sign in with a saved login';
 	const fillRequest: HostAccessFill = {
 		id: 'fill-1', kind: 'fill', state: 'awaiting_user', thread_id: 'thread-1', root_thread_id: 'thread-1',
-		agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', username: 'me@example.com',
+		agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', fill_kind: 'login', username: 'me@example.com', item_label: null,
 		revision: 1, application_hash: 'fill-hash', decision_capability: 'fill-decision',
 		max_duration_seconds: 1800, requested_duration_seconds: null, duration_seconds: null, standing: false, expires_at: null,
 		created_at: '2026-07-18T16:00:00Z', updated_at: '2026-07-18T16:00:00Z',
@@ -1455,6 +1448,53 @@ describe('HostAccessLeaseControl', () => {
 		await tick();
 		return host.querySelector<HTMLElement>('[role="dialog"]')!;
 	}
+
+	it('uses the standard drawer head for script approval', async () => {
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ leases: [waitingScript] })));
+		component = mountControl();
+		flushSync();
+		const dialog = await openDrawerFor(waitingScript);
+		const head = dialog.querySelector('.drawer-head')!;
+		expect(head.querySelector('h2')?.textContent?.trim()).toBe('Script approval');
+		expect(press(head, 'Done')).toBeTruthy();
+		expect(dialog.querySelector('.decision-head')).toBeNull();
+		expect(dialog.querySelector('.script-name')?.textContent).toBe(waitingScript.script_name);
+	});
+
+	it('keeps the fill request and decisions available when refresh fails', async () => {
+		const fetchMock = vi.fn()
+			.mockResolvedValueOnce(response({ leases: [fillRequest] }))
+			.mockResolvedValueOnce(response({ detail: 'offline' }, false, 503));
+		vi.stubGlobal('fetch', fetchMock);
+		component = mountControl();
+		flushSync();
+		const dialog = await openDrawerFor(fillRequest);
+		emit('host_access_changed', { lease_id: fillRequest.id });
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
+		expect(host.textContent).not.toContain('Couldn’t check');
+		expect(dialog.textContent).toContain('Needs approval');
+		expect(press(dialog, 'Reject').disabled).toBe(false);
+		expect(press(dialog, 'Approve').disabled).toBe(false);
+	});
+
+	it('keeps the script trigger and decisions available when refresh fails', async () => {
+		const fetchMock = vi.fn()
+			.mockResolvedValueOnce(response({ leases: [waitingScript] }))
+			.mockResolvedValueOnce(response({ detail: 'offline' }, false, 503));
+		vi.stubGlobal('fetch', fetchMock);
+		component = mountControl();
+		flushSync();
+		await vi.waitFor(() => expect(host.querySelector(`[aria-label="${SCRIPT_TRIGGER}"]`)).toBeTruthy());
+		emit('host_access_changed', { lease_id: waitingScript.id });
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
+		expect(host.textContent).not.toContain('Couldn’t check');
+		const dialog = await openDrawerFor(waitingScript);
+		expect(press(dialog, 'Approve').disabled).toBe(false);
+		expect(press(dialog, 'Deny').disabled).toBe(false);
+		expect(dialog.textContent).not.toContain('Couldn’t check');
+	});
 
 	const presses = [
 		['Approve', waitingLease, 'Couldn’t approve the request. Try again.'],
@@ -1540,7 +1580,7 @@ describe('HostAccessLeaseControl', () => {
 	it('keeps a gone request on its path: a refused fill Reject (404) reads the list again without it', async () => {
 		const waitingFill: HostAccessFill = {
 			id: 'fill-1', kind: 'fill', state: 'awaiting_user', thread_id: 'thread-1', root_thread_id: 'thread-1',
-			agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', username: 'me@example.com',
+			agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', fill_kind: 'login', username: 'me@example.com', item_label: null,
 			revision: 1, application_hash: 'fill-hash', decision_capability: 'fill-decision',
 			max_duration_seconds: 1800, requested_duration_seconds: null, duration_seconds: null, standing: false, expires_at: null,
 			created_at: '2026-07-18T16:00:00Z', updated_at: '2026-07-18T16:00:00Z',
@@ -1726,13 +1766,14 @@ describe('HostAccessLeaseControl — AdaptiveDrawer routing (#1123)', () => {
 			.find((button) => button.textContent?.trim() === 'Reject');
 		expect(reject).toBeTruthy();
 
-		// No chrome band above the sheet's own head: its title row is the top row, a drag handle, with Done on it.
-		expect(dialog!.querySelector('.drawer-head')).toBeNull();
-		const head = dialog!.querySelector('.decision-head')!;
-		expect(head.hasAttribute('data-drawer-handle')).toBe(true);
-		expect(head.querySelector('h2')?.textContent).toBe('Home Assistant');
-		const done = head.querySelector<HTMLButtonElement>('button.head-done')!;
+		// The sheet's standard head (title and Done), as every approval sheet uses; the agent heads the body.
+		expect(dialog!.querySelector('.decision-head')).toBeNull();
+		const head = dialog!.querySelector('.drawer-head')!;
+		expect(head.querySelector('h2')?.textContent).toBe('Host access approval');
+		expect(dialog!.querySelector('.decision-body > .lease-heading .lease-owner')?.textContent).toBe('Home Assistant');
+		const done = head.querySelector<HTMLButtonElement>('button.drawer-done')!;
 		expect(done.textContent?.trim()).toBe('Done');
+		expect(document.activeElement).toBe(done);
 		done.click();
 		flushSync();
 		await vi.waitFor(() => expect(host.querySelectorAll('[data-adaptive-drawer]')).toHaveLength(0));
@@ -1823,11 +1864,7 @@ describe('HostAccessLeaseControl — AdaptiveDrawer routing (#1123)', () => {
 });
 
 describe('HostAccessLeaseControl — fixed sentences, never raw errors', () => {
-	const STALE = 'Couldn’t check host access.';
-	const labelCount = (label: string) => Array.from(document.body.querySelectorAll('*'))
-		.filter((element) => element.children.length === 0 && element.textContent?.trim() === label).length;
-
-	it('shows the fixed sentence when the re-read fails, logs the raw error, and labels the request once', async () => {
+	it('logs a failed re-read without displaying the raw error', async () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const fetchMock = vi.fn()
 			.mockResolvedValueOnce(response({ leases: [waitingLease] }))
@@ -1838,12 +1875,9 @@ describe('HostAccessLeaseControl — fixed sentences, never raw errors', () => {
 		flushSync();
 		await vi.waitFor(() => expect(host.textContent).toContain('Home Assistant'));
 		emit('host_access_changed', { lease_id: 'lease-1' });
-		await vi.waitFor(() => expect(document.body.textContent).toContain(STALE));
-
+		await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('Could not refresh host access', expect.any(TypeError)));
 		expect(document.body.textContent).not.toContain('Failed to fetch');
-		expect(labelCount('Couldn’t check')).toBe(1);
-		expect(host.querySelector('.status-row.stale .dotmark')).toBeNull();
-		expect(warn).toHaveBeenCalledWith('Could not refresh host access', expect.any(TypeError));
+		expect(document.body.textContent).not.toContain('Couldn’t check');
 	});
 	// A decision that fails (no connection, a refusal, a 409) shows its one drawer line from decisionFailure;
 	// those cases are pinned by the decision-failure tests above.
@@ -1853,7 +1887,7 @@ it('offers Until I turn it off on a saved-login request only, never on a host-ac
 	const { default: HostAccessPendingRequestDrawer } = await import('./HostAccessPendingRequestDrawer.svelte');
 	const fill: HostAccessFill = {
 		id: 'fill-1', kind: 'fill', state: 'awaiting_user', thread_id: 'thread-1', root_thread_id: 'thread-1',
-		agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', username: 'me@example.com',
+		agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', fill_kind: 'login', username: 'me@example.com', item_label: null,
 		revision: 1, application_hash: 'hash-fill', decision_capability: 'decision-fill',
 		max_duration_seconds: 1800, requested_duration_seconds: 900, duration_seconds: null, standing: false, expires_at: null,
 		created_at: '2026-07-18T16:00:00+00:00', updated_at: '2026-07-18T16:00:00+00:00',
@@ -1863,8 +1897,8 @@ it('offers Until I turn it off on a saved-login request only, never on a host-ac
 		const target = document.createElement('div');
 		document.body.appendChild(target);
 		const drawer = mount(HostAccessPendingRequestDrawer, { target, props: {
-			lease, stale: false, deciding: false, rejectDisabled: false, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(), onClose: vi.fn(),
+			lease, deciding: false, rejectDisabled: false, approveDisabled: false,
+			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 		} });
 		flushSync();
 		seen[lease.kind ?? 'lease'] = target.textContent ?? '';

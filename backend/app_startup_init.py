@@ -9,6 +9,7 @@ from tools.private_runtime_files import sweep_at_startup as sweep_private_launch
 
 def initialize_startup(logger) -> None:
     from app_startup_workspace import initialize_workspace
+    from automation.worker_start_repair import repair_worker_start_dirs
     from connections.account_projection import repair_moved_projections
     from core.project_path_conversion import convert_legacy_project_paths
     from infra.config import LOGS_DIR, RUNTIME_DIR, STATE_LOGS_DIR, UPLOADS_DIR, WORKSPACE, WORKSPACE_SELECTION
@@ -30,6 +31,7 @@ def initialize_startup(logger) -> None:
     init_db()
     heal_moved_state_paths()
     repair_moved_projections()
+    repair_worker_start_dirs()
     drop_ignored_environment()
     setup_progress.release_marker_at_startup(logger)
     key_store_values.sweep_at_startup()

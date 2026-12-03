@@ -57,7 +57,7 @@ export const KEYS_SIGNED_OUT = 'You were signed out after three wrong passwords.
 export const KEYS_NOT_SAVED = "Couldn't save that. Nothing was changed.";
 
 export class KeyWriteError extends Error {
-	constructor(readonly code: string, message: string) {
+	constructor(readonly code: string, message: string, readonly status = 0) {
 		super(message);
 	}
 }
@@ -88,7 +88,7 @@ async function refusal(res: Response): Promise<KeyWriteError> {
 		// The fixed message stands.
 	}
 	if (code === 'signed_out') endSignedOutSession();
-	return new KeyWriteError(code, message);
+	return new KeyWriteError(code, message, res.status);
 }
 
 export async function listKeys(): Promise<KeyListing> {
@@ -113,7 +113,7 @@ export function ignoredEnvironmentNote(variable: string): string {
 }
 
 /** A person-only write behind the CORSIA password (the same guard as the key writes). Throws `KeyWriteError`. */
-export async function write(path: string, method: 'PUT' | 'POST', body: Record<string, string>): Promise<void> {
+export async function write(path: string, method: 'PUT' | 'POST' | 'DELETE', body: Record<string, string>): Promise<void> {
 	const res = await apiFetch(path, { method, headers: headers(true), body: JSON.stringify(body) });
 	if (!res.ok) throw await refusal(res);
 }

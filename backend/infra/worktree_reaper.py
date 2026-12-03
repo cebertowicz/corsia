@@ -7,6 +7,11 @@ backend process, never inside an agent sandbox. Every check fails closed and
 the first failed check records the skip reason; removal is quarantine-first
 (``worktree_reaper_remove``). Each run emits one ``worktree_reaper.run_completed``
 product event per repository; that metric is the whole escalation.
+
+A pass carries no limit of its own: no removal count, no run deadline and no
+per-repository share. The only bound on a hung child is the per-call timeouts in
+``worktree_reaper_probe``, each of which costs a retry on the next pass. Adding a
+limit here is the owner's decision, not an agent's.
 """
 
 from __future__ import annotations
@@ -37,24 +42,9 @@ from infra.worktree_reaper_store import forget_pr_terminal, pr_terminal_heads, r
 
 # No reading yet: needs how long worktrees sit idle before their owner returns to them.
 IDLE_THRESHOLD_SECONDS = 7 * 86400
-MAX_REMOVALS_PER_RUN = 100
-# RUN_BUDGET_SECONDS: hang guard, not a speed reading; expiry skips the rest as cap_reached for next pass.
-# METRIC_ITEM_CAP's counts are recorded in each worktree_reaper.run_completed event (skip_counts,
-# skipped_truncated, salvaged, quarantine_entry_count, remaining_count) but have not been read.
-RUN_BUDGET_SECONDS = 600.0
+# Metric item counts and truncation are recorded in each run_completed event.
 METRIC_ITEM_CAP = 50
 REMAINING_WARNING = 50
-
-
-@dataclass
-class RunBudget:
-    """Per-run caps shared by every repository in one trigger."""
-
-    removals_left: int = MAX_REMOVALS_PER_RUN
-    deadline: float = field(default_factory=lambda: time.monotonic() + RUN_BUDGET_SECONDS)
-
-    def exhausted(self) -> bool:
-        return self.removals_left <= 0 or time.monotonic() >= self.deadline
 
 
 @dataclass
@@ -88,6 +78,7 @@ class RepoReport:
     quarantine_entries: list[str] = field(default_factory=list)
     error: str | None = None
     skips: list[Skip] = field(default_factory=list)
+    elapsed: float = 0.0
 
     def skip(self, name: str, owner: str | None, reason: str,
              idle_days: float | None = None, detail: str | None = None) -> None:
@@ -140,8 +131,9 @@ def emit_report(report: RepoReport) -> None:
     })
     if report.error or report.remaining_count > REMAINING_WARNING or entries:
         logger.warning(
-            "worktree_reaper: {} error={} remaining={} quarantine_entries={} skips={}",
+            "worktree_reaper: {} error={} remaining={} quarantine_entries={} skips={} removed={} orphan_removed={} elapsed={:.1f}",
             report.repo, report.error, report.remaining_count, len(entries), counts,
+            report.removed, report.orphan_removed, report.elapsed,
         )
 
 
@@ -201,12 +193,8 @@ def _remove_candidate(
 
 def _reap_orphans(
     repo: Path, report: RepoReport, ctx: CheckContext, orphans: list[Orphan],
-    budget: RunBudget,
 ) -> None:
     for orphan in orphans:
-        if budget.exhausted():
-            report.skip(orphan.name, None, "orphan_kept", None, "cap_reached")
-            continue
         reason, idle_days = orphan_skip_reason(ctx, orphan, IDLE_THRESHOLD_SECONDS)
         if reason is None:
             try:
@@ -219,7 +207,6 @@ def _reap_orphans(
                 outcome = f"remove_error: {exc}"[:240]
             if outcome == "orphan_removed":
                 report.orphan_removed += 1
-                budget.removals_left -= 1
                 continue
             if outcome == "quarantine_pending":
                 report.skip(orphan.name, None, "quarantine_removal_pending", idle_days)
@@ -250,19 +237,19 @@ def _skip_queued(report: RepoReport, rest: list[_Queued], reason: str) -> None:
 
 
 def _walk_candidates(
-    repo: Path, report: RepoReport, ctx: CheckContext, budget: RunBudget, mode: str,
+    repo: Path, report: RepoReport, ctx: CheckContext, mode: str,
     pr_sha: str | None, deferred: dict[str, str], selected: list[Candidate],
 ) -> tuple[list[_Queued], bool]:
     """Judge and remove candidates in idle order, cheapest reclaim first.
 
     Returns the salvage queue and whether the repository lock stopped the walk;
-    candidates this walk did not reach are reported here. The order decides which
-    candidates a budget-cut pass reaches, never what may be removed: each removal
-    still rechecks under the lock.
+    candidates this walk did not reach are reported here. The order decides only
+    the sequence of removals, never what may be removed: each removal still
+    rechecks under the lock.
     """
     queue: list[_Queued] = []
     unchecked = list(selected)
-    while unchecked and not budget.exhausted():
+    while unchecked:
         candidate = unchecked.pop(0)
         idle_days = _idle_days(candidate.idle_since, ctx.now)
         head = candidate.entry.head if candidate.entry else None
@@ -286,36 +273,28 @@ def _walk_candidates(
         if verdict is RemovalVerdict.SALVAGE:
             queue.append(_Queued(candidate, idle_days, expected_head, merged))
             continue
-        removed_before = report.removed
         if not _remove_candidate(repo, report, ctx, candidate, idle_days, expected_head, merged):
             _skip_unchecked(report, unchecked, ctx.now, "repo_busy")
             return queue, True
-        budget.removals_left -= report.removed - removed_before
-    _skip_unchecked(report, unchecked, ctx.now, "cap_reached")
     return queue, False
 
 
 def _drain_salvage_queue(
-    repo: Path, report: RepoReport, ctx: CheckContext, budget: RunBudget, queue: list[_Queued],
+    repo: Path, report: RepoReport, ctx: CheckContext, queue: list[_Queued],
 ) -> None:
-    """Spend what is left of the budget on the candidates that need a copy-out.
+    """Remove the candidates that need a copy-out, after the cheap ones.
 
     Their verdicts were computed in the walk, so the wait changes only the order.
     """
     for index, queued in enumerate(queue):
-        if budget.exhausted():
-            _skip_queued(report, queue[index:], "cap_reached")
-            return
         # Re-read open PRs here, not under the repo lock the recheck holds.
         ctx.open_pr_branches(fresh=True)
-        removed_before = report.removed
         if not _remove_candidate(
             repo, report, ctx, queued.candidate, queued.idle_days,
             queued.expected_head, queued.merged,
         ):
             _skip_queued(report, queue[index + 1:], "repo_busy")
             return
-        budget.removals_left -= report.removed - removed_before
 
 
 def reap(
@@ -323,22 +302,23 @@ def reap(
     *,
     mode: str,
     candidates: list[Path] | None = None,
-    budget: RunBudget | None = None,
     probe: ProcessProbe | None = None,
     pr_sha: str | None = None,
 ) -> RepoReport:
-    """Reap one repository. ``mode`` is ``idle`` or ``pr_terminal``.
+    """Reap one repository once, every eligible worktree in it. ``mode`` is
+    ``idle`` or ``pr_terminal``.
 
     ``candidates`` restricts the pass to those worktree paths (the PR hook's
     mapped worktree), and ``pr_sha`` is the merged head that the worktree's
     HEAD must still be contained in at removal time. The idle pass also
     sweeps quarantine and orphans. Every report lists what is still quarantined.
     """
+    started = time.monotonic()
     repo = policy.path.resolve(strict=False)
     report = RepoReport(repo=str(repo), trigger=mode)
-    budget = budget or RunBudget()
     if (repo / ".git").is_symlink() or not (repo / ".git").is_dir():
         report.skip(repo.name, None, "repo_layout")
+        report.elapsed = time.monotonic() - started
         return report
     ctx = CheckContext(repo, probe or ProcessProbe(), time.time(), generated_trees(repo))
     found, orphans, _registrations = scan_repo(repo)
@@ -348,16 +328,17 @@ def reap(
     report.scanned = len(selected)
     deferred = pr_terminal_heads()
     salvage_queue, halted = _walk_candidates(
-        repo, report, ctx, budget, mode, pr_sha, deferred, selected)
+        repo, report, ctx, mode, pr_sha, deferred, selected)
     if mode == "idle":  # after the cheap removals, before the slow copies
-        report.quarantine_removed = sweep_quarantine(repo, budget)
+        report.quarantine_removed = sweep_quarantine(repo)
     if halted:  # the repository lock is held elsewhere; nothing else can be removed
         _skip_queued(report, salvage_queue, "repo_busy")
     else:
-        _drain_salvage_queue(repo, report, ctx, budget, salvage_queue)
+        _drain_salvage_queue(repo, report, ctx, salvage_queue)
     if mode == "idle":
-        _reap_orphans(repo, report, ctx, orphans, budget)
+        _reap_orphans(repo, report, ctx, orphans)
     report.quarantine_entries = quarantine_entries(repo)
+    report.elapsed = time.monotonic() - started
     return report
 
 
@@ -381,7 +362,6 @@ def reap_all_idle() -> list[RepoReport]:
     """
     reports: list[RepoReport] = []
     try:
-        budget = RunBudget()
         probe = ProcessProbe()
         policies = [p for p in list_registered_repo_policies() if _enforceable(p)]
     except Exception as exc:
@@ -391,7 +371,7 @@ def reap_all_idle() -> list[RepoReport]:
         return [report]
     for policy in policies:
         try:
-            report = reap(policy, mode="idle", budget=budget, probe=probe)
+            report = reap(policy, mode="idle", probe=probe)
         except Exception as exc:
             logger.exception("worktree_reaper: idle pass failed for {}", policy.path)
             report = failed_report(str(policy.path), "idle", "repo_error", exc)

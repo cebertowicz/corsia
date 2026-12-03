@@ -72,12 +72,10 @@ def test_dispatch_naming_a_usable_account_runs_while_the_default_is_limited(acco
                                  receipt=capture_receipt(provider, account_id=v.first["id"], db=db))
     harness_usage.record_limited(provider=provider, receipt=default_receipt(provider, db=db), **LIMIT)
 
-    # Unscoped keeps the workspace Default's meaning: limited, with its reset.
+    # An unbound scope selects a usable account even with rollover off.
     row = _selected({r["id"]: r for r in get_model_status_rows()}[v.model])
-    assert (row["status"], row["status_reason"], row["resets_at"]) == (
-        "unavailable", "usage_limited", LIMIT["resets_at"])
-    _, refusal = eligible_delegation_model(v.model)
-    assert "usage_limited" in refusal
+    assert (row["status"], row["account_id"]) == ("ready", v.first["id"])
+    assert eligible_delegation_model(v.model) == (v.model, None)
 
     assert eligible_delegation_model(v.model, account_id=v.first["id"], project_id="actor-project") == (v.model, None)
 
@@ -85,7 +83,7 @@ def test_dispatch_naming_a_usable_account_runs_while_the_default_is_limited(acco
     _, refusal = eligible_delegation_model(v.model, account_id=v.second["id"], project_id="actor-project")
     assert "'Second'" in refusal and v.second["id"] in refusal and "account_signed_out" in refusal
 
-    set_policy("actor-project", provider, rollover=False, order=None,
+    set_policy("actor-project", provider, rollover=False,
                disabled=[account["id"] for account in list_accounts(provider=provider, db=db) if account["id"] != v.second["id"]],
                expected_revision=0, db=db)
     _, refusal = eligible_delegation_model(v.model, account_id=v.first["id"], project_id="actor-project")
@@ -104,14 +102,14 @@ def test_dispatch_naming_no_account_reads_the_account_its_child_binds(accounts, 
     harness_usage.record_limited(provider=provider, receipt=default_receipt(provider, db=db), **LIMIT)
 
     # The project defaults to a usable added account: admitted while the Default is limited.
-    set_policy("actor-project", provider, rollover=False, order=[v.first["id"]], disabled=[],
+    set_policy("actor-project", provider, rollover=False, disabled=[],
                expected_revision=0, db=db)
     assert eligible_delegation_model(v.model, **dispatch_scope({}, "actor-project")) == (v.model, None)
 
     # With the Default disabled, the child selects its enabled sibling and reports that sibling's readiness.
     harness_usage.record_allowed(provider=provider, source="discovery", db=db, receipt=default_receipt(provider, db=db))
     assert eligible_delegation_model(v.model) == (v.model, None)
-    set_policy("actor-project", provider, rollover=False, order=None,
+    set_policy("actor-project", provider, rollover=False,
                disabled=[account["id"] for account in list_accounts(provider=provider, db=db) if account["id"] != v.second["id"]],
                expected_revision=1, db=db)
     _, refusal = eligible_delegation_model(v.model, **dispatch_scope({}, "actor-project"))
@@ -144,9 +142,10 @@ def _limited_rollover_policy(db, provider, v, *, switch_on_limit=True):
     harness_usage.record_allowed(provider=provider, source="discovery", db=db,
                                  receipt=capture_receipt(provider, account_id=v.first["id"], db=db))
     default = default_account(provider, db=db)
+    select_account(v.thread, provider, account_id=default['id'], db=db)
     harness_usage.record_limited(provider=provider, receipt=default_receipt(provider, db=db), **LIMIT)
     set_policy("destination-project", provider, rollover=switch_on_limit,
-               order=[default["id"], v.first["id"]], disabled=[v.second["id"]], expected_revision=0, db=db)
+               disabled=[v.second["id"]], expected_revision=0, db=db)
     return default
 
 
@@ -191,7 +190,7 @@ def test_picker_rebinds_limited_existing_idle_policy_binding(accounts, provider)
     db = accounts[0]
     v = _vendor(db, provider)
     default = _limited_rollover_policy(db, provider, v)
-    assert select_account(v.thread, provider, db=db) == default["id"]
+    assert select_account(v.thread, provider, account_id=default['id'], db=db) == default["id"]
 
     row = _selected({item["id"]: item for item in scoped_status_rows(thread_id=v.thread)}[v.model])
     assert (row["status"], row["account_id"]) == ("ready", v.first["id"])
@@ -211,7 +210,7 @@ def test_picker_reads_the_next_turns_account_but_a_running_turn_keeps_its_bindin
     db = accounts[0]
     v = _vendor(db, provider)
     default = _limited_rollover_policy(db, provider, v)
-    assert select_account(v.thread, provider, db=db) == default["id"]
+    assert select_account(v.thread, provider, account_id=default['id'], db=db) == default["id"]
     db.execute("INSERT INTO active_turns(id,thread_id,execution_epoch,model,status,started_at,boot_epoch) "
                "VALUES ('busy',?,?,?,'running','t','b')", (v.thread, 0, v.model))
     db.commit()
@@ -253,9 +252,10 @@ def test_rollover_with_no_destination_asks_an_unread_account_and_moves_once_it_r
         harness_usage.record_limited(provider=provider, db=db, receipt=capture_receipt(provider, account_id=v.first["id"], db=db),
                                      **(LIMIT | {"resets_at": "2000-01-01T00:00:00+00:00"}))
     default = default_account(provider, db=db)
+    select_account(v.thread, provider, account_id=default['id'], db=db)
     harness_usage.record_limited(provider=provider, receipt=default_receipt(provider, db=db), **LIMIT)
     set_policy("destination-project", provider, rollover=True,
-               order=[default["id"], v.first["id"]], disabled=[v.second["id"]], expected_revision=0, db=db)
+               disabled=[v.second["id"]], expected_revision=0, db=db)
     checks = []
     monkeypatch.setattr("connections.harness_usage_check.schedule_account_check",
                         lambda provider, account_id: checks.append((provider, account_id)))
@@ -301,8 +301,8 @@ def _hold(db, monkeypatch, v):
     from infra.thread_inputs import start_idle_turn
 
     set_policy("destination-project", v.provider, rollover=True,
-               order=[v.first["id"], v.second["id"]], disabled=[], expected_revision=0, db=db)
-    select_account(v.thread, v.provider, db=db)
+               disabled=[], expected_revision=0, db=db)
+    select_account(v.thread, v.provider, account_id=v.first['id'], db=db)
     harness_usage.record_limited(provider=v.provider, db=db,
                                  receipt=capture_receipt(v.provider, account_id=v.first["id"], db=db), **LIMIT)
     monkeypatch.setattr(account_moves, "_publish", lambda _event: None)

@@ -21,7 +21,6 @@ router = APIRouter(prefix="/api", tags=["provider-policy"], dependencies=[Depend
 class ProviderPolicyWrite(BaseModel):
     expected_revision: StrictInt = Field(ge=0)
     rollover: StrictBool
-    order: list[str] | None = None
     disabled: list[str] = []
 
 
@@ -62,7 +61,7 @@ async def get_provider_policy(project_id: str | None = None):
 
 @router.put("/provider-policy/{provider_key}")
 async def put_provider_policy(provider_key: str, body: ProviderPolicyWrite, project_id: str | None = None):
-    return await _run(set_policy, project_id, provider_key, rollover=body.rollover, order=body.order,
+    return await _run(set_policy, project_id, provider_key, rollover=body.rollover,
                       disabled=body.disabled, expected_revision=body.expected_revision)
 
 

@@ -599,29 +599,25 @@ def test_upgrade_rolls_back_column_version_and_existing_policy(monkeypatch):
         assert db.execute('PRAGMA user_version').fetchone()[0] == 82
 
 
-def test_optin_accepts_no_saved_order_preserves_on_unrelated_save_and_is_strict(accounts):
+def test_rollover_policy_is_strict_and_preserves_unrelated_choices(accounts):
     from connections.provider_policy import effective_policy, set_policy
     from connections.vendor_accounts import AccountError
 
-    db, _, first, second = accounts
+    db, _, first, _ = accounts
     assert effective_policy('destination-project', 'codex', db=db)['rollover'] is False
-    order = [second['id'], first['id']]
-    enabled = set_policy('destination-project', 'codex', rollover=True, order=order, disabled=[],
+    enabled = set_policy('destination-project', 'codex', rollover=True, disabled=[first['id']],
                          expected_revision=0, db=db)
-    assert enabled['rollover'] is True and enabled['order'] == order
-    unchanged = set_policy('destination-project', 'codex', rollover=True, order=order, disabled=[],
+    assert enabled['rollover'] is True and enabled['disabled'] == [first['id']]
+    unchanged = set_policy('destination-project', 'codex', rollover=True, disabled=[first['id']],
                            expected_revision=1, db=db)
-    assert unchanged['rollover'] is True and unchanged['order'] == order
+    assert unchanged['rollover'] is True and unchanged['disabled'] == [first['id']]
     for invalid in (0, 1, 'true'):
         with pytest.raises(AccountError, match='boolean'):
-            set_policy('destination-project', 'codex', rollover=invalid, order=order, disabled=[],
+            set_policy('destination-project', 'codex', rollover=invalid, disabled=[first['id']],
                        expected_revision=2, db=db)
-    unsaved = set_policy('destination-project', 'codex', rollover=True, order=None, disabled=[],
-                         expected_revision=2, db=db)
-    assert unsaved['rollover'] is True and unsaved['order'] is None
-    disabled = set_policy('destination-project', 'codex', rollover=False, order=None, disabled=[],
-                          expected_revision=3, db=db)
-    assert disabled['rollover'] is False and disabled['order'] is None
+    disabled = set_policy('destination-project', 'codex', rollover=False, disabled=[first['id']],
+                          expected_revision=2, db=db)
+    assert disabled['rollover'] is False and disabled['disabled'] == [first['id']]
 
 
 def test_genuine_frozen_canonical78_startup_matches_every_fresh81_table(tmp_path):
@@ -889,6 +885,27 @@ def test_genuine_deployed80_upgrades_to_fresh83_once_and_keeps_every_row(tmp_pat
         # 208 -> 209 adds saved-login fill history.
         from infra.migration_208_to_209_saved_login_fill_audit import migrate_208_to_209
         migrate_208_to_209(db)
+        # 209 -> 210 adds when a plan's Later pile was last reviewed.
+        from infra.migration_209_to_210_later_reviewed_at import migrate_209_to_210
+        migrate_209_to_210(db)
+        # 210 -> 211 adds the two indexes Activity's queue read uses.
+        from infra.migration_210_to_211_queue_read_indexes import migrate_210_to_211
+        migrate_210_to_211(db)
+        # 211 -> 212 adds Activity draft acknowledgements.
+        from infra.migration_211_to_212_activity_draft_ack import migrate_211_to_212
+        migrate_211_to_212(db)
+        # 212 -> 213 records saved item fills in the same history.
+        from infra.migration_212_to_213_saved_item_fill_audit import migrate_212_to_213
+        migrate_212_to_213(db)
+        # 213 -> 214 records which script used a saved item.
+        from infra.migration_213_to_214_script_item_audit import migrate_213_to_214
+        migrate_213_to_214(db)
+        # 214 -> 215 lets a host-access application list saved items.
+        from infra.migration_214_to_215_host_command_items import migrate_214_to_215
+        migrate_214_to_215(db)
+        # 215 -> 216 indexes artifact external IDs.
+        from infra.migration_215_to_216_artifact_external_index import migrate_215_to_216
+        migrate_215_to_216(db)
         db.commit()
         with closing(sqlite3.connect(":memory:")) as fresh:
             initialize_schema(fresh)
@@ -1022,7 +1039,7 @@ def test_the_ladder_keeps_stored_names_at_78_and_the_account_steps_after_it() ->
     from infra.migration_82_to_83_account_rollover import migrate_82_to_83
     from infra.migration_166_to_167_uniform_signin import migrate_166_to_167
 
-    assert SCHEMA_VERSION == 209
+    assert SCHEMA_VERSION == 216
     assert MIGRATIONS[_LADDER_END] is migrate_166_to_167
     assert (MIGRATIONS[78], MIGRATIONS[79], MIGRATIONS[80], MIGRATIONS[81]) == (migrate_78_to_79, migrate_79_to_80, migrate_80_to_81, migrate_81_to_82)
     assert MIGRATIONS[82] is migrate_82_to_83
