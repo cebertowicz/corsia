@@ -364,6 +364,32 @@ def test_migration_backfills_latest_person_comment_and_user_ask(tmp_path):
     connection.close()
 
 
+def test_migration_installs_every_keep_trigger_on_an_existing_database():
+    import re
+    import sqlite3
+    from infra.keep_schema import KEEP_INVALIDATION_TRIGGERS
+    from infra.migration_216_to_217_file_keep import migrate_216_to_217
+
+    connection = sqlite3.connect(':memory:')
+    connection.executescript("""
+        CREATE TABLE artifact_identities(id TEXT PRIMARY KEY,path TEXT,state TEXT,retention TEXT);
+        CREATE TABLE artifact_registrations(id TEXT PRIMARY KEY,artifact_id TEXT);
+        CREATE TABLE project_repo_policies(project_id TEXT,repo_name TEXT,repo_path TEXT);
+    """)
+    migrate_216_to_217(connection)
+    installed = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+    expected = {re.search(r'EXISTS\s+(\w+)', statement).group(1) for statement in KEEP_INVALIDATION_TRIGGERS}
+    assert expected <= installed
+    # Deleting an entry's facts clears its path mappings on an upgraded database too.
+    columns = [row[1] for row in connection.execute('PRAGMA table_info(file_keep_entry_facts)')]
+    connection.execute(f"INSERT INTO file_keep_entry_facts({','.join(columns)}) VALUES ({','.join('?' * len(columns))})",
+                       ['/w/entry' if name == 'path' else 0 for name in columns])
+    connection.execute("INSERT INTO file_keep_paths(path,entry_path) VALUES ('/w/entry/a.md','/w/entry')")
+    connection.execute("DELETE FROM file_keep_entry_facts WHERE path='/w/entry'")
+    assert connection.execute('SELECT COUNT(*) FROM file_keep_paths').fetchone()[0] == 0
+    connection.close()
+
+
 def test_removal_snapshots_subscribers_and_prunes_memberships(db, tmp_path):
     now = datetime.now(timezone.utc)
     owner = make_session(db, prefix="keep-owner")

@@ -19,11 +19,13 @@ def migrate_216_to_217(db) -> None:
     for statement in KEEP_SCHEMA_SQL.split(";"):
         if statement.strip() and ("ON artifact_identities(" not in statement or "artifact_identities" in tables):
             db.execute(statement)
+    # Triggers on the Keep tables just created need their targets read after the schema above, not before it.
+    present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     for statement in KEEP_INVALIDATION_TRIGGERS:
         target = re.search(r"\bON\s+(\w+)", statement)
         if target is None:
             raise ValueError("Keep trigger has no target table")
-        if target.group(1) in tables:
+        if target.group(1) in present:
             db.execute(statement)
     if "artifact_identities" not in tables:
         return
