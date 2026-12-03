@@ -6,6 +6,14 @@ import type { DocViewerTarget } from '$lib/docViewerTarget';
 export function documentDraftKey(target: Pick<DocViewerTarget, 'path' | 'projectId'> | null): string {
 	return target ? `document:${JSON.stringify([target.projectId ?? '', target.path])}` : '';
 }
+/** Distinct drafts on one document retain the document key as their prefix. */
+export const documentDraftPrefix = (key: string): string => `${key}:draft:`;
+export const isDocumentDraft = (key: string, documentKey: string): boolean => !!documentKey && (key === documentKey || key.startsWith(documentDraftPrefix(documentKey)));
+let lastDraftTime = 0;
+export function nextDocumentDraftKey(documentKey: string): string {
+	lastDraftTime = Math.max(Date.now(), lastDraftTime + 1);
+	return `${documentDraftPrefix(documentKey)}${String(lastDraftTime).padStart(16, '0')}:${crypto.randomUUID()}`;
+}
 /** One image: an image artifact, or one image inside a document. */
 export function imageDraftKey(artifactId: string | null, image = ''): string {
 	return artifactId ? `image:${JSON.stringify([artifactId, image])}` : '';
