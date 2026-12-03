@@ -111,7 +111,7 @@ def _macos_only_files() -> list[str]:
     ]
 
 
-def test_diagnostic_shards_cover_each_linux_test_once() -> None:
+def test_free_threaded_shards_cover_each_linux_test_once() -> None:
     tests_dir = REPO_ROOT / "backend/tests"
     excluded = {REPO_ROOT / path for path in _macos_only_files()}
     all_tests = set(tests_dir.rglob("test_*.py")) - excluded
@@ -159,9 +159,8 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "- python: '3.14t'\n            name: Backend unit tests (Python 3.14t)\n" in backend_job
     assert "name: ${{ matrix.name }}" in backend_job
     assert "pytest-xdist" not in workflow
-    # Diagnostic head: leave time after the 3.14t test step for artifact recovery.
-    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 165 || 35 }}" in backend_job
-    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 130 || 35 }}" in backend_job
+    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 100 || 35 }}" in backend_job
+    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 75 || 35 }}" in backend_job
     assert "run_backend_shard()" in workflow
     assert "mapfile -t cdgmr_files < <(linux_files backend/tests/test_[cdgmr]*.py)" in workflow
     assert "mapfile -t aehilostuw_files < <(linux_files backend/tests/test_[aehilostuw]*.py)" in workflow
@@ -176,7 +175,7 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert workflow.count("--ignore-glob=") == 3
     assert "mapfile -t first_half < <(linux_files backend/tests/test_[a-m]*.py)" in workflow
     assert "'--ignore-glob=backend/tests/test_[a-m]*.py'" in workflow
-    assert workflow.index('finish_sampled_shard 0') < workflow.index('run_backend_shard second-half')
+    assert workflow.index('run_backend_shard second-half') < workflow.index('for index in "${!pids[@]}"; do finish_shard "$index"; done')
     assert 'shard_timeout=(timeout --kill-after=15s 60m)' in workflow
     assert 'pids+=("$!")' in workflow
     assert 'wait "${pids[$index]}"' in workflow
@@ -189,12 +188,10 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "if: always()" in workflow
     assert "backend-junit-*.xml" in workflow
     assert "backend-*.log" in workflow
-    assert 'CORSIA_CI_DIAGNOSTIC_LOG="$RUNNER_TEMP/ci314-diagnostic-${shard}.log"' in backend_job
-    assert 'exec 2>>"$RUNNER_TEMP/ci314-faulthandler-${shard}.log"' in backend_job
-    assert 'timeout_setting=180' in backend_job
-    assert 'ci314-diagnostic-*.log' in backend_job
-    assert 'ci314-faulthandler-*.log' in backend_job
-    assert "Show 3.14t diagnostic tails" in backend_job
+    assert 'Backend shard ${names[$index]} exit code: $shard_exit' in backend_job
+    assert 'tail -n 200 "$RUNNER_TEMP/backend-${names[$index]}.log" | cut -c1-4000' in backend_job
+    assert 'ci_stream_diagnostic' not in backend_job
+    assert 'ci_resource_diagnostic' not in backend_job
     assert "Summarize backend test shards" in workflow
     assert "continue-on-error: true" in workflow
     assert "### Backend test shards" in workflow
@@ -207,7 +204,8 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert 'f"::group::Incomplete backend shard {shard} log "' in workflow
     assert 'f"({status}; log follows)"' in workflow
     assert 'if log.with_suffix(".log.printed").exists():' in workflow
-    assert 'print(log.read_text(errors="replace"), end="")' in workflow
+    assert 'text = log.read_text(errors="replace")' in workflow
+    assert 'deque(source, maxlen=200)' in workflow
     assert 'print(f"::warning::Unable to read {log.name}: {error}")' in workflow
     assert "{len(complete_rows)}/{len(shards)} reports" in workflow
     assert ".venv/bin/pip install -r backend/requirements.txt" in workflow

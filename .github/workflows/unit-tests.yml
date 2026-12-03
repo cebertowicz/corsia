@@ -53,9 +53,10 @@ jobs:
     # slowest shard takes about 14 minutes on one and 22 on the other
     # (2026-10-27), and the slow kind finished every test and was still
     # cancelled at 25. The cap is a hang guard with room for the slow kind.
-    # TEMPORARY: 165 minutes covers the 130-minute sequential test step,
-    # the measured 848-second cold wheel build, setup retries and upload.
-    timeout-minutes: ${{ matrix.python == '3.14t' && 165 || 35 }}
+    # A 3.14t half exited after 46m18s; 60m per half and a 75m test
+    # step leave room for parallel execution. The 100m job cap also covers
+    # the measured 848s cold wheel build, setup and report upload.
+    timeout-minutes: ${{ matrix.python == '3.14t' && 100 || 35 }}
     env:
       # A GitHub-hosted runner is a throwaway VM with no CORSIA install, so
       # the HOME-prefix guard (it protects a shared host's live workspace)
@@ -203,28 +204,10 @@ jobs:
           echo "CI_TEST_ROOT=$root" >> "$GITHUB_ENV"
           echo "Backend test state root: $root"
 
-      # TEMPORARY: remove this diagnostic before merge. Preserve its failure as a
-      # job failure below while allowing the full run to collect memory evidence.
-      - name: Diagnose 3.14t device tests
-        if: matrix.python == '3.14t'
-        id: device-diagnostic
-        timeout-minutes: 5
-        continue-on-error: true
-        run: |
-          root="$CI_TEST_ROOT/corsia-ci-backend/device-diagnostic"
-          export CORSIA_WORKSPACE="$root/workspace" CORSIA_STATE_DIR="$root/state"
-          mkdir -p "$CORSIA_WORKSPACE/.corsia" "$CORSIA_STATE_DIR"
-          .venv/bin/python -c 'from infra.database import init_db; init_db()'
-          .venv/bin/python -m pytest -c backend/pytest.ini --tb=long -vv \
-            --basetemp="$root/pytest" -o tmp_path_retention_policy=failed \
-            backend/tests/test_devices_server.py::test_requests_are_access_logged_like_the_main_servers_with_protocol_and_no_query \
-            backend/tests/test_devices_server.py::test_a_long_lived_http2_connection_is_not_closed_for_its_request_count
-
       - name: Run backend tests
-        # TEMPORARY: no 3.14t shard has completed; a prior attempt ran
-        # 35m40s before cancellation. Allow 60m per sequential shard, plus
-        # 10m for startup and reporting. The recent 3.11 slow shard took 29m22s.
-        timeout-minutes: ${{ matrix.python == '3.14t' && 130 || 35 }}
+        # The 3.14t halves run concurrently with 60m per half; the first
+        # observed half exited after 46m18s. Keep reporting time after the cap.
+        timeout-minutes: ${{ matrix.python == '3.14t' && 75 || 35 }}
         run: |
           set -uo pipefail
 
@@ -240,23 +223,13 @@ jobs:
               export CORSIA_STATE_DIR="$isolated_root/state"
               mkdir -p "$CORSIA_WORKSPACE/.corsia" "$CORSIA_STATE_DIR"
               .venv/bin/python -c "from infra.database import init_db; init_db()"
-              timeout_setting=60
-              diagnostic_plugin=()
               shard_timeout=()
               if [ '${{ matrix.python }}' = '3.14t' ]; then
-                # TEMPORARY: 180 s is >3x the slowest 3.11 test (46.825 s).
-                # GIL-off Python 3.14 can dump only the current thread.
-                timeout_setting=180
-                export CORSIA_CI_SHARD="$shard"
-                export CORSIA_CI_DIAGNOSTIC_LOG="$RUNNER_TEMP/ci314-diagnostic-${shard}.log"
-                export CORSIA_CI_STACK_DUMP="$RUNNER_TEMP/ci314-stacks-${shard}.log"
-                diagnostic_plugin=(-p tests.ci_stream_diagnostic)
                 shard_timeout=(timeout --kill-after=15s 60m)
-                exec 2>>"$RUNNER_TEMP/ci314-faulthandler-${shard}.log"
               fi
-              "${shard_timeout[@]}" .venv/bin/python -m pytest "${diagnostic_plugin[@]}" -c backend/pytest.ini "$@" \
+              "${shard_timeout[@]}" .venv/bin/python -m pytest -c backend/pytest.ini "$@" \
                 -m "not integration and not cloud_required" \
-                --tb=short -vv -o "faulthandler_timeout=$timeout_setting" \
+                --tb=short -vv -o faulthandler_timeout=60 \
                 --basetemp="$isolated_root/pytest" \
                 -o tmp_path_retention_policy=failed \
                 --durations=50 --durations-min=0.25 \
@@ -293,30 +266,26 @@ jobs:
           status=0
           finish_shard() {
             local index="$1"
-            if ! wait "${pids[$index]}"; then status=1; fi
+            local shard_exit=0
+            wait "${pids[$index]}" || shard_exit=$?
+            if [ "$shard_exit" -ne 0 ]; then status=1; fi
+            echo "Backend shard ${names[$index]} exit code: $shard_exit"
             echo "::group::Backend shard ${names[$index]}"
-            cat "$RUNNER_TEMP/backend-${names[$index]}.log"
+            if [ '${{ matrix.python }}' = '3.14t' ]; then
+              tail -n 200 "$RUNNER_TEMP/backend-${names[$index]}.log" | cut -c1-4000
+            else
+              cat "$RUNNER_TEMP/backend-${names[$index]}.log"
+            fi
             touch "$RUNNER_TEMP/backend-${names[$index]}.log.printed"
             echo "::endgroup::"
           }
-          finish_sampled_shard() {
-            local index="$1"
-            # TEMPORARY: emit live until this shard exits, then stop sampling.
-            .venv/bin/python backend/tests/ci_resource_diagnostic.py \
-              "${names[$index]}" "${pids[$index]}" &
-            local resource_pid=$!
-            finish_shard "$index"
-            wait "$resource_pid" || status=1
-          }
           if [ '${{ matrix.python }}' = '3.14t' ]; then
-            # TEMPORARY: the same two halves run sequentially to halve concurrency.
             mapfile -t first_half < <(linux_files backend/tests/test_[a-m]*.py)
             run_backend_shard first-half "${first_half[@]}"
-            finish_sampled_shard 0
             run_backend_shard second-half backend/tests \
               '--ignore-glob=backend/tests/test_[a-m]*.py' \
               "${macos_ignores[@]}"
-            finish_sampled_shard 1
+            for index in "${!pids[@]}"; do finish_shard "$index"; done
           else
             run_backend_shard core-cdgmr "${cdgmr_files[@]}"
             run_backend_shard remainder backend/tests \
@@ -328,22 +297,6 @@ jobs:
           fi
           exit "$status"
 
-      # TEMPORARY: keep an upfront diagnostic failure blocking until removal.
-      - name: Check 3.14t device diagnostic
-        if: ${{ always() && matrix.python == '3.14t' && steps.device-diagnostic.outcome != 'success' }}
-        run: exit 1
-
-      # TEMPORARY: print bounded shard diagnostics even when pytest times out.
-      - name: Show 3.14t diagnostic tails
-        if: ${{ always() && matrix.python == '3.14t' }}
-        run: |
-          for log in "$RUNNER_TEMP"/ci314-diagnostic-*.log "$RUNNER_TEMP"/ci314-faulthandler-*.log; do
-            [ -f "$log" ] || continue
-            echo "::group::$(basename "$log") (last 200 lines)"
-            tail -n 200 "$log"
-            echo "::endgroup::"
-          done
-
       - name: Summarize backend test shards
         if: always()
         continue-on-error: true
@@ -351,6 +304,7 @@ jobs:
           CI_IS_314T: ${{ matrix.python == '3.14t' }}
         run: |
           .venv/bin/python - <<'PY'
+          from collections import deque
           import os
           from pathlib import Path
           import xml.etree.ElementTree as ET
@@ -402,7 +356,12 @@ jobs:
                   f"({status}; log follows)"
               )
               try:
-                  print(log.read_text(errors="replace"), end="")
+                  if os.environ["CI_IS_314T"] == "true":
+                      with log.open(errors="replace") as source:
+                          text = "".join(line[:4000].rstrip("\n") + "\n" for line in deque(source, maxlen=200))
+                  else:
+                      text = log.read_text(errors="replace")
+                  print(text, end="")
               except OSError as error:
                   print(f"::warning::Unable to read {log.name}: {error}")
               print("::endgroup::")
@@ -457,9 +416,6 @@ jobs:
             ${{ runner.temp }}/backend-junit-*.xml
             ${{ runner.temp }}/backend-*.log
             ${{ runner.temp }}/backend-native-imports.jsonl
-            ${{ runner.temp }}/ci314-diagnostic-*.log
-            ${{ runner.temp }}/ci314-faulthandler-*.log
-            ${{ runner.temp }}/ci314-stacks-*.log
           if-no-files-found: warn
 
   backend-macos:

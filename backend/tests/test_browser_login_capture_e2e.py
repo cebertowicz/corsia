@@ -346,7 +346,8 @@ async def test_an_agent_batch_that_loads_the_sign_in_page_then_types_means_no_of
                 # The link opens a new page instead, and agent-browser runs the fill there.
                 await page_value(await owner.page_endpoint(thread_id), "document.getElementById('go').target = '_blank'")
             # One batch: the click loads a new document, and the fill types into that one.
-            await owner.run(thread_id, ("batch", "click #go", f"fill #user {ACCOUNT}"), session="existing")
+            result = await owner.run(thread_id, ("batch", "click #go", f"fill #user {ACCOUNT}"), session="existing")
+            assert not result.startswith("Error:"), result
             endpoint = await owner.page_endpoint(thread_id)
             assert await page_value(endpoint, "location.pathname + ' ' + user.value") == f"/login.html {ACCOUNT}"
             with pytest.raises(BrowserSessionError, match="asks for a password"):
