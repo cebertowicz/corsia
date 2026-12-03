@@ -72,7 +72,6 @@ jobs:
       CORSIA_TEST_MODE: '1'
       PYTHONPATH: backend
       PYTHONUNBUFFERED: '1'
-      PYTHON_GIL: ${{ matrix.python == '3.14t' && '0' || '' }}
     steps:
       - name: Fail when relevance preflight did not succeed
         if: ${{ needs.relevance.result != 'success' }}
@@ -200,6 +199,8 @@ jobs:
 
       - name: Inventory native extensions
         if: matrix.python == '3.14t'
+        env:
+          PYTHON_GIL: '0'
         run: .venv/bin/python scripts/ci/probe_free_threaded.py > "$RUNNER_TEMP/backend-native-imports.jsonl"
 
       - name: Select test root
@@ -214,6 +215,8 @@ jobs:
           echo "Backend test state root: $root"
 
       - name: Run backend tests
+        env:
+          PYTHON_GIL: ${{ matrix.python == '3.14t' && '0' || '' }}
         # The 3.14t halves run concurrently with 60m per half; the first
         # observed half exited after 46m18s. Keep reporting time after the cap.
         timeout-minutes: ${{ matrix.python == '3.14t' && 75 || 35 }}
@@ -253,8 +256,8 @@ jobs:
             names+=("$shard")
           }
 
-          # Files listed in macos_only_tests.txt run in the macOS job instead,
-          # so every test file runs exactly once across the two jobs.
+          # The Linux leg excludes macOS-only files, which run in the separate
+          # macOS job. The 3.14t macOS leg covers every file.
           macos_only=()
           while IFS= read -r path; do macos_only+=("$path"); done < <(grep -v '^[[:space:]]*#' backend/tests/macos_only_tests.txt | grep -v '^[[:space:]]*$')
           macos_ignores=()
@@ -298,11 +301,10 @@ jobs:
           }
           if [ '${{ matrix.python }}' = '3.14t' ]; then
             first_half=()
-            while IFS= read -r path; do first_half+=("$path"); done < <(linux_files backend/tests/test_[a-m]*.py)
+            for path in backend/tests/test_[a-m]*.py; do first_half+=("$path"); done
             run_backend_shard first-half "${first_half[@]}"
             run_backend_shard second-half backend/tests \
-              '--ignore-glob=backend/tests/test_[a-m]*.py' \
-              "${macos_ignores[@]}"
+              '--ignore-glob=backend/tests/test_[a-m]*.py'
             .venv/bin/python -u scripts/ci/macos_shard_sample.py "$RUNNER_TEMP" \
               "first-half=${pids[0]}" "second-half=${pids[1]}" &
             sampler_pid=$!
