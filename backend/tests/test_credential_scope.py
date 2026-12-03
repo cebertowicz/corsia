@@ -387,7 +387,7 @@ def test_script_and_command_admission_explain_outside_scope(world, tmp_path, mon
         scope.set_selection(conn, 'item', 'membership',
                             {'everyone': False, 'projects': [], 'outside': False, 'agents': ['root']},
                             expected_revision=0)
-    expected = "Membership isn't available to other. The person can add it in Settings › Credentials."
+    expected = "Membership isn't available to other. The person can add that agent under Where it works in Credentials."
     with pytest.raises(ValueError, match=__import__('re').escape(expected)):
         script_items.declared('other', [{'name': 'membership', 'given': True}], authenticated=True)
     with pytest.raises(ValueError, match=__import__('re').escape(expected)):

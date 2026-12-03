@@ -80,7 +80,7 @@
 			...(outside ? ['Outside projects'] : []),
 			...options.agents.filter((agent) => selectedAgents.has(agent.id) && !(agent.project_id ? selectedProjects.has(agent.project_id) : outside)).map((agent) => agent.title),
 		];
-		if (!names.length) return choice?.selection === null ? 'Not chosen: agents ask you each time.' : "No one you chose is left. Agents ask you each time; scripts and commands can’t use it.";
+		if (!names.length) return choice?.selection === null ? 'Not chosen: agents ask you each time.' : "No one: agents ask you each time; scripts and commands can’t use it.";
 		return names.length <= 3 ? names.join(', ') : `${names.length} selected`;
 	});
 	function close() { if (!saving) onClose(); }

@@ -38,7 +38,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - An update whose database steps only add tables or indexes no longer checks every table for broken links and re-reads its safety copy afterwards; on one large database that held the update for 298 seconds.
 - An update that leaves too little room for its safety copy after preparing now explains that it needs more room before CORSIA restarts.
 - Browse a project's documents from its pane even when no chat is open.
-- Choose which agents and projects can use each saved login or item in Settings › Credentials. An agent's temporary workers use what that agent may use; existing saved credentials continue to ask until you choose.
+- Choose which agents and projects can use each saved login or item in Settings › Credentials. Agents that an agent starts can use what it may use. For credentials saved before this change, agents ask you each time until you choose who can use them.
 - Commenting on an image or text taller than the window no longer makes the screen jump: opening its comment moves the document once, and scrolling or typing afterward leaves it where you put it. Comment stays in the window beside a tall selection, including after you scroll.
 - Comments and suggestions that span more than one line stay on their text when the document changes elsewhere, and can be accepted.
 - Comments that need your decision no longer sit over the document: their count shows in Details, where Dismiss all clears them, and on an image in its comments list, where Dismiss all sits in the heading. Details turns amber while one is waiting, and the Comments count is unchanged.

@@ -48,6 +48,11 @@
 	);
 
 	const fieldId = $derived(`fill-duration-${request.id}`);
+	const hint = $derived(seconds === STANDING ? [
+		request.thread_id !== request.root_thread_id && request.root_agent
+			? `Approving also lets ${request.root_agent} use this ${request.fill_kind === 'item' ? 'saved item' : 'login'}.` : '',
+		request.choice_unset ? 'Other agents will need you to add them in Credentials.' : '',
+	].filter(Boolean).join(' ') : '');
 
 	function pick(event: Event): void {
 		const value = (event.currentTarget as HTMLSelectElement).value;
@@ -74,8 +79,8 @@
 				<!-- The sheet's own section label, like Site and Username; Field keeps the select's accessible name. -->
 				<span class="section-label" aria-hidden="true">Duration</span>
 				<div class="duration">
-					<Field variant="nested" layout="stacked" hideLabel label="Duration" labelFor={fieldId} hint={seconds === STANDING && request.thread_id !== request.root_thread_id && request.root_agent ? `Approving also lets ${request.root_agent} use this ${request.fill_kind === 'item' ? 'saved item' : 'login'}.` : undefined}>
-						<select id={fieldId} value={seconds === null ? '' : String(seconds)} onchange={pick}>
+					<Field variant="nested" layout="stacked" hideLabel label="Duration" labelFor={fieldId} {hint}>
+						<select id={fieldId} aria-describedby={hint ? `${fieldId}-hint` : undefined} value={seconds === null ? '' : String(seconds)} onchange={pick}>
 							{#each options as choice (choice)}
 								<option value={String(choice)}>{choice === STANDING ? UNTIL_TURNED_OFF_LABEL : duration(choice)}</option>
 							{/each}

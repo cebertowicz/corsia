@@ -294,7 +294,7 @@ export function activityFillApproval(over: Partial<HostAccessFill> = {}): Activi
 	const detail: HostAccessFill = {
 		id, kind: 'fill', state: 'awaiting_user', thread_id: 'thread-bookkeeper', root_thread_id: 'thread-bookkeeper',
 		agent: 'Bookkeeper', root_agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', fill_kind: 'login',
-		username: 'me@example.com', item_label: null, revision: 1, application_hash: 'hash-1', max_duration_seconds: 3600,
+		username: 'me@example.com', item_label: null, choice_unset: false, revision: 1, application_hash: 'hash-1', max_duration_seconds: 3600,
 		requested_duration_seconds: 900, duration_seconds: null, standing: false, expires_at: null,
 		created_at: '2026-11-30T17:00:00Z', updated_at: '2026-11-30T17:00:00Z', decision_capability: 'cap-1', ...over,
 	};

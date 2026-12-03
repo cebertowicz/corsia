@@ -176,7 +176,8 @@ async def test_missing_login_value_is_reported_by_proxy(world):
     host = 'portal.example.org'
     raw = _get(f'https://{host}/api', f'X-Password: {{{{corsia-login:{world.login}}}}}', host=host)
     status, body = await _ask(world, raw)
-    expected = saved_items.MISSING_VALUE_LINE.format(label='Saved login for portal.example.org (me)')
+    expected = ("The saved login for portal.example.org wasn't used: its saved password is missing. "
+                "Save it again in Credentials.")
     assert status == 403 and body.decode() == expected + '\n'
     assert world.seen == [] and _audit() == []
 

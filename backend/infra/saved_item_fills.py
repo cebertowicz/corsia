@@ -1,9 +1,9 @@
 """The person's timed yes before an agent's saved item is filled into a page.
 
 A saved item (``infra.saved_items``) is approved exactly as a saved login is:
-the same store, the person's same approve, deny and revoke, the same list,
-durations, "Until I turn it off" (the person's alone), events and restart
-behaviour, all in ``infra.saved_login_fills``. Only what names the item lives
+the same timed-approval store, decisions, list, durations and events in
+``infra.saved_login_fills``. Standing access is the stored credential choice
+and its approved item sites. Only what names the item lives
 here: :func:`request_item_fill` raises its request, :func:`granted_site` reads
 its grant, and :func:`end_for_item` ends its approvals when its value is
 cleared or its entry removed. :func:`usable_item` checks an item for a script
@@ -12,8 +12,8 @@ that uses it (``automation.script_items``).
 A login is filled only on the site it was saved for. An item has no site of
 its own, so its request carries the https origin of the frame holding the
 field the agent named, and the person's grant is for that site alone.
-Grants are keyed by thread and item: while one is waiting or live, asking
-again returns it as it is, whatever site the field is on now.
+Requests and timed grants match the exact thread, item and site; asking again
+on that site returns the waiting or live approval.
 
 Nothing here reads or holds an item's value.
 """
@@ -115,6 +115,9 @@ def stage_end_for_item(db, name: str) -> None:
 
 
 def end_for_item(name: str) -> None:
-    """End every request and grant for the item, standing ones included (``fill_revoked``). The key store calls
-    this when an entry's value is cleared or the entry removed, so setting it again can't revive a grant."""
+    """End the item's in-memory requests and timed grants (``fill_revoked``).
+
+    Credential writes call :func:`stage_end_for_item` to end them on commit; this
+    immediate path is used when a read finds the item is no longer fillable.
+    """
     saved_login_fills.end_where(_same(name), deleted=True)

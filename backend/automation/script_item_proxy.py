@@ -132,7 +132,7 @@ def _values(run: RunItems, uses: dict[tuple[str, str], ItemUse]) -> dict[bytes, 
                 before[placeholder] = credential_generations.read_snapshot(db, kind, credential_id, run.owner)
         try:
             for (kind, key), use in uses.items():
-                missing_label = use.label
+                missing_use = use
                 value = (saved_items.item_value_for_fill(use.name) if use.name is not None
                          else saved_logins.password_for_fill(use.login))
                 values[b"{{corsia-%s:%s}}" % (kind.encode(), key.encode())] = value
@@ -144,8 +144,10 @@ def _values(run: RunItems, uses: dict[tuple[str, str], ItemUse]) -> dict[bytes, 
                     if credential_generations.read_snapshot(db, kind, credential_id, run.owner) != before[placeholder]:
                         raise ItemsUnavailable
     except MissingStoredValue:
-        raise _Refused(403, (saved_items.MISSING_VALUE_LINE.format(label=missing_label) + "\n").encode(),
-                       "missing") from None
+        line = (saved_items.MISSING_VALUE_LINE.format(label=missing_use.label) if missing_use.name is not None else
+                f"The saved login for {missing_use.place} wasn't used: its saved password is missing. "
+                "Save it again in Credentials.")
+        raise _Refused(403, (line + "\n").encode(), "missing") from None
     except (ItemsUnavailable, KeyStoreError):
         raise _Refused(403, _GONE, "unavailable") from None
     return values

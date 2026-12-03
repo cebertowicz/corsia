@@ -192,6 +192,7 @@ def _public(item: _Approval) -> dict[str, Any]:
         "username": item.username,
         "fill_kind": item.kind,
         "item_label": item.item_label,
+        "choice_unset": item.scope_revision == 0,
         "revision": item.revision,
         "application_hash": item.application_hash,
         "max_duration_seconds": MAX_GRANT_SECONDS,

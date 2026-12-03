@@ -15,7 +15,7 @@ afterEach(() => { for (const target of targets.splice(0)) target.remove(); });
 function fill(overrides: Partial<HostAccessFill> = {}): HostAccessFill {
 	return {
 		id: 'fill-1', kind: 'fill', state: 'awaiting_user', thread_id: 'agent', root_thread_id: 'agent',
-		agent: 'Bookkeeper', root_agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', fill_kind: 'login', username: 'me@example.com', item_label: null,
+		agent: 'Bookkeeper', root_agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', fill_kind: 'login', username: 'me@example.com', item_label: null, choice_unset: false,
 		revision: 1, application_hash: 'a'.repeat(64), decision_capability: 'capability',
 		max_duration_seconds: 1800, requested_duration_seconds: null, duration_seconds: null, standing: false, expires_at: null,
 		created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
@@ -266,6 +266,20 @@ it('shows the full visible agent name only when a temporary worker is given stan
 	expect(host.querySelector('.hint')?.textContent).toBe(`Approving also lets ${name} use this login.`);
 	choose(host, '300');
 	expect(host.querySelector('.hint')).toBeNull();
+	await unmount(component);
+});
+
+it.each([false, true])('describes the first standing choice to root or helper (helper=%s)', async (helper) => {
+	const { host, component } = pending(fill({ choice_unset: true, ...(helper ? { thread_id: 'child', root_thread_id: 'root' } : {}) }));
+	expect(host.textContent).not.toContain('Other agents will need you to add them in Credentials.');
+	choose(host, 'until_revoked');
+	const select = durationSelect(host)!;
+	const hint = host.querySelector('.hint')!;
+	expect(hint.textContent).toContain('Other agents will need you to add them in Credentials.');
+	expect(select.getAttribute('aria-describedby')).toBe(hint.id);
+	if (helper) expect(hint.textContent).toContain('Approving also lets Bookkeeper use this login.');
+	choose(host, '300');
+	expect(select.hasAttribute('aria-describedby')).toBe(false);
 	await unmount(component);
 });
 

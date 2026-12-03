@@ -150,6 +150,8 @@ export interface HostAccessFill {
 	username: string;
 	/** A saved item's label (not a login), shown instead of a username; null for a saved login. */
 	item_label: string | null;
+	/** No standing choice existed when this request was raised. */
+	choice_unset: boolean;
 	revision: number;
 	application_hash: string;
 	max_duration_seconds: number;

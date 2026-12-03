@@ -60,6 +60,7 @@ def _approve(row, seconds=600, user_id=PERSON):
 def test_a_request_names_the_agent_site_username_and_time_from_server_records(world):
     row = fills.request_fill(AGENT_THREAD, world["login"])
     assert row["kind"] == "fill" and row["state"] == "awaiting_user"
+    assert row["choice_unset"] is True
     assert row["agent"] == "Bookkeeper"
     assert row["site"] == "https://example.com" and row["username"] == "me@example.com"
     assert row["kind"] == "fill" and row["fill_kind"] == "login" and row["item_label"] is None
@@ -69,6 +70,13 @@ def test_a_request_names_the_agent_site_username_and_time_from_server_records(wo
     user_id, message = world["nudges"][-1]
     assert user_id == PERSON and message["type"] == "host_access_changed"
     assert message["lease_id"] == row["id"] and AGENT_THREAD in message["thread_ids"]
+
+
+def test_request_reports_existing_choice_even_when_it_names_nobody(world):
+    selection = {"everyone": False, "projects": [], "outside": False, "agents": []}
+    fill_scope.change_scope("login", world["login"], selection, expected_revision=0)
+    row = fills.request_fill(AGENT_THREAD, world["login"])
+    assert row["choice_unset"] is False
 
 
 def test_a_subagent_request_shows_in_its_root_chat_with_a_name_even_untitled(world):
