@@ -7,6 +7,7 @@ from infra.agent_pool import _encode, _read_frame
 from infra.agent_pool_worker import worker_environment
 from tools.web_search_outcome import FAILED, REASON_TIMEOUT, SearchOutcome
 
+# Bounds a hung outbound search; matches the existing keyless search limit.
 TIMEOUT_SECONDS = 14
 logger = logging.getLogger(__name__)
 

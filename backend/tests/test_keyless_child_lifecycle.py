@@ -1,6 +1,8 @@
 """One-shot keyless children are concurrent and never outlive their callers."""
 import asyncio
+import subprocess
 import sys
+import textwrap
 
 import pytest
 
@@ -86,6 +88,26 @@ async def test_timeout_reaps_child(monkeypatch):
     result = await keyless.keyless_search("query")
     assert (result.kind, result.reason) == (FAILED, REASON_TIMEOUT)
     assert children and all(proc.returncode is not None for proc in children)
+
+
+@pytest.mark.skipif(not hasattr(sys, "_is_gil_enabled"), reason="requires free-threaded interpreter")
+def test_cold_child_imports_engine_before_gil_guard():
+    from infra.agent_pool_worker import worker_environment
+
+    code = textwrap.dedent("""
+        import builtins
+        from infra.agent_pool_keyless import run_search
+        original = builtins.__import__
+        def stub_engine(name, globals=None, locals=None, fromlist=(), level=0):
+            module = original(name, globals, locals, fromlist, level)
+            if name == 'ddgs' and 'DDGS' in fromlist:
+                module.DDGS.text = lambda self, query, **kwargs: []
+            return module
+        builtins.__import__ = stub_engine
+        answer = run_search('query', 1, 14)
+        assert answer.get('kind') == 'works', answer
+    """)
+    subprocess.run([sys.executable, "-c", code], env=worker_environment(), check=True, capture_output=True, text=True)
 
 
 @pytest.mark.asyncio
