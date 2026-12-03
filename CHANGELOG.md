@@ -8,6 +8,7 @@ the earlier line instead of adding another.
 
 _Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
 
+- Selecting new text in a document while a comment is still posting now opens an empty comment box; before, the box showed the comment being posted, and the new comment was folded into it once the post finished. A comment that couldn't be posted comes back one at a time, oldest first.
 - A comment box with more text than room now scrolls its own text and keeps the whole line you are typing in view, with who gets the comment and its Comment or Send button; a long unsent comment opened again shows its last line. Before, a box squeezed on a phone showed its first lines and cut off the one being typed.
 - A comment on an image, or on any text, that the server refuses now says why in its box in a document that is not live, as it already did in a live one, and a refused image comment names the image by its folder and file name instead of a path on your computer.
 - A comment or reply you pressed Comment or Send on that didn't post now goes again on its own, reading Sending…, when you open its document, image or chat, when the connection comes back, or when you return to the app, and it is never posted twice. Its box opens on its own text; if that text is gone or could be more than one place, the box opens with no place, keeps your words and says why. Words you typed but never sent come back in place and are never sent for you.
