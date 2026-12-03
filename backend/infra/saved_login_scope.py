@@ -24,7 +24,8 @@ def _stage_end(db, predicate, *, deleted=True):
     write_effects.after_commit(db, finish)
 
 
-def stage_credential_end(db, kind, credential_id, *, deleted=True):
+def stage_credential_end(db, kind, credential_id, *, deleted=True, defer=False):
+    clear = None
     if kind == fills.LOGIN:
         scope = credential_scope.get(db, kind, credential_id)
         if scope is not None:
@@ -34,9 +35,11 @@ def stage_credential_end(db, kind, credential_id, *, deleted=True):
             empty = {'everyone': False, 'projects': [], 'outside': False, 'agents': []}
             if any(credential_scope.loses_access(db, scope['selection'], empty, row['id']) for row in rows):
                 from host_access.browser_grant_effects import stage_site_end
-                stage_site_end(db, login.saved_by, login.site, 'login_deleted' if deleted else 'login_out_of_date')
+                clear = stage_site_end(db, login.saved_by, login.site,
+                                       'login_deleted' if deleted else 'login_out_of_date', defer=defer)
     _stage_end(db, lambda item: item.kind == kind and
                (item.login_id if kind == fills.LOGIN else item.item) == credential_id, deleted=deleted)
+    return clear if defer else None
 
 
 def stage_thread_end(db, thread_id):

@@ -86,7 +86,7 @@ def test_archived_project_narrowing_invalidates_grant_even_if_cleanup_fails(worl
 
 
 def test_failed_cleanup_refuses_grant_and_runs_unrelated_effect(world, tmp_path, monkeypatch):
-    from infra import saved_login_fills as fills, saved_logins, write_effects
+    from infra import credential_generations, saved_login_fills as fills, saved_logins, write_effects
 
     monkeypatch.setattr('infra.config.STATE_ROOT', tmp_path / 'private')
     monkeypatch.setattr(fills, '_approvals', {})
@@ -97,13 +97,17 @@ def test_failed_cleanup_refuses_grant_and_runs_unrelated_effect(world, tmp_path,
                        application_hash=request['application_hash'], duration_seconds=60)
     events = []
 
-    def fail_cleanup(_predicate):
+    def fail_cleanup(_predicate, _cause):
         raise RuntimeError('cleanup failed')
 
-    monkeypatch.setattr(fills, '_remove', fail_cleanup)
-    with write_transaction(None, scope='test_failed_cleanup') as db:
-        saved_logins.delete_login(login, db=db)
+    remove_generation = credential_generations.remove
+    def remove_with_effect(db, kind, credential_id):
         write_effects.after_commit(db, lambda: events.append('unrelated effect'))
+        return remove_generation(db, kind, credential_id)
+
+    monkeypatch.setattr(fills, '_remove', fail_cleanup)
+    monkeypatch.setattr(credential_generations, 'remove', remove_with_effect)
+    saved_logins.delete_login(login)
     replacement = saved_logins.save_login(site='https://example.com', username='name',
                                           password='replacement-only', saved_by='person')
     assert events == ['unrelated effect']

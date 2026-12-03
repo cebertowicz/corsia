@@ -621,20 +621,36 @@ def test_recreated_credential_cannot_use_grant_when_cleanup_fails(world, tmp_pat
 
 
 def test_login_deletion_ends_timed_grant_only_on_commit(world, tmp_path, monkeypatch):
-    from infra import saved_login_fills as fills, saved_logins
+    import asyncio
+    from unittest.mock import AsyncMock
+    from host_access import browser_grant_cleanup as cleanup, browser_grant_effects as effects, browser_grant_records as records
+    from infra import credential_generations, saved_login_fills as fills, saved_logins
+    from tests.test_browser_grant_cleanup import owner, runtime
 
     monkeypatch.setattr('infra.config.STATE_ROOT', tmp_path / 'private')
     monkeypatch.setattr(fills, '_approvals', {})
     login = saved_logins.save_login(site='https://example.com', username='name',
                                     password='test-password-only', saved_by='person')
+    fill_scope.change_scope('login', login, {'everyone': False, 'projects': [], 'outside': False, 'agents': ['root']},
+                            expected_revision=0)
     request = fills.request_fill('root', login)
     fills.approve_fill(request['id'], user_id='person', revision=request['revision'],
                        application_hash=request['application_hash'], duration_seconds=60)
-    with pytest.raises(RuntimeError, match='abort deletion'):
-        with write_transaction(None, scope='test_rollback_login_delete') as db:
-            saved_logins.delete_login(login, db=db)
-            raise RuntimeError('abort deletion')
+    profile = effects.owner_profile('person')
+    parent = owner(runtime(profile))
+    monkeypatch.setattr(cleanup.browser_site_clear, 'clear', AsyncMock())
+    async def run_clear(target, domain, cause):
+        await cleanup.clear_running(parent, target, domain, cause)
+    monkeypatch.setattr(effects, '_clear', run_clear)
+    monkeypatch.setattr(effects.app_loop, 'submit', asyncio.run)
+    def fail(*args, **kwargs):
+        raise RuntimeError('abort deletion')
+    with monkeypatch.context() as failure:
+        failure.setattr(credential_generations, 'remove', fail)
+        with pytest.raises(RuntimeError, match='abort deletion'):
+            saved_logins.delete_login(login)
     assert fill_scope.may_fill('root', login)
+    assert not records.fenced(profile)
     saved_logins.delete_login(login)
     assert fills.listed('person') == []
     assert not fill_scope.may_fill('root', login)

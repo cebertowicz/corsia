@@ -15,16 +15,22 @@ REJECTED = "The saved login for {site} ({username}) didn't work, so it's now mar
 def _record(thread_id: str, login_id: str, result: Literal["filled", "rejected", "unknown"]) -> saved_logins.SavedLogin:
     if not isinstance(thread_id, str) or not thread_id:
         raise KeyStoreError("A login's use needs the thread that used it.")
-    with write_transaction(None, scope="saved_login_fill_result") as conn:
-        login = saved_logins.get_login(login_id, db=conn)
-        if result == "filled":
-            saved_logins.record_use(login_id, thread_id, db=conn)
-        elif result == "rejected":
-            from infra import credential_generations
-            saved_logins.mark_out_of_date(login_id, db=conn)
-            credential_generations.advance(conn, 'login', login_id)
-            saved_login_scope.stage_credential_end(conn, saved_login_fills.LOGIN, login_id, deleted=False)
-        audit(conn, login_id=login.id, site=login.site, thread_id=thread_id, result=result)
+    clear = None
+    try:
+        with write_transaction(None, scope="saved_login_fill_result") as conn:
+            login = saved_logins.get_login(login_id, db=conn)
+            if result == "filled":
+                saved_logins.record_use(login_id, thread_id, db=conn)
+            elif result == "rejected":
+                from infra import credential_generations
+                saved_logins.mark_out_of_date(login_id, db=conn)
+                credential_generations.advance(conn, 'login', login_id)
+                clear = saved_login_scope.stage_credential_end(conn, saved_login_fills.LOGIN, login_id,
+                                                               deleted=False, defer=True)
+            audit(conn, login_id=login.id, site=login.site, thread_id=thread_id, result=result)
+    finally:
+        if clear is not None:
+            clear()
     return login
 
 

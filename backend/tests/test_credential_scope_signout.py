@@ -130,6 +130,49 @@ def test_scope_only_login_end_signs_out(signout, action):
     assert len(scheduled) == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('action', ['delete', 'rejected'])
+@pytest.mark.parametrize('rollback', [False, True])
+async def test_login_end_releases_fence_after_transaction(signout, monkeypatch, action, rollback):
+    from host_access import browser_grant_cleanup as cleanup
+    from infra import credential_generations
+    from tests.test_browser_grant_cleanup import owner, runtime
+
+    login, profile, _ = signout
+    choose(login, selection('root'))
+    jobs = []
+    monkeypatch.setattr(effects.app_loop, 'submit', jobs.append)
+    parent = owner(runtime(profile))
+    clear = AsyncMock()
+    monkeypatch.setattr(cleanup.browser_site_clear, 'clear', clear)
+    async def run_clear(target, domain, cause):
+        await cleanup.clear_running(parent, target, domain, cause)
+    monkeypatch.setattr(effects, '_clear', run_clear)
+    if rollback:
+        def fail(*args, **kwargs):
+            raise RuntimeError('failure after stage')
+        if action == 'delete':
+            monkeypatch.setattr(credential_generations, 'remove', fail)
+        else:
+            monkeypatch.setattr(saved_login_results, 'audit', fail)
+    def end_login():
+        if action == 'delete':
+            saved_logins.delete_login(login)
+        else:
+            saved_login_results.fill_failed('root', login)
+    if rollback:
+        with pytest.raises(RuntimeError, match='failure after stage'):
+            end_login()
+        assert saved_logins.get_login(login).status == saved_logins.STATUS_OK
+    else:
+        end_login()
+    assert len(jobs) == 1
+    assert records.fenced(profile)
+    await jobs[0]
+    clear.assert_awaited_once_with('ws://test', 'https://example.com')
+    assert not records.fenced(profile)
+
+
 def test_scope_commit_failure_keeps_pending_record(signout, monkeypatch):
     login, profile, scheduled = signout
     revision = choose(login, selection('root'))
