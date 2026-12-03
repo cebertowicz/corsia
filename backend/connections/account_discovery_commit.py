@@ -45,24 +45,7 @@ def recover_cache(cache_receipt, path):
         return False
 
 
-def _discard_superseded_stage(account_id, old_receipt, db):
-    """Retire a prior retained stage only after another receipt replaces it."""
-    from connections.model_cache_stage import validate_cache
-
-    try:
-        target, staged = Path(old_receipt['path']), Path(old_receipt['staged_path'])
-        if staged.parent != target.parent or not staged.name.startswith('.corsia-model-cache-'):
-            return
-        with write_transaction(db, scope='account_cache_publish') as connection:
-            account = get_account(account_id, db=connection)
-            current = ((account.get('discovery') or {}).get('discovery') or {}).get('cache_receipt')
-            if current != old_receipt and validate_cache({**old_receipt, 'path': str(staged)}, staged):
-                staged.unlink()
-    except (KeyError, TypeError, OSError):
-        return
-
-
-def _retain_committed_stage(stage, staged, context, receipt, prior_cache, db):
+def _retain_committed_stage(stage, context, receipt, db):
     receipt['account_id'] = context.account_id
 
     def still_current():
@@ -70,8 +53,6 @@ def _retain_committed_stage(stage, staged, context, receipt, prior_cache, db):
         return ((current.get('discovery') or {}).get('discovery') or {}).get('cache_receipt') == receipt
 
     stage.keep_if = still_current
-    if isinstance(prior_cache, dict):
-        staged.cleanup_previous = lambda: _discard_superseded_stage(context.account_id, prior_cache, db)
 
 
 def commit_discovery_bundle(provider, staged, rows, *, context, harness_version, db=None):
@@ -94,7 +75,6 @@ def commit_discovery_bundle(provider, staged, rows, *, context, harness_version,
         account = get_account(context.account_id, db=connection)
         prior_discovery = ((account.get('discovery') or {}).get('discovery') or {})
         prior = prior_discovery.get('models') or {}
-        prior_cache = prior_discovery.get('cache_receipt')
         models = {}
         for row in rows:
             selector = row.get('selector_id')
@@ -118,7 +98,7 @@ def commit_discovery_bundle(provider, staged, rows, *, context, harness_version,
         stage = staged.cache_stage
         cache_receipt = stage.receipt() if stage is not None else None
         if cache_receipt is not None:
-            _retain_committed_stage(stage, staged, context, cache_receipt, prior_cache, db)
+            _retain_committed_stage(stage, context, cache_receipt, db)
         if not mark_discovery(context.account_id, receipt=receipt, status='ready', models=models,
                               harness_version=harness_version, cache_receipt=cache_receipt, db=connection):
             raise RuntimeError('account_refresh_superseded')

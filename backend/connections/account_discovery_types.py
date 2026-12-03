@@ -32,21 +32,15 @@ class StagedDiscovery:
     usage_report: object = None
     cache_stage: ModelCacheStage | None = None
     cleanup_owner: Callable[[], None] | None = None
-    cleanup_previous: Callable[[], None] | None = None
 
     def close(self):
         try:
             if self.cache_stage is not None:
                 self.cache_stage.discard()
         finally:
-            try:
-                if self.cleanup_owner is not None:
-                    cleanup, self.cleanup_owner = self.cleanup_owner, None
-                    cleanup()
-            finally:
-                if self.cleanup_previous is not None:
-                    cleanup, self.cleanup_previous = self.cleanup_previous, None
-                    cleanup()
+            if self.cleanup_owner is not None:
+                cleanup, self.cleanup_owner = self.cleanup_owner, None
+                cleanup()
 
 
 @dataclass(frozen=True, slots=True)
