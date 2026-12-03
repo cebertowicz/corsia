@@ -74,10 +74,10 @@
 				<!-- The sheet's own section label, like Site and Username; Field keeps the select's accessible name. -->
 				<span class="section-label" aria-hidden="true">Duration</span>
 				<div class="duration">
-					<Field variant="nested" layout="stacked" hideLabel label="Duration" labelFor={fieldId}>
+					<Field variant="nested" layout="stacked" hideLabel label="Duration" labelFor={fieldId} hint={seconds === STANDING && request.thread_id !== request.root_thread_id && request.root_agent ? `${request.root_agent} can use it.` : undefined}>
 						<select id={fieldId} value={seconds === null ? '' : String(seconds)} onchange={pick}>
 							{#each options as choice (choice)}
-								<option value={String(choice)}>{choice === STANDING ? (request.thread_id !== request.root_thread_id && request.root_agent ? `${UNTIL_TURNED_OFF_LABEL} (${request.root_agent} can use it)` : UNTIL_TURNED_OFF_LABEL) : duration(choice)}</option>
+								<option value={String(choice)}>{choice === STANDING ? UNTIL_TURNED_OFF_LABEL : duration(choice)}</option>
 							{/each}
 						</select>
 					</Field>
@@ -110,4 +110,6 @@
 	   stays on its other text, and break-word here is only the fallback for a run with no such place. */
 	.fill-body p.value { overflow-wrap: break-word; }
 	.duration { margin-top: var(--space-2); }
+	.duration :global(.field) { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+	.duration :global(.hint) { min-width: 0; overflow-wrap: anywhere; }
 </style>

@@ -257,9 +257,15 @@ function approve(host: HTMLElement): void {
 	[...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Approve')?.click();
 }
 
-it('names the visible agent added by a standing choice for a temporary worker', async () => {
-	const { host, component } = pending(fill({ thread_id: 'child', root_thread_id: 'root', agent: 'Worker', root_agent: 'Bookkeeper' }));
-	expect(optionTexts(host)).toContain('Until I turn it off (Bookkeeper can use it)');
+it('shows the full visible agent name only when a temporary worker is given standing access', async () => {
+	const name = 'InternationalAccountsReconciliationAndReportingCoordinator';
+	const { host, component } = pending(fill({ thread_id: 'child', root_thread_id: 'root', agent: 'Worker', root_agent: name }));
+	expect(optionTexts(host)).toContain('Until I turn it off');
+	expect(host.textContent).not.toContain(`${name} can use it.`);
+	choose(host, 'until_revoked');
+	expect(host.querySelector('.hint')?.textContent).toBe(`${name} can use it.`);
+	choose(host, '300');
+	expect(host.querySelector('.hint')).toBeNull();
 	await unmount(component);
 });
 
