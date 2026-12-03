@@ -46,16 +46,17 @@ jobs:
         include:
           - python: '3.11'
             name: Backend unit tests
+            os: ubuntu-24.04
           - python: '3.14t'
             name: Backend unit tests (Python 3.14t)
-    runs-on: ubuntu-24.04
+            os: macos-15
+    runs-on: ${{ matrix.os }}
     # Hosted runners split into a fast and a slow kind on the same image: the
     # slowest shard takes about 14 minutes on one and 22 on the other
     # (2026-10-27), and the slow kind finished every test and was still
     # cancelled at 25. The cap is a hang guard with room for the slow kind.
-    # A 3.14t half exited after 46m18s; 60m per half and a 75m test
-    # step leave room for parallel execution. The 100m job cap also covers
-    # the measured 848s cold wheel build, setup and report upload.
+    # A Linux 3.14t half exited after 46m18s; these limits are retained
+    # while the macOS run is evaluated. A Linux cold wheel build took 848s.
     timeout-minutes: ${{ matrix.python == '3.14t' && 100 || 35 }}
     env:
       # A GitHub-hosted runner is a throwaway VM with no CORSIA install, so
@@ -108,7 +109,8 @@ jobs:
           path: .ci-314t-wheelhouse
           key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt') }}
 
-      - name: Install deps
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
         run: |
           # The search tests assert real ripgrep semantics. ripgrep comes from
           # the Ubuntu archive, so refresh only the image's Ubuntu sources: a
@@ -142,6 +144,18 @@ jobs:
           done
           bash scripts/install-linux-sandbox.sh
           rg --version
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew list --versions coreutils >/dev/null || brew install coreutils
+          command -v rg >/dev/null || brew install ripgrep
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          bash scripts/install-ci-safehouse
+          rg --version
+
+      - name: Install managed Python
+        run: |
           if [ '${{ matrix.python }}' = '3.14t' ]; then
             uv venv --python 3.14t --managed-python --seed .venv
           else
@@ -188,18 +202,13 @@ jobs:
         if: matrix.python == '3.14t'
         run: .venv/bin/python scripts/ci/probe_free_threaded.py > "$RUNNER_TEMP/backend-native-imports.jsonl"
 
-      - name: Use in-memory test root
-
-        # Each SQLite-backed test builds its schema with ~240 commits, and every
-        # commit flushes to disk. Test state needs no durability, so keep it in
-        # the runner's tmpfs; fall back to RUNNER_TEMP if /dev/shm is missing.
+      - name: Select test root
+        # Linux uses tmpfs for SQLite-heavy tests; macOS uses the runner's disk.
         run: |
           root="$RUNNER_TEMP"
-          if [ -d /dev/shm ] && [ -w /dev/shm ]; then
+          if [ "$RUNNER_OS" = 'Linux' ] && [ -d /dev/shm ] && [ -w /dev/shm ]; then
             root="/dev/shm/corsia-ci-l1"
             mkdir -p "$root"
-          else
-            echo "::warning::/dev/shm unavailable; backend test state stays on disk"
           fi
           echo "CI_TEST_ROOT=$root" >> "$GITHUB_ENV"
           echo "Backend test state root: $root"
@@ -211,49 +220,12 @@ jobs:
         run: |
           set -uo pipefail
 
-          signal_trace=none
-          if [ '${{ matrix.python }}' = '3.14t' ]; then
-            echo "Step shell: pid=$$ $(ps -o pgid= -o sid= -p $$) (pgid sid)"
-            command -v bpftrace >/dev/null || sudo apt-get install -y bpftrace
-            if command -v bpftrace >/dev/null; then
-              sudo bpftrace -B line -e 'tracepoint:signal:signal_generate /args->sig == 15 || args->sig == 9 || args->sig == 2 || args->sig == 1/ { printf("SIG %s pid=%d comm=%s -> pid=%d comm=%s sig=%d\n", strftime("%H:%M:%S", nsecs), pid, comm, args->pid, args->comm, args->sig); }' 2>&1 | tee "$RUNNER_TEMP/signals.log" &
-              tracer_pid=$!
-              deadline=$((SECONDS + 15))
-              while ! grep -q 'Attaching' "$RUNNER_TEMP/signals.log" && kill -0 "$tracer_pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
-                sleep 0.1
-              done
-              if grep -q 'Attaching' "$RUNNER_TEMP/signals.log" && kill -0 "$tracer_pid" 2>/dev/null; then
-                sleep 300 &
-                probe_pid=$!
-                kill -TERM "$probe_pid"
-                wait "$probe_pid" 2>/dev/null || true
-                while ! grep -q "pid=$probe_pid .*sig=15" "$RUNNER_TEMP/signals.log" && kill -0 "$tracer_pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
-                  sleep 0.1
-                done
-                if grep -q "pid=$probe_pid .*sig=15" "$RUNNER_TEMP/signals.log"; then signal_trace=bpftrace; fi
-              fi
-              if [ "$signal_trace" != bpftrace ]; then
-                kill "$tracer_pid" 2>/dev/null || true
-                echo 'System-wide signal tracer unavailable; using shard-only strace'
-              fi
-            fi
-            if [ "$signal_trace" != bpftrace ]; then
-              command -v strace >/dev/null || sudo apt-get install -y strace
-              command -v strace >/dev/null || { echo 'No signal tracer available'; exit 1; }
-              signal_trace=strace
-            fi
-          fi
-
           pids=()
           names=()
           run_backend_shard() {
             local shard="$1"
             shift
             local isolated_root="$CI_TEST_ROOT/corsia-ci-backend/${shard}"
-            if [ "$signal_trace" = strace ]; then
-              touch "$RUNNER_TEMP/signals-${shard}.log"
-              tail -n +1 -f "$RUNNER_TEMP/signals-${shard}.log" &
-            fi
             (
               set -e
               export CORSIA_WORKSPACE="$isolated_root/workspace"
@@ -261,21 +233,21 @@ jobs:
               mkdir -p "$CORSIA_WORKSPACE/.corsia" "$CORSIA_STATE_DIR"
               .venv/bin/python -c "from infra.database import init_db; init_db()"
               shard_timeout=()
-              trace_command=()
               if [ '${{ matrix.python }}' = '3.14t' ]; then
                 shard_timeout=(timeout --kill-after=15s 60m)
-                if [ "$signal_trace" = strace ]; then
-                  trace_file="$RUNNER_TEMP/signals-${shard}.log"
-                  trace_command=(strace -f -Y -tt --seccomp-bpf -qq -e trace=kill,tkill,tgkill,pidfd_send_signal -e signal=none -o "$trace_file")
-                fi
               fi
-              "${trace_command[@]}" "${shard_timeout[@]}" .venv/bin/python -m pytest -c backend/pytest.ini "$@" \
+              shard_started=$SECONDS
+              set +e
+              "${shard_timeout[@]}" .venv/bin/python -m pytest -c backend/pytest.ini "$@" \
                 -m "not integration and not cloud_required" \
                 --tb=short -vv -o faulthandler_timeout=60 \
                 --basetemp="$isolated_root/pytest" \
                 -o tmp_path_retention_policy=failed \
                 --durations=50 --durations-min=0.25 \
                 --junitxml="$RUNNER_TEMP/backend-junit-${shard}.xml"
+              shard_result=$?
+              echo "Backend shard $shard pytest elapsed: $((SECONDS - shard_started))s"
+              exit "$shard_result"
             ) > "$RUNNER_TEMP/backend-${shard}.log" 2>&1 &
             pids+=("$!")
             names+=("$shard")
@@ -283,7 +255,8 @@ jobs:
 
           # Files listed in macos_only_tests.txt run in the macOS job instead,
           # so every test file runs exactly once across the two jobs.
-          mapfile -t macos_only < <(grep -v '^[[:space:]]*#' backend/tests/macos_only_tests.txt | grep -v '^[[:space:]]*$')
+          macos_only=()
+          while IFS= read -r path; do macos_only+=("$path"); done < <(grep -v '^[[:space:]]*#' backend/tests/macos_only_tests.txt | grep -v '^[[:space:]]*$')
           macos_ignores=()
           for path in "${macos_only[@]}"; do macos_ignores+=("--ignore=$path"); done
           linux_files() {
@@ -297,8 +270,10 @@ jobs:
             done
             return 0
           }
-          mapfile -t cdgmr_files < <(linux_files backend/tests/test_[cdgmr]*.py)
-          mapfile -t aehilostuw_files < <(linux_files backend/tests/test_[aehilostuw]*.py)
+          cdgmr_files=()
+          aehilostuw_files=()
+          while IFS= read -r path; do cdgmr_files+=("$path"); done < <(linux_files backend/tests/test_[cdgmr]*.py)
+          while IFS= read -r path; do aehilostuw_files+=("$path"); done < <(linux_files backend/tests/test_[aehilostuw]*.py)
 
           # One CI job owns all concurrency: three shards on the hosted
           # runner's four cores; worktree agents remain targeted-test only.
@@ -322,12 +297,18 @@ jobs:
             echo "::endgroup::"
           }
           if [ '${{ matrix.python }}' = '3.14t' ]; then
-            mapfile -t first_half < <(linux_files backend/tests/test_[a-m]*.py)
+            first_half=()
+            while IFS= read -r path; do first_half+=("$path"); done < <(linux_files backend/tests/test_[a-m]*.py)
             run_backend_shard first-half "${first_half[@]}"
             run_backend_shard second-half backend/tests \
               '--ignore-glob=backend/tests/test_[a-m]*.py' \
               "${macos_ignores[@]}"
+            .venv/bin/python -u scripts/ci/macos_shard_sample.py "$RUNNER_TEMP" \
+              "first-half=${pids[0]}" "second-half=${pids[1]}" &
+            sampler_pid=$!
             for index in "${!pids[@]}"; do finish_shard "$index"; done
+            kill "$sampler_pid" 2>/dev/null || true
+            wait "$sampler_pid" 2>/dev/null || true
           else
             run_backend_shard core-cdgmr "${cdgmr_files[@]}"
             run_backend_shard remainder backend/tests \

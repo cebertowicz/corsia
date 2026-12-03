@@ -8,6 +8,8 @@ import subprocess
 import textwrap
 from pathlib import Path
 
+import pytest
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github/workflows/unit-tests.yml"
@@ -130,9 +132,10 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     macos_job = _workflow_job(workflow, "backend-macos")
     frontend_job = _workflow_job(workflow, "frontend")
 
-    for job in (relevance_job, backend_job, frontend_job):
+    for job in (relevance_job, frontend_job):
         assert LINUX_RUNNER in job
         assert MACOS_RUNNER not in job
+    assert "runs-on: ${{ matrix.os }}" in backend_job
     assert MACOS_RUNNER in macos_job
     assert LINUX_RUNNER not in macos_job
     assert "self-hosted" not in workflow
@@ -149,21 +152,26 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert 'local isolated_root="$CI_TEST_ROOT/corsia-ci-backend/${shard}"' in workflow
     assert '--basetemp="$isolated_root/pytest"' in workflow
     assert "-o tmp_path_retention_policy=failed" in workflow
-    assert "Use in-memory test root" in backend_job
+    assert "Select test root" in backend_job
+    assert '"$RUNNER_OS" = \'Linux\'' in backend_job
+    assert 'root="$RUNNER_TEMP"' in backend_job
     assert "/private/tmp/corsia-ci-" not in workflow
     assert "CORSIA_WORKSPACE=$RUNNER_TEMP" not in workflow
     assert "actions/setup-node" not in backend_job
     assert workflow.count("matrix:") == 1
     assert "matrix:" in backend_job
-    assert "- python: '3.11'\n            name: Backend unit tests\n" in backend_job
-    assert "- python: '3.14t'\n            name: Backend unit tests (Python 3.14t)\n" in backend_job
+    assert "- python: '3.11'\n            name: Backend unit tests\n            os: ubuntu-24.04\n" in backend_job
+    assert "- python: '3.14t'\n            name: Backend unit tests (Python 3.14t)\n            os: macos-15\n" in backend_job
+    assert "scripts/ci/macos_shard_sample.py" in backend_job
+    assert "bpftrace" not in backend_job
+    assert "strace" not in backend_job
     assert "name: ${{ matrix.name }}" in backend_job
     assert "pytest-xdist" not in workflow
     assert "timeout-minutes: ${{ matrix.python == '3.14t' && 100 || 35 }}" in backend_job
     assert "timeout-minutes: ${{ matrix.python == '3.14t' && 75 || 35 }}" in backend_job
     assert "run_backend_shard()" in workflow
-    assert "mapfile -t cdgmr_files < <(linux_files backend/tests/test_[cdgmr]*.py)" in workflow
-    assert "mapfile -t aehilostuw_files < <(linux_files backend/tests/test_[aehilostuw]*.py)" in workflow
+    assert 'cdgmr_files+=("$path"); done < <(linux_files backend/tests/test_[cdgmr]*.py)' in workflow
+    assert 'aehilostuw_files+=("$path"); done < <(linux_files backend/tests/test_[aehilostuw]*.py)' in workflow
     assert 'run_backend_shard core-cdgmr "${cdgmr_files[@]}"' in workflow
     assert 'run_backend_shard core-aehilostuw "${aehilostuw_files[@]}"' in workflow
     assert "run_backend_shard remainder backend/tests" in workflow
@@ -173,7 +181,7 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "'--ignore-glob=backend/tests/test_[cdgmr]*.py'" in workflow
     assert "'--ignore-glob=backend/tests/test_[aehilostuw]*.py'" in workflow
     assert workflow.count("--ignore-glob=") == 3
-    assert "mapfile -t first_half < <(linux_files backend/tests/test_[a-m]*.py)" in workflow
+    assert 'first_half+=("$path"); done < <(linux_files backend/tests/test_[a-m]*.py)' in workflow
     assert "'--ignore-glob=backend/tests/test_[a-m]*.py'" in workflow
     assert workflow.index('run_backend_shard second-half') < workflow.index('for index in "${!pids[@]}"; do finish_shard "$index"; done')
     assert 'shard_timeout=(timeout --kill-after=15s 60m)' in workflow
@@ -723,30 +731,31 @@ def test_historical_scenario_tests_require_explicit_opt_in() -> None:
 
 def _test_root_step() -> str:
     workflow = WORKFLOW.read_text()
-    step = "      - name: Use in-memory test root\n"
+    step = "      - name: Select test root\n"
     start = workflow.index(step)
     run_start = workflow.index("        run: |\n", start) + len("        run: |\n")
     run_end = workflow.index("\n      - name:", run_start)
     return textwrap.dedent(workflow[run_start:run_end])
 
 
-def test_backend_test_root_is_tmpfs_or_runner_temp(tmp_path: Path) -> None:
+@pytest.mark.parametrize("runner_os", ["Linux", "macOS"])
+def test_backend_test_root_is_tmpfs_or_runner_temp(tmp_path: Path, runner_os: str) -> None:
     github_env = tmp_path / "github-env"
     env = {
         **os.environ,
         "RUNNER_TEMP": str(tmp_path / "runner-temp"),
         "GITHUB_ENV": str(github_env),
+        "RUNNER_OS": runner_os,
     }
     result = subprocess.run(
         ["/bin/bash", "-e", "-c", _test_root_step()], text=True, capture_output=True, check=False, env=env,
     )
     assert result.returncode == 0, result.stderr
     values = dict(line.split("=", 1) for line in github_env.read_text().splitlines())
-    if Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK):
+    if runner_os == "Linux" and Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK):
         assert values == {"CI_TEST_ROOT": "/dev/shm/corsia-ci-l1"}
     else:
         assert values == {"CI_TEST_ROOT": str(tmp_path / "runner-temp")}
-        assert "/dev/shm unavailable" in result.stdout
 
 
 def _run_e2e_port_assignment(
