@@ -221,6 +221,22 @@ def test_an_end_with_no_app_loop_defers_the_clear_to_the_next_launch(tmp_path, m
     assert events == [(("browser_signout", "site_clear"), {"properties": {"outcome": "deferred", "cause": "expired"}})]
 
 
+def test_retry_after_failed_timed_end_does_not_decrement_another_grant(tmp_path, monkeypatch):
+    target = str(tmp_path / 'profile')
+    site = 'https://example.com'
+    monkeypatch.setattr(effects, 'profile', lambda _item: target)
+    monkeypatch.setattr(effects.app_loop, 'submit', lambda coro: coro.close())
+    records.arm(target, site)
+    records.arm(target, site)
+    item = SimpleNamespace(id='one', kind='login', site=site, standing=False)
+    def fail():
+        raise RuntimeError('commit failed')
+    with pytest.raises(RuntimeError, match='commit failed'):
+        effects.end(item, fail, 'revoked')
+    effects.end(item, lambda: None, 'revoked')
+    assert records._grants[(target, 'example.com')] == 1
+
+
 def test_one_failed_grant_end_leaves_the_others_ending_and_reads_working(monkeypatch):
     expired = {key: SimpleNamespace(id=key, live=lambda _now: False) for key in ("bad", "good")}
     monkeypatch.setattr(fills, "_approvals", dict(expired))
