@@ -89,7 +89,7 @@ Pack: `history`
 | `get_checkpoints` | Read past checkpoint conclusions |
 | `get_thread_history` | Read a thread's messages |
 | `read_tool_result` | Page through a large earlier tool result |
-| `request_checkpoint` | Fold 32,768+ tokens after a finished phase |
+| `request_checkpoint` | Checkpoint 32,768+ tokens after a finished phase |
 | `search_history` | Keyword search across message history |
 | `user_presence` | Is the user in this conversation now; have they been here since your last reply |
 | `workspace_commit` | Commit workspace files |

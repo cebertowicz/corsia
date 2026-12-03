@@ -67,7 +67,7 @@ class AuditReadTool(Tool):
             "built-in kinds. "
             "GitHub deliveries set aside on restart replay are counted under 'webhook.github'. "
             "stored_message_pressure returns the top "
-            "ten stored-message sizes as a proxy for unfolded backlog. Its "
+            "ten stored-message sizes as a proxy for backlog not yet in a checkpoint. Its "
             "rank_limit field is 10; matching threads beyond it are omitted. "
             "Each pressure row labels whether a current installed checkpoint "
             "exists. It does not "

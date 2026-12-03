@@ -27,7 +27,7 @@ Use this when you write, review or suggest a change to a priorities file: at set
 
 ## What it starts
 
-An agent moves a task out of Later only when the task fits a line the person approved, and it names that line when it does. Until the person approves an agent's own file, only the project's file counts; an agent outside any project has none until then. Nothing else leaves Later. An agent with no approved line it can work on, Now or Always, in either file, stays asleep: it starts nothing on its own.
+An agent moves a task out of Later only when the task fits a line the person approved, or the person approved that task itself, and it names that line or approval when it does. Until the person approves an agent's own file, only the project's file counts; an agent outside any project has none until then. Nothing else leaves Later. An agent with no approved line it can work on, Now or Always, in either file, stays asleep: it starts nothing on its own.
 
 ## Who changes it
 
