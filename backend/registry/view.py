@@ -37,7 +37,7 @@ from registry.retirement_predicate import RETIREMENT_NOT_EXEMPT_CLAUSE
 
 
 def pane_for_thread(thread_id: str, *, pending_keep=None) -> dict:
-    """Assemble the hierarchical pane payload for one thread. Read-only."""
+    """Assemble the read-only pane; item kept is bool or None when unknown."""
     db = get_db()
     try:
         arts = _artifacts_for_thread(db, thread_id)

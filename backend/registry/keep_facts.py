@@ -82,7 +82,8 @@ def persist_computed(generation: int, values: dict, computed_at: datetime) -> bo
             connection.executemany('''INSERT OR IGNORE INTO file_keep_entry_facts
                 (path,root,in_work_area,kept,kept_at,source,newest,computed_at) VALUES (?,?,?,?,?,?,?,?)''',
                 entries.values())
-            connection.executemany('INSERT OR IGNORE INTO file_keep_paths(path,entry_path) VALUES (?,?)', mappings)
+            connection.executemany('''INSERT INTO file_keep_paths(path,entry_path) VALUES (?,?)
+                ON CONFLICT(path) DO UPDATE SET entry_path=excluded.entry_path''', mappings)
         return True
     finally:
         db.close()

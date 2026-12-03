@@ -12,6 +12,7 @@ log = logging.getLogger(__name__)
 def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_invalid=False, pending=None) -> dict:
     """Use warm answers and carry computed misses to the after-response writer."""
     states = cached_states(db, list(resolved_paths.values()))
+    unknown = set()
     missing = [path for path, resolved in resolved_paths.items() if resolved not in states]
     if missing:
         generation = (db.execute('SELECT value FROM file_keep_generation WHERE singleton=1').fetchone()[0]
@@ -19,6 +20,7 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
         areas = WorkAreas(db, policies=policies, policy_invalid=policy_invalid)
         locations = areas.entries_for(missing, resolved=resolved_paths)
         if not areas.valid:
+            unknown.update(missing)
             missing = []
         marks = collect_marks(db, list(locations.values()), areas=areas) if areas.valid else {}
         per_entry = {}
@@ -35,6 +37,8 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
                         log.warning('Keep walk failed for %s: %r', entry, error)
                         per_entry[entry] = None
                 state = per_entry[entry]
+                if state is None:
+                    unknown.add(path)
             canonical = resolved_paths[path]
             states[canonical] = state
             if location is None or state is not None:
@@ -49,5 +53,7 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
         if state is not None and state['entry'] not in entries:
             leave, show = leave_date(state, db, now, rollout=rollout[0])
             entries[state['entry']] = (state['kept'], leave.isoformat() if show else None)
-    return {path: entries[state['entry']] for path, resolved in resolved_paths.items()
-            if (state := states.get(resolved)) is not None}
+    result = {path: entries[state['entry']] for path, resolved in resolved_paths.items()
+              if (state := states.get(resolved)) is not None}
+    result.update({path: (None, None) for path in unknown})
+    return result

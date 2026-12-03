@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS file_keep_entry_facts (
 );
 CREATE TABLE IF NOT EXISTS file_keep_paths (
     path TEXT PRIMARY KEY,
-    entry_path TEXT NOT NULL REFERENCES file_keep_entry_facts(path) ON DELETE CASCADE
+    entry_path TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_file_keep_paths_entry ON file_keep_paths(entry_path);
 CREATE TABLE IF NOT EXISTS file_keep_generation (
@@ -74,7 +74,10 @@ def _drop_covering(source: str) -> str:
 _owner_states = ','.join(repr(state) for state in OWNER_REGISTRATION_STATES)
 _old_owner = f"(OLD.retired_at IS NULL AND OLD.relationship_state IN ({_owner_states}))"
 _new_owner = f"(NEW.retired_at IS NULL AND NEW.relationship_state IN ({_owner_states}))"
-KEEP_INVALIDATION_TRIGGERS = tuple(
+KEEP_INVALIDATION_TRIGGERS = ('''CREATE TRIGGER IF NOT EXISTS keep_facts_delete_paths
+    AFTER DELETE ON file_keep_entry_facts BEGIN
+      DELETE FROM file_keep_paths WHERE entry_path=OLD.path;
+    END''',) + tuple(
     f'''CREATE TRIGGER IF NOT EXISTS keep_repo_{operation.split()[0].lower()}
         AFTER {operation} ON project_repo_policies
         {"WHEN OLD.project_id IS NOT NEW.project_id OR OLD.repo_name IS NOT NEW.repo_name OR OLD.repo_path IS NOT NEW.repo_path" if operation.startswith('UPDATE') else ''}
