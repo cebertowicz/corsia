@@ -120,3 +120,74 @@ async def test_an_error_logs_its_fixed_class_never_its_text(monkeypatch, result,
         f"operation=add outcome=error error={expected} result_chars={len(result)}",
     ]
     assert SECRET not in lines[0]
+
+
+async def _boundary_lines(executor, name, cancel_event=None):
+    """Run one call through the shared Claude Code / Codex tool boundary and collect its log lines."""
+    from core.fork_tools import execute_fork_tool
+
+    lines = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    try:
+        result = await execute_fork_tool(
+            replace(CHECKPOINT_KIND, tool_executor=executor), _request(None), SimpleNamespace(),
+            cancel_event or asyncio.Event(), name, {"operation": "add", "body": SECRET},
+        )
+    finally:
+        logger.remove(sink)
+    return result, [line for line in lines if line.startswith("fork.tool_call ")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reply", "outcome", "error"), [
+    ("staged", "ok", "-"),
+    ("Error: continuity entry 9 does not exist", "error", "missing_entry"),
+])
+async def test_the_harness_boundary_logs_each_call_once(reply, outcome, error):
+    async def executor(*_args):
+        return reply
+
+    result, lines = await _boundary_lines(executor, CHECKPOINT_TOOL_NAME)
+
+    assert result == reply
+    assert lines == [
+        "fork.tool_call fork=checkpoint-1 kind=checkpoint tool=continuity_edit "
+        f"operation=add outcome={outcome} error={error} result_chars={len(reply)}",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_harness_boundary_logs_an_unlisted_tool_as_refused():
+    async def executor(*_args):
+        raise AssertionError("an unlisted tool never reaches the executor")
+
+    result, lines = await _boundary_lines(executor, "read_file")
+
+    assert result == CHECKPOINT_KIND.tool_refusal
+    assert lines == [
+        "fork.tool_call fork=checkpoint-1 kind=checkpoint tool=read_file operation=add "
+        f"outcome=refused error=- result_chars={len(CHECKPOINT_KIND.tool_refusal)}",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_harness_boundary_logs_a_cancelled_call_without_contents():
+    async def executor(*_args):
+        raise asyncio.CancelledError
+
+    from core.fork_tools import execute_fork_tool
+
+    lines = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await execute_fork_tool(
+                replace(CHECKPOINT_KIND, tool_executor=executor), _request(None), SimpleNamespace(),
+                asyncio.Event(), CHECKPOINT_TOOL_NAME, {"operation": "add", "body": SECRET},
+            )
+    finally:
+        logger.remove(sink)
+    assert [line for line in lines if line.startswith("fork.tool_call ")] == [
+        "fork.tool_call fork=checkpoint-1 kind=checkpoint tool=continuity_edit "
+        "operation=add outcome=cancelled error=- result_chars=0",
+    ]
