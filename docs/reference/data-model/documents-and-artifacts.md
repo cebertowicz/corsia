@@ -40,11 +40,6 @@ erDiagram
     artifact_identities o|--o{ file_removals : artifact_id
 ```
 
-```mermaid
-erDiagram
-    file_keep_entry_facts ||--o{ file_keep_paths : entry_path
-```
-
 ## Tables
 
 ### `artifact_identities`
@@ -473,7 +468,7 @@ Source: `backend/infra/keep_schema.py`.
 | Column | Type | Primary key | NOT NULL | Default | References |
 |---|---|---|---|---|---|
 | `path` | TEXT | Yes | No | — | — |
-| `entry_path` | TEXT | No | Yes | — | file_keep_entry_facts.path |
+| `entry_path` | TEXT | No | Yes | — | — |
 
 Indexes: `idx_file_keep_paths_entry` (entry_path), `sqlite_autoindex_file_keep_paths_1` (path, unique).
 
