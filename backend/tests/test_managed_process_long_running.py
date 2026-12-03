@@ -736,7 +736,7 @@ def test_terminal_event_is_idempotent_and_foreground_prune_unlinks_log(
     apply_transition(dict(row), "terminal")
     assert len(_events("thread-a")) == 1
 
-    owner = processes.ProcessOwner(runtime_dir=tmp_path / "runtime", max_records=1)
+    owner = processes.ProcessOwner(runtime_dir=tmp_path / "runtime", prune_settled_at=1)
     log_path = owner._log_path_for("foreground")
     log_path.write_bytes(b"")
     record = processes.ProcessRecord(

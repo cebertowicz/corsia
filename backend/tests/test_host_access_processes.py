@@ -107,7 +107,7 @@ async def process_owner(tmp_path):
         runtime_dir=tmp_path,
         term_grace_seconds=0.1,
         kill_grace_seconds=1.0,
-        max_records=8,
+        prune_settled_at=8,
         max_log_bytes=512,
     )
     _enable_background(owner)
@@ -375,7 +375,7 @@ async def test_cleanup_failure_is_retained_and_retried(
         runtime_dir=tmp_path / "runtime",
         term_grace_seconds=0.1,
         kill_grace_seconds=1.0,
-        max_records=8,
+        prune_settled_at=8,
         max_log_bytes=512,
     )
     _enable_background(owner)
@@ -439,7 +439,7 @@ async def test_explicit_stop_cleanup_failure_preserves_terminal_process_state(
         runtime_dir=tmp_path / "runtime",
         term_grace_seconds=0.1,
         kill_grace_seconds=1.0,
-        max_records=1,
+        prune_settled_at=1,
         max_log_bytes=512,
     )
     _enable_background(owner)
@@ -508,14 +508,14 @@ async def test_explicit_stop_cleanup_failure_preserves_terminal_process_state(
         await owner.shutdown()
 
 
-async def test_live_records_past_max_records_do_not_refuse_spawns(tmp_path) -> None:
+async def test_live_records_past_prune_threshold_do_not_refuse_spawns(tmp_path) -> None:
     from host_access.processes import ProcessOwner
 
     owner = ProcessOwner(
         runtime_dir=tmp_path,
         term_grace_seconds=0.1,
         kill_grace_seconds=1.0,
-        max_records=1,
+        prune_settled_at=1,
     )
     _enable_background(owner)
     live = [

@@ -441,7 +441,7 @@ async def test_delayed_terminal_transition_cannot_be_pruned_and_log_is_retained(
     _seed_one()
     owner = processes.ProcessOwner(
         runtime_dir=tmp_path / "runtime",
-        max_records=1,
+        prune_settled_at=1,
     )
     terminal_entered = asyncio.Event()
     release_terminal = asyncio.Event()
