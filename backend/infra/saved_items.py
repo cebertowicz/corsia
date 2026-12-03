@@ -26,6 +26,8 @@ from infra.database import get_db
 from infra.key_store_values import KeyStoreError
 
 _NO_ITEM = "No saved item has that name."
+MISSING_VALUE_LINE = ('The saved item "{label}" wasn\'t filled: its saved value is missing. '
+                      'Ask the person to save it again in Settings › Credentials.')
 
 
 @dataclass(frozen=True)

@@ -48,7 +48,7 @@ LINES = {
     "not_clean": _NOT + "an agent's script or browser change, or another open window, could reach this page.",
     "changed": _NOT + "the page changed while the field was being checked.",
     "no_grant": _NOT + "the person's approval ended before it could be used.",
-    "missing": _NOT + "its saved value is missing. Ask the person to save it again in Settings › Credentials.",
+    "missing": saved_items.MISSING_VALUE_LINE,
     "page": _NOT + "the page didn't respond as expected. Take a snapshot to see where it is.",
     "uncertain": ('The saved item "{label}" may have been filled into the page on {site}: the page didn\'t respond '
                   "as expected. Take a snapshot to see where the page is."),

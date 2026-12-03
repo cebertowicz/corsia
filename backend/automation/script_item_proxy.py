@@ -39,7 +39,7 @@ from automation.script_schedules import DEFAULT_TIMEOUT_SECONDS
 from host_access.socket_peer import PeerCheck
 from infra import credential_generations, key_store, saved_items, saved_logins
 from infra.database import write_transaction
-from infra.key_store_values import KeyStoreError
+from infra.key_store_values import KeyStoreError, MissingStoredValue
 from infra.saved_login_results import audit
 
 logger = logging.getLogger(__name__)
@@ -130,16 +130,22 @@ def _values(run: RunItems, uses: dict[tuple[str, str], ItemUse]) -> dict[bytes, 
                 check_use(run.owner, use, db=db)
                 kind, credential_id = ('item', use.name) if use.name is not None else ('login', use.login)
                 before[placeholder] = credential_generations.read_snapshot(db, kind, credential_id, run.owner)
-        for (kind, key), use in uses.items():
-            value = (saved_items.item_value_for_fill(use.name) if use.name is not None
-                     else saved_logins.password_for_fill(use.login))
-            values[b"{{corsia-%s:%s}}" % (kind.encode(), key.encode())] = value
-        with write_transaction(None, scope="script_item_values") as db:
-            for placeholder, use in uses.items():
-                check_use(run.owner, use, db=db)
-                kind, credential_id = ('item', use.name) if use.name is not None else ('login', use.login)
-                if credential_generations.read_snapshot(db, kind, credential_id, run.owner) != before[placeholder]:
-                    raise ItemsUnavailable
+        try:
+            for (kind, key), use in uses.items():
+                missing_label = use.label
+                value = (saved_items.item_value_for_fill(use.name) if use.name is not None
+                         else saved_logins.password_for_fill(use.login))
+                values[b"{{corsia-%s:%s}}" % (kind.encode(), key.encode())] = value
+        finally:
+            with write_transaction(None, scope="script_item_values") as db:
+                for placeholder, use in uses.items():
+                    check_use(run.owner, use, db=db)
+                    kind, credential_id = ('item', use.name) if use.name is not None else ('login', use.login)
+                    if credential_generations.read_snapshot(db, kind, credential_id, run.owner) != before[placeholder]:
+                        raise ItemsUnavailable
+    except MissingStoredValue:
+        raise _Refused(403, (saved_items.MISSING_VALUE_LINE.format(label=missing_label) + "\n").encode(),
+                       "missing") from None
     except (ItemsUnavailable, KeyStoreError):
         raise _Refused(403, _GONE, "unavailable") from None
     return values

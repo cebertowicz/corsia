@@ -92,6 +92,46 @@ async def test_a_cleared_item_is_no_longer_given(world):
     assert _audit() == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['missing', 'locked', 'unauthorized', 'changed', 'command'])
+async def test_unavailable_value_respects_authorization(world, monkeypatch, case):
+    from dataclasses import replace
+    from automation import script_item_given
+    from infra import credential_generations, key_store_values, saved_items
+
+    if case == 'command':
+        world.run = replace(world.run, lease_id='lease', lease_revision=1)
+        monkeypatch.setattr(script_item_given, '_lease_live', lambda run: True)
+    if case == 'locked':
+        def locked(*args, **kwargs):
+            raise key_store_values.KeyStoreError('locked')
+        monkeypatch.setattr(saved_items, 'item_value_for_fill', locked)
+    else:
+        key_store_values._write({})
+    if case == 'missing':
+        original = saved_items.item_value_for_fill
+        def checked_read(*args, **kwargs):
+            assert not get_db().in_transaction
+            return original(*args, **kwargs)
+        monkeypatch.setattr(saved_items, 'item_value_for_fill', checked_read)
+    if case == 'unauthorized':
+        from infra import credential_scope
+        from infra.database import write_transaction
+        with write_transaction(None, scope='test_scope_refusal') as db:
+            credential_scope.set_selection(db, 'item', GIVEN,
+                {'everyone': False, 'projects': [], 'outside': False, 'agents': []}, expected_revision=0)
+        def must_not_read(*args, **kwargs):
+            pytest.fail('unauthorized value was read')
+        monkeypatch.setattr(saved_items, 'item_value_for_fill', must_not_read)
+    if case == 'changed':
+        snapshots = iter([1, 2])
+        monkeypatch.setattr(credential_generations, 'read_snapshot', lambda *args: next(snapshots))
+    expected = (saved_items.MISSING_VALUE_LINE.format(label='Signing key') if case in {'missing', 'command'} else
+                'Saved item is no longer available to this script.')
+    assert await _ask(world, GIVEN) == {'error': expected}
+    assert _audit() == []
+
+
 async def _ask_raw(w, request: bytes) -> dict:
     async with given_items(w.socket, w.run, peer=ANY_PEER):
         reader, writer = await asyncio.open_unix_connection(str(w.socket))
