@@ -87,12 +87,14 @@ async def test_foreign_task_still_refuses_join_and_is_cleaned_on_its_owner_loop(
     async def no_signins():
         pass
 
-    monkeypatch.setattr(account_controls, 'stop_all_signins', no_signins)
+    stop_signins = Mock(side_effect=no_signins)
+    monkeypatch.setattr(account_controls, 'stop_all_signins', stop_signins)
     task = foreign.create_task(held())
     monkeypatch.setattr(state, '_idle_recovery_task', task)
     try:
         with pytest.raises(RuntimeError, match='attached to a different loop'):
             await shutdown_owned_tasks([None] * 6, Mock())
+        stop_signins.assert_not_called()
         assert task.cancelling() == 1
     finally:
         async def drain_owner():

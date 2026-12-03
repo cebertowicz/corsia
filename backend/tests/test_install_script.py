@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from infra.default_port import DEFAULT_BACKEND_PORT
+from tests.install_script_fixtures import PYTHON_311_PROBE
 
 REPO = Path(__file__).resolve().parents[2]
 INSTALL = REPO / "scripts" / "install.sh"
@@ -69,10 +70,8 @@ STUBS = {
     "agent-browser": BROWSER_CLI,
     "npm": NPM,
     "python3.11": (
-        # The version check runs for real, against the SQLite this stub claims.
-        'if [ "$1" = -c ]; then exec "$STUB_PYTHON" -c "import sqlite3\n'
-        'sqlite3.sqlite_version_info = ${STUB_SQLITE_INFO:-(3, 50, 4)}\n$2"; fi; '
-        'if [ "$1" = -m ] && [ "$2" = venv ]; then '
+        PYTHON_311_PROBE
+        + 'if [ "$1" = -m ] && [ "$2" = venv ]; then '
         '[ "${STUB_BUILD_FAIL:-0}" = 0 ] || exit 1; '
         'if [ "${STUB_BLOCK_BUILD:-0}" = 1 ]; then '
         'echo build-waiting >> "$STUB_LOG"; read -r unused; fi; mkdir -p "$3/bin"; '

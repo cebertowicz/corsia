@@ -102,13 +102,19 @@ def _python_pieces(content: str) -> list[_Piece]:
     ast.parse(content)
     starts = _line_starts(content)
     pieces: list[_Piece] = []
+    # PEP 701 splits formatted strings into delimiter, expression and literal
+    # tokens; only the delimiter tokens gain the string-delimiter treatment.
+    delimiters = {getattr(tokenize, name, -1) for name in ("FSTRING_START", "FSTRING_END")}
     for token in tokenize.generate_tokens(io.StringIO(content).readline):
-        if token.type not in {tokenize.NAME, tokenize.OP, tokenize.STRING}:
+        if token.type not in {tokenize.NAME, tokenize.OP, tokenize.STRING} | delimiters:
             continue
         (row, column), (end_row, end_column) = token.start, token.end
         if not 1 <= row <= len(starts) - 1 or not 1 <= end_row <= len(starts) - 1:
             raise _Fallback("roundtrip", "token position is outside physical lines", warn=True)
         start, end = starts[row - 1] + column, starts[end_row - 1] + end_column
+        if token.type in delimiters:
+            pieces.append(_Piece(start, end, "string", ((start, end),)))
+            continue
         if token.type != tokenize.STRING:
             pieces.append(_Piece(start, end, "code"))
             continue

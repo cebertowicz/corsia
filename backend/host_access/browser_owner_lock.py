@@ -8,6 +8,8 @@ import stat
 import tempfile
 from pathlib import Path
 
+import psutil
+
 from host_access import browser_identity as identity
 
 LOCK_NAME = "owner.lock"
@@ -48,6 +50,13 @@ def record_launched_chrome(directory: Path, session: str, chrome, profile: str |
     pid = chrome.process.pid
     process = identity.process_for_identity(pid)
     birth = identity.process_create_time(process)
+    try:
+        if identity.is_dead_status(process.status()):
+            raise identity.BrowserPidAbsent
+    except psutil.NoSuchProcess as exc:
+        raise identity.BrowserPidAbsent from exc
+    except (psutil.AccessDenied, OSError) as exc:
+        raise identity.BrowserIdentityError("browser daemon identity is unavailable") from exc
     target = profile or str(chrome.temporary_profile)
     record_chrome(directory, session, pid, birth, target)
 

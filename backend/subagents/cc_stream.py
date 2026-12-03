@@ -87,6 +87,7 @@ class CCStreamSession:
         self._closing = False
         self._proc: asyncio.subprocess.Process | None = None
         self._reader: asyncio.Task | None = None
+        self._reader_error: Exception | None = None
         self._terminal_event: asyncio.Task[object | None] | None = None
         self._terminal_driver: asyncio.Task | None = None
         self._stderr: bytes = b""
@@ -114,11 +115,7 @@ class CCStreamSession:
 
     def build_cmd(self) -> list[str]:
         """Assemble the ``claude -p`` stream-json invocation."""
-        return build_claude_cmd(
-            self.invocation(),
-            stream_input=True,
-            extra_args=self._extra_args,
-        )
+        return build_claude_cmd(self.invocation(), stream_input=True, extra_args=self._extra_args)
 
     def _build_env(self) -> dict[str, str]:
         """Build the spawned process environment."""
@@ -174,6 +171,8 @@ class CCStreamSession:
         if self._proc is None or self._proc.stdin is None:
             raise RuntimeError("CCStreamSession not started")
         if self._proc.returncode is not None:
+            if self._reader_error is not None:
+                raise RuntimeError(str(self._reader_error)) from self._reader_error
             raise RuntimeError(
                 f"feed to dead CC process (returncode={self._proc.returncode})"
             )
@@ -309,6 +308,7 @@ class CCStreamSession:
                 if raw is not None:
                     await self._dispatch_raw_event(raw)
         except Exception as exc:
+            self._reader_error = exc
             crash = f"{type(exc).__name__}: {exc}{sqlite_errorname_tag(exc)}"
             log.exception("cc_stream: reader crashed; terminating claude")
             if self._proc.returncode is None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import io
 import re
 from pathlib import Path
@@ -24,6 +25,20 @@ def _safe(source: str) -> str:
     result = sanitize_python_source(source)
     assert result is not None
     return result
+
+
+@pytest.mark.parametrize("template", [
+    'value = f"prefix {secret} suffix"\n',
+    'value = f"{{{secret}}}"\n',
+    'value = f"{{\'{secret}\'}}"\n',
+    'value = f"{{f\'{secret}\'}}"\n',
+])
+def test_formatted_strings_redact_secrets_and_remain_valid(template):
+    secret = "ghp_" + "A" * 36
+    safe = _safe(template.format(secret=secret))
+    assert secret not in safe
+    assert REDACTION_MARKER in safe
+    ast.parse(safe)
 
 
 def test_credential_values_are_redacted_and_code_around_them_is_kept():
@@ -245,12 +260,15 @@ def _kept_mask(content: str) -> bytearray:
     for line in content.split("\n"):
         starts.append(starts[-1] + len(line) + 1)
     mask = bytearray(len(content))
+    delimiters = {getattr(tokenize, name, -1) for name in ("FSTRING_START", "FSTRING_END")}
     for token in _tokens_until_error(content):
-        if token.type not in {tokenize.NAME, tokenize.OP, tokenize.STRING}:
+        if token.type not in {tokenize.NAME, tokenize.OP, tokenize.STRING} | delimiters:
             continue
         start = starts[token.start[0] - 1] + token.start[1]
         end = starts[token.end[0] - 1] + token.end[1]
-        if token.type == tokenize.STRING:
+        if token.type in delimiters:
+            mask[start:end] = b"\x01" * (end - start)
+        elif token.type == tokenize.STRING:
             text = token.string
             head = len(text) - len(text.lstrip("rRbBuUfF"))
             quote = 3 if text[head:head + 3] in {'"""', "'''"} else 1
