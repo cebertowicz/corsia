@@ -394,6 +394,7 @@ async def test_unpublishable_cache_fails_closed_then_canonical_refresh_recovers(
         expected_receipt=context.receipt, binary='/synthetic/codex', harness_version='test', db=db)
     assert result.status == 'ready'
     assert _governed(context, tmp_path, target, _cache_receipt(db, custom['id'])) == 'Fresh'
+    assert not stage.cache_stage.fresh.exists()  # The superseded retained stage was retired.
 
 
 def test_stale_lifecycle_bundle_never_publishes_or_wakes(accounts, tmp_path, monkeypatch):
