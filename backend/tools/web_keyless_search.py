@@ -1,9 +1,9 @@
 """Keyless web search in the helper pool, with a serialized fallback."""
 
 import asyncio
-import traceback
 from dataclasses import asdict
 
+from infra.exception_cleanup import clear_exception_frames
 from tools.html_parse_lock import HTML_PARSE_LOCK
 from tools.web_search_outcome import FAILED, REASON_NETWORK, REASON_PROVIDER, REASON_TIMEOUT, WORKS, SearchOutcome
 
@@ -60,8 +60,7 @@ def _fallback(query: str, count: int) -> dict:
         try:
             return _run_search(query, count, FALLBACK_BACKEND)
         except Exception as exc:
-            traceback.clear_frames(exc.__traceback__)
-            exc.__traceback__ = None
+            clear_exception_frames(exc)
             failure = exc
     assert failure is not None
     raise failure

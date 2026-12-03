@@ -84,9 +84,15 @@ def test_fallback_releases_failed_search_objects_under_lock(monkeypatch):
         def __init__(self):
             weakref.finalize(self, lambda: released.append(keyless.HTML_PARSE_LOCK._is_owned()))
 
-    def fail(query, count, backend):
+    def inner():
         parser = ParserObject()
-        raise TypeError("search failed")
+        raise ValueError("parse failed")
+
+    def fail(query, count, backend):
+        try:
+            inner()
+        except ValueError as exc:
+            raise TypeError("search failed") from exc
 
     monkeypatch.setattr(keyless, "_run_search", fail)
     with pytest.raises(TypeError, match="search failed"):

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import traceback
 from contextlib import contextmanager
 from functools import wraps
 from typing import TYPE_CHECKING, Callable, Iterator, ParamSpec, TypeVar
@@ -150,8 +149,9 @@ def cursor_connection() -> Iterator["duckdb.DuckDBPyConnection"]:
             yield db
         except Exception as exc:
             log.exception("analytics cursor operation failed")
-            traceback.clear_frames(exc.__traceback__)
-            exc.__traceback__ = None
+            from infra.exception_cleanup import clear_exception_frames
+
+            clear_exception_frames(exc)
             failure = exc
     if failure is not None:
         raise failure

@@ -21,8 +21,14 @@ def test_failed_query_releases_cursor_under_lock(monkeypatch):
         def cursor(self):
             return Cursor()
 
+    def inner(conn):
+        raise RuntimeError("native error")
+
     def fail_with_cursor(conn, days):
-        raise ValueError("query failed")
+        try:
+            inner(conn)
+        except RuntimeError as exc:
+            raise ValueError("query failed") from exc
 
     monkeypatch.setattr(analytics_db, "get_db", lambda: Connection())
     monkeypatch.setattr(request_timing, "query_route_timing", fail_with_cursor)
