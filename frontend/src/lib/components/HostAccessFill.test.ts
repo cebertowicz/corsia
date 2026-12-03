@@ -269,15 +269,16 @@ it('shows the full visible agent name only when a temporary worker is given stan
 	await unmount(component);
 });
 
-it.each([false, true])('describes the first standing choice to root or helper (helper=%s)', async (helper) => {
-	const { host, component } = pending(fill({ choice_unset: true, ...(helper ? { thread_id: 'child', root_thread_id: 'root' } : {}) }));
-	expect(host.textContent).not.toContain('Other agents will need you to add them in Credentials.');
+it.each([[false, 'login'], [true, 'login'], [false, 'item'], [true, 'item']] as const)(
+	'describes the first standing choice to root or helper (helper=%s, kind=%s)', async (helper, kind) => {
+	const { host, component } = pending(fill({ choice_unset: true, fill_kind: kind, ...(helper ? { thread_id: 'child', root_thread_id: 'root' } : {}) }));
+	expect(host.textContent).not.toContain('Other agents still ask you each time; their scripts and commands can’t use it until you add them in Credentials.');
 	choose(host, 'until_revoked');
 	const select = durationSelect(host)!;
 	const hint = host.querySelector('.hint')!;
-	expect(hint.textContent).toContain('Other agents will need you to add them in Credentials.');
+	expect(hint.textContent).toContain('Other agents still ask you each time; their scripts and commands can’t use it until you add them in Credentials.');
 	expect(select.getAttribute('aria-describedby')).toBe(hint.id);
-	if (helper) expect(hint.textContent).toContain('Approving also lets Bookkeeper use this login.');
+	if (helper) expect(hint.textContent).toContain(`Approving also lets Bookkeeper use this ${kind === 'item' ? 'saved item' : 'login'}.`);
 	choose(host, '300');
 	expect(select.hasAttribute('aria-describedby')).toBe(false);
 	await unmount(component);
