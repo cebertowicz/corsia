@@ -27,6 +27,6 @@ class BrowserProcessMixin:
             thread_id, args, lease_id=lease_id, timeout=timeout, show_window=show_window, **options,
         )
 
-    async def close_browser(self, thread_id: str) -> str:
+    async def close_browser(self, thread_id: str, *, agent_close: bool = False) -> str:
         """Close only the composed browser session for one exact thread."""
-        return await self.browser_sessions().close_thread(thread_id)
+        return await self.browser_sessions().close_thread(thread_id, agent_close=agent_close)

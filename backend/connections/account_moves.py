@@ -11,7 +11,7 @@ from infra.write_effects import after_commit, after_commit_merged
 
 
 MOVE_REASONS = frozenset({'account_limit', 'account_not_permitted', 'account_signed_out', 'account_removed',
-                          'account_pinned'})
+                          'account_pinned', 'account_login_unverified'})
 
 
 def movable_thread(thread_id: str, *, db) -> bool:

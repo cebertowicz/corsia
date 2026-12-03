@@ -61,12 +61,11 @@ def funnel(
     """Count distinct sessions reaching ordered ``category.action`` steps."""
     if not steps:
         return {}
-    conn = analytics_db.get_db()
     where_extra, extra_binds = _filters_to_sql(filters)
     since_ts = _cutoff_param(since)
 
     result: dict[str, int] = {}
-    counts_by_step = _funnel_per_step_min_ts(conn, steps, since_ts, where_extra, extra_binds)
+    counts_by_step = _funnel_per_step_min_ts(steps, since_ts, where_extra, extra_binds)
     surviving: set[str] = set()
     prev_ts: dict[str, datetime] = {}
     for i, step in enumerate(steps):
@@ -87,7 +86,6 @@ def funnel(
 
 
 def _funnel_per_step_min_ts(
-    conn: Any,
     steps: list[str],
     since_ts: datetime | None,
     where_extra: str,
@@ -116,7 +114,8 @@ def _funnel_per_step_min_ts(
             "WHERE " + " AND ".join(where) + " "
             "GROUP BY session_id"
         )
-        rows = conn.execute(sql, binds).fetchall()
+        with analytics_db.connection() as conn:
+            rows = conn.execute(sql, binds).fetchall()
         out[step] = {sid: ts for sid, ts in rows}
     return out
 
@@ -128,7 +127,6 @@ def cohort_compare(
     filters: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Group events by ``group_by`` and compute the metric's distribution."""
-    conn = analytics_db.get_db()
     group_by = _normalize_json_path(group_by)
     metric = _normalize_json_path(metric)
     where_extra, extra_binds = _filters_to_sql(filters)
@@ -146,7 +144,8 @@ def cohort_compare(
         "FROM product_events "
         f"WHERE {' AND '.join(where)}"
     )
-    rows = conn.execute(sql, binds).fetchall()
+    with analytics_db.connection() as conn:
+        rows = conn.execute(sql, binds).fetchall()
     grouped: dict[str, list[float]] = {}
     for gv, mv in rows:
         if mv is None:
@@ -162,7 +161,6 @@ def before_after(
     metric: str,
 ) -> dict[str, Any]:
     """Compare a metric's distribution before and after a cutoff."""
-    conn = analytics_db.get_db()
     metric = _normalize_json_path(metric)
     where_extra, extra_binds = _filters_to_sql(event_filter)
 
@@ -178,10 +176,9 @@ def before_after(
             "FROM product_events "
             f"WHERE {' AND '.join(where)}"
         )
-        return [
-            float(row[0]) for row in conn.execute(sql, binds).fetchall()
-            if row[0] is not None
-        ]
+        with analytics_db.connection() as conn:
+            rows = conn.execute(sql, binds).fetchall()
+        return [float(row[0]) for row in rows if row[0] is not None]
 
     before = _sample("before")
     after = _sample("after")
@@ -200,7 +197,6 @@ def time_series(
     agg: Literal["count", "sum", "avg", "p95"] = "count",
 ) -> list[tuple[datetime, float | None]]:
     """Return a sparse bucketed time series."""
-    conn = analytics_db.get_db()
     metric = _normalize_json_path(metric)
     where_extra, extra_binds = _filters_to_sql(filters)
     since_ts = _cutoff_param(since)
@@ -228,7 +224,8 @@ def time_series(
         f"WHERE {' AND '.join(where)} "
         "GROUP BY b ORDER BY b"
     )
-    rows = conn.execute(sql, binds).fetchall()
+    with analytics_db.connection() as conn:
+        rows = conn.execute(sql, binds).fetchall()
     return [(b, (float(v) if v is not None else None)) for b, v in rows]
 
 
@@ -238,7 +235,6 @@ def distribution_compare(
     metric: str,
 ) -> dict[str, Any]:
     """Compare a metric's distribution between two arbitrary event filters."""
-    conn = analytics_db.get_db()
     metric = _normalize_json_path(metric)
 
     def _sample(filt: dict[str, Any]) -> list[float]:
@@ -251,10 +247,9 @@ def distribution_compare(
             "FROM product_events "
             f"WHERE {' AND '.join(clauses)}"
         )
-        return [
-            float(row[0]) for row in conn.execute(sql, binds).fetchall()
-            if row[0] is not None
-        ]
+        with analytics_db.connection() as conn:
+            rows = conn.execute(sql, binds).fetchall()
+        return [float(row[0]) for row in rows if row[0] is not None]
 
     a = _sample(filter_a)
     b = _sample(filter_b)
@@ -275,7 +270,6 @@ def top_n(
 ) -> list[tuple[str, float]]:
     """Return a descending leaderboard of grouped metric values."""
     n = max(1, n)
-    conn = analytics_db.get_db()
     group_by = _normalize_json_path(group_by)
     metric = _normalize_json_path(metric)
     where_extra, extra_binds = _filters_to_sql(filters)
@@ -304,7 +298,8 @@ def top_n(
         "ORDER BY v DESC NULLS LAST "
         f"LIMIT {n}"
     )
-    rows = conn.execute(sql, binds).fetchall()
+    with analytics_db.connection() as conn:
+        rows = conn.execute(sql, binds).fetchall()
     return [
         (str(gv) if gv is not None else "<null>", float(v) if v is not None else 0.0)
         for gv, v in rows

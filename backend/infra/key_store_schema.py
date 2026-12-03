@@ -4,7 +4,7 @@ No table ever holds a key value. Values live in their own file in
 CORSIA's private state (``infra.key_store``), so nothing that reads, backs up
 or exports the database can carry one.
 
-``key_store_entries`` holds what the Settings › Keys row shows: an added
+``key_store_entries`` holds what the Settings › Credentials row shows: an added
 entry's name, label, description and who added it, and, for every entry, when
 its value was last set there. ``value_ref`` names the entry's live value in the
 values file; NULL means none is set. A built-in entry (web search) gets a row only to
@@ -53,7 +53,9 @@ KEY_STORE_SCHEMA_SQL = """
         login_id TEXT NOT NULL,
         site TEXT NOT NULL,
         thread_id TEXT NOT NULL,
-        result TEXT NOT NULL CHECK (result IN ('filled', 'rejected', 'unknown'))
+        result TEXT NOT NULL CHECK (result IN ('filled', 'rejected', 'unknown')),
+        item TEXT,
+        script_id TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_saved_login_fill_audit_login_created
         ON saved_login_fill_audit(login_id, created_at);

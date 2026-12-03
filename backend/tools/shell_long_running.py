@@ -10,7 +10,7 @@ from host_access.managed_lifecycle import DEFAULT_STALL_AFTER_SECONDS
 DESCRIPTION_LINE = (
     "`long_running` (with background): runs until exit, stop, or the 24-hour "
     "limit; you are sent an event when it goes silent or a terminal outcome can "
-    "be verified. Max 2 per thread and 6 per CORSIA instance."
+    "be verified."
 )
 
 PROPERTIES: dict[str, Any] = {

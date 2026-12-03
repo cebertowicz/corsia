@@ -124,6 +124,31 @@ class TestRaisedList:
 
 
 class TestReviewResult:
+    def test_document_review_resolves_identity_once(self, integration_client, monkeypatch):
+        from api import attention as attention_api
+
+        _, _, artifact_id, _ = _seed_ask(_eid())
+        get_db = attention_api.get_db
+        statements = []
+
+        def traced_db():
+            db = get_db()
+            db.set_trace_callback(statements.append)
+            return db
+
+        monkeypatch.setattr(attention_api, "get_db", traced_db)
+        response = integration_client.get(f"/api/attention/{artifact_id}/review", headers=_H(_TOKEN))
+        assert response.status_code == 200
+        assert response.json()["artifact_id"] == artifact_id
+        lookups = [sql for sql in statements if
+                   "SELECT * FROM artifact_identities WHERE id=" in sql]
+        assert len(lookups) == 1
+
+    def test_unknown_artifact_is_404(self, integration_client):
+        response = integration_client.get(f"/api/attention/{_eid()}/review", headers=_H(_TOKEN))
+        assert response.status_code == 404
+        assert response.json()["detail"] == "artifact not found"
+
     def test_review_surfaces_blocking_failure(self, integration_client):
         aid = _eid()
         _seed(aid, _BAD)

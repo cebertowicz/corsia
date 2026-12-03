@@ -22,6 +22,7 @@ from uuid import uuid4
 
 from loguru import logger
 
+from host_access import command_items
 from host_access.redaction import CommandRedactionError, redact_shell_command
 from host_access.refusal_messages import (
     LITERAL_CREDENTIAL_REFUSAL,
@@ -48,6 +49,8 @@ from tools.host_access_errors import HostAccessBlocked, HostAccessGateError, Hos
 from tools.host_action_admission import no_lease_authorization, host_lease_disabled
 from tools.host_action_types import ActionPermit as _ActionPermit, PreparedAction as _PreparedAction, HostActionAuthorization, ConsumedHostAction
 from tools.host_action_values import boolean as _boolean, integer as _integer, number as _number, text as _text, search_payload
+from tools.host_action_values import directory_identity as _directory_identity, path_payload as _path_payload
+from tools.host_action_values import sha256_text as _sha256_text
 from tools.host_access_external import (
     ExternalLaunchMismatch,
     classify_external_launch,
@@ -122,30 +125,6 @@ def _absolute_path(value: Any, *, base: Path) -> tuple[Path, Path]:
         raw = base / raw
     lexical = Path(os.path.abspath(str(raw)))
     return lexical, lexical.resolve(strict=False)
-
-
-def _path_payload(lexical: Path, resolved: Path) -> dict[str, str]:
-    return {"lexical": str(lexical), "resolved": str(resolved)}
-
-
-def _directory_identity(path: Path) -> tuple[int, int]:
-    try:
-        status = os.stat(path, follow_symlinks=False)
-    except OSError as exc:
-        raise HostAccessBlocked(
-            "Host action working directory is unavailable."
-        ) from exc
-    if not stat.S_ISDIR(status.st_mode):
-        raise HostAccessBlocked("Host action working directory is invalid.")
-    return int(status.st_dev), int(status.st_ino)
-
-
-def _sha256_text(value: str) -> dict[str, Any]:
-    encoded = value.encode("utf-8")
-    return {
-        "bytes": len(encoded),
-        "sha256": hashlib.sha256(encoded).hexdigest(),
-    }
 
 
 def _make_prepared(
@@ -425,10 +404,8 @@ def _process_action(
     selected_signal = params.get("signal")
     if selected_signal not in {"interrupt", "terminate", "kill"}:
         raise HostAccessBlocked("Host action signal is invalid.")
-    from host_access.processes import (
-        ProcessBindingError,
-        describe_bound_process,
-    )
+    from host_access.process_discovery import describe_bound_process
+    from host_access.processes import ProcessBindingError
 
     try:
         target = describe_bound_process(
@@ -690,6 +667,21 @@ async def _review_action(
         ) from exc
 
 
+def _refuse_items(action: _PreparedAction, params: Mapping[str, Any], lease: dict[str, Any] | None = None) -> None:
+    """Refuse a bash call's saved-item use before it is reviewed or runs (``host_access.command_items``)."""
+    if action.tool_name != "bash":
+        return
+    command = action.literal_command or ""
+    refusal = command_items.refusal_before_lease(
+        command,
+        host=action.host_scope,
+        background=_boolean(params.get("background")),
+        long_running=_boolean(params.get("long_running")),
+    ) if lease is None else command_items.unlisted(command, lease)
+    if refusal:
+        raise HostAccessBlocked(refusal)
+
+
 async def authorize_host_action(
     *,
     thread_id: str,
@@ -714,6 +706,7 @@ async def authorize_host_action(
         return HostActionAuthorization(_parameter_overrides=tuple(overrides.items()))
     if action.parameter_overrides:
         overrides.update(dict(action.parameter_overrides))
+    _refuse_items(action, materialized)
     if action.tool_name == "bash" and action.literal_credentials:
         raise HostAccessBlocked(LITERAL_CREDENTIAL_REFUSAL)
     ordinary_action = action.tool_name != "bash" and not action.requires_elevation
@@ -744,6 +737,7 @@ async def authorize_host_action(
     lease = None if host_lease_disabled() else await _resolve_active_lease(thread_id)
     if lease is None:
         return await no_lease_authorization(action, ordinary_action, overrides, thread_id, fence=fence)
+    _refuse_items(action, materialized, lease)
     try:
         external_agent = classify_external_launch(
             lease,

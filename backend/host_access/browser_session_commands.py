@@ -219,6 +219,8 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
             resolve=partial(browser_dom_write.target_node, command, endpoint), session=runtime.record.session,
             current_session=partial(owner.session_identity, thread_id))
         note, filled_field_visit, saved_fill = access.note, access.filled_field_visit, access.saved_fill
+        # In a saved-fill session a screenshot first reads the page's snapshot, so a page showing a saved value isn't shot.
+        await browser_saved_fills.refuse_screenshot_showing_value(thread_id, runtime.record.session, args, command, timeout)
     # A command the guard let through marks against a saved-login fill; capture marks each document typing passes through.
     async with (browser_fill_marks.agent_command(thread_id, runtime.record.session, endpoint, () if pane else args, navigation=navigation, profile=runtime.record.site_profile) as finished,
                 await browser_login_capture.agent_writes(thread_id, endpoint, () if pane else args, runtime.record.site_profile) as writes):
@@ -254,7 +256,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         if result.timed_out or isinstance(error, str) and "timed out" in error.lower():
             return _noted(browser_cli.WAIT_TIMED_OUT, note)
     if filled_field_visit and args[0] == "snapshot":
-        hidden = hidden_snapshot(result)
+        hidden = browser_field_values.hidden_snapshot(result)
         if hidden is None:
             return _noted(browser_control.SAVED_FILL_SNAPSHOT_WITHHELD if saved_fill else browser_control.FILLED_FIELD_SNAPSHOT_WITHHELD, note)
         result = hidden
@@ -268,21 +270,6 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
     if opening_unlaunched_session and runtime.record.shared and not unfinished and not rendered.startswith("Error:"):
         browser_control.announce_browser_opened(thread_id)
     return _noted(rendered, note)
-
-
-def hidden_snapshot(result: browser_cli.CommandResult) -> browser_cli.CommandResult | None:
-    """A snapshot taken while a filled field shows: only `data.snapshot`, its values hidden; None for other output.
-
-    Any other shape (a warning line before the JSON, an error, plain text) could carry a value, so it fails closed.
-    """
-    if result.timed_out or result.completion == "interrupted" or result.returncode != 0:
-        return None
-    data = browser_cli.json_object(result.stdout).get("data")
-    snapshot = data.get("snapshot") if isinstance(data, dict) else None
-    if not isinstance(snapshot, str):
-        return None
-    stdout = json.dumps({"success": True, "data": {"snapshot": browser_field_values.hide_field_values(snapshot)}})
-    return replace(result, stdout=stdout, stderr="")
 
 
 def _noted(text: str, note: str | None) -> str:
@@ -332,8 +319,8 @@ async def declare_person_step(owner: Any, thread_id: str, instruction: str) -> N
     await _share(runtime, thread_id, reveal=True)
 
 
-async def close_thread(owner: Any, thread_id: str) -> str:
-    """Guard the agent's close command before entering the common session-end path."""
+async def close_thread(owner: Any, thread_id: str, *, agent_close: bool = False) -> str:
+    """Guard a close before entering the common session-end path; only the agent's own close ends its step."""
     if not isinstance(thread_id, str) or not thread_id:
         raise BrowserSessionError("browser close requires exact thread identity")
     runtime = owner._sessions.get(thread_id)
@@ -341,7 +328,7 @@ async def close_thread(owner: Any, thread_id: str) -> str:
         return "Browser session is already closed."
     if browser_step_lifecycle.has_step(thread_id):
         await guard_close(owner, runtime)
-    await owner._close_runtime(runtime)
+    await owner._close_runtime(runtime, agent_close=agent_close)
     return "Browser session closed."
 
 
@@ -359,14 +346,17 @@ async def guard_close(owner: Any, runtime: Any) -> None:
     except BrowserSessionCleanupError:
         return
     except BrowserSessionError as exc:
-        if str(exc) not in {browser_control.PAGE_CHECK_FAILED, browser_cli.BROWSER_BUSY}:
+        if str(exc) not in {browser_control.PAGE_CHECK_FAILED, browser_control.PAGE_CHECK_REFUSED, browser_cli.BROWSER_BUSY}:
             raise
 
 
-async def end_session(thread_id: str, session: str) -> None:
+async def end_session(thread_id: str, session: str, *, agent_close: bool = False, shutdown: bool = False) -> None:
     """Keep a failed step hook observable without preventing producer teardown."""
     try:
-        await browser_step_lifecycle.step_event(thread_id, browser_step_lifecycle.Event("session_ended", session=session))
+        await browser_step_lifecycle.step_event(
+            thread_id, browser_step_lifecycle.Event("session_ended", session=session, agent_close=agent_close,
+                                                    shutdown=shutdown),
+        )
     except Exception:
         logging.getLogger(__name__).exception("browser session-end step hook failed for %s", thread_id)
         browser_step_lifecycle.discard_session(thread_id)

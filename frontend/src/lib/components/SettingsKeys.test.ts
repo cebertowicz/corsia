@@ -32,6 +32,9 @@ let writeAnswer: { status: number; body: unknown };
 let checkAnswer: unknown;
 let fetchMock: ReturnType<typeof vi.fn>;
 let connectedAppsAnswers: ({ servers: unknown[] } | Error)[];
+let savedLogins: Record<string, unknown>[];
+/** The status the logins list answers with; anything but 200 is a load failure. */
+let loginsStatus: number;
 
 function json(status: number, body: unknown) {
 	return { ok: status < 400, status, json: async () => body } as Response;
@@ -49,7 +52,16 @@ beforeEach(() => {
 	writeAnswer = { status: 200, body: { key: webSearch } };
 	checkAnswer = { outcome: 'works', reason: null };
 	connectedAppsAnswers = [];
+	savedLogins = [];
+	loginsStatus = 200;
 	fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+		if (url === '/api/saved-logins' && (!init?.method || init.method === 'GET')) {
+			return loginsStatus === 200 ? json(200, { logins: savedLogins }) : json(loginsStatus, {});
+		}
+		if (String(url).startsWith('/api/saved-logins/') && init?.method === 'DELETE') {
+			if (writeAnswer.status < 400) savedLogins = savedLogins.filter((login) => `/api/saved-logins/${login.id}` !== url);
+			return json(writeAnswer.status, writeAnswer.status < 400 ? { deleted: true } : writeAnswer.body);
+		}
 		if (url === '/api/keys') return json(200, { keys: entries, provider_keys: providerKeys, server_keys: serverKeys });
 		if (String(url).startsWith('/api/mcp/servers')) {
 			const answer = connectedAppsAnswers.shift() ?? { servers: [] };
@@ -107,7 +119,7 @@ async function submit(card: string) {
 	flushSync();
 }
 
-describe('Settings › Keys', () => {
+describe('Settings › Credentials', () => {
 	it('shows the help text and each row with its use or who added it', async () => {
 		await mountKeys();
 		expect(host.textContent).toContain(
@@ -208,7 +220,7 @@ describe('Settings › Keys', () => {
 		type(inputs('web-search').value!, VALUE);
 		await submit('web-search');
 		expect(host.textContent).toContain('Enter your CORSIA password.');
-		expect(fetchMock.mock.calls.filter(([url]) => url !== '/api/keys')).toHaveLength(0);
+		expect(fetchMock.mock.calls.filter(([url]) => url !== '/api/keys' && url !== '/api/saved-logins')).toHaveLength(0);
 	});
 
 	it('sends the value and password in the body with the session header, and empties both fields', async () => {
@@ -483,6 +495,191 @@ describe('Settings › Keys', () => {
 			await vi.waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/remove'))).toBe(true));
 			const [url] = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/remove'))!;
 			expect(url).toBe('/api/keys/provider-groq/remove');
+		});
+	});
+
+	describe('logins', () => {
+		const github = { id: 'a1', site: 'https://github.com', username: 'jordan@example.com', status: 'ok', last_used_at: new Date(Date.now() - 2 * 3_600_000).toISOString() };
+		const linear = { id: 'b2', site: 'https://linear.app', username: 'jordan@example.com', status: 'out_of_date', last_used_at: null };
+		const long = {
+			id: 'c3', site: 'https://accounts.identity.very-long-enterprise-subdomain.example.com',
+			username: 'jordan.rivera.platform-engineering.region-west.emp0@corp.example', status: 'ok', last_used_at: null,
+		};
+
+		const loginRow = (id: string) => host.querySelector<HTMLElement>(`[data-login="${id}"]`)!;
+		async function mountLogins(expected = 1) {
+			component = mount(SettingsKeys, { target: host });
+			await vi.waitFor(() => expect(host.querySelectorAll('[data-login]').length).toBe(expected));
+		}
+
+		it('lists each login by site without the scheme, sorted, with its username, All agents and last use', async () => {
+			savedLogins = [linear, github];
+			await mountLogins(2);
+			expect([...host.querySelectorAll('[data-login] .site')].map((s) => s.textContent)).toEqual(['github.com', 'linear.app']);
+			expect(loginRow('a1').textContent).toContain('jordan@example.com');
+			expect(loginRow('a1').textContent).toContain('All agents · Used 2 hours ago');
+			expect(loginRow('b2').textContent).toContain('All agents · Not used yet');
+			expect(host.textContent).toContain('Agents can fill in these logins but never see the passwords. To add one, sign in to the site yourself in the shared browser.');
+		});
+
+		it('offers Remove and nothing about where a login works', async () => {
+			savedLogins = [github];
+			await mountLogins();
+			expect([...loginRow('a1').querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Remove']);
+			expect(host.textContent).not.toContain('Where it works');
+		});
+
+		it('marks an out-of-date login on its own line and leaves the others unmarked', async () => {
+			savedLogins = [github, linear];
+			await mountLogins(2);
+			expect(loginRow('b2').querySelector('.stale')?.textContent).toBe('Out of date. It updates the next time you sign in there.');
+			expect(loginRow('a1').querySelector('.stale')).toBeNull();
+		});
+
+		it('keeps the full site and username for hover and screen readers when they are long', async () => {
+			savedLogins = [long];
+			await mountLogins();
+			expect(loginRow('c3').querySelector('.site')?.getAttribute('title')).toBe('accounts.identity.very-long-enterprise-subdomain.example.com');
+			expect(loginRow('c3').querySelector('.user')?.getAttribute('title')).toBe(long.username);
+		});
+
+		it('keeps a long address domain intact in the rendered username', async () => {
+			const domain = '@login.sso.eng.platform.internal.emea.corp.bigcompany.example.com';
+			savedLogins = [{ ...github, username: `person${domain}` }];
+			await mountLogins();
+			expect(loginRow('a1').querySelector('.ustart')?.textContent).toBe('person');
+			expect(loginRow('a1').querySelector('.uend')?.textContent).toBe(domain);
+			expect(loginRow('a1').querySelector('.user')?.getAttribute('title')).toBe(`person${domain}`);
+		});
+
+		it('says Loading logins… on the first load, then shows the empty group with the hint only and no add button', async () => {
+			component = mount(SettingsKeys, { target: host });
+			expect(host.textContent).toContain('Loading logins…');
+			await vi.waitFor(() => expect(host.textContent).not.toContain('Loading logins…'));
+			expect(host.querySelectorAll('[data-login]')).toHaveLength(0);
+			expect(host.textContent).toContain('Agents can fill in these logins');
+			expect(host.textContent).not.toContain('Add login');
+		});
+
+		it('shows a load error with Retry, and Retry reads the list again', async () => {
+			loginsStatus = 500;
+			component = mount(SettingsKeys, { target: host });
+			await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t load your logins.'));
+			savedLogins = [github];
+			loginsStatus = 200;
+			[...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Retry')!.click();
+			await vi.waitFor(() => expect(host.querySelectorAll('[data-login]')).toHaveLength(1));
+			expect(host.textContent).not.toContain('Couldn’t load your logins.');
+		});
+
+		it('opens Keys\' own remove form with the effect line, and Remove sends the password and drops the row', async () => {
+			savedLogins = [github, linear];
+			await mountLogins(2);
+			[...loginRow('a1').querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove')!.click();
+			flushSync();
+			const form = loginRow('a1').querySelector('form')!;
+			expect(form.querySelector('input[aria-label="Key"]')).toBeNull();
+			expect(form.textContent).toContain('Agents won’t be able to use the github.com login.');
+			expect([...form.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Remove', 'Cancel']);
+			type(form.querySelector<HTMLInputElement>('input[aria-label="CORSIA password"]')!, PASSWORD);
+			form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+			await vi.waitFor(() => expect(host.querySelectorAll('[data-login]')).toHaveLength(1));
+			const [url, init] = fetchMock.mock.calls.find(([, i]) => (i as RequestInit | undefined)?.method === 'DELETE')!;
+			expect(url).toBe('/api/saved-logins/a1');
+			expect(JSON.parse(String((init as RequestInit).body))).toEqual({ password: PASSWORD });
+			expect(host.querySelector('[data-login="a1"]')).toBeNull();
+		});
+
+		it('asks for the password first and keeps the login when it is wrong', async () => {
+			savedLogins = [github];
+			await mountLogins();
+			[...loginRow('a1').querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove')!.click();
+			flushSync();
+			const form = loginRow('a1').querySelector('form')!;
+			form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+			flushSync();
+			expect(loginRow('a1').textContent).toContain('Enter your CORSIA password.');
+			expect(fetchMock.mock.calls.some(([, i]) => (i as RequestInit | undefined)?.method === 'DELETE')).toBe(false);
+			writeAnswer = { status: 403, body: { detail: { code: 'password_mismatch', message: 'That password didn\'t match. Nothing was changed.' } } };
+			type(form.querySelector<HTMLInputElement>('input[aria-label="CORSIA password"]')!, 'wrong');
+			form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+			await vi.waitFor(() => expect(loginRow('a1').textContent).toContain('That password didn\'t match. Nothing was changed.'));
+			expect(host.querySelectorAll('[data-login]')).toHaveLength(1);
+		});
+
+		it('names the login and next step when removal fails', async () => {
+			savedLogins = [github];
+			await mountLogins();
+			loginRow('a1').querySelector<HTMLButtonElement>('button')!.click();
+			flushSync();
+			writeAnswer = { status: 500, body: {} };
+			const form = loginRow('a1').querySelector('form')!;
+			type(form.querySelector<HTMLInputElement>('input')!, PASSWORD);
+			form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+			await vi.waitFor(() => expect(form.textContent).toContain('Couldn’t remove the github.com login. Nothing was changed. Try again.'));
+		});
+
+		it('names each row\'s buttons by its site, so two rows are told apart', async () => {
+			savedLogins = [github, linear];
+			await mountLogins(2);
+			const name = (id: string) => loginRow(id).querySelector('button')!.getAttribute('aria-label');
+			expect(name('a1')).toBe('Remove github.com login');
+			expect(name('b2')).toBe('Remove linear.app login');
+			[...loginRow('a1').querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove')!.click();
+			flushSync();
+			expect([...loginRow('a1').querySelectorAll('form button')].map((b) => b.getAttribute('aria-label'))).toEqual(['Remove github.com login', 'Cancel removing github.com login']);
+		});
+
+		it('puts the cursor in the password field and scrolls the whole form into view when Remove opens', async () => {
+			const scroll = vi.fn();
+			Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scroll });
+			savedLogins = [github];
+			await mountLogins();
+			[...loginRow('a1').querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove')!.click();
+			flushSync();
+			expect(document.activeElement).toBe(loginRow('a1').querySelector('input[aria-label="CORSIA password"]'));
+			expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ block: 'nearest' }));
+			expect(scroll.mock.contexts[0]).toBe(loginRow('a1').querySelector('form'));
+		});
+
+		it('keeps a removed login off the list when the reload fails, and shows the error line', async () => {
+			savedLogins = [github, linear];
+			await mountLogins(2);
+			[...loginRow('a1').querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove')!.click();
+			flushSync();
+			loginsStatus = 500;
+			type(loginRow('a1').querySelector<HTMLInputElement>('input[aria-label="CORSIA password"]')!, PASSWORD);
+			loginRow('a1').querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+			await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t load your logins.'));
+			expect(host.querySelector('[data-login="a1"]')).toBeNull();
+			expect(host.querySelector('[data-login="b2"]')).not.toBeNull();
+		});
+
+		it('treats a 404 on Remove as already gone: the row leaves, the form closes and no error line shows', async () => {
+			savedLogins = [github, linear];
+			await mountLogins(2);
+			[...loginRow('a1').querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove')!.click();
+			flushSync();
+			savedLogins = [linear];
+			writeAnswer = { status: 404, body: { detail: 'There’s no saved login to delete.' } };
+			type(loginRow('a1').querySelector<HTMLInputElement>('input[aria-label="CORSIA password"]')!, PASSWORD);
+			loginRow('a1').querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+			await vi.waitFor(() => expect(host.querySelector('[data-login="a1"]')).toBeNull());
+			expect(host.querySelector('form')).toBeNull();
+			expect(host.textContent).not.toContain('no saved login to delete');
+			expect(host.textContent).not.toContain('Couldn’t load your logins.');
+			expect(host.querySelector('[data-login="b2"]')).not.toBeNull();
+		});
+
+		it('closes the form with Cancel and removes nothing', async () => {
+			savedLogins = [github];
+			await mountLogins();
+			[...loginRow('a1').querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove')!.click();
+			flushSync();
+			[...loginRow('a1').querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Cancel')!.click();
+			flushSync();
+			expect(loginRow('a1').querySelector('form')).toBeNull();
+			expect(fetchMock.mock.calls.some(([, i]) => (i as RequestInit | undefined)?.method === 'DELETE')).toBe(false);
 		});
 	});
 });

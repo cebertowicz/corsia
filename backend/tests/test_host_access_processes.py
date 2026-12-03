@@ -107,7 +107,7 @@ async def process_owner(tmp_path):
         runtime_dir=tmp_path,
         term_grace_seconds=0.1,
         kill_grace_seconds=1.0,
-        max_records=8,
+        prune_settled_at=8,
         max_log_bytes=512,
     )
     _enable_background(owner)
@@ -375,7 +375,7 @@ async def test_cleanup_failure_is_retained_and_retried(
         runtime_dir=tmp_path / "runtime",
         term_grace_seconds=0.1,
         kill_grace_seconds=1.0,
-        max_records=8,
+        prune_settled_at=8,
         max_log_bytes=512,
     )
     _enable_background(owner)
@@ -431,7 +431,6 @@ async def test_explicit_stop_cleanup_failure_preserves_terminal_process_state(
     monkeypatch,
 ) -> None:
     from host_access.processes import (
-        ProcessCapacityError,
         ProcessCleanupError,
         ProcessOwner,
     )
@@ -440,7 +439,7 @@ async def test_explicit_stop_cleanup_failure_preserves_terminal_process_state(
         runtime_dir=tmp_path / "runtime",
         term_grace_seconds=0.1,
         kill_grace_seconds=1.0,
-        max_records=1,
+        prune_settled_at=1,
         max_log_bytes=512,
     )
     _enable_background(owner)
@@ -469,16 +468,17 @@ async def test_explicit_stop_cleanup_failure_preserves_terminal_process_state(
     assert _pid_absent(status.pid)
     assert owner.live_count() == 0
     assert cleanup_path.exists()
-    with pytest.raises(ProcessCapacityError, match="capacity is exhausted"):
-        await owner.spawn(
-            [sys.executable, "-c", "print('must not start')"],
-            thread_id="thread-a",
-            turn_id="turn-b",
-            cwd=Path.cwd(),
-            env=os.environ,
-            timeout_seconds=5.0,
-            background=True,
-        )
+    admitted = await owner.spawn(
+        [sys.executable, "-c", "print('admitted')"],
+        thread_id="thread-a",
+        turn_id="turn-b",
+        cwd=Path.cwd(),
+        env=os.environ,
+        timeout_seconds=5.0,
+        background=False,
+    )
+    assert admitted.stdout == b"admitted\n"
+    assert owner.record(started.handle).terminal_state == "terminated"
 
     cleanup_blocked = False
     retried = await owner.stop(
@@ -506,6 +506,46 @@ async def test_explicit_stop_cleanup_failure_preserves_terminal_process_state(
         match="retained an unverified lifecycle failure",
     ):
         await owner.shutdown()
+
+
+async def test_live_records_past_prune_threshold_do_not_refuse_spawns(tmp_path) -> None:
+    from host_access.processes import ProcessOwner
+
+    owner = ProcessOwner(
+        runtime_dir=tmp_path,
+        term_grace_seconds=0.1,
+        kill_grace_seconds=1.0,
+        prune_settled_at=1,
+    )
+    _enable_background(owner)
+    live = [
+        await owner.spawn(
+            [sys.executable, "-c", "import time;time.sleep(30)"],
+            thread_id="thread-a",
+            turn_id=f"turn-{index}",
+            cwd=Path.cwd(),
+            env=os.environ,
+            timeout_seconds=30.0,
+            background=True,
+        )
+        for index in range(2)
+    ]
+    foreground = await owner.spawn(
+        [sys.executable, "-c", "print('admitted')"],
+        thread_id="thread-b",
+        turn_id="turn-b",
+        cwd=Path.cwd(),
+        env=os.environ,
+        timeout_seconds=5.0,
+        background=False,
+    )
+
+    assert foreground.stdout == b"admitted\n"
+    assert owner.live_count() == 2
+    for started in live:
+        await owner.stop(started.handle, thread_id="thread-a", reason="managed_stop")
+    assert owner.live_count() == 0
+    await owner.shutdown()
 
 
 async def test_normal_foreground_exit_stops_undeclared_background_descendant(
@@ -897,11 +937,11 @@ def _spawn_sleeper(*extra_arguments: str) -> subprocess.Popen:
 
 
 def test_process_discovery_redacts_arguments_and_signal_revalidates_binding() -> None:
-    from host_access import processes
+    from host_access import process_discovery, processes
 
     child = _spawn_sleeper("--token", "literal-secret")
     try:
-        discovered = processes.discover_processes(pid=child.pid, limit=1)
+        discovered = process_discovery.discover_processes(pid=child.pid, limit=1)
         assert len(discovered) == 1
         metadata = discovered[0]
         assert metadata.pid == child.pid
@@ -945,7 +985,8 @@ def test_process_signal_structurally_rejects_control_plane_pids(pid) -> None:
 
 
 def test_process_discovery_structurally_rejects_pid_one_and_backend_pid() -> None:
-    from host_access.processes import ProcessBindingError, discover_processes
+    from host_access.process_discovery import discover_processes
+    from host_access.processes import ProcessBindingError
 
     with pytest.raises(ProcessBindingError, match="protected"):
         discover_processes(pid=1)
@@ -954,7 +995,8 @@ def test_process_discovery_structurally_rejects_pid_one_and_backend_pid() -> Non
 
 
 def test_identity_bound_backend_descendant_can_be_signaled() -> None:
-    from host_access.processes import discover_processes, signal_bound_process
+    from host_access.process_discovery import discover_processes
+    from host_access.processes import signal_bound_process
 
     child = _spawn_sleeper()
     try:
@@ -972,8 +1014,114 @@ def test_identity_bound_backend_descendant_can_be_signaled() -> None:
             child.wait(timeout=3)
 
 
+_SAVED = "Fake-saved-value-7d1c40"  # gitleaks:allow - a test value
+
+
+def test_process_discovery_blanks_every_saved_value_and_reads_them_once(monkeypatch) -> None:
+    """A command holding a saved value in its argv doesn't show it, and a query can't find a process by it."""
+    from host_access import browser_output_blanking, process_discovery
+
+    reads: list[int] = []
+
+    def saved_values():
+        reads.append(1)
+        return frozenset({_SAVED})
+
+    monkeypatch.setattr(browser_output_blanking, "saved_values", saved_values)
+    child = _spawn_sleeper("--note", _SAVED, f"--label={_SAVED}")
+    try:
+        metadata = process_discovery.discover_processes(pid=child.pid, limit=1)[0]
+        rendered = " ".join(metadata.arguments)
+        assert _SAVED not in rendered
+        assert metadata.arguments[-2:] == (browser_output_blanking.BLANK, f"--label={browser_output_blanking.BLANK}")
+        assert reads == [1]
+        reads.clear()
+        assert process_discovery.discover_processes(query=_SAVED, limit=50) == ()
+        assert reads == [1]
+        found = process_discovery.discover_processes(query=f"--label={browser_output_blanking.BLANK}", limit=50)
+        assert child.pid in {entry.pid for entry in found}
+        assert all(_SAVED not in " ".join(entry.arguments) for entry in found)
+    finally:
+        child.kill()
+        child.wait(timeout=3)
+
+
+def test_process_discovery_empties_arguments_when_saved_values_cant_be_read(monkeypatch) -> None:
+    from host_access import browser_output_blanking, process_discovery
+
+    def unreadable():
+        raise RuntimeError(_SAVED)
+
+    monkeypatch.setattr(browser_output_blanking, "saved_values", unreadable)
+    child = _spawn_sleeper("--note", _SAVED)
+    try:
+        metadata = process_discovery.discover_processes(pid=child.pid, limit=1)[0]
+        assert metadata.pid == child.pid and metadata.arguments == ()
+        assert metadata.name and metadata.executable_fingerprint
+        assert process_discovery.discover_processes(query=_SAVED, limit=50) == ()
+    finally:
+        child.kill()
+        child.wait(timeout=3)
+
+
+def _signal_descriptor(child: subprocess.Popen) -> dict:
+    """The reviewer's descriptor for a process_signal aimed at ``child``, built as the gate builds it."""
+    from types import SimpleNamespace
+
+    from host_access import process_discovery
+    from tools import host_access_gate
+
+    binding = process_discovery.discover_processes(pid=child.pid, limit=1)[0]
+    action = host_access_gate._prepare_action(
+        "process_signal",
+        {"pid": child.pid, "create_time": binding.create_time,
+         "executable_fingerprint": binding.executable_fingerprint, "signal": "terminate"},
+        tool=SimpleNamespace(),
+    )
+    assert action is not None
+    return action.review_descriptor()
+
+
+def test_a_process_signal_target_blanks_every_saved_value(monkeypatch) -> None:
+    """The action reviewer, and its record, never get a saved value from the target's argv."""
+    import json
+
+    from host_access import browser_output_blanking
+
+    monkeypatch.setattr(browser_output_blanking, "saved_values", lambda: frozenset({_SAVED}))
+    child = _spawn_sleeper("--note", _SAVED, f"--label={_SAVED}")
+    try:
+        descriptor = _signal_descriptor(child)
+        assert _SAVED not in json.dumps(descriptor)
+        assert descriptor["target"]["arguments"][-2:] == [
+            browser_output_blanking.BLANK, f"--label={browser_output_blanking.BLANK}"]
+    finally:
+        child.kill()
+        child.wait(timeout=3)
+
+
+def test_a_process_signal_target_has_no_arguments_when_saved_values_cant_be_read(monkeypatch) -> None:
+    import json
+
+    from host_access import browser_output_blanking
+
+    def unreadable():
+        raise RuntimeError(_SAVED)
+
+    monkeypatch.setattr(browser_output_blanking, "saved_values", unreadable)
+    child = _spawn_sleeper("--note", _SAVED)
+    try:
+        descriptor = _signal_descriptor(child)
+        assert descriptor["target"]["arguments"] == []
+        assert descriptor["target"]["pid"] == child.pid
+        assert _SAVED not in json.dumps(descriptor)
+    finally:
+        child.kill()
+        child.wait(timeout=3)
+
+
 def test_process_discovery_redacts_common_secret_argument_forms() -> None:
-    from host_access.processes import _redact_arguments
+    from host_access.redaction import redact_process_arguments as _redact_arguments
 
     redacted = _redact_arguments(
         (
@@ -1052,7 +1200,7 @@ def test_process_argument_redaction_covers_additional_credential_forms(
     arguments: tuple[str, ...],
     secret: str,
 ) -> None:
-    from host_access.processes import _redact_arguments
+    from host_access.redaction import redact_process_arguments as _redact_arguments
 
     rendered = " ".join(_redact_arguments(arguments))
 
@@ -1061,7 +1209,7 @@ def test_process_argument_redaction_covers_additional_credential_forms(
 
 
 def test_process_argument_redaction_fails_safe_on_malformed_url() -> None:
-    from host_access.processes import _redact_arguments
+    from host_access.redaction import redact_process_arguments as _redact_arguments
 
     assert _redact_arguments(("tool", "https://[invalid")) == (
         "tool",
@@ -1103,7 +1251,7 @@ def test_process_signal_uses_the_immediately_revalidated_process_object(
         events.append(("validate", result.label))
         return result
 
-    monkeypatch.setattr(processes, "_validate_bound_process", validate)
+    monkeypatch.setattr(processes, "validate_bound_process", validate)
     monkeypatch.setattr(
         processes.os,
         "kill",
@@ -1835,13 +1983,13 @@ async def test_process_owner_delegates_browser_commands_without_owning_daemon_gr
             )
             return "browser-result"
 
-        async def close_thread(self, thread_id):
-            calls.append(("close", thread_id))
+        async def close_thread(self, thread_id, *, agent_close=False):
+            calls.append(("close", (thread_id, agent_close)))
             self.live = 0
             return "Browser session closed."
 
-        async def terminate_lease(self, lease_id):
-            calls.append(("lease", lease_id))
+        async def terminate_lease(self, lease_id, *, shutdown=False):
+            calls.append(("lease", (lease_id, shutdown)))
 
         async def shutdown(self):
             calls.append(("shutdown", None))
@@ -1870,7 +2018,9 @@ async def test_process_owner_delegates_browser_commands_without_owning_daemon_gr
         await owner.close_browser("thread-a")
         == "Browser session closed."
     )
+    assert await owner.close_browser("thread-a", agent_close=True) == "Browser session closed."
     await owner.terminate_lease("lease-a")
+    await owner.terminate_lease("lease-b", reason="lease_blocked", shutdown=True)
     await owner.shutdown()
 
     assert calls == [
@@ -1884,8 +2034,10 @@ async def test_process_owner_delegates_browser_commands_without_owning_daemon_gr
                 True,
             ),
         ),
-        ("close", "thread-a"),
-        ("lease", "lease-a"),
+        ("close", ("thread-a", False)),
+        ("close", ("thread-a", True)),
+        ("lease", ("lease-a", False)),
+        ("lease", ("lease-b", True)),
         ("shutdown", None),
     ]
 

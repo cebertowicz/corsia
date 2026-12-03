@@ -2,7 +2,7 @@
 
 A login's password is a key store value (``infra.key_store_values``): it lives
 only in the values file in CORSIA's private state, under the key store entry
-``saved-login-<id>``. That entry has no label, so Settings › Keys never lists
+``saved-login-<id>``. That entry has no label, so Settings › Credentials never lists
 it, and ``infra.key_store`` refuses to list, set, clear, remove or resolve it
 for anyone. The ``saved_logins`` table (``infra.key_store_schema``) holds what
 may be shown: the site, the username, whether the login is out of date, who
@@ -28,6 +28,7 @@ import unicodedata
 import uuid
 from dataclasses import dataclass
 
+import infra.saved_items as saved_items  # mypy resolves a new submodule only this way
 from infra import key_store_values
 from infra.database import get_db, write_transaction
 from infra.key_store import LOGIN_PREFIX, VALUE_MAX, is_login_entry_name
@@ -42,10 +43,6 @@ USERNAME_MAX = 320
 #: Longest host name as text: 255 octets on the wire (RFC 1035 section 2.3.4). With the shape check and a port of at most five
 #: digits, it also bounds the whole site address.
 _HOST_MAX = 253
-#: Set by the output-blanking requirement (C6): saved values under 8 characters are not blanked,
-#: since they would match ordinary text in what the browser returns.
-BLANKING_MIN = 8
-
 #: ``https://host`` with an optional port and an optional trailing slash, and nothing else:
 #: no user, path, query or fragment. The host is a name or IPv4 address, or an IPv6 address in brackets.
 _ORIGIN = re.compile(r"(?i:https)://(?P<host>[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::(?P<port>[0-9]{1,5}))?/?")
@@ -92,6 +89,13 @@ def entry_name(login_id: str) -> str:
     return name
 
 
+def dns_host_shape(host: str) -> tuple[bool, bool]:
+    """The shared DNS label check and whether every label is numeric; callers decide which hosts to allow."""
+    labels = host.split(".")
+    return len(host) <= _HOST_MAX and all(_HOST_LABEL.fullmatch(label) for label in labels), all(
+        label.isdigit() for label in labels)
+
+
 def _host(raw: str) -> str:
     if raw.startswith("["):
         try:
@@ -99,10 +103,10 @@ def _host(raw: str) -> str:
         except ValueError:
             raise KeyStoreError(_SITE_REFUSAL) from None
     host = raw.lower()
-    labels = host.split(".")
-    if len(host) > _HOST_MAX or not all(_HOST_LABEL.fullmatch(label) for label in labels):
+    valid, numeric = dns_host_shape(host)
+    if not valid:
         raise KeyStoreError(_SITE_REFUSAL)
-    if all(label.isdigit() for label in labels):
+    if numeric:
         try:
             return str(ipaddress.IPv4Address(host))
         except ValueError:
@@ -264,7 +268,8 @@ def password_matches(login_id: object, password: object, *, db: sqlite3.Connecti
 
 
 def blanking_values(*, db: sqlite3.Connection | None = None) -> frozenset[str]:
-    """Every saved password of ``BLANKING_MIN`` or more characters, to blank wherever the browser returns one."""
+    """Every saved password and saved item's value, to blank wherever the browser returns one."""
     conn = _db(db)
     names = [entry_name(row[0]) for row in conn.execute("SELECT id FROM saved_logins").fetchall()]
-    return frozenset(value for value in key_store_values.resolve(conn, names).values() if len(value) >= BLANKING_MIN)
+    values = set(key_store_values.resolve(conn, names).values()) | saved_items.item_blanking_values(db=conn)
+    return frozenset(values)

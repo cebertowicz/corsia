@@ -363,6 +363,7 @@ def test_request_host_access_public_schema_is_bounded():
         MAX_POLICY_EXCEPTION_REPO_NAME_CHARS,
         MAX_POLICY_EXCEPTIONS,
     )
+    from infra.host_access_lease_types import MAX_SAVED_ITEMS
     from tools.host_access import RequestHostAccessTool
 
     schema = RequestHostAccessTool().parameters
@@ -391,6 +392,7 @@ def test_request_host_access_public_schema_is_bounded():
     exception_schema = schema["properties"]["requested_policy_exceptions"]
     assert exception_schema["type"] == "array"
     assert exception_schema["maxItems"] == MAX_POLICY_EXCEPTIONS
+    assert schema["properties"]["saved_items"]["maxItems"] == MAX_SAVED_ITEMS == 20
     repo_schema, external_schema = exception_schema["items"]["oneOf"]
     assert repo_schema["required"] == ["repo_name", "policy", "reason"]
     assert repo_schema["properties"]["policy"]["enum"] == [

@@ -6,6 +6,8 @@ import { fetchComments, postComment, registerArtifact } from './docs';
 import { activeDocEditor, ensureEditorArtifactId } from '$lib/stores/activeDocEditor';
 import { postTop } from '$lib/stores/docComments';
 import { COMMENT_TIMING_HEADER, resetCommentPostTiming, timedPost } from '$lib/stores/commentPostTiming';
+import { CaptureFailed } from '$lib/stores/captureFailed';
+import { IdentityInUseError } from '$lib/stores/commentSelection';
 
 const never = () => new Promise<Response>(() => {});
 /** An answer whose headers arrive and whose body never ends. */
@@ -63,6 +65,26 @@ describe('each await on a comment post ends inside its bound', () => {
 		expect(post.settled).toBe(false);
 		await vi.advanceTimersByTimeAsync(1);
 		expect(post.error).toBeInstanceOf(PostTimeoutError);
+	});
+});
+
+describe('a post waiting its turn for a browser connection', () => {
+	it('goes out once, under its draft\'s id, when its request only starts 20 s after the press', async () => {
+		// The browser queues a request while its few connections per origin are held: nothing is sent until one frees,
+		// and an abort meanwhile cancels it unsent.
+		const fetch = vi.fn((_input: string, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
+			const sent = setTimeout(() => resolve(new Response(JSON.stringify({ comment: { id: 'draft-1', body: 'Too vague' } }), { status: 200 })), 20_000);
+			init?.signal?.addEventListener('abort', () => { clearTimeout(sent); reject(new DOMException('aborted', 'AbortError')); });
+		}));
+		vi.stubGlobal('fetch', fetch);
+		const post = watch(postTop('artifact', 'draft-1', fields));
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(post.error).toBeUndefined();
+		expect(post.settled).toBe(true);
+		const posts = fetch.mock.calls.filter(([, init]) => init?.method === 'POST');
+		expect(posts).toHaveLength(1);
+		expect(JSON.parse(String(posts[0][1]?.body)).client_id).toBe('draft-1');
+		expect(posts[0][1]?.signal?.aborted).toBe(false);
 	});
 });
 
@@ -124,7 +146,11 @@ describe('the timing header', () => {
 		['a refusal with no code', new Error('404 {"detail":"Not found"}'), 'failed:404'],
 		['a body that is not JSON', new Error('502 <html>Bad gateway</html>'), 'failed:502'],
 		['a code that is a sentence', new Error('400 {"kind":"the image /Users/me/a.png couldn’t be found"}'), 'failed:400'],
-		['a lost connection', new TypeError('Failed to fetch'), 'failed']
+		['a lost connection', new TypeError('Failed to fetch'), 'failed'],
+		// A live capture that ended without a place says which way, never its sentence.
+		['a capture whose ask went unanswered', new CaptureFailed('unanswered', 'Couldn’t attach your comment. Try again.'), 'failed:cap:unanswered'],
+		['a capture on a document that kept moving', new CaptureFailed('changed', 'The document changed.'), 'failed:cap:changed'],
+		['a capture refused because its id is in use', new IdentityInUseError(), 'failed:cap:identity']
 	])('names how a post failed by its status and its code only: %s', async (_name, error, expected) => {
 		vi.useRealTimers();
 		await timedPost('draft-1', () => Promise.reject(error)).catch(() => {});

@@ -15,6 +15,8 @@ def public(item: Any, maximum: int) -> dict[str, Any]:
         "site": item.site,
         "domain": url_domain(item.site),
         "username": item.username,
+        "fill_kind": item.kind,
+        "item_label": item.item_label,
         "revision": item.revision,
         "application_hash": item.application_hash,
         "max_duration_seconds": maximum,

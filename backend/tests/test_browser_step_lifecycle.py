@@ -16,7 +16,7 @@ from tests.plan_close_next_helpers import HUMAN, close_params, plan_update, row
 
 def _probe(visit="visit-one", visible=False, target=PAGE):
     return PasswordProbe(visit, "accounts.example.test", frozenset({42}) if visible else frozenset(), target,
-                         present_nodes=frozenset({42}) if visible else frozenset())
+                         present_nodes=frozenset({42}) if visible else frozenset(), shown_nodes=frozenset({42}) if visible else frozenset())
 
 
 def _person():
@@ -37,9 +37,9 @@ def _event(name="probe", visible=False, **kwargs):
 
 @pytest.mark.parametrize("state,event,expected", [
     (_state(_person()), lifecycle.Event("session_ended", session="session-one"),
-     {"rules": ("R1",), "end": "unsettled", "clear_answers": True}),
+     {"rules": ("R1",), "end": "interrupted", "clear_answers": True}),
     (_state(_person()), lifecycle.Event("probe", _probe("visit-two"), session="session-two"),
-     {"rules": ("R2",), "end": "unsettled", "clear_answers": True}),
+     {"rules": ("R2",), "end": "interrupted", "clear_answers": True}),
     (_state(_person(), row_state="accepted"), _event(),
      {"rules": ("R3",), "end": "done", "answer": lifecycle.Answer(1), "forget_done": "visit-one"}),
     (_state(_person(), row_state="closed"), _event(),
@@ -143,12 +143,13 @@ async def test_session_end_never_settles_and_agent_close_is_refused(plan, monkey
         assert THREAD not in owner._sessions
         page.show("visit-two")
         await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",), session="session-two")
-    # Never done: the row closes unfinished, with why, so the agent waiting on it hears it.
-    assert row(db, original["id"])["state"] == "closed"
-    reason = db.execute(
-        "SELECT payload_json FROM plan_node_events WHERE node_id=? AND new_state='closed'", (original["id"],),
-    ).fetchone()["payload_json"]
-    assert lifecycle.SESSION_ENDED_REASON in reason
+    # The person still has the step, and the agent hears that its browser restarted.
+    assert row(db, original["id"])["state"] == "pending"
+    wake = db.execute(
+        "SELECT content FROM messages WHERE thread_id=? AND content LIKE ?",
+        (THREAD, "%browser.person_step_interrupted%"),
+    ).fetchone()
+    assert "The shared browser closed or restarted, without you closing it" in wake["content"]
     assert THREAD not in lifecycle._steps
     assert not any(event.endswith("_settled") for event in plan["events"])
     assert not browser_control.password_page(THREAD)
@@ -323,7 +324,7 @@ _SNAPSHOT_JSON = '{"success": true, "data": {"snapshot": "- textbox [ref=e2]: Ty
 
 def test_a_snapshot_with_a_filled_field_showing_keeps_only_hidden_values():
     from host_access.browser_cli import CommandResult, render_model_result
-    from host_access.browser_session_commands import hidden_snapshot
+    from host_access.browser_field_values import hidden_snapshot
 
     hidden = hidden_snapshot(CommandResult(0, _SNAPSHOT_JSON, "warning on stderr: Typed1"))
     assert render_model_result(hidden, redactions={}) == "- textbox [ref=e2]: [value hidden]\n- button \"Go\" [ref=e3]"

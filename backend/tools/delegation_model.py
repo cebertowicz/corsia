@@ -1,6 +1,7 @@
 """Agent model-selection control using the canonical FIFO switch owner."""
 from __future__ import annotations
 
+import json
 from functools import partial
 from typing import Any
 
@@ -32,7 +33,7 @@ class DelegateSetModelTool(Tool):
         return _tool_schema({
             "thread_id": {"type": "string", "description": "Target thread id"},
             "model": {"type": "string", "description": "Explicit dispatchable target model"},
-            "account_id": {"type": ["string", "null"], "description": "Optional permitted vendor account; changing an existing binding requires the idle account control."},
+            "account_id": {"type": ["string", "null"], "description": "Optional permitted vendor account. An idle thread moves to it; a thread with a running turn is refused."},
             "reason": {"type": ["string", "null"], "description": "Audit reason"},
             "checkpoint_model": {
                 "type": ["string", "null"], "enum": ["target", None],
@@ -76,6 +77,8 @@ class DelegateSetModelTool(Tool):
             return f"Error: model switch conflict: {exc}"
         except (LocalityRefused, ModelSwitchPreparationError) as exc:
             return f"Error: model switch rejected: {exc}"
-        if not isinstance(result, ModelSwitchOutcome):
-            return delegation._delegate_pending_switch(thread_id, new_model, checkpoint_override, result)
-        return delegation._delegate_committed_switch(thread_id, result)
+        response = (delegation._delegate_committed_switch(thread_id, result) if isinstance(result, ModelSwitchOutcome)
+                    else delegation._delegate_pending_switch(thread_id, new_model, checkpoint_override, result))
+        account_id = kwargs.get("account_id")
+        # The reply names the account the caller chose; ``changed`` alone only says whether the model moved.
+        return response if account_id is None else delegation._json({**json.loads(response), "account_id": account_id})

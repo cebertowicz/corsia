@@ -181,7 +181,7 @@ def check_adoption_preflight(state_root: Path, variables: list[str]) -> None:
     if missing:
         raise AdoptionRefused(
             "These provider keys aren’t stored in CORSIA yet: "
-            f"{', '.join(missing)}. Add them in CORSIA › Settings › Keys, then choose Retry."
+            f"{', '.join(missing)}. Add them in CORSIA › Settings › Credentials, then choose Retry."
         )
     if restart_in_flight(state_root):
         raise AdoptionRestarting(

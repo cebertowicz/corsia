@@ -1,4 +1,4 @@
-"""A pane opened first cannot receive a frame before grant recovery."""
+"""A pane opened first cannot receive a frame before timed-grant recovery."""
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +9,7 @@ from tests.test_browser_saved_signin import chrome154  # noqa: F401
 
 
 @pytest.mark.asyncio
-async def test_pane_first_recovers_standing_site_before_frame(synthetic_browser, chrome154, monkeypatch):
+async def test_pane_first_recovers_timed_site_before_frame(synthetic_browser, chrome154, monkeypatch):
     fake = synthetic_browser
     profile = str(browser_launch.profile_dir("a"))
     browser_grant_records.arm(profile, "https://example.com")

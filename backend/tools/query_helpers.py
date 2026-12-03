@@ -51,6 +51,21 @@ def _sender_expression() -> str:
     )
 
 
+def _history_filters(db, reader, fence, thread_id, sender):
+    """The same visibility and selection rules for matching and content reads."""
+    visible, identity = hidden_clause(reader, "t")
+    open_to_caller, fence_params = (fence or HistoryFence.for_reader(reader, db=db)).visible_clause("t", "m.seq")
+    filters = f" AND m.delivery_state = 'delivered' AND {visible} AND {open_to_caller} AND {not_replaced_sql('m.id')}"
+    params = [*identity, *fence_params]
+    if thread_id:
+        filters += " AND m.thread_id = ?"
+        params.append(thread_id)
+    if sender:
+        filters += f" AND ({_sender_expression()}) = ?"
+        params.append(sender)
+    return filters, params
+
+
 def search_messages_fts(
     db,
     query: str,
@@ -59,6 +74,7 @@ def search_messages_fts(
     limit: int = 20,
     reader: Reader = Reader.agent(),
     fence: HistoryFence | None = None,
+    *, identities_only: bool = False,
 ) -> list:
     """Search delivered messages by text and durable sender class.
 
@@ -73,23 +89,15 @@ def search_messages_fts(
     """
     sender_expression = _sender_expression()
     fts_query = fts5_escape(query)
-    visible, identity = hidden_clause(reader, "t")
-    open_to_caller, fence_params = (fence or HistoryFence.for_reader(reader, db=db)).visible_clause("t", "m.seq")
-    filters = f" AND m.delivery_state = 'delivered' AND {visible} AND {open_to_caller} AND {not_replaced_sql('m.id')}"
-    params: list = [fts_query, fts_query, *identity, *fence_params]
-
-    if thread_id:
-        filters += " AND m.thread_id = ?"
-        params.append(thread_id)
-    if sender:
-        filters += f" AND ({sender_expression}) = ?"
-        params.append(sender)
-    params.append(limit)
+    filters, filter_params = _history_filters(db, reader, fence, thread_id, sender)
+    params = [fts_query, fts_query, *filter_params, limit]
+    fields = ("m.rowid, m.id, m.content, m.role" if identities_only else
+              "m.id, m.thread_id, m.role, m.content, m.metadata, m.created_at, t.title, "
+              f"{sender_expression} AS sender")
 
     try:
         sql = (
-            "SELECT m.id, m.thread_id, m.role, m.content, m.metadata, m.created_at, t.title, "
-            f"{sender_expression} AS sender, coalesce(h.message_score, h.score) as bm25_score "
+            f"SELECT {fields}, coalesce(h.message_score, h.score) as bm25_score "
             "FROM (SELECT r, min(src) AS src, min(score) AS score, "
             "min(CASE WHEN src = 0 THEN score END) AS message_score FROM ("
             "SELECT rowid AS r, 0 AS src, bm25(messages_fts) AS score FROM messages_fts "
@@ -105,24 +113,55 @@ def search_messages_fts(
         )
         return db.execute(sql, params).fetchall()
     except Exception:
-        like_params: list = [f"%{query}%", f"%{query}%", *identity, *fence_params]
-        like_filters = f" AND m.delivery_state = 'delivered' AND {visible} AND {open_to_caller} AND {not_replaced_sql('m.id')}"
-        if thread_id:
-            like_filters += " AND m.thread_id = ?"
-            like_params.append(thread_id)
-        if sender:
-            like_filters += f" AND ({sender_expression}) = ?"
-            like_params.append(sender)
-        like_params.append(limit)
+        like_params = [f"%{query}%", f"%{query}%", *filter_params, limit]
         sql = (
-            "SELECT m.id, m.thread_id, m.role, m.content, m.metadata, m.created_at, t.title, "
-            f"{sender_expression} AS sender, NULL as bm25_score "
+            f"SELECT {fields}, NULL as bm25_score "
             "FROM messages m "
             "JOIN threads t ON t.id = m.thread_id "
-            f"WHERE (m.content LIKE ? OR (m.role = 'user' AND {comment_words_like_sql('m')})){like_filters} "
+            f"WHERE (m.content LIKE ? OR (m.role = 'user' AND {comment_words_like_sql('m')})){filters} "
             "ORDER BY m.created_at DESC LIMIT ?"
         )
         return db.execute(sql, like_params).fetchall()
+
+
+def history_match_digest(message_id: str, content: str | None, role: str | None) -> str:
+    """Identify the message and its search basis in a bounded worker frame."""
+    from hashlib import blake2b
+
+    digest = blake2b(digest_size=16)
+    for value in (message_id, content, role):
+        if value is None:
+            digest.update(b"\xff")
+        else:
+            encoded = value.encode("utf-8")
+            digest.update(b"\x00" + len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+    return digest.hexdigest()
+
+
+def hydrate_history_matches(db, matches, reader, thread_id=None, sender=None, fence=None):
+    """Return still-visible matching identities in their original ranked order."""
+    if not matches:
+        return []
+    filters, params = _history_filters(db, reader, fence, thread_id, sender)
+    import json
+
+    rowids = [match[0] for match in matches]
+    rows = db.execute(
+        "SELECT m.rowid AS search_rowid, m.id, m.thread_id, m.role, m.content, "
+        "m.metadata, m.created_at, t.title, "
+        f"{_sender_expression()} AS sender FROM messages m "
+        "JOIN threads t ON t.id = m.thread_id "
+        f"WHERE m.rowid IN (SELECT value FROM json_each(?)){filters}",
+        [json.dumps(rowids), *params],
+    ).fetchall()
+    by_rowid = {row["search_rowid"]: row for row in rows}
+    result = []
+    for rowid, digest, score in matches:
+        row = by_rowid.get(rowid)
+        if row is not None and history_match_digest(row["id"], row["content"], row["role"]) == digest:
+            result.append({**dict(row), "bm25_score": score})
+    return result
 
 
 def get_thread_message_count(db, thread_id: str) -> int:

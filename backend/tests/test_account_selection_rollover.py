@@ -214,6 +214,18 @@ def _limit(db, account):
                          receipt=_ready(db, account), db=db)
 
 
+def _verify_every_login(db):
+    """Every signed-in login has a passing check, so a sweep list shows only what the test sets up."""
+    from connections.account_evidence import mark_check
+    from connections.vendor_accounts import list_accounts
+
+    for account in list_accounts(db=db):
+        receipt = capture_receipt(account['provider'], account_id=account['id'], db=db)
+        if receipt is not None:
+            assert mark_check(account['id'], receipt, ok=True, db=db)
+    db.commit()
+
+
 @pytest.fixture
 def client(accounts):
     from api.vendor_accounts import router
@@ -338,9 +350,10 @@ def test_default_claim_requires_its_own_discovery(accounts):  # noqa: F811
 
 
 def test_signed_out_default_refuses_a_claim(accounts):  # noqa: F811
-    from connections.account_policy import AccountAdmissionError, require_claim
+    from connections.account_policy import AccountAdmissionError, require_claim, select_account
 
     db, default, _, _ = accounts
+    select_account('destination', 'codex', account_id=default['id'], db=db)
     set_account_state(default["id"], "signed_out", expected_revision=default["revision"], db=db)
     with pytest.raises(AccountAdmissionError) as refused:
         require_claim("codex", thread_id="destination", model="codex/test", db=db)
@@ -888,7 +901,7 @@ def test_projectless_thread_admission_is_unchanged(accounts):
     db, legacy, second, third = accounts
     _known_default(db, legacy)
     _name_project(db, "destination", None)
-    assert select_account("destination", "codex", db=db) == legacy["id"]
+    assert select_account("destination", "codex", account_id=legacy['id'], db=db) == legacy["id"]
     _accept_at_fixed_time(db, "first")
 
     assert require_claim("codex", thread_id="destination", model="codex/test", db=db) == legacy["id"]
@@ -979,6 +992,7 @@ async def test_every_limited_account_is_rechecked_on_its_own_login(accounts, mon
     db, default, limited, ready = accounts
     _limit(db, limited)
     _ready(db, ready)
+    _verify_every_login(db)
     scheduled = []
     monkeypatch.setattr(checks, '_schedule', lambda provider, account_id: scheduled.append((provider, account_id)))
 
@@ -1010,6 +1024,7 @@ async def test_expired_catalog_windows_schedule_their_own_claude_and_codex_reads
     harness_usage.record_rate_limits_read({"ordinaryUsageAllowed": True, "rateLimits": {
         "limitId": "codex", "primary": {"usedPercent": 42, "resetsAt": int(expired.timestamp()), "windowDurationMins": 300},
     }}, provider="codex", receipt=capture_receipt("codex", account_id=codex["id"], db=db), db=db)
+    _verify_every_login(db)
     scheduled = []
     monkeypatch.setattr(checks, "_schedule", lambda provider, account_id: scheduled.append((provider, account_id)))
 

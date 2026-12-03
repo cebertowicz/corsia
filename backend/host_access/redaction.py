@@ -9,6 +9,9 @@ import re
 from typing import Any, Mapping, Sequence
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from host_access.command_items import SUBSTITUTION_RE as _ITEM_SUBSTITUTION_RE
+from host_access.command_substitutions import CommandRedactionError
+from host_access.command_substitutions import validate_credential_expansions
 from host_access.credential_text import has_literal_key_value, redact_url_text
 from host_access.heredoc_redaction import redact_split_command, redacted_body
 from host_access.heredoc_redaction import verbatim_heredocs
@@ -76,16 +79,6 @@ _CREDENTIAL_CONTEXT_RE = re.compile(
 _INDIRECT_VALUE_RE = re.compile(
     r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})"
 )
-_SIMPLE_PARAMETER_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-_KEYCHAIN_SUBSTITUTION_RE = re.compile(
-    r"\$\(\s*(?:/usr/bin/)?security\s+"
-    r"find-(?:generic|internet)-password\b"
-    r"[^();&|`<>\r\n]*\)",
-)
-
-
-class CommandRedactionError(ValueError):
-    """A command cannot be represented safely for independent review."""
 
 
 def _is_sensitive_key(value: str) -> bool:
@@ -103,11 +96,16 @@ def _is_indirect(value: str) -> bool:
         # The raw command validator admits this prefix only when the complete
         # substitution is one bounded macOS Keychain read.
         return True
-    return _INDIRECT_VALUE_RE.fullmatch(normalized) is not None
+    return _is_item(normalized) or _INDIRECT_VALUE_RE.fullmatch(normalized) is not None
+
+
+def _is_item(value: str) -> bool:
+    """A saved item's substitution: it names the item and holds no value."""
+    return _ITEM_SUBSTITUTION_RE.fullmatch(value.strip()) is not None
 
 
 def _secret_replacement(value: str) -> tuple[str, int, int]:
-    if value == REDACTED:
+    if value == REDACTED or _is_item(value):
         return value, 0, 0
     return REDACTED, 1, 0 if _is_indirect(value) else 1
 
@@ -336,35 +334,6 @@ def _password_style_executable(value: str | None) -> bool:
         }
         or _SENSITIVE_EXECUTABLE_RE.search(name) is not None
     )
-
-
-def _validate_credential_expansions(
-    command: str,
-    *,
-    has_credential_value: bool,
-) -> None:
-    """Fail closed when shlex cannot safely preserve credential provenance."""
-    if not has_credential_value:
-        return
-    if "$'" in command or '$"' in command or "`" in command:
-        raise CommandRedactionError(
-            "credential expansion cannot be safely represented"
-        )
-
-    without_simple_parameters = _SIMPLE_PARAMETER_RE.sub(
-        "",
-        command,
-    )
-    if "${" in without_simple_parameters:
-        raise CommandRedactionError(
-            "credential parameter expansion cannot be safely represented"
-        )
-
-    without_keychain = _KEYCHAIN_SUBSTITUTION_RE.sub("", command)
-    if "$(" in without_keychain:
-        raise CommandRedactionError(
-            "credential command substitution cannot be safely represented"
-        )
 
 
 def _redact_userinfo_flag(
@@ -610,7 +579,7 @@ def redact_shell_command(command: str) -> ShellCommandRedaction:
         split = redact_split_command(command, _redact_shell_tokens, REDACTED)
         if split is None:
             raise CommandRedactionError("command text is unparseable") from exc
-        _validate_credential_expansions(
+        validate_credential_expansions(
             command,
             has_credential_value=bool(split.redactions or split.literal_credentials),
         )
@@ -620,7 +589,7 @@ def redact_shell_command(command: str) -> ShellCommandRedaction:
     redacted = _redact_shell_tokens(
         tokens, plain_word_indices(command, tokens)
     )
-    _validate_credential_expansions(
+    validate_credential_expansions(
         command,
         has_credential_value=bool(redacted.redactions),
     )

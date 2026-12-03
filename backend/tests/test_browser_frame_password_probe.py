@@ -39,7 +39,7 @@ class FramedPage:
         self._session_parents = {}
         self.calls = []
 
-    def __call__(self, _endpoint):
+    def __call__(self, _endpoint, **_options):
         return self
 
     async def __aenter__(self):
@@ -202,8 +202,8 @@ def test_node_keys_round_trip_and_reject_ids_out_of_range():
 async def test_a_read_that_lands_on_a_guarded_fields_frame_element_is_refused(monkeypatch):
     """The hit test can only reach a cross-origin field through its frame element in the page, so that is refused."""
     field = key((10, "outer"), 5)
-    shown = PasswordProbe("visit", "shop.example", frozenset({field}), present_nodes=frozenset({field}))
-    hidden = PasswordProbe("visit", "shop.example", frozenset(), present_nodes=frozenset({field}))
+    shown = PasswordProbe("visit", "shop.example", frozenset({field}), present_nodes=frozenset({field}), shown_nodes=frozenset({field}))
+    hidden = PasswordProbe("visit", "shop.example", frozenset(), present_nodes=frozenset({field}), shown_nodes=frozenset())
     responses = iter((shown,))
 
     async def probe(_known):

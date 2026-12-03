@@ -3,12 +3,13 @@
 	import HostAccessBlockedLine from './HostAccessBlockedLine.svelte';
 	import HostAccessDrawerHead from './HostAccessDrawerHead.svelte';
 	import {
-		approvalReady, casReady, duration, fillDurations, fillStartingChoice, owner, UNTIL_TURNED_OFF_LABEL,
+		approvalReady, casReady, duration, fillDurations, fillStartingChoice, owner, titleBreaks, UNTIL_TURNED_OFF_LABEL,
 	} from '$lib/hostAccess/leaseFormat';
 	import type { FillChoice, HostAccessFill } from '$lib/api/hostAccess';
 
 	/**
-	 * A pending request to fill a saved login: which agent, which site and username, and for how long.
+	 * A pending request to fill a saved login or a saved item: which agent, which site, which username (a login)
+	 * or item (by its label), and for how long. Only the head label, the first line and that row differ.
 	 * HostAccessPendingRequestDrawer renders it and owns the shared sheet layout (.pending-drawer,
 	 * .decision-*); like the script sheet it draws the §0.1 roles: sentence-case section labels, status
 	 * as coloured text, no boxes. The duration is the person's pick, never the agent's: the agent's asked-for
@@ -19,26 +20,22 @@
 	 */
 	let {
 		request,
-		stale,
 		deciding,
 		rejectDisabled,
 		approveDisabled,
 		notice = null,
 		onApprove,
 		onReject,
-		onRetry,
 		onClose,
 	}: {
 		request: HostAccessFill;
-		stale: boolean;
 		deciding: boolean;
 		rejectDisabled: boolean;
 		approveDisabled: boolean;
 		notice?: string | null;
 		onApprove: (event: MouseEvent, durationSeconds?: FillChoice) => void;
 		onReject: (event: MouseEvent) => void;
-		onRetry: () => void;
-		onClose: () => void;
+		onClose?: () => void;
 	} = $props();
 
 	const ready = $derived(approvalReady(request));
@@ -58,12 +55,20 @@
 	}
 </script>
 
+{#snippet value(shown: string | null)}
+	<p class="value">{#each titleBreaks(shown ?? '') as part, at (at)}{#if at}<wbr />{/if}{part}{/each}</p>
+{/snippet}
+
 <div class="pending-drawer">
-	<HostAccessDrawerHead label="Sign in with a saved login" title={owner(request)} status={stale ? 'Couldn’t check' : 'Needs approval'} {stale} {onClose} />
+	<HostAccessDrawerHead label={request.fill_kind === 'item' ? 'Use a saved item' : 'Sign in with a saved login'} title={owner(request)} status="Needs approval" {onClose} />
 	<div class="decision-body fill-body">
-		<p class="explainer">CORSIA types the password into this site for the agent. The agent never sees it.</p>
-		<section><span class="section-label">Site</span><p>{request.site}</p></section>
-		<section><span class="section-label">Username</span><p>{request.username}</p></section>
+		<p class="explainer">{request.fill_kind === 'item' ? 'CORSIA fills it in on this site for the agent. The agent never sees it.' : 'CORSIA fills in the password on this site for the agent. The agent never sees it.'}</p>
+		<section><span class="section-label">Site</span>{@render value(request.site)}</section>
+		{#if request.fill_kind === 'item'}
+			<section><span class="section-label">Saved item</span>{@render value(request.item_label)}</section>
+		{:else}
+			<section><span class="section-label">Username</span>{@render value(request.username)}</section>
+		{/if}
 		{#if options.length}
 			<section>
 				<!-- The sheet's own section label, like Site and Username; Field keeps the select's accessible name. -->
@@ -81,7 +86,7 @@
 		{/if}
 	</div>
 	<footer class="decision-actions">
-		<HostAccessBlockedLine {stale} incomplete={!ready} kind="fill" rejectable={casReady(request)} {notice} {onRetry} />
+		<HostAccessBlockedLine incomplete={!ready} kind="fill" rejectable={casReady(request)} {notice} />
 		<div class="decision-buttons">
 			<span class="decision-spacer"></span>
 			<Button variant="secondary" loading={deciding} disabled={rejectDisabled} onclick={onReject}>Reject</Button>
@@ -101,5 +106,8 @@
 	/* The last control clears the sticky footer by the same step at every width. */
 	.fill-body { padding-bottom: var(--space-4); }
 	.explainer { margin: 0; }
+	/* A long site, username or item breaks only before a dot or after the at-sign (titleBreaks); the sheet's anywhere
+	   stays on its other text, and break-word here is only the fallback for a run with no such place. */
+	.fill-body p.value { overflow-wrap: break-word; }
 	.duration { margin-top: var(--space-2); }
 </style>

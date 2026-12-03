@@ -37,8 +37,6 @@ from infra.worktree_reaper_salvage import SalvageError
 if TYPE_CHECKING:
     import subprocess
 
-    from infra.worktree_reaper import RunBudget
-
 QUARANTINE_DIR = "corsia-reaping"
 # Suffix of the record beside a quarantine entry that says nothing in it is owed to
 # anyone. Only the removal path writes it, once the entry is in the quarantine and
@@ -95,9 +93,18 @@ def delete_quarantined(repo: Path, path: Path) -> bool:
     root = quarantine_root(repo)
     if path.parent != root or path.is_symlink():
         raise ValueError(f"{path} is not a quarantine entry")
-    _grant_owner_access(path)
     try:
         shutil.rmtree(path)
+    except PermissionError:
+        # Only a read-only directory stops an unlink, and it is met where it
+        # happens: granting rwx to every directory first would mean a second full
+        # traversal of a tree that is being deleted anyway. The walk now covers
+        # only what the failed unlink left behind.
+        _grant_owner_access(path)
+        try:
+            shutil.rmtree(path)
+        except OSError:
+            return False
     except OSError:
         return False
     return not os.path.lexists(path)
@@ -187,7 +194,7 @@ def _finish(repo: Path, entry: Path) -> bool:
     return True
 
 
-def sweep_quarantine(repo: Path, budget: RunBudget) -> int:
+def sweep_quarantine(repo: Path) -> int:
     """Finish the entries a removal recorded and left; return how many went.
 
     An entry with a copied-out record is finished (``_finish``). An entry without
@@ -195,8 +202,7 @@ def sweep_quarantine(repo: Path, budget: RunBudget) -> int:
     person acts. A record whose entry is gone is deleted, unless Git still
     registers that entry: then it is finished. Each finish changes Git's worktree
     registry, so it runs under the repository lock, and the sweep stops when
-    another Git mutator holds it. ``budget`` is checked before each entry, and
-    each finished entry counts as one removal.
+    another Git mutator holds it.
     """
     root = quarantine_root(repo)
     if not root.is_dir() or root.is_symlink():
@@ -216,8 +222,6 @@ def sweep_quarantine(repo: Path, budget: RunBudget) -> int:
                 continue
         elif not is_copied_out(entry):
             continue
-        if budget.exhausted():
-            break
         try:
             with repo_lock(repo):
                 done = _finish(repo, entry)
@@ -228,7 +232,6 @@ def sweep_quarantine(repo: Path, budget: RunBudget) -> int:
             done = False
         if done:
             finished += 1
-            budget.removals_left -= 1
     return finished
 
 

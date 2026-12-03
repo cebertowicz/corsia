@@ -77,6 +77,20 @@ class TestNativeSource:
         assert arts[0]["description"] == "a doc"
         assert json.loads(arts[0]["metadata"])["zone"] == "workspace"
 
+    async def test_write_file_receipt_with_the_left_out_note_still_registers_the_written_path(self):
+        from tools.file_write_receipt import BANNER_DROPPED_NOTE
+
+        db = get_db()
+        sid = _mk_session(db)
+        p = _workspace() / "notes" / f"{uuid.uuid4().hex[:6]}.md"
+        # The requested path is relative, so only the path read from the receipt can place the file.
+        await _native_call(_handler(sid), "write_file",
+                           {"path": f"notes/{p.name}", "content": "x", "description": "a doc"},
+                           f"Successfully wrote 1 bytes to {p}\n\n{BANNER_DROPPED_NOTE}")
+        arts = _artifacts(db, sid)
+        assert len(arts) == 1
+        assert Path(arts[0]["path"]) == p
+
     async def test_write_file_through_tool_call_registers_like_a_direct_call(self):
         from tools.tool_surface import dispatch_metadata
 

@@ -20,7 +20,7 @@ Every known limit of CORSIA's security, with what it means for you and what to d
 | Limit | What it means | What to do |
 |---|---|---|
 | Stored keys aren't encrypted ([Secrets](secrets.md)) | The key store is a file only your user can read, and no agent command can open it directly, but any other program running as you can read it | Use disk encryption; don't run untrusted programs as the same user |
-| Masking misses values with no recognizable name or shape, placeholder words, some one-word values, and transformed output ([Secrets](secrets.md#masking-what-a-model-sees)) | Some credentials in workspace files can reach the model provider | Keep keys in **Settings → Keys**, not in workspace files |
+| Masking misses values with no recognizable name or shape, placeholder words, some one-word values, and transformed output ([Secrets](secrets.md#masking-what-a-model-sees)) | Some credentials in workspace files can reach the model provider | Keep keys in **Settings → Credentials**, not in workspace files |
 | Masking doesn't stop commands from using a value ([Secrets](secrets.md)) | `source .env && curl …` uses and can send the real key | Same |
 | An isolated worker on Claude Code reads files without masking ([Untrusted content](untrusted-content.md)) | Credentials in the folders it reads reach the model unmasked | Don't point isolated workers at folders holding keys |
 | Your loaded SSH keys and GitHub CLI login are usable from agent shells ([Agent sandbox](agent-sandbox.md)) | Without an agents' GitHub account, agents can `git push` and call GitHub as you. With one, GitHub pushes and `gh` run as that account, but a command that sets its own SSH command can still use your key | Remove keys from your SSH agent, or set up a separate agents' GitHub account. Agent shells can read that account's token, so give it access only to the repositories agents need |
@@ -57,7 +57,7 @@ Every known limit of CORSIA's security, with what it means for you and what to d
 | The Python lock pins versions, not hashes ([Supply chain](supply-chain.md)) | A replaced package file on the index wouldn't be caught | — |
 | Source-install updates check no signatures ([Supply chain](supply-chain.md#updates)) | Whoever can push to the branch you track decides what a source install runs next | Leave automatic updates off and update when you choose; read what changed first |
 | Signing the desktop app is a manual step outside the release workflow ([Supply chain](supply-chain.md#the-desktop-app-and-releases)) | The repository doesn't show whether a download was signed and notarized | Check a download with `spctl` before opening it, or build from source |
-| With the skill library on, agents install skills without asking ([Supply chain](supply-chain.md#shared-skills-and-setups)) | A library skill can instruct an agent to do anything that agent can already do | Leave community improvements off if you don't want that |
+| Agents install library skills without asking ([Supply chain](supply-chain.md#shared-skills-and-setups)) | A library skill can instruct an agent to do anything that agent can already do | Leave community improvements off to limit agents to the items CORSIA wrote; no setting turns those off |
 | Vulnerability checks are manual ([Supply chain](supply-chain.md)) | Known-vulnerable dependencies aren't flagged automatically | Run `scripts/security-audit.sh` |
 
 ## Audit

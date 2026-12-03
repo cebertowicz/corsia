@@ -43,6 +43,8 @@ REFUSED = {
     "no_field": ("The saved login for {site} wasn't filled: this page doesn't show exactly one password field. If it "
                  "asks for the username first, enter {username}, go on to the password page and try again."),
     "http_frame": "The saved login wasn't filled: the password field isn't on a secure (https) page.",
+    "hidden_frame": ("The saved login for {site} wasn't filled: its sign-in form is in a part of the page that isn't "
+                     "showing. Ask the person to open the sign-in so it shows on the page, then try again."),
     "frame_origin": "The saved login for {site} wasn't filled: the password field belongs to another site.",
     "form_action": "The saved login for {site} wasn't filled: the sign-in form sends to another site.",
     "insecure_action": "The saved login for {site} wasn't filled: the sign-in form doesn't send securely (https).",
@@ -175,15 +177,20 @@ async def _fill(thread_id: str, login: saved_logins.SavedLogin, runtime: Any, co
         browser = await browser_cdp.browser_endpoint(command, page.PAGE_CHECK_FAILED)
     async with browser_cdp.CdpClient(endpoint) as cdp:
         async with asyncio.timeout_at(deadline):
-            loader = browser_cdp.loader_id(await cdp.call("Page.getFrameTree"))
-            clean = await _clean(thread_id, session, loader, domain, browser, endpoint)
+            tree = await cdp.call("Page.getFrameTree")
+            loader = browser_cdp.loader_id(tree)
+            clean = await clean_page(thread_id, session, loader, domain, browser, endpoint)
         if not clean:
             return "not_clean"
-        return await _fill_on(cdp, thread_id, login, session, endpoint, loader, domain, deadline)
+        # A sign-in in a frame can land the tab on the page that embedded it: its site is a sign-in's own too.
+        page_site = registrable_domain(browser_cdp.main_host(tree))
+        return await _fill_on(cdp, thread_id, login, session, endpoint, loader, domain, deadline, page_site)
 
 
-async def _clean(thread_id: str, session: str | None, loader: str, domain: str, browser: str, endpoint: str) -> bool:
-    """No agent change in the session, no agent script in this document or on the saved site, no linked window."""
+async def clean_page(thread_id: str, session: str | None, loader: str, domain: str, browser: str,
+                     endpoint: str) -> bool:
+    """No agent change in the session, no agent script in this document or on the saved site, no linked window.
+    The saved-item fill (browser_item_fill) runs this same check."""
     if (browser_fill_marks.session_marked(thread_id, session) or browser_fill_marks.scripted(thread_id, loader)
             or browser_fill_marks.site_marked(thread_id, session, domain)):
         return False
@@ -192,8 +199,10 @@ async def _clean(thread_id: str, session: str | None, loader: str, domain: str, 
 
 
 async def _fill_on(cdp: browser_cdp.CdpClient, thread_id: str, login: saved_logins.SavedLogin, session: str | None,
-                   endpoint: str, loader: str, domain: str, deadline: float) -> str:
-    """Each step up to the submit ends by `deadline`; a timeout counts as the failure of the step it stopped."""
+                   endpoint: str, loader: str, domain: str, deadline: float, page_site: str = "") -> str:
+    """Each step up to the submit ends by `deadline`; a timeout counts as the failure of the step it stopped.
+
+    `page_site` is the page's registrable domain at the fill: a sign-in may land there as well as on `domain`."""
     async with asyncio.timeout_at(deadline):
         form = await page.find_form(cdp, saved_logins.normalized_site(login.site), saved_logins.normalized_site)
         if isinstance(form, str):
@@ -221,7 +230,7 @@ async def _fill_on(cdp: browser_cdp.CdpClient, thread_id: str, login: saved_logi
                     sent = await page.submit(cdp, form)
                 if sent in {"enter", "clicked"}:
                     status = "unknown"
-                    status = await _settled(endpoint, domain, requests)
+                    status = await _settled(endpoint, domain, requests, frozenset({page_site} - {""}))
                 else:
                     status = "unsubmitted"
             return status
@@ -271,11 +280,15 @@ def _saved_value(thread_id: str, login_id: str) -> str | None:
         db.close()
 
 
-async def _settled(endpoint: str, site_domain: str, requests: page.Requests) -> str:
+async def _settled(endpoint: str, site_domain: str, requests: page.Requests,
+                   sites: frozenset[str] = frozenset()) -> str:
     """Wait for the page to settle as the password step does: 'signed_in', 'rejected', or 'unknown'.
 
+    The page must settle on the saved site's registrable domain or another of `sites` (the page that embedded a
+    sign-in frame); anywhere else the result is 'unknown'.
+
     It re-probes REPROBE_AFTER_INPUT after the submit and after each change, and settles once the page's
-    document, host and visible password field have held for REPROBE_EVERY with no sign-in request started
+    document, host and shown password field have held for REPROBE_EVERY with no sign-in request started
     since the submit still open. One still open at SETTLE_LIMIT, however slow, leaves the result 'unknown':
     a slow server is never read as a rejected password. Each probe ends by the same limit, so a page that stops
     answering ends the wait there too.
@@ -291,15 +304,15 @@ async def _settled(endpoint: str, site_domain: str, requests: page.Requests) -> 
         except Exception:  # noqa: BLE001 - a page mid-navigation can't be probed; the next probe decides
             last = None
             continue
-        now, state = clock(), (probe.visit, probe.host, bool(probe.visible_nodes))
+        now, state = clock(), (probe.visit, probe.host, bool(probe.shown_nodes))
         if state != last or requests.open_since_submit():
             last, still_since = state, now
             continue
         if now - still_since < browser_step_lifecycle.REPROBE_EVERY:
             continue
-        if registrable_domain(probe.host) != site_domain:
+        if registrable_domain(probe.host) not in sites | {site_domain}:
             return "unknown"
-        if not probe.visible_nodes:
+        if not probe.shown_nodes:
             return "signed_in"
         if requests.seen:
             return "rejected"

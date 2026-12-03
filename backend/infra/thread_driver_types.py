@@ -39,6 +39,7 @@ class TerminalSettlement:
     # Set only by a process-exit terminal, which has no result event to record
     # it; driven with the settlement by ``turn_core.drive_turn_settlement``.
     turn_end_effects: TurnEndEffects | None = None
+    admission_failure_notice: tuple[tuple[str, ...], bool] = ((), False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +51,8 @@ class StartupRecovery:
     # (thread_id, turn_id) of each Turn recovery ended; those Turns never saw
     # the canonical turn-end hook, so the drive phase records it for them.
     ended_turns: tuple[tuple[str, str], ...] = ()
+    recovered_wake_threads: tuple[str, ...] = ()
+    registered_recovery_turns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -232,10 +232,11 @@ def read_thread_states(thread_ids: list[str], *, actor: PlanActor, db) -> dict:
     states: dict[str, dict] = {}
     plans_by_id = {str(row["id"]): dict(row) for row in rows}
     memo: dict = {}
-    # No folded rows are listed (cap 0): the header counts come from the stored counters.
+    # Header counts come from stored counters; this read does not consume root
+    # progress, which would repeat the batched admission projection below.
     projected = open_rollup.rollup_plans(
         db, [row for row in rows if row["has_open"]], memo,
-        window=open_tree.FoldWindow(since=None, cap=0),
+        window=open_tree.FoldWindow(since=None, cap=0), include_progress=False,
     )
     # The chat list reads the plan header and the ask list only: no costs, no
     # attempt, evidence or transition facts, and none of the envelope's

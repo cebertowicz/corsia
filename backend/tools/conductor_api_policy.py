@@ -21,6 +21,8 @@ OFF_LIMITS_ROWS = (
      "a conductor could answer the person's own decisions"),
     ("B5", ".*", r"^/api/comments/[^/]+/decision$",
      "a conductor could answer the person's own decisions"),
+    ("B5", ".*", r"^/api/artifacts/[^/]+/suggestions/(?:accept-all|history)$",
+     "a conductor could answer the person's own decisions"),
     ("B6", "PUT", r"^/api/(conductor|corsia-agent)$",
      "a conductor could grant or revoke conductor or CORSIA agent authority, including its own"),
     # B7 (corsia-agent-account) and PUT /threads/{id}/vendor-account are open: both

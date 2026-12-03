@@ -40,6 +40,7 @@ DOCUMENTED = {
     "CORSIA_GITHUB_REPO_ACTIVITY_DISABLE": "Disables GitHub repository activity polling when set to 1.",
     "CORSIA_MAIL_POLLER_DISABLE": "Disables mail polling when set to 1.",
     "CORSIA_MODEL_CATALOG_URL": "Sets the URL for a mirror of the public model catalog.",
+    "CORSIA_ONNX_PYTHON": "Selects the Python interpreter for the isolated ONNX classifier process (defaults to the backend interpreter). With the backend interpreter, its effective import paths are passed explicitly to the child. With a different interpreter, the child uses its site-packages and `<interpreter>/../../classifier-packages`; it ignores `PYTHONPATH` and the user site.",
     "CORSIA_OTLP_PORT": "Sets the local port that receives measures from external tools.",
     "CORSIA_PROVIDER_STREAM_CAPTURE_DIR": "Sets the directory for captured provider streams.",
     "CORSIA_PROVIDER_STREAM_CAPTURE_THREADS": "Selects chats whose provider streams are captured.",
@@ -96,6 +97,7 @@ DOCUMENTED = {
     "LITELLM_LOCAL_MODEL_COST_MAP": "Controls the local LiteLLM model cost map.",
     "LOCALAPPDATA": "Provides the Windows local application data directory.",
     "PATH": "Provides executable search paths.",
+    "PYTHONPATH": "Provides Python import paths; helper processes keep it after the backend directory.",
     "SHELL": "Selects the user's shell.",
     "TIKTOKEN_CACHE_DIR": "Selects the tokenization cache directory.",
     "TZ": "Provides the timezone for provider usage limits.",
@@ -107,12 +109,14 @@ INTERNAL = {
     "CORSIA_TOOL_INVOCATION_ID",
     "CORSIA_GITHUB_NOTIFICATIONS_TEST_ENABLE", "CORSIA_GITHUB_REPO_ACTIVITY_TEST_ENABLE",
     "CORSIA_HARBOR_BRIDGE_SOCKET", "CORSIA_MAIL_POLLER_TEST_ENABLE",
-    "CORSIA_SCRIPT_GITHUB_SOCKET", "CORSIA_SCRIPT_TOOL_SOCKET", "CORSIA_SOURCES_SERVICE_TOKEN",
+    "CORSIA_SCRIPT_GITHUB_SOCKET", "CORSIA_SCRIPT_GIVEN_SOCKET", "CORSIA_SCRIPT_SEND_SOCKET",
+    "CORSIA_SCRIPT_TOOL_SOCKET", "CORSIA_SOURCES_SERVICE_TOKEN",
     "CORSIA_BROWSER_INSTANCE_KEY", "CORSIA_CC_TOOL_TOKEN", "CORSIA_CC_TOOL_URL",
     "CORSIA_FORK_ID", "CORSIA_FORK_TOOL_TOKEN",
     "CORSIA_GIT_LOCK_RECOVERY_FAILURE_PREFIX", "CORSIA_INSTALL_FLOW", "CORSIA_INSTALL_LINUX",
     "CORSIA_RESTART_BACKEND_PORT", "CORSIA_RESTART_CALLER_TOKEN", "CORSIA_RESTART_OPERATION_ID",
-    "CORSIA_RESTART_RESULT_FILE", "CORSIA_SERVICE_GENERATION", "CORSIA_TOKEN", "SPIKE_CC_MODEL",
+    "CORSIA_RESTART_RESULT_FILE", "CORSIA_SEARCH_TEST_MARKER", "CORSIA_SERVICE_GENERATION",
+    "CORSIA_TOKEN", "SPIKE_CC_MODEL",
 }
 
 NOT_SETTINGS = {
@@ -120,7 +124,7 @@ NOT_SETTINGS = {
     "CORSIA_REDACTED_VALUE", "CORSIA_TOOL_RESULT_PREVIEW",
 }
 
-STANDARD = {"PATH", "HOME", "SHELL", "TZ", "LANG", "LC_ALL", "APPDATA", "LOCALAPPDATA",
+STANDARD = {"PATH", "PYTHONPATH", "HOME", "SHELL", "TZ", "LANG", "LC_ALL", "APPDATA", "LOCALAPPDATA",
             "XDG_CONFIG_HOME", "GH_CONFIG_DIR", "TIKTOKEN_CACHE_DIR", "CUSTOM_TIKTOKEN_CACHE_DIR"}
 DEVELOPMENT = {"CORSIA_TEST_MODE", "CORSIA_ALLOW_HOME_WORKSPACE_IN_CI", "CI", "GITHUB_ACTIONS"}
 MODEL = {"CLAUDE_BIN", "CODEX_HOME"}

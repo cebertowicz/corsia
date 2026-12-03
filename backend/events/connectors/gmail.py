@@ -93,4 +93,8 @@ MANIFEST = register(ConnectorManifest(
     resolve_relationships=_relationships,
     unrouted_scope=_unrouted_scope,
     fact_comparison={"from_address": CASELESS, "from_domain": DOMAIN},
+    label="Gmail",
+    event_labels={EMAIL_RECEIVED: "an email arrives"},
+    fact_labels={"from": "the sender", "from_address": "the sender’s address", "from_domain": "the sender’s domain",
+                 "to": "the recipient", "label": "the label"},
 ))

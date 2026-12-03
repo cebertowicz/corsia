@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import core.thread_lifecycle as lifecycle
+import core.thread_lifecycle_paths as lifecycle_paths
 import core.thread_lifecycle_trims as lifecycle_trims
 from core.thread_lifecycle import (
     LifecycleConfig,
@@ -67,6 +68,8 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
             pinned INTEGER DEFAULT 0,
             agent_enabled INTEGER DEFAULT 0,
             spawned_by TEXT,
+            confinement TEXT,
+            confined_read_dirs TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             history_epoch INTEGER NOT NULL DEFAULT 0,
@@ -482,6 +485,32 @@ def test_user_archive_is_synchronous_and_sweep_keeps_working(tmp_path):
     assert (root / "working" / "x.txt").read_text() == "tmp"
 
 
+def test_purge_removes_only_empty_worker_start_dirs(tmp_path, monkeypatch):
+    from automation import worker_inputs
+    from infra.thread_confinement import record
+
+    db = _db()
+    _add_session(db, "owner", agent_enabled=1)
+    _add_session(db, "child", state="archived", archived_reason="user",
+                 archived_at=NOW - timedelta(days=181), spawned_by="owner")
+    empty = tmp_path / "workers" / "1"
+    full = tmp_path / "workers" / "2"
+    missing = tmp_path / "workers" / "3"
+    outside = tmp_path / "staging" / "4"
+    for path in (empty, full, outside):
+        path.mkdir(parents=True)
+    (full / "data").write_text("keep")
+    monkeypatch.setattr(worker_inputs, "owner_root", lambda *_: tmp_path)
+    record(db, "child", "untrusted", tuple(map(str, (empty, full, missing, outside))))
+    db.commit()
+
+    report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
+    assert report.purged == ["child"]
+    assert not empty.exists()
+    assert (full / "data").read_text() == "keep"
+    assert outside.is_dir()
+
+
 def test_archived_to_purged_removes_dir_and_history(tmp_path):
     db = _db()
     _add_session(db, "s1", state="archived", archived_reason="dormancy",
@@ -544,8 +573,8 @@ def test_failed_physical_purge_stays_purged_and_same_sweep_finishes_cleanup(tmp_
     )
     db.commit()
     root = _thread_root(tmp_path, "s1")
-    real_rmtree = lifecycle.shutil.rmtree
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", lambda *args, **kwargs: None)
+    real_rmtree = lifecycle_paths.shutil.rmtree
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", lambda *args, **kwargs: None)
 
     first = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
@@ -566,7 +595,7 @@ def test_failed_physical_purge_stays_purged_and_same_sweep_finishes_cleanup(tmp_
         set_user_archive_state(db, "s1", archived=False, now=NOW)
     db.rollback()
 
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", real_rmtree)
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", real_rmtree)
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
     assert report.purged == []  # Cleanup is not a second lifecycle transition.
@@ -592,13 +621,13 @@ def test_one_undeletable_purged_tree_does_not_stop_the_sweep(tmp_path, monkeypat
         )
     db.commit()
     stuck, freed = _thread_root(tmp_path, "s1"), _thread_root(tmp_path, "s2")
-    real_rmtree = lifecycle.shutil.rmtree
+    real_rmtree = lifecycle_paths.shutil.rmtree
 
     def rmtree(path, *args, **kwargs):
         if Path(path) != stuck:
             real_rmtree(path, *args, **kwargs)
 
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", rmtree)
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", rmtree)
 
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
@@ -670,7 +699,7 @@ def test_archive_never_attempts_physical_cleanup(
     def reject_cleanup(*args, **kwargs):
         raise AssertionError("archive must not remove files")
 
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", reject_cleanup)
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", reject_cleanup)
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
     row = db.execute(
@@ -727,7 +756,7 @@ def test_archive_preserves_owned_and_shared_files_and_identities(
     def reject_cleanup(*args, **kwargs):
         raise AssertionError("archive must not remove files")
 
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", reject_cleanup)
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", reject_cleanup)
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
     assert report.archived == ["s1"]
 

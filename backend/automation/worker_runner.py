@@ -362,10 +362,12 @@ async def _end(row: Mapping[str, Any], kept: Mapping[str, Any], outcome: str, re
 async def _settle(item: worker_settle.Settle) -> None:
     """Settle one start and remove its inputs: the one way every start ends."""
     await worker_settle.settle(item)
-    await run_in_db(_remove_inputs, item.owner, item.decision_id, item.staging_path)
+    await run_in_db(_remove_inputs, item.owner, item.decision_id, item.staging_path,
+                    item.facts.get("worker_thread"))
 
 
-def _remove_inputs(owner: str, decision_id: int, staging_path: str | None = None) -> None:
+def _remove_inputs(owner: str, decision_id: int, staging_path: str | None = None,
+                   worker: str | None = None) -> None:
     from infra.database import get_db
     from infra.queries import get_thread
 
@@ -373,5 +375,6 @@ def _remove_inputs(owner: str, decision_id: int, staging_path: str | None = None
     thread = get_thread(owner, db=db)
     if thread is not None:
         root = inputs.owner_root(owner, thread["project_id"], db)
-        inputs.remove_start_dir(root, decision_id)
+        if worker is None or get_thread(worker, db=db) is None:
+            inputs.remove_start_dir(root, decision_id)
         inputs.remove_staging_dir(root, staging_path)

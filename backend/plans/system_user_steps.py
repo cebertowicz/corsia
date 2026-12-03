@@ -23,8 +23,8 @@ refuses on a pause or hold, the person's own pause included, because the
 person has done the step. A step already settled, closed or archived is left
 alone. The row reads ``Marked by CORSIA`` (``plans.closure.settled_reasons``).
 
-Closing is the other system ending, for a step that can no longer finish (its
-browser session ended): the person's Won't do through the same writer, with the
+Closing is the other system ending, for a step that can no longer finish (the
+agent closed its browser session): the person's Won't do through the same writer, with the
 caller's reason, which the agent's wake carries (``plan_wake.notify_closed``).
 The same receipt and already-ended rules apply.
 
@@ -100,6 +100,47 @@ def open_user_step(
         return node.id
 
 
+def reuse_open_user_step(db, thread_id: str, *, provenance: str, title: str, description: str) -> str | None:
+    """Reuse the most recent open step of this provenance and title, attaching current work.
+
+    The row takes the step's current description, so the person reads the
+    instruction the agent raised now, not the one an earlier raise carried.
+    """
+    from plans import admission_attempts, dependencies
+
+    with transaction(db) as connection:
+        plan = service.ensure_plan("thread", thread_id, db=connection)
+        terminal_states = sorted(service._TERMINAL_STATES)
+        placeholders = ",".join("?" for _ in terminal_states)
+        row = connection.execute(
+            f"""SELECT n.id, n.description FROM plan_mutation_receipts r
+               JOIN plan_nodes n ON n.id=json_extract(r.result_json,'$.node_id') AND n.plan_id=r.plan_id
+               WHERE r.plan_id=? AND r.mutation_id>=? AND r.mutation_id<?
+                 AND r.operation=? AND r.actor_id=? AND n.assignee='user' AND n.title=?
+                 AND n.archived_at IS NULL AND n.state NOT IN ({placeholders})
+               ORDER BY n.created_at DESC, n.id DESC LIMIT 1""",
+            (plan.id, _MUTATION_PREFIX, _MUTATION_PREFIX[:-1] + ";", OPERATION,
+             f"{VERIFIER_PREFIX}{provenance}", title, *terminal_states),
+        ).fetchone()
+        if row is None:
+            return None
+        node_id = str(row["id"])
+        if row["description"] != description:
+            service.touch_node(connection, node_id, description=description)
+            service._event(connection, node_id, "user_step_restated", actor_id=None,
+                           provenance=provenance, payload={})
+            _notify_after_commit(connection, plan.id)
+        for selected in admission_attempts.current_for_executor(connection, thread_id):
+            waiting = str(selected["node_id"])
+            exists = connection.execute(
+                "SELECT 1 FROM plan_node_dependencies WHERE node_id=? AND depends_on_node_id=?",
+                (waiting, node_id),
+            ).fetchone()
+            if not exists:
+                dependencies.add_dependency(waiting, node_id, actor_id=None, provenance=provenance, db=connection)
+        return node_id
+
+
 def settle_user_step(db, node_id: str, *, evidence: str, provenance: str) -> bool:
     """Settle the person's step as done; False when it had already ended."""
     return _end(db, node_id, "settle_user_step", "mark_done", {}, provenance, evidence=evidence)
@@ -140,6 +181,19 @@ def _end(
         log.info("%s %s step %s; %d task(s) waited on it", provenance,
                  "settled" if operation == "mark_done" else "closed", node_id, waiting)
         return True
+
+
+def _notify_after_commit(connection, plan_id: str) -> None:
+    """Tell plan readers the step's row changed once this write commits."""
+    from infra.database import TransactionOwnershipError
+    from infra.write_effects import after_commit
+    from plans.notifications import notify_after_commit
+
+    try:
+        after_commit(connection, lambda: notify_after_commit((plan_id,), db=connection))
+    except TransactionOwnershipError:
+        log.warning("plan %s readers not notified of a restated step: the write's transaction is not owned here",
+                    plan_id)
 
 
 def _drive_after_commit(connection, woken: list[str]) -> None:

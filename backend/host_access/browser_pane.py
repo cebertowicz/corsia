@@ -5,9 +5,10 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass
+from functools import partial
 from typing import Awaitable, Callable
 
-from host_access import browser_cdp, browser_cli, browser_clipboard, browser_control, browser_login_capture, browser_pane_state, browser_screencast, browser_text_fields
+from host_access import browser_cdp, browser_cli, browser_clipboard, browser_control, browser_login_capture, browser_pane_state, browser_screencast, browser_step_lifecycle, browser_text_fields
 from host_access.processes import PROCESS_OWNER
 
 __all__ = ["HISTORY_ACTIONS", "PaneAppearance", "before_person_input", "clear_page_endpoint", "clipboard_undo", "clipboard_paste", "clipboard_selection", "go", "is_open", "key_event", "match_pane", "mouse_event", "open_url", "page_info", "password_probe", "screencast", "session_identity", "watch_page_metadata"]
@@ -150,7 +151,25 @@ async def before_person_input(thread_id: str, kind: object, event: dict, connect
         # The capture never stops the person's input; the input's own delivery reports an unreachable page.
         log.info("saved-login capture couldn't find the pane's page")
         return
-    await browser_login_capture.person_submit(thread_id, browser_login_capture.session_key(thread_id, identity), endpoint)
+    await browser_login_capture.person_submit(thread_id, browser_login_capture.session_key(thread_id, identity), endpoint,
+                                              partial(_open_submit_step, thread_id))
+
+
+async def _open_submit_step(thread_id: str) -> None:
+    """With no step held, let a shown password field open its step from a pane probe, as an agent probe would.
+
+    A sign-in the person does alone has no agent command to probe its password page, so its submit does.
+    """
+    if browser_step_lifecycle.has_step(thread_id) or not (sources := browser_pane_state.pane_probes(thread_id)):
+        return
+    source = sources[0]
+    result = await source.probe({})
+    session = source.session() if source.session is not None else None
+    if source.session is not None and session is None:
+        return  # the session ended; its own teardown settles any step
+    # Shielded: a deadline that lands mid-write must not cancel a row the lifecycle hasn't published yet.
+    await asyncio.shield(browser_step_lifecycle.step_event(
+        thread_id, browser_step_lifecycle.Event("probe", result, session=session), observer=source.observer))
 
 
 async def mouse_event(thread_id: str, event: dict, connection_token: str) -> None:

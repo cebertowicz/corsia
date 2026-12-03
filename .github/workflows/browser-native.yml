@@ -41,9 +41,9 @@ jobs:
           node-version: '20'
       - name: Install isolated pinned dependencies
         run: |
-          if ! command -v xwininfo >/dev/null 2>&1; then
+          if ! command -v xwininfo >/dev/null 2>&1 || ! command -v certutil >/dev/null 2>&1; then
             sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends x11-utils
+            sudo apt-get install -y --no-install-recommends x11-utils libnss3-tools
           fi
           python -m venv .venv
           .venv/bin/python -m pip install -r backend/requirements.lock
@@ -74,14 +74,55 @@ jobs:
             backend/tests/test_browser_frame_password_real.py \
             -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/frame-guard.log"
           # A skip would pass silently; both frame shapes, the phone-typing check, both touch-field checks and the
-          # saved-login page-address check must run.
-          grep -q " 6 passed" "$RUNNER_TEMP/frame-guard.log"
+          # long-list check, the past-the-cap refusal and the saved-login page-address check must run.
+          grep -q " 8 passed" "$RUNNER_TEMP/frame-guard.log"
+          CORSIA_TEST_CHROME="$CORSIA_NATIVE_CHROME_BINARY" .venv/bin/python -m pytest -c backend/pytest.ini \
+            backend/tests/test_browser_login_frames_real.py \
+            -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/login-frames.log"
+          # Saved logins whose form is in a cross-site or same-site frame: save, offer, fill, refusals, list, request.
+          grep -q " 18 passed" "$RUNNER_TEMP/login-frames.log"
+          CORSIA_TEST_CHROME="$CORSIA_NATIVE_CHROME_BINARY" .venv/bin/python -m pytest -c backend/pytest.ini \
+            backend/tests/test_browser_shown_real.py backend/tests/test_browser_login_clipped_real.py \
+            -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/login-clipped.log"
+          # A password field clipped by an ancestor is not shown: the shown test on real layout, and a sign-in whose
+          # field is laid out but clipped until Continue, offered when the person signs in alone or after an agent's
+          # snapshot, then filled only once shown; a frame sign-in with no form submit button is sent with Enter only while the
+          # top page's focus is on that frame, and a refused saved password marks the login out of date. The
+          # person-submit page check's cost goes to the step summary.
+          grep -q " 8 passed" "$RUNNER_TEMP/login-clipped.log"
           mkdir -p "$RUNNER_TEMP/browser-bin"
           ln -sf "$CORSIA_NATIVE_BROWSER_BINARY" "$RUNNER_TEMP/browser-bin/agent-browser"
           PATH="$RUNNER_TEMP/browser-bin:$PATH" CORSIA_BROWSER_E2E=1 env -u CI .venv/bin/python -m pytest -c backend/pytest.ini \
             backend/tests/test_browser_login_capture_e2e.py \
             -m integration -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/login-capture.log"
           grep -q " 6 passed" "$RUNNER_TEMP/login-capture.log"
+      - name: Verify the cross-site saved-login journey
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/login-journey-logs"
+          # Measured 8s on run 46756869276 (Ubuntu 24.04 runner); bound = 180s (22.5x).
+          # This aggregate cap preempts up to 34 * 20s bounded calls (680s), including cleanup.
+          # It permits the 60s faulthandler to fire and is 180/900 of the 15-minute job ceiling.
+          PATH="$RUNNER_TEMP/browser-bin:$PATH" CORSIA_BROWSER_E2E=1 \
+            CORSIA_JOURNEY_EVIDENCE_DIR="$RUNNER_TEMP/login-journey-evidence" \
+            CORSIA_JOURNEY_LOG_DIR="$RUNNER_TEMP/login-journey-logs" env -u CI \
+            timeout --kill-after=10s 180s .venv/bin/python -m pytest -c backend/pytest.ini \
+            backend/tests/test_browser_saved_login_journey_e2e.py -m integration \
+            -vv --tb=short --show-capture=no -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/login-journey-logs/run.log"
+          # The integration journey must run once; a skip is not a pass.
+          grep -q " 1 passed" "$RUNNER_TEMP/login-journey-logs/run.log"
+      - name: Upload saved-login journey evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: saved-login-journey
+          path: |
+            ${{ runner.temp }}/login-journey-evidence/
+            ${{ runner.temp }}/login-journey-logs/
+          # Matches the seven-day failure-evidence convention in .github/workflows/e2e.yml.
+          retention-days: 7
+          if-no-files-found: warn
       - name: Verify setup steps run in the native browser
         env:
           CORSIA_BROWSER_E2E: '1'
@@ -91,7 +132,9 @@ jobs:
           ln -sf "$CORSIA_NATIVE_BROWSER_BINARY" "$RUNNER_TEMP/browser-bin/agent-browser"
           # Same as the native owner fixture: without CI, stock native keeps Chrome's sandbox.
           set -o pipefail
-          PATH="$RUNNER_TEMP/browser-bin:$PATH" env -u CI .venv/bin/python -m pytest -c backend/pytest.ini \
+          # The saved-item file's page-half tests start their own Chrome from CORSIA_TEST_CHROME.
+          PATH="$RUNNER_TEMP/browser-bin:$PATH" CORSIA_TEST_CHROME="$CORSIA_NATIVE_CHROME_BINARY" env -u CI \
+            .venv/bin/python -m pytest -c backend/pytest.ini \
             "backend/tests/test_browser_shared_e2e.py::test_installed_setup_steps_run_in_native_browser" \
             "backend/tests/test_browser_shared_e2e.py::test_scripted_steps_guard_a_mock_password_page" \
             "backend/tests/test_browser_shared_e2e.py::test_a_saved_sign_in_selects_an_option_and_submits_with_enter" \
@@ -111,11 +154,13 @@ jobs:
             "backend/tests/test_browser_shared_e2e.py::test_a_shared_click_by_ref_passes_a_layer_that_lets_clicks_through" \
             "backend/tests/test_browser_shared_e2e.py::test_a_fill_on_a_dropdown_with_no_pane_chooses_its_option" \
             backend/tests/test_browser_login_fill_e2e.py \
+            backend/tests/test_browser_item_fill_real.py \
             -m integration -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/setup-steps.log"
-          # A skip would pass silently; all twenty-two, and the saved-login fill's nine, must actually run (the frame click
-          # and the off-screen twins run for a same-origin and a cross-site frame, the nested embed for a frame on its
-          # wrapper's site and on the page's, the select by ref with the pane closed and open).
-          grep -q " 31 passed" "$RUNNER_TEMP/setup-steps.log"
+          # A skip would pass silently; all twenty-two, the saved-login fill's nine and the saved-item fill's nine must
+          # actually run (the frame click and the off-screen twins run for a same-origin and a cross-site frame, the
+          # nested embed for a frame on its wrapper's site and on the page's, the select by ref with the pane closed and
+          # open).
+          grep -q " 40 passed" "$RUNNER_TEMP/setup-steps.log"
       - name: Verify saved logins stay out of agent output and logs on real Chrome
         env:
           CORSIA_BROWSER_E2E: '1'

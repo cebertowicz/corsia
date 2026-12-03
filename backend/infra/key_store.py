@@ -34,11 +34,10 @@ from infra import key_store_values
 from infra.database import get_db, write_transaction
 from infra.key_store_mcp import OAUTH_VALUE_MAX, PREFIX as MCP_PREFIX, is_mcp_entry_name, is_oauth_entry_name
 # VALUES_FILE and keys_dir are re-exported: callers find the values file through this module.
+from infra.key_store_names import NAME_PATTERN as NAME_PATTERN
 from infra.key_store_values import VALUES_FILE as VALUES_FILE, KeyStoreError, keys_dir as keys_dir
 from infra.time import utc_now_iso
 
-#: Lowercase letters, digits and hyphens, up to 40 characters.
-NAME_PATTERN = re.compile(r"^[a-z0-9-]{1,40}$")
 LABEL_MAX = 80
 DESCRIPTION_MAX = 280
 #: Longest value accepted. Generous for any API key, and bounds the file.
@@ -87,7 +86,7 @@ class BuiltinKey:
     name: str
     label: str
     used_by: str
-    #: Whether Settings › Keys can run a live check of it.
+    #: Whether Settings › Credentials can run a live check of it.
     checkable: bool = False
 
 
@@ -254,6 +253,14 @@ def _delete_row(name: str, db: sqlite3.Connection | None, scope: str) -> None:
     with write_transaction(db, scope=scope) as conn:
         conn.execute("DELETE FROM key_store_entries WHERE name = ?", (name,))
         key_store_values.sweep_after_commit(conn)
+    _end_fills(name)
+
+
+def _end_fills(name: str) -> None:
+    """End every approval to fill this entry into a page (``infra.saved_item_fills``): its value is gone."""
+    from infra.saved_item_fills import end_for_item  # Imported here: the fill approvals read this module.
+
+    end_for_item(name)
 
 
 def drop_managed_entry(name: str, *, db: sqlite3.Connection | None = None) -> None:
@@ -269,6 +276,7 @@ def clear_value(name: str, *, db: sqlite3.Connection | None = None) -> None:
     with write_transaction(db, scope="key_store_clear") as conn:
         conn.execute("UPDATE key_store_entries SET set_at = NULL, value_ref = NULL WHERE name = ?", (name,))
         key_store_values.sweep_after_commit(conn)
+    _end_fills(name)
 
 
 def removal_refusal(name: str) -> str | None:

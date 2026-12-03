@@ -57,17 +57,52 @@ def test_end_causes_leave_pending_site(world, cause):
 
 
 @pytest.mark.asyncio
-async def test_standing_approval_is_cleared_after_restart(world, monkeypatch):
+async def test_standing_approval_writes_no_record_and_restart_clears_nothing(world, monkeypatch):
     approve(world["login"], standing=True)
     profile = effects.profile(SimpleNamespace(user_id=PERSON))
-    assert records._read(profile) == ["https://example.com"]
+    assert records._read(profile) == []
+    assert records._grants == {}
     restart(monkeypatch)
     clear = AsyncMock()
     monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
     runtime = SimpleNamespace(record=SimpleNamespace(profile=profile), chrome=SimpleNamespace(endpoint="ws://test"))
     await cleanup.recover_launch(runtime)
-    clear.assert_awaited_once_with("ws://test", "https://example.com")
+    clear.assert_not_awaited()
     assert not records.pending(profile)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["revoke", "delete"])
+async def test_standing_end_journals_then_clears(world, monkeypatch, cause):
+    grant = approve(world["login"], standing=True)
+    profile = effects.profile(SimpleNamespace(user_id=PERSON))
+    assert records._read(profile) == []
+    assert records._grants == {}
+    assert records.SiteState.ARMED not in records._states.values()
+    if cause == "revoke":
+        revoke(grant)
+    else:
+        saved_logins.delete_login(world["login"])
+        fills.end_for_login(world["login"], deleted=True)
+    assert "example.com" in records.pending(profile)
+    assert records._grants == {}
+    clear = AsyncMock()
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
+    runtime = SimpleNamespace(record=SimpleNamespace(profile=profile), chrome=SimpleNamespace(endpoint="ws://test"))
+    await cleanup.recover_launch(runtime)
+    clear.assert_awaited_once_with("ws://test", "https://example.com")
+    assert records._read(profile) == []
+
+
+def test_standing_end_does_not_decrement_timed_grant(tmp_path):
+    profile = str(tmp_path / "profile")
+    site = "https://example.com"
+    records.arm(profile, site)
+    generation = records.end(profile, site, counted=False)
+    assert records._grants[(profile, "example.com")] == 1
+    assert records.complete(profile, "example.com", generation)
+    assert records._states[(profile, "example.com")] is records.SiteState.ARMED
+    assert records._read(profile) == [site]
 
 
 @pytest.mark.asyncio
@@ -88,7 +123,7 @@ async def test_failed_journal_write_leaves_standing_grant_active(world, monkeypa
     monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
     runtime = SimpleNamespace(record=SimpleNamespace(profile=profile), chrome=SimpleNamespace(endpoint="ws://test"))
     await cleanup.recover_launch(runtime)
-    clear.assert_awaited_once_with("ws://test", "https://example.com")
+    clear.assert_not_awaited()
     assert not records.pending(profile)
 
 

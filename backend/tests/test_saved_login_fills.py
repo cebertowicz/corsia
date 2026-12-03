@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 import infra.saved_login_fills as fills
 import infra.saved_logins as saved_logins
-from auth_fixtures import OTHER_USER as OTHER_PERSON, OWNER_USER as PERSON
+from auth_fixtures import OTHER_USER as OTHER_PERSON, OWNER_USER as PERSON, TEST_PASSWORD
 from host_access.decision_capability import INTERACTIVE_UI_HEADER, USER_DECISION_HEADER
 from infra.database import get_db
 
@@ -61,6 +61,7 @@ def test_a_request_names_the_agent_site_username_and_time_from_server_records(wo
     assert row["kind"] == "fill" and row["state"] == "awaiting_user"
     assert row["agent"] == "Bookkeeper"
     assert row["site"] == "https://example.com" and row["username"] == "me@example.com"
+    assert row["kind"] == "fill" and row["fill_kind"] == "login" and row["item_label"] is None
     assert row["created_at"] and row["expires_at"] is None and row["duration_seconds"] is None
     assert row["max_duration_seconds"] == 1800
     assert row["root_thread_id"] == AGENT_THREAD
@@ -260,10 +261,12 @@ def test_no_agent_tool_names_the_fill_approval_module():
         and "saved_login_fills" in path.read_text(encoding="utf-8", errors="replace")
     }
     # The person's approval routes, the person's login delete route, the fill executor and the rejected-fill
-    # recorder.
+    # recorder; the saved-item approvals, which open and read their requests through it; and Activity's row source,
+    # which lists only the person's own waiting requests (never a grant) and answers through the same routes.
     assert callers == {
         "api/host_access.py", "api/saved_logins.py",
-        "host_access/browser_login_fill.py", "infra/saved_login_results.py",
+        "host_access/browser_login_fill.py", "infra/saved_login_results.py", "infra/saved_item_fills.py",
+        "infra/activity_approval_rows.py",
     }
 
 
@@ -661,7 +664,10 @@ def test_deleting_a_login_ends_every_request_and_grant_for_it(world, monkeypatch
     kept = _approve(fills.request_fill(AGENT_THREAD, other))
     events.clear()
     with _routes_client() as client:
-        response = client.delete(f"/api/saved-logins/{login}", headers={"Authorization": f"Bearer {session}"})
+        response = client.request(
+            "DELETE", f"/api/saved-logins/{login}", headers={"Authorization": f"Bearer {session}"},
+            json={"password": TEST_PASSWORD},
+        )
         assert response.status_code == 200
     assert fills.may_fill(AGENT_THREAD, login) is False
     assert list(fills._approvals) == [kept["id"]]

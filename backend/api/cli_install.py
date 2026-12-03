@@ -23,6 +23,7 @@ from cli_location import package_manager_for, path_shadowed_binary, service_bina
 from connections.vendor_accounts import VENDORS
 from infra.auth import require_user
 from infra.failure_reference import new_reference
+from infra.process_termination import CANCEL_GRACE_SECONDS as _CANCEL_GRACE_SECONDS
 from infra.state.ws import schedule_models_changed
 from tools.private_runtime_files import CLI_INSTALLER_DIR, private_mkstemp
 
@@ -38,7 +39,6 @@ INSTALL_URLS = {
 _ENV_PASSTHROUGH = ("HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL")
 _DOWNLOAD_TIMEOUT_SECONDS = 30
 _INSTALL_TIMEOUT_SECONDS = 180
-_CANCEL_GRACE_SECONDS = 3
 _MAX_SCRIPT_BYTES = 1_000_000
 _MAX_LOG_CHARS = 2_000
 _SECRET_VALUE = re.compile(

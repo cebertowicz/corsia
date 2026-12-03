@@ -28,9 +28,9 @@ def arm(item: Any) -> None:
 
 
 def arm_and_schedule(item: Any, expire: Callable[[str], None]) -> None:
-    arm(item)
-    if item.standing:
+    if getattr(item, "kind", "login") != "login" or item.standing:
         return
+    arm(item)
     try:
         start_timer(item, expire)
     except BaseException:
@@ -49,9 +49,12 @@ def start_timer(item: Any, expire: Callable[[str], None]) -> None:
 
 def end(item: Any, commit: Callable[[], Any], cause: str) -> None:
     """Make the site PENDING, commit the grant end, then schedule its clear; ``cause`` names why it ended."""
+    if getattr(item, "kind", "login") != "login":
+        commit()
+        return
     target = profile(item)
     domain = url_domain(item.site)
-    records.end(target, item.site)
+    records.end(target, item.site, counted=not getattr(item, "standing", False))
     try:
         commit()
     except Exception as exc:

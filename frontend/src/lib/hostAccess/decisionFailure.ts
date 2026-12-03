@@ -18,7 +18,7 @@ export const REVOKE_ENDED = 'This approval has ended, so there’s nothing to re
 
 export interface DecisionFailure {
 	/** The one line the drawer shows for the failed press. */
-	notice: string | null;
+	notice: string;
 	/** Read the request list again. */
 	refresh: boolean;
 	/** The request or approval was already gone (404). */

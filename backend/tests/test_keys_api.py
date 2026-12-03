@@ -1,4 +1,4 @@
-"""Settings › Keys routes: who may change a key, the password on every write, and no echo.
+"""Settings › Credentials routes: who may change a key, the password on every write, and no echo.
 
 Writes need a signed-in person's session from the header and the account
 password in the same request. Three wrong passwords end that session only,

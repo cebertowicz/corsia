@@ -13,7 +13,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from typing import Any, Final, Iterator, Mapping
+from typing import Any, Iterator, Mapping
 from uuid import uuid4
 
 from host_access.redaction import (
@@ -22,163 +22,41 @@ from host_access.redaction import (
 )
 from host_access.review_records import encode_application_review
 from infra.database import get_db, write_transaction
-from infra.host_access_exceptions import (
-    EXTERNAL_AGENT_POLICY,
-    normalize_requested_policy_exceptions,
+from infra.host_access_application import (
+    normalize_application,
+    text,
+    with_saved_items,
 )
+from infra.host_access_exceptions import EXTERNAL_AGENT_POLICY
 from infra.project_repo_policy import (
     load_project_repo_policy_snapshot,
     RepoPolicyQueryError,
 )
+from infra.host_access_lease_types import (  # noqa: F401 - re-exported
+    _APPLICATION_VERSION,
+    ACTION_PERMIT_TTL_SECONDS,
+    MAX_ACTION_DESCRIPTOR_CHARS,
+    MAX_LEASE_DURATION_SECONDS,
+    MAX_PLAN_STEP_CHARS,
+    MAX_PLAN_STEPS,
+    MAX_POLICY_EXCEPTION_REASON_CHARS,
+    MAX_POLICY_EXCEPTION_REPO_NAME_CHARS,
+    MAX_POLICY_EXCEPTIONS,
+    MAX_PURPOSE_CHARS,
+    MAX_REVIEWER_MODEL_CHARS,
+    MAX_RISK_FIELD_CHARS,
+    MAX_TERMINAL_REASON_CHARS,
+    MAX_TOOL_NAME_CHARS,
+    NONTERMINAL_STATES,
+    POLICY_EXCEPTION_KINDS,
+    TERMINAL_STATES,
+    LeaseConflictError,
+    LeaseError,
+    LeaseLineageError,
+    LeaseNotFoundError,
+    LeaseValidationError,
+)
 from infra.time import utc_now
-
-
-NONTERMINAL_STATES = frozenset(
-    {"reviewing", "awaiting_user", "activating", "active"}
-)
-TERMINAL_STATES = frozenset({"expired", "revoked", "blocked", "rejected"})
-_APPLICATION_VERSION = 3
-MAX_LEASE_DURATION_SECONDS: Final[int] = 30 * 60
-MAX_PURPOSE_CHARS = 2000
-MAX_PLAN_STEPS = 20
-MAX_PLAN_STEP_CHARS = 1000
-MAX_RISK_FIELD_CHARS = 2000
-MAX_POLICY_EXCEPTIONS = 8
-MAX_POLICY_EXCEPTION_REASON_CHARS = 1000
-MAX_POLICY_EXCEPTION_REPO_NAME_CHARS = 255
-POLICY_EXCEPTION_KINDS = (
-    "branch_pinning",
-    "protected_base_checkout",
-)
-MAX_REVIEWER_MODEL_CHARS = 500
-MAX_TERMINAL_REASON_CHARS = 2000
-MAX_TOOL_NAME_CHARS = 200
-MAX_ACTION_DESCRIPTOR_CHARS = 16_000
-ACTION_PERMIT_TTL_SECONDS = 10
-
-
-class LeaseError(RuntimeError):
-    """Base class for durable lease failures."""
-
-
-class LeaseValidationError(LeaseError):
-    """The submitted application is not reviewable."""
-
-
-class LeaseConflictError(LeaseError):
-    """A state, revision, hash, or concurrent application conflicts."""
-
-
-class LeaseNotFoundError(LeaseError):
-    """The lease does not exist for the authoritative user."""
-
-
-class LeaseLineageError(LeaseError):
-    """Canonical spawned-by lineage cannot be proven safely."""
-
-
-def _text(
-    value: Any,
-    field: str,
-    *,
-    required: bool,
-    max_chars: int,
-) -> str | None:
-    if value is None:
-        if required:
-            raise LeaseValidationError(f"{field} is required")
-        return None
-    if not isinstance(value, str):
-        raise LeaseValidationError(f"{field} must be a string")
-    normalized = value.strip()
-    if not normalized:
-        if required:
-            raise LeaseValidationError(f"{field} must not be blank")
-        return None
-    if len(normalized) > max_chars:
-        raise LeaseValidationError(
-            f"{field} must not exceed {max_chars} characters"
-        )
-    return normalized
-
-
-def _normalize_application(
-    *,
-    purpose: Any,
-    plan: Any,
-    duration_seconds: Any,
-    expected_resources: Any = None,
-    persistent_effects: Any = None,
-    rollback_plan: Any = None,
-    forbidden_effects: Any = None,
-    requested_policy_exceptions: Any = None,
-) -> dict[str, Any]:
-    if not isinstance(plan, list) or not plan:
-        raise LeaseValidationError("plan must be a nonempty ordered array")
-    if len(plan) > MAX_PLAN_STEPS:
-        raise LeaseValidationError(
-            f"plan must not exceed {MAX_PLAN_STEPS} steps"
-        )
-    normalized_plan = [
-        _text(
-            step,
-            "plan step",
-            required=True,
-            max_chars=MAX_PLAN_STEP_CHARS,
-        )
-        for step in plan
-    ]
-    if isinstance(duration_seconds, bool) or not isinstance(duration_seconds, int):
-        raise LeaseValidationError("duration_seconds must be an integer")
-    if not 1 <= duration_seconds <= MAX_LEASE_DURATION_SECONDS:
-        raise LeaseValidationError(
-            "duration_seconds must be from 1 through "
-            f"{MAX_LEASE_DURATION_SECONDS}"
-        )
-    normalized_exceptions = normalize_requested_policy_exceptions(
-        requested_policy_exceptions,
-        max_exceptions=MAX_POLICY_EXCEPTIONS,
-        max_repo_name_chars=MAX_POLICY_EXCEPTION_REPO_NAME_CHARS,
-        max_reason_chars=MAX_POLICY_EXCEPTION_REASON_CHARS,
-        max_command_chars=MAX_ACTION_DESCRIPTOR_CHARS,
-        repo_policy_kinds=POLICY_EXCEPTION_KINDS,
-        validation_error=LeaseValidationError,
-    )
-    return {
-        "purpose": _text(
-            purpose,
-            "purpose",
-            required=True,
-            max_chars=MAX_PURPOSE_CHARS,
-        ),
-        "plan": normalized_plan,
-        "duration_seconds": duration_seconds,
-        "expected_resources": _text(
-            expected_resources,
-            "expected_resources",
-            required=False,
-            max_chars=MAX_RISK_FIELD_CHARS,
-        ),
-        "persistent_effects": _text(
-            persistent_effects,
-            "persistent_effects",
-            required=False,
-            max_chars=MAX_RISK_FIELD_CHARS,
-        ),
-        "rollback_plan": _text(
-            rollback_plan,
-            "rollback_plan",
-            required=False,
-            max_chars=MAX_RISK_FIELD_CHARS,
-        ),
-        "forbidden_effects": _text(
-            forbidden_effects,
-            "forbidden_effects",
-            required=False,
-            max_chars=MAX_RISK_FIELD_CHARS,
-        ),
-        "requested_policy_exceptions": normalized_exceptions,
-    }
 
 
 def _validate_policy_exceptions(
@@ -300,6 +178,11 @@ def _public_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     if not isinstance(policy_exceptions, list):
         raise LeaseLineageError("stored policy exceptions are malformed")
     result["requested_policy_exceptions"] = policy_exceptions
+    stored_items = result.get("saved_items")
+    saved_items = [] if stored_items is None else _decode_json(stored_items)
+    if not isinstance(saved_items, list):
+        raise LeaseLineageError("stored saved items are malformed")
+    result["saved_items"] = saved_items
     result["application_review_result"] = _decode_json(
         result.get("application_review_result")
     )
@@ -314,6 +197,13 @@ def _public_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         else None
     )
     return result
+
+
+def _encode_saved_items(entries: list[dict[str, Any]] | None) -> str | None:
+    """The stored ``saved_items`` column: NULL when the lease names none."""
+    if not entries:
+        return None
+    return json.dumps(entries, ensure_ascii=False, separators=(",", ":"))
 
 
 _SELECT = (
@@ -368,6 +258,31 @@ def _expire_due(connection: sqlite3.Connection, now: datetime) -> list[dict[str,
     return expired
 
 
+def _policy_snapshot(
+    connection: sqlite3.Connection,
+    requesting_project_id: str | None,
+    application: Mapping[str, Any],
+) -> tuple[list[dict[str, object]], str, str]:
+    """Load the project's repo policy and check the requested exceptions against it."""
+    try:
+        (
+            repo_policy_snapshot,
+            repo_policy_snapshot_json,
+            repo_policy_hash,
+        ) = load_project_repo_policy_snapshot(
+            requesting_project_id,
+            db=connection,
+        )
+    except RepoPolicyQueryError as exc:
+        raise LeaseLineageError(str(exc)) from exc
+    _validate_policy_exceptions(
+        application["requested_policy_exceptions"],
+        project_id=requesting_project_id,
+        repo_policy_snapshot=repo_policy_snapshot,
+    )
+    return repo_policy_snapshot, repo_policy_snapshot_json, repo_policy_hash
+
+
 def request_lease(
     thread_id: str,
     *,
@@ -379,6 +294,7 @@ def request_lease(
     rollback_plan: Any = None,
     forbidden_effects: Any = None,
     requested_policy_exceptions: Any = None,
+    saved_items: Any = None,
     now: datetime | None = None,
     db: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
@@ -386,7 +302,7 @@ def request_lease(
     if not isinstance(thread_id, str) or not thread_id.strip():
         raise LeaseValidationError("requesting session is required")
     thread_id = thread_id.strip()
-    application = _normalize_application(
+    application = with_saved_items(thread_id, normalize_application(
         purpose=purpose,
         plan=plan,
         duration_seconds=duration_seconds,
@@ -395,7 +311,7 @@ def request_lease(
         rollback_plan=rollback_plan,
         forbidden_effects=forbidden_effects,
         requested_policy_exceptions=requested_policy_exceptions,
-    )
+    ), saved_items)
     with _transaction(db) as connection:
         timestamp_value = _now(now)
         timestamp = timestamp_value.isoformat()
@@ -408,22 +324,11 @@ def request_lease(
             raise LeaseLineageError("requesting session identity is unavailable")
         user_id = session["user_id"]
         requesting_project_id = session["project_id"]
-        try:
-            (
-                repo_policy_snapshot,
-                repo_policy_snapshot_json,
-                repo_policy_hash,
-            ) = load_project_repo_policy_snapshot(
-                requesting_project_id,
-                db=connection,
-            )
-        except RepoPolicyQueryError as exc:
-            raise LeaseLineageError(str(exc)) from exc
-        _validate_policy_exceptions(
-            application["requested_policy_exceptions"],
-            project_id=requesting_project_id,
-            repo_policy_snapshot=repo_policy_snapshot,
-        )
+        (
+            repo_policy_snapshot,
+            repo_policy_snapshot_json,
+            repo_policy_hash,
+        ) = _policy_snapshot(connection, requesting_project_id, application)
         digest = _application_hash(
             thread_id,
             user_id,
@@ -455,8 +360,8 @@ def request_lease(
             "rollback_plan,forbidden_effects,requesting_project_id,"
             "repo_policy_snapshot,repo_policy_hash,requested_policy_exceptions,"
             "application_hash,revision,"
-            "created_at,updated_at) "
-            "VALUES (?,?,?,'reviewing',?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
+            "created_at,updated_at,saved_items) "
+            "VALUES (?,?,?,'reviewing',?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
             (
                 lease_id,
                 thread_id,
@@ -483,6 +388,7 @@ def request_lease(
                 digest,
                 timestamp,
                 timestamp,
+                _encode_saved_items(application.get("saved_items")),
             ),
         )
         row = _lease_row(connection, lease_id)
@@ -549,7 +455,7 @@ def terminate_lease_projection(
     """
     if target_state not in {"blocked", "expired", "revoked"}:
         raise LeaseValidationError("terminal projection state is invalid")
-    terminal_reason = _text(
+    terminal_reason = text(
         reason,
         "reason",
         required=True,
@@ -655,25 +561,25 @@ def record_action_review(
     db: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Append one exact action-review audit row without granting authority."""
-    session = _text(
+    session = text(
         thread_id,
         "thread_id",
         required=True,
         max_chars=500,
     )
-    tool = _text(
+    tool = text(
         tool_name,
         "tool_name",
         required=True,
         max_chars=MAX_TOOL_NAME_CHARS,
     )
-    reviewer = _text(
+    reviewer = text(
         reviewer_model,
         "reviewer_model",
         required=True,
         max_chars=MAX_REVIEWER_MODEL_CHARS,
     )
-    review_reason = _text(
+    review_reason = text(
         reason,
         "reason",
         required=True,
@@ -711,7 +617,7 @@ def record_action_review(
 
     permit_deadline = None
     if verdict == "allow":
-        permit_deadline = _text(
+        permit_deadline = text(
             permit_expires_at,
             "permit_expires_at",
             required=True,
@@ -764,7 +670,7 @@ def mark_action_permit_consumed(
     db: sqlite3.Connection | None = None,
 ) -> bool:
     """Best-effort audit marker; process-private owner state is authority."""
-    permit = _text(
+    permit = text(
         permit_id,
         "permit_id",
         required=True,
@@ -800,7 +706,7 @@ def record_application_review(
         raise LeaseValidationError("automatic approval mode must be boolean")
     if not isinstance(isolation_failed, bool) or (isolation_failed and not allowed):
         raise LeaseValidationError("browser isolation failure requires an allowed review")
-    reviewer = _text(
+    reviewer = text(
         reviewer_model,
         "reviewer_model",
         required=True,
@@ -1144,7 +1050,7 @@ def block_lease(
     db: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Fail closed from any nonterminal state."""
-    terminal_reason = _text(
+    terminal_reason = text(
         reason,
         "reason",
         required=True,

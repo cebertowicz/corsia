@@ -6,7 +6,8 @@
 	import { mutatePlanLifecycle } from '$lib/api/plans';
 
 	/**
-	 * The plan's count of unfinished work and its Pause/Resume, for whatever
+	 * The plan's count of unfinished work above the line (Later counts its own
+	 * on its row) and its Pause/Resume, for whatever
 	 * header the host owns: the desktop section cap shows both, the phone
 	 * drawer puts Pause alone at its leading edge and the count by its title.
 	 */
@@ -46,14 +47,14 @@
 </script>
 
 {#if plan}
-	<span class="plan-head-controls">
+	<span class="plan-head-controls" class:drawer-lead-size={show === 'pause'}>
 		{#if show === 'both' && open > 0}
-			<!-- One count of unfinished work; the agent-read budget is a hint on it, never a second number. -->
+			<!-- One count of unfinished work above the line; the agent-read budget is a hint on it, never a second number. -->
 			<span
 				class="progress"
 				class:oversize={!!plan.oversize}
 				title={plan.oversize ? `This plan has more than ${plan.oversize.budget} open tasks. Use Mark done or Won’t do on any that don’t need doing.` : undefined}
-			>{open} left</span>
+			>{plan.progress.open_above} left</span>
 		{/if}
 		{#if error}<span class="lifecycle-error" role="alert" title={error}>{error}</span>{/if}
 		<Button
@@ -73,6 +74,8 @@
 	.plan-head-controls { display: inline-flex; min-width: 0; align-items: center; gap: var(--space-1); }
 	/* Pause reads as the plan's other trailing actions (Open, Show 3): caption, tertiary, primary on hover. */
 	.plan-head-controls :global(.btn.ghost) { padding: 0 2px 0 var(--space-2); color: var(--text-tertiary); font-size: var(--text-caption); font-weight: var(--fw-regular, 400); }
+	/* In the phone drawer Pause sits opposite Done in the same header, so it takes Done's text size. */
+	.plan-head-controls.drawer-lead-size :global(.btn.ghost) { font-size: var(--text-subhead); }
 	@media (hover: hover) { .plan-head-controls :global(.btn.ghost:hover:not(:disabled)) { color: var(--text-primary); } }
 	.progress { color: var(--text-tertiary); font-size: var(--text-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 	.progress.oversize { text-decoration: underline dotted; cursor: help; }

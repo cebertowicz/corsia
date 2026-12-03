@@ -165,7 +165,7 @@ def arm(profile: str, site: str) -> None:
         _grants[key] = _grants.get(key, 0) + 1
 
 
-def end(profile: str, site: str) -> int:
+def end(profile: str, site: str, *, counted: bool = True) -> int:
     """Raise the fence and make the site PENDING before the grant end commits."""
     site, key = _key(profile, site)
     with _records_lock:
@@ -174,7 +174,7 @@ def end(profile: str, site: str) -> int:
         except Exception:
             _raise_fence(key)  # Without a durable record this process admits no more agent commands there.
             raise
-        if _grants.get(key, 0):
+        if counted and _grants.get(key, 0):
             _grants[key] -= 1
         _states[key] = SiteState.PENDING
         _raise_fence(key)

@@ -64,7 +64,7 @@ class PlanTitles(Mapping):
 
 
 class PlansTitles(Mapping):
-    """The titles of several plans' nodes: each plan's own ``PlanTitles``, asked in turn."""
+    """The titles of several plans' nodes, with a shared lookup for unlisted nodes."""
 
     def __init__(self, connection, trees: Iterable["OpenTree"]) -> None:
         self._connection = connection
@@ -101,11 +101,11 @@ class PlansTitles(Mapping):
         return True
 
     def __getitem__(self, node_id: str) -> str:
+        if node_id not in self:
+            raise KeyError(node_id)
         for _plan_id, titles in self._plans:
-            try:
+            if titles.holds(node_id):
                 return titles[node_id]
-            except KeyError:
-                continue
         raise KeyError(node_id)
 
     def __iter__(self):
