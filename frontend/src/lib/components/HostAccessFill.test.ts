@@ -263,6 +263,12 @@ it('names the visible agent added by a standing choice for a temporary worker', 
 	await unmount(component);
 });
 
+it('uses the fallback when the visible agent has no name', async () => {
+	const { host, component } = pending(fill({ thread_id: 'child', root_thread_id: 'root', root_agent: '' }));
+	expect(optionTexts(host)).toContain('Until I turn it off (this agent can use it)');
+	await unmount(component);
+});
+
 it('starts on the duration the agent asked for, and never on Until I turn it off', async () => {
 	const { host, component, onApprove } = pending(fill({ requested_duration_seconds: 900 }));
 	expect(optionTexts(host)).toEqual(['5 minutes', '15 minutes', '30 minutes', 'Until I turn it off']);
