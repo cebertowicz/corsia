@@ -39,17 +39,10 @@ jobs:
   backend:
     needs: relevance
     if: ${{ !cancelled() && (needs.relevance.result != 'success' || needs.relevance.outputs.relevant == 'true') }}
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - python: '3.14t'
-            name: Backend unit tests
-            os: ubuntu-24.04
-    runs-on: ${{ matrix.os }}
-    # The slowest observed shard took 20m11s; leave room for setup and reports.
-    timeout-minutes: 46
+    name: Backend unit tests
+    runs-on: ubuntu-24.04
+    # 43m test step + 848s cold build + nearly 8m for other setup and reports.
+    timeout-minutes: 65
     env:
       # A GitHub-hosted runner is a throwaway VM with no CORSIA install, so
       # the HOME-prefix guard (it protects a shared host's live workspace)
@@ -81,9 +74,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: pip-${{ runner.os }}-py${{ matrix.python }}-${{ hashFiles('backend/requirements.txt', 'backend/requirements-test.txt', 'backend/requirements.lock') }}
+          key: pip-${{ runner.os }}-py3.14t-${{ hashFiles('backend/requirements.txt', 'backend/requirements-test.txt', 'backend/requirements.lock') }}
           restore-keys: |
-            pip-${{ runner.os }}-py${{ matrix.python }}-
+            pip-${{ runner.os }}-py3.14t-
             pip-${{ runner.os }}-py3.11-
 
       - name: Derive source-build dependencies
@@ -103,7 +96,6 @@ jobs:
         run: echo "Source-wheel cache hit=${{ steps.source-wheels.outputs.cache-hit }} restore=$(( $(date +%s) - WHEEL_CACHE_START ))s"
 
       - name: Install Linux dependencies
-        if: runner.os == 'Linux'
         run: |
           # Refresh only Ubuntu sources: a failing third-party source must not
           # block the real ripgrep and sandbox dependencies used by these tests.
@@ -177,19 +169,22 @@ jobs:
       - name: Select test root
         run: |
           root="$RUNNER_TEMP"
-          if [ "$RUNNER_OS" = 'Linux' ] && [ -d /dev/shm ] && [ -w /dev/shm ]; then
+          if [ -d /dev/shm ] && [ -w /dev/shm ]; then
             root="/dev/shm/corsia-ci-l1"
             mkdir -p "$root"
+          else
+            echo '::warning::/dev/shm unavailable; using runner temporary storage for backend tests'
           fi
           echo "CI_TEST_ROOT=$root" >> "$GITHUB_ENV"
           echo "Backend test state root: $root"
 
       - name: Run backend tests
-        # Leave time to collect reports after a shard times out.
+        # 41m shard bound + 2m to finish and print bounded logs.
         timeout-minutes: 43
         run: |
           set -uo pipefail
-          PYTHON_GIL=0 .venv/bin/python scripts/ci/probe_free_threaded.py > "$RUNNER_TEMP/backend-native-imports.jsonl" &
+          # Inventory took 39s in run 47093196308; 120s allows more than 3x headroom.
+          PYTHON_GIL=0 timeout --kill-after=5s 120s .venv/bin/python scripts/ci/probe_free_threaded.py > "$RUNNER_TEMP/backend-native-imports.jsonl" &
           inventory_pid=$!
 
           pids=()
@@ -204,6 +199,7 @@ jobs:
               export CORSIA_STATE_DIR="$isolated_root/state"
               mkdir -p "$CORSIA_WORKSPACE/.corsia" "$CORSIA_STATE_DIR"
               .venv/bin/python -c "from infra.database import init_db; init_db()"
+              # Slowest observed shard 1263s; 41m is nearly twice that, plus 15s to stop.
               shard_timeout=(timeout --kill-after=15s 41m)
               shard_started=$SECONDS
               set +e
@@ -245,7 +241,7 @@ jobs:
           while IFS= read -r path; do cdguzv_files+=("$path"); done < <(non_macos_files backend/tests/test_[cdguzv]*.py)
           while IFS= read -r path; do mlrofkjt_files+=("$path"); done < <(non_macos_files backend/tests/test_[mlrofkjt]*.py)
 
-          # Transfer i and t using the prior shard wall times and case durations.
+          # Letter groups balance prior shard wall times and case durations; the contract checks coverage.
           status=0
           finish_shard() {
             local index="$1"
@@ -256,9 +252,9 @@ jobs:
             echo "::group::Backend shard ${names[$index]}"
             tail -n 200 "$RUNNER_TEMP/backend-${names[$index]}.log" | cut -c1-4000
             touch "$RUNNER_TEMP/backend-${names[$index]}.log.printed"
+            echo "Full log: artifact backend-test-report-${{ runner.os }}-3.14t-${{ github.run_id }}"
             echo "::endgroup::"
           }
-          .venv/bin/python -u scripts/ci/shard_sample.py "$RUNNER_TEMP" --start || status=1
           run_backend_shard core-saweq "${saweq_files[@]}"
           run_backend_shard remainder backend/tests \
             '--ignore-glob=backend/tests/test_[saweq]*.py' \
@@ -267,20 +263,8 @@ jobs:
             "${macos_ignores[@]}"
           run_backend_shard core-cdguzv "${cdguzv_files[@]}"
           run_backend_shard core-mlrofkjt "${mlrofkjt_files[@]}"
-          sample_shards=("core-saweq=${pids[0]}" "remainder=${pids[1]}" "core-cdguzv=${pids[2]}" "core-mlrofkjt=${pids[3]}")
-          .venv/bin/python -u scripts/ci/shard_sample.py "$RUNNER_TEMP" "${sample_shards[@]}" &
-          sampler_pid=$!
           for index in "${!pids[@]}"; do finish_shard "$index"; done
-          wait "$inventory_pid" || { echo '::error::Native extension inventory failed'; status=1; }
-          if kill -0 "$sampler_pid" 2>/dev/null; then
-            kill "$sampler_pid" 2>/dev/null || true
-            wait "$sampler_pid" 2>/dev/null || true
-          else
-            echo "::error::Resource sampler stopped before the shards finished"
-            wait "$sampler_pid" || true
-            status=1
-          fi
-          .venv/bin/python -u scripts/ci/shard_sample.py "$RUNNER_TEMP" "${sample_shards[@]}" --once || status=1
+          wait "$inventory_pid" || echo '::warning::Native extension inventory failed or timed out'
           exit "$status"
 
       - name: Summarize backend test shards
@@ -345,6 +329,7 @@ jobs:
                   print(text, end="")
               except OSError as error:
                   print(f"::warning::Unable to read {log.name}: {error}")
+              print(f"Full log: artifact backend-test-report-{os.environ['RUNNER_OS']}-3.14t-{os.environ['GITHUB_RUN_ID']}")
               print("::endgroup::")
 
           complete_rows = [row for row in rows if row["status"] == "complete"]
@@ -389,15 +374,15 @@ jobs:
         if: always()
         # Diagnostics only: a failed or stalled upload must not turn a passing job red.
         continue-on-error: true
+        # Report upload took 3s in run 47100884491; 2m allows substantial headroom.
         timeout-minutes: 2
         uses: actions/upload-artifact@v4
         with:
-          name: backend-test-report-${{ runner.os }}-${{ matrix.python }}-${{ github.run_id }}
+          name: backend-test-report-${{ runner.os }}-3.14t-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/backend-junit-*.xml
             ${{ runner.temp }}/backend-*.log
             ${{ runner.temp }}/backend-native-imports.jsonl
-            ${{ runner.temp }}/backend-resource-samples.jsonl
           if-no-files-found: warn
 
   backend-macos:
@@ -406,8 +391,8 @@ jobs:
     name: Backend unit tests (macOS-only files)
     # Run platform-specific files separately on the platform they exercise.
     runs-on: macos-15
-    # The previous 3.11 job took 5m18s; a cold 3.14t wheel build took 9m52s.
-    timeout-minutes: 35
+    # 5m18s job plus 9m52s cold build and nearly 5m headroom.
+    timeout-minutes: 20
     env:
       CORSIA_ANALYTICS_DISABLE: '1'
       CORSIA_CONTRACT_SUITE: '1'

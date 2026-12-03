@@ -28,6 +28,8 @@ def main() -> None:
             if name == "litellm":
                 print(line)
         elif name not in {"onnxruntime", "litellm"}:
+            if name == "tokenizers" and line != "tokenizers==0.23.1":
+                raise ValueError("locked tokenizers changed; review the 3.14t override")
             print("tokenizers==0.23.3" if name == "tokenizers" else line)
     missing = (SOURCE_BUILDS | {"tokenizers", "onnxruntime", "litellm"}) - seen
     if missing:

@@ -28,3 +28,13 @@ def test_overlay_preserves_locked_dependencies_and_separates_child() -> None:
         line for line in locked
         if line.split("==", 1)[0] in {"duckdb", "fastuuid", "pycrdt", "zstandard"}
     }
+
+
+def test_changed_tokenizer_lock_requires_override_review(tmp_path: Path) -> None:
+    script = tmp_path / SCRIPT.name
+    script.write_text(SCRIPT.read_text())
+    lock = (ROOT / "backend" / "requirements.lock").read_text()
+    (tmp_path / "requirements.lock").write_text(lock.replace("tokenizers==0.23.1", "tokenizers==0.23.2"))
+    result = subprocess.run([sys.executable, str(script), "backend"], capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "review the 3.14t override" in result.stderr

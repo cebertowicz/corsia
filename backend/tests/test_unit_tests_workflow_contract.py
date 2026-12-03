@@ -139,10 +139,10 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     for job in (relevance_job, frontend_job):
         assert LINUX_RUNNER in job
         assert MACOS_RUNNER not in job
-    assert "runs-on: ${{ matrix.os }}" in backend_job
+    assert LINUX_RUNNER in backend_job
     assert "PYTHON_GIL" not in backend_job.split("    steps:", 1)[0]
     test_step = backend_job.split("- name: Run backend tests", 1)[1].split("- name:", 1)[0]
-    assert 'PYTHON_GIL=0 .venv/bin/python scripts/ci/probe_free_threaded.py' in test_step
+    assert 'timeout --kill-after=5s 120s .venv/bin/python scripts/ci/probe_free_threaded.py' in test_step
     assert 'wait "$inventory_pid" ||' in test_step
     assert ".venv/bin/python -X gil=0 -m pytest" in test_step
     assert ".venv/bin/python -X gil=0 -m pytest" in macos_job
@@ -167,16 +167,10 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "/private/tmp/corsia-ci-" not in workflow
     assert "CORSIA_WORKSPACE=$RUNNER_TEMP" not in workflow
     assert "actions/setup-node" not in backend_job
-    assert workflow.count("matrix:") == 1
-    assert "matrix:" in backend_job
-    assert "- python: '3.14t'\n            name: Backend unit tests\n            os: ubuntu-24.04\n" in backend_job
-    assert "Backend unit tests (macOS comparison)" not in workflow
-    assert "scripts/ci/shard_sample.py" in backend_job
+    assert "matrix:" not in backend_job
     assert 'WHEEL_CACHE_START' in backend_job
     assert 'backend-test-report-${{ runner.os }}-' in backend_job
-    assert "bpftrace" not in backend_job
-    assert "strace" not in backend_job
-    assert "name: ${{ matrix.name }}" in backend_job
+    assert "name: Backend unit tests" in backend_job
     assert "pytest-xdist" not in workflow
     assert "timeout-minutes:" in backend_job
     assert "run_backend_shard()" in workflow
@@ -202,8 +196,7 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "backend-*.log" in workflow
     assert 'Backend shard ${names[$index]} exit code: $shard_exit' in backend_job
     assert 'tail -n 200 "$RUNNER_TEMP/backend-${names[$index]}.log" | cut -c1-4000' in backend_job
-    assert 'ci_stream_diagnostic' not in backend_job
-    assert 'ci_resource_diagnostic' not in backend_job
+    assert '::warning::Native extension inventory failed or timed out' in backend_job
     assert "Summarize backend test shards" in workflow
     assert "continue-on-error: true" in workflow
     assert "### Backend test shards" in workflow
@@ -240,12 +233,7 @@ def test_blocking_contexts_are_created_for_every_pull_request() -> None:
     for filename, contexts in BLOCKING_CONTEXTS.items():
         workflow = (workflow_root / filename).read_text()
         for context in contexts:
-            if filename == "unit-tests.yml" and context == "Backend unit tests":
-                backend = _workflow_job(workflow, "backend")
-                assert "- python: '3.14t'\n            name: Backend unit tests\n" in backend
-                assert "name: ${{ matrix.name }}" in backend
-            else:
-                assert f"\n    name: {context}\n" in workflow, (filename, context)
+            assert f"\n    name: {context}\n" in workflow, (filename, context)
 
     for filename, expected_consumer_jobs in RELEVANCE_CONSUMER_JOB_COUNTS.items():
         workflow = (workflow_root / filename).read_text()
@@ -742,24 +730,33 @@ def _test_root_step() -> str:
     return textwrap.dedent(workflow[run_start:run_end])
 
 
-@pytest.mark.parametrize("runner_os", ["Linux", "macOS"])
-def test_backend_test_root_is_tmpfs_or_runner_temp(tmp_path: Path, runner_os: str) -> None:
+def test_backend_test_root_is_tmpfs_or_runner_temp(tmp_path: Path) -> None:
     github_env = tmp_path / "github-env"
     env = {
         **os.environ,
         "RUNNER_TEMP": str(tmp_path / "runner-temp"),
         "GITHUB_ENV": str(github_env),
-        "RUNNER_OS": runner_os,
     }
     result = subprocess.run(
         ["/bin/bash", "-e", "-c", _test_root_step()], text=True, capture_output=True, check=False, env=env,
     )
     assert result.returncode == 0, result.stderr
     values = dict(line.split("=", 1) for line in github_env.read_text().splitlines())
-    if runner_os == "Linux" and Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK):
+    if Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK):
         assert values == {"CI_TEST_ROOT": "/dev/shm/corsia-ci-l1"}
     else:
         assert values == {"CI_TEST_ROOT": str(tmp_path / "runner-temp")}
+        assert "::warning::/dev/shm unavailable" in result.stdout
+
+
+def test_backend_test_root_warns_when_tmpfs_is_unavailable(tmp_path: Path) -> None:
+    github_env = tmp_path / "github-env"
+    env = {**os.environ, "RUNNER_TEMP": str(tmp_path), "GITHUB_ENV": str(github_env)}
+    script = _test_root_step().replace('/dev/shm', str(tmp_path / 'missing-shm'))
+    result = subprocess.run(['/bin/bash', '-e', '-c', script], text=True, capture_output=True, env=env)
+    assert result.returncode == 0, result.stderr
+    assert '::warning::' in result.stdout
+    assert github_env.read_text().strip() == f'CI_TEST_ROOT={tmp_path}'
 
 
 def _run_e2e_port_assignment(

@@ -51,7 +51,7 @@ def record_launched_chrome(directory: Path, session: str, chrome, profile: str |
     process = identity.process_for_identity(pid)
     birth = identity.process_create_time(process)
     try:
-        if process.status() == psutil.STATUS_ZOMBIE:
+        if identity.is_dead_status(process.status()):
             raise identity.BrowserPidAbsent
     except psutil.NoSuchProcess as exc:
         raise identity.BrowserPidAbsent from exc
