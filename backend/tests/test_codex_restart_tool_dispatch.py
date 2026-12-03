@@ -147,6 +147,10 @@ async def test_send_collection_waits_for_input_turn_and_rejects_empty_reply():
     ]
     with pytest.raises(AssertionError, match=r"input turn='own'.*turn_complete.*own"):
         checked_send_frames(empty, "own", "input")
+    errored = [{"type": "message_added", "message": {
+        "role": "assistant", "content": "provider failed", "metadata": {"error": True}}}]
+    with pytest.raises(AssertionError, match=r"added=.*'assistant', 'provider failed', \['error'\]"):
+        checked_send_frames(errored + empty[1:], "own", "input")
     with pytest.raises(AssertionError):
         checked_send_frames(frames + [{"type": "error"}], turn_id, "input")
 
