@@ -282,7 +282,7 @@ ensure_python_env() {
 fail() {
     case "$*" in
         *"another Update is already preparing this checkout"*)
-            printf '%s\n' "Another installation or update is in progress. Wait for it to finish, then run the installer again." >&2 ;;
+            printf '%s\n' "Couldn’t acquire the installation lock. Wait for any other installation or update to finish, then run the installer again. If it still fails, check that lockf or flock is available." >&2 ;;
         *) printf '%s\n' "$* Run the installer again; if the problem continues, check the checkout permissions." >&2 ;;
     esac
 }

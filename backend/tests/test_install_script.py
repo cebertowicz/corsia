@@ -347,7 +347,7 @@ def test_concurrent_installer_preserves_active_backup(env):
         assert "build-waiting" in _calls(env)
         result = _run(env)
         assert result.returncode == 1
-        assert "Another installation or update is in progress" in result.stderr
+        assert "Couldn’t acquire the installation lock" in result.stderr
         assert "run the installer again" in result.stderr
         assert (previous / "old-environment").read_text() == "preserve me"
         stdout, stderr = child.communicate(input="\n", timeout=30)
@@ -356,6 +356,15 @@ def test_concurrent_installer_preserves_active_backup(env):
         if child.poll() is None:
             child.kill()
             child.communicate()
+
+
+def test_unavailable_lock_primitive_gives_a_next_step(env):
+    lock = Path(env["STUB_BIN"]) / "lockf"
+    lock.write_text("#!/bin/bash\nexit 2\n")
+    lock.chmod(0o755)
+    result = _run(env)
+    assert result.returncode == 1
+    assert "check that lockf or flock is available" in result.stderr
 
 
 def test_existing_unowned_backup_is_preserved(env):
