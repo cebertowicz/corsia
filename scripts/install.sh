@@ -279,11 +279,21 @@ ensure_python_env() {
 }
 
 # The shared mutex wrapper reports failures through fail().
-fail() { printf '%s\n' "$*" >&2; }
+fail() {
+    case "$*" in
+        *"another Update is already preparing this checkout"*)
+            printf '%s\n' "Another installation or update is in progress. Wait for it to finish, then run the installer again." >&2 ;;
+        *) printf '%s\n' "$* Run the installer again; if the problem continues, check the checkout permissions." >&2 ;;
+    esac
+}
 
 ensure_python_env_locked() {
     local env="$CORSIA_HOME/.venv" previous="$CORSIA_HOME/.venv.prev"
     local transaction="$CORSIA_HOME/.venv-installing"
+    # Recovery and rebuilding can replace files used by a running backend.
+    if { [ -d "$transaction" ] || ! python_env_ok "$env"; } && is_running; then
+        stop "Please stop CORSIA with ~/.corsia/scripts/corsia stop, then run the installer again."
+    fi
     # Only recover backups that belong to an interrupted installer transaction.
     if [ -d "$transaction" ]; then
         if [ -f "$transaction/replace" ]; then
@@ -300,12 +310,15 @@ ensure_python_env_locked() {
                 rm -rf "$env" || stop "Couldn’t remove the incomplete Python environment."
             fi
         else
-            stop "Python environment recovery needs attention: $transaction"
+            # Before a marker is written the installer has not moved the environment.
+            if [ -e "$previous" ] || [ -L "$previous" ] || ! rmdir "$transaction" 2>/dev/null; then
+                stop "CORSIA found files it cannot safely replace at $transaction or $previous. Move them to a safe location, then run the installer again."
+            fi
         fi
         rm -rf "$transaction" || stop "Couldn’t finish Python environment recovery."
     fi
     if [ -e "$previous" ] || [ -L "$previous" ]; then
-        stop "Python environment backup already exists: $previous"
+        stop "CORSIA found a previous Python environment at $previous. Move it to a safe location, then run the installer again."
     fi
     if python_env_ok "$env"; then return 0; fi
     if [ "${CORSIA_INSTALL_LINUX:-}" = 1 ]; then

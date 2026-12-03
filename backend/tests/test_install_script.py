@@ -247,6 +247,62 @@ def test_failed_dependency_install_preserves_the_previous_environment(env):
     assert not old.with_name(".venv.prev").exists()
 
 
+def test_markerless_interruption_recovers_without_touching_environment(env):
+    current = _old_venv(env, matches=True)
+    transaction = current.with_name(".venv-installing")
+    transaction.mkdir()
+    result = _run(env)
+    assert result.returncode == 0, result.stderr
+    assert (current / "old-environment").read_text() == "preserve me"
+    assert not transaction.exists()
+
+
+def test_markerless_transaction_with_unowned_contents_is_preserved(env):
+    current = _old_venv(env, matches=True)
+    transaction = current.with_name(".venv-installing")
+    transaction.mkdir()
+    (transaction / "unknown").write_text("keep")
+    result = _run(env)
+    assert result.returncode == 1
+    assert "Move them to a safe location" in result.stderr
+    assert (transaction / "unknown").read_text() == "keep"
+    assert (current / "old-environment").read_text() == "preserve me"
+
+
+def test_markerless_transaction_with_backup_is_preserved(env):
+    current = _old_venv(env, matches=True)
+    previous = _old_venv(env, matches=False, name=".venv.prev")
+    transaction = current.with_name(".venv-installing")
+    transaction.mkdir()
+    result = _run(env)
+    assert result.returncode == 1
+    assert "Move them to a safe location" in result.stderr
+    assert (previous / "old-environment").read_text() == "preserve me"
+    assert transaction.exists()
+
+
+def test_running_service_prevents_rebuild(env):
+    current = _old_venv(env, matches=False)
+    result = _run(env, STUB_RUNNING="1")
+    assert result.returncode == 1
+    assert "stop CORSIA" in result.stderr
+    assert (current / "old-environment").read_text() == "preserve me"
+    assert not current.with_name(".venv.prev").exists()
+
+
+def test_running_service_prevents_interrupted_recovery(env):
+    previous = _old_venv(env, matches=False, name=".venv.prev")
+    current = _old_venv(env, matches=False)
+    transaction = current.with_name(".venv-installing")
+    transaction.mkdir()
+    (transaction / "replace").touch()
+    result = _run(env, STUB_RUNNING="1")
+    assert result.returncode == 1
+    assert "stop CORSIA" in result.stderr
+    assert (previous / "old-environment").read_text() == "preserve me"
+    assert transaction.exists()
+
+
 def test_interrupted_rebuild_is_recovered_before_retry(env):
     previous = _old_venv(env, matches=False, name=".venv.prev")
     current = _old_venv(env, matches=False)
@@ -291,7 +347,8 @@ def test_concurrent_installer_preserves_active_backup(env):
         assert "build-waiting" in _calls(env)
         result = _run(env)
         assert result.returncode == 1
-        assert "another Update is already preparing this checkout" in result.stderr
+        assert "Another installation or update is in progress" in result.stderr
+        assert "run the installer again" in result.stderr
         assert (previous / "old-environment").read_text() == "preserve me"
         stdout, stderr = child.communicate(input="\n", timeout=30)
         assert child.returncode == 0, (stdout, stderr)
@@ -419,6 +476,7 @@ def test_configured_workspace_is_preserved_on_stopped_install(env):
 
 
 def test_running_install_shows_the_update_hint_without_restarting(env):
+    _old_venv(env, matches=True)
     result = _run(env, STUB_RUNNING="1")
     assert result.returncode == 0, result.stderr
     assert f"CORSIA is running at http://localhost:{DEFAULT_BACKEND_PORT}" in result.stdout
@@ -427,6 +485,9 @@ def test_running_install_shows_the_update_hint_without_restarting(env):
 
 
 def test_running_install_with_local_flag_runs_the_shared_local_setup(env):
+    current = _old_venv(env, matches=True)
+    shutil.copy2(env["STUB_VENV_PYTHON"], current / "bin" / "python")
+    (current / "bin" / "python").chmod(0o755)
     result = subprocess.run(
         ["/bin/bash", str(_script(env)), "--local"],
         cwd=_script(env).parents[1],
@@ -439,6 +500,9 @@ def test_running_install_with_local_flag_runs_the_shared_local_setup(env):
 
 
 def test_running_install_with_local_flag_without_account_explains_browser_setup(env):
+    current = _old_venv(env, matches=True)
+    shutil.copy2(env["STUB_VENV_PYTHON"], current / "bin" / "python")
+    (current / "bin" / "python").chmod(0o755)
     result = subprocess.run(
         ["/bin/bash", str(_script(env)), "--local"],
         cwd=_script(env).parents[1],

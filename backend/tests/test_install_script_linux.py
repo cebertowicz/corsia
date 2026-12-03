@@ -493,7 +493,23 @@ def test_the_local_model_flag_is_refused_on_linux(env):
     assert _calls(env) == []
 
 
+def test_running_service_prevents_rebuilding_python(env):
+    python = Path(env["HOME"]) / ".corsia" / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/bash\nexit 1\n")
+    python.chmod(0o755)
+    result = _run(_everything_installed(env), STUB_RUNNING="1")
+    assert result.returncode == 1
+    assert "stop CORSIA" in result.stderr
+    assert python.read_text() == "#!/bin/bash\nexit 1\n"
+    assert not python.parents[1].with_name(".venv.prev").exists()
+
+
 def test_a_running_install_shows_the_update_hint_without_restarting(env):
+    python = Path(env["HOME"]) / ".corsia" / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/bash\nexit 0\n")
+    python.chmod(0o755)
     result = _run(_everything_installed(env), STUB_RUNNING="1")
 
     assert result.returncode == 0, result.stderr
