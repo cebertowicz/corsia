@@ -28,7 +28,7 @@ export function scopeSummary(choice: CredentialChoice | undefined, names: ScopeN
 
 export interface ScopeProject { id: string; name: string; status: string }
 export interface ScopeAgent { id: string; title: string; project_id: string | null; project_status: string | null; active: number }
-export interface ScopeOptions { projects: ScopeProject[]; agents: ScopeAgent[] }
+export interface ScopeOptions { projects: ScopeProject[]; agents: ScopeAgent[]; hidden_matched_agents: Pick<ScopeAgent, 'id' | 'project_id'>[] }
 export interface ScopeNames { project_names: Record<string, string>; agent_names: Record<string, string> }
 export interface AppKeyReach { id: string; name: string; state: string; revision: number; reach: { mode: 'all' | 'selected'; project_ids: string[]; outside_projects: boolean } }
 export interface CredentialChoices extends ScopeNames { logins: Record<string, CredentialChoice>; items: Record<string, CredentialChoice>; app_keys: Record<string, AppKeyReach>; app_projects: ScopeProject[] }

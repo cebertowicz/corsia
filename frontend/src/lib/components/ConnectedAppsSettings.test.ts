@@ -92,7 +92,7 @@ describe('ConnectedAppsSettings', () => {
 		const selected = { ...awaiting, state: 'working', reach: { mode: 'selected', project_ids: ['q4', 'home'], outside_projects: true } };
 		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({ ok: true, json: async () => String(input).includes('/api/projects') ? { projects: catalog } : { servers: [selected] } })));
 		component = mount(ConnectedAppsSettings, { target: host });
-		await vi.waitFor(() => expect(host.textContent).toContain('Q4 launch, Home renovation, 1 more'));
+		await vi.waitFor(() => expect(host.textContent).toContain('Q4 launch, Home renovation, 1 more'));
 		expect(host.textContent).not.toContain('Select individually');
 	});
 
@@ -101,7 +101,7 @@ describe('ConnectedAppsSettings', () => {
 		const selected = { ...awaiting, state: 'working', reach: { mode: 'selected', project_ids: ['old', 'missing-id'], outside_projects: false } };
 		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({ ok: true, json: async () => String(input).includes('/api/projects') ? { projects: catalog } : { servers: [selected] } })));
 		component = mount(ConnectedAppsSettings, { target: host });
-		await vi.waitFor(() => expect(host.textContent).toContain('Archive, 1 more'));
+		await vi.waitFor(() => expect(host.textContent).toContain('Archive, 1 more'));
 		expect(host.textContent).not.toContain('missing-id');
 	});
 
@@ -112,7 +112,7 @@ describe('ConnectedAppsSettings', () => {
 		const catalog = known ? [{ id: 'finance', name: 'Finance', status: 'active', accent_color: null }] : [];
 		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({ ok: true, json: async () => String(input).includes('/api/projects') ? { projects: catalog } : { servers: kind === 'app' ? [app] : [], accounts: kind === 'account' ? [account] : [] } })));
 		component = mount(ConnectedAppsSettings, { target: host });
-		await vi.waitFor(() => expect(host.querySelector('.sub')?.textContent).toContain(known ? 'Finance, 1 more' : '1 more'));
+		await vi.waitFor(() => expect(host.querySelector('.sub')?.textContent).toContain(known ? 'Finance, 1 more' : '1 more'));
 		expect(host.querySelector('.sub')?.textContent).not.toContain('Choose where it works');
 	});
 

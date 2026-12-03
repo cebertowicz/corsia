@@ -6,7 +6,7 @@
 
 	let { kind, id, name, site = '', onClose, onSaved }: { kind: CredentialKind; id: string; name: string; site?: string; onClose: () => void; onSaved: (choice: CredentialChoice, options: ScopeOptions) => void } = $props();
 	let choice = $state<CredentialChoice | null>(null);
-	let options = $state<ScopeOptions>({ projects: [], agents: [] });
+	let options = $state<ScopeOptions>({ projects: [], agents: [], hidden_matched_agents: [] });
 	let everyone = $state(false);
 	let selectedProjects = $state(new Set<string>());
 	let selectedAgents = $state(new Set<string>());
@@ -55,7 +55,7 @@
 		if (next.has(id)) next.delete(id); else next.add(id);
 		return next;
 	}
-	function matches(value: CredentialSelection | null, agent: ScopeAgent): boolean {
+	function matches(value: CredentialSelection | null, agent: Pick<ScopeAgent, 'id' | 'project_id'>): boolean {
 		return !!value && (value.everyone || value.agents.includes(agent.id) ||
 			(agent.project_id === null ? value.outside : value.projects.includes(agent.project_id)));
 	}
@@ -74,7 +74,7 @@
 		return names;
 	});
 	const removesAgent = $derived(!!choice?.selection && ((choice.selection.everyone && !selection.everyone) ||
-		options.agents.some((agent) => matches(choice!.selection, agent) && !matches(selection, agent))));
+		[...options.agents, ...options.hidden_matched_agents].some((agent) => matches(choice!.selection, agent) && !matches(selection, agent))));
 	const summary = $derived.by(() => {
 		if (everyone) return 'Everyone';
 		const names = [
@@ -137,13 +137,13 @@
 					{/each}
 				{/if}
 			{/if}
-			{#if losses.length}<p class="note" role="status">Access will be removed from {losses.join(', ')}.</p>{/if}
 			{#if error}<p class="error" role="alert">{error}</p>{/if}
 		</div>
 	{/if}
 	{#snippet foot()}
 		<div class="foot-content">
-			{#if kind === 'login' && removesAgent}<p class="note">Saving signs the shared browser out of {site}.</p>{/if}
+			{#if losses.length}<p class="note" role="status">Access will be removed from {losses.join(', ')}.</p>{/if}
+			{#if kind === 'login' && removesAgent}<p class="note" role="status">Saving signs the shared browser out of {site}.</p>{/if}
 			<div class="foot"><span class="note">{choice ? summary : ''}</span><div class="actions"><Button variant="ghost" onclick={close} disabled={saving}>Cancel</Button><Button variant="primary" onclick={save} disabled={!choice || loading} loading={saving}>Save</Button></div></div>
 		</div>
 	{/snippet}

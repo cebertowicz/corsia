@@ -5,6 +5,6 @@ export function placeLine({ all, onlyCorsia = false, names, unknown = 0, empty =
 	if (onlyCorsia) return 'Only CORSIA';
 	const extra = Math.max(0, names.length - 2) + unknown;
 	const shown = names.slice(0, 2).join(', ');
-	if (extra) return `${shown ? `${shown}, ` : ''}${extra} more`;
+	if (extra) return `${shown ? `${shown}, ` : ''}${extra} more`;
 	return shown || empty;
 }

@@ -150,7 +150,14 @@ def _options(kind: str, credential_id: str, user_id: str) -> dict:
     included_projects = set(selection['projects']) | {row['project_id'] for row in agents if row['project_id']}
     projects = [dict(row) for row in db.execute('SELECT id,name,status FROM projects').fetchall()
                 if row['status'] == 'active' or row['id'] in included_projects]
-    return {'projects': projects, 'agents': agents}
+    listed = {agent['id'] for agent in agents}
+    hidden_matched_agents = []
+    if kind == 'login' and choice:
+        all_agents = db.execute('SELECT id,project_id FROM threads WHERE user_id=? AND spawned_by IS NULL',
+                                (user_id,)).fetchall()
+        hidden_matched_agents = [dict(row) for row in all_agents if row['id'] not in listed and
+                                 credential_scope._matches(selection, row['id'], row['project_id'])]
+    return {'projects': projects, 'agents': agents, 'hidden_matched_agents': hidden_matched_agents}
 
 
 @router.get('/{kind}/{credential_id}/options')

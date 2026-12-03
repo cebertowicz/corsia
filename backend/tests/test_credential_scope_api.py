@@ -108,6 +108,35 @@ async def test_existing_inactive_selections_can_be_retained(client):
 
 
 @pytest.mark.asyncio
+async def test_options_include_hidden_matched_archived_outside_agent(client):
+    from infra import credential_scope, saved_logins
+    from infra.database import write_transaction
+    from infra.db_async import run_in_db
+
+    login = await run_in_db(lambda: saved_logins.save_login(site='https://example.com', username='name',
+                               password='example', saved_by=OWNER_USER))
+    selection = {'everyone': False, 'projects': [], 'outside': True, 'agents': []}
+
+    def seed():
+        with write_transaction(None, scope='test_hidden_scope_agent') as db:
+            db.execute('INSERT INTO threads (id,user_id,title,created_at,updated_at,lifecycle_state,archived_reason) '
+                       'VALUES (?,?,?,?,?,?,?)', ('archived-outside', OWNER_USER, 'Hidden', 't', 't', 'archived', 'user'))
+            db.execute('INSERT INTO threads (id,user_id,title,created_at,updated_at,lifecycle_state,archived_reason) '
+                       'VALUES (?,?,?,?,?,?,?)', ('foreign-archived', 'another-user', 'Foreign', 't', 't', 'archived', 'user'))
+            credential_scope.set_selection(db, 'login', login, selection, expected_revision=0)
+
+    await run_in_db(seed)
+    response = await client.get(f'/api/credential-scope/login/{login}/options',
+                                headers={'Authorization': f'Bearer {OWNER_SESSION_TOKEN}'})
+    assert response.status_code == 200
+    options = response.json()
+    assert 'archived-outside' not in {row['id'] for row in options['agents']}
+    assert sorted(options['hidden_matched_agents'], key=lambda row: row['id']) == [
+        {'id': 'archived-outside', 'project_id': None}, {'id': 'purged', 'project_id': None},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_app_key_choices_show_the_app_reach_without_a_credential_scope(client):
     from connections.app_lifecycle import create_app
     from connections.app_reach import key_entry_names
