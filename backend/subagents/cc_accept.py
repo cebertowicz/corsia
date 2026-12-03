@@ -212,7 +212,9 @@ async def _feed_frame(
         except BaseException as error:
             if not observation.write_observed:
                 stopped = live.checkpoint_wait_scope.stop_requested
-                if not stopped and live.resume_verdict is not None and isinstance(error, CCProcessExitedBeforeWrite):
+                if not stopped and live.resume_verdict is not None and isinstance(
+                    error, (CCProcessExitedBeforeWrite, BrokenPipeError, ConnectionResetError)
+                ):
                     async def fail_prewrite(cause: BaseException = error) -> TurnSettlement:
                         if settle_delivery_terminal is not None:
                             await settle_delivery_terminal("error", terminal_error_detail(cause) or None)

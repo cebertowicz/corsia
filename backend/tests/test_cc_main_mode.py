@@ -1020,9 +1020,10 @@ class TestLoudFailure:
         assert live.session.session_id != cc_sid
         await rt.retire("main-1")
 
+    @pytest.mark.parametrize("failure", ["process_exited", "broken_pipe"])
     @pytest.mark.asyncio
     async def test_refused_resume_exits_before_write_still_rebuilds(
-        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch
+        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch, failure
     ):
         """A refusal observed before the input write retains the same Turn."""
         import subagents.cc_runtime as rt
@@ -1036,6 +1037,8 @@ class TestLoudFailure:
             if not exits:
                 assert session._proc is not None
                 exits.append(await session._proc.wait())
+                if failure == "broken_pipe":
+                    raise BrokenPipeError("pipe closed before write")
             return await original(session, *args, **kwargs)
 
         monkeypatch.setattr(CCStreamSession, "feed", feed_after_exit)
