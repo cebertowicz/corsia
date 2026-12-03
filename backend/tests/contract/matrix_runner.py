@@ -370,13 +370,26 @@ def frame_types(frames: list[dict]) -> list[str]:
     return [str(f.get("type")) for f in frames]
 
 
+def _added_messages(frame: dict) -> list[dict]:
+    if frame.get("type") == "message_added":
+        return [frame.get("message") or {}]
+    return list(frame.get("messages") or []) if frame.get("type") == "messages_added" else []
+
+
+def _added_summary(message: dict) -> tuple:
+    """Role, full content and metadata keys: enough to read an error row whole."""
+    meta = message.get("metadata")
+    return (message.get("role"), str(message.get("content") or ""),
+            sorted(meta) if isinstance(meta, dict) else str(meta))
+
+
 def checked_send_frames(
     frames: list[dict], turn_id: str | None, input_id: str,
 ) -> list[dict]:
     """Require a completed, useful response belonging to the input's turn."""
     diagnostics = f"input turn={turn_id!r}; frames=" + repr([
         (frame.get("type"), frame.get("turn_id")) for frame in frames
-    ])
+    ]) + "; added=" + repr([_added_summary(m) for f in frames for m in _added_messages(f)])
     own = [frame for frame in frames if frame.get("turn_id") == turn_id] if turn_id else []
     assert not any(_send_failure(frame, input_id) for frame in frames), diagnostics
     assert "error" not in frame_types(own), diagnostics

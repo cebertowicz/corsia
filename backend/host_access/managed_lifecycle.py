@@ -1,7 +1,7 @@
 """Durable background-process lifecycle additions for ``ProcessOwner``.
 
 The process owner remains the only live OS-group owner.  This module adds the
-bounded long-running policy, ordered durable transition callbacks, retained
+long-running lifetime policy, ordered durable transition callbacks, retained
 head/tail logs, and the prepare/abort/commit barrier used by thread deletion.
 """
 
@@ -25,31 +25,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-MAX_LONG_RUNNING_PER_THREAD = 2
-MAX_LONG_RUNNING_TOTAL = 6
 TRANSITION_RETRY_DELAYS = (1.0, 2.0)
 
 Transition = Literal["spawned", "stalled", "resumed", "terminal"]
 TransitionCallback = Callable[["ProcessRecord", Transition], Awaitable[None]]
-
-
-@dataclass(frozen=True, slots=True)
-class LongRunningReservation:
-    """One durable or live process that consumes long-running capacity."""
-
-    handle: str
-    thread_id: str
-    description: str
-    state: str
-
-
-LongRunningCapacityCallback = Callable[
-    [], Awaitable[Sequence[LongRunningReservation]]
-]
-
-
-async def _no_durable_long_running() -> Sequence[LongRunningReservation]:
-    return ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,9 +62,6 @@ class ManagedLifecycleMixin(ManagedRuntimeMixin):
     _closing_threads: set[str]
     _clock: Callable[[], float]
     _transition_callback: TransitionCallback | None
-    _long_running_capacity_callback: LongRunningCapacityCallback = staticmethod(
-        _no_durable_long_running
-    )
     _transition_tasks: set[asyncio.Task[None]]
     long_running_poll_seconds: float
     long_running_tail_bytes: int
@@ -96,11 +72,6 @@ class ManagedLifecycleMixin(ManagedRuntimeMixin):
     ) -> None:
         self._transition_callback = callback
 
-    def configure_long_running_capacity_callback(
-        self, callback: LongRunningCapacityCallback,
-    ) -> None:
-        self._long_running_capacity_callback = callback
-
     def records_for_thread(self, thread_id: str) -> tuple[ProcessRecord, ...]:
         return tuple(
             runtime.record
@@ -109,67 +80,12 @@ class ManagedLifecycleMixin(ManagedRuntimeMixin):
             and runtime.record.mode == "background"
         )
 
-    async def _admit_long_running(self, thread_id: str) -> None:
-        from host_access.processes import ProcessCapacityError
-
-        reserved = {
-            item.handle: item
-            for item in await self._long_running_capacity_callback()
-        }
-        reserved.update(
-            {
-                runtime.record.handle: LongRunningReservation(
-                    handle=runtime.record.handle,
-                    thread_id=runtime.record.thread_id,
-                    description=runtime.record.description or runtime.record.handle,
-                    state=runtime.record.terminal_state,
-                )
-                for runtime in self._runtimes.values()
-                if runtime.record.long_running
-                and runtime.record.terminal_state in {"running", "death_unverified"}
-            }
-        )
-        own = [
-            item for item in reserved.values() if item.thread_id == thread_id
-        ]
-        named = ", ".join(
-            f'{item.handle} ("{item.description}", {item.state})' for item in own
-        )
-        if len(own) >= MAX_LONG_RUNNING_PER_THREAD:
-            raise ProcessCapacityError(
-                f"this thread already has {len(own)} long-running processes "
-                f"(the limit is {MAX_LONG_RUNNING_PER_THREAD}): {named}. Do not "
-                "evict user-named work without authorization. Wait for a running "
-                "handle to finish; a death_unverified handle will not send a "
-                "completion event and can only be released with "
-                "managed_process_stop."
-            )
-        if len(reserved) >= MAX_LONG_RUNNING_TOTAL:
-            message = (
-                f"{len(reserved)} long-running processes are already running "
-                f"across CORSIA (the limit is {MAX_LONG_RUNNING_TOTAL})."
-            )
-            if own:
-                message += (
-                    " Wait for any running process to finish, or, if authorized, "
-                    "stop one of this thread's own listed handles with "
-                    f"managed_process_stop: {named}."
-                )
-            else:
-                message += (
-                    " Wait for an owning thread to resolve one, or tell the user "
-                    "that instance capacity is blocked; do not stop another "
-                    "thread's work."
-                )
-            raise ProcessCapacityError(message)
-
-    async def _require_process_admission(
+    def _require_process_admission(
         self,
         *,
         thread_id: str,
         turn_id: str,
         lease_id: str | None,
-        long_running: bool,
     ) -> None:
         from host_access.processes import ProcessOwnerError
 
@@ -181,8 +97,6 @@ class ManagedLifecycleMixin(ManagedRuntimeMixin):
             raise ProcessOwnerError("turn process admission is closed")
         if lease_id is not None and lease_id in self._closed_leases:
             raise ProcessOwnerError("lease process admission is closed")
-        if long_running:
-            await self._admit_long_running(thread_id)
 
     def _start_transition(
         self, runtime: _RuntimeProcess, kind: Transition,

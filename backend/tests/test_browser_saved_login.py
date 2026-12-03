@@ -16,6 +16,29 @@ from test_browser_login_fill import SITE, USER, world  # noqa: F401 - the fixtur
 import tools.browser_saved_login as choice
 from tools.browser_actions import BrowserFillTool
 
+@pytest.mark.asyncio
+async def test_top_form_submit_returns_enter_after_unacknowledged_key_up(monkeypatch, caplog):
+    import asyncio
+    from host_access import browser_cdp, browser_login_page
+
+    calls = []
+    class Client:
+        async def call(self, method, **params):
+            calls.append((method, params))
+            if method == "Runtime.callFunctionOn":
+                return {"result": {"value": "enter"}}
+            if params["type"] == "keyUp":
+                await asyncio.Event().wait()
+            return {}
+
+    monkeypatch.setattr(browser_cdp.browser_cdp_input, "INPUT_ACK_TIMEOUT", 0.02)
+    caplog.set_level(logging.INFO, logger=browser_cdp.browser_cdp_input.__name__)
+    status = await asyncio.wait_for(browser_login_page.submit(Client(), browser_login_page.SignInForm(1, True)), 0.5)
+    assert status == "enter"
+    assert [params["type"] for method, params in calls if method == "Input.dispatchKeyEvent"] == ["keyDown", "keyUp"]
+    assert "input acknowledgement timed out: Input.dispatchKeyEvent keyUp" in caplog.text
+
+
 THREAD = "thread-fill"
 PERSON = "person"
 REAL_MAY_FILL = saved_login_scope.may_fill
