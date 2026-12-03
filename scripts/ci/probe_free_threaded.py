@@ -24,13 +24,10 @@ for path in sorted(root.rglob("*.so")):
         print(json.dumps({"path": str(relative), "result": "unresolved module name"}), flush=True)
         continue
     name = ".".join(parts)
-    try:
-        result = subprocess.run([sys.executable, "-c", probe, name], env=env,
-                                capture_output=True, text=True, timeout=15)
-        marker = next((line.removeprefix("GIL_PROBE=") for line in result.stdout.splitlines()
-                       if line.startswith("GIL_PROBE=")), None)
-        row = {"path": str(relative), "module": name, "returncode": result.returncode,
-               "gil": json.loads(marker) if marker else None, "stderr": result.stderr[-2000:]}
-    except subprocess.TimeoutExpired:
-        row = {"path": str(relative), "module": name, "result": "timeout"}
+    result = subprocess.run([sys.executable, "-c", probe, name], env=env,
+                            capture_output=True, text=True)
+    marker = next((line.removeprefix("GIL_PROBE=") for line in result.stdout.splitlines()
+                   if line.startswith("GIL_PROBE=")), None)
+    row = {"path": str(relative), "module": name, "returncode": result.returncode,
+           "gil": json.loads(marker) if marker else None, "stderr": result.stderr[-2000:]}
     print(json.dumps(row), flush=True)

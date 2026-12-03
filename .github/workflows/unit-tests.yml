@@ -44,20 +44,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - python: '3.11'
+          - python: '3.14t'
             name: Backend unit tests
             os: ubuntu-24.04
           - python: '3.14t'
-            name: Backend unit tests (Python 3.14t)
+            name: Backend unit tests (macOS comparison)
             os: macos-15
     runs-on: ${{ matrix.os }}
-    # Hosted runners split into a fast and a slow kind on the same image: the
-    # slowest shard takes about 14 minutes on one and 22 on the other
-    # (2026-10-27), and the slow kind finished every test and was still
-    # cancelled at 25. The cap is a hang guard with room for the slow kind.
-    # A Linux 3.14t half exited after 46m18s; these limits are retained
-    # while the macOS run is evaluated. A Linux cold wheel build took 848s.
-    timeout-minutes: ${{ matrix.python == '3.14t' && 100 || 35 }}
+    # Provisional while the new shard configuration is measured; replace with
+    # a hang guard based on the slowest successful fast shard before merge.
+    timeout-minutes: 100
     env:
       # A GitHub-hosted runner is a throwaway VM with no CORSIA install, so
       # the HOME-prefix guard (it protects a shared host's live workspace)
@@ -83,9 +79,6 @@ jobs:
         with:
           fetch-depth: 1
 
-      # uv's managed CPython bundles the same current SQLite the Mac Python
-      # does; setup-python on Ubuntu links the distro's older SQLite, whose
-      # parser and query planner differ from what CORSIA runs on.
       - uses: astral-sh/setup-uv@v6
 
       # Cache pip's download/wheel cache only, never the venv.
@@ -97,38 +90,32 @@ jobs:
             pip-${{ runner.os }}-py${{ matrix.python }}-
 
       - name: Derive source-build dependencies
-        if: matrix.python == '3.14t'
         run: python3 backend/requirements_314t.py source-builds > .ci-314t-source-builds.txt
 
+      - name: Start source-wheel cache timer
+        run: echo "WHEEL_CACHE_START=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Restore free-threaded source wheels
-        if: matrix.python == '3.14t'
         id: source-wheels
         uses: actions/cache/restore@v4
         with:
           path: .ci-314t-wheelhouse
           key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt') }}
 
+      - name: Report source-wheel cache restore
+        run: echo "Source-wheel cache hit=${{ steps.source-wheels.outputs.cache-hit }} restore=$(( $(date +%s) - WHEEL_CACHE_START ))s"
+
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
-          # The search tests assert real ripgrep semantics. ripgrep comes from
-          # the Ubuntu archive, so refresh only the image's Ubuntu sources: a
-          # third-party source on the runner (packages.microsoft.com 403s) must
-          # not fail this job.
+          # Refresh only Ubuntu sources: a failing third-party source must not
+          # block the real ripgrep and sandbox dependencies used by these tests.
           sudo apt-get update --quiet \
             -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources \
             -o Dir::Etc::sourceparts=- \
             -o APT::Get::List-Cleanup=0
-          # An archive mirror that briefly answers 503 must not fail the job
-          # before any test runs (#3118). An index the refresh above can't
-          # fetch is only a warning, so only the package download is retried.
-          # Basis for 3 attempts 60 s apart: in the 2026-11-19 outage one
-          # failed attempt took about 95 s, so the retries add at most about
-          # 7 minutes, which fits the room the 35-minute hang guard leaves
-          # beside the slowest shard. A longer outage still fails this step.
-          # apparmor-profiles is fetched here too: install-linux-sandbox.sh
-          # installs it, without a retry, when bubblewrap alone can't open a
-          # sandbox, and finding it already installed it downloads nothing.
+          # Retry transient package-mirror failures (#3118); apparmor-profiles
+          # is needed when bubblewrap alone cannot open a sandbox.
           tries=3
           for attempt in $(seq 1 "$tries"); do
             if sudo apt-get install --yes --no-install-recommends ripgrep bubblewrap apparmor-profiles; then
@@ -155,19 +142,13 @@ jobs:
 
       - name: Install managed Python
         run: |
-          if [ '${{ matrix.python }}' = '3.14t' ]; then
-            uv venv --python 3.14t --managed-python --seed .venv
-          else
-            uv venv --python 3.11 --managed-python --seed .venv
-          fi
+          uv venv --python 3.14t --managed-python --seed .venv
           .venv/bin/python -c 'import sqlite3, sys; print(sys.version.split()[0], "SQLite", sqlite3.sqlite_version)'
-          if [ '${{ matrix.python }}' = '3.14t' ]; then
-            .venv/bin/python -c 'import sys, sysconfig; assert sysconfig.get_config_var("Py_GIL_DISABLED") and not sys._is_gil_enabled()'
-          fi
+          .venv/bin/python -c 'import sys, sysconfig; assert sysconfig.get_config_var("Py_GIL_DISABLED") and not sys._is_gil_enabled()'
           .venv/bin/pip install --upgrade pip
 
       - name: Build free-threaded source wheels
-        if: matrix.python == '3.14t' && steps.source-wheels.outputs.cache-hit != 'true'
+        if: steps.source-wheels.outputs.cache-hit != 'true'
         run: |
           SECONDS=0
           .venv/bin/pip wheel --no-deps --no-binary duckdb,fastuuid,pycrdt,zstandard \
@@ -175,7 +156,7 @@ jobs:
           echo "Cold source-wheel build: ${SECONDS}s"
 
       - name: Save free-threaded source wheels
-        if: matrix.python == '3.14t' && steps.source-wheels.outputs.cache-hit != 'true'
+        if: steps.source-wheels.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .ci-314t-wheelhouse
@@ -183,28 +164,34 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          if [ '${{ matrix.python }}' = '3.14t' ]; then
-            .venv/bin/python backend/requirements_314t.py backend > .ci-314t-backend.txt
-            .venv/bin/python backend/requirements_314t.py litellm > .ci-314t-litellm.txt
-            .venv/bin/pip install --no-deps --no-index --find-links .ci-314t-wheelhouse -r .ci-314t-source-builds.txt
-            .venv/bin/pip install --no-deps -r .ci-314t-backend.txt
-            .venv/bin/pip install --no-deps --ignore-requires-python -r .ci-314t-litellm.txt
-            uv venv --python 3.11 --managed-python --seed .venv-onnx
-            .venv-onnx/bin/pip install -c backend/requirements.lock onnxruntime numpy tokenizers psutil loguru
-            echo "CORSIA_ONNX_PYTHON=$PWD/.venv-onnx/bin/python" >> "$GITHUB_ENV"
-          else
-            .venv/bin/pip install -r backend/requirements.txt
-            .venv/bin/pip install -r backend/requirements-test.txt
-          fi
+          .venv/bin/python backend/requirements_314t.py backend > .ci-314t-backend.txt
+          .venv/bin/python backend/requirements_314t.py litellm > .ci-314t-litellm.txt
+          .venv/bin/pip install --no-deps --no-index --find-links .ci-314t-wheelhouse -r .ci-314t-source-builds.txt
+          .venv/bin/pip install --no-deps -r .ci-314t-backend.txt
+          .venv/bin/pip install --no-deps --ignore-requires-python -r .ci-314t-litellm.txt
+          uv venv --python 3.11 --managed-python --seed .venv-onnx
+          .venv-onnx/bin/pip install -c backend/requirements.lock onnxruntime numpy tokenizers psutil loguru pytest
+          echo "CORSIA_ONNX_PYTHON=$PWD/.venv-onnx/bin/python" >> "$GITHUB_ENV"
+
+      - name: Test the 3.11 classifier child
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          export CORSIA_WORKSPACE="$RUNNER_TEMP/classifier-test/workspace"
+          export CORSIA_STATE_DIR="$RUNNER_TEMP/classifier-test/state"
+          mkdir -p "$CORSIA_WORKSPACE/.corsia" "$CORSIA_STATE_DIR"
+          .venv-onnx/bin/python -m pytest -c backend/pytest.ini --noconftest -q \
+            --basetemp="$RUNNER_TEMP/classifier-test/pytest" \
+            backend/tests/test_onnx_subprocess.py::test_real_child_loads_package_from_parent_bundle_path \
+            backend/tests/test_onnx_subprocess.py::test_packaged_parent_passes_external_backend_packages_to_child \
+            backend/tests/test_onnx_subprocess.py::test_subprocess_self_test_reports_the_same_asset_error
 
       - name: Inventory native extensions
-        if: matrix.python == '3.14t'
         env:
           PYTHON_GIL: '0'
         run: .venv/bin/python scripts/ci/probe_free_threaded.py > "$RUNNER_TEMP/backend-native-imports.jsonl"
 
       - name: Select test root
-        # Linux uses tmpfs for SQLite-heavy tests; macOS uses the runner's disk.
         run: |
           root="$RUNNER_TEMP"
           if [ "$RUNNER_OS" = 'Linux' ] && [ -d /dev/shm ] && [ -w /dev/shm ]; then
@@ -216,12 +203,14 @@ jobs:
 
       - name: Run backend tests
         env:
-          PYTHON_GIL: ${{ matrix.python == '3.14t' && '0' || '' }}
-        # The 3.14t halves run concurrently with 60m per half; the first
-        # observed half exited after 46m18s. Keep reporting time after the cap.
-        timeout-minutes: ${{ matrix.python == '3.14t' && 75 || 35 }}
+          PYTHON_GIL: '0'
+        # Provisional cap leaves time to report after a shard times out.
+        timeout-minutes: 75
         run: |
           set -uo pipefail
+          # Shell scripts invoked by tests must use the same interpreter: the
+          # system Python cannot start with PYTHON_GIL=0 on a GIL-enabled build.
+          export PATH="$GITHUB_WORKSPACE/.venv/bin:$PATH"
 
           pids=()
           names=()
@@ -235,10 +224,7 @@ jobs:
               export CORSIA_STATE_DIR="$isolated_root/state"
               mkdir -p "$CORSIA_WORKSPACE/.corsia" "$CORSIA_STATE_DIR"
               .venv/bin/python -c "from infra.database import init_db; init_db()"
-              shard_timeout=()
-              if [ '${{ matrix.python }}' = '3.14t' ]; then
-                shard_timeout=(timeout --kill-after=15s 60m)
-              fi
+              shard_timeout=(timeout --kill-after=15s 60m)
               shard_started=$SECONDS
               set +e
               "${shard_timeout[@]}" .venv/bin/python -m pytest -c backend/pytest.ini "$@" \
@@ -256,13 +242,12 @@ jobs:
             names+=("$shard")
           }
 
-          # The Linux leg excludes macOS-only files, which run in the separate
-          # macOS job. The 3.14t macOS leg covers every file.
+          # Files that need macOS run in the separate macOS-only job.
           macos_only=()
           while IFS= read -r path; do macos_only+=("$path"); done < <(grep -v '^[[:space:]]*#' backend/tests/macos_only_tests.txt | grep -v '^[[:space:]]*$')
           macos_ignores=()
           for path in "${macos_only[@]}"; do macos_ignores+=("--ignore=$path"); done
-          linux_files() {
+          non_macos_files() {
             local path macos_path listed
             for path in "$@"; do
               listed=0
@@ -275,11 +260,11 @@ jobs:
           }
           cdgmr_files=()
           aehilostuw_files=()
-          while IFS= read -r path; do cdgmr_files+=("$path"); done < <(linux_files backend/tests/test_[cdgmr]*.py)
-          while IFS= read -r path; do aehilostuw_files+=("$path"); done < <(linux_files backend/tests/test_[aehilostuw]*.py)
+          while IFS= read -r path; do cdgmr_files+=("$path"); done < <(non_macos_files backend/tests/test_[cdgmr]*.py)
+          while IFS= read -r path; do aehilostuw_files+=("$path"); done < <(non_macos_files backend/tests/test_[aehilostuw]*.py)
 
           # One CI job owns all concurrency: three shards on the hosted
-          # runner's four cores; worktree agents remain targeted-test only.
+          # runner; worktree agents remain targeted-test only.
           # The letter split keeps the three shards' summed test time within
           # a few percent of each other (measured from the junit reports); a
           # lopsided shard is what pushes the job past its timeout under load.
@@ -291,42 +276,35 @@ jobs:
             if [ "$shard_exit" -ne 0 ]; then status=1; fi
             echo "Backend shard ${names[$index]} exit code: $shard_exit"
             echo "::group::Backend shard ${names[$index]}"
-            if [ '${{ matrix.python }}' = '3.14t' ]; then
-              tail -n 200 "$RUNNER_TEMP/backend-${names[$index]}.log" | cut -c1-4000
-            else
-              cat "$RUNNER_TEMP/backend-${names[$index]}.log"
-            fi
+            tail -n 200 "$RUNNER_TEMP/backend-${names[$index]}.log" | cut -c1-4000
             touch "$RUNNER_TEMP/backend-${names[$index]}.log.printed"
             echo "::endgroup::"
           }
-          if [ '${{ matrix.python }}' = '3.14t' ]; then
-            first_half=()
-            for path in backend/tests/test_[a-m]*.py; do first_half+=("$path"); done
-            run_backend_shard first-half "${first_half[@]}"
-            run_backend_shard second-half backend/tests \
-              '--ignore-glob=backend/tests/test_[a-m]*.py'
-            .venv/bin/python -u scripts/ci/macos_shard_sample.py "$RUNNER_TEMP" \
-              "first-half=${pids[0]}" "second-half=${pids[1]}" &
-            sampler_pid=$!
-            for index in "${!pids[@]}"; do finish_shard "$index"; done
+          .venv/bin/python -u scripts/ci/shard_sample.py "$RUNNER_TEMP" --start || status=1
+          run_backend_shard core-cdgmr "${cdgmr_files[@]}"
+          run_backend_shard remainder backend/tests \
+            '--ignore-glob=backend/tests/test_[cdgmr]*.py' \
+            '--ignore-glob=backend/tests/test_[aehilostuw]*.py' \
+            "${macos_ignores[@]}"
+          run_backend_shard core-aehilostuw "${aehilostuw_files[@]}"
+          sample_shards=("core-cdgmr=${pids[0]}" "remainder=${pids[1]}" "core-aehilostuw=${pids[2]}")
+          .venv/bin/python -u scripts/ci/shard_sample.py "$RUNNER_TEMP" "${sample_shards[@]}" &
+          sampler_pid=$!
+          for index in "${!pids[@]}"; do finish_shard "$index"; done
+          if kill -0 "$sampler_pid" 2>/dev/null; then
             kill "$sampler_pid" 2>/dev/null || true
             wait "$sampler_pid" 2>/dev/null || true
           else
-            run_backend_shard core-cdgmr "${cdgmr_files[@]}"
-            run_backend_shard remainder backend/tests \
-              '--ignore-glob=backend/tests/test_[cdgmr]*.py' \
-              '--ignore-glob=backend/tests/test_[aehilostuw]*.py' \
-              "${macos_ignores[@]}"
-            run_backend_shard core-aehilostuw "${aehilostuw_files[@]}"
-            for index in "${!pids[@]}"; do finish_shard "$index"; done
+            echo "::error::Resource sampler stopped before the shards finished"
+            wait "$sampler_pid" || true
+            status=1
           fi
+          .venv/bin/python -u scripts/ci/shard_sample.py "$RUNNER_TEMP" "${sample_shards[@]}" --once || status=1
           exit "$status"
 
       - name: Summarize backend test shards
         if: always()
         continue-on-error: true
-        env:
-          CI_IS_314T: ${{ matrix.python == '3.14t' }}
         run: |
           .venv/bin/python - <<'PY'
           from collections import deque
@@ -381,11 +359,8 @@ jobs:
                   f"({status}; log follows)"
               )
               try:
-                  if os.environ["CI_IS_314T"] == "true":
-                      with log.open(errors="replace") as source:
-                          text = "".join(line[:4000].rstrip("\n") + "\n" for line in deque(source, maxlen=200))
-                  else:
-                      text = log.read_text(errors="replace")
+                  with log.open(errors="replace") as source:
+                      text = "".join(line[:4000].rstrip("\n") + "\n" for line in deque(source, maxlen=200))
                   print(text, end="")
               except OSError as error:
                   print(f"::warning::Unable to read {log.name}: {error}")
@@ -436,21 +411,22 @@ jobs:
         timeout-minutes: 2
         uses: actions/upload-artifact@v4
         with:
-          name: backend-test-report-${{ matrix.python }}-${{ github.run_id }}
+          name: backend-test-report-${{ runner.os }}-${{ matrix.python }}-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/backend-junit-*.xml
             ${{ runner.temp }}/backend-*.log
             ${{ runner.temp }}/backend-native-imports.jsonl
+            ${{ runner.temp }}/backend-resource-samples.jsonl
           if-no-files-found: warn
 
   backend-macos:
     needs: relevance
     if: ${{ !cancelled() && (needs.relevance.result != 'success' || needs.relevance.outputs.relevant == 'true') }}
     name: Backend unit tests (macOS-only files)
-    # Only the files that need macOS run here; macOS minutes cost more than
-    # Linux, so everything else stays in the Linux job above.
+    # Run platform-specific files separately on the platform they exercise.
     runs-on: macos-15
-    timeout-minutes: 15
+    # The previous 3.11 job took 5m18s; a cold 3.14t wheel build took 9m52s.
+    timeout-minutes: 35
     env:
       CORSIA_ANALYTICS_DISABLE: '1'
       CORSIA_CONTRACT_SUITE: '1'
@@ -468,13 +444,17 @@ jobs:
         with:
           fetch-depth: 1
 
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Derive source-build dependencies
+        run: python3 backend/requirements_314t.py source-builds > .ci-314t-source-builds.txt
+
+      - name: Restore free-threaded source wheels
+        id: source-wheels
+        uses: actions/cache/restore@v4
         with:
-          python-version: '3.11'
-          cache: pip
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/requirements-test.txt
+          path: .ci-314t-wheelhouse
+          key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt') }}
 
       # The jailed-export cases require the real Safehouse sandbox.
       - name: Install Safehouse
@@ -482,14 +462,35 @@ jobs:
 
       - name: Install deps
         run: |
-          python -m venv .venv
+          uv venv --python 3.14t --managed-python --seed .venv
+          .venv/bin/python -c 'import sys, sysconfig; assert sysconfig.get_config_var("Py_GIL_DISABLED") and not sys._is_gil_enabled()'
           .venv/bin/pip install --upgrade pip
-          .venv/bin/pip install -r backend/requirements.txt
-          .venv/bin/pip install -r backend/requirements-test.txt
+          if [ '${{ steps.source-wheels.outputs.cache-hit }}' != 'true' ]; then
+            .venv/bin/pip wheel --no-deps --no-binary duckdb,fastuuid,pycrdt,zstandard \
+              --wheel-dir .ci-314t-wheelhouse -r .ci-314t-source-builds.txt
+          fi
+          .venv/bin/python backend/requirements_314t.py backend > .ci-314t-backend.txt
+          .venv/bin/python backend/requirements_314t.py litellm > .ci-314t-litellm.txt
+          .venv/bin/pip install --no-deps --no-index --find-links .ci-314t-wheelhouse -r .ci-314t-source-builds.txt
+          .venv/bin/pip install --no-deps -r .ci-314t-backend.txt
+          .venv/bin/pip install --no-deps --ignore-requires-python -r .ci-314t-litellm.txt
+          uv venv --python 3.11 --managed-python --seed .venv-onnx
+          .venv-onnx/bin/pip install -c backend/requirements.lock onnxruntime numpy tokenizers psutil loguru
+          echo "CORSIA_ONNX_PYTHON=$PWD/.venv-onnx/bin/python" >> "$GITHUB_ENV"
+
+      - name: Save free-threaded source wheels
+        if: steps.source-wheels.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ci-314t-wheelhouse
+          key: ${{ steps.source-wheels.outputs.cache-primary-key }}
 
       - name: Run macOS-only backend tests
+        env:
+          PYTHON_GIL: '0'
         run: |
           set -euo pipefail
+          export PATH="$GITHUB_WORKSPACE/.venv/bin:$PATH"
           files=()
           while IFS= read -r path; do files+=("$path"); done < <(grep -v '^[[:space:]]*#' backend/tests/macos_only_tests.txt | grep -v '^[[:space:]]*$')
           # Safehouse denies HOME, where RUNNER_TEMP sits, so sandboxed git

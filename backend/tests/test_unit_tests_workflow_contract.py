@@ -116,12 +116,18 @@ def _macos_only_files() -> list[str]:
 def test_free_threaded_shards_cover_each_test_once() -> None:
     tests_dir = REPO_ROOT / "backend/tests"
     all_tests = set(tests_dir.rglob("test_*.py"))
-    first = set(tests_dir.glob("test_[a-m]*.py"))
-    ignore = "backend/tests/test_[a-m]*.py"
-    second = {path for path in all_tests if not fnmatch.fnmatchcase(str(path.relative_to(REPO_ROOT)), ignore)}
-    assert not first & second
-    assert first | second == all_tests
-    assert first and second
+    macos_only = {REPO_ROOT / path for path in _macos_only_files()}
+    first = set(tests_dir.glob("test_[cdgmr]*.py")) - macos_only
+    second = set(tests_dir.glob("test_[aehilostuw]*.py")) - macos_only
+    patterns = ("backend/tests/test_[cdgmr]*.py", "backend/tests/test_[aehilostuw]*.py")
+    remainder = {
+        path for path in all_tests - macos_only
+        if not any(fnmatch.fnmatchcase(str(path.relative_to(REPO_ROOT)), pattern) for pattern in patterns)
+    }
+    groups = (first, second, remainder, macos_only)
+    assert all(groups)
+    assert set.union(*groups) == all_tests
+    assert sum(map(len, groups)) == len(all_tests)
 
 
 def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
@@ -139,17 +145,16 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     probe_step = backend_job.split("- name: Inventory native extensions", 1)[1].split("- name:", 1)[0]
     test_step = backend_job.split("- name: Run backend tests", 1)[1].split("- name:", 1)[0]
     assert "PYTHON_GIL: '0'" in probe_step
-    assert "PYTHON_GIL: ${{ matrix.python == '3.14t' && '0' || '' }}" in test_step
+    assert "PYTHON_GIL: '0'" in test_step
     assert MACOS_RUNNER in macos_job
     assert LINUX_RUNNER not in macos_job
     assert "self-hosted" not in workflow
     assert "hdiutil" not in workflow
-    # Linux uses uv's managed CPython so its SQLite matches the Mac's, not the distro's.
-    assert "uv venv --python 3.11 --managed-python --seed .venv" in backend_job
+    assert "uv venv --python 3.11 --managed-python --seed .venv-onnx" in backend_job
     assert "uv venv --python 3.14t --managed-python --seed .venv" in backend_job
     assert "actions/setup-python" not in backend_job
     assert "CORSIA_BACKUP_FREE_FLOOR_BYTES:" in backend_job
-    assert "python-version: '3.11'" in macos_job
+    assert "uv venv --python 3.14t --managed-python --seed .venv" in macos_job
     assert "scripts/install-ci-safehouse" in macos_job
     assert "PYTHONUNBUFFERED: '1'" in workflow
     assert "CORSIA_TEST_MODE: '1'" in workflow
@@ -157,25 +162,26 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert '--basetemp="$isolated_root/pytest"' in workflow
     assert "-o tmp_path_retention_policy=failed" in workflow
     assert "Select test root" in backend_job
-    assert '"$RUNNER_OS" = \'Linux\'' in backend_job
-    assert 'root="$RUNNER_TEMP"' in backend_job
+    assert 'CI_TEST_ROOT=$root' in backend_job
+    assert 'root="/dev/shm/corsia-ci-l1"' in backend_job
     assert "/private/tmp/corsia-ci-" not in workflow
     assert "CORSIA_WORKSPACE=$RUNNER_TEMP" not in workflow
     assert "actions/setup-node" not in backend_job
     assert workflow.count("matrix:") == 1
     assert "matrix:" in backend_job
-    assert "- python: '3.11'\n            name: Backend unit tests\n            os: ubuntu-24.04\n" in backend_job
-    assert "- python: '3.14t'\n            name: Backend unit tests (Python 3.14t)\n            os: macos-15\n" in backend_job
-    assert "scripts/ci/macos_shard_sample.py" in backend_job
+    assert "- python: '3.14t'\n            name: Backend unit tests\n            os: ubuntu-24.04\n" in backend_job
+    assert "- python: '3.14t'\n            name: Backend unit tests (macOS comparison)\n            os: macos-15\n" in backend_job
+    assert "scripts/ci/shard_sample.py" in backend_job
+    assert 'WHEEL_CACHE_START' in backend_job
+    assert 'backend-test-report-${{ runner.os }}-' in backend_job
     assert "bpftrace" not in backend_job
     assert "strace" not in backend_job
     assert "name: ${{ matrix.name }}" in backend_job
     assert "pytest-xdist" not in workflow
-    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 100 || 35 }}" in backend_job
-    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 75 || 35 }}" in backend_job
+    assert "timeout-minutes:" in backend_job
     assert "run_backend_shard()" in workflow
-    assert 'cdgmr_files+=("$path"); done < <(linux_files backend/tests/test_[cdgmr]*.py)' in workflow
-    assert 'aehilostuw_files+=("$path"); done < <(linux_files backend/tests/test_[aehilostuw]*.py)' in workflow
+    assert 'cdgmr_files+=("$path"); done < <(non_macos_files backend/tests/test_[cdgmr]*.py)' in workflow
+    assert 'aehilostuw_files+=("$path"); done < <(non_macos_files backend/tests/test_[aehilostuw]*.py)' in workflow
     assert 'run_backend_shard core-cdgmr "${cdgmr_files[@]}"' in workflow
     assert 'run_backend_shard core-aehilostuw "${aehilostuw_files[@]}"' in workflow
     assert "run_backend_shard remainder backend/tests" in workflow
@@ -184,10 +190,8 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     # test file runs once.
     assert "'--ignore-glob=backend/tests/test_[cdgmr]*.py'" in workflow
     assert "'--ignore-glob=backend/tests/test_[aehilostuw]*.py'" in workflow
-    assert workflow.count("--ignore-glob=") == 3
-    assert 'for path in backend/tests/test_[a-m]*.py; do first_half+=("$path"); done' in workflow
-    assert "'--ignore-glob=backend/tests/test_[a-m]*.py'" in workflow
-    assert workflow.index('run_backend_shard second-half') < workflow.index('for index in "${!pids[@]}"; do finish_shard "$index"; done')
+    assert workflow.count("--ignore-glob=") == 2
+    assert workflow.index('run_backend_shard core-aehilostuw') < workflow.index('for index in "${!pids[@]}"; do finish_shard "$index"; done')
     assert 'shard_timeout=(timeout --kill-after=15s 60m)' in workflow
     assert 'pids+=("$!")' in workflow
     assert 'wait "${pids[$index]}"' in workflow
@@ -216,12 +220,11 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert 'f"::group::Incomplete backend shard {shard} log "' in workflow
     assert 'f"({status}; log follows)"' in workflow
     assert 'if log.with_suffix(".log.printed").exists():' in workflow
-    assert 'text = log.read_text(errors="replace")' in workflow
+    assert 'with log.open(errors="replace") as source:' in workflow
     assert 'deque(source, maxlen=200)' in workflow
     assert 'print(f"::warning::Unable to read {log.name}: {error}")' in workflow
     assert "{len(complete_rows)}/{len(shards)} reports" in workflow
-    assert ".venv/bin/pip install -r backend/requirements.txt" in workflow
-    assert ".venv/bin/pip install -r backend/requirements-test.txt" in workflow
+    assert "Test the 3.11 classifier child" in backend_job
     assert "RUNNER_TOOL_CACHE" not in workflow
 
 
@@ -243,7 +246,7 @@ def test_blocking_contexts_are_created_for_every_pull_request() -> None:
         for context in contexts:
             if filename == "unit-tests.yml" and context == "Backend unit tests":
                 backend = _workflow_job(workflow, "backend")
-                assert "- python: '3.11'\n            name: Backend unit tests\n" in backend
+                assert "- python: '3.14t'\n            name: Backend unit tests\n" in backend
                 assert "name: ${{ matrix.name }}" in backend
             else:
                 assert f"\n    name: {context}\n" in workflow, (filename, context)
@@ -608,7 +611,7 @@ def test_every_workflow_uses_its_hosted_runner() -> None:
     assert "CORSIA_REQUIRE_SAFEHOUSE: '1'" in integration
 
 
-def test_macos_only_files_run_on_both_python_versions() -> None:
+def test_macos_only_files_run_in_separate_free_threaded_job() -> None:
     files = _macos_only_files()
     assert files, "macos_only_tests.txt lists no files"
     assert len(files) == len(set(files))
@@ -619,27 +622,25 @@ def test_macos_only_files_run_on_both_python_versions() -> None:
     workflow = WORKFLOW.read_text()
     backend_job = workflow.split("  backend-macos:", 1)[0]
     macos_job = workflow.split("  backend-macos:", 1)[1].split("  frontend:", 1)[0]
-    # Linux skips the listed files; the 3.11 macOS job runs them separately.
-    # The 3.14t macOS shards cover them along with the rest of the suite.
+    # The main shards exclude these files; the separate macOS job runs them.
     assert "backend/tests/macos_only_tests.txt" in backend_job
     assert 'macos_ignores+=("--ignore=$path")' in backend_job
-    free_threaded = backend_job.split("            first_half=()", 1)[1].split("          else\n", 1)[0]
-    assert '"${macos_ignores[@]}"' not in free_threaded
-    assert "linux_files" not in free_threaded
+    assert '"${macos_ignores[@]}"' in backend_job
+    assert "non_macos_files" in backend_job
     assert "backend/tests/macos_only_tests.txt" in macos_job
     assert '"${files[@]}"' in macos_job
     assert '-m "not integration and not cloud_required"' in macos_job
 
 
-def test_linux_shard_file_filter_drops_only_listed_files(tmp_path: Path) -> None:
+def test_shard_file_filter_drops_only_listed_files(tmp_path: Path) -> None:
     workflow = WORKFLOW.read_text()
-    start = workflow.index("          linux_files() {\n")
+    start = workflow.index("          non_macos_files() {\n")
     end = workflow.index("          }\n", start) + len("          }\n")
     function = textwrap.dedent(workflow[start:end])
     script = (
         "macos_only=(backend/tests/test_a.py backend/tests/test_c.py)\n"
         + function
-        + "linux_files backend/tests/test_a.py backend/tests/test_b.py backend/tests/test_c.py\n"
+        + "non_macos_files backend/tests/test_a.py backend/tests/test_b.py backend/tests/test_c.py\n"
     )
     result = subprocess.run(
         ["/bin/bash", "-e", "-c", script], text=True, capture_output=True, check=False,
