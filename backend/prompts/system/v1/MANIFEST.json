@@ -256,10 +256,10 @@
       "sha256": "1004a91c1e2696ab1bb0ade16d03bb1a0b5869b1d402955abdf8e901b26aed33"
     },
     {
-      "bytes": 8287,
+      "bytes": 8401,
       "kind": "skill",
       "path": "skills/connect-tools/SKILL.md",
-      "sha256": "fae58854bddeb4591b32e51183983ec907186cb22f8477b3d42f9737ff56a638"
+      "sha256": "2ba464d5d3d3221e2f33bbb0c9412c9561126451e5619eecbd4405dd2dc8e7dd"
     },
     {
       "bytes": 6044,
@@ -446,6 +446,12 @@
       "kind": "skill",
       "path": "skills/time-to-agent/SKILL.md",
       "sha256": "e4d87199e693df821fe3e68e08b4fea751f2bd6ee4a29a2103f2a61358806937"
+    },
+    {
+      "bytes": 7250,
+      "kind": "skill",
+      "path": "skills/voice-profiles/SKILL.md",
+      "sha256": "7755ad9699c60be4c296b00d8220cf3c66d54de590a0b89d2d7b3e5f2cceb57c"
     },
     {
       "bytes": 6062,
