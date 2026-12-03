@@ -103,6 +103,30 @@ def test_key_store_entry_names_reach_the_persons_list_and_never_an_agents(connec
     assert person_ref == [{"kind": "env", "name": "A_TOKEN", "entry": entry, "set": False}]
 
 
+def test_connected_app_key_status_matches_credentials_when_value_is_lost(connected_apps_client, monkeypatch, tmp_path):
+    from infra import config, key_store, key_store_values
+
+    client, db, actor = connected_apps_client
+    monkeypatch.setattr(config, 'STATE_ROOT', tmp_path)
+    app = create_app(
+        'Maps', {'command': 'maps', 'key_refs': [{'kind': 'env', 'name': 'MAPS_KEY'}]},
+        {'mode': 'all', 'project_ids': [], 'outside_projects': False}, db=db,
+    )
+    (entry,) = key_entry_names(app['id'], get_app(app['id'], db=db)['config'])
+    key_store.set_value(entry, 'disposable-value', db=db)
+    actor.update({'id': 'user', 'token_kind': 'session'})
+
+    def states():
+        credential = key_store.entry_metadata(entry, db=db)['is_set']
+        app_ref = client.get('/api/mcp/servers').json()['servers'][0]['key_refs'][0]['set']
+        return credential, app_ref
+
+    assert states() == (True, True)
+    (key_store_values.keys_dir() / key_store_values.VALUES_FILE).unlink()
+    assert db.execute('SELECT value_ref FROM key_store_entries WHERE name=?', (entry,)).fetchone()[0]
+    assert states() == (False, False)
+
+
 def test_agent_state_guidance_uses_the_persons_connected_apps_words():
     from api.connected_apps import _agent_next_step
 

@@ -146,13 +146,9 @@ def key_ref_descriptors(app_id: str, config: object, *, db: sqlite3.Connection) 
     entries = key_entry_names(app_id, config)
     if not refs:
         return []
-    marks = ",".join("?" for _ in entries)
-    set_entries = {
-        row["name"] for row in db.execute(
-            f"SELECT name FROM key_store_entries WHERE name IN ({marks}) AND value_ref IS NOT NULL",
-            tuple(entries),
-        )
-    }
+    from infra import key_store_values
+
+    set_entries = set(key_store_values.resolve(db, entries))
     result: list[dict[str, object]] = []
     for ref in refs:
         if not isinstance(ref, dict) or set(ref) != {"kind", "name"}:
@@ -167,7 +163,7 @@ def key_ref_descriptors(app_id: str, config: object, *, db: sqlite3.Connection) 
 
 
 def missing_app_key_refs(app_id: str, *, db: sqlite3.Connection) -> list[str]:
-    """Return unset declared key names without resolving their values."""
+    """Return declared key names whose stored values are missing."""
     app = get_app(app_id, db=db)
     return [
         str(ref["name"])
