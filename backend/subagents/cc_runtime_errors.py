@@ -26,12 +26,12 @@ class CCProcessExitedBeforeWrite(RuntimeError):
 
 
 class ResumeVerdictOwnsWrite(Exception):
-    """Claude closed stdin before a native resume's frame drained.
+    """A native resume exited before its input was written or drained.
 
-    The feed's pending resume verdict decides that write: a refusal proves
-    Claude never read it, so the feed redelivers it; any other verdict runs
-    ``commit_unverified``, the ordinary failed-drain terminal. A Stop runs
-    only ``settle_write`` and leaves the Turn's cancelled terminal to Stop.
+    The feed's pending verdict decides delivery: a refusal proves Claude
+    never read the input, so the feed redelivers it. Any other verdict runs
+    the supplied failure settlement. Stop settles the write and owns the
+    Turn's cancelled terminal.
     """
 
     def __init__(
