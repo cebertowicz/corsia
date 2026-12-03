@@ -215,6 +215,40 @@ def test_success_commits_receipt_then_publishes_own_cache(accounts, tmp_path):
         _governed(context, tmp_path, target, old_receipt)
 
 
+def test_launch_between_commit_and_publication_reads_committed_cache(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, staged, _, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+    results = []
+
+    def launch_before_publish(account_id, stage, receipt, connection):
+        try:
+            results.append(_governed(context, tmp_path, target, receipt))
+        except RuntimeError as error:
+            results.append(str(error))
+        publish(account_id, stage, receipt, connection)
+
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', launch_before_publish)
+    _commit(db, context, staged)
+    staged.close()
+    assert results == ['New']
+    assert _governed(context, tmp_path, target, _cache_receipt(db, custom['id'])) == 'New'
+
+
+def test_launch_recovers_after_publication_was_interrupted(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, staged, root, target = _bundle(db, custom, tmp_path)
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', lambda *_: None)
+    _commit(db, context, staged)
+    staged.close()  # Discovery home cleanup still happens after an interrupted publish.
+    assert not root.exists()
+    assert _governed(context, tmp_path, target, _cache_receipt(db, custom['id'])) == 'New'
+
+
 def test_bundle_nested_in_another_writer_is_refused_and_changes_nothing(accounts, tmp_path):
     from connections.vendor_accounts import get_account
     from infra.database import TransactionOwnershipError, write_transaction
