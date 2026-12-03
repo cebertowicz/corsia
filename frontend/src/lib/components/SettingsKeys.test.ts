@@ -124,6 +124,22 @@ async function submit(card: string) {
 }
 
 describe('Settings › Credentials', () => {
+	it('spaces the status separator for saved items and connected app keys', async () => {
+		entries = [
+			{ ...maps, name: 'item', label: 'Item', description: '', added_by: null, is_set: true },
+			{ ...maps, name: 'app-key', label: 'App key', description: '', added_by: null, is_set: true },
+		];
+		scopeChoices.items.item = { selection: null, revision: 0 };
+		scopeChoices.app_keys['app-key'] = { id: 'app', name: 'App', state: 'working', revision: 1,
+			reach: { mode: 'selected', project_ids: ['finance'], outside_projects: false } };
+		scopeChoices.project_names.finance = 'Finance';
+		await mountKeys('item');
+		await vi.waitFor(() => {
+			expect(host.querySelector('[data-key-entry="item"] .sub')?.textContent).toBe('Set · Not chosen');
+			expect(host.querySelector('[data-key-entry="app-key"] .sub')?.textContent).toBe('Set · Finance');
+		});
+	});
+
 	it('names unknown app reach without revealing project IDs', async () => {
 		entries = [{ ...maps, name: 'app-key', label: 'App key' }];
 		scopeChoices.app_keys['app-key'] = { id: 'app', name: 'Example app', state: 'working', revision: 1,
