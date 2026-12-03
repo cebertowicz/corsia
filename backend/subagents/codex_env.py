@@ -130,6 +130,10 @@ def _write_governed_model_catalog(*, source: Path, destination: Path,
     if catalog_source is not None:
         from connections.model_cache_stage import validate_cache
 
+        if isinstance(cache_receipt, dict) and not validate_cache(cache_receipt, catalog_source):
+            from connections.account_discovery_commit import recover_cache
+
+            recover_cache(cache_receipt, catalog_source)
         if not isinstance(cache_receipt, dict) or not validate_cache(cache_receipt, catalog_source):
             from subagents.codex_runtime_errors import CodexModelCacheChanged
 
