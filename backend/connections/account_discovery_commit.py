@@ -1,6 +1,8 @@
 """Account bundle commit used by the canonical harness refresh owner."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from connections.account_discovery_types import AccountRefreshResult
 from connections.account_evidence import mark_discovery
 from connections.account_receipts import receipt_is_current
@@ -11,11 +13,36 @@ from infra.write_effects import after_commit
 
 def _publish_cache(account_id, stage, cache_receipt, db):
     """Rename the staged cache into place only while its committed receipt is current."""
+    from connections.model_cache_stage import validate_cache
+
     with write_transaction(db, scope='account_cache_publish') as connection:
         account = get_account(account_id, db=connection)
         stored = ((account or {}).get('discovery') or {}).get('discovery') or {}
-        if stored.get('cache_receipt') == cache_receipt:
+        if stored.get('cache_receipt') != cache_receipt:
+            return False
+        if not validate_cache(cache_receipt, stage.persistent):
+            staged_receipt = {**cache_receipt, 'path': str(stage.fresh)}
+            if not validate_cache(staged_receipt, stage.fresh):
+                raise RuntimeError('model_cache_path_changed')
             stage.promote()
+        return True
+
+
+def recover_cache(cache_receipt, path):
+    """Finish an interrupted publish under the same current-receipt guard."""
+    from connections.model_cache_stage import ModelCacheStage
+
+    try:
+        staged = Path(cache_receipt['staged_path'])
+        expected = cache_receipt['expected_identity']
+        if (str(path) != cache_receipt['path'] or staged.parent != path.parent
+                or not staged.name.startswith('.corsia-model-cache-')):
+            return False
+        stage = ModelCacheStage(staged, path, cache_receipt['cache_id'],
+                                tuple(expected) if expected is not None else None)
+        return _publish_cache(cache_receipt['account_id'], stage, cache_receipt, None)
+    except (KeyError, TypeError, OSError, RuntimeError):
+        return False
 
 
 def commit_discovery_bundle(provider, staged, rows, *, context, harness_version, db=None):
@@ -59,6 +86,14 @@ def commit_discovery_bundle(provider, staged, rows, *, context, harness_version,
                 harness_usage.mark_readings_stale(provider=provider, account_id=context.account_id, db=connection)
         stage = staged.cache_stage
         cache_receipt = stage.receipt() if stage is not None else None
+        if cache_receipt is not None:
+            cache_receipt['account_id'] = context.account_id
+
+            def still_current():
+                current = get_account(context.account_id, db=db)
+                return ((current.get('discovery') or {}).get('discovery') or {}).get('cache_receipt') == cache_receipt
+
+            stage.keep_if = still_current
         if not mark_discovery(context.account_id, receipt=receipt, status='ready', models=models,
                               harness_version=harness_version, cache_receipt=cache_receipt, db=connection):
             raise RuntimeError('account_refresh_superseded')

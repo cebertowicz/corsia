@@ -224,6 +224,7 @@ def test_launch_between_commit_and_publication_reads_committed_cache(accounts, t
     results = []
 
     def launch_before_publish(account_id, stage, receipt, connection):
+        monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
         try:
             results.append(_governed(context, tmp_path, target, receipt))
         except RuntimeError as error:
@@ -242,11 +243,33 @@ def test_launch_recovers_after_publication_was_interrupted(accounts, tmp_path, m
 
     db, _, custom, _ = accounts
     context, staged, root, target = _bundle(db, custom, tmp_path)
-    monkeypatch.setattr(account_discovery_commit, '_publish_cache', lambda *_: None)
+    publish = account_discovery_commit._publish_cache
+
+    def interrupted(*_):
+        raise OSError('synthetic interrupted publication')
+
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', interrupted)
     _commit(db, context, staged)
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
     staged.close()  # Discovery home cleanup still happens after an interrupted publish.
     assert not root.exists()
     assert _governed(context, tmp_path, target, _cache_receipt(db, custom['id'])) == 'New'
+
+
+def test_interrupted_publish_does_not_recover_a_changed_staged_cache(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, staged, _, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', lambda *_: None)
+    _commit(db, context, staged)
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+    staged.cache_stage.fresh.write_text('{"models": [{"slug": "Foreign"}]}')
+    staged.close()
+    with pytest.raises(RuntimeError, match='account_model_cache_changed'):
+        _governed(context, tmp_path, target, _cache_receipt(db, custom['id']))
+    assert _slug(target) == 'Old'
 
 
 def test_bundle_nested_in_another_writer_is_refused_and_changes_nothing(accounts, tmp_path):
