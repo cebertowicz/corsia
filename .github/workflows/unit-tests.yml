@@ -52,6 +52,10 @@ jobs:
       # disk; the in-memory test root is about 8 GB and holds only test-sized
       # databases, so a 1 GiB reserve keeps the check without refusing them.
       CORSIA_BACKUP_FREE_FLOOR_BYTES: '1073741824'
+      # Run 47109985203's failed shard used 145 diagnostic lines, max 1392 chars;
+      # retain headroom here while the full log remains available as an artifact.
+      BACKEND_LOG_TAIL_LINES: '200'
+      BACKEND_LOG_LINE_CHARS: '4000'
       CORSIA_ANALYTICS_DISABLE: '1'
       CORSIA_CONTRACT_SUITE: '1'
       CORSIA_TEST_MODE: '1'
@@ -250,7 +254,7 @@ jobs:
             if [ "$shard_exit" -ne 0 ]; then status=1; fi
             echo "Backend shard ${names[$index]} exit code: $shard_exit"
             echo "::group::Backend shard ${names[$index]}"
-            tail -n 200 "$RUNNER_TEMP/backend-${names[$index]}.log" | cut -c1-4000
+            tail -n "$BACKEND_LOG_TAIL_LINES" "$RUNNER_TEMP/backend-${names[$index]}.log" | cut -c"1-$BACKEND_LOG_LINE_CHARS"
             touch "$RUNNER_TEMP/backend-${names[$index]}.log.printed"
             echo "Full log: artifact backend-test-report-${{ runner.os }}-3.14t-${{ github.run_id }}"
             echo "::endgroup::"
@@ -325,7 +329,8 @@ jobs:
               )
               try:
                   with log.open(errors="replace") as source:
-                      text = "".join(line[:4000].rstrip("\n") + "\n" for line in deque(source, maxlen=200))
+                      lines = deque(source, maxlen=int(os.environ["BACKEND_LOG_TAIL_LINES"]))
+                      text = "".join(line[:int(os.environ["BACKEND_LOG_LINE_CHARS"])].rstrip("\n") + "\n" for line in lines)
                   print(text, end="")
               except OSError as error:
                   print(f"::warning::Unable to read {log.name}: {error}")
@@ -391,8 +396,10 @@ jobs:
     name: Backend unit tests (macOS-only files)
     # Run platform-specific files separately on the platform they exercise.
     runs-on: macos-15
-    # 6m45s job plus 9m52s cold build and over 3m headroom.
-    timeout-minutes: 20
+    # 6m45s tests plus 18m03s of cold setup (run 47144874464: a PR's first
+    # run has no wheel cache, since caches saved under one PR's merge ref are
+    # not visible to another PR) and about 5m headroom.
+    timeout-minutes: 30
     env:
       CORSIA_ANALYTICS_DISABLE: '1'
       CORSIA_CONTRACT_SUITE: '1'
