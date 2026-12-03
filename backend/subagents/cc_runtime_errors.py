@@ -21,6 +21,10 @@ class CCPreparedDestinationStale(RuntimeError):
     """The provider boundary no longer matches the preflight payload."""
 
 
+class CCProcessExitedBeforeWrite(RuntimeError):
+    """The Claude Code process exited before the input frame was written."""
+
+
 class ResumeVerdictOwnsWrite(Exception):
     """Claude closed stdin before a native resume's frame drained.
 

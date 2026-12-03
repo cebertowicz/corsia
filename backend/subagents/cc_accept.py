@@ -23,7 +23,7 @@ from subagents.cc_event_context_usage import (
     consume_and_attach_terminal_context_usage,
 )
 from subagents.cc_input_settlement import settle_input_delivery, settle_unverified_input_write
-from subagents.cc_runtime_errors import ResumeVerdictOwnsWrite
+from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite, ResumeVerdictOwnsWrite
 from subagents.cc_runtime_state import Broadcast, _Live, activate_bound_turn
 
 log = logging.getLogger("subagents.cc_runtime")
@@ -212,6 +212,18 @@ async def _feed_frame(
         except BaseException as error:
             if not observation.write_observed:
                 stopped = live.checkpoint_wait_scope.stop_requested
+                if not stopped and live.resume_verdict is not None and isinstance(error, CCProcessExitedBeforeWrite):
+                    async def fail_prewrite(cause: BaseException = error) -> TurnSettlement:
+                        if settle_delivery_terminal is not None:
+                            await settle_delivery_terminal("error", terminal_error_detail(cause) or None)
+                        await _report_prewrite_failure(thread_id, live, identity, cause, bcast)
+                        raise AssertionError("prewrite failure did not terminate the turn")
+
+                    async def cancel_prewrite() -> None:
+                        if settle_delivery_terminal is not None:
+                            await settle_delivery_terminal("cancelled", None)
+
+                    raise ResumeVerdictOwnsWrite(identity, error, fail_prewrite, cancel_prewrite) from error
                 if settle_delivery_terminal is not None:
                     outcome = "cancelled" if stopped or isinstance(error, asyncio.CancelledError) else "error"
                     await settle_delivery_terminal(outcome, terminal_error_detail(error) or None)

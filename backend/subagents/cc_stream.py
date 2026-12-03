@@ -173,7 +173,9 @@ class CCStreamSession:
         if self._proc.returncode is not None:
             if self._reader_error is not None:
                 raise RuntimeError(str(self._reader_error)) from self._reader_error
-            raise RuntimeError(
+            from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite
+
+            raise CCProcessExitedBeforeWrite(
                 f"feed to dead CC process (returncode={self._proc.returncode})"
             )
         frame = build_user_frame(text, media_projection, input_id=input_id or (input_context[0] if input_context else None))
