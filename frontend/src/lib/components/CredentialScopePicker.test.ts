@@ -68,7 +68,7 @@ it('explains what happens when the last chosen recipient is removed', async () =
 	await open();
 	checkbox('Project').click();
 	flushSync();
-	expect(document.body.textContent).toContain("Everyone you chose was removed. Agents ask you each time; scripts and commands can't use it.");
+	expect(document.body.textContent).toContain("No one you chose is left. Agents ask you each time; scripts and commands can’t use it.");
 });
 
 it('shows a stale-save error without claiming the choice saved', async () => {
