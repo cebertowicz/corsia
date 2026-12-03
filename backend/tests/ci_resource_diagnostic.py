@@ -110,6 +110,8 @@ def main():
             'top_processes': [{'comm': comm, 'rss_kib': rss} for _, comm, rss, _ in top],
         }
         print('CI314-RESOURCE ' + json.dumps(record, ensure_ascii=True), flush=True)
+        if not any(root in table for root in roots.values()):
+            break
         time.sleep(30)
 
 

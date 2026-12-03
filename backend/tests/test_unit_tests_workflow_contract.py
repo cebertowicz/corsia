@@ -160,8 +160,8 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "name: ${{ matrix.name }}" in backend_job
     assert "pytest-xdist" not in workflow
     # Diagnostic head: leave time after the 3.14t test step for artifact recovery.
-    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 80 || 35 }}" in backend_job
-    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 45 || 35 }}" in backend_job
+    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 165 || 35 }}" in backend_job
+    assert "timeout-minutes: ${{ matrix.python == '3.14t' && 130 || 35 }}" in backend_job
     assert "run_backend_shard()" in workflow
     assert "mapfile -t cdgmr_files < <(linux_files backend/tests/test_[cdgmr]*.py)" in workflow
     assert "mapfile -t aehilostuw_files < <(linux_files backend/tests/test_[aehilostuw]*.py)" in workflow
@@ -176,6 +176,8 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert workflow.count("--ignore-glob=") == 3
     assert "mapfile -t first_half < <(linux_files backend/tests/test_[a-m]*.py)" in workflow
     assert "'--ignore-glob=backend/tests/test_[a-m]*.py'" in workflow
+    assert workflow.index('finish_sampled_shard 0') < workflow.index('run_backend_shard second-half')
+    assert 'shard_timeout=(timeout --kill-after=15s 60m)' in workflow
     assert 'pids+=("$!")' in workflow
     assert 'wait "${pids[$index]}"' in workflow
     assert "run_with_test_capacity.py" not in workflow

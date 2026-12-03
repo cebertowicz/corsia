@@ -53,9 +53,9 @@ jobs:
     # slowest shard takes about 14 minutes on one and 22 on the other
     # (2026-10-27), and the slow kind finished every test and was still
     # cancelled at 25. The cap is a hang guard with room for the slow kind.
-    # TEMPORARY: 80 minutes covers the 45-minute test step, the measured
-    # 848-second cold wheel build, setup retries and diagnostic upload.
-    timeout-minutes: ${{ matrix.python == '3.14t' && 80 || 35 }}
+    # TEMPORARY: 165 minutes covers the 130-minute sequential test step,
+    # the measured 848-second cold wheel build, setup retries and upload.
+    timeout-minutes: ${{ matrix.python == '3.14t' && 165 || 35 }}
     env:
       # A GitHub-hosted runner is a throwaway VM with no CORSIA install, so
       # the HOME-prefix guard (it protects a shared host's live workspace)
@@ -221,9 +221,10 @@ jobs:
             backend/tests/test_devices_server.py::test_a_long_lived_http2_connection_is_not_closed_for_its_request_count
 
       - name: Run backend tests
-        # TEMPORARY: the 40-minute shard limit leaves five minutes for
-        # termination and reporting; 3.11 took 26 to 33 minutes.
-        timeout-minutes: ${{ matrix.python == '3.14t' && 45 || 35 }}
+        # TEMPORARY: no 3.14t shard has completed; a prior attempt ran
+        # 35m40s before cancellation. Allow 60m per sequential shard, plus
+        # 10m for startup and reporting. The recent 3.11 slow shard took 29m22s.
+        timeout-minutes: ${{ matrix.python == '3.14t' && 130 || 35 }}
         run: |
           set -uo pipefail
 
@@ -250,7 +251,7 @@ jobs:
                 export CORSIA_CI_DIAGNOSTIC_LOG="$RUNNER_TEMP/ci314-diagnostic-${shard}.log"
                 export CORSIA_CI_STACK_DUMP="$RUNNER_TEMP/ci314-stacks-${shard}.log"
                 diagnostic_plugin=(-p tests.ci_stream_diagnostic)
-                shard_timeout=(timeout --kill-after=15s 40m)
+                shard_timeout=(timeout --kill-after=15s 60m)
                 exec 2>>"$RUNNER_TEMP/ci314-faulthandler-${shard}.log"
               fi
               "${shard_timeout[@]}" .venv/bin/python -m pytest "${diagnostic_plugin[@]}" -c backend/pytest.ini "$@" \
@@ -289,13 +290,33 @@ jobs:
           # The letter split keeps the three shards' summed test time within
           # a few percent of each other (measured from the junit reports); a
           # lopsided shard is what pushes the job past its timeout under load.
+          status=0
+          finish_shard() {
+            local index="$1"
+            if ! wait "${pids[$index]}"; then status=1; fi
+            echo "::group::Backend shard ${names[$index]}"
+            cat "$RUNNER_TEMP/backend-${names[$index]}.log"
+            touch "$RUNNER_TEMP/backend-${names[$index]}.log.printed"
+            echo "::endgroup::"
+          }
+          finish_sampled_shard() {
+            local index="$1"
+            # TEMPORARY: emit live until this shard exits, then stop sampling.
+            .venv/bin/python backend/tests/ci_resource_diagnostic.py \
+              "${names[$index]}" "${pids[$index]}" &
+            local resource_pid=$!
+            finish_shard "$index"
+            wait "$resource_pid" || status=1
+          }
           if [ '${{ matrix.python }}' = '3.14t' ]; then
-            # TEMPORARY: two shards, with the same Linux test set.
+            # TEMPORARY: the same two halves run sequentially to halve concurrency.
             mapfile -t first_half < <(linux_files backend/tests/test_[a-m]*.py)
             run_backend_shard first-half "${first_half[@]}"
+            finish_sampled_shard 0
             run_backend_shard second-half backend/tests \
               '--ignore-glob=backend/tests/test_[a-m]*.py' \
               "${macos_ignores[@]}"
+            finish_sampled_shard 1
           else
             run_backend_shard core-cdgmr "${cdgmr_files[@]}"
             run_backend_shard remainder backend/tests \
@@ -303,24 +324,8 @@ jobs:
               '--ignore-glob=backend/tests/test_[aehilostuw]*.py' \
               "${macos_ignores[@]}"
             run_backend_shard core-aehilostuw "${aehilostuw_files[@]}"
+            for index in "${!pids[@]}"; do finish_shard "$index"; done
           fi
-
-          if [ '${{ matrix.python }}' = '3.14t' ]; then
-            # TEMPORARY: live evidence survives when post-job steps do not.
-            .venv/bin/python backend/tests/ci_resource_diagnostic.py \
-              "${names[0]}" "${pids[0]}" "${names[1]}" "${pids[1]}" &
-            resource_pid=$!
-            trap 'kill "$resource_pid" 2>/dev/null || true; wait "$resource_pid" 2>/dev/null || true' EXIT
-          fi
-
-          status=0
-          for index in "${!pids[@]}"; do
-            if ! wait "${pids[$index]}"; then status=1; fi
-            echo "::group::Backend shard ${names[$index]}"
-            cat "$RUNNER_TEMP/backend-${names[$index]}.log"
-            touch "$RUNNER_TEMP/backend-${names[$index]}.log.printed"
-            echo "::endgroup::"
-          done
           exit "$status"
 
       # TEMPORARY: keep an upfront diagnostic failure blocking until removal.
