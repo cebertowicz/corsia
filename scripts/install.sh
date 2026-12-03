@@ -282,28 +282,32 @@ ensure_python_env() {
 fail() {
     case "$*" in
         *"another Update is already preparing this checkout"*)
-            printf '%s\n' "Couldn’t acquire the installation lock. Wait for any other installation or update to finish, then run the installer again. If it still fails, check that lockf or flock is available." >&2 ;;
-        *) printf '%s\n' "$* Run the installer again; if the problem continues, check the checkout permissions." >&2 ;;
+            printf '%s\n' "Couldn’t start the installation. Wait for any other installation or update to finish, then run the installer again." >&2 ;;
+        *"is not a git checkout"*|*"could not resolve the serving checkout Git directory"*)
+            printf '%s\n' "Couldn’t find the CORSIA folder. Run the installer again." >&2 ;;
+        *"could not open the Update mutex"*)
+            printf '%s\n' "Couldn’t prepare the CORSIA folder. Check its permissions, then run the installer again." >&2 ;;
+        *) printf '%s\n' "Couldn’t prepare CORSIA for installation. Run the installer again." >&2 ;;
     esac
 }
 
 require_python_env_stopped() {
     local processes checkout physical_env physical_previous
     if ! processes="$(ps -ww -ax -o command= 2>/dev/null)" || [ -z "$processes" ]; then
-        stop "Couldn’t inspect running processes to safely rebuild CORSIA’s Python environment. Check process-list access, then run the installer again."
+        stop "Couldn’t check whether CORSIA is running. Run the installer again."
     fi
-    checkout="$(cd -P "$CORSIA_HOME" && pwd)" || stop "Couldn’t resolve the CORSIA checkout."
+    checkout="$(cd -P "$CORSIA_HOME" && pwd)" || stop "Couldn’t find the CORSIA folder. Run the installer again."
     physical_env="$checkout/.venv"
     if [ -d "$CORSIA_HOME/.venv" ]; then
-        physical_env="$(cd -P "$CORSIA_HOME/.venv" && pwd)" || stop "Couldn’t resolve the Python environment."
+        physical_env="$(cd -P "$CORSIA_HOME/.venv" && pwd)" || stop "Couldn’t find CORSIA’s files. Run the installer again."
     fi
     physical_previous="$checkout/.venv.prev"
     if [ -d "$CORSIA_HOME/.venv.prev" ]; then
-        physical_previous="$(cd -P "$CORSIA_HOME/.venv.prev" && pwd)" || stop "Couldn’t resolve the previous Python environment."
+        physical_previous="$(cd -P "$CORSIA_HOME/.venv.prev" && pwd)" || stop "Couldn’t find CORSIA’s previous files. Run the installer again."
     fi
     case "$processes" in
         *"$CORSIA_HOME/.venv/"*|*"$physical_env/"*|*"$CORSIA_HOME/.venv.prev/"*|*"$physical_previous/"*)
-            stop "Please stop CORSIA and any process using $CORSIA_HOME/.venv or .venv.prev, then run the installer again. Run: $CORSIA_HOME/scripts/corsia stop. To identify other processes, run: ps -ww -ax -o pid=,command=" ;;
+            stop "Stop CORSIA with $CORSIA_HOME/scripts/corsia stop and stop any other process using $CORSIA_HOME/.venv or .venv.prev, then run the installer again. To identify other processes, run: ps -ww -ax -o pid=,command=" ;;
     esac
 }
 
@@ -313,7 +317,7 @@ ensure_python_env_locked() {
     # Recovery and rebuilding can replace files used by a running backend.
     if [ -d "$transaction" ] || ! python_env_ok "$env"; then
         if is_running; then
-            stop "Please stop CORSIA with ~/.corsia/scripts/corsia stop, then run the installer again."
+            stop "Stop CORSIA with ~/.corsia/scripts/corsia stop, then run the installer again."
         fi
         require_python_env_stopped
     fi
@@ -322,15 +326,15 @@ ensure_python_env_locked() {
         if [ -f "$transaction/replace" ]; then
             if [ -e "$previous" ] || [ -L "$previous" ]; then
                 if [ -f "$env/.corsia-install-complete" ] && python_env_ok "$env"; then
-                    rm -rf "$previous" || stop "Couldn’t remove the previous Python environment."
+                    rm -rf "$previous" || stop "Couldn’t remove CORSIA’s previous files. Run the installer again."
                 else
-                    rm -rf "$env" || stop "Couldn’t remove the incomplete Python environment."
-                    mv "$previous" "$env" || stop "Couldn’t restore the previous Python environment."
+                    rm -rf "$env" || stop "Couldn’t remove CORSIA’s incomplete files. Run the installer again."
+                    mv "$previous" "$env" || stop "Couldn’t restore CORSIA’s previous files. Run the installer again."
                 fi
             fi
         elif [ -f "$transaction/fresh" ]; then
             if ! { [ -f "$env/.corsia-install-complete" ] && python_env_ok "$env"; }; then
-                rm -rf "$env" || stop "Couldn’t remove the incomplete Python environment."
+                rm -rf "$env" || stop "Couldn’t remove CORSIA’s incomplete files. Run the installer again."
             fi
         else
             # Before a marker is written the installer has not moved the environment.
@@ -338,10 +342,10 @@ ensure_python_env_locked() {
                 stop "CORSIA found files it cannot safely replace at $transaction or $previous. Move them to a safe location, then run the installer again."
             fi
         fi
-        rm -rf "$transaction" || stop "Couldn’t finish Python environment recovery."
+        rm -rf "$transaction" || stop "Couldn’t finish preparing CORSIA’s files. Run the installer again."
     fi
     if [ -e "$previous" ] || [ -L "$previous" ]; then
-        stop "CORSIA found a previous Python environment at $previous. Move it to a safe location, then run the installer again."
+        stop "CORSIA found previous files at $previous. Move them to a safe location, then run the installer again."
     fi
     if python_env_ok "$env"; then return 0; fi
     if [ "${CORSIA_INSTALL_LINUX:-}" = 1 ]; then
@@ -349,28 +353,28 @@ ensure_python_env_locked() {
     else
         say "3/4  Building"
     fi
-    mkdir "$transaction" || stop "Couldn’t start Python environment recovery."
+    mkdir "$transaction" || stop "Couldn’t start preparing CORSIA’s files. Run the installer again."
     if [ -e "$env" ] || [ -L "$env" ]; then
-        : > "$transaction/replace" || stop "Couldn’t record Python environment recovery."
-        mv "$env" "$previous" || stop "Couldn’t preserve the previous Python environment."
+        : > "$transaction/replace" || stop "Couldn’t prepare CORSIA’s files. Run the installer again."
+        mv "$env" "$previous" || stop "Couldn’t save CORSIA’s previous files. Run the installer again."
     else
-        : > "$transaction/fresh" || stop "Couldn’t record Python environment recovery."
+        : > "$transaction/fresh" || stop "Couldn’t prepare CORSIA’s files. Run the installer again."
     fi
     if "$(service_which python3.11)" -m venv "$env" \
         && "$env/bin/python" -m pip install --quiet --disable-pip-version-check \
             -r "$CORSIA_HOME/backend/requirements.lock" \
         && python_env_ok "$env" \
         && : > "$env/.corsia-install-complete"; then
-        rm -rf "$previous" || stop "Couldn’t remove the previous Python environment."
-        rm -rf "$transaction" || stop "Couldn’t finish Python environment recovery."
+        rm -rf "$previous" || stop "Couldn’t remove CORSIA’s previous files. Run the installer again."
+        rm -rf "$transaction" || stop "Couldn’t finish preparing CORSIA’s files. Run the installer again."
         return 0
     fi
-    rm -rf "$env" || stop "Couldn’t remove the incomplete Python environment."
+    rm -rf "$env" || stop "Couldn’t remove CORSIA’s incomplete files. Run the installer again."
     if [ -e "$previous" ] || [ -L "$previous" ]; then
-        mv "$previous" "$env" || stop "Couldn’t restore the previous Python environment."
+        mv "$previous" "$env" || stop "Couldn’t restore CORSIA’s previous files. Run the installer again."
     fi
-    rm -rf "$transaction" || stop "Couldn’t finish Python environment recovery."
-    stop "Couldn’t build the Python environment. Run the installer again."
+    rm -rf "$transaction" || stop "Couldn’t finish preparing CORSIA’s files. Run the installer again."
+    stop "Couldn’t prepare CORSIA’s files. Run the installer again."
 }
 
 # gws is reached only through its tool, so it is installed to the runtime cache and not linked onto PATH.

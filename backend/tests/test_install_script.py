@@ -286,7 +286,7 @@ def test_running_service_prevents_rebuild(env):
     current = _old_venv(env, matches=False)
     result = _run(env, STUB_RUNNING="1")
     assert result.returncode == 1
-    assert "stop CORSIA" in result.stderr
+    assert "Stop CORSIA" in result.stderr
     assert (current / "old-environment").read_text() == "preserve me"
     assert not current.with_name(".venv.prev").exists()
 
@@ -340,7 +340,7 @@ def test_unavailable_process_list_prevents_rebuild(env, failure):
     current = _old_venv(env, matches=False)
     result = _run(env, **{failure: "1"})
     assert result.returncode == 1
-    assert "process" in result.stderr.lower()
+    assert "Couldn’t check whether CORSIA is running. Run the installer again." in result.stderr
     assert (current / "old-environment").read_text() == "preserve me"
     assert not current.with_name(".venv.prev").exists()
 
@@ -353,7 +353,7 @@ def test_running_service_prevents_interrupted_recovery(env):
     (transaction / "replace").touch()
     result = _run(env, STUB_RUNNING="1")
     assert result.returncode == 1
-    assert "stop CORSIA" in result.stderr
+    assert "Stop CORSIA" in result.stderr
     assert (previous / "old-environment").read_text() == "preserve me"
     assert transaction.exists()
 
@@ -402,7 +402,7 @@ def test_concurrent_installer_preserves_active_backup(env):
         assert "build-waiting" in _calls(env)
         result = _run(env)
         assert result.returncode == 1
-        assert "Couldn’t acquire the installation lock" in result.stderr
+        assert "Couldn’t start the installation" in result.stderr
         assert "run the installer again" in result.stderr
         assert (previous / "old-environment").read_text() == "preserve me"
         stdout, stderr = child.communicate(input="\n", timeout=30)
@@ -419,7 +419,7 @@ def test_unavailable_lock_primitive_gives_a_next_step(env):
     lock.chmod(0o755)
     result = _run(env)
     assert result.returncode == 1
-    assert "check that lockf or flock is available" in result.stderr
+    assert "run the installer again" in result.stderr
 
 
 def test_existing_unowned_backup_is_preserved(env):
