@@ -211,12 +211,49 @@ jobs:
         run: |
           set -uo pipefail
 
+          signal_trace=none
+          if [ '${{ matrix.python }}' = '3.14t' ]; then
+            echo "Step shell: pid=$$ $(ps -o pgid= -o sid= -p $$) (pgid sid)"
+            command -v bpftrace >/dev/null || sudo apt-get install -y bpftrace
+            if command -v bpftrace >/dev/null; then
+              sudo bpftrace -B line -e 'tracepoint:signal:signal_generate /args->sig == 15 || args->sig == 9 || args->sig == 2 || args->sig == 1/ { printf("SIG %s pid=%d comm=%s -> pid=%d comm=%s sig=%d\n", strftime("%H:%M:%S", nsecs), pid, comm, args->pid, args->comm, args->sig); }' 2>&1 | tee "$RUNNER_TEMP/signals.log" &
+              tracer_pid=$!
+              deadline=$((SECONDS + 15))
+              while ! grep -q 'Attaching' "$RUNNER_TEMP/signals.log" && kill -0 "$tracer_pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
+                sleep 0.1
+              done
+              if grep -q 'Attaching' "$RUNNER_TEMP/signals.log" && kill -0 "$tracer_pid" 2>/dev/null; then
+                sleep 300 &
+                probe_pid=$!
+                kill -TERM "$probe_pid"
+                wait "$probe_pid" 2>/dev/null || true
+                while ! grep -q "pid=$probe_pid .*sig=15" "$RUNNER_TEMP/signals.log" && kill -0 "$tracer_pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
+                  sleep 0.1
+                done
+                if grep -q "pid=$probe_pid .*sig=15" "$RUNNER_TEMP/signals.log"; then signal_trace=bpftrace; fi
+              fi
+              if [ "$signal_trace" != bpftrace ]; then
+                kill "$tracer_pid" 2>/dev/null || true
+                echo 'System-wide signal tracer unavailable; using shard-only strace'
+              fi
+            fi
+            if [ "$signal_trace" != bpftrace ]; then
+              command -v strace >/dev/null || sudo apt-get install -y strace
+              command -v strace >/dev/null || { echo 'No signal tracer available'; exit 1; }
+              signal_trace=strace
+            fi
+          fi
+
           pids=()
           names=()
           run_backend_shard() {
             local shard="$1"
             shift
             local isolated_root="$CI_TEST_ROOT/corsia-ci-backend/${shard}"
+            if [ "$signal_trace" = strace ]; then
+              touch "$RUNNER_TEMP/signals-${shard}.log"
+              tail -n +1 -f "$RUNNER_TEMP/signals-${shard}.log" &
+            fi
             (
               set -e
               export CORSIA_WORKSPACE="$isolated_root/workspace"
@@ -224,10 +261,15 @@ jobs:
               mkdir -p "$CORSIA_WORKSPACE/.corsia" "$CORSIA_STATE_DIR"
               .venv/bin/python -c "from infra.database import init_db; init_db()"
               shard_timeout=()
+              trace_command=()
               if [ '${{ matrix.python }}' = '3.14t' ]; then
                 shard_timeout=(timeout --kill-after=15s 60m)
+                if [ "$signal_trace" = strace ]; then
+                  trace_file="$RUNNER_TEMP/signals-${shard}.log"
+                  trace_command=(strace -f -Y -tt --seccomp-bpf -qq -e trace=kill,tkill,tgkill,pidfd_send_signal -e signal=none -o "$trace_file")
+                fi
               fi
-              "${shard_timeout[@]}" .venv/bin/python -m pytest -c backend/pytest.ini "$@" \
+              "${trace_command[@]}" "${shard_timeout[@]}" .venv/bin/python -m pytest -c backend/pytest.ini "$@" \
                 -m "not integration and not cloud_required" \
                 --tb=short -vv -o faulthandler_timeout=60 \
                 --basetemp="$isolated_root/pytest" \
