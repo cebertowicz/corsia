@@ -6,7 +6,8 @@ import json
 import sqlite3
 
 from connections.app_reach import key_ref_descriptors, runtime_app_config
-from infra import key_store
+from infra import key_store_values
+from infra.database import write_transaction
 from infra.database_migrations import MIGRATIONS
 from infra.migration_122_to_123_connected_apps import migrate_122_to_123
 from infra.schema import SCHEMA_VERSION
@@ -19,7 +20,8 @@ def test_v122_registers_connected_apps_step() -> None:
     assert MIGRATIONS[122] is migrate_122_to_123
 
 
-def test_migration_rekeys_a_set_legacy_key_for_runtime_resolution_and_descriptors(monkeypatch) -> None:
+def test_migration_rekeys_a_set_legacy_key_for_runtime_resolution_and_descriptors(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("infra.config.STATE_ROOT", tmp_path)
     with sqlite3.connect(":memory:") as db:
         db.row_factory = sqlite3.Row
         db.executescript(
@@ -33,18 +35,18 @@ def test_migration_rekeys_a_set_legacy_key_for_runtime_resolution_and_descriptor
             """
         )
         legacy = {"command": "fixture", "secret_env": ["SERVICE_TOKEN"]}
-        db.execute("INSERT INTO settings VALUES ('tools', ?, 't')", (json.dumps({"mcpServers": {"Legacy": legacy}}),))
-        db.execute(
-            "INSERT INTO key_store_entries VALUES (?,?,?,?,?,?,?,?)",
-            (entry_name("Legacy", "secret_env", "SERVICE_TOKEN"), "Legacy key", "", None, None, "t", "t", "opaque-ref"),
-        )
+        old_name = entry_name("Legacy", "secret_env", "SERVICE_TOKEN")
+        with write_transaction(db, scope="migration_test"):
+            value_ref = key_store_values.put(db, old_name, "migrated-value")
+            db.execute("INSERT INTO settings VALUES ('tools', ?, 't')", (json.dumps({"mcpServers": {"Legacy": legacy}}),))
+            db.execute(
+                "INSERT INTO key_store_entries VALUES (?,?,?,?,?,?,?,?)",
+                (old_name, "Legacy key", "", None, None, "t", "t", value_ref),
+            )
         migrate_122_to_123(db)
         app_id = db.execute("SELECT id FROM connected_apps WHERE name='Legacy'").fetchone()["id"]
 
         name, runtime = runtime_app_config(app_id, db=db)
-        monkeypatch.setattr(
-            key_store, "resolve_names", lambda names, db=None: {entry: "migrated-value" for entry in names},
-        )
 
         assert name == "Legacy"
         assert runtime["secret_env"] == ["SERVICE_TOKEN"]
