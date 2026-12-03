@@ -431,7 +431,6 @@ async def test_explicit_stop_cleanup_failure_preserves_terminal_process_state(
     monkeypatch,
 ) -> None:
     from host_access.processes import (
-        ProcessCapacityError,
         ProcessCleanupError,
         ProcessOwner,
     )
@@ -469,16 +468,17 @@ async def test_explicit_stop_cleanup_failure_preserves_terminal_process_state(
     assert _pid_absent(status.pid)
     assert owner.live_count() == 0
     assert cleanup_path.exists()
-    with pytest.raises(ProcessCapacityError, match="capacity is exhausted"):
-        await owner.spawn(
-            [sys.executable, "-c", "print('must not start')"],
-            thread_id="thread-a",
-            turn_id="turn-b",
-            cwd=Path.cwd(),
-            env=os.environ,
-            timeout_seconds=5.0,
-            background=True,
-        )
+    admitted = await owner.spawn(
+        [sys.executable, "-c", "print('admitted')"],
+        thread_id="thread-a",
+        turn_id="turn-b",
+        cwd=Path.cwd(),
+        env=os.environ,
+        timeout_seconds=5.0,
+        background=False,
+    )
+    assert admitted.stdout == b"admitted\n"
+    assert owner.record(started.handle).terminal_state == "terminated"
 
     cleanup_blocked = False
     retried = await owner.stop(
@@ -506,6 +506,46 @@ async def test_explicit_stop_cleanup_failure_preserves_terminal_process_state(
         match="retained an unverified lifecycle failure",
     ):
         await owner.shutdown()
+
+
+async def test_live_records_past_max_records_do_not_refuse_spawns(tmp_path) -> None:
+    from host_access.processes import ProcessOwner
+
+    owner = ProcessOwner(
+        runtime_dir=tmp_path,
+        term_grace_seconds=0.1,
+        kill_grace_seconds=1.0,
+        max_records=1,
+    )
+    _enable_background(owner)
+    live = [
+        await owner.spawn(
+            [sys.executable, "-c", "import time;time.sleep(30)"],
+            thread_id="thread-a",
+            turn_id=f"turn-{index}",
+            cwd=Path.cwd(),
+            env=os.environ,
+            timeout_seconds=30.0,
+            background=True,
+        )
+        for index in range(2)
+    ]
+    foreground = await owner.spawn(
+        [sys.executable, "-c", "print('admitted')"],
+        thread_id="thread-b",
+        turn_id="turn-b",
+        cwd=Path.cwd(),
+        env=os.environ,
+        timeout_seconds=5.0,
+        background=False,
+    )
+
+    assert foreground.stdout == b"admitted\n"
+    assert owner.live_count() == 2
+    for started in live:
+        await owner.stop(started.handle, thread_id="thread-a", reason="managed_stop")
+    assert owner.live_count() == 0
+    await owner.shutdown()
 
 
 async def test_normal_foreground_exit_stops_undeclared_background_descendant(

@@ -466,16 +466,17 @@ async def test_delayed_terminal_transition_cannot_be_pruned_and_log_is_retained(
     await terminal_entered.wait()
     assert runtime.record.terminal_state == "exited"
 
-    with pytest.raises(processes.ProcessCapacityError, match="capacity"):
-        await owner.spawn(
-            [sys.executable, "-c", "print('too-early')"],
-            thread_id="thread",
-            turn_id="turn-b",
-            cwd=Path.cwd(),
-            env=os.environ,
-            timeout_seconds=30,
-            background=False,
-        )
+    admitted = await owner.spawn(
+        [sys.executable, "-c", "print('admitted')"],
+        thread_id="thread",
+        turn_id="turn-b",
+        cwd=Path.cwd(),
+        env=os.environ,
+        timeout_seconds=30,
+        background=False,
+    )
+    assert admitted.stdout == b"admitted\n"
+    assert owner._runtimes[started.handle] is runtime
 
     release_terminal.set()
     assert runtime.transition_task is not None

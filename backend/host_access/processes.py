@@ -73,10 +73,6 @@ class ProcessOwnerError(RuntimeError):
     """Base error for an owned-process lifecycle failure."""
 
 
-class ProcessCapacityError(ProcessOwnerError):
-    """The bounded owner cannot admit another live process."""
-
-
 class ProcessCleanupError(ProcessOwnerError):
     """An owned process lifecycle could not be proved safely terminal."""
 
@@ -447,6 +443,11 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         return self.process_dir / f"{handle}.log"
 
     def _prune_terminal_records(self) -> None:
+        """Drop settled finished records once the table reaches ``max_records``.
+
+        Live records, and finished ones whose transition or cleanup is still
+        pending, are kept and never refuse a spawn.
+        """
         while len(self._runtimes) >= self.max_records:
             terminal = next(
                 (
@@ -458,9 +459,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
                 None,
             )
             if terminal is None:
-                raise ProcessCapacityError(
-                    "managed process capacity is exhausted by live or unverified owners"
-                )
+                return
             handle, runtime = terminal
             self._runtimes.pop(handle, None)
             if runtime.record.mode == "foreground":
