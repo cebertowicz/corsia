@@ -75,7 +75,7 @@ def request_state(db, clean_thread, user_id, root, kind, credential_id, fields):
                     login.site != fields['site'] or login.username != fields['username']):
                 raise fills.FillApprovalError(fills._NOT_CURRENT)
         else:
-            saved_item = saved_items.get_item(credential_id, db=db)
+            saved_item = saved_items.item_metadata(credential_id, db=db)
             if not saved_item.is_set or saved_item.label != fields['item_label']:
                 raise fills.FillApprovalError(fills._NOT_CURRENT)
     except KeyStoreError:
@@ -210,7 +210,7 @@ def validate_approval(db, item, user_id, seconds):
             if (login.saved_by != user_id or login.status != saved_logins.STATUS_OK or
                     login.site != item.site or login.username != item.username):
                 raise fills.FillApprovalError(fills._NOT_CURRENT)
-        elif not saved_items.get_item(credential_id, db=db).is_set:
+        elif not saved_items.item_metadata(credential_id, db=db).is_set:
             raise fills.FillApprovalError(fills._NOT_CURRENT)
     except KeyStoreError:
         raise fills.FillApprovalNotFound(fills._NO_REQUEST) from None

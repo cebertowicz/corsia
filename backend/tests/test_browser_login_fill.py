@@ -224,7 +224,7 @@ async def test_a_step_already_open_on_the_sign_in_page_counts_as_the_persons_ste
 async def test_the_document_and_session_are_marked_and_the_approval_checked_just_before_the_value_is_read(world, caplog):
     text = await fill.fill_saved_login(THREAD, world.login_id)
     assert world.steps[world.steps.index("read") - 1] == "may_fill"
-    assert world.steps[-5:] == ["mark", "may_fill", "read", "type", "submit"]
+    assert world.steps[-6:] == ["mark", "may_fill", "read", "may_fill", "type", "submit"]
     assert world.typed == [(USER, world.sentinel)]
     # The mark names the document checked before typing: only it gets the filled-field allowlist.
     assert browser_saved_fills.saved_fill_session(THREAD, "s1")

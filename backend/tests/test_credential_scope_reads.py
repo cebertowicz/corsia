@@ -2,6 +2,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
+import pytest
+
 from host_access import browser_login_fill
 from infra import credential_scope, saved_login_fills, saved_logins
 from infra.database import get_db, write_transaction
@@ -55,7 +57,7 @@ def test_narrowing_that_wins_prevents_the_actual_private_read(isolated_db, tmp_p
     assert reads == []
 
 
-def test_child_read_that_wins_finishes_before_narrowing(isolated_db, tmp_path, monkeypatch):
+def test_narrowing_during_resolve_completes_and_refuses_read(isolated_db, tmp_path, monkeypatch):
     from uuid import uuid4
 
     monkeypatch.setattr('infra.config.STATE_ROOT', tmp_path / 'private')
@@ -96,15 +98,15 @@ def test_child_read_that_wins_finishes_before_narrowing(isolated_db, tmp_path, m
         mutation = pool.submit(narrow)
         try:
             assert attempted.wait(20)
-            assert not narrowed.wait(0.2)
+            assert narrowed.wait(20)
         finally:
             release.set()
-        assert read.result(timeout=30) is not None
+        assert read.result(timeout=30) is None
         mutation.result(timeout=30)
     assert browser_login_fill._saved_value('child', login) is None
 
 
-def test_policy_and_private_read_share_the_write_transaction(isolated_db, tmp_path, monkeypatch):
+def test_login_checks_are_serialized_and_private_read_is_outside_transaction(isolated_db, tmp_path, monkeypatch):
     monkeypatch.setattr('infra.config.STATE_ROOT', tmp_path / 'private')
     monkeypatch.setattr(saved_login_fills, '_approvals', {})
     db = get_db()
@@ -117,20 +119,28 @@ def test_policy_and_private_read_share_the_write_transaction(isolated_db, tmp_pa
         credential_scope.set_selection(conn, 'login', login,
             {'everyone': False, 'projects': [], 'outside': False, 'agents': ['agent']}, expected_revision=0)
     observed = []
-    original = saved_logins.password_for_fill
+    from infra import key_store_values, saved_login_scope
+    original = key_store_values.resolve
+    original_check = saved_login_scope.may_fill
+    checks = []
 
-    def checked(*args, **kwargs):
-        conn = kwargs['db']
+    def checked(conn, *args, **kwargs):
         observed.append(conn.in_transaction)
-        return original(*args, **kwargs)
+        return original(conn, *args, **kwargs)
 
-    monkeypatch.setattr(saved_logins, 'password_for_fill', checked)
+    def checked_auth(*args, **kwargs):
+        checks.append(kwargs['db'].in_transaction)
+        return original_check(*args, **kwargs)
+
+    monkeypatch.setattr(key_store_values, 'resolve', checked)
+    monkeypatch.setattr(saved_login_scope, 'may_fill', checked_auth)
     assert browser_login_fill._saved_value('agent', login) is not None
-    assert observed == [True]
+    assert observed and not any(observed)
+    assert checks == [True, True]
     db.close()
 
 
-def test_item_final_read_checks_site_and_runs_in_write_transaction(isolated_db, tmp_path, monkeypatch):
+def test_item_checks_site_serialized_and_reads_outside_transaction(isolated_db, tmp_path, monkeypatch):
     from host_access import browser_item_fill
     from infra import key_store, saved_items
 
@@ -146,14 +156,58 @@ def test_item_final_read_checks_site_and_runs_in_write_transaction(isolated_db, 
         credential_scope.add_standing(conn, 'item', 'membership', 'agent', 'https://example.com',
                                       expected_revision=0)
     observed = []
-    original = saved_items.item_value_for_fill
+    from infra import key_store_values, saved_item_fills
+    original = key_store_values.resolve
+    original_check = saved_item_fills.granted_site
+    checks = []
 
-    def checked(*args, **kwargs):
-        observed.append(kwargs['db'].in_transaction)
-        return original(*args, **kwargs)
+    def checked(conn, *args, **kwargs):
+        observed.append(conn.in_transaction)
+        return original(conn, *args, **kwargs)
 
-    monkeypatch.setattr(saved_items, 'item_value_for_fill', checked)
+    def checked_auth(*args, **kwargs):
+        checks.append(kwargs['db'].in_transaction)
+        return original_check(*args, **kwargs)
+
+    monkeypatch.setattr(key_store_values, 'resolve', checked)
+    monkeypatch.setattr(saved_item_fills, 'granted_site', checked_auth)
     assert browser_item_fill._saved_value('agent', 'membership', 'https://other.example') is None
     assert browser_item_fill._saved_value('agent', 'membership', 'https://example.com') is not None
-    assert observed == [True]
+    assert observed and not any(observed)
+    assert checks == [True, True, True]
     db.close()
+
+
+@pytest.mark.parametrize('change', ['generation', 'delete', 'recreate'])
+def test_change_during_value_resolution_is_refused(isolated_db, tmp_path, monkeypatch, change):
+    from infra import credential_generations
+
+    monkeypatch.setattr('infra.config.STATE_ROOT', tmp_path / 'private')
+    monkeypatch.setattr(saved_login_fills, '_approvals', {})
+    db = get_db()
+    db.execute('INSERT INTO threads (id,user_id,title,created_at,updated_at) VALUES (?,?,?,?,?)',
+               ('agent', 'person', 'Agent', 't', 't'))
+    db.commit()
+    login = saved_logins.save_login(site='https://example.com', username='example',
+                                    password='[REDACTED]', saved_by='person', db=db)  # gitleaks:allow
+    with write_transaction(db, scope='test_initial_scope') as conn:
+        credential_scope.set_selection(conn, 'login', login,
+            {'everyone': True, 'projects': [], 'outside': False, 'agents': []}, expected_revision=0)
+    db.close()
+    original = saved_logins.password_for_fill
+
+    def resolve(*args, **kwargs):
+        value = original(*args, **kwargs)
+        with write_transaction(None, scope='test_intervening_change') as conn:
+            if change == 'generation':
+                credential_generations.advance(conn, 'login', login)
+            else:
+                credential_generations.mark_thread_deleted(conn, 'agent')
+                conn.execute('DELETE FROM threads WHERE id=?', ('agent',))
+                if change == 'recreate':
+                    conn.execute('INSERT INTO threads (id,user_id,title,created_at,updated_at) VALUES (?,?,?,?,?)',
+                                 ('agent', 'person', 'Agent', 't', 't'))
+        return value
+
+    monkeypatch.setattr(saved_logins, 'password_for_fill', resolve)
+    assert browser_login_fill._saved_value('agent', login) is None

@@ -25,7 +25,7 @@ from host_access import browser_login_fill, browser_session_commands
 from host_access.browser_domain import registrable_domain
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
 import infra.saved_items as saved_items  # mypy resolves a new submodule only this way
-from infra import saved_item_fills, saved_login_results, saved_logins
+from infra import credential_generations, saved_item_fills, saved_login_results, saved_logins
 from infra.database import write_transaction
 from infra.key_store_values import KeyStoreError
 from infra.saved_fill_identity import FillApprovalError
@@ -154,7 +154,13 @@ def _saved_value(thread_id: str, name: str, site: str) -> str | None:
         with write_transaction(None, scope='saved_item_fill_read') as db:
             if saved_item_fills.granted_site(thread_id, name, site=site, db=db) != site:
                 return None
-            return saved_items.item_value_for_fill(name, db=db)
+            before = credential_generations.read_snapshot(db, 'item', name, thread_id)
+        value = saved_items.item_value_for_fill(name)
+        with write_transaction(None, scope='saved_item_fill_read') as db:
+            if (saved_item_fills.granted_site(thread_id, name, site=site, db=db) != site or
+                    credential_generations.read_snapshot(db, 'item', name, thread_id) != before):
+                return None
+        return value
     except ValueError:
         return None
 

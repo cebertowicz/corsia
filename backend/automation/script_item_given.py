@@ -20,7 +20,7 @@ from pathlib import Path
 
 from automation.script_items import ItemsUnavailable, RunItems, check_use
 from host_access.socket_peer import PeerCheck
-from infra import saved_items
+from infra import credential_generations, saved_items
 from infra.database import write_transaction
 from infra.host_access_leases import LeaseError, get_lease
 from infra.key_store_values import KeyStoreError
@@ -61,7 +61,13 @@ def _give(run: RunItems, name: object) -> dict[str, str]:
             check_use(run.owner, use, db=db)
             if command and not _lease_live(run):
                 raise ItemsUnavailable
-            value = saved_items.item_value_for_fill(use.name, db=db)
+            before = credential_generations.read_snapshot(db, 'item', use.name, run.owner)
+        value = saved_items.item_value_for_fill(use.name)
+        with write_transaction(None, scope="script_item_given_read") as db:
+            check_use(run.owner, use, db=db)
+            if ((command and not _lease_live(run)) or
+                    credential_generations.read_snapshot(db, 'item', use.name, run.owner) != before):
+                raise ItemsUnavailable
     except (ItemsUnavailable, KeyStoreError):
         return {"error": _GONE_COMMAND if command else _GONE}
     with write_transaction(None, scope="script_item_given") as conn:

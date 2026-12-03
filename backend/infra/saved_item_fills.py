@@ -36,11 +36,11 @@ def _same(name: str):
     return lambda approval: approval.kind == ITEM and approval.item == name
 
 
-def usable_item(thread_id: str, name: str) -> saved_items.SavedItem:
+def usable_item(thread_id: str, name: str, *, db=None) -> saved_items.SavedItem:
     """The saved item the thread may use, refused when it isn't the person's own saved item or has no value."""
     own_thread(thread_id)
     try:
-        item = saved_items.get_item(name)
+        item = saved_items.item_metadata(name, db=db) if db is not None else saved_items.get_item(name)
     except KeyStoreError as exc:
         raise FillApprovalError(str(exc)) from None
     if not item.is_set:
@@ -92,7 +92,7 @@ def granted_site(thread_id: str, name: str, *, site: str | None = None, db=None)
     if decision.status == 'unavailable':
         return None
     try:
-        usable = saved_items.get_item(name, db=conn).is_set
+        usable = saved_items.item_metadata(name, db=conn).is_set
     except KeyStoreError:
         usable = False
     if not usable:
@@ -103,7 +103,7 @@ def granted_site(thread_id: str, name: str, *, site: str | None = None, db=None)
     if decision.standing:
         return clean_site
     grant = saved_login_scope.live_grant(
-        thread_id, lambda approval: _same(name)(approval) and (clean_site is None or approval.site == clean_site),
+        thread_id, lambda approval: _same(name)(approval) and approval.site == clean_site,
         db=conn,
     )
     return grant.site if grant else None

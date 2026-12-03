@@ -171,7 +171,7 @@ def require_scope(owner: str, kind: str, credential_id: str, label: str, *, db=N
     if decision.status in {'outside', 'unavailable'}:
         row = conn.execute('SELECT title FROM threads WHERE id=?', (decision.agent_id,)).fetchone()
         agent = (row['title'] or '').strip() if row else ''
-        raise ValueError(f"{label} isn't available to {agent or 'An agent'}. "
+        raise ValueError(f"{label} isn't available to {agent or 'an agent'}. "
                          'The person can add it in Settings › Credentials.')
 
 
@@ -181,7 +181,7 @@ def check_use(owner: str, use: ItemUse, *, db=None) -> None:
         require_scope(owner, 'item' if use.name is not None else 'login',
                       use.name if use.name is not None else cast(str, use.login), use.label, db=db)
         if use.name is not None:
-            saved_item_fills.usable_item(owner, use.name)
+            saved_item_fills.usable_item(owner, use.name, db=db)
         else:
             login, _record = saved_fill_identity.usable_login(owner, use.login)
             if urlsplit(login.site).hostname != use.place:

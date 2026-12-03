@@ -55,18 +55,21 @@ def test_project_archive_and_item_site_are_independent(world):
     db.close()
 
 
-def test_narrowing_marks_agents_in_archived_projects(world):
-    from infra import credential_scope as scope
+def test_narrowing_marks_agents_in_archived_projects(world, tmp_path, monkeypatch):
+    from infra import credential_scope as scope, saved_logins
 
+    monkeypatch.setattr('infra.config.STATE_ROOT', tmp_path / 'private')
     db = get_db()
+    login = saved_logins.save_login(site='https://example.com', username='example',
+                                    password='test-value-only', saved_by='person', db=db)  # gitleaks:allow
     selected = {'everyone': False, 'projects': ['p'], 'outside': False, 'agents': []}
     with write_transaction(db, scope='test_archived_scope') as conn:
-        scope.set_selection(conn, 'login', 'id', selected, expected_revision=0)
-        revision = scope.get(conn, 'login', 'id')['revision']
+        scope.set_selection(conn, 'login', login, selected, expected_revision=0)
+        revision = scope.get(conn, 'login', login)['revision']
         conn.execute("UPDATE projects SET status='archived' WHERE id='p'")
-        scope.set_selection(conn, 'login', 'id', {**selected, 'projects': []}, expected_revision=revision)
+        scope.set_selection(conn, 'login', login, {**selected, 'projects': []}, expected_revision=revision)
     marker = db.execute("SELECT revision FROM credential_scope_removals "
-                        "WHERE kind='login' AND credential_id='id' AND agent_id='root'").fetchone()
+                        "WHERE kind='login' AND credential_id=? AND agent_id='root'", (login,)).fetchone()
     assert marker is not None
     db.close()
 
@@ -410,7 +413,8 @@ def test_provider_item_remains_available_at_script_and_command_admission(world, 
 
 
 @pytest.mark.parametrize('reader', ['script_given', 'command', 'script_proxy'])
-def test_narrowing_serializes_with_actual_item_read(world, tmp_path, monkeypatch, reader):
+@pytest.mark.parametrize('concurrent_change', [False, True])
+def test_narrowing_serializes_with_actual_item_read(world, tmp_path, monkeypatch, reader, concurrent_change):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from automation import script_item_given, script_item_proxy
@@ -453,19 +457,23 @@ def test_narrowing_serializes_with_actual_item_read(world, tmp_path, monkeypatch
     with ThreadPoolExecutor(max_workers=2) as pool:
         pending_read = pool.submit(read)
         assert entered.wait(5)
-        pending_narrow = pool.submit(narrow)
         try:
-            assert narrowing.wait(5)
-            assert not narrowed.wait(0.2)
+            if concurrent_change:
+                pending_narrow = pool.submit(narrow)
+                assert narrowing.wait(5)
+                assert narrowed.wait(5)
+                pending_narrow.result(timeout=5)
         finally:
             release.set()
-        assert 'test-value-only' in str(pending_read.result(timeout=5))
-        pending_narrow.result(timeout=5)
-    if reader == 'script_proxy':
-        with pytest.raises(script_item_proxy._Refused):
-            read()
-    else:
-        assert 'error' in read()
+        if not concurrent_change:
+            assert 'test-value-only' in str(pending_read.result(timeout=5))
+        elif reader == 'script_proxy':
+            with pytest.raises(script_item_proxy._Refused):
+                pending_read.result(timeout=5)
+        else:
+            result = pending_read.result(timeout=5)
+            assert 'error' in result
+            assert 'test-value-only' not in str(result)
     db.close()
 
 

@@ -25,7 +25,7 @@ def _eligible(db, kind: str, credential_id: str, user_id: str) -> None:
         elif kind == 'item':
             if credential_id not in key_store.BUILTINS and not saved_items._added(credential_id):
                 raise KeyStoreError('Unavailable')
-            saved_items.get_item(credential_id, db=db)
+            saved_items.item_metadata(credential_id, db=db)
         else:
             raise KeyStoreError('Unavailable')
     except KeyStoreError:
@@ -81,9 +81,9 @@ def _choices(user_id: str) -> dict:
 
     db = get_db()
     logins = {row['id'] for row in db.execute('SELECT id FROM saved_logins WHERE saved_by=?', (user_id,))}
+    entries = db.execute('SELECT name,label FROM key_store_entries').fetchall()
     items = set(key_store.BUILTINS)
-    items.update(row['name'] for row in db.execute('SELECT name FROM key_store_entries WHERE label IS NOT NULL')
-                 if saved_items._added(row['name']))
+    items.update(row['name'] for row in entries if row['label'] is not None and saved_items._added(row['name']))
     scopes = {(row['kind'], row['credential_id']):
               {'selection': credential_scope._selection(json.loads(row['selection'])), 'revision': row['revision']}
               for row in db.execute('SELECT kind,credential_id,selection,revision FROM credential_scopes')}
@@ -99,7 +99,7 @@ def _choices(user_id: str) -> dict:
     for row in db.execute('SELECT app_id,project_id FROM connected_app_reach'):
         app_projects.setdefault(row['app_id'], []).append(row['project_id'])
     app_keys = {}
-    stored_entries = {row['name'] for row in db.execute('SELECT name FROM key_store_entries')}
+    stored_entries = {row['name'] for row in entries}
     for row in db.execute('SELECT id,name,state,revision,config_json,reach_mode,outside_projects FROM connected_apps'):
         reach = {'mode': row['reach_mode'], 'project_ids': sorted(app_projects.get(row['id'], [])),
                  'outside_projects': bool(row['outside_projects'])}

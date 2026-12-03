@@ -29,6 +29,12 @@ def get(db: sqlite3.Connection, kind: str, credential_id: str) -> int | None:
     return int(row[0]) if row else None
 
 
+def read_snapshot(db: sqlite3.Connection, kind: str, credential_id: str, thread_id: str) -> tuple[int | None, int | None]:
+    """Capture identities that must not change across a value read."""
+    marker = db.execute('SELECT revision FROM credential_thread_removals WHERE thread_id=?', (thread_id,)).fetchone()
+    return get(db, kind, credential_id), int(marker[0]) if marker else None
+
+
 def advance(db: sqlite3.Connection, kind: str, credential_id: str) -> int:
     generation = next_revision(db)
     db.execute('INSERT INTO credential_generations (kind,credential_id,generation) VALUES (?,?,?) '

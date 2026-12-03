@@ -81,7 +81,11 @@ def _remove_lost_sites(db: sqlite3.Connection, credential_id: str, old: dict, ne
 
 def _mark_removed(db: sqlite3.Connection, kind: str, credential_id: str,
                   old: dict, new: dict, revision: int) -> None:
-    rows = db.execute('SELECT id,project_id FROM threads WHERE spawned_by IS NULL').fetchall()
+    if kind == 'login':
+        rows = db.execute('SELECT id,project_id FROM threads WHERE spawned_by IS NULL AND user_id='
+                          '(SELECT saved_by FROM saved_logins WHERE id=?)', (credential_id,)).fetchall()
+    else:
+        rows = db.execute('SELECT id,project_id FROM threads WHERE spawned_by IS NULL').fetchall()
     for row in rows:
         project = row['project_id']
         if _matches(old, row['id'], project) and not _matches(new, row['id'], project):

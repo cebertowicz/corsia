@@ -226,3 +226,41 @@ async def test_stale_choice_cannot_change_recreated_item(client):
     selection = {'everyone': True, 'projects': [], 'outside': False, 'agents': []}
     result = await client.put(path, headers=person, json={'selection': selection, 'revision': before.json()['revision']})
     assert result.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_item_eligibility_matches_prior_lookup_and_put_never_resolves_in_write(client, monkeypatch):
+    from api import credential_scope as api
+    from infra import key_store, key_store_values, saved_items
+    from infra.db_async import run_in_db
+
+    await run_in_db(lambda: key_store.add_entry('example-key', 'Example', '',
+                                               added_by_thread_id=None, added_by_name=None))
+    names = [next(iter(key_store.BUILTINS)), 'example-key']
+
+    def previous_lookup(name):
+        db = get_db()
+        return saved_items.get_item(name, db=db)
+
+    for name in names:
+        assert (await run_in_db(previous_lookup, name)).name == name
+        await run_in_db(lambda: api._eligible(get_db(), 'item', name, OWNER_USER))
+
+    original = key_store_values.resolve
+    calls_in_write = []
+
+    def checked(db, *args, **kwargs):
+        calls_in_write.append(db.in_transaction)
+        return original(db, *args, **kwargs)
+
+    monkeypatch.setattr(key_store_values, 'resolve', checked)
+    headers = {'Authorization': f'Bearer {OWNER_SESSION_TOKEN}'}
+    selection = {'everyone': False, 'projects': [], 'outside': False, 'agents': []}
+    for name in names:
+        path = f'/api/credential-scope/item/{name}'
+        choice = await client.get(path, headers=headers)
+        assert choice.status_code == 200
+        result = await client.put(path, headers=headers,
+                                  json={'selection': selection, 'revision': choice.json()['revision']})
+        assert result.status_code == 200
+    assert not any(calls_in_write)

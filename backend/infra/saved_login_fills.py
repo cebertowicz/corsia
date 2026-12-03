@@ -99,8 +99,6 @@ class _Approval:
     scope_revision: int = 0
     #: The duration the agent asked for, which the person's drawer starts on; never a standing grant.
     requested_duration_seconds: int | None = None
-    #: The person chose "Until I turn it off": an active grant with no deadline.
-    standing: bool = False
     #: LOGIN or ITEM. Only a login's grant may act on its site when it starts or ends.
     kind: str = LOGIN
     #: An item's key store entry name and its label; None for a login.
@@ -117,7 +115,7 @@ class _Approval:
     def live(self, now: float) -> bool:
         if self.state == AWAITING_USER:
             return True
-        return self.state == ACTIVE and (self.standing or (self.deadline is not None and now < self.deadline))
+        return self.state == ACTIVE and self.deadline is not None and now < self.deadline
 
 
 _lock = threading.RLock()
@@ -165,7 +163,7 @@ def _remove(predicate) -> list[_Approval]:
 
 
 def end_for_login(login_id: str, *, deleted: bool) -> None:
-    """End every request and grant for the login, standing ones included: ``fill_revoked`` on a delete,
+    """End every request and timed grant for the login: ``fill_revoked`` on a delete,
     ``fill_expired`` when it goes out of date. The paths that make a login unusable call this as they do,
     so a re-save can't revive a grant."""
     _ended(_remove(lambda item: item.kind == LOGIN and item.login_id == login_id), deleted)
@@ -199,7 +197,8 @@ def _public(item: _Approval) -> dict[str, Any]:
         "max_duration_seconds": MAX_GRANT_SECONDS,
         "requested_duration_seconds": item.requested_duration_seconds,
         "duration_seconds": item.duration_seconds,
-        "standing": item.standing,
+        # Memory approvals are timed; standing lives in scope; this key serves the declared response type.
+        "standing": item.state == ACTIVE and item.deadline is None,
         "expires_at": item.expires_at,
         "created_at": item.created_at,
         "updated_at": item.updated_at,
@@ -285,17 +284,14 @@ def end_where(same, *, deleted: bool) -> None:
 
 
 def listed(user_id: str, root_thread_id: str | None = None) -> list[dict[str, Any]]:
-    """This person's waiting requests and live timed grants, oldest first; one chat's when a root is named.
-
-    A standing grant is left out: the chat's lock chip is for timed grants only.
-    """
+    """This person's waiting requests and live timed grants, oldest first; one chat's when a root is named."""
     from infra.saved_login_scope import current_views
 
     with _lock:
         expired = _prune(time.monotonic())
         items = [
             item for item in _approvals.values()
-            if item.user_id == user_id and not item.standing
+            if item.user_id == user_id
             and (root_thread_id is None or root_thread_id in (item.root_thread_id, item.thread_id))
         ]
     _emit_expired(expired)
@@ -349,7 +345,7 @@ def approve_fill(
             validate_approval(db, item, user_id, seconds)
         now_iso = utc_now_iso()
         if seconds is None:
-            item = replace(item, state=ACTIVE, revision=item.revision + 1, updated_at=now_iso, standing=True)
+            item = replace(item, state=ACTIVE, revision=item.revision + 1, updated_at=now_iso)
             del _approvals[item.id]
         else:
             item = replace(
