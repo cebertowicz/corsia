@@ -256,6 +256,50 @@ def test_launch_recovers_after_publication_was_interrupted(accounts, tmp_path, m
     assert _governed(context, tmp_path, target, _cache_receipt(db, custom['id'])) == 'New'
 
 
+def test_superseded_interrupted_receipt_cannot_recover(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, first, _, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', lambda *_: None)
+    _commit(db, context, first)
+    first_receipt = _cache_receipt(db, custom['id'])
+    first.close()
+    second, _ = _stage(target, 'Successor')
+    _commit(db, context, second)
+    second.close()
+    assert _cache_receipt(db, custom['id']) != first_receipt
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+    with pytest.raises(RuntimeError, match='account_model_cache_changed'):
+        _governed(context, tmp_path, target, first_receipt)
+    assert _slug(target) == 'Old'
+    assert first.cache_stage.fresh.exists()
+
+
+def test_staged_cache_changed_after_validation_is_not_published(accounts, tmp_path, monkeypatch):
+    from connections import model_cache_stage
+
+    db, _, custom, _ = accounts
+    context, staged, _, target = _bundle(db, custom, tmp_path)
+    validate = model_cache_stage.validate_cache
+
+    def replace_after_validation(receipt, path):
+        valid = validate(receipt, path)
+        if valid and path == staged.cache_stage.fresh:
+            replacement = tmp_path / 'replacement-after-validation'
+            replacement.write_text('{"models": [{"slug": "Foreign"}]}')
+            replacement.replace(path)
+        return valid
+
+    monkeypatch.setattr(model_cache_stage, 'validate_cache', replace_after_validation)
+    _commit(db, context, staged)
+    assert _slug(target) == 'Old'
+    with pytest.raises(RuntimeError, match='account_model_cache_changed'):
+        _governed(context, tmp_path, target, _cache_receipt(db, custom['id']))
+    staged.close()
+
+
 def test_interrupted_publish_does_not_recover_a_changed_staged_cache(accounts, tmp_path, monkeypatch):
     from connections import account_discovery_commit
 

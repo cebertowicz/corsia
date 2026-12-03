@@ -13,17 +13,20 @@ from infra.write_effects import after_commit
 
 def _publish_cache(account_id, stage, cache_receipt, db):
     """Rename the staged cache into place only while its committed receipt is current."""
-    from connections.model_cache_stage import validate_cache
+    from connections.model_cache_stage import file_identity, validate_cache
 
+    persistent_valid = validate_cache(cache_receipt, stage.persistent)
+    staged_receipt = {**cache_receipt, 'path': str(stage.fresh)}
+    staged_valid = not persistent_valid and validate_cache(staged_receipt, stage.fresh)
     with write_transaction(db, scope='account_cache_publish') as connection:
         account = get_account(account_id, db=connection)
         stored = ((account or {}).get('discovery') or {}).get('discovery') or {}
         if stored.get('cache_receipt') != cache_receipt:
             return False
-        if not validate_cache(cache_receipt, stage.persistent):
-            staged_receipt = {**cache_receipt, 'path': str(stage.fresh)}
-            if not validate_cache(staged_receipt, stage.fresh):
-                raise RuntimeError('model_cache_path_changed')
+        validated_path = stage.persistent if persistent_valid else stage.fresh
+        if not (persistent_valid or staged_valid) or list(file_identity(validated_path) or ()) != cache_receipt['file_identity']:
+            raise RuntimeError('model_cache_path_changed')
+        if not persistent_valid:
             stage.promote()
         return True
 
