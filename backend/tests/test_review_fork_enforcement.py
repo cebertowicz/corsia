@@ -65,7 +65,7 @@ async def test_review_refuses_send_spawn_and_file_write_before_dispatch(name):
         return "unexpected"
 
     result = await execute_fork_tool(
-        ARTIFACT_REVIEW_KIND, SimpleNamespace(thread_id="reviewer"),
+        ARTIFACT_REVIEW_KIND, SimpleNamespace(fork_id="review-1", thread_id="reviewer"),
         SimpleNamespace(execute=execute), asyncio.Event(), name, {},
     )
     assert result == ARTIFACT_REVIEW_KIND.tool_refusal

@@ -201,24 +201,25 @@ def _token(value: Any, pattern: re.Pattern[str]) -> str:
 def _error_class(outcome: str, result: str) -> str:
     """The fixed class of an error result, ``other`` when unknown, ``-`` for non-errors.
 
-    Deleted with :func:`_log_tool_call`.
+    Deleted with :func:`log_tool_call`.
     """
     if outcome != "error":
         return "-"
     return next((name for pattern, name in _ERROR_CLASSES if pattern.match(result)), "other")
 
 
-def _log_tool_call(request: ProviderForkRequest, kind: ForkKind, call: Any, outcome: str,
-                   result: str) -> None:
-    """One content-free line per fork tool call: which call, its outcome, its size.
+def log_tool_call(request: ProviderForkRequest, kind: ForkKind, name: Any, arguments: Any,
+                  outcome: str, result: Any) -> None:
+    """One content-free line per fork tool call on any harness: which call, its outcome, its size.
 
-    Diagnosis for checkpoints that make many tool rounds and stage nothing.
-    Delete it in the change that fixes those rounds.
+    Diagnosis for checkpoints that make many tool rounds and stage nothing, and for
+    reviews that end without submitting. Delete it in the change that fixes both.
     """
-    arguments = call.arguments if isinstance(call.arguments, dict) else {}
+    arguments = arguments if isinstance(arguments, dict) else {}
+    result = result if isinstance(result, str) else ""
     logger.info(
         "fork.tool_call fork={} kind={} tool={} operation={} outcome={} error={} result_chars={}",
-        request.fork_id, kind.name, _token(call.name, _TOOL_NAME),
+        request.fork_id, kind.name, _token(name, _TOOL_NAME),
         _token(arguments.get("operation"), _OPERATION), outcome,
         _error_class(outcome, result), len(result),
     )
@@ -287,11 +288,11 @@ async def run_tool_calls(
                     f"Error: this result ({len(result)} characters) is "
                     + kind.over_room_text.format(excess=room.counted - room.bound)
                 )
-                _log_tool_call(request, kind, call, "over_room", result)
+                log_tool_call(request, kind, call.name, call.arguments, "over_room", result)
                 if not await input_fits_off_loop(request, messages, tools, 0, measured):
                     return False
             else:
-                _log_tool_call(request, kind, call, outcome, result)
+                log_tool_call(request, kind, call.name, call.arguments, outcome, result)
         return True
     except CompletedToolFailure:
         raise

@@ -145,11 +145,8 @@ async def test_pool_thread_withdrawal_wakes_running_fork_promptly(review_env):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("withdrawn", [False, True])
-async def test_a_fork_that_never_exits_hands_back_at_its_time_bound(review_env, monkeypatch, withdrawn, caplog):
-    from types import SimpleNamespace
+async def test_a_fork_that_never_exits_hands_back_at_its_time_bound(review_env, monkeypatch, withdrawn):
     from core import artifact_review_runtime as runtime
-
-    caplog.set_level("INFO", logger="core.artifact_review_runtime")
 
     db, aid = review_env
     row = request(db, aid)
@@ -165,11 +162,10 @@ async def test_a_fork_that_never_exits_hands_back_at_its_time_bound(review_env, 
     monkeypatch.setattr(runtime, "_review", hung)
     if withdrawn:
         with pytest.raises(asyncio.CancelledError):
-            await runtime._run(row["id"], SimpleNamespace(fork_id=row["fork_id"]), asyncio.Event())
+            await runtime._run(row["id"], None, asyncio.Event())
         assert stored(db, row["id"])["state"] == "withdrawn"
         return
-    await asyncio.wait_for(runtime._run(row["id"], SimpleNamespace(fork_id=row["fork_id"]), asyncio.Event()), timeout=2)
-    assert any("tool_calls=0 timed_out=True" in record.getMessage() for record in caplog.records)
+    await asyncio.wait_for(runtime._run(row["id"], None, asyncio.Event()), timeout=2)
     ended = stored(db, row["id"])
     assert (ended["state"], ended["reason"]) == ("handed_back", "time_limit")
     assert public.review_is_open(db, ended["node_id"])
