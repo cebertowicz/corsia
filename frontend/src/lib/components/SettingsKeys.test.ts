@@ -127,7 +127,7 @@ describe('Settings › Credentials', () => {
 	it('spaces the status separator for saved items and connected app keys', async () => {
 		entries = [
 			{ ...maps, name: 'item', label: 'Item', description: '', added_by: null, is_set: true },
-			{ ...maps, name: 'app-key', label: 'App key', description: '', added_by: null, is_set: true },
+			{ ...maps, name: 'app-key', label: 'App key', description: 'Used by this connected app.', added_by: null, is_set: true },
 		];
 		scopeChoices.items.item = { selection: null, revision: 0 };
 		scopeChoices.app_keys['app-key'] = { id: 'app', name: 'App', state: 'working', revision: 1,
@@ -136,7 +136,7 @@ describe('Settings › Credentials', () => {
 		await mountKeys('item');
 		await vi.waitFor(() => {
 			expect(host.querySelector('[data-key-entry="item"] .sub')?.textContent).toBe('Set · Not chosen');
-			expect(host.querySelector('[data-key-entry="app-key"] .sub')?.textContent).toBe('Set · Finance');
+			expect(host.querySelector('[data-key-entry="app-key"] .sub')?.textContent).toBe('Set · Used by this connected app · Finance');
 		});
 	});
 

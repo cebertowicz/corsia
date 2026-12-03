@@ -183,7 +183,7 @@
 </SettingsGroup>
 
 {#if editing}
-	<CredentialScopePicker kind="login" id={editing.id} name={`the ${siteHost(editing.site)} login`} onClose={() => editing = null} onSaved={(choice, options) => { onChoiceSaved(editing!.id, choice, options); editing = null; }} />
+	<CredentialScopePicker kind="login" id={editing.id} name={`the ${siteHost(editing.site)} login`} site={siteHost(editing.site)} onClose={() => editing = null} onSaved={(choice, options) => { onChoiceSaved(editing!.id, choice, options); editing = null; }} />
 {/if}
 
 <style>

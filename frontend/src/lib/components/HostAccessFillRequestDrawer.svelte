@@ -51,7 +51,7 @@
 	const hint = $derived(seconds === STANDING ? [
 		request.thread_id !== request.root_thread_id && request.root_agent
 			? `Approving also lets ${request.root_agent} use this ${request.fill_kind === 'item' ? 'saved item' : 'login'}.` : '',
-		request.choice_unset ? 'Other agents still ask you each time; their scripts and commands can’t use it until you add them in Credentials.' : '',
+		request.choice_unset ? `Other agents ask you each time; their scripts and commands can’t use this ${request.fill_kind === 'item' ? 'saved item' : 'login'} until you add them in Credentials.` : '',
 	].filter(Boolean).join(' ') : '');
 
 	function pick(event: Event): void {
@@ -116,5 +116,5 @@
 	.fill-body p.value { overflow-wrap: break-word; }
 	.duration { margin-top: var(--space-2); }
 	.duration :global(.field) { min-width: 0; grid-template-columns: minmax(0, 1fr); }
-	.duration :global(.hint) { min-width: 0; padding-left: 0; overflow-wrap: anywhere; }
+	.duration :global(.field.nested .hint) { min-width: 0; padding-left: 0; overflow-wrap: anywhere; }
 </style>

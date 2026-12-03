@@ -4,7 +4,7 @@
 	import ProjectReachChoice from './ProjectReachChoice.svelte';
 	import { loadCredentialChoice, loadScopeOptions, saveCredentialChoice, type CredentialChoice, type CredentialKind, type CredentialSelection, type ScopeAgent, type ScopeOptions, type ScopeProject } from '$lib/api/credentialScope';
 
-	let { kind, id, name, onClose, onSaved }: { kind: CredentialKind; id: string; name: string; onClose: () => void; onSaved: (choice: CredentialChoice, options: ScopeOptions) => void } = $props();
+	let { kind, id, name, site = '', onClose, onSaved }: { kind: CredentialKind; id: string; name: string; site?: string; onClose: () => void; onSaved: (choice: CredentialChoice, options: ScopeOptions) => void } = $props();
 	let choice = $state<CredentialChoice | null>(null);
 	let options = $state<ScopeOptions>({ projects: [], agents: [] });
 	let everyone = $state(false);
@@ -73,6 +73,8 @@
 		}
 		return names;
 	});
+	const removesAgent = $derived(!!choice?.selection && ((choice.selection.everyone && !selection.everyone) ||
+		options.agents.some((agent) => matches(choice!.selection, agent) && !matches(selection, agent))));
 	const summary = $derived.by(() => {
 		if (everyone) return 'Everyone';
 		const names = [
@@ -140,7 +142,10 @@
 		</div>
 	{/if}
 	{#snippet foot()}
-		<div class="foot"><span class="note">{choice ? summary : ''}</span><div class="actions"><Button variant="ghost" onclick={close} disabled={saving}>Cancel</Button><Button variant="primary" onclick={save} disabled={!choice || loading} loading={saving}>Save</Button></div></div>
+		<div class="foot-content">
+			{#if kind === 'login' && removesAgent}<p class="note">If an agent you take off is using this login now, Saving signs the shared browser out of {site}.</p>{/if}
+			<div class="foot"><span class="note">{choice ? summary : ''}</span><div class="actions"><Button variant="ghost" onclick={close} disabled={saving}>Cancel</Button><Button variant="primary" onclick={save} disabled={!choice || loading} loading={saving}>Save</Button></div></div>
+		</div>
 	{/snippet}
 </Modal>
 
@@ -157,6 +162,7 @@
 	.expand { border: 0; background: transparent; color: var(--text-secondary); min-width: var(--touch-target); min-height: var(--touch-target); cursor: pointer; }
 	.heading, .note { margin: 0; color: var(--text-tertiary); font-size: var(--text-caption); }
 	.error { margin: 0; color: var(--red-text); font-size: var(--text-footnote); }
+	.foot-content { display: grid; width: 100%; gap: var(--space-2); }
 	.foot { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: var(--space-3); }
 	.actions { display: flex; align-items: center; gap: var(--space-2); flex: none; }
 </style>

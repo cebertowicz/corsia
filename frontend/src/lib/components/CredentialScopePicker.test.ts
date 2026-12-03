@@ -23,9 +23,9 @@ beforeEach(() => {
 });
 afterEach(async () => { if (component) await unmount(component); host.remove(); vi.resetAllMocks(); });
 
-async function open() {
+async function open(kind: 'login' | 'item' = 'login') {
 	const saved = vi.fn();
-	component = mount(CredentialScopePicker, { target: host, props: { kind: 'login', id: 'id', name: 'the login', onClose: vi.fn(), onSaved: saved } });
+	component = mount(CredentialScopePicker, { target: host, props: { kind, id: 'id', name: 'the login', site: 'example.com', onClose: vi.fn(), onSaved: saved } });
 	await vi.waitFor(() => expect(document.body.textContent).toContain('Project'));
 	return saved;
 }
@@ -69,6 +69,29 @@ it('explains what happens when the last chosen recipient is removed', async () =
 	checkbox('Project').click();
 	flushSync();
 	expect(document.body.textContent).toContain("No one: agents ask you each time; scripts and commands can’t use it.");
+});
+
+it.each(['login', 'item'] as const)('shows sign-out warning only for a narrowed login (%s)', async (kind) => {
+	await open(kind);
+	const warning = 'If an agent you take off is using this login now, Saving signs the shared browser out of example.com.';
+	expect(document.body.textContent).not.toContain(warning);
+	checkbox('Project').click();
+	flushSync();
+	if (kind === 'login') expect(document.body.textContent).toContain(warning);
+	else expect(document.body.textContent).not.toContain(warning);
+	checkbox('Project').click();
+	flushSync();
+	expect(document.body.textContent).not.toContain(warning);
+});
+
+it('warns when Everyone becomes narrower, even with no listed agents', async () => {
+	vi.mocked(loadCredentialChoice).mockResolvedValue({ selection: { everyone: true, projects: [], outside: false, agents: [] }, revision: 12 });
+	vi.mocked(loadScopeOptions).mockResolvedValue({ projects: [], agents: [] });
+	component = mount(CredentialScopePicker, { target: host, props: { kind: 'login', id: 'id', name: 'the login', site: 'example.com', onClose: vi.fn(), onSaved: vi.fn() } });
+	await vi.waitFor(() => expect(checkbox('Everyone').checked).toBe(true));
+	checkbox('Everyone').click();
+	flushSync();
+	expect(document.body.textContent).toContain('Saving signs the shared browser out of example.com.');
 });
 
 it('shows a stale-save error without claiming the choice saved', async () => {

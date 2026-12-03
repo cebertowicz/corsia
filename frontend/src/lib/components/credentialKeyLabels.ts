@@ -7,10 +7,10 @@ function status(entry: KeyEntry): string {
 	return `Set ${date}`;
 }
 
-export function entryLine(entry: KeyEntry): string {
+export function entryLine(entry: KeyEntry, joinedAppReach = false): string {
 	return [
 		status(entry),
-		entry.description,
+		joinedAppReach ? entry.description?.replace(/\.$/, '') : entry.description,
 		entry.used_by ? `Used by: ${entry.used_by}` : '',
 		entry.added_by ? `Added by ${entry.added_by}` : '',
 	].filter(Boolean).join(' · ');

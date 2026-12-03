@@ -136,7 +136,8 @@ def key_entry_names(app_id: str, config: object) -> set[str]:
     return entries
 
 
-def key_ref_descriptors(app_id: str, config: object, *, db: sqlite3.Connection) -> list[dict[str, object]]:
+def key_ref_descriptors(app_id: str, config: object, *, db: sqlite3.Connection,
+                        present_entries: set[str] | None = None) -> list[dict[str, object]]:
     """Return declared app keys with set state, never their values or value references."""
     if not isinstance(config, dict) or not isinstance(config.get("key_refs"), list):
         raise AppReachError("invalid app key references")
@@ -148,7 +149,7 @@ def key_ref_descriptors(app_id: str, config: object, *, db: sqlite3.Connection) 
         return []
     from infra import key_store_values
 
-    set_entries = set(key_store_values.resolve(db, entries))
+    set_entries = key_store_values.present(db, entries) if present_entries is None else present_entries
     result: list[dict[str, object]] = []
     for ref in refs:
         if not isinstance(ref, dict) or set(ref) != {"kind", "name"}:
