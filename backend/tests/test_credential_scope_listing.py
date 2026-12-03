@@ -123,10 +123,10 @@ def test_late_cleanup_does_not_end_new_request(world, tmp_path, monkeypatch):
     entered, release = Event(), Event()
     original_remove = fills._remove
 
-    def pause_cleanup(predicate):
+    def pause_cleanup(predicate, cause):
         entered.set()
         assert release.wait(5)
-        return original_remove(predicate)
+        return original_remove(predicate, cause)
 
     monkeypatch.setattr(fills, '_remove', pause_cleanup)
     with ThreadPoolExecutor(max_workers=1) as pool:

@@ -25,6 +25,16 @@ def _stage_end(db, predicate, *, deleted=True):
 
 
 def stage_credential_end(db, kind, credential_id, *, deleted=True):
+    if kind == fills.LOGIN:
+        scope = credential_scope.get(db, kind, credential_id)
+        if scope is not None:
+            login = saved_logins.get_login(credential_id, db=db)
+            rows = db.execute('SELECT id FROM threads WHERE spawned_by IS NULL AND user_id=?',
+                              (login.saved_by,)).fetchall()
+            empty = {'everyone': False, 'projects': [], 'outside': False, 'agents': []}
+            if any(credential_scope.loses_access(db, scope['selection'], empty, row['id']) for row in rows):
+                from host_access.browser_grant_effects import stage_site_end
+                stage_site_end(db, login.saved_by, login.site, 'login_deleted' if deleted else 'login_out_of_date')
     _stage_end(db, lambda item: item.kind == kind and
                (item.login_id if kind == fills.LOGIN else item.item) == credential_id, deleted=deleted)
 
@@ -36,6 +46,8 @@ def stage_thread_end(db, thread_id):
 def change_scope(kind, credential_id, selection, *, expected_revision, validate=None):
     ended = []
     locked = False
+    clear_site = None
+    clear_count = 0
     try:
         with write_transaction(None, scope='credential_scope_change') as db:
             if validate is not None:
@@ -47,15 +59,36 @@ def change_scope(kind, credential_id, selection, *, expected_revision, validate=
             new = credential_scope.get(db, kind, credential_id)
             assert new is not None
             old_selection = old['selection'] if old else None
+            if kind == fills.LOGIN and old is not None and (
+                (old_selection['everyone'] and not new['selection']['everyone']) or db.execute(
+                    'SELECT 1 FROM credential_scope_removals WHERE kind=? AND credential_id=? AND revision=? LIMIT 1',
+                    (kind, credential_id, new['revision']),
+                ).fetchone()
+            ):
+                from host_access.browser_grant_effects import stage_site_end
+                login = saved_logins.get_login(credential_id, db=db)
+                clear_site = stage_site_end(db, login.saved_by, login.site, 'scope_removed', defer=True)
+                clear_count = 1
             ended = [item for item in fills._approvals.values()
                      if item.kind == kind and (item.login_id if kind == fills.LOGIN else item.item) == credential_id
                      and credential_scope.loses_access(db, old_selection, new['selection'], item.thread_id)]
-        # Hold the approval lock through commit so a final read cannot use a removed grant.
+        # Journal every end while holding the lock, then submit the clears together.
         for item in ended:
-            del fills._approvals[item.id]
+            if item.kind == fills.LOGIN and item.state == fills.ACTIVE:
+                from host_access.browser_grant_effects import end
+                def remove() -> None:
+                    del fills._approvals[item.id]
+                end(item, remove, 'scope_removed', schedule=clear_site is None)
+                if clear_site is not None:
+                    clear_count += 1
+            else:
+                del fills._approvals[item.id]
     finally:
         if locked:
             fills._lock.release()
+        if clear_site is not None:
+            for _ in range(clear_count):
+                clear_site()
     fills._ended(ended, deleted=True)
     return new
 

@@ -143,7 +143,7 @@
 	{/if}
 	{#snippet foot()}
 		<div class="foot-content">
-			{#if kind === 'login' && removesAgent}<p class="note">If an agent you take off is using this login now, Saving signs the shared browser out of {site}.</p>{/if}
+			{#if kind === 'login' && removesAgent}<p class="note">Saving signs the shared browser out of {site}.</p>{/if}
 			<div class="foot"><span class="note">{choice ? summary : ''}</span><div class="actions"><Button variant="ghost" onclick={close} disabled={saving}>Cancel</Button><Button variant="primary" onclick={save} disabled={!choice || loading} loading={saving}>Save</Button></div></div>
 		</div>
 	{/snippet}

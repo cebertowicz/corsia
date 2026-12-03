@@ -73,7 +73,7 @@ it('explains what happens when the last chosen recipient is removed', async () =
 
 it.each(['login', 'item'] as const)('shows sign-out warning only for a narrowed login (%s)', async (kind) => {
 	await open(kind);
-	const warning = 'If an agent you take off is using this login now, Saving signs the shared browser out of example.com.';
+	const warning = 'Saving signs the shared browser out of example.com.';
 	expect(document.body.textContent).not.toContain(warning);
 	checkbox('Project').click();
 	flushSync();
