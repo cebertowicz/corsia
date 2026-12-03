@@ -20,6 +20,7 @@ from subagents.cc_git_snapshot import prepare_session_git_snapshot
 from subagents.cc_invocation import CONFINEMENT_NONE, ClaudeInvocation, build_claude_cmd
 from subagents.cc_env import apply_claude_config_dir, clean_claude_env
 from subagents.cc_events import normalize_event
+from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite
 from subagents.cc_stream_frames import build_user_frame, read_raw_event
 from subagents.cc_stream_control import (
     fail_pending as fail_pending_controls,
@@ -173,11 +174,7 @@ class CCStreamSession:
         if self._proc.returncode is not None:
             if self._reader_error is not None:
                 raise RuntimeError(str(self._reader_error)) from self._reader_error
-            from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite
-
-            raise CCProcessExitedBeforeWrite(
-                f"feed to dead CC process (returncode={self._proc.returncode})"
-            )
+            raise CCProcessExitedBeforeWrite(f"feed to dead CC process (returncode={self._proc.returncode})")
         frame = build_user_frame(text, media_projection, input_id=input_id or (input_context[0] if input_context else None))
         from subagents.vendor_write_admission import require_session_write
 
