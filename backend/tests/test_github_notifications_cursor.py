@@ -53,6 +53,7 @@ def _cycle(gh: FakeGh) -> tuple[int | None, int]:
         outcome = await poller.run_cycle(gh)
         while _BG_DISPATCH:
             await asyncio.gather(*list(_BG_DISPATCH), return_exceptions=True)
+            await asyncio.sleep(0)  # allow task-removal callbacks to run
         return outcome
 
     return asyncio.run(_run())

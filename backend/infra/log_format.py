@@ -17,12 +17,12 @@ _UVICORN_FORMATTERS = (("uvicorn", "default"), ("uvicorn.error", "default"), ("u
 
 
 def enable_crash_stack_dumps() -> None:
-    """Write every thread's Python stack to stderr when a fatal signal kills the process.
+    """Write available Python stacks to stderr when a fatal signal kills the process.
 
     SIGSEGV, SIGABRT, SIGBUS, SIGFPE and SIGILL inside native code end the process with no
     line of their own in the service log, so no one can read afterwards which Python code
-    was running. faulthandler dumps the stacks to stderr at the moment of the signal, and
-    every launch mode sends stderr to its service log. Idempotent, and it leaves an existing
+    was running. With the GIL disabled, Python 3.14 dumps only the crashing thread; otherwise
+    it dumps every thread. Every launch mode sends stderr to its service log. Idempotent, and it leaves an existing
     enabler alone so pytest's faulthandler plugin and PYTHONFAULTHANDLER keep their settings.
     """
     if not faulthandler.is_enabled():

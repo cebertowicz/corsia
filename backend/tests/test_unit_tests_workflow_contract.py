@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import shutil
 import subprocess
 import textwrap
 from pathlib import Path
+
+import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -110,6 +113,22 @@ def _macos_only_files() -> list[str]:
     ]
 
 
+def test_free_threaded_shards_cover_each_test_once() -> None:
+    tests_dir = REPO_ROOT / "backend/tests"
+    all_tests = set(tests_dir.rglob("test_*.py"))
+    macos_only = {REPO_ROOT / path for path in _macos_only_files()}
+    patterns = tuple(f"backend/tests/test_[{letters}]*.py" for letters in ("saweq", "cdguzv", "mlrofkjt"))
+    named = [set(tests_dir.glob(f"test_[{letters}]*.py")) - macos_only for letters in ("saweq", "cdguzv", "mlrofkjt")]
+    remainder = {
+        path for path in all_tests - macos_only
+        if not any(fnmatch.fnmatchcase(str(path.relative_to(REPO_ROOT)), pattern) for pattern in patterns)
+    }
+    groups = (*named, remainder, macos_only)
+    assert all(groups)
+    assert set.union(*groups) == all_tests
+    assert sum(map(len, groups)) == len(all_tests)
+
+
 def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     workflow = WORKFLOW.read_text()
     relevance_job = _workflow_job(workflow, "relevance")
@@ -117,42 +136,53 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     macos_job = _workflow_job(workflow, "backend-macos")
     frontend_job = _workflow_job(workflow, "frontend")
 
-    for job in (relevance_job, backend_job, frontend_job):
+    for job in (relevance_job, frontend_job):
         assert LINUX_RUNNER in job
         assert MACOS_RUNNER not in job
+    assert LINUX_RUNNER in backend_job
+    assert "PYTHON_GIL" not in backend_job.split("    steps:", 1)[0]
+    test_step = backend_job.split("- name: Run backend tests", 1)[1].split("- name:", 1)[0]
+    assert 'timeout --kill-after=5s 120s .venv/bin/python scripts/ci/probe_free_threaded.py' in test_step
+    assert 'wait "$inventory_pid" ||' in test_step
+    assert ".venv/bin/python -X gil=0 -m pytest" in test_step
+    assert ".venv/bin/python -X gil=0 -m pytest" in macos_job
     assert MACOS_RUNNER in macos_job
     assert LINUX_RUNNER not in macos_job
     assert "self-hosted" not in workflow
     assert "hdiutil" not in workflow
-    # Linux uses uv's managed CPython so its SQLite matches the Mac's, not the distro's.
-    assert "uv venv --python 3.11 --managed-python --seed .venv" in backend_job
+    assert "uv venv --python 3.11 --managed-python --seed .venv-onnx" in backend_job
+    assert "uv venv --python 3.14t --managed-python --seed .venv" in backend_job
     assert "actions/setup-python" not in backend_job
     assert "CORSIA_BACKUP_FREE_FLOOR_BYTES:" in backend_job
-    assert "python-version: '3.11'" in macos_job
+    assert "uv venv --python 3.14t --managed-python --seed .venv" in macos_job
     assert "scripts/install-ci-safehouse" in macos_job
     assert "PYTHONUNBUFFERED: '1'" in workflow
     assert "CORSIA_TEST_MODE: '1'" in workflow
     assert 'local isolated_root="$CI_TEST_ROOT/corsia-ci-backend/${shard}"' in workflow
     assert '--basetemp="$isolated_root/pytest"' in workflow
     assert "-o tmp_path_retention_policy=failed" in workflow
-    assert "Use in-memory test root" in backend_job
+    assert "Select test root" in backend_job
+    assert 'CI_TEST_ROOT=$root' in backend_job
+    assert 'root="/dev/shm/corsia-ci-l1"' in backend_job
     assert "/private/tmp/corsia-ci-" not in workflow
     assert "CORSIA_WORKSPACE=$RUNNER_TEMP" not in workflow
     assert "actions/setup-node" not in backend_job
-    assert "matrix:" not in workflow
+    assert "matrix:" not in backend_job
+    assert 'WHEEL_CACHE_START' in backend_job
+    assert 'backend-test-report-${{ runner.os }}-' in backend_job
+    assert "name: Backend unit tests" in backend_job
     assert "pytest-xdist" not in workflow
+    assert "timeout-minutes:" in backend_job
     assert "run_backend_shard()" in workflow
-    assert "mapfile -t cdgmr_files < <(linux_files backend/tests/test_[cdgmr]*.py)" in workflow
-    assert "mapfile -t aehilostuw_files < <(linux_files backend/tests/test_[aehilostuw]*.py)" in workflow
-    assert 'run_backend_shard core-cdgmr "${cdgmr_files[@]}"' in workflow
-    assert 'run_backend_shard core-aehilostuw "${aehilostuw_files[@]}"' in workflow
+    for letters in ("saweq", "cdguzv", "mlrofkjt"):
+        assert f'{letters}_files+=("$path"); done < <(non_macos_files backend/tests/test_[{letters}]*.py)' in workflow
+        assert f'run_backend_shard core-{letters} "${{{letters}_files[@]}}"' in workflow
+        assert f"'--ignore-glob=backend/tests/test_[{letters}]*.py'" in workflow
     assert "run_backend_shard remainder backend/tests" in workflow
     assert '"${macos_ignores[@]}"' in workflow
-    # The remainder must skip exactly what the named shards run, so every
-    # test file runs once.
-    assert "'--ignore-glob=backend/tests/test_[cdgmr]*.py'" in workflow
-    assert "'--ignore-glob=backend/tests/test_[aehilostuw]*.py'" in workflow
-    assert workflow.count("--ignore-glob=") == 2
+    assert workflow.count("--ignore-glob=") == 3
+    assert workflow.index('run_backend_shard core-mlrofkjt') < workflow.index('for index in "${!pids[@]}"; do finish_shard "$index"; done')
+    assert 'shard_timeout=(timeout --kill-after=15s 41m)' in workflow
     assert 'pids+=("$!")' in workflow
     assert 'wait "${pids[$index]}"' in workflow
     assert "run_with_test_capacity.py" not in workflow
@@ -164,6 +194,9 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "if: always()" in workflow
     assert "backend-junit-*.xml" in workflow
     assert "backend-*.log" in workflow
+    assert 'Backend shard ${names[$index]} exit code: $shard_exit' in backend_job
+    assert 'tail -n 200 "$RUNNER_TEMP/backend-${names[$index]}.log" | cut -c1-4000' in backend_job
+    assert '::warning::Native extension inventory failed or timed out' in backend_job
     assert "Summarize backend test shards" in workflow
     assert "continue-on-error: true" in workflow
     assert "### Backend test shards" in workflow
@@ -176,11 +209,11 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert 'f"::group::Incomplete backend shard {shard} log "' in workflow
     assert 'f"({status}; log follows)"' in workflow
     assert 'if log.with_suffix(".log.printed").exists():' in workflow
-    assert 'print(log.read_text(errors="replace"), end="")' in workflow
+    assert 'with log.open(errors="replace") as source:' in workflow
+    assert 'deque(source, maxlen=200)' in workflow
     assert 'print(f"::warning::Unable to read {log.name}: {error}")' in workflow
     assert "{len(complete_rows)}/{len(shards)} reports" in workflow
-    assert ".venv/bin/pip install -r backend/requirements.txt" in workflow
-    assert ".venv/bin/pip install -r backend/requirements-test.txt" in workflow
+    assert "Test the 3.11 classifier child" in backend_job
     assert "RUNNER_TOOL_CACHE" not in workflow
 
 
@@ -562,7 +595,7 @@ def test_every_workflow_uses_its_hosted_runner() -> None:
     assert "CORSIA_REQUIRE_SAFEHOUSE: '1'" in integration
 
 
-def test_macos_only_files_run_exactly_once() -> None:
+def test_macos_only_files_run_in_separate_free_threaded_job() -> None:
     files = _macos_only_files()
     assert files, "macos_only_tests.txt lists no files"
     assert len(files) == len(set(files))
@@ -573,24 +606,25 @@ def test_macos_only_files_run_exactly_once() -> None:
     workflow = WORKFLOW.read_text()
     backend_job = workflow.split("  backend-macos:", 1)[0]
     macos_job = workflow.split("  backend-macos:", 1)[1].split("  frontend:", 1)[0]
-    # Linux skips the listed files (explicit globs filtered, remainder ignored);
-    # the macOS job runs exactly the listed files.
+    # The main shards exclude these files; the separate macOS job runs them.
     assert "backend/tests/macos_only_tests.txt" in backend_job
     assert 'macos_ignores+=("--ignore=$path")' in backend_job
+    assert '"${macos_ignores[@]}"' in backend_job
+    assert "non_macos_files" in backend_job
     assert "backend/tests/macos_only_tests.txt" in macos_job
     assert '"${files[@]}"' in macos_job
     assert '-m "not integration and not cloud_required"' in macos_job
 
 
-def test_linux_shard_file_filter_drops_only_listed_files(tmp_path: Path) -> None:
+def test_shard_file_filter_drops_only_listed_files(tmp_path: Path) -> None:
     workflow = WORKFLOW.read_text()
-    start = workflow.index("          linux_files() {\n")
+    start = workflow.index("          non_macos_files() {\n")
     end = workflow.index("          }\n", start) + len("          }\n")
     function = textwrap.dedent(workflow[start:end])
     script = (
         "macos_only=(backend/tests/test_a.py backend/tests/test_c.py)\n"
         + function
-        + "linux_files backend/tests/test_a.py backend/tests/test_b.py backend/tests/test_c.py\n"
+        + "non_macos_files backend/tests/test_a.py backend/tests/test_b.py backend/tests/test_c.py\n"
     )
     result = subprocess.run(
         ["/bin/bash", "-e", "-c", script], text=True, capture_output=True, check=False,
@@ -689,7 +723,7 @@ def test_historical_scenario_tests_require_explicit_opt_in() -> None:
 
 def _test_root_step() -> str:
     workflow = WORKFLOW.read_text()
-    step = "      - name: Use in-memory test root\n"
+    step = "      - name: Select test root\n"
     start = workflow.index(step)
     run_start = workflow.index("        run: |\n", start) + len("        run: |\n")
     run_end = workflow.index("\n      - name:", run_start)
@@ -712,7 +746,17 @@ def test_backend_test_root_is_tmpfs_or_runner_temp(tmp_path: Path) -> None:
         assert values == {"CI_TEST_ROOT": "/dev/shm/corsia-ci-l1"}
     else:
         assert values == {"CI_TEST_ROOT": str(tmp_path / "runner-temp")}
-        assert "/dev/shm unavailable" in result.stdout
+        assert "::warning::/dev/shm unavailable" in result.stdout
+
+
+def test_backend_test_root_warns_when_tmpfs_is_unavailable(tmp_path: Path) -> None:
+    github_env = tmp_path / "github-env"
+    env = {**os.environ, "RUNNER_TEMP": str(tmp_path), "GITHUB_ENV": str(github_env)}
+    script = _test_root_step().replace('/dev/shm', str(tmp_path / 'missing-shm'))
+    result = subprocess.run(['/bin/bash', '-e', '-c', script], text=True, capture_output=True, env=env)
+    assert result.returncode == 0, result.stderr
+    assert '::warning::' in result.stdout
+    assert github_env.read_text().strip() == f'CI_TEST_ROOT={tmp_path}'
 
 
 def _run_e2e_port_assignment(

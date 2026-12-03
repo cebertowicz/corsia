@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 from infra.default_port import DEFAULT_BACKEND_PORT
+from tests.install_script_fixtures import PYTHON_311_PROBE
 from tools.managed_runtime import RUNTIME_PINS
 
 REPO = Path(__file__).resolve().parents[2]
@@ -64,9 +65,8 @@ GIT = (
 )
 GH = 'echo gh version 2.45.0'
 PYTHON = (
-    'if [ "$1" = -c ]; then exec "$STUB_PYTHON" -c "import sqlite3\n'
-    'sqlite3.sqlite_version_info = ${STUB_SQLITE_INFO:-(3, 50, 4)}\n$2"; fi; '
-    'if [ "$1" = -m ] && [ "$2" = venv ]; then mkdir -p "$3/bin"; '
+    PYTHON_311_PROBE
+    + 'if [ "$1" = -m ] && [ "$2" = venv ]; then mkdir -p "$3/bin"; '
     "printf '#!/bin/bash\\nexit 0\\n' > \"$3/bin/python\"; chmod +x \"$3/bin/python\"; fi"
 )
 NODE = 'echo v${STUB_NODE_VERSION:-26.12.0}'

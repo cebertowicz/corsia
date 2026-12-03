@@ -367,3 +367,4 @@ async def test_an_agent_batch_that_loads_the_sign_in_page_then_types_means_no_of
 async def capture_settled() -> None:
     while capture._tasks:
         await asyncio.gather(*list(capture._tasks))
+        await asyncio.sleep(0)  # allow task-removal callbacks to run

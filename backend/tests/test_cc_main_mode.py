@@ -1564,24 +1564,62 @@ class TestLoudFailure:
         import subagents.cc_runtime as rt
 
         casts: list[tuple[str, dict]] = []
-        identity = await _feed_main(
-            "main-1", "needs tools", binary=fake_claude_toolless_bridge,
-            claude_dir=str(tmp_path / "empty-claude-home"),
-            broadcast=lambda sid, m: casts.append((sid, m)),
-        )
+        try:
+            await _feed_main(
+                "main-1", "needs tools", binary=fake_claude_toolless_bridge,
+                claude_dir=str(tmp_path / "empty-claude-home"),
+                broadcast=lambda sid, m: casts.append((sid, m)),
+            )
+        except RuntimeError as exc:
+            assert "tool bridge is unavailable" in str(exc)
         assert await _wait(lambda: any(
             (m.get("message", {}).get("metadata") or {}).get("type") == "cc_error"
+            and "tool bridge is unavailable" in m.get("message", {}).get("content", "")
             for _, m in casts
-        )), "the refused Turn must end visibly"
+        )), "the refused Turn must end visibly with its cause"
         assert not any(
             m.get("type") == "step_text" and "toolless answer" in (m.get("content") or "")
             for _, m in casts
         ), "the Turn ran toolless"
         turn = main_db.execute(
-            "SELECT status FROM active_turns WHERE id=?", (identity.turn_id,),
+            "SELECT status FROM active_turns WHERE thread_id=?", ("main-1",),
         ).fetchone()
         assert turn["status"] == "error"
         assert await _wait(lambda: rt._LIVE.get("main-1") is None)
+
+    @pytest.mark.asyncio
+    async def test_toolless_refusal_before_feed_keeps_the_cause(
+        self, main_db, fake_claude_toolless_bridge, tmp_path, monkeypatch
+    ):
+        from subagents.cc_stream import CCStreamSession
+
+        original_feed = CCStreamSession.feed
+
+        async def feed_after_exit(session, *args, **kwargs):
+            await session._proc.wait()
+            return await original_feed(session, *args, **kwargs)
+
+        monkeypatch.setattr(CCStreamSession, "feed", feed_after_exit)
+        casts: list[tuple[str, dict]] = []
+        with pytest.raises(RuntimeError, match="tool bridge is unavailable"):
+            await _feed_main(
+                "main-1", "needs tools", binary=fake_claude_toolless_bridge,
+                claude_dir=str(tmp_path / "empty-claude-home"),
+                broadcast=lambda sid, m: casts.append((sid, m)),
+            )
+        assert await _wait(lambda: any(
+            (m.get("message", {}).get("metadata") or {}).get("type") == "cc_error"
+            and "tool bridge is unavailable" in m.get("message", {}).get("content", "")
+            for _, m in casts
+        ))
+        assert not any(
+            m.get("type") == "step_text" and "toolless answer" in (m.get("content") or "")
+            for _, m in casts
+        )
+        turns = main_db.execute("SELECT id, status FROM active_turns WHERE thread_id=?", ("main-1",)).fetchall()
+        assert len(turns) == 1
+        assert turns[0]["id"]
+        assert turns[0]["status"] == "error"
 
     @pytest.mark.parametrize("model", ["fable", "opus"])
     @pytest.mark.asyncio

@@ -991,15 +991,16 @@ def test_atomic_write_fsyncs_file_then_replacement_then_directory(
 
 
 def test_directory_fsync_is_noop_on_windows(tmp_path, monkeypatch):
-    paths = _platform_paths()
-    monkeypatch.setattr(paths.sys, "platform", "win32")
+    from infra import fs_durability
 
     def fail_open(*_args, **_kwargs):
         raise AssertionError("Windows directory fsync must not call os.open")
 
-    monkeypatch.setattr(paths.os, "open", fail_open)
-
-    paths._fsync_directory(tmp_path)
+    # Patch only the primitive's dependencies: patching the shared os module
+    # also intercepts pytest and other threads, including temporary-dir cleanup.
+    monkeypatch.setattr(fs_durability, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(fs_durability, "os", SimpleNamespace(open=fail_open, O_RDONLY=os.O_RDONLY))
+    fs_durability.fsync_directory(tmp_path)
 
 
 @pytest.mark.parametrize(

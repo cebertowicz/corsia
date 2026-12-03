@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import socket
+import subprocess
 import sys
 import time
 from dataclasses import replace
@@ -16,6 +17,7 @@ import pytest
 
 from host_access import (browser_chrome, browser_cli, browser_download, browser_launch, browser_owner_lock,
                          browser_ports, browser_session_launch)
+from host_access.browser_identity import BrowserPidAbsent
 from host_access.browser_session_state import BrowserRuntime, BrowserSessionRecord
 from tools.host_path_policy import ProtectedHostPathPolicy
 from tests.browser_process_fixture import synthetic_browser  # noqa: F401
@@ -338,6 +340,47 @@ async def test_a_child_is_recorded_before_the_launch_waits(tmp_path, monkeypatch
     assert seen == [True]
 
 
+def test_an_unreaped_chrome_is_not_recorded(tmp_path):
+    child = subprocess.Popen([sys.executable, '-c', 'raise SystemExit(3)'])
+    try:
+        for _ in range(500):
+            if psutil.Process(child.pid).status() == psutil.STATUS_ZOMBIE:
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail('fixture child did not become a zombie')
+        chrome = SimpleNamespace(process=child, temporary_profile=tmp_path)
+        with pytest.raises(BrowserPidAbsent):
+            browser_owner_lock.record_launched_chrome(tmp_path, 'test-session', chrome, None)
+        assert not (tmp_path / 'test-session.chrome').exists()
+    finally:
+        child.wait(timeout=5)
+
+
+@pytest.mark.parametrize('status', ['dead', 'terminated'])
+def test_dead_chrome_is_not_recorded(tmp_path, monkeypatch, status):
+    process = SimpleNamespace(status=lambda: status)
+    monkeypatch.setattr(browser_owner_lock.identity, 'process_for_identity', lambda _pid: process)
+    monkeypatch.setattr(browser_owner_lock.identity, 'process_create_time', lambda _process: 1.0)
+    chrome = SimpleNamespace(process=SimpleNamespace(pid=42), temporary_profile=tmp_path)
+    with pytest.raises(BrowserPidAbsent):
+        browser_owner_lock.record_launched_chrome(tmp_path, 'test-session', chrome, None)
+    assert not (tmp_path / 'test-session.chrome').exists()
+
+
+def test_inaccessible_chrome_is_not_recorded(tmp_path, monkeypatch):
+    def denied():
+        raise psutil.AccessDenied(pid=42)
+
+    process = SimpleNamespace(status=denied)
+    monkeypatch.setattr(browser_owner_lock.identity, 'process_for_identity', lambda _pid: process)
+    monkeypatch.setattr(browser_owner_lock.identity, 'process_create_time', lambda _process: 1.0)
+    chrome = SimpleNamespace(process=SimpleNamespace(pid=42), temporary_profile=tmp_path)
+    with pytest.raises(browser_owner_lock.identity.BrowserIdentityError):
+        browser_owner_lock.record_launched_chrome(tmp_path, 'test-session', chrome, None)
+    assert not (tmp_path / 'test-session.chrome').exists()
+
+
 async def test_a_chrome_gone_before_its_record_reports_that_it_exited(tmp_path, monkeypatch):
     """A Chrome that exits at once (a locked profile, bad flags) keeps its known startup cause.
 
@@ -351,12 +394,10 @@ async def test_a_chrome_gone_before_its_record_reports_that_it_exited(tmp_path, 
     actual_record = browser_owner_lock.record_launched_chrome
 
     def record_after_exit(*args):
-        # Hold the record step until the child has exited (a zombie, or already reaped by
-        # asyncio's watcher) without reaping it here.
+        # Hold the record step until asyncio's watcher has reaped the child.
         for _ in range(500):
             try:
-                if psutil.Process(children[0].pid).status() == psutil.STATUS_ZOMBIE:
-                    break
+                psutil.Process(children[0].pid)
             except psutil.NoSuchProcess:
                 break
             time.sleep(0.01)
