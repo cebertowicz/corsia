@@ -3,7 +3,7 @@ import { createProviderPolicyState } from './providerPolicyState.svelte';
 import { token } from '$lib/stores/auth';
 
 const entry = (revision: number, disabled: string[] = []) => ({
-	provider_key: 'codex', capabilities: { units: 'accounts', rollover: true }, rollover: true, order: null, disabled, revision,
+	provider_key: 'codex', capabilities: { units: 'accounts', rollover: true }, rollover: true, disabled, revision,
 	units: [{ id: 'a', label: 'A', enabled: !disabled.includes('a') }, { id: 'b', label: 'B', enabled: true }],
 });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -134,7 +134,7 @@ describe('providerPolicyState failures', () => {
 describe('providerPolicyState patches are built from the server’s units', () => {
 	// `x` was removed: it lingers in the raw arrays and `units` leaves it out; the server drops it on save.
 	const staleEntry = (over: object = {}) => ({
-		...entry(1), order: ['x', 'b', 'a'], disabled: ['x'],
+		...entry(1), disabled: ['x'],
 		units: [{ id: 'b', label: 'B', enabled: true }, { id: 'a', label: 'A', enabled: true }],
 		...over,
 	});
@@ -147,35 +147,14 @@ describe('providerPolicyState patches are built from the server’s units', () =
 		return state;
 	};
 
-	it('moves an account that is in units but not in the saved order', async () => {
-		const state = await load(staleEntry({ order: ['b'], disabled: [], units: [{ id: 'b', label: 'B', enabled: true }, { id: 'a', label: 'A', enabled: true }] }));
-		state.move(state.policy!.providers[0], 'a', -1);
-		await vi.waitFor(() => expect(puts()).toHaveLength(1));
-		expect(puts()[0].order).toEqual(['a', 'b']);
-	});
-
-	it('sends nothing for a move off either end', async () => {
-		const state = await load(staleEntry());
-		state.move(state.policy!.providers[0], 'a', 1);
-		state.move(state.policy!.providers[0], 'b', -1);
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(puts()).toEqual([]);
-		expect(state.isPending('order:codex:a')).toBe(false);
-	});
-
-	it('builds a toggle or a move from units, so it names no removed account; other saves send the entry as it is', async () => {
+	it('builds a toggle from units, so it names no removed account; other saves preserve the remaining policy', async () => {
 		const state = await load(staleEntry());
 		const provider = () => state.policy!.providers[0];
 		state.setEnabled(provider(), 'a', false);
 		await vi.waitFor(() => expect(puts()).toHaveLength(1));
 		expect(puts()[0].disabled).toEqual(['a']);
 		await state.save(provider(), { rollover: false }, 'rollover:codex');
-		expect(puts()[1]).toMatchObject({ order: ['x', 'b', 'a'], disabled: ['x'], rollover: false });
+		expect(puts()[1]).toMatchObject({ disabled: ['x'], rollover: false });
 	});
 
-	it('keeps an order that was never saved as null', async () => {
-		const state = await load(staleEntry({ order: null, disabled: [] }));
-		await state.save(state.policy!.providers[0], { rollover: false }, 'rollover:codex');
-		expect(puts()[0].order).toBeNull();
-	});
 });

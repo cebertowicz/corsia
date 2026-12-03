@@ -345,8 +345,9 @@ async def test_an_agent_batch_that_loads_the_sign_in_page_then_types_means_no_of
             if popup:
                 # The link opens a new page instead, and agent-browser runs the fill there.
                 await page_value(await owner.page_endpoint(thread_id), "document.getElementById('go').target = '_blank'")
-            # One batch: the click loads a new document, and the fill types into that one.
-            result = await owner.run(thread_id, ("batch", "click #go", f"fill #user {ACCOUNT}"), session="existing")
+            # Wait inside the batch for the destination before typing into its document.
+            result = await owner.run(thread_id, ("batch", "--bail", "click #go", "wait --url **/login.html",
+                                                  f"fill #user {ACCOUNT}"), session="existing")
             assert not result.startswith("Error:"), result
             endpoint = await owner.page_endpoint(thread_id)
             assert await page_value(endpoint, "location.pathname + ' ' + user.value") == f"/login.html {ACCOUNT}"

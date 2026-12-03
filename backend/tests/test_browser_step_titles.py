@@ -80,7 +80,7 @@ async def test_a_long_domain_still_writes_the_row_and_the_step_is_held(plan, kin
     """Through the real guard, plan write and title cap: the row exists and the page is refused as held."""
     page, db = Page(), plan["db"]
     page.now = PasswordProbe("visit-long", LONG_HOST, frozenset({42}) if kind == "password" else frozenset(),
-                             PAGE, present_nodes=frozenset({42}) if kind == "password" else frozenset())
+                             PAGE, present_nodes=frozenset({42}) if kind == "password" else frozenset(), shown_nodes=frozenset({42}) if kind == "password" else frozenset())
     if kind == "password":
         with pytest.raises(BrowserSessionError, match="asks for a password") as refused:
             await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",))

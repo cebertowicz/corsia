@@ -109,11 +109,13 @@ def test_a_stale_record_holds_every_account_alike(accounts):
     its own discovery runs again.
     """
     from connections.account_evidence import mark_discovery
+    from connections.account_policy import select_account
     from connections.account_receipts import capture_receipt
     from vendor_account_fixtures import record_default_identity
     from llm.account_catalog import project_accounts
 
     db, legacy, second, _ = accounts
+    select_account('destination', 'codex', account_id=legacy['id'], db=db)
     record_default_identity("codex", {"account_fp": "fp-one"}, db=db)
     db.commit()
     for account in (_account(db, legacy["id"]), _account(db, second["id"])):

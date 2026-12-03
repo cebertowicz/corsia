@@ -11,7 +11,7 @@ log = logging.getLogger(__name__)
 
 
 def _referenced(account_id: str, *, db) -> bool:
-    # A saved order contains every account after a reorder; disabled is an explicit choice.
+    # A disabled account is an explicit policy choice.
     if db.execute("SELECT 1 FROM provider_policies, json_each(disabled_json) WHERE json_each.value=? LIMIT 1", (account_id,)).fetchone():
         return True
     checks = (

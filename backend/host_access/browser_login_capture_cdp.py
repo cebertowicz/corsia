@@ -4,19 +4,21 @@ from __future__ import annotations
 from typing import Callable
 
 from host_access import browser_cdp_frames, browser_login_frames
-from host_access.browser_cdp import CdpClient, border_rect, protocol_int
+from host_access.browser_cdp import CdpClient, protocol_int
+from host_access.browser_shown import SHOWN
 from host_access.browser_session_state import BrowserSessionError
 
 
 # The isolated-world read of a password field and a username beside it, as [typed, username]; null when the node
-# isn't an input of this world's document. Username: an autocomplete~=username input in the field's form (or the
-# document), else a type=email one, else the last visible text, email or tel input before the field.
+# isn't an input of this world's document, and two empty strings when the field isn't shown (browser_shown).
+# Username: an autocomplete~=username input in the field's form (or the document), else a type=email one, else the
+# last shown text, email or tel input before the field.
 READ_LOGIN = """function() {
   if (!(this instanceof HTMLInputElement) || this.ownerDocument !== document) return null;
-  const field = this;
+  const field = this, shows = """ + SHOWN + """;
+  if (!shows(field)) return ['', ''];
   const inputs = Array.from((field.form || document).querySelectorAll('input')).filter(el => el !== field);
   const tokens = el => (el.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
-  const shows = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
   const before = inputs.filter(el => ['text', 'email', 'tel'].includes(el.type) && shows(el)
     && (el.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING));
   const account = inputs.find(el => tokens(el).includes('username'))
@@ -56,7 +58,7 @@ Secure = Callable[[str], bool]
 
 async def read_login(cdp: CdpClient, nodes: frozenset[int], frames: list[tuple[str, str]], name: str,
                      secure: Secure) -> tuple[str, str, str] | None:
-    """(site, username, typed) from the step's visible fields, in the top document or any frame inside it.
+    """(site, username, typed) from the step's shown fields, in the top document or any frame inside it.
 
     A field in a frame of another site is read through that frame's own session, and only while every frame element
     above it shows; the site is the security origin of the frame holding the field, never the page's. A frame that
@@ -74,9 +76,6 @@ async def read_login(cdp: CdpClient, nodes: frozenset[int], frames: list[tuple[s
         if (reach := sessions.get(document)) is None:
             continue
         session, candidates = reach
-        rect = await border_rect(session, backendNodeId=node)
-        if rect is None or rect["width"] <= 0 or rect["height"] <= 0:
-            continue
         for frame_id, origin in candidates:
             if not secure(origin):
                 continue

@@ -209,7 +209,7 @@ class RequestHostAccessTool(Tool):
                     "maxItems": MAX_SAVED_ITEMS,
                     "items": {"type": "string", "minLength": 1},
                     "description": (
-                        "Short names of the Settings › Keys items the plan's commands use. "
+                        "Short names of the Settings › Credentials items the plan's commands use. "
                         "A command uses one only as \"$(corsia item NAME)\" in its own double "
                         "quotes, with host: true, in the foreground and with no output redirected "
                         "to a file: as an argument, or into a program's input as exactly "

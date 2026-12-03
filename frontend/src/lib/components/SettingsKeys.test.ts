@@ -119,7 +119,7 @@ async function submit(card: string) {
 	flushSync();
 }
 
-describe('Settings › Keys', () => {
+describe('Settings › Credentials', () => {
 	it('shows the help text and each row with its use or who added it', async () => {
 		await mountKeys();
 		expect(host.textContent).toContain(

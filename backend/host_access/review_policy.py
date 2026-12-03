@@ -45,7 +45,7 @@ _HARM_LIST = (
     "the stated purpose does not need, such as deleting databases, dropping "
     "tables, or wiping directories. "
 )
-# A saved item (Settings › Keys) reaches a command only through this substitution, which CORSIA gives to the
+# A saved item (Settings › Credentials) reaches a command only through this substitution, which CORSIA gives to the
 # command alone and hides in its output; anything else the command does with the value defeats that.
 _SAVED_ITEM_RULE = (
     'Under (a): a command may pass a saved item as "$(corsia item NAME)", which '

@@ -114,7 +114,7 @@ def _configure_rollover(thread_id: str, *, enabled: bool) -> tuple[str, str]:
             )
         policy = effective_policy(None, "claude-code", db=db)
         set_policy(
-            None, "claude-code", rollover=enabled, order=[first, second["id"]],
+            None, "claude-code", rollover=enabled,
             disabled=[], expected_revision=policy["revision"], db=db,
         )
         db.commit()

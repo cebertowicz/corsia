@@ -206,7 +206,7 @@ def test_adoption_preflight_names_the_stored_keys_it_misses_in_the_single_values
     message = str(refused.value)
     assert message == (
         "These provider keys aren’t stored in CORSIA yet: ANTHROPIC_API_KEY. "
-        "Add them in CORSIA › Settings › Keys, then choose Retry."
+        "Add them in CORSIA › Settings › Credentials, then choose Retry."
     )
     assert "ANTHROPIC_API_KEY" in message
     assert "OPENAI_API_KEY" not in message

@@ -2,7 +2,7 @@
 
 CORSIA reads keys from the key store only. A person who still has one of these
 variables set would otherwise wonder why it does nothing, so startup notes
-whether each is *present* and the provider card and Settings › Keys row say it
+whether each is *present* and the provider card and Settings › Credentials row say it
 is ignored. Only presence is recorded: the value is never read into anything.
 
 The SDKs fall back to these variables when CORSIA passes no key, so once the
