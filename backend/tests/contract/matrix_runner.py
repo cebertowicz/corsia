@@ -377,10 +377,10 @@ def _added_messages(frame: dict) -> list[dict]:
 
 
 def _added_summary(message: dict) -> tuple:
-    """Role, start of content and metadata keys: enough to see an error row."""
+    """Role, full content and metadata keys: enough to read an error row whole."""
     meta = message.get("metadata")
-    return (message.get("role"), str(message.get("content") or "")[:200],
-            sorted(meta) if isinstance(meta, dict) else str(meta)[:200])
+    return (message.get("role"), str(message.get("content") or ""),
+            sorted(meta) if isinstance(meta, dict) else str(meta))
 
 
 def checked_send_frames(
