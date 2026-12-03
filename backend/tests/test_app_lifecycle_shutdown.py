@@ -104,7 +104,7 @@ def _isolate_lifespan(monkeypatch) -> None:
     stub = _NoopProcessOwner()
     for name in (
         "process_dir", "browser_sessions", "configure_transition_callback",
-        "configure_long_running_capacity_callback", "terminate_turn", "terminate_lease", "shutdown", "live_count",
+        "terminate_turn", "terminate_lease", "shutdown", "live_count",
     ):
         monkeypatch.setattr(owner, name, getattr(stub, name))
     monkeypatch.setattr("infra.product_events.flush", lambda: None)
