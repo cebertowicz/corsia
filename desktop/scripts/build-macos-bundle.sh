@@ -250,6 +250,7 @@ importlib.import_module("main")
 assert "tokenizers" in sys.modules, "LiteLLM did not load tokenizers"
 # This SciPy helper imports its private extension during its own initialization.
 importlib.import_module("scipy.linalg._matfuncs_sqrtm")
+failures = []
 for path in sorted(packages.rglob("*.so")):
     relative = path.relative_to(packages)
     # This debugpy library is an ELF Linux attach helper, not a macOS extension.
@@ -260,7 +261,10 @@ for path in sorted(packages.rglob("*.so")):
     try:
         importlib.import_module(name)  # importlib also accepts numeric-leading mypyc names.
     except Exception as exc:
+        failures.append(name)
         print(f"IMPORT_FAILURE {name}: {type(exc).__name__}: {exc}", flush=True)
+if failures:
+    sys.exit(f"native imports could not be assessed: {', '.join(failures)}")
 print(f"backend import: GIL enabled={sys._is_gil_enabled()}")
 PY
 "$PYTHON" -I -B - "$proof_root/import-verbose.log" <<'PY'
