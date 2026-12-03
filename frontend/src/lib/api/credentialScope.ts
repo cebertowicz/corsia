@@ -73,7 +73,7 @@ export async function saveCredentialChoice(kind: CredentialKind, id: string, cho
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify(choice),
 	});
-	if (response.status === 409) throw new CredentialChoiceConflict('This choice changed. Close and open it again to review the latest choice.');
+	if (response.status === 409) throw new CredentialChoiceConflict('The choice or the agents it covers changed. Close and open it again to review the latest choice.');
 	if (!response.ok) throw new Error('Couldn’t save this choice. Try again.');
 	return await response.json() as CredentialChoice;
 }
