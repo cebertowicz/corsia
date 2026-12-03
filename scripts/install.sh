@@ -267,20 +267,74 @@ installed_version() {
         "$(git -C "$CORSIA_HOME" rev-parse --short HEAD 2> /dev/null || echo unknown)"
 }
 
+python_env_ok() {
+    [ -x "$1/bin/python" ] && "$1/bin/python" -c \
+        'import sys; assert sys.version_info[:2] == (3, 11); import fastapi, uvicorn' 2> /dev/null
+}
+
 ensure_python_env() {
-    # Skipped once the environment imports; the frontend is built by start.
-    local python="$CORSIA_HOME/.venv/bin/python"
-    if [ -x "$python" ] && "$python" -c 'import fastapi, uvicorn' 2> /dev/null; then
-        return 0
+    # Update uses the same checkout mutex while it writes the environment.
+    source "$CORSIA_HOME/scripts/corsia.d/git_lock_recovery.sh" || return 1
+    run_with_update_mutex "$CORSIA_HOME" "Install refused" ensure_python_env_locked
+}
+
+# The shared mutex wrapper reports failures through fail().
+fail() { printf '%s\n' "$*" >&2; }
+
+ensure_python_env_locked() {
+    local env="$CORSIA_HOME/.venv" previous="$CORSIA_HOME/.venv.prev"
+    local transaction="$CORSIA_HOME/.venv-installing"
+    # Only recover backups that belong to an interrupted installer transaction.
+    if [ -d "$transaction" ]; then
+        if [ -f "$transaction/replace" ]; then
+            if [ -e "$previous" ] || [ -L "$previous" ]; then
+                if [ -f "$env/.corsia-install-complete" ] && python_env_ok "$env"; then
+                    rm -rf "$previous" || stop "Couldn’t remove the previous Python environment."
+                else
+                    rm -rf "$env" || stop "Couldn’t remove the incomplete Python environment."
+                    mv "$previous" "$env" || stop "Couldn’t restore the previous Python environment."
+                fi
+            fi
+        elif [ -f "$transaction/fresh" ]; then
+            if ! { [ -f "$env/.corsia-install-complete" ] && python_env_ok "$env"; }; then
+                rm -rf "$env" || stop "Couldn’t remove the incomplete Python environment."
+            fi
+        else
+            stop "Python environment recovery needs attention: $transaction"
+        fi
+        rm -rf "$transaction" || stop "Couldn’t finish Python environment recovery."
     fi
+    if [ -e "$previous" ] || [ -L "$previous" ]; then
+        stop "Python environment backup already exists: $previous"
+    fi
+    if python_env_ok "$env"; then return 0; fi
     if [ "${CORSIA_INSTALL_LINUX:-}" = 1 ]; then
         say "     Building…"
     else
         say "3/4  Building"
     fi
-    "$(service_which python3.11)" -m venv "$CORSIA_HOME/.venv"
-    "$python" -m pip install --quiet --disable-pip-version-check \
-        -r "$CORSIA_HOME/backend/requirements.lock"
+    mkdir "$transaction" || stop "Couldn’t start Python environment recovery."
+    if [ -e "$env" ] || [ -L "$env" ]; then
+        : > "$transaction/replace" || stop "Couldn’t record Python environment recovery."
+        mv "$env" "$previous" || stop "Couldn’t preserve the previous Python environment."
+    else
+        : > "$transaction/fresh" || stop "Couldn’t record Python environment recovery."
+    fi
+    if "$(service_which python3.11)" -m venv "$env" \
+        && "$env/bin/python" -m pip install --quiet --disable-pip-version-check \
+            -r "$CORSIA_HOME/backend/requirements.lock" \
+        && python_env_ok "$env" \
+        && : > "$env/.corsia-install-complete"; then
+        rm -rf "$previous" || stop "Couldn’t remove the previous Python environment."
+        rm -rf "$transaction" || stop "Couldn’t finish Python environment recovery."
+        return 0
+    fi
+    rm -rf "$env" || stop "Couldn’t remove the incomplete Python environment."
+    if [ -e "$previous" ] || [ -L "$previous" ]; then
+        mv "$previous" "$env" || stop "Couldn’t restore the previous Python environment."
+    fi
+    rm -rf "$transaction" || stop "Couldn’t finish Python environment recovery."
+    stop "Couldn’t build the Python environment. Run the installer again."
 }
 
 # gws is reached only through its tool, so it is installed to the runtime cache and not linked onto PATH.

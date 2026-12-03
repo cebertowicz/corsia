@@ -52,7 +52,7 @@ UV_URL = {
 # The real commands the script and its fixtures need; nothing else leaks in.
 REAL_TOOLS = (
     "bash sh env mkdir rm ln cp mv cat tar xz gzip install mktemp dirname basename readlink "
-    "grep head tail sed awk tr sort chmod touch ls cut sha256sum"
+    "grep head tail sed awk tr sort chmod touch ls cut sha256sum lockf flock"
 ).split()
 
 APT_BASE = "build-essential curl ca-certificates xz-utils unzip jq sqlite3 python3 lsof"
@@ -60,6 +60,7 @@ APT_ENV = "env DEBIAN_FRONTEND=noninteractive apt-get"
 
 GIT = (
     'case "$*" in *--version*) echo "git version ${STUB_GIT_VERSION:-2.43.0}" ;; '
+    '*--absolute-git-dir*) echo "$HOME/.corsia/.git" ;; '
     '*describe*) echo test-version ;; *rev-parse*) echo test-sha ;; esac'
 )
 GH = 'echo gh version 2.45.0'
@@ -168,7 +169,9 @@ def env(tmp_path: Path) -> dict[str, str]:
 
     home = tmp_path / "home"
     checkout = home / ".corsia"
-    (checkout / "scripts").mkdir(parents=True)
+    (checkout / "scripts" / "corsia.d").mkdir(parents=True)
+    (checkout / ".git").mkdir()
+    shutil.copy2(REPO / "scripts" / "corsia.d" / "git_lock_recovery.sh", checkout / "scripts" / "corsia.d")
     (checkout / "backend").mkdir()
     shutil.copytree(REPO / "backend" / "infra", checkout / "backend" / "infra")
     (checkout / "backend" / "tools").mkdir()
