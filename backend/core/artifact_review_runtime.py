@@ -7,7 +7,7 @@ import logging
 from dataclasses import replace
 from typing import Any
 
-from core.artifact_review_fork_kind import ARTIFACT_REVIEW_KIND
+from core.artifact_review_fork_kind import ARTIFACT_REVIEW_KIND, ended_tool_calls
 from core.fork_runtime import ForkHandle, cancel_fork, forget, handles
 from core.artifact_review_capture import ReviewForkFailure, fork_ended
 from plans import public
@@ -190,6 +190,8 @@ async def _run(request_id: str, request: Any, cancel_event: asyncio.Event) -> No
             raise
     finally:
         timer.cancel()
+        logger.info("artifact review fork ended request_id=%s fork_id=%s tool_calls=%d timed_out=%s",
+                    request_id, request.fork_id, ended_tool_calls(request.fork_id), expired.is_set())
     if expired.is_set():
         await ARTIFACT_REVIEW_KIND.limit_or_failure_handler(
             request_id, reason="time_limit", state="handed_back",

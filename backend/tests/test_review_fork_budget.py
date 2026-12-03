@@ -60,16 +60,15 @@ async def cc_review(provider, calls, cancel):
     from core.fork_cc_result import result
 
     command = cold_command(replace(provider, binary="claude"), ARTIFACT_REVIEW_KIND)
-    limit = int(command[command.index('--max-turns') + 1])
-    assert limit == ARTIFACT_REVIEW_KIND.step_limits['claude-code'] == 12
-    assert len(calls) + 1 < limit
+    # Claude Code reviews have no turn cap; the review's wall-clock limit bounds them.
+    assert ARTIFACT_REVIEW_KIND.step_limits['claude-code'] is None
+    assert '--max-turns' not in command
     with bind_bridge(provider, ARTIFACT_REVIEW_KIND, cancel) as (_configured, handle):
         async def bound(operation, _call_id, _name, _arguments):
             return await operation()
 
         handle.tool_executor = bound
         for turn, (name, arguments) in enumerate(calls, 1):
-            assert turn < limit
             response = await execute(handle, {"provider_tool_call_id": f"tool-{turn}",
                                               "name": name, "arguments": arguments})
             assert not str(response).startswith("Error:")
@@ -106,7 +105,9 @@ async def codex_review(provider, registry, calls, cancel):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", ["native", "claude-code", "codex"])
-async def test_ordinary_review_submits_before_shared_budget(review_env, tmp_path, monkeypatch, harness):
+async def test_ordinary_review_submits_before_shared_budget(review_env, tmp_path, monkeypatch, harness, caplog):
+    caplog.set_level("INFO", logger="core.artifact_review_fork_kind")
+    caplog.set_level("INFO", logger="core.artifact_review_runtime")
     db, aid = review_env
     path = tmp_path / "review.md"
     path.write_text("# Proposal\n\nThree claims need evidence.\n")
@@ -133,6 +134,16 @@ async def test_ordinary_review_submits_before_shared_budget(review_env, tmp_path
     assert stored(db, row["id"])["state"] == "submitted"
     assert db.execute("SELECT COUNT(*) FROM doc_comments WHERE artifact_id=?", (aid,)).fetchone()[0] == 3
     assert db.execute("SELECT COUNT(*) FROM plan_nodes WHERE owner_thread_id='reviewer'").fetchone()[0] == 0
+    if harness != "codex":  # the Codex helper drives its tool boundary directly, not the review executor
+        tool_lines = [record.getMessage() for record in caplog.records if "artifact review tool" in record.getMessage()]
+        logged = [line.split("tool=")[1].split(" outcome=") for line in tool_lines]
+        assert [name for name, _outcome in logged] == [name for name, _ in calls]
+        # read_file's reply depends on the test host's file scope; the document tools must succeed.
+        assert all(outcome == "ok" for name, outcome in logged if name.startswith("doc_"))
+        assert not any("needs evidence" in record.getMessage() or str(path) in record.getMessage()
+                       for record in caplog.records)
+    if harness == "native":
+        assert any(f"tool_calls={len(calls)} timed_out=False" in record.getMessage() for record in caplog.records)
 
 
 def test_cc_limit_and_provider_failures_are_not_review_verdicts():
