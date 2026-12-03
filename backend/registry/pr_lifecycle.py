@@ -84,6 +84,19 @@ def pr_end_from_read(body: Mapping[str, Any]) -> str | None:
     return "merged" if body.get("merged_at") or body.get("merged") is True else "closed"
 
 
+def record_pull_request_end_from_read(external_id: str, read: Any) -> dict | None:
+    """Record a GitHub pull request's end when a REST read of it shows one.
+
+    The quiet-PR sweep calls this for each owned PR its read no longer shows
+    open, so a PR whose close webhook never arrived still ends and its rows
+    retire. ``None`` when the read shows no end or no such artifact is registered.
+    """
+    end = pr_end_from_read(read) if isinstance(read, Mapping) else None
+    if end is None:
+        return None
+    return record_pull_request_ended("github", "pull-request", external_id, pr_state=end)
+
+
 def record_pull_request_reopened(
     integration: str, type: str, external_id: str, *, db=None,
 ) -> dict | None:

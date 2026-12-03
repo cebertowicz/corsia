@@ -147,22 +147,10 @@ def record_unfound(external_id: str, now: datetime, sweep_interval_s: float) -> 
     return until
 
 
-def forget(external_id: str, read: Any = None) -> None:
-    """Drop the sweep row of a PR that is no longer open (design §5).
-
-    When the sweep's read of the PR shows how it ended, that end is recorded
-    first, in case no close webhook ever did: the registry's one end writer
-    retires its file-list rows and wakes no thread. A failure leaves the row
-    for the next sweep to try again.
-    """
+def forget(external_id: str) -> None:
+    """Drop an ended PR's sweep row (design §5)."""
     from infra.database import write_transaction
-    from registry import pr_lifecycle
 
-    end = pr_lifecycle.pr_end_from_read(read) if isinstance(read, dict) else None
-    if end is not None:
-        pr_lifecycle.record_pull_request_ended(
-            "github", "pull-request", external_id, pr_state=end,
-        )
     with write_transaction(None, scope="pr_quiet_forget") as connection:
         connection.execute(
             "DELETE FROM settings WHERE key=?", (f"{STATE_PREFIX}{external_id}",),
