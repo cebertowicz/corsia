@@ -42,7 +42,7 @@ def _pin_dirs(home: Path) -> list[str]:
 
 def _bundle(home: Path, monkeypatch) -> Path:
     bundle = home / "CORSIA.app"
-    python = bundle / "Contents" / "Resources" / "python314t" / "bin" / "python3"
+    python = bundle / "Contents" / "Resources" / "python" / "bin" / "python3"
     python.parent.mkdir(parents=True)
     python.write_text("")
     monkeypatch.setattr(agent_shell_tools, "app_bundle_root", lambda: bundle)
@@ -221,7 +221,7 @@ def _protected_argv(tmp_path, monkeypatch, *, leased: bool = False) -> list[str]
 
 def test_a_protected_shell_reads_the_python_and_runtime_folders_it_has_on_path(home, monkeypatch):
     bundle = home / "CORSIA.app"
-    python = bundle / "Contents" / "Resources" / "python314t" / "bin" / "python3"
+    python = bundle / "Contents" / "Resources" / "python" / "bin" / "python3"
     python.parent.mkdir(parents=True)
     python.write_text("")
     monkeypatch.setattr(agent_shell_tools, "app_bundle_root", lambda: bundle)
@@ -298,7 +298,7 @@ def test_the_build_precompiles_and_immutability_checks_bundled_python():
     build = _repo_file("desktop", "scripts", "build-macos-bundle.sh").read_text()
     test = _repo_file("desktop", "scripts", "test-bundled-python-immutability.sh").read_text()
 
-    assert '"$PYTHON" -m compileall -q -f --invalidation-mode unchecked-hash "$BUNDLE_ROOT"' in build
+    assert '''"$PYTHON" -m compileall -q -f --invalidation-mode unchecked-hash -x '(^|/)python/' "$BUNDLE_ROOT"''' in build
     assert '"$ROOT/desktop/scripts/test-bundled-python-immutability.sh" "$APP"' in build
     assert "cache_from_source" in test
     assert "env -i PATH=" in test

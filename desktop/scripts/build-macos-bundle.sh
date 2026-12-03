@@ -262,7 +262,7 @@ rsync -a --delete "$ROOT/scripts/corsia.d/" "$BUNDLE_ROOT/scripts/corsia.d/"
 # its seal. Compile every packaged source only after every resource is staged,
 # using unchecked hashes so a later mtime change cannot make a cache stale.
 # The staged-app proof below checks every source on the finished app.
-"$PYTHON" -m compileall -q -f --invalidation-mode unchecked-hash "$BUNDLE_ROOT"
+"$PYTHON" -m compileall -q -f --invalidation-mode unchecked-hash -x '(^|/)python/' "$BUNDLE_ROOT"
 "$HELPER_PYTHON" -m compileall -q -f --invalidation-mode unchecked-hash "$BUNDLE_ROOT/python" "$BUNDLE_ROOT/backend" "$BUNDLE_ROOT/scripts"
 
 node "$ROOT/desktop/scripts/gen-shell-tokens.mjs"
