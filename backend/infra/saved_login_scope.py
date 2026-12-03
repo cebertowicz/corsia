@@ -17,7 +17,8 @@ def _stage_end(db, predicate, *, deleted=True):
         prior = {item.id: item for item in fills._approvals.values() if predicate(item)}
 
     def finish():
-        ended = fills._remove(lambda item: prior.get(item.id) is item)
+        ended = fills._remove(lambda item: prior.get(item.id) is item,
+                              "login_deleted" if deleted else "login_out_of_date")
         fills._ended(ended, deleted=deleted)
 
     write_effects.after_commit(db, finish)

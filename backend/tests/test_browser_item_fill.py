@@ -18,8 +18,8 @@ import api.provider_meta  # noqa: F401 - the item list reads it; imported before
 import infra.saved_login_fills as fills
 from auth_fixtures import OWNER_USER as PERSON
 from host_access import (
-    browser_cdp, browser_dom_write, browser_fill_marks, browser_item_fill as item_fill, browser_login_fill,
-    browser_login_page as page, browser_saved_fills, browser_session_commands,
+    browser_cdp, browser_dom_write, browser_fill_marks, browser_grant_records, browser_item_fill as item_fill,
+    browser_login_fill, browser_login_page as page, browser_saved_fills, browser_session_commands,
 )
 from host_access.browser_dom_hit import Located
 from host_access.browser_session_state import BrowserSessionError
@@ -35,7 +35,8 @@ LABEL = "Member number"
 
 class Owner:
     def __init__(self) -> None:
-        self.runtime = SimpleNamespace(action_lock=asyncio.Lock(), record=SimpleNamespace(session="s1"))
+        record = SimpleNamespace(session="s1", site_profile=None)
+        self.runtime = SimpleNamespace(action_lock=asyncio.Lock(), record=record)
         self.admit: BaseException | None = None
 
     async def _pin_native(self) -> None:
@@ -260,6 +261,15 @@ async def test_no_field_at_the_selector_and_no_browser_each_fill_nothing(world, 
     world.owner.admit = BrowserSessionError("none")
     assert await item_fill.fill_saved_item(THREAD, NAME, "@e5") == browser_login_fill.NO_BROWSER
     assert not world.filled and _audit() == []
+
+
+@pytest.mark.asyncio
+async def test_a_browser_fenced_by_a_site_clear_fills_nothing(world, caplog, monkeypatch):
+    _grant()
+    world.owner.runtime.record.site_profile = "person-profile"
+    monkeypatch.setattr(browser_grant_records, "_fences", {("person-profile", "other.example"): 1})
+    assert await item_fill.fill_saved_item(THREAD, NAME, "@e5") == browser_login_fill.NO_BROWSER
+    assert not world.filled and _audit() == [] and world.steps == []
 
 
 @pytest.mark.asyncio

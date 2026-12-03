@@ -61,6 +61,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - Revoke host access in its drawer is now a plain button; before, it was red.
 - Saved logins now work when a site's sign-in form is embedded in the page, including one from another site such as a sign-in provider's: sign in there yourself in the shared browser and CORSIA offers to save the login, and an agent can then fill it in, only on the site the form comes from. An agent no longer fills in a sign-in form that isn't showing; it asks you to open the sign-in first. Agents can now finish signing in with a saved login on sites like Apple's, where they used to stop after filling in the password; if the site refuses the saved password, the login is marked out of date.
 - Saved logins: the save offer now appears on sign-ins that keep the password field hidden until you enter your email or username, such as Apple's; a saved login fills that field only once it shows.
+- Selecting new text in a document while a comment is still posting now opens an empty comment box; before, the box showed the comment being posted, and the new comment was folded into it once the post finished. A comment that couldn't be posted comes back one at a time, oldest first.
 - Settings › Credentials now has a Logins group listing your saved logins, each with its username, a note that all agents can ask to fill it in, and when it was last used. A login that is out of date says so, until you next sign in there. Remove asks for your CORSIA password.
 - Settings › Keys is now called Settings › Credentials. It holds the same keys and saved logins as before.
 - Skills brought over from another agent tool are no longer left out because their example code shows a placeholder such as YOUR_API_KEY or $API_KEY.
@@ -108,6 +109,7 @@ Released 2026-11-24.
 - Plan Working and Waiting timers now account for the difference between your browser's clock and the main computer's.
 - Tasks an agent has parked in Later no longer show as needing you.
 - The plan chip at the bottom of a chat on a phone now turns orange when that chat's plan holds something for you, the same mark the chat carries in the left menu; pausing that plan clears both.
+- When an agent's timed permission to use a saved login ends (expiry, revoke, or the login is deleted or out of date), the agents' browser closes that site's tabs and signs out of it; revoking an always-allowed login does the same.
 - When you approve a workflow step with a long name, an offer to hand future approvals to the agent now fits its task's title and shows the full names below; before, creating the offer could fail your approval.
 
 ### Comments and suggestions

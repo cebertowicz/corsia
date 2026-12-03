@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from host_access import browser_cdp, browser_dom_write, browser_login_page as page, browser_saved_fills
-from host_access import browser_login_fill, browser_session_commands
+from host_access import browser_grant_records, browser_login_fill, browser_session_commands
 from host_access.browser_domain import registrable_domain
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
 import infra.saved_items as saved_items  # mypy resolves a new submodule only this way
@@ -72,6 +72,8 @@ async def fill_saved_item(thread_id: str, name: str, selector: str, *, requested
     except BrowserSessionError:
         return browser_login_fill.NO_BROWSER
     async with runtime.action_lock:
+        if browser_grant_records.fenced(runtime.record.site_profile):
+            return browser_login_fill.NO_BROWSER  # A site clear fences agent commands on browsers holding its site.
         try:
             command = partial(browser_session_commands._command, owner, runtime, None)
             return await _fill(thread_id, item, selector, runtime, command, requested_seconds)
