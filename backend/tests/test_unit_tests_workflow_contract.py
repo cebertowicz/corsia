@@ -117,8 +117,8 @@ def test_free_threaded_shards_cover_each_test_once() -> None:
     tests_dir = REPO_ROOT / "backend/tests"
     all_tests = set(tests_dir.rglob("test_*.py"))
     macos_only = {REPO_ROOT / path for path in _macos_only_files()}
-    patterns = tuple(f"backend/tests/test_[{letters}]*.py" for letters in ("saweiq", "cdgtuzv", "mlrofkj"))
-    named = [set(tests_dir.glob(f"test_[{letters}]*.py")) - macos_only for letters in ("saweiq", "cdgtuzv", "mlrofkj")]
+    patterns = tuple(f"backend/tests/test_[{letters}]*.py" for letters in ("saweq", "cdguzv", "mlrofkjt"))
+    named = [set(tests_dir.glob(f"test_[{letters}]*.py")) - macos_only for letters in ("saweq", "cdguzv", "mlrofkjt")]
     remainder = {
         path for path in all_tests - macos_only
         if not any(fnmatch.fnmatchcase(str(path.relative_to(REPO_ROOT)), pattern) for pattern in patterns)
@@ -141,10 +141,9 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
         assert MACOS_RUNNER not in job
     assert "runs-on: ${{ matrix.os }}" in backend_job
     assert "PYTHON_GIL" not in backend_job.split("    steps:", 1)[0]
-    probe_step = backend_job.split("- name: Inventory native extensions", 1)[1].split("- name:", 1)[0]
     test_step = backend_job.split("- name: Run backend tests", 1)[1].split("- name:", 1)[0]
-    assert "PYTHON_GIL: '0'" in probe_step
-    assert "PYTHON_GIL" not in test_step
+    assert 'PYTHON_GIL=0 .venv/bin/python scripts/ci/probe_free_threaded.py' in test_step
+    assert 'wait "$inventory_pid" ||' in test_step
     assert ".venv/bin/python -X gil=0 -m pytest" in test_step
     assert ".venv/bin/python -X gil=0 -m pytest" in macos_job
     assert MACOS_RUNNER in macos_job
@@ -181,15 +180,15 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "pytest-xdist" not in workflow
     assert "timeout-minutes:" in backend_job
     assert "run_backend_shard()" in workflow
-    for letters in ("saweiq", "cdgtuzv", "mlrofkj"):
+    for letters in ("saweq", "cdguzv", "mlrofkjt"):
         assert f'{letters}_files+=("$path"); done < <(non_macos_files backend/tests/test_[{letters}]*.py)' in workflow
         assert f'run_backend_shard core-{letters} "${{{letters}_files[@]}}"' in workflow
         assert f"'--ignore-glob=backend/tests/test_[{letters}]*.py'" in workflow
     assert "run_backend_shard remainder backend/tests" in workflow
     assert '"${macos_ignores[@]}"' in workflow
     assert workflow.count("--ignore-glob=") == 3
-    assert workflow.index('run_backend_shard core-mlrofkj') < workflow.index('for index in "${!pids[@]}"; do finish_shard "$index"; done')
-    assert 'shard_timeout=(timeout --kill-after=15s 36m)' in workflow
+    assert workflow.index('run_backend_shard core-mlrofkjt') < workflow.index('for index in "${!pids[@]}"; do finish_shard "$index"; done')
+    assert 'shard_timeout=(timeout --kill-after=15s 41m)' in workflow
     assert 'pids+=("$!")' in workflow
     assert 'wait "${pids[$index]}"' in workflow
     assert "run_with_test_capacity.py" not in workflow
