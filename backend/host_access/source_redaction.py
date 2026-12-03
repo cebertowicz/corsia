@@ -102,9 +102,11 @@ def _python_pieces(content: str) -> list[_Piece]:
     ast.parse(content)
     starts = _line_starts(content)
     pieces: list[_Piece] = []
-    # PEP 701 splits formatted strings into delimiter, expression and literal
-    # tokens; only the delimiter tokens gain the string-delimiter treatment.
-    delimiters = {getattr(tokenize, name, -1) for name in ("FSTRING_START", "FSTRING_END")}
+    # Formatted and template strings have separate delimiter and literal tokens.
+    # Never keep MIDDLE tokens: they contain literal text, including secrets.
+    delimiters = {getattr(tokenize, name, -1) for name in (
+        "FSTRING_START", "FSTRING_END", "TSTRING_START", "TSTRING_END",
+    )}
     for token in tokenize.generate_tokens(io.StringIO(content).readline):
         if token.type not in {tokenize.NAME, tokenize.OP, tokenize.STRING} | delimiters:
             continue

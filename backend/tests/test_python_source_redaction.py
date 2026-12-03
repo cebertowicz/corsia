@@ -119,6 +119,18 @@ def test_an_fstring_in_a_credential_position_is_redacted():
     assert safe.startswith("password = ")
 
 
+@pytest.mark.skipif(not hasattr(tokenize, "TSTRING_START"), reason="template strings require Python 3.14")
+def test_template_string_keeps_delimiters_but_redacts_literal_content():
+    source = 'password = t"hunter2 {name}"\n'
+
+    safe = _safe(source)
+
+    assert safe.startswith('password = t"')
+    assert safe.endswith('"\n')
+    assert "hunter2" not in safe
+    assert REDACTION_MARKER in safe
+
+
 def test_other_literals_and_comments_use_the_text_rules_line_faithfully():
     source = '''\
 # api_key=comment-value
@@ -260,7 +272,9 @@ def _kept_mask(content: str) -> bytearray:
     for line in content.split("\n"):
         starts.append(starts[-1] + len(line) + 1)
     mask = bytearray(len(content))
-    delimiters = {getattr(tokenize, name, -1) for name in ("FSTRING_START", "FSTRING_END")}
+    delimiters = {getattr(tokenize, name, -1) for name in (
+        "FSTRING_START", "FSTRING_END", "TSTRING_START", "TSTRING_END",
+    )}
     for token in _tokens_until_error(content):
         if token.type not in {tokenize.NAME, tokenize.OP, tokenize.STRING} | delimiters:
             continue

@@ -56,6 +56,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - Phone header sits closer to the top of the screen when CORSIA is added to the Home Screen.
 - Pressing a reply in the comment you are already reading no longer scrolls the document back to the comment's text; in a long thread the page used to jump when you pressed a later reply. Go to text still takes you to the text, and in a phone's comment list a press inside the comment you are reading now leaves the list and the document where they are.
 - Plan task details now show the reading of the goal the task works under and what done means.
+- A merged or closed pull request now leaves a chat's files within a few minutes even when GitHub's notice of the close never reached CORSIA, as long as the agent that opened it hasn't been archived. Before, it stayed listed as open.
 - Replies in a chat now show live within a few seconds of coming back to CORSIA after it was in the background, as a phone Home Screen app or a hidden browser tab; before, if the connection had dropped while it was away, new replies could take a minute or more to show unless you switched chats or reloaded.
 - Replies to your chat comments stay in their chat, where the new-replies button takes you to them; Activity lists replies in documents.
 - Revoke host access in its drawer is now a plain button; before, it was red.
