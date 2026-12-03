@@ -261,11 +261,18 @@ it('shows the full visible agent name only when a temporary worker is given stan
 	const name = 'InternationalAccountsReconciliationAndReportingCoordinator';
 	const { host, component } = pending(fill({ thread_id: 'child', root_thread_id: 'root', agent: 'Worker', root_agent: name }));
 	expect(optionTexts(host)).toContain('Until I turn it off');
-	expect(host.textContent).not.toContain(`${name} can use it.`);
+	expect(host.textContent).not.toContain(`Approving also lets ${name} use this login.`);
 	choose(host, 'until_revoked');
-	expect(host.querySelector('.hint')?.textContent).toBe(`${name} can use it.`);
+	expect(host.querySelector('.hint')?.textContent).toBe(`Approving also lets ${name} use this login.`);
 	choose(host, '300');
 	expect(host.querySelector('.hint')).toBeNull();
+	await unmount(component);
+});
+
+it('names the saved item when a helper is given standing access', async () => {
+	const { host, component } = pending(fill({ fill_kind: 'item', thread_id: 'child', root_thread_id: 'root', root_agent: 'Planner' }));
+	choose(host, 'until_revoked');
+	expect(host.querySelector('.hint')?.textContent).toBe('Approving also lets Planner use this saved item.');
 	await unmount(component);
 });
 

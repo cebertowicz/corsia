@@ -90,7 +90,8 @@
 			...$projects.filter((project) => row.reach.project_ids.includes(project.id)).map((project) => project.name),
 			...(row.reach.outside_projects ? ['Outside projects'] : []),
 		];
-		return formatPlaceLine({ all: row.reach.mode === 'all', onlyCorsia: isAccount(row) && isOnlyCorsia(row.reach), names });
+		const unknown = row.reach.project_ids.filter((id) => !$projects.some((project) => project.id === id)).length;
+		return formatPlaceLine({ all: row.reach.mode === 'all', onlyCorsia: isAccount(row) && isOnlyCorsia(row.reach), names, unknown });
 	}
 	function replace(next: ConnectedAppsRow): void { rows = rows.map((row) => row.id === next.id ? next : row); }
 	/** Lay an answer over the row it is about: a short answer (Reconnect returns only the state) never wipes the rest of the row. */

@@ -157,6 +157,6 @@
 	.expand { border: 0; background: transparent; color: var(--text-secondary); min-width: var(--touch-target); min-height: var(--touch-target); cursor: pointer; }
 	.heading, .note { margin: 0; color: var(--text-tertiary); font-size: var(--text-caption); }
 	.error { margin: 0; color: var(--red-text); font-size: var(--text-footnote); }
-	.foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+	.foot { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: var(--space-3); }
 	.actions { display: flex; align-items: center; gap: var(--space-2); flex: none; }
 </style>

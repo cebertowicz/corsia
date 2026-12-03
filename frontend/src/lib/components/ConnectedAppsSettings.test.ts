@@ -96,6 +96,26 @@ describe('ConnectedAppsSettings', () => {
 		expect(host.textContent).not.toContain('Select individually');
 	});
 
+	it('keeps archived reach names and counts unresolved projects without exposing IDs', async () => {
+		const catalog = [{ id: 'old', name: 'Archive', status: 'archived', accent_color: null }];
+		const selected = { ...awaiting, state: 'working', reach: { mode: 'selected', project_ids: ['old', 'missing-id'], outside_projects: false } };
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({ ok: true, json: async () => String(input).includes('/api/projects') ? { projects: catalog } : { servers: [selected] } })));
+		component = mount(ConnectedAppsSettings, { target: host });
+		await vi.waitFor(() => expect(host.textContent).toContain('Archive, 1 more'));
+		expect(host.textContent).not.toContain('missing-id');
+	});
+
+	it.each([['app', false], ['app', true], ['account', false], ['account', true]] as const)('counts unnamed projects in %s reach (known: %s)', async (kind, known) => {
+		const reach = { mode: 'selected', project_ids: known ? ['finance', 'missing-id'] : ['missing-id'], outside_projects: false };
+		const app = { ...awaiting, state: 'working', reach };
+		const account = { ...googleAccount, reach };
+		const catalog = known ? [{ id: 'finance', name: 'Finance', status: 'active', accent_color: null }] : [];
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({ ok: true, json: async () => String(input).includes('/api/projects') ? { projects: catalog } : { servers: kind === 'app' ? [app] : [], accounts: kind === 'account' ? [account] : [] } })));
+		component = mount(ConnectedAppsSettings, { target: host });
+		await vi.waitFor(() => expect(host.querySelector('.sub')?.textContent).toContain(known ? 'Finance, 1 more' : '1 more'));
+		expect(host.querySelector('.sub')?.textContent).not.toContain('Choose where it works');
+	});
+
 	it('shows an empty-reach row as waiting for a place, with no Approve until one is saved', async () => {
 		const folderApp = { ...awaiting, id: 'postgres', name: 'Postgres', reach: { mode: 'selected', project_ids: [], outside_projects: false } };
 		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ servers: [folderApp] }) })));
