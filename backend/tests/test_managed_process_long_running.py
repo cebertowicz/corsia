@@ -301,124 +301,37 @@ async def test_stall_and_terminal_events_use_only_approved_outcomes(
     assert all("death_unverified" not in item for item in events)
 
 
-async def test_long_running_limits_are_two_per_thread_and_six_per_instance(owner) -> None:
-    from host_access.processes import ProcessCapacityError
-
-    sleeper = "import time;time.sleep(30)"
-    first = await _spawn(owner, sleeper, **_long("one"))
-    second = await _spawn(owner, sleeper, **_long("two"))
-    with pytest.raises(ProcessCapacityError, match="limit is 2"):
-        await _spawn(owner, sleeper, **_long("three"))
-
-    handles = [first, second]
-    for index in range(2, 6):
-        handles.append(
-            await _spawn(
-                owner,
-                sleeper,
-                thread_id=f"thread-{index}",
-                **_long(f"job-{index}"),
-            )
-        )
-    with pytest.raises(ProcessCapacityError, match="limit is 6"):
-        await _spawn(owner, sleeper, thread_id="seventh", **_long("seven"))
-
-    for index, started in enumerate(handles):
-        thread_id = "thread-a" if index < 2 else f"thread-{index}"
-        await owner.stop(started.handle, thread_id=thread_id)
-
-
-async def test_restart_unverified_rows_reserve_per_thread_capacity(
+async def test_long_running_admission_has_no_count_cap(
     isolated_db,
     owner,
     monkeypatch,
 ) -> None:
+    """Restart rows and other threads' handles never refuse a new long-running spawn."""
     from automation import managed_process_events
     from host_access import processes
-    from host_access.processes import ProcessCapacityError
     from infra.managed_process_store import upsert_transition
 
     mk_session("thread-a")
     monkeypatch.setattr(processes, "PROCESS_OWNER", owner)
     managed_process_events.install()
-    upsert_transition(_durable_row("before-restart-one"))
-    upsert_transition(_durable_row("before-restart-two"))
-
-    with pytest.raises(ProcessCapacityError, match="limit is 2") as refused:
-        await _spawn(
-            owner,
-            "import time;time.sleep(30)",
-            **_long("after restart"),
-        )
-    message = str(refused.value)
-    assert "death_unverified handle will not send a completion event" in message
-    assert "Do not evict user-named work without authorization" in message
-    assert "managed_process_stop" in message
-    assert "before-restart-one" in message
-    assert "before-restart-two" in message
-
-
-async def test_restart_unverified_rows_reserve_instance_capacity_without_eviction(
-    isolated_db,
-    owner,
-    monkeypatch,
-) -> None:
-    from automation import managed_process_events
-    from host_access import processes
-    from host_access.processes import ProcessCapacityError
-    from infra.managed_process_store import upsert_transition
-
-    mk_session("thread-a")
-    monkeypatch.setattr(processes, "PROCESS_OWNER", owner)
-    managed_process_events.install()
-    upsert_transition(_durable_row("mine", thread_id="thread-a"))
-    for index in range(5):
-        upsert_transition(
-            _durable_row(f"foreign-{index}", thread_id=f"thread-{index}")
-        )
-
-    with pytest.raises(ProcessCapacityError, match="limit is 6") as refused:
-        await _spawn(
-            owner,
-            "import time;time.sleep(30)",
-            **_long("after restart"),
-        )
-    message = str(refused.value)
-    assert "Wait for any running process to finish" in message
-    assert "managed_process_stop: mine" in message
-    assert "foreign-" not in message
-
-
-async def test_instance_capacity_without_owned_handle_says_wait_or_raise(
-    isolated_db,
-    owner,
-    monkeypatch,
-) -> None:
-    from automation import managed_process_events
-    from host_access import processes
-    from host_access.processes import ProcessCapacityError
-    from infra.managed_process_store import upsert_transition
-
-    monkeypatch.setattr(processes, "PROCESS_OWNER", owner)
-    managed_process_events.install()
+    upsert_transition(_durable_row("before-restart", thread_id="thread-a"))
     for index in range(6):
         upsert_transition(
             _durable_row(f"foreign-{index}", thread_id=f"thread-{index}")
         )
 
-    with pytest.raises(ProcessCapacityError, match="limit is 6") as refused:
-        await _spawn(
-            owner,
-            "import time;time.sleep(30)",
-            thread_id="newcomer",
-            **_long("after restart"),
-        )
-    message = str(refused.value)
-    assert "Wait for an owning thread to resolve one" in message
-    assert "tell the user that instance capacity is blocked" in message
-    assert "do not stop another thread's work" in message
-    assert "managed_process_stop" not in message
-    assert "foreign-" not in message
+    sleeper = "import time;time.sleep(30)"
+    started = [
+        await _spawn(owner, sleeper, **_long(f"own-{index}"))
+        for index in range(3)
+    ]
+    started.append(
+        await _spawn(owner, sleeper, thread_id="newcomer", **_long("newcomer"))
+    )
+    assert len({item.handle for item in started}) == 4
+
+    for item, thread_id in zip(started, ["thread-a"] * 3 + ["newcomer"]):
+        await owner.stop(item.handle, thread_id=thread_id)
 
 
 async def test_durable_stop_recovers_unowned_restart_row(
@@ -823,7 +736,7 @@ def test_terminal_event_is_idempotent_and_foreground_prune_unlinks_log(
     apply_transition(dict(row), "terminal")
     assert len(_events("thread-a")) == 1
 
-    owner = processes.ProcessOwner(runtime_dir=tmp_path / "runtime", max_records=1)
+    owner = processes.ProcessOwner(runtime_dir=tmp_path / "runtime", prune_settled_at=1)
     log_path = owner._log_path_for("foreground")
     log_path.write_bytes(b"")
     record = processes.ProcessRecord(

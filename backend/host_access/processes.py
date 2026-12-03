@@ -73,10 +73,6 @@ class ProcessOwnerError(RuntimeError):
     """Base error for an owned-process lifecycle failure."""
 
 
-class ProcessCapacityError(ProcessOwnerError):
-    """The bounded owner cannot admit another live process."""
-
-
 class ProcessCleanupError(ProcessOwnerError):
     """An owned process lifecycle could not be proved safely terminal."""
 
@@ -317,7 +313,7 @@ def signal_bound_process(
 
 
 class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
-    """One bounded owner for all CORSIA-agent process groups."""
+    """One owner for all CORSIA-agent process groups; it caps no process count."""
 
     def __init__(
         self,
@@ -325,7 +321,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         runtime_dir: Path,
         term_grace_seconds: float = 2.0,
         kill_grace_seconds: float = 2.0,
-        max_records: int = 128,
+        prune_settled_at: int = 128,
         max_log_bytes: int = 1_000_000,
         browser_owner: BrowserSessionOwner | None = None,
         clock: Callable[[], float] = time.time,
@@ -341,7 +337,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         self.process_dir = self.runtime_dir / "managed-processes"
         self.term_grace_seconds = max(0.01, float(term_grace_seconds))
         self.kill_grace_seconds = max(0.01, float(kill_grace_seconds))
-        self.max_records = max(1, int(max_records))
+        self.prune_settled_at = max(1, int(prune_settled_at))
         self.max_log_bytes = max(128, int(max_log_bytes))
         self._browser_owner = browser_owner
         self._runtimes: dict[str, _RuntimeProcess] = {}
@@ -447,7 +443,12 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         return self.process_dir / f"{handle}.log"
 
     def _prune_terminal_records(self) -> None:
-        while len(self._runtimes) >= self.max_records:
+        """Drop settled finished records once the table reaches ``prune_settled_at``.
+
+        Live records, and finished ones whose transition or cleanup is pending, are kept;
+        no spawn is refused. 128 basis: the owner's original value, unmeasured.
+        """
+        while len(self._runtimes) >= self.prune_settled_at:
             terminal = next(
                 (
                     (handle, runtime)
@@ -458,9 +459,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
                 None,
             )
             if terminal is None:
-                raise ProcessCapacityError(
-                    "managed process capacity is exhausted by live or unverified owners"
-                )
+                return
             handle, runtime = terminal
             self._runtimes.pop(handle, None)
             if runtime.record.mode == "foreground":
@@ -536,11 +535,10 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         gate_write_fd: int | None = None
 
         async with self._owner_lock:
-            await self._require_process_admission(
+            self._require_process_admission(
                 thread_id=thread_id,
                 turn_id=turn_id,
                 lease_id=lease_id,
-                long_running=long_running,
             )
             self._prune_terminal_records()
             handle = secrets.token_urlsafe(24)
