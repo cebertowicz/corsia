@@ -30,6 +30,8 @@ async def _one_shot(payload: dict) -> dict:
     ))
     try:
         proc = await asyncio.shield(spawn)
+        if proc.stdin is None or proc.stdout is None:
+            raise RuntimeError("worker pipes unavailable")
         ready = await _read_frame(proc.stdout)
         if (set(ready) != {"version", "type", "priority"} or ready["version"] != 1
                 or ready["type"] != "ready" or ready["priority"] not in ("lowered", "permission_denied", "failed")):
