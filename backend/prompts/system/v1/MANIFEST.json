@@ -226,10 +226,10 @@
       "sha256": "5fe60c913504b65326292b94decc9415664cf6b59d2391501239c52e34ddf847"
     },
     {
-      "bytes": 3732,
+      "bytes": 3679,
       "kind": "skill",
       "path": "skills/conductor-bootstrap/references/priorities-files.md",
-      "sha256": "5515afb9c9ef72fc2a86455a6df34690213fdc5a4f9d4ceff81de0510dfec57b"
+      "sha256": "b3501f6c1b76e158750d2fcb4612657ce71ddcefefee84834af25bded9364dda"
     },
     {
       "bytes": 7206,
