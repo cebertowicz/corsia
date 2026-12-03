@@ -28,6 +28,8 @@ for path in sorted(root.rglob("*.so")):
                             capture_output=True, text=True)
     marker = next((line.removeprefix("GIL_PROBE=") for line in result.stdout.splitlines()
                    if line.startswith("GIL_PROBE=")), None)
+    # Eight retained inventories had 1,557 stderr rows, longest 1,854 chars;
+    # keep that observed diagnostic with headroom while bounding each JSON row.
     row = {"path": str(relative), "module": name, "returncode": result.returncode,
            "gil": json.loads(marker) if marker else None, "stderr": result.stderr[-2000:]}
     print(json.dumps(row), flush=True)

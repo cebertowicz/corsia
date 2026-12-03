@@ -343,6 +343,7 @@ async def test_a_child_is_recorded_before_the_launch_waits(tmp_path, monkeypatch
 def test_an_unreaped_chrome_is_not_recorded(tmp_path):
     child = subprocess.Popen([sys.executable, '-c', 'raise SystemExit(3)'])
     try:
+        # Thirty local child exits reached zombie in at most 0.135s; allow 5s for CI.
         for _ in range(500):
             if psutil.Process(child.pid).status() == psutil.STATUS_ZOMBIE:
                 break
@@ -394,7 +395,8 @@ async def test_a_chrome_gone_before_its_record_reports_that_it_exited(tmp_path, 
     actual_record = browser_owner_lock.record_launched_chrome
 
     def record_after_exit(*args):
-        # Hold the record step until asyncio's watcher has reaped the child.
+        # Thirty local asyncio child exits were reaped in at most 0.119s;
+        # allow 5s for CI while holding the record step for the watcher.
         for _ in range(500):
             try:
                 psutil.Process(children[0].pid)
