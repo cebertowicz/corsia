@@ -466,10 +466,10 @@
       "sha256": "e4d87199e693df821fe3e68e08b4fea751f2bd6ee4a29a2103f2a61358806937"
     },
     {
-      "bytes": 6962,
+      "bytes": 7250,
       "kind": "skill",
       "path": "skills/voice-profiles/SKILL.md",
-      "sha256": "bdf8a533b3cc783b74fa0a41bd74902b98aa014052febd2e56d7f12095e762a7"
+      "sha256": "7755ad9699c60be4c296b00d8220cf3c66d54de590a0b89d2d7b3e5f2cceb57c"
     },
     {
       "bytes": 5826,
