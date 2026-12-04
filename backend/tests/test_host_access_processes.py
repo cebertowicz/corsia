@@ -141,6 +141,38 @@ async def test_foreground_spawn_owns_a_new_process_group_and_mode_0600_log(
     assert process_owner.live_count() == 0
 
 
+@pytest.mark.parametrize("slow_scan", ["group", "marker"])
+async def test_foreground_cleanup_keeps_loop_responsive_during_process_scan(
+    process_owner, monkeypatch, slow_scan,
+) -> None:
+    runtime = SimpleNamespace(
+        record=SimpleNamespace(terminal_state="running"), cleanup_lock=asyncio.Lock(),
+        owner_marker="marker", marker_bindings={},
+    )
+
+    def group_scan(_record):
+        if slow_scan == "group":
+            time.sleep(0.5)
+        return False
+
+    def marker_scan(_marker, **_kwargs):
+        if slow_scan == "marker":
+            time.sleep(0.5)
+        return ()
+
+    monkeypatch.setattr(process_owner, "_owned_group_exists", group_scan)
+    monkeypatch.setattr(process_owner, "_owned_marker_processes", marker_scan)
+    monkeypatch.setattr(process_owner, "_set_state", lambda *_args: None)
+    started = time.monotonic()
+    cleanup = asyncio.create_task(process_owner._finish_normal_foreground(runtime))
+    try:
+        await asyncio.sleep(0.1)
+        assert time.monotonic() - started < 0.3
+        assert not cleanup.done()
+    finally:
+        await cleanup
+
+
 async def test_an_empty_argument_is_passed_and_only_an_empty_program_is_refused(process_owner) -> None:
     from host_access.processes import ProcessOwnerError
 
@@ -163,8 +195,8 @@ async def test_foreground_spawn_uses_identity_bound_cwd_fd_after_path_replacemen
 ) -> None:
     monkeypatch.setattr(
         type(process_owner),
-        "_runtime_marker_processes",
-        lambda _self, _runtime: (),
+        "_owned_marker_processes",
+        lambda _self, _marker, **_kwargs: (),
     )
     monkeypatch.setattr(
         type(process_owner),

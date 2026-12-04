@@ -52,6 +52,7 @@ async def _drain() -> None:
 
     while server_observation._PENDING:
         await asyncio.gather(*list(server_observation._PENDING))
+        await asyncio.sleep(0)  # allow task-removal callbacks to run
 
 
 def _statuses(sid: str) -> dict[str, str]:

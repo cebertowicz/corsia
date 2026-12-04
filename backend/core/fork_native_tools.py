@@ -247,7 +247,12 @@ async def run_tool_calls(
         if not await input_fits_off_loop(request, messages, tools, 0, measured):
             return False
         for call in response.tool_calls:
-            if call.name not in kind.tool_allowlist:
+            name, arguments = call.name, call.arguments
+            if kind.name == "artifact_review":
+                from core.artifact_review_fork_kind import unwrap_review_tool
+
+                name, arguments = unwrap_review_tool(name, arguments)
+            if name not in kind.tool_allowlist:
                 result = kind.tool_refusal
                 outcome = "refused"
             else:

@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from connections import fact_memo
+from infra.db_hold_spans import span
 
 
 def source_auth_path(source_home: str) -> Path:
@@ -37,8 +38,9 @@ def missing_home_reason(account: dict) -> str | None:
 
 
 def _home_reason(provider: str, source: str) -> str | None:
-    if provider in ('claude-code', 'codex') and not Path(source).is_dir():
-        return 'account_home_mismatch'
-    if provider == 'codex' and not source_auth_exists(source_auth_path(source)):
-        return 'codex_auth_source_missing'
-    return None
+    with span("account_fs"):
+        if provider in ('claude-code', 'codex') and not Path(source).is_dir():
+            return 'account_home_mismatch'
+        if provider == 'codex' and not source_auth_exists(source_auth_path(source)):
+            return 'codex_auth_source_missing'
+        return None

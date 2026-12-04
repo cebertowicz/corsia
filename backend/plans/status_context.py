@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from infra.db_hold_spans import span
 from plans import not_moving, operator_nodes, plan_top, service, status
 from prompts.plan_tools import DELEGATED_PLAN_GUIDANCE
 
@@ -164,8 +165,9 @@ def _project(db, plan_row, *, actor, clock: str) -> dict[str, Any]:
     # The thin status shows no cost, and a digest may build it under the writer
     # lock, where the cost roll-up held that lock for seconds (#2489). It reads the
     # open work, so a write to a plan with long history owes the same short digest.
-    facts = status._facts(db, plan_row, actor, clock, costs=False)
-    overview = status._overview(db, plan_row, facts)
+    with span("rollup"):
+        facts = status._facts(db, plan_row, actor, clock, costs=False)
+        overview = status._overview(db, plan_row, facts)
     thin: dict[str, Any] = {
         "plan": overview["plan"],
         "progress": overview["progress"],

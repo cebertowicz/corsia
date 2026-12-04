@@ -20,6 +20,7 @@ from subagents.cc_git_snapshot import prepare_session_git_snapshot
 from subagents.cc_invocation import CONFINEMENT_NONE, ClaudeInvocation, build_claude_cmd
 from subagents.cc_env import apply_claude_config_dir, clean_claude_env
 from subagents.cc_events import normalize_event
+from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite
 from subagents.cc_stream_frames import build_user_frame, read_raw_event
 from subagents.cc_stream_control import (
     fail_pending as fail_pending_controls,
@@ -87,6 +88,7 @@ class CCStreamSession:
         self._closing = False
         self._proc: asyncio.subprocess.Process | None = None
         self._reader: asyncio.Task | None = None
+        self._reader_error: Exception | None = None
         self._terminal_event: asyncio.Task[object | None] | None = None
         self._terminal_driver: asyncio.Task | None = None
         self._stderr: bytes = b""
@@ -114,11 +116,7 @@ class CCStreamSession:
 
     def build_cmd(self) -> list[str]:
         """Assemble the ``claude -p`` stream-json invocation."""
-        return build_claude_cmd(
-            self.invocation(),
-            stream_input=True,
-            extra_args=self._extra_args,
-        )
+        return build_claude_cmd(self.invocation(), stream_input=True, extra_args=self._extra_args)
 
     def _build_env(self) -> dict[str, str]:
         """Build the spawned process environment."""
@@ -174,9 +172,9 @@ class CCStreamSession:
         if self._proc is None or self._proc.stdin is None:
             raise RuntimeError("CCStreamSession not started")
         if self._proc.returncode is not None:
-            raise RuntimeError(
-                f"feed to dead CC process (returncode={self._proc.returncode})"
-            )
+            if self._reader_error is not None:
+                raise RuntimeError(str(self._reader_error)) from self._reader_error
+            raise CCProcessExitedBeforeWrite(f"feed to dead CC process (returncode={self._proc.returncode})")
         frame = build_user_frame(text, media_projection, input_id=input_id or (input_context[0] if input_context else None))
         from subagents.vendor_write_admission import require_session_write
 
@@ -309,6 +307,7 @@ class CCStreamSession:
                 if raw is not None:
                     await self._dispatch_raw_event(raw)
         except Exception as exc:
+            self._reader_error = exc
             crash = f"{type(exc).__name__}: {exc}{sqlite_errorname_tag(exc)}"
             log.exception("cc_stream: reader crashed; terminating claude")
             if self._proc.returncode is None:
