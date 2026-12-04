@@ -69,9 +69,9 @@ pub struct Bundled {
 impl Bundled {
     pub fn in_resources(resources: &Path) -> Self {
         Self {
-            python: resources.join("python/bin/python3"),
+            python: resources.join("python314t/bin/python3"),
             backend: resources.join("backend"),
-            packages: resources.join("python/backend-packages"),
+            packages: resources.join("python314t/backend-packages"),
         }
     }
 }
@@ -822,7 +822,7 @@ mod tests {
         // The process the fake job ran has exited, as a stopped service's has.
         fake_launchctl(base, gone_pid());
         script(
-            &base.join("resources/python/bin/python3"),
+            &base.join("resources/python314t/bin/python3"),
             &python.replace("COUNTS", counts),
         );
         fs::create_dir_all(base.join("resources/backend")).unwrap();
