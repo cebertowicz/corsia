@@ -181,7 +181,7 @@
 			</section>
 		{:else if step === 'where'}
 			<section aria-labelledby="connect-app-where">
-				<h2 class="step-heading" id="connect-app-where">Where it works</h2>
+				<h2 class="step-heading" id="connect-app-where">Access</h2>
 				<div class="choices">
 					<label class="choice"><input type="radio" name="reach" checked={mode === 'all'} onchange={useAllProjects} /><span><strong>All projects</strong><small>Includes new projects and Outside projects</small></span></label>
 					<label class="choice"><input type="radio" name="reach" checked={mode === 'selected'} onchange={useIndividualProjects} /><span><strong>Select individually</strong></span></label>

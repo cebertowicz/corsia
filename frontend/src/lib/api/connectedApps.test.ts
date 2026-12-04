@@ -113,7 +113,7 @@ describe('the account controls', () => {
 		expect(sent(fetchMock)).toMatchObject({ path: '/api/mcp/accounts/acc%201', init: { method: 'DELETE' } });
 	});
 
-	it('saves where it works with the reach alone, and returns the row', async () => {
+	it('saves access with the reach alone, and returns the row', async () => {
 		const reach = { mode: 'selected' as const, project_ids: ['p1'], outside_projects: false };
 		const fetchMock = answer({ row: { ...account, reach } });
 

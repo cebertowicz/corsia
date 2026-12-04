@@ -287,7 +287,7 @@ _DECIDE_ONLY = "Only the signed-in person can approve or decline an app; open Co
 async def approve_server(
     app_id: str, body: dict[str, Any] | None = Body(None), user: dict = Depends(require_user),
 ) -> dict[str, object]:
-    """Approve a proposal, optionally choosing where it works in the same revision-checked write."""
+    """Approve a proposal, optionally choosing access in the same revision-checked write."""
     person_only(user, "approve", app_id, copy=_DECIDE_ONLY, db=_db())
     body = body or {}
     if not set(body) <= {"reach", "expected_revision"}:

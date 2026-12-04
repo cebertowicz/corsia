@@ -152,7 +152,7 @@
 			<SettingsRow name={siteName} sub={detail} ariaLabel={host} stackActions note={login.status === 'out_of_date' ? 'Out of date. It updates the next time you sign in there.' : ''}>
 				{#snippet actions()}
 					{#if removing !== login.id}
-						<Button variant="ghost" size="sm" ariaLabel={`Where it works for ${host}`} onclick={() => editing = login}>Where it works</Button>
+						<Button variant="ghost" size="sm" ariaLabel={`Access for ${host}`} onclick={() => editing = login}>Access</Button>
 						<Button variant="ghost" size="sm" ariaLabel={`Remove ${host} login`} onclick={() => openRemove(login.id)}>Remove</Button>
 					{/if}
 				{/snippet}

@@ -301,7 +301,7 @@
 					{#snippet sub()}{entryLine(entry, !!choices.app_keys[entry.name])}{#if choices.items[entry.name]}{' · '}{scopeSummary(choices.items[entry.name], choices)}{:else if choices.app_keys[entry.name]}{' · '}{appReachSummary(choices.app_keys[entry.name], choices)}{/if}{#if entry.destination_hosts?.length}<span class="line destination">{destination(entry.destination_hosts)}</span>{/if}{#if connectedAppKey?.entry === entry.name && reconnectStatus}<span class="line" role="status">{reconnectStatus}</span>{/if}{/snippet}
 					{#snippet actions()}
 						{#if open?.name !== entry.name}
-								{#if choices.items[entry.name]}<Button variant="ghost" size="sm" ariaLabel={`Where it works for ${entry.label}`} onclick={() => editingScope = entry}>Where it works</Button>{:else if choices.app_keys[entry.name]}<Button variant="ghost" size="sm" ariaLabel={`Change in Connected apps for ${entry.label}`} onclick={() => requestConnectedApp(choices.app_keys[entry.name].id)}>Change in Connected apps</Button>{/if}
+								{#if choices.items[entry.name]}<Button variant="ghost" size="sm" ariaLabel={`Access for ${entry.label}`} onclick={() => editingScope = entry}>Access</Button>{:else if choices.app_keys[entry.name]}<Button variant="ghost" size="sm" ariaLabel={`Change in Connected apps for ${entry.label}`} onclick={() => requestConnectedApp(choices.app_keys[entry.name].id)}>Change in Connected apps</Button>{/if}
 							<Button variant="ghost" size="sm" onclick={() => openForm(entry.name, 'set')}>
 								{entry.is_set ? 'Replace' : 'Set'}
 							</Button>
