@@ -101,11 +101,13 @@ def test_cold_child_imports_engine_before_gil_guard():
         def stub_engine(name, globals=None, locals=None, fromlist=(), level=0):
             module = original(name, globals, locals, fromlist, level)
             if name == 'ddgs' and 'DDGS' in fromlist:
-                module.DDGS.text = lambda self, query, **kwargs: []
+                import ddgs.ddgs as real
+                real.DDGS.text = lambda self, query, **kwargs: []
             return module
         builtins.__import__ = stub_engine
         answer = run_search('query', 1, 14)
         assert answer.get('kind') == 'works', answer
+        assert answer['results'] == []
     """)
     subprocess.run([sys.executable, "-c", code], env=worker_environment(), check=True, capture_output=True, text=True)
 
