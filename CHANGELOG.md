@@ -35,6 +35,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - Activity lists each approval an agent is waiting on to fill in a saved login or saved item on a site, in Your tasks. You approve or reject it there with the same choices as in the chat, and it leaves the list when you answer.
 - Activity shows email drafts waiting for you in Your tasks, where you can open and send them.
 - Activity shows instructions for tasks assigned to you.
+- After a failed sign-out at the end of a login approval, agents' browser commands no longer stay blocked until CORSIA restarts.
 - An account whose last sign-in check failed no longer reads as ready or gets chosen for chats until a check passes, and an account you just signed in is checked at once.
 - A plan step waiting on a delegated worker whose input is held for its account no longer says "Its account is ready" when the account has only been signed in; it now says the account is signed in.
 - An agent can now move an idle chat to another account that both its project and the chat's project allow, including a chat held on an account at its limit; before, every such move was refused as if the chat were busy. A chat with a running turn or a message mid-write is still refused, and the refusal says why.
