@@ -17,6 +17,7 @@ from tests.registry_helpers import artifact_rows_for_thread
 from tests.vendor_account_fixtures import point_default_home
 
 from tests.cc_main_mode_fixtures import (  # noqa: F401
+    RESUME_HOLD_SECONDS,
     fake_claude_crash,
     fake_claude_init_then_reject_resume,
     fake_claude_oneshot,
@@ -1019,6 +1020,92 @@ class TestLoudFailure:
         assert live.session.resume_session_id == live.session.session_id
         assert live.session.session_id != cc_sid
         await rt.retire("main-1")
+
+    @pytest.mark.parametrize("failure", ["process_exited", "broken_pipe"])
+    @pytest.mark.parametrize("startup_delay", [False, True], ids=["normal", "delayed-start"])
+    @pytest.mark.asyncio
+    async def test_refused_resume_exits_before_write_still_rebuilds(
+        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch, failure, startup_delay
+    ):
+        """A refusal observed before the input write retains the same Turn."""
+        import subagents.cc_runtime as rt
+        from subagents.cc_stream import CCStreamSession
+
+        launches, cc_sid = _seed_native_resume(main_db, tmp_path, monkeypatch)
+        hold_path = tmp_path / "fake_claude_reject_resume_once.hold"
+        hold_path.touch()
+        if startup_delay:
+            start = CCStreamSession.start
+
+            async def delayed_start(session):
+                await start(session)
+                await asyncio.sleep(0.25)
+
+            monkeypatch.setattr(CCStreamSession, "start", delayed_start)
+        original = CCStreamSession.feed
+        exits = []
+
+        async def feed_after_exit(session, *args, **kwargs):
+            if not exits:
+                assert len(launches) == 1 and session.resume_session_id is not None
+                assert session._proc is not None
+                hold_path.unlink(missing_ok=True)
+                # Released fake: one process step, the same bound as the fake's hold.
+                exits.append(await asyncio.wait_for(session._proc.wait(), timeout=RESUME_HOLD_SECONDS))
+                if failure == "broken_pipe":
+                    raise BrokenPipeError("pipe closed before write")
+            return await original(session, *args, **kwargs)
+
+        monkeypatch.setattr(CCStreamSession, "feed", feed_after_exit)
+        casts: list[tuple[str, dict]] = []
+        turn_id = str(uuid.uuid4())
+        await asyncio.wait_for(_feed_main(
+            "main-1", "resume after exit", binary=fake_claude_reject_resume_once,
+            claude_dir=str(tmp_path / "claude"),
+            broadcast=lambda sid, m: casts.append((sid, m)),
+            turn_id=turn_id, fenced_write=True,
+        ), timeout=2 * RESUME_HOLD_SECONDS)  # Covers the fake's hold plus the hook's wait.
+        assert await _wait(lambda: any(
+            sid == "main-1" and m.get("type") == "step_text"
+            and (m.get("content") or "").startswith("echo:resume after exit")
+            for sid, m in casts
+        )), "turn did not retry after the refused resume exited before write"
+        assert exits == [1]
+        assert _write_outcome(main_db, turn_id) == "accepted"
+        live = rt._LIVE.get("main-1")
+        assert live.session.session_id != cc_sid
+        await rt.retire("main-1")
+
+    @pytest.mark.asyncio
+    async def test_non_refusal_exit_before_write_ends_the_turn(
+        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch
+    ):
+        """An ordinary process failure must not trigger resume reconstruction."""
+        from pathlib import Path
+        from subagents.cc_stream import CCStreamSession
+
+        launches, _ = _seed_native_resume(main_db, tmp_path, monkeypatch)
+        fake_claude = Path(fake_claude_reject_resume_once)
+        fake_claude.write_text(
+            f"#!{sys.executable}\nimport sys\nsys.stderr.write('provider crashed\\n')\nsys.exit(1)\n"
+        )
+        original = CCStreamSession.feed
+
+        async def feed_after_exit(session, *args, **kwargs):
+            assert session._proc is not None
+            await session._proc.wait()
+            return await original(session, *args, **kwargs)
+
+        monkeypatch.setattr(CCStreamSession, "feed", feed_after_exit)
+        turn_id = str(uuid.uuid4())
+        with pytest.raises(RuntimeError, match="feed to dead CC process"):
+            await _feed_main(
+                "main-1", "provider crash", binary=str(fake_claude),
+                claude_dir=str(tmp_path / "claude"),
+                broadcast=lambda *_: None, turn_id=turn_id, fenced_write=True,
+            )
+        assert self._turn_status(main_db, turn_id) == "error"
+        assert launches == [1]
 
     @pytest.mark.asyncio
     async def test_a_refused_resume_that_closes_stdin_before_the_drain_still_rebuilds(

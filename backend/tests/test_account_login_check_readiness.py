@@ -161,6 +161,15 @@ async def test_a_new_sign_in_clears_a_failed_check(claude):
 # -------------------------------------------------------------- the real recheck (`_check`)
 
 
+async def _settle_detached_verify():
+    """The sign-in verify runs after the check answers; wait for it on this loop."""
+    import asyncio
+    from ws.ingress import background_tasks
+
+    loop = asyncio.get_running_loop()
+    await asyncio.gather(*[t for t in list(background_tasks) if t.get_loop() is loop and not t.done()])
+
+
 async def _recheck(claude, monkeypatch, outcome):
     """One canonical control read, with only the vendor's control process and binary faked."""
     from connections import claude_discovery
@@ -178,6 +187,7 @@ async def _recheck(claude, monkeypatch, outcome):
     monkeypatch.setattr(checks, "_binary_for", binary)
     await _clean_flight(monkeypatch)
     await checks._check("claude-code", claude.first)
+    await _settle_detached_verify()
 
 
 @pytest.mark.parametrize("prior", ["none", "passed", "failed"])
@@ -316,6 +326,133 @@ async def test_a_completed_read_that_does_not_answer_clears_ready(claude, monkey
     })))
     assert _stored_check(db, subject)["ok"] is True
     assert readiness_reason(get_account(subject, db=db), model=MODEL) is None
+
+
+def _vendor_says(monkeypatch, signed_in):
+    """Only the vendor's status command is substituted: what ``claude auth status`` would answer."""
+    from connections import account_controls
+
+    calls = []
+
+    async def binary(_provider):
+        return "/synthetic/claude"
+
+    async def status(provider, home, _binary):
+        calls.append((provider, home))
+        return signed_in, {}, None if signed_in is not None else "vendor_status_unreadable"
+
+    monkeypatch.setattr(account_controls, "_binary", binary)
+    monkeypatch.setattr(account_controls, "_vendor_status", status)
+    return calls
+
+
+def _stale_good_usage(db, subject):
+    """The last good read from before the login expired: allowed and usable."""
+    harness_usage.record_allowed(provider="claude-code", receipt=receipt_of("claude-code", subject, db=db),
+                                 source="discovery", db=db)
+    db.commit()
+    assert harness_usage.account_usage(
+        harness_usage.stored_usage(provider="claude-code", account_id=subject, db=db),
+        provider="claude-code")["usable"] is True
+
+
+async def test_an_expired_login_whose_usage_stays_unknown_is_signed_out_by_the_check(claude, monkeypatch):
+    """The Dec 3 case: every usage read says unknown, nothing else ever ran the sign-in verify.
+
+    The failed check asks the vendor whether the login is signed in; a definite no moves the account
+    to signed out (its row shows Sign in) and the last good usage no longer reads as usable.
+    """
+    db, subject = claude.db, _bound(claude)
+    _stale_good_usage(db, subject)
+    calls = _vendor_says(monkeypatch, False)
+
+    await _recheck(claude, monkeypatch, _stream(_err("corsia-usage", "usage unavailable")))
+
+    account = get_account(subject, db=db)
+    assert account["state"] == "signed_out"
+    assert len(calls) == 1
+    assert harness_usage.stored_usage(provider="claude-code", account_id=subject, db=db) is None
+    assert readiness_reason(account, model=MODEL) is not None
+
+
+@pytest.mark.parametrize("vendor_answer", [True, None], ids=("vendor-signed-in", "vendor-unreadable"))
+async def test_a_failed_check_signs_nobody_out_unless_the_vendor_says_so(claude, monkeypatch, vendor_answer):
+    """Only a definite signed-out answer moves the account; the failed check still keeps it unready."""
+    db, subject = claude.db, _bound(claude)
+    calls = _vendor_says(monkeypatch, vendor_answer)
+
+    await _recheck(claude, monkeypatch, _stream(_err("corsia-usage", "usage unavailable")))
+
+    assert get_account(subject, db=db)["state"] == "signed_in"
+    assert len(calls) == 1
+    assert _stored_check(db, subject)["ok"] is False
+    assert readiness_reason(get_account(subject, db=db), model=MODEL) == UNVERIFIED
+
+
+async def test_a_passing_or_unfinished_check_asks_the_vendor_nothing(claude, monkeypatch):
+    """The verify rides only a check that stored a failure."""
+    db, subject = claude.db, _bound(claude)
+    calls = _vendor_says(monkeypatch, False)
+
+    await _recheck(claude, monkeypatch, _stream(_ok("corsia-usage", {
+        "rate_limits_available": True, "rate_limits": {"five_hour": {"utilization": 10, "resets_at": RESET}},
+    })))
+    await _recheck(claude, monkeypatch, RuntimeError("Claude Code list_models timed out"))
+
+    assert calls == []
+    assert get_account(subject, db=db)["state"] == "signed_in"
+
+
+async def test_a_caller_joined_on_the_check_never_waits_on_the_sign_in_verify(claude, monkeypatch):
+    """The check answers inside the control read's own bound; the vendor status read follows it."""
+    import asyncio
+
+    from connections import account_controls, claude_discovery
+    from connections import harness_usage_check as checks
+
+    db, subject = claude.db, _bound(claude)
+    release = asyncio.Event()
+
+    async def status(_provider, _home, _binary):
+        await release.wait()
+        return False, {}, None
+
+    async def binary(_provider):
+        return "/synthetic/claude"
+
+    async def control(_binary, _frames, **_kwargs):
+        return _stream(_err("corsia-usage", "usage unavailable"))
+
+    monkeypatch.setattr(account_controls, "_binary", binary)
+    monkeypatch.setattr(account_controls, "_vendor_status", status)
+    monkeypatch.setattr(claude_discovery, "run_claude_control", control)
+    monkeypatch.setattr(checks, "_binary_for", binary)
+    await _clean_flight(monkeypatch)
+
+    verdict, _ = await asyncio.wait_for(checks._check("claude-code", claude.first), timeout=5)
+
+    assert verdict == "fail"
+    assert get_account(subject, db=db)["state"] == "signed_in"
+    release.set()
+    await _settle_detached_verify()
+    assert get_account(subject, db=db)["state"] == "signed_out"
+
+
+async def test_the_verify_never_signs_out_a_newer_login_than_the_one_that_failed(claude, monkeypatch):
+    """The sign-out is fenced to the login the check read, as the Turn-end sign-out is."""
+    from connections import account_controls
+    from connections.account_evidence import change_login
+
+    db, subject = claude.db, _bound(claude)
+    old = receipt_of("claude-code", subject, db=db)
+    account = get_account(subject, db=db)
+    change_login(account, revision=account["revision"] + 1, db=db)
+    db.commit()
+    calls = _vendor_says(monkeypatch, False)
+
+    assert await account_controls.verify_login(old) is None
+    assert calls == []
+    assert get_account(subject, db=db)["state"] == "signed_in"
 
 
 # ----------------------------------------------------------------- selection and moves

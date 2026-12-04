@@ -4,6 +4,9 @@
 	import SettingsGroup from './SettingsGroup.svelte';
 	import SettingsRow from './SettingsRow.svelte';
 	import SettingsLogins from './SettingsLogins.svelte';
+	import CredentialScopePicker from './CredentialScopePicker.svelte';
+	import { entryLine } from './credentialKeyLabels';
+	import { appReachSummary, loadCredentialChoices, scopeSummary, type CredentialChoices, type ScopeOptions } from '$lib/api/credentialScope';
 	import {
 		checkKey,
 		clearKeyValue,
@@ -19,13 +22,17 @@
 		type ProviderKeyRow,
 		type ServerKeyRow,
 	} from '$lib/stores/keys';
-	import { requestProviderCard, requestServerCard, settingsAnchor, settingsNavigation } from '$lib/stores/settingsNavigation';
+	import { requestConnectedApp, requestProviderCard, requestServerCard, settingsAnchor, settingsNavigation } from '$lib/stores/settingsNavigation';
 	import { connectedAppStateLine, loadConnectedAppsList, loadMailHostAccount } from '$lib/api/connectedApps';
 	import { mailHostStateLine } from '$lib/api/mailHostAccounts';
 
 	type Action = 'set' | 'clear' | 'remove';
 
 	let entries = $state<KeyEntry[]>([]);
+	let choices = $state<CredentialChoices>({ logins: {}, items: {}, app_keys: {}, app_projects: [], project_names: {}, agent_names: {} });
+	let choicesLoading = $state(true);
+	let choicesError = $state(false);
+	let editingScope = $state<KeyEntry | null>(null);
 	let providerRows = $state<ProviderKeyRow[]>([]);
 	let serverRows = $state<ServerKeyRow[]>([]);
 	let loadError = $state('');
@@ -65,7 +72,22 @@
 		}
 	}
 
-	onMount(load);
+	function rememberNames(options: ScopeOptions) {
+		choices = { ...choices,
+			project_names: { ...choices.project_names, ...Object.fromEntries(options.projects.map((project) => [project.id, project.name])) },
+			agent_names: { ...choices.agent_names, ...Object.fromEntries(options.agents.map((agent) => [agent.id, agent.title])) },
+		};
+	}
+
+	async function loadChoices() {
+		choicesLoading = true;
+		choicesError = false;
+		try { choices = await loadCredentialChoices(); }
+		catch { choicesError = true; }
+		finally { choicesLoading = false; }
+	}
+
+	onMount(() => { void load(); void loadChoices(); });
 
 	/** Set key on Connected apps lands here with that key's Set form open and its field focused, so the person pastes without hunting through the list. */
 	$effect(() => {
@@ -86,22 +108,6 @@
 		// An account's key names its account (`iCloud key: you@icloud.com`), as its Keys entry does.
 		if (connectedAppKey.account) return entry.label;
 		return connectedAppKey.refs.length > 1 ? `${connectedAppKey.app} key: ${ref.name}` : `${connectedAppKey.app} key`;
-	}
-
-	function status(entry: KeyEntry): string {
-		if (!entry.is_set) return 'Not set';
-		if (!entry.set_at) return 'Set';
-		const date = new Date(entry.set_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-		return `Set ${date}`;
-	}
-
-	function entryLine(entry: KeyEntry): string {
-		return [
-			status(entry),
-			entry.description,
-			entry.used_by ? `Used by: ${entry.used_by}` : '',
-			entry.added_by ? `Added by ${entry.added_by}` : '',
-		].filter(Boolean).join(' · ');
 	}
 
 	function openForm(name: string, action: Action) {
@@ -292,9 +298,10 @@
 			<div class="entry" data-key-entry={entry.name} data-settings-anchor={`key-${entry.name}`} use:settingsAnchor={`key-${entry.name}`}>
 				<SettingsRow name={cardLabel(entry)} note={entry.ignored_env_var ? ignoredEnvironmentNote(entry.ignored_env_var) : ''} wrap stackActions>
 					<!-- The destination line and the check's result belong to this row: inside its text column, so they stay with it when the actions wrap below. -->
-					{#snippet sub()}{entryLine(entry)}{#if entry.destination_hosts?.length}<span class="line destination">{destination(entry.destination_hosts)}</span>{/if}{#if connectedAppKey?.entry === entry.name && reconnectStatus}<span class="line" role="status">{reconnectStatus}</span>{/if}{/snippet}
+					{#snippet sub()}{entryLine(entry, !!choices.app_keys[entry.name])}{#if choices.items[entry.name]}{' · '}{scopeSummary(choices.items[entry.name], choices)}{:else if choices.app_keys[entry.name]}{' · '}{appReachSummary(choices.app_keys[entry.name], choices)}{/if}{#if entry.destination_hosts?.length}<span class="line destination">{destination(entry.destination_hosts)}</span>{/if}{#if connectedAppKey?.entry === entry.name && reconnectStatus}<span class="line" role="status">{reconnectStatus}</span>{/if}{/snippet}
 					{#snippet actions()}
 						{#if open?.name !== entry.name}
+								{#if choices.items[entry.name]}<Button variant="ghost" size="sm" ariaLabel={`Where it works for ${entry.label}`} onclick={() => editingScope = entry}>Where it works</Button>{:else if choices.app_keys[entry.name]}<Button variant="ghost" size="sm" ariaLabel={`Change in Connected apps for ${entry.label}`} onclick={() => requestConnectedApp(choices.app_keys[entry.name].id)}>Change in Connected apps</Button>{/if}
 							<Button variant="ghost" size="sm" onclick={() => openForm(entry.name, 'set')}>
 								{entry.is_set ? 'Replace' : 'Set'}
 							</Button>
@@ -324,7 +331,7 @@
 	<SettingsGroup label="Provider keys">
 		{#each providerRows as row (row.name)}
 			<div class="entry" data-provider-key={row.provider}>
-				<SettingsRow name={row.label} sub={row.is_set ? 'Set' : 'Not set'} note={row.ignored_env_var ? ignoredEnvironmentFact(row.ignored_env_var) : ''}>
+				<SettingsRow name={row.label} sub={row.is_set ? 'Set · Everywhere' : 'Not set'} note={row.ignored_env_var ? ignoredEnvironmentFact(row.ignored_env_var) : ''}>
 					{#snippet actions()}
 						{#if !row.unsupported}
 							<Button variant="ghost" size="sm" onclick={() => requestProviderCard(row.provider)}>
@@ -342,7 +349,7 @@
 		{/each}
 		{#each serverRows as row (row.name)}
 			<div class="entry" data-server-key={row.server_id}>
-				<SettingsRow name={row.label} sub={row.is_set ? 'Set' : 'Not set'}>
+				<SettingsRow name={row.label} sub={row.is_set ? 'Set · Everywhere' : 'Not set'}>
 					{#snippet actions()}
 						<Button variant="ghost" size="sm" onclick={() => requestServerCard(row.server_id)}>
 							{row.is_set ? 'Change in Providers' : 'Add in Providers'}
@@ -354,7 +361,15 @@
 	</SettingsGroup>
 {/if}
 
-<SettingsLogins />
+{#if choicesError}
+	<p class="note failed" role="alert">Couldn’t load who can use these credentials.</p>
+	<Button variant="ghost" size="sm" onclick={loadChoices}>Retry</Button>
+{/if}
+<SettingsLogins choices={choices.logins} names={choices} {choicesLoading} onChoiceSaved={(id, choice, options) => { rememberNames(options); choices = { ...choices, logins: { ...choices.logins, [id]: choice } }; }} />
+
+{#if editingScope}
+	<CredentialScopePicker kind="item" id={editingScope.name} name={editingScope.label} onClose={() => editingScope = null} onSaved={(choice, options) => { rememberNames(options); choices = { ...choices, items: { ...choices.items, [editingScope!.name]: choice } }; editingScope = null; }} />
+{/if}
 
 <style>
 	.entry { display: flex; flex-direction: column; }

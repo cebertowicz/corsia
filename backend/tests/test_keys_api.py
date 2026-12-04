@@ -24,6 +24,7 @@ from api import key_write_guard
 from api import keys as keys_api
 from infra import accounts, key_store
 from tools.web_search_outcome import KEY_REFUSED, SearchOutcome
+from tests.test_mcp_runtime_reload import runtime  # noqa: F401
 
 VALUE = "BSAroutes-test-value-0123456789"
 WRONG = "not-the-password-0123"
@@ -129,6 +130,48 @@ async def test_mcp_key_write_restarts_only_its_stable_app(client, monkeypatch):
             db.close()
 
     assert VALUE not in await run_in_db(persisted_config_text)
+
+
+@pytest.mark.asyncio
+async def test_clearing_an_app_key_restarts_it_into_needs_token(client, runtime, caplog):
+    from connections.app_lifecycle import create_app
+    from infra.database import get_db
+    from infra.db_async import run_in_db
+    from tools.mcp_secrets import entry_name
+
+    mcp_runtime, _tools, _gate = runtime
+    def setup_app():
+        db = get_db()
+        try:
+            app = create_app('GitHub', {'command': 'github', 'key_refs': [{'kind': 'env', 'name': 'GITHUB_TOKEN'}]},
+                             {'mode': 'all', 'project_ids': [], 'outside_projects': False}, db=db)
+            return app, entry_name(app['id'], 'secret_env', 'GITHUB_TOKEN')
+        finally:
+            db.close()
+    app, name = await run_in_db(setup_app)
+    with caplog.at_level(logging.DEBUG):
+        saved = await client.put(f'/api/keys/{name}/value', headers=_auth(),
+                                 json={'value': VALUE, 'password': TEST_PASSWORD})
+        assert saved.status_code == 200, saved.text
+        assert mcp_runtime.connected_app_state(app['id'])['state'] == 'working'
+        cleared = await client.post(f'/api/keys/{name}/clear', headers=_auth(), json={'password': TEST_PASSWORD})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()['key']['is_set'] is False
+    assert mcp_runtime.connected_app_state(app['id'])['state'] == 'needs_token'
+    _assert_never_carries(saved.text, cleared.text, caplog.text)
+
+
+@pytest.mark.asyncio
+async def test_clearing_a_non_app_key_does_not_restart_any_app(client, monkeypatch):
+    import tools.connected_apps_runtime as connected_runtime
+    calls = []
+    async def restart(app_id):
+        calls.append(app_id)
+    monkeypatch.setattr(connected_runtime, 'restart_after_saved_write', restart)
+    assert (await _set(client)).status_code == 200
+    cleared = await client.post('/api/keys/web-search/clear', headers=_auth(), json={'password': TEST_PASSWORD})
+    assert cleared.status_code == 200
+    assert not calls
 
 
 @pytest.mark.asyncio
@@ -322,6 +365,22 @@ async def test_clear_and_remove_need_the_password(client):
     assert (await _set(client)).status_code == 200
     cleared = await client.post("/api/keys/web-search/clear", headers=_auth(), json={"password": TEST_PASSWORD})
     assert cleared.json()["key"]["is_set"] is False
+
+
+@pytest.mark.asyncio
+async def test_clear_reconnects_after_the_value_is_removed(client, monkeypatch):
+    calls = []
+
+    async def reconnect(name):
+        calls.append((name, key_store.entry_metadata(name)["is_set"]))
+
+    monkeypatch.setattr(keys_api, "_reconnect_connected_app_for_key", reconnect)
+    assert (await _set(client)).status_code == 200
+    calls.clear()
+    response = await client.post("/api/keys/web-search/clear", headers=_auth(), json={"password": TEST_PASSWORD})
+    assert response.status_code == 200
+    assert calls == [("web-search", False)]
+    _assert_never_carries(response.text)
 
 
 @pytest.mark.asyncio

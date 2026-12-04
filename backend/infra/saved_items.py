@@ -26,6 +26,8 @@ from infra.database import get_db
 from infra.key_store_values import KeyStoreError
 
 _NO_ITEM = "No saved item has that name."
+MISSING_VALUE_LINE = ('The saved item "{label}" wasn\'t filled: its saved value is missing. '
+                      'Ask the person to save it again in Settings › Credentials.')
 
 
 @dataclass(frozen=True)
@@ -93,6 +95,22 @@ def get_item(name: object, *, db: sqlite3.Connection | None = None) -> SavedItem
     return found
 
 
+def item_metadata(name: object, *, db: sqlite3.Connection) -> SavedItem:
+    """Read one item's eligibility metadata without reading the values file."""
+    if not isinstance(name, str):
+        raise KeyStoreError(_NO_ITEM)
+    row = db.execute('SELECT label, value_ref FROM key_store_entries WHERE name=?', (name,)).fetchone()
+    is_set = row is not None and row['value_ref'] is not None
+    providers = _provider_labels({name} if is_set else set())
+    if name in providers:
+        return SavedItem(name, providers[name], is_set)
+    if name in key_store.BUILTINS:
+        return SavedItem(name, key_store.BUILTINS[name].label, is_set)
+    if row is not None and row['label'] is not None and _added(name):
+        return SavedItem(name, row['label'], is_set)
+    raise KeyStoreError(_NO_ITEM)
+
+
 def item_value_for_fill(name: object, *, db: sqlite3.Connection | None = None) -> str:
     """The item's value, for the server to fill into a page. The one reader of a single item's value.
 
@@ -100,9 +118,11 @@ def item_value_for_fill(name: object, *, db: sqlite3.Connection | None = None) -
     page and nowhere else: never a tool result, log, event or audit row.
     """
     conn = _db(db)
-    item = get_item(name, db=conn)
+    item = item_metadata(name, db=conn)
     value = key_store_values.resolve(conn, [item.name]).get(item.name)
     if not value:
+        if item.is_set:
+            raise key_store_values.MissingStoredValue(_NO_ITEM)
         raise KeyStoreError(_NO_ITEM)
     return value
 

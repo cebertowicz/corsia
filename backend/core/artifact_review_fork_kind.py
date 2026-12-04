@@ -17,6 +17,16 @@ REVIEW_TOOL_ALLOWLIST = frozenset({
 })
 
 
+def unwrap_review_tool(name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Resolve only review writes the ordinary foreground dispatcher advertises."""
+    if (name == "tool_call" and isinstance(arguments, dict)
+            and set(arguments) == {"name", "arguments"}
+            and arguments["name"] in ("doc_comment_create", "doc_feedback_send")
+            and isinstance(arguments["arguments"], dict)):
+        return arguments["name"], arguments["arguments"]
+    return name, arguments
+
+
 async def execute_review_tool(
     agent: Any, name: str, arguments: dict[str, Any], cancel_event: Any, request: Any,
 ) -> str:
@@ -27,8 +37,9 @@ async def execute_review_tool(
     from infra.db_async import run_in_db
     from tools.host_action_admission import without_host_lease
 
+    target, target_arguments = unwrap_review_tool(name, arguments)
     try:
-        request_id = await run_in_db(authorize_tool, request, name, arguments)
+        request_id = await run_in_db(authorize_tool, request, target, target_arguments)
     except PermissionError as error:
         return f"{str(error).capitalize()}. {ARTIFACT_REVIEW_KIND.tool_refusal}"
     with tool_invocation_context(None), without_host_lease():

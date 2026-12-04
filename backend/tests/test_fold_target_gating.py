@@ -236,14 +236,15 @@ async def test_unbound_fold_holds_on_limited_chosen_account_even_with_a_ready_ro
     isolated_db, launch,
 ):
     """A pressure fold launches on the chosen account, so the gate checks that one."""
-    from core.fork_account import admit_fork
+    from connections.account_operation import admit_operation
 
     _seed("unbound-rollover", SONNET)
     first, _second = _configure_rollover("unbound-rollover", enabled=True)
     _limit_sonnet(account_id=first)
     request, provider = _pair("unbound-rollover", "c-unbound-rollover", SONNET)
     assert provider.vendor_account_bound is False
-    assert admit_fork(provider).vendor_account_id == first
+    # The claim is on the chosen, limited account; the fork's own readiness check refuses it too.
+    assert admit_operation(provider.target.harness, provider.target.catalog_id, provider).vendor_account_id == first
 
     with pytest.raises(CheckpointTargetLimited):
         await request_checkpoint(request, provider)
