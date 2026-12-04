@@ -18,6 +18,7 @@
 	import { docPickerTarget } from '$lib/stores/docPickerTarget';
 	import { toasts } from '$lib/stores/toast';
 	import { toastAnchorSurface } from '$lib/stores/toastAnchor';
+	import { statusNoticesHeight } from '$lib/stores/statusNotices';
 
 	import Sidebar from './Sidebar.svelte';
 	import Header from './Header.svelte';
@@ -102,7 +103,6 @@
 	let mainEl = $state<HTMLElement | undefined>(undefined);
 	let artifactHeaderInset = $state<number | null>(null);
 	let headerRightControlsInset = $state(0);
-	let statusBannersHeight = $state(0);
 	let sidebarDragging = $state(false);
 	const mainDrawer = createMainDrawerController({
 		getMainEl: () => mainEl,
@@ -205,7 +205,7 @@
 		}
 	}}
 >
-	<div class="app-content" inert={$updateScreenVisible}>
+	<div class="app-content" inert={$updateScreenVisible} style:--status-notices-height="{$statusNoticesHeight}px">
 	<Sidebar
 		bind:open={sidebarOpen}
 		onNewChat={onNewChat}
@@ -229,7 +229,6 @@
 		class:pane-open={paneVisible}
 		style:--artifact-header-inset={artifactHeaderInset === null ? undefined : `${artifactHeaderInset}px`}
 		style:--header-right-controls-inset={artifactHeaderInset === null ? undefined : `${headerRightControlsInset}px`}
-		style:--status-banners-height="{statusBannersHeight}px"
 		bind:this={mainEl}
 		use:toastAnchorSurface
 		ontransitionstart={mainDrawer.onTransitionStart}
@@ -239,7 +238,7 @@
 		ontouchcancel={mainDrawer.onTouchEnd}
 	>
 		<Header onToggleSidebar={onToggleSidebar} onTogglePane={onTogglePane} onRightControlsWidth={(width) => { headerRightControlsInset = width; }} {onMeasurement} {activeView} {conductorThreadId} hasPane={viewHasPane} {artifactHeaderInset} />
-		<StatusBanners bind:height={statusBannersHeight} />
+		<StatusBanners />
 		{#if $threadSettingsOpen && ($activeThread || (conductorThreadId != null && $activeThreadId === conductorThreadId))}
 			<ThreadSettingsView
 				conductor={conductorThreadId != null && $activeThreadId === conductorThreadId}
@@ -297,7 +296,8 @@
 
 <style>
 	.app { position: fixed; inset: 0; display: flex; overflow: hidden; background: transparent; }
-	.app-content { flex: 1; display: flex; min-width: 0; }
+	/* Views under the header ease their top padding with a status notice's entrance. */
+	.app-content { flex: 1; display: flex; min-width: 0; transition: --status-notices-height var(--dur-tight) var(--ease-entrance); }
 	@media (max-width: 1024px) {
 		.main { transition: transform var(--dur-spring) var(--ease-entrance); }
 		.main.pane-open { transform: translateX(calc(-1 * min(420px, 92vw))); }
@@ -317,12 +317,12 @@
 	}
 	.docs-scroller {
 		flex: 1; min-height: 0; overflow-y: auto;
-		padding: calc(var(--header-bottom) + 8px) 20px 0;
+		padding: calc(var(--header-bottom) + var(--status-notices-height, 0px) + 8px) 20px 0;
 	}
 	/* The translucent header overlays scrollers; start Measurement below it so content cannot blur through. */
 	.measurement-scroller {
 		flex: 1; min-height: 0; overflow-y: auto;
-		margin-top: var(--header-bottom); padding: 20px 20px 32px;
+		margin-top: calc(var(--header-bottom) + var(--status-notices-height, 0px)); padding: 20px 20px 32px;
 	}
 	@media (max-width: 768px) {
 		.measurement-scroller { padding: 14px 14px 24px; }

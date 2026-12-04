@@ -379,7 +379,7 @@
 		display: flex; flex-direction: column; flex: none; width: clamp(320px, 36%, 455px); min-height: 0;
 		border-right: 1px solid var(--border-subtle);
 		/* The app's header names Activity in the band above the list. */
-		padding-top: var(--header-bottom); box-sizing: border-box;
+		padding-top: calc(var(--header-bottom) + var(--status-notices-height, 0px)); box-sizing: border-box;
 	}
 	.list-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; }
 	/* One footer position on every tab: under the list, outside its scroll. */
@@ -395,6 +395,6 @@
 	.phone .pane-col { display: none; }
 	.phone.phone-item .list-col { display: none; }
 	/* Ordinary items start below the app bar; an artifact leaf provides its own header clearance. */
-	.phone.phone-item .pane-col { display: flex; margin-top: var(--header-bottom); }
+	.phone.phone-item .pane-col { display: flex; margin-top: calc(var(--header-bottom) + var(--status-notices-height, 0px)); }
 	.phone.phone-item.phone-artifact .pane-col { margin-top: 0; }
 </style>

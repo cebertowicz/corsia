@@ -209,8 +209,13 @@ body { max-width: 100vw; }
 ::-webkit-scrollbar-thumb:hover { background: var(--text-tertiary); }
 
 @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; } }
+@keyframes dropIn { from { opacity: 0; transform: translateY(calc(-1 * var(--space-2))); } to { opacity: 1; } }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+
+/* The status-notice strip's height under the header (StatusBanners publishes it on the shell). Registered as a
+   length so views that add it to their top padding ease with the notice's entrance instead of jumping. */
+@property --status-notices-height { syntax: '<length>'; inherits: true; initial-value: 0px; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
