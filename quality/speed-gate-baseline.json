@@ -19,7 +19,7 @@
     "/api/threads/{thread_id}/messages?limit=50&view=focus"
   ],
   "progress_every": 1,
-  "reason": "The attention queue, raised and rollup reads reach open person tasks, raised identities and identity keys through indexes (schema 211) instead of scanning plan nodes and identities: steps 35,059 to 5,703 on the queue and 30,187 to 1,165 on raised and rollup; only these steps counts are re-recorded.",
+  "reason": "The attention queue, raised and rollup reads reach open person tasks, raised identities and identity keys through indexes (schema 211) instead of scanning plan nodes and identities: steps 35,059 to 5,703 on the queue and 30,187 to 1,165 on raised and rollup. Keep facts, rollout and removals add response reads to the thread artifacts route; its after-response refresh is measured separately. At 200 entries the final response section is 5.9–6.5 ms below dev, and drain minus walk is 13.1–17.9 ms; at 2,000 entries the response section is 63.0–71.5 ms below dev and drain minus walk is 116.2–161.7 ms. The 2,000-entry repo drain missed the 160 ms target and was accepted. Reconcile batching grows equally on dev and remains a pre-existing limit.",
   "route_ceilings": {
     "/api/threads/{thread_id}/messages?limit=50&view=focus": {
       "bytes": 131072
@@ -342,9 +342,9 @@
       "steps": 99
     },
     "/api/threads/{thread_id}/artifacts": {
-      "bytes": 5725,
-      "statements": 8,
-      "steps": 2812
+      "bytes": 5986,
+      "statements": 11,
+      "steps": 1719
     },
     "/api/threads/{thread_id}/artifacts/reconcile": {
       "bytes": 79,

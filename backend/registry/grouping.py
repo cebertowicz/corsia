@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Protocol
 
 from infra.project_repo_policy import RepoPolicy
+from registry.keep_paths import canonical_path
 from tools.sandbox_config import (
     registered_repo_for_path,
     repo_worktree_branch,
@@ -95,6 +96,20 @@ def registered_providers() -> list[GroupingProvider]:
 def register_provider(provider: GroupingProvider) -> None:
     """Register an additional grouping provider (e.g. a future connector)."""
     _PROVIDERS.append(provider)
+
+
+def group_and_resolved_path(
+    path: str | None, *, policies: list[RepoPolicy], cache: dict
+) -> tuple[GroupAssignment | None, Path | None]:
+    """Share the grouping path resolution with other pane projections."""
+    resolved = None
+    if path and '://' not in path:
+        item = Path(path)
+        parents = cache.setdefault('pane-path-parents', {})
+        resolved = canonical_path(item, parents)
+        cache[("sandbox-resolved-path", str(item))] = resolved
+    assignment = group_for_path(path, policies=policies, cache=cache)
+    return assignment, resolved
 
 
 def group_for_path(
