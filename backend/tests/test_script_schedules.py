@@ -563,9 +563,13 @@ def test_script_command_reads_its_input_file_on_stdin_and_nothing_without_one(tm
 def test_deleting_the_owner_removes_its_schedules_and_the_thread(tmp_path):
     from core.thread_family import delete_thread_family
 
+    from infra.database import write_transaction
+
     db = _db()
     _register(db, tmp_path)
-    delete_thread_family(db, ["owner"])
+    db.commit()
+    with write_transaction(db, scope="test_delete_owner") as conn:
+        delete_thread_family(conn, ["owner"])
     assert db.execute("SELECT COUNT(*) FROM automation_schedules").fetchone()[0] == 0
     assert db.execute("SELECT COUNT(*) FROM threads").fetchone()[0] == 0
 
