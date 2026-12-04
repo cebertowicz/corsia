@@ -86,6 +86,15 @@ _PINNED_BODIES = {
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='artifact_identities'").fetchone():
             conn.execute(EXTERNAL_ID_INDEX_SQL.strip().rstrip(';'))
     ''',
+    216: '''
+    def step(conn):
+        conn.execute(CREDENTIAL_SCOPES_SQL)
+        conn.execute(CREDENTIAL_ITEM_SITES_SQL)
+        conn.execute(CREDENTIAL_SEQUENCE_SQL)
+        conn.execute(CREDENTIAL_GENERATIONS_SQL)
+        conn.execute(CREDENTIAL_REMOVALS_SQL)
+        conn.execute(CREDENTIAL_THREAD_REMOVALS_SQL)
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
@@ -101,7 +110,7 @@ _CLASSIFICATION_FLOOR = 208
 #: prove it writes nothing existing, here when it cannot. Nothing reads this set
 #: at runtime -- the runner still reads only ``ADDITIVE_STEPS`` -- so an
 #: unclassified step is caught by the guard test below rather than by behaviour.
-FULL_CHECK_STEPS: frozenset[int] = frozenset({216})
+FULL_CHECK_STEPS: frozenset[int] = frozenset({217})
 
 _NAMED_READ_PRAGMAS = {"table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list"}
 _READ_PRAGMAS = _NAMED_READ_PRAGMAS | {"database_list", "table_list", "compile_options", "data_version", "page_count", "page_size", "freelist_count", "schema_version", "user_version"}

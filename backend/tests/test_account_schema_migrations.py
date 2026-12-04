@@ -906,9 +906,12 @@ def test_genuine_deployed80_upgrades_to_fresh83_once_and_keeps_every_row(tmp_pat
         # 215 -> 216 indexes artifact external IDs.
         from infra.migration_215_to_216_artifact_external_index import migrate_215_to_216
         migrate_215_to_216(db)
-        # 216 -> 217 creates Keep state and backfills person activity.
-        from infra.migration_216_to_217_file_keep import migrate_216_to_217
+        # 216 -> 217 adds credential scope and generation tables.
+        from infra.migration_216_to_217_credential_scopes import migrate_216_to_217
         migrate_216_to_217(db)
+        # 217 -> 218 creates Keep state and backfills person activity.
+        from infra.migration_217_to_218_file_keep import migrate_217_to_218
+        migrate_217_to_218(db)
         db.commit()
         with closing(sqlite3.connect(":memory:")) as fresh:
             initialize_schema(fresh)
@@ -1042,7 +1045,7 @@ def test_the_ladder_keeps_stored_names_at_78_and_the_account_steps_after_it() ->
     from infra.migration_82_to_83_account_rollover import migrate_82_to_83
     from infra.migration_166_to_167_uniform_signin import migrate_166_to_167
 
-    assert SCHEMA_VERSION == 217
+    assert SCHEMA_VERSION == 218
     assert MIGRATIONS[_LADDER_END] is migrate_166_to_167
     assert (MIGRATIONS[78], MIGRATIONS[79], MIGRATIONS[80], MIGRATIONS[81]) == (migrate_78_to_79, migrate_79_to_80, migrate_80_to_81, migrate_81_to_82)
     assert MIGRATIONS[82] is migrate_82_to_83

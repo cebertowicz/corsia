@@ -309,7 +309,7 @@ def test_pane_refresh_window_skips_walk_and_then_updates_nested_date(integration
 @pytest.mark.parametrize('source', ['doc_comments', 'plan_node_holds'])
 def test_migration_backfills_when_only_one_source_table_exists(tmp_path, source):
     import sqlite3
-    from infra.migration_216_to_217_file_keep import migrate_216_to_217
+    from infra.migration_217_to_218_file_keep import migrate_217_to_218
 
     connection = sqlite3.connect(':memory:')
     connection.execute('CREATE TABLE artifact_identities(id TEXT PRIMARY KEY,path TEXT,state TEXT,retention TEXT)')
@@ -321,7 +321,7 @@ def test_migration_backfills_when_only_one_source_table_exists(tmp_path, source)
     else:
         connection.execute('CREATE TABLE plan_node_holds(owner_id TEXT,owner_kind TEXT,kind TEXT,created_at TEXT)')
         connection.execute("INSERT INTO plan_node_holds VALUES ('a','user','blocked','2026-01-01T00:00:00Z')")
-    migrate_216_to_217(connection)
+    migrate_217_to_218(connection)
     assert connection.execute('SELECT path,source FROM file_keeps').fetchall() == [
         (path, 'comment' if source == 'doc_comments' else 'review')]
     connection.close()
@@ -329,7 +329,7 @@ def test_migration_backfills_when_only_one_source_table_exists(tmp_path, source)
 
 def test_migration_backfills_latest_person_comment_and_user_ask(tmp_path):
     import sqlite3
-    from infra.migration_216_to_217_file_keep import migrate_216_to_217
+    from infra.migration_217_to_218_file_keep import migrate_217_to_218
 
     connection = sqlite3.connect(":memory:")
     connection.executescript("""
@@ -348,7 +348,7 @@ def test_migration_backfills_latest_person_comment_and_user_ask(tmp_path):
     connection.execute("INSERT INTO artifact_identities VALUES ('b',?,'active','ephemeral')", (comment_path,))
     connection.execute("INSERT INTO doc_comments VALUES ('b','user','2026-01-02T00:00:00Z')")
     before = datetime.now(timezone.utc)
-    migrate_216_to_217(connection)
+    migrate_217_to_218(connection)
     after = datetime.now(timezone.utc)
     rows = connection.execute("SELECT path,kept_at,kept_by_kind,kept_by_id,source FROM file_keeps").fetchall()
     assert set(rows) == {(path, '2026-02-01T00:00:00Z', 'shown', None, 'review'),
@@ -358,7 +358,7 @@ def test_migration_backfills_latest_person_comment_and_user_ask(tmp_path):
     assert connection.execute('SELECT value FROM file_keep_generation').fetchone()[0] == 3
     for table in ('file_keep_entry_facts', 'file_keep_paths', 'file_removals', 'file_removal_panes'):
         assert connection.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] == 0
-    migrate_216_to_217(connection)
+    migrate_217_to_218(connection)
     assert connection.execute("SELECT rolled_out_at FROM file_cleanup_rollout").fetchone() == rollout
     assert connection.execute("SELECT COUNT(*) FROM file_keeps").fetchone()[0] == 2
     connection.close()
@@ -368,7 +368,7 @@ def test_migration_installs_every_keep_trigger_on_an_existing_database():
     import re
     import sqlite3
     from infra.keep_schema import KEEP_INVALIDATION_TRIGGERS
-    from infra.migration_216_to_217_file_keep import migrate_216_to_217
+    from infra.migration_217_to_218_file_keep import migrate_217_to_218
 
     connection = sqlite3.connect(':memory:')
     connection.executescript("""
@@ -376,7 +376,7 @@ def test_migration_installs_every_keep_trigger_on_an_existing_database():
         CREATE TABLE artifact_registrations(id TEXT PRIMARY KEY,artifact_id TEXT);
         CREATE TABLE project_repo_policies(project_id TEXT,repo_name TEXT,repo_path TEXT);
     """)
-    migrate_216_to_217(connection)
+    migrate_217_to_218(connection)
     installed = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
     expected = {re.search(r'EXISTS\s+(\w+)', statement).group(1) for statement in KEEP_INVALIDATION_TRIGGERS}
     assert expected <= installed

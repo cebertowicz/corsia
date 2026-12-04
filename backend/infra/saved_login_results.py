@@ -3,7 +3,7 @@
 from sqlite3 import Connection
 from typing import Literal
 
-from infra import saved_login_fills, saved_logins
+from infra import saved_login_fills, saved_login_scope, saved_logins
 from infra.database import write_transaction
 from infra.key_store_values import KeyStoreError
 from infra.time import utc_now_iso
@@ -15,13 +15,22 @@ REJECTED = "The saved login for {site} ({username}) didn't work, so it's now mar
 def _record(thread_id: str, login_id: str, result: Literal["filled", "rejected", "unknown"]) -> saved_logins.SavedLogin:
     if not isinstance(thread_id, str) or not thread_id:
         raise KeyStoreError("A login's use needs the thread that used it.")
-    with write_transaction(None, scope="saved_login_fill_result") as conn:
-        login = saved_logins.get_login(login_id, db=conn)
-        if result == "filled":
-            saved_logins.record_use(login_id, thread_id, db=conn)
-        elif result == "rejected":
-            saved_logins.mark_out_of_date(login_id, db=conn)
-        audit(conn, login_id=login.id, site=login.site, thread_id=thread_id, result=result)
+    clear = None
+    try:
+        with write_transaction(None, scope="saved_login_fill_result") as conn:
+            login = saved_logins.get_login(login_id, db=conn)
+            if result == "filled":
+                saved_logins.record_use(login_id, thread_id, db=conn)
+            elif result == "rejected":
+                from infra import credential_generations
+                saved_logins.mark_out_of_date(login_id, db=conn)
+                credential_generations.advance(conn, 'login', login_id)
+                clear = saved_login_scope.stage_credential_end(conn, saved_login_fills.LOGIN, login_id,
+                                                               deleted=False, defer=True)
+            audit(conn, login_id=login.id, site=login.site, thread_id=thread_id, result=result)
+    finally:
+        if clear is not None:
+            clear()
     return login
 
 
@@ -48,7 +57,6 @@ def fill_succeeded(thread_id: str, login_id: str) -> str:
 def fill_failed(thread_id: str, login_id: str) -> str:
     """Record a rejected fill and mark the login out of date, ending its grants so a re-save can't revive one."""
     login = _record(thread_id, login_id, "rejected")
-    saved_login_fills.end_for_login(login.id, deleted=False)
     return REJECTED.format(site=login.site, username=login.username)
 
 

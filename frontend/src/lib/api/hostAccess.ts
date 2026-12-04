@@ -136,6 +136,8 @@ export interface HostAccessFill {
 	thread_id: string;
 	root_thread_id: string;
 	agent: string;
+	/** Visible agent whose scope a standing choice changes. */
+	root_agent: string;
 	site: string;
 	/**
 	 * The site's registrable domain (Public Suffix List). A host with none, such as an IP address, is its own
@@ -148,6 +150,8 @@ export interface HostAccessFill {
 	username: string;
 	/** A saved item's label (not a login), shown instead of a username; null for a saved login. */
 	item_label: string | null;
+	/** No standing choice existed when this request was raised. */
+	choice_unset: boolean;
 	revision: number;
 	application_hash: string;
 	max_duration_seconds: number;

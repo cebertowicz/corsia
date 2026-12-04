@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -58,9 +59,11 @@ STUBS = {
     "sw_vers": 'echo "${STUB_MACOS_VERSION:-15.1}"',
     "git": (
         'case "$*" in *--version*) echo "git version ${STUB_GIT_VERSION:-2.39.5} (Apple Git-154)" ;; '
+        '*--absolute-git-dir*) echo "$HOME/.corsia/.git" ;; '
         '*describe*) echo test-version ;; *rev-parse*) echo test-sha ;; esac'
     ),
     "curl": '[ "${STUB_RUNNING:-0}" = 1 ]',
+    "ps": '[ "${STUB_PS_FAIL:-0}" = 0 ] || exit 1; [ "${STUB_PS_EMPTY:-0}" = 0 ] || exit 0; printf "/usr/bin/ps\\n%s\\n" "${STUB_PROCESS_COMMAND:-}"',
     "node": 'echo v22.12.0',
     "safehouse": 'echo safehouse 0.11.1',
     "gh": 'echo gh version 2.60.0',
@@ -68,7 +71,10 @@ STUBS = {
     "npm": NPM,
     "python3.11": (
         PYTHON_311_PROBE
-        + 'if [ "$1" = -m ] && [ "$2" = venv ]; then mkdir -p "$3/bin"; '
+        + 'if [ "$1" = -m ] && [ "$2" = venv ]; then '
+        '[ "${STUB_BUILD_FAIL:-0}" = 0 ] || exit 1; '
+        'if [ "${STUB_BLOCK_BUILD:-0}" = 1 ]; then '
+        'echo build-waiting >> "$STUB_LOG"; read -r unused; fi; mkdir -p "$3/bin"; '
         'cp "$STUB_VENV_PYTHON" "$3/bin/python"; chmod +x "$3/bin/python"; fi'
     ),
     # macOS `open`: record the URL instead of launching the real browser.
@@ -104,7 +110,9 @@ def env(tmp_path: Path) -> dict[str, str]:
 
     home = tmp_path / "home"
     checkout = home / ".corsia"
-    (checkout / "scripts").mkdir(parents=True)
+    (checkout / "scripts" / "corsia.d").mkdir(parents=True)
+    (checkout / ".git").mkdir()
+    shutil.copy2(REPO / "scripts" / "corsia.d" / "git_lock_recovery.sh", checkout / "scripts" / "corsia.d")
     (checkout / "backend").mkdir()
     installer = INSTALL.read_text().replace("/opt/homebrew/bin/brew", str(tmp_path / "arm-brew"))
     installer = installer.replace("/usr/local/bin/brew", str(tmp_path / "intel-brew"))
@@ -126,6 +134,7 @@ def env(tmp_path: Path) -> dict[str, str]:
     venv_python = tmp_path / "venv-python"
     venv_python.write_text(
         '#!/bin/bash\nset -eu\n'
+        'if [ "${1:-} ${2:-}" = "-m pip" ]; then [ "${STUB_PIP_FAIL:-0}" = 0 ] || exit 1; fi\n'
         'if [ "${1:-}" = -c ] && [[ "${2:-}" = *has_users* ]]; then\n'
         '  [ "${STUB_HAS_ACCOUNT:-0}" = 1 ]; exit $?\n'
         'fi\n'
@@ -193,6 +202,253 @@ def _remove_safehouse(env: dict[str, str]) -> None:
 
 def _remove(env: dict[str, str], name: str) -> None:
     (Path(env["STUB_BIN"]) / name).unlink()
+
+
+def _old_venv(env: dict[str, str], *, matches: bool, name: str = ".venv") -> Path:
+    root = Path(env["HOME"]) / ".corsia" / name
+    (root / "bin").mkdir(parents=True)
+    python = root / "bin" / "python"
+    python.write_text(f"#!/bin/bash\nexit {0 if matches else 1}\n")
+    python.chmod(0o755)
+    (root / "old-environment").write_text("preserve me")
+    return root
+
+
+def test_matching_python_environment_is_preserved(env):
+    old = _old_venv(env, matches=True)
+    result = _run(env)
+    assert result.returncode == 0, result.stderr
+    assert (old / "old-environment").read_text() == "preserve me"
+    assert not old.with_name(".venv.prev").exists()
+
+
+def test_mismatched_python_environment_is_rebuilt(env):
+    old = _old_venv(env, matches=False)
+    result = _run(env)
+    assert result.returncode == 0, result.stderr
+    assert not (old / "old-environment").exists()
+    assert (old / ".corsia-install-complete").exists()
+    assert not old.with_name(".venv.prev").exists()
+
+
+def test_failed_rebuild_preserves_the_previous_environment(env):
+    old = _old_venv(env, matches=False)
+    result = _run(env, STUB_BUILD_FAIL="1")
+    assert result.returncode == 1
+    assert (old / "old-environment").read_text() == "preserve me"
+    assert not old.with_name(".venv.prev").exists()
+
+
+def test_failed_dependency_install_preserves_the_previous_environment(env):
+    old = _old_venv(env, matches=False)
+    result = _run(env, STUB_PIP_FAIL="1")
+    assert result.returncode == 1
+    assert (old / "old-environment").read_text() == "preserve me"
+    assert not old.with_name(".venv.prev").exists()
+
+
+def test_markerless_interruption_recovers_without_touching_environment(env):
+    current = _old_venv(env, matches=True)
+    transaction = current.with_name(".venv-installing")
+    transaction.mkdir()
+    result = _run(env)
+    assert result.returncode == 0, result.stderr
+    assert (current / "old-environment").read_text() == "preserve me"
+    assert not transaction.exists()
+
+
+def test_markerless_transaction_with_unowned_contents_is_preserved(env):
+    current = _old_venv(env, matches=True)
+    transaction = current.with_name(".venv-installing")
+    transaction.mkdir()
+    (transaction / "unknown").write_text("keep")
+    result = _run(env)
+    assert result.returncode == 1
+    assert "Move them to a safe location" in result.stderr
+    assert (transaction / "unknown").read_text() == "keep"
+    assert (current / "old-environment").read_text() == "preserve me"
+
+
+def test_markerless_transaction_with_backup_is_preserved(env):
+    current = _old_venv(env, matches=True)
+    previous = _old_venv(env, matches=False, name=".venv.prev")
+    transaction = current.with_name(".venv-installing")
+    transaction.mkdir()
+    result = _run(env)
+    assert result.returncode == 1
+    assert "Move them to a safe location" in result.stderr
+    assert (previous / "old-environment").read_text() == "preserve me"
+    assert transaction.exists()
+
+
+def test_running_service_prevents_rebuild(env):
+    current = _old_venv(env, matches=False)
+    result = _run(env, STUB_RUNNING="1")
+    assert result.returncode == 1
+    assert "Stop CORSIA" in result.stderr
+    assert (current / "old-environment").read_text() == "preserve me"
+    assert not current.with_name(".venv.prev").exists()
+
+
+def test_unhealthy_venv_process_prevents_rebuild(env):
+    current = _old_venv(env, matches=False)
+    result = _run(env, STUB_PROCESS_COMMAND=f"{current}/bin/python -m uvicorn main:app")
+    assert result.returncode == 1
+    assert "stop" in result.stderr.lower()
+    assert (current / "old-environment").read_text() == "preserve me"
+    assert not current.with_name(".venv.prev").exists()
+
+
+def test_process_using_physical_venv_path_prevents_rebuild(env, tmp_path):
+    current = _old_venv(env, matches=False)
+    physical = tmp_path / "physical-venv"
+    current.rename(physical)
+    current.symlink_to(physical, target_is_directory=True)
+    result = _run(env, STUB_PROCESS_COMMAND=f"{physical}/bin/python -m uvicorn main:app")
+    assert result.returncode == 1
+    assert (physical / "old-environment").read_text() == "preserve me"
+    assert current.is_symlink()
+
+
+@pytest.mark.parametrize("physical", [False, True])
+def test_process_using_previous_environment_prevents_recovery(env, tmp_path, physical):
+    previous = _old_venv(env, matches=False, name=".venv.prev")
+    target = previous
+    if physical:
+        target = tmp_path / "old environment"
+        previous.rename(target)
+        previous.symlink_to(target, target_is_directory=True)
+    transaction = previous.with_name(".venv-installing")
+    transaction.mkdir()
+    (transaction / "replace").touch()
+    result = _run(env, STUB_PROCESS_COMMAND=f"{target}/bin/python -m uvicorn main:app")
+    assert result.returncode == 1
+    assert (target / "old-environment").read_text() == "preserve me"
+    assert transaction.exists()
+
+
+def test_unrelated_sibling_environment_does_not_prevent_rebuild(env):
+    current = _old_venv(env, matches=False)
+    result = _run(env, STUB_PROCESS_COMMAND=f"{current}-other/bin/python -m uvicorn main:app")
+    assert result.returncode == 0, result.stderr
+    assert (current / ".corsia-install-complete").exists()
+
+
+@pytest.mark.parametrize("failure", ["STUB_PS_FAIL", "STUB_PS_EMPTY"])
+def test_unavailable_process_list_prevents_rebuild(env, failure):
+    current = _old_venv(env, matches=False)
+    result = _run(env, **{failure: "1"})
+    assert result.returncode == 1
+    assert "Couldn’t check whether CORSIA is running. Run the installer again." in result.stderr
+    assert (current / "old-environment").read_text() == "preserve me"
+    assert not current.with_name(".venv.prev").exists()
+
+
+def test_running_service_prevents_interrupted_recovery(env):
+    previous = _old_venv(env, matches=False, name=".venv.prev")
+    current = _old_venv(env, matches=False)
+    transaction = current.with_name(".venv-installing")
+    transaction.mkdir()
+    (transaction / "replace").touch()
+    result = _run(env, STUB_RUNNING="1")
+    assert result.returncode == 1
+    assert "Stop CORSIA" in result.stderr
+    assert (previous / "old-environment").read_text() == "preserve me"
+    assert transaction.exists()
+
+
+def test_interrupted_rebuild_is_recovered_before_retry(env):
+    previous = _old_venv(env, matches=False, name=".venv.prev")
+    current = _old_venv(env, matches=False)
+    transaction = current.with_name(".venv-installing")
+    transaction.mkdir()
+    (transaction / "replace").touch()
+    (current / "old-environment").write_text("partial")
+    result = _run(env, STUB_BUILD_FAIL="1")
+    assert result.returncode == 1
+    assert (current / "old-environment").read_text() == "preserve me"
+    assert not previous.exists()
+
+
+def test_completed_rebuild_removes_backup_after_interruption(env):
+    previous = _old_venv(env, matches=False, name=".venv.prev")
+    current = _old_venv(env, matches=True)
+    (current / "old-environment").write_text("replacement")
+    (current / ".corsia-install-complete").touch()
+    transaction = current.with_name(".venv-installing")
+    transaction.mkdir()
+    (transaction / "replace").touch()
+    result = _run(env)
+    assert result.returncode == 0, result.stderr
+    assert (current / "old-environment").read_text() == "replacement"
+    assert not previous.exists()
+    assert not transaction.exists()
+
+
+def test_concurrent_installer_preserves_active_backup(env):
+    current = _old_venv(env, matches=False)
+    previous = current.with_name(".venv.prev")
+    child = subprocess.Popen(
+        ["/bin/bash", str(_script(env))], cwd=_script(env).parents[1],
+        env={**env, "STUB_BLOCK_BUILD": "1"}, stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while "build-waiting" not in _calls(env) and time.monotonic() < deadline:
+            assert child.poll() is None
+            time.sleep(0.01)
+        assert "build-waiting" in _calls(env)
+        result = _run(env)
+        assert result.returncode == 1
+        assert "Couldn’t start the installation" in result.stderr
+        assert "run the installer again" in result.stderr
+        assert (previous / "old-environment").read_text() == "preserve me"
+        stdout, stderr = child.communicate(input="\n", timeout=30)
+        assert child.returncode == 0, (stdout, stderr)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.communicate()
+
+
+def test_unavailable_lock_primitive_gives_a_next_step(env):
+    lock = Path(env["STUB_BIN"]) / "lockf"
+    lock.write_text("#!/bin/bash\nexit 2\n")
+    lock.chmod(0o755)
+    result = _run(env)
+    assert result.returncode == 1
+    assert "run the installer again" in result.stderr
+
+
+def test_existing_unowned_backup_is_preserved(env):
+    previous = _old_venv(env, matches=False, name=".venv.prev")
+    current = _old_venv(env, matches=False)
+    result = _run(env)
+    assert result.returncode == 1
+    assert (previous / "old-environment").read_text() == "preserve me"
+    assert (current / "old-environment").read_text() == "preserve me"
+
+
+def test_dangling_unowned_backup_symlink_is_preserved(env):
+    current = _old_venv(env, matches=False)
+    previous = current.with_name(".venv.prev")
+    previous.symlink_to("missing-target")
+    result = _run(env)
+    assert result.returncode == 1
+    assert previous.is_symlink()
+    assert (current / "old-environment").read_text() == "preserve me"
+
+
+def test_interrupted_fresh_install_is_not_mistaken_for_complete(env):
+    current = _old_venv(env, matches=True)
+    transaction = current.with_name(".venv-installing")
+    transaction.mkdir()
+    (transaction / "fresh").touch()
+    result = _run(env, STUB_BUILD_FAIL="1")
+    assert result.returncode == 1
+    assert not current.exists()
+    assert not transaction.exists()
 
 
 CLONE_LINE = "Clone CORSIA into ~/.corsia, then run: cd ~/.corsia && bash scripts/install.sh"
@@ -283,6 +539,7 @@ def test_configured_workspace_is_preserved_on_stopped_install(env):
 
 
 def test_running_install_shows_the_update_hint_without_restarting(env):
+    _old_venv(env, matches=True)
     result = _run(env, STUB_RUNNING="1")
     assert result.returncode == 0, result.stderr
     assert f"CORSIA is running at http://localhost:{DEFAULT_BACKEND_PORT}" in result.stdout
@@ -291,6 +548,9 @@ def test_running_install_shows_the_update_hint_without_restarting(env):
 
 
 def test_running_install_with_local_flag_runs_the_shared_local_setup(env):
+    current = _old_venv(env, matches=True)
+    shutil.copy2(env["STUB_VENV_PYTHON"], current / "bin" / "python")
+    (current / "bin" / "python").chmod(0o755)
     result = subprocess.run(
         ["/bin/bash", str(_script(env)), "--local"],
         cwd=_script(env).parents[1],
@@ -303,6 +563,9 @@ def test_running_install_with_local_flag_runs_the_shared_local_setup(env):
 
 
 def test_running_install_with_local_flag_without_account_explains_browser_setup(env):
+    current = _old_venv(env, matches=True)
+    shutil.copy2(env["STUB_VENV_PYTHON"], current / "bin" / "python")
+    (current / "bin" / "python").chmod(0o755)
     result = subprocess.run(
         ["/bin/bash", str(_script(env)), "--local"],
         cwd=_script(env).parents[1],
