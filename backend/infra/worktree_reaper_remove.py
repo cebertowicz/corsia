@@ -2,10 +2,8 @@
 
 A worktree leaves ``.worktrees/`` by one same-filesystem rename into
 ``<repo>/.git/corsia-reaping/``; only then is it deleted. The removal path is the
-one place that decides an entry may be deleted: once its work is copied out, the
-check that cleared it passes again at the quarantine path, or its owner is purged
-(nothing is owed to an owner that cannot return), it writes a
-copied-out record beside the entry, and only then deletes. ``sweep_quarantine``
+one place that decides an entry may be deleted: after the applicable checks,
+it writes a record beside the entry and only then deletes. ``sweep_quarantine``
 finishes an entry that has a record (a removal cut off or refused) and keeps
 every entry without one for a person.
 """
@@ -32,16 +30,13 @@ from infra.worktree_reaper_probe import (
     git_detail,
     list_worktrees,
 )
-from infra.worktree_reaper_salvage import SalvageError
-
 if TYPE_CHECKING:
     import subprocess
 
 QUARANTINE_DIR = "corsia-reaping"
 # Suffix of the record beside a quarantine entry that says nothing in it is owed to
-# anyone. Only the removal path writes it, once the entry is in the quarantine and
-# its work is copied out, its check passed there or its owner is purged. It is the only thing that lets
-# any pass delete an entry: losing it can strand an entry, never delete one.
+# anyone. Only the removal path writes it after its checks pass. It is the only
+# thing that lets any pass delete an entry: losing it can strand an entry.
 COPIED_OUT_SUFFIX = ".copied-out"
 
 
@@ -133,7 +128,7 @@ def mark_copied_out(entry: Path) -> None:
     """Record that nothing in ``entry`` is owed to anyone any more.
 
     Only the removal path calls it, once the entry exists in the quarantine and
-    its work is copied out, its check passed there or its owner is purged.
+    the applicable checks have passed.
     """
     _copied_out_record(entry).write_text(f"{entry.name}\n", encoding="utf-8")
 
@@ -250,11 +245,9 @@ def remove_worktree(
 ) -> str:
     """Quarantine, clear and remove one checked worktree.
 
-    ``clear`` gets the quarantined path and copies its work out, runs the check
-    that cleared it again there, or (owner purged) does neither. It returns None when nothing in the tree is
-    owed to anyone, or the reason something is. That answer is the one decision to
-    delete: only after it is the record written, and only then the tree removed.
-    A reason moves the tree back; so does a failed clear, which re-raises.
+    ``clear`` gets the quarantined path and repeats the applicable check. It
+    returns None when the tree can be removed, or a reason to move it back. A
+    failed check also moves it back and re-raises. Only then is a record written.
 
     Returns ``removed``, ``move_failed`` (still in place, untouched),
     ``raced_dirty`` (moved back: work appeared after the checks) or
@@ -267,7 +260,7 @@ def remove_worktree(
         return "move_failed"
     try:
         reason = clear(target)
-    except (SalvageError, ReaperGitError, OSError):
+    except (ReaperGitError, OSError):
         _move_back(repo, target, worktree, name)
         raise
     if reason is not None:
