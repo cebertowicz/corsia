@@ -137,6 +137,26 @@ def connection() -> Iterator["duckdb.DuckDBPyConnection"]:
         yield get_db()
 
 
+@contextmanager
+def cursor_connection() -> Iterator["duckdb.DuckDBPyConnection"]:
+    """Clear failed cursor operations' retained frames while the connection is locked.
+
+    Callers close and delete their cursor inside the context before an error leaves.
+    """
+    failure = None
+    with connection() as db:
+        try:
+            yield db
+        except Exception as exc:
+            log.exception("analytics cursor operation failed")
+            from infra.exception_cleanup import clear_exception_frames
+
+            clear_exception_frames(exc)
+            failure = exc
+    if failure is not None:
+        raise failure
+
+
 @serialized
 def close() -> None:
     """Close the singleton connection if it is open."""

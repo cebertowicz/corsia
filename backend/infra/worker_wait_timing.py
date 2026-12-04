@@ -9,7 +9,7 @@ import logging
 import math
 from datetime import UTC, datetime
 
-from infra.analytics_db import serialized
+from infra.analytics_db import cursor_connection
 from infra.product_events import analytics_disabled
 from infra.request_timing import Aggregate, CLIENT_TIMING_RETENTION_DAYS
 
@@ -42,26 +42,27 @@ def _write_batch(batch: dict[tuple[str, str], Aggregate]) -> None:
     _write_prepared(values, params, bool(batch))
 
 
-@serialized
 def _write_prepared(values: str, params: list, has_rows: bool) -> None:
-    from infra.analytics_db import get_db
-
-    cur = get_db().cursor()
-    try:
-        cur.sql("BEGIN TRANSACTION")
-        if has_rows:
-            cur.execute(
-                "INSERT INTO worker_wait_daily (day, outcome, count, sum_ms, max_ms, buckets) VALUES " + values + " "
-                "ON CONFLICT (day, outcome) DO UPDATE SET "
-                "count = worker_wait_daily.count + excluded.count, "
-                "sum_ms = worker_wait_daily.sum_ms + excluded.sum_ms, "
-                "max_ms = GREATEST(worker_wait_daily.max_ms, excluded.max_ms), "
-                "buckets = list_transform(list_zip(worker_wait_daily.buckets, excluded.buckets), "
-                "bucket -> bucket[1] + bucket[2])", params,
-            )
-        cur.sql("COMMIT")
-    finally:
-        cur.close()
+    with cursor_connection() as db:
+        cur = db.cursor()
+        try:
+            cur.sql("BEGIN TRANSACTION")
+            if has_rows:
+                cur.execute(
+                    "INSERT INTO worker_wait_daily (day, outcome, count, sum_ms, max_ms, buckets) VALUES " + values + " "
+                    "ON CONFLICT (day, outcome) DO UPDATE SET "
+                    "count = worker_wait_daily.count + excluded.count, "
+                    "sum_ms = worker_wait_daily.sum_ms + excluded.sum_ms, "
+                    "max_ms = GREATEST(worker_wait_daily.max_ms, excluded.max_ms), "
+                    "buckets = list_transform(list_zip(worker_wait_daily.buckets, excluded.buckets), "
+                    "bucket -> bucket[1] + bucket[2])", params,
+                )
+            cur.sql("COMMIT")
+        finally:
+            try:
+                cur.close()
+            finally:
+                del cur
 
 
 def _swap_pending() -> dict[tuple[str, str], Aggregate]:

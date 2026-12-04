@@ -21,8 +21,8 @@ LAUNCHER = BACKEND.parent / "desktop" / "scripts" / "corsia-service"
 def _bundle_with_recording_python(contents: Path) -> Path:
     resources = contents / "Resources"
     (resources / "bin").mkdir(parents=True)
-    (resources / "python" / "bin").mkdir(parents=True)
-    (resources / "python" / "libexec").mkdir(parents=True)
+    (resources / "python314t" / "bin").mkdir(parents=True)
+    (resources / "python314t" / "libexec").mkdir(parents=True)
     # The launcher asks the bundled backend for its state root, so the fake
     # bundle carries the real resolver, in app-bundle position.
     infra = resources / "backend" / "infra"
@@ -46,7 +46,7 @@ def _bundle_with_recording_python(contents: Path) -> Path:
     launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
     # The server starts through the named interpreter; python3 only runs the
     # launcher's helper reads, so it refuses a uvicorn start.
-    python3 = resources / "python" / "bin" / "python3"
+    python3 = resources / "python314t" / "bin" / "python3"
     python3.write_text(
         "#!/bin/sh\n"
         'case "$*" in\n'
@@ -55,7 +55,7 @@ def _bundle_with_recording_python(contents: Path) -> Path:
         "esac\n"
     )
     python3.chmod(python3.stat().st_mode | stat.S_IXUSR)
-    interpreter = resources / "python" / "libexec" / "CORSIA"
+    interpreter = resources / "python314t" / "libexec" / "CORSIA"
     # Only the service start is faked. Anything else runs on a real interpreter.
     interpreter.write_text(
         "#!/bin/sh\n"
@@ -66,6 +66,8 @@ def _bundle_with_recording_python(contents: Path) -> Path:
         '    printf "CORSIA_SERVICE_GENERATION=%s\\n" "${CORSIA_SERVICE_GENERATION-unset}"\n'
         '    printf "CORSIA_STATE_DIR=%s\\n" "${CORSIA_STATE_DIR-unset}"\n'
         '    printf "CORSIA_DESKTOP_BUNDLE=%s\\n" "${CORSIA_DESKTOP_BUNDLE-unset}"\n'
+        '    printf "PYTHON_GIL=%s\\n" "${PYTHON_GIL-unset}"\n'
+        '    printf "CORSIA_ONNX_PYTHON=%s\\n" "${CORSIA_ONNX_PYTHON-unset}"\n'
         '    printf "PATH=%s\\n" "$PATH"\n'
         '    printf "GIT_CONFIG_NOSYSTEM=%s\\n" "${GIT_CONFIG_NOSYSTEM-unset}"\n'
         '    printf "GIT_TERMINAL_PROMPT=%s\\n" "${GIT_TERMINAL_PROMPT-unset}"\n'
@@ -132,6 +134,16 @@ def test_launcher_defaults_state_to_the_app_folder_child_and_exports_no_override
     # The backend derives the same root itself; the rule lives in one place.
     assert "CORSIA_STATE_DIR=unset" in log
     assert "CORSIA_DESKTOP_BUNDLE=unset" in log
+
+
+def test_launcher_selects_free_threaded_backend_and_classifier_helper(tmp_path):
+    contents = tmp_path / "CORSIA.app" / "Contents"
+    launcher = _bundle_with_recording_python(contents)
+    log = _launch(launcher, tmp_path / "state", env={"PYTHON_GIL": "1"})
+
+    assert "PYTHON_GIL=unset" in log.splitlines()
+    assert any(line.startswith("ARGS=-X gil=0 -m uvicorn ") for line in log.splitlines())
+    assert f"CORSIA_ONNX_PYTHON={contents / 'Resources/python/bin/python3'}" in log.splitlines()
 
 
 def test_launcher_moves_a_preview_flat_folder_into_state_before_starting(tmp_path):
