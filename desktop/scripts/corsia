@@ -15,5 +15,5 @@ esac
 export PATH="$resources/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export PYTHONNOUSERSITE=1
 export PYTHONDONTWRITEBYTECODE=1
-export PYTHONPATH="$resources/python/backend-packages"
-exec "$resources/python/bin/python3" "$resources/backend/cli.py" "$@"
+export PYTHONPATH="$resources/python314t/backend-packages"
+exec "$resources/python314t/bin/python3" "$resources/backend/cli.py" "$@"
