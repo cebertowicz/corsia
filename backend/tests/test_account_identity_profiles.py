@@ -215,6 +215,107 @@ def test_success_commits_receipt_then_publishes_own_cache(accounts, tmp_path):
         _governed(context, tmp_path, target, old_receipt)
 
 
+def test_launch_between_commit_and_publication_reads_committed_cache(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, staged, _, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+    results = []
+
+    def launch_before_publish(account_id, stage, receipt, connection):
+        monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+        try:
+            results.append(_governed(context, tmp_path, target, receipt))
+        except RuntimeError as error:
+            results.append(str(error))
+        publish(account_id, stage, receipt, connection)
+
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', launch_before_publish)
+    _commit(db, context, staged)
+    staged.close()
+    assert results == ['New']
+    assert _governed(context, tmp_path, target, _cache_receipt(db, custom['id'])) == 'New'
+
+
+def test_launch_recovers_after_publication_was_interrupted(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, staged, root, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+
+    def interrupted(*_):
+        raise OSError('synthetic interrupted publication')
+
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', interrupted)
+    _commit(db, context, staged)
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+    staged.close()  # Discovery home cleanup still happens after an interrupted publish.
+    assert not root.exists()
+    assert _governed(context, tmp_path, target, _cache_receipt(db, custom['id'])) == 'New'
+
+
+def test_superseded_interrupted_receipt_cannot_recover(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, first, _, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', lambda *_: None)
+    _commit(db, context, first)
+    first_receipt = _cache_receipt(db, custom['id'])
+    first.close()
+    second, _ = _stage(target, 'Successor')
+    _commit(db, context, second)
+    second.close()
+    assert _cache_receipt(db, custom['id']) != first_receipt
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+    with pytest.raises(RuntimeError, match='account_model_cache_changed'):
+        _governed(context, tmp_path, target, first_receipt)
+    assert _slug(target) == 'Old'
+    assert first.cache_stage.fresh.exists()
+
+
+def test_staged_cache_changed_after_validation_is_not_published(accounts, tmp_path, monkeypatch):
+    from connections import model_cache_stage
+
+    db, _, custom, _ = accounts
+    context, staged, _, target = _bundle(db, custom, tmp_path)
+    validate = model_cache_stage.validate_cache
+
+    def replace_after_validation(receipt, path):
+        valid = validate(receipt, path)
+        if valid and path == staged.cache_stage.fresh:
+            replacement = tmp_path / 'replacement-after-validation'
+            replacement.write_text('{"models": [{"slug": "Foreign"}]}')
+            replacement.replace(path)
+        return valid
+
+    monkeypatch.setattr(model_cache_stage, 'validate_cache', replace_after_validation)
+    _commit(db, context, staged)
+    assert _slug(target) == 'Old'
+    with pytest.raises(RuntimeError, match='account_model_cache_changed'):
+        _governed(context, tmp_path, target, _cache_receipt(db, custom['id']))
+    staged.close()
+
+
+def test_interrupted_publish_does_not_recover_a_changed_staged_cache(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, staged, _, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', lambda *_: None)
+    _commit(db, context, staged)
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+    staged.cache_stage.fresh.write_text('{"models": [{"slug": "Foreign"}]}')
+    staged.close()
+    with pytest.raises(RuntimeError, match='account_model_cache_changed'):
+        _governed(context, tmp_path, target, _cache_receipt(db, custom['id']))
+    assert _slug(target) == 'Old'
+
+
 def test_bundle_nested_in_another_writer_is_refused_and_changes_nothing(accounts, tmp_path):
     from connections.vendor_accounts import get_account
     from infra.database import TransactionOwnershipError, write_transaction

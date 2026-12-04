@@ -29,7 +29,7 @@ from host_access import (
     browser_saved_fills, browser_session_commands, browser_step_lifecycle as lifecycle,
 )
 from host_access.browser_sessions import BrowserSessionOwner
-from infra import saved_login_fills, saved_logins
+from infra import saved_login_fills, saved_login_scope, saved_logins
 from tests.test_browser_shared_e2e import _quiet_password_steps
 from tools import browser_runtime
 
@@ -125,7 +125,7 @@ def browser(isolated_db, tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(browser_session_commands, "emit_product_event", event)
     monkeypatch.setattr(lifecycle, "emit_product_event", event)
     monkeypatch.setattr(fill, "_owner", lambda: owner)
-    monkeypatch.setattr(saved_login_fills, "may_fill", lambda *_args: True)
+    monkeypatch.setattr(saved_login_scope, "may_fill", lambda *_args, **_kwargs: True)
     declared: list[str] = []
     real_declare = owner.declare_person_step
 

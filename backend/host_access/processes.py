@@ -700,8 +700,8 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             if runtime.record.terminal_state != "running":
                 return False
             try:
-                group_exists = self._owned_group_exists(runtime.record)
-                marker_exists = bool(self._runtime_marker_processes(runtime))
+                group_exists = await asyncio.to_thread(self._owned_group_exists, runtime.record)
+                marker_exists = bool(await self._runtime_marker_processes(runtime))
             except ProcessCleanupError as exc:
                 self._set_state(runtime, "death_unverified")
                 self._retain_failure(exc)
@@ -850,7 +850,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             "terminated",
         }
 
-    def _runtime_marker_processes(
+    async def _runtime_marker_processes(
         self,
         runtime: _RuntimeProcess,
     ) -> tuple[_OwnedMarkerProcess, ...]:
@@ -861,9 +861,9 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             )
             for pid, fingerprint in runtime.marker_bindings.items()
         )
-        bindings = self._owned_marker_processes(
-            runtime.owner_marker,
-            known_bindings=known,
+        # The worker reads a snapshot; runtime state stays on the event loop.
+        bindings = await asyncio.to_thread(
+            self._owned_marker_processes, runtime.owner_marker, known_bindings=known,
         )
         runtime.marker_bindings.update(
             {
@@ -920,7 +920,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             signaled: set[tuple[int, str]] = set()
             deadline = asyncio.get_running_loop().time() + grace_seconds
             while True:
-                bindings = self._runtime_marker_processes(runtime)
+                bindings = await self._runtime_marker_processes(runtime)
                 if not bindings:
                     return observed_any, killed_any
                 observed_any = True
@@ -941,7 +941,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
                 if asyncio.get_running_loop().time() >= deadline:
                     break
                 await asyncio.sleep(0.02)
-        survivors = self._runtime_marker_processes(runtime)
+        survivors = await self._runtime_marker_processes(runtime)
         if survivors:
             raise ProcessCleanupError(
                 "marker-bound process survived TERM and KILL"
@@ -954,7 +954,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         timeout: float,
     ) -> bool:
         deadline = asyncio.get_running_loop().time() + timeout
-        while self._owned_group_exists(record):
+        while await asyncio.to_thread(self._owned_group_exists, record):
             if asyncio.get_running_loop().time() >= deadline:
                 return False
             await asyncio.sleep(0.02)
@@ -989,7 +989,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
                     await self._wait_for_process_exit(runtime, self.kill_grace_seconds)
                 except ProcessCleanupError:
                     raise denied
-                if not self._owned_group_exists(record):
+                if not await asyncio.to_thread(self._owned_group_exists, record):
                     return False
             else:
                 return True
@@ -1015,7 +1015,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         record = runtime.record
         group_killed = False
         try:
-            if self._owned_group_exists(record):
+            if await asyncio.to_thread(self._owned_group_exists, record):
                 term_sent = await self._signal_owned_group(runtime, signal.SIGTERM)
                 if term_sent and not await self._wait_for_group_absent(
                     record, self.term_grace_seconds,

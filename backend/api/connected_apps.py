@@ -147,25 +147,25 @@ async def list_servers(
         return [row for row in rows if row["reach"]["mode"] == "all"] if place == "workspace" else rows
 
     def read() -> list[dict[str, object]]:
-        from connections.app_reach import app_reaches_thread, list_apps
+        from connections.app_reach import app_reaches_thread, key_entry_names, list_apps
         from connections.account_policy import project_exists
+        from infra import key_store_values
 
         db = _db()
         apps = list_apps(db=db)
         if human:
-            if project is not None:
-                if not project_exists(project, db=db):
-                    raise _refusal("project not found", 404)
-                return [server_row(app, on_here=app_reaches_project(app, project), full=True, db=db, person=True) for app in apps]
-            if place == "workspace":
-                return [server_row(app, on_here=True, full=True, db=db, person=True) for app in apps if app["reach"]["mode"] == "all"]
-            return [server_row(app, on_here=True, full=True, db=db, person=True) for app in apps]
-        thread_id, _scope = _agent_thread(user, db)
-        return [
-            server_row(app, on_here=reachable, full=reachable, db=db)
-            for app in apps
-            for reachable in (app_reaches_thread(app["id"], thread_id, db=db),)
-        ]
+            if project is not None and not project_exists(project, db=db):
+                raise _refusal("project not found", 404)
+            rows = [(app, app_reaches_project(app, project) if project is not None else True, True)
+                    for app in apps if place != "workspace" or app["reach"]["mode"] == "all"]
+        else:
+            thread_id, _scope = _agent_thread(user, db)
+            rows = [(app, reachable, reachable) for app in apps
+                    for reachable in (app_reaches_thread(app["id"], thread_id, db=db),)]
+        names = set().union(*(key_entry_names(app["id"], app["config"]) for app, _, full in rows if full))
+        present = key_store_values.present(db, names)
+        return [server_row(app, on_here=on_here, full=full, db=db, person=human, present_entries=present)
+                for app, on_here, full in rows]
 
     return {
         "servers": await run_in_db(read), "accounts": await run_in_db(read_accounts),

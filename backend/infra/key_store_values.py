@@ -51,6 +51,10 @@ class KeyStoreError(ValueError):
     """A key store request was refused. The text is safe to show; it never holds a value."""
 
 
+class MissingStoredValue(KeyStoreError):
+    """A saved credential has a reference but the key store holds no value for it. Never raised for an unreadable store."""
+
+
 def keys_dir() -> Path:
     """The private folder holding the values file, resolved at call time."""
     from infra import config
@@ -133,6 +137,21 @@ def resolve(conn: sqlite3.Connection, names: Iterable[str]) -> dict[str, str]:
         ).fetchall()
         values = _read()
     return {name: values[ref] for name, ref in rows if values.get(ref)}
+
+
+def present(conn: sqlite3.Connection, names: Iterable[str]) -> set[str]:
+    """Return names with a nonempty stored value, without returning the values."""
+    wanted = list(dict.fromkeys(names))
+    if not wanted:
+        return set()
+    marks = ",".join("?" * len(wanted))
+    with _lock:
+        rows = conn.execute(
+            f"SELECT name, value_ref FROM key_store_entries WHERE name IN ({marks}) AND value_ref IS NOT NULL",
+            wanted,
+        ).fetchall()
+        values = _read()
+        return {name for name, ref in rows if values.get(ref)}
 
 
 def store_missing(conn: sqlite3.Connection, values: dict[str, str], now: str) -> list[str]:

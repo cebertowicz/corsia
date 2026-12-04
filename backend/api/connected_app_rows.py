@@ -105,7 +105,8 @@ def _with_entry_names(app_id: object, key_refs: list[dict[str, object]]) -> list
     ]
 
 
-def server_row(app: dict[str, object], *, on_here: bool, full: bool, db, person: bool = False) -> dict[str, object]:
+def server_row(app: dict[str, object], *, on_here: bool, full: bool, db, person: bool = False,
+               present_entries: set[str] | None = None) -> dict[str, object]:
     """Return a value-free app projection, limiting unreachable agent rows."""
     if app["state"] in {"awaiting_approval", "expired"}:
         live = {"state": app["state"], "state_since": app["state_since"], "tool_count": 0, "failure_class": None}
@@ -122,7 +123,7 @@ def server_row(app: dict[str, object], *, on_here: bool, full: bool, db, person:
     assert isinstance(config, dict)
     from connections.app_reach import key_ref_descriptors
 
-    key_refs = key_ref_descriptors(app["id"], config, db=db)
+    key_refs = key_ref_descriptors(app["id"], config, db=db, present_entries=present_entries)
     from api.connected_app_signin_rows import sign_in_view
 
     sign_in = sign_in_view(config, app["id"], person=person, db=db)

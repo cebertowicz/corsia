@@ -17,6 +17,7 @@ from tests.registry_helpers import artifact_rows_for_thread
 from tests.vendor_account_fixtures import point_default_home
 
 from tests.cc_main_mode_fixtures import (  # noqa: F401
+    RESUME_HOLD_SECONDS,
     fake_claude_crash,
     fake_claude_init_then_reject_resume,
     fake_claude_oneshot,
@@ -1020,6 +1021,92 @@ class TestLoudFailure:
         assert live.session.session_id != cc_sid
         await rt.retire("main-1")
 
+    @pytest.mark.parametrize("failure", ["process_exited", "broken_pipe"])
+    @pytest.mark.parametrize("startup_delay", [False, True], ids=["normal", "delayed-start"])
+    @pytest.mark.asyncio
+    async def test_refused_resume_exits_before_write_still_rebuilds(
+        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch, failure, startup_delay
+    ):
+        """A refusal observed before the input write retains the same Turn."""
+        import subagents.cc_runtime as rt
+        from subagents.cc_stream import CCStreamSession
+
+        launches, cc_sid = _seed_native_resume(main_db, tmp_path, monkeypatch)
+        hold_path = tmp_path / "fake_claude_reject_resume_once.hold"
+        hold_path.touch()
+        if startup_delay:
+            start = CCStreamSession.start
+
+            async def delayed_start(session):
+                await start(session)
+                await asyncio.sleep(0.25)
+
+            monkeypatch.setattr(CCStreamSession, "start", delayed_start)
+        original = CCStreamSession.feed
+        exits = []
+
+        async def feed_after_exit(session, *args, **kwargs):
+            if not exits:
+                assert len(launches) == 1 and session.resume_session_id is not None
+                assert session._proc is not None
+                hold_path.unlink(missing_ok=True)
+                # Released fake: one process step, the same bound as the fake's hold.
+                exits.append(await asyncio.wait_for(session._proc.wait(), timeout=RESUME_HOLD_SECONDS))
+                if failure == "broken_pipe":
+                    raise BrokenPipeError("pipe closed before write")
+            return await original(session, *args, **kwargs)
+
+        monkeypatch.setattr(CCStreamSession, "feed", feed_after_exit)
+        casts: list[tuple[str, dict]] = []
+        turn_id = str(uuid.uuid4())
+        await asyncio.wait_for(_feed_main(
+            "main-1", "resume after exit", binary=fake_claude_reject_resume_once,
+            claude_dir=str(tmp_path / "claude"),
+            broadcast=lambda sid, m: casts.append((sid, m)),
+            turn_id=turn_id, fenced_write=True,
+        ), timeout=2 * RESUME_HOLD_SECONDS)  # Covers the fake's hold plus the hook's wait.
+        assert await _wait(lambda: any(
+            sid == "main-1" and m.get("type") == "step_text"
+            and (m.get("content") or "").startswith("echo:resume after exit")
+            for sid, m in casts
+        )), "turn did not retry after the refused resume exited before write"
+        assert exits == [1]
+        assert _write_outcome(main_db, turn_id) == "accepted"
+        live = rt._LIVE.get("main-1")
+        assert live.session.session_id != cc_sid
+        await rt.retire("main-1")
+
+    @pytest.mark.asyncio
+    async def test_non_refusal_exit_before_write_ends_the_turn(
+        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch
+    ):
+        """An ordinary process failure must not trigger resume reconstruction."""
+        from pathlib import Path
+        from subagents.cc_stream import CCStreamSession
+
+        launches, _ = _seed_native_resume(main_db, tmp_path, monkeypatch)
+        fake_claude = Path(fake_claude_reject_resume_once)
+        fake_claude.write_text(
+            f"#!{sys.executable}\nimport sys\nsys.stderr.write('provider crashed\\n')\nsys.exit(1)\n"
+        )
+        original = CCStreamSession.feed
+
+        async def feed_after_exit(session, *args, **kwargs):
+            assert session._proc is not None
+            await session._proc.wait()
+            return await original(session, *args, **kwargs)
+
+        monkeypatch.setattr(CCStreamSession, "feed", feed_after_exit)
+        turn_id = str(uuid.uuid4())
+        with pytest.raises(RuntimeError, match="feed to dead CC process"):
+            await _feed_main(
+                "main-1", "provider crash", binary=str(fake_claude),
+                claude_dir=str(tmp_path / "claude"),
+                broadcast=lambda *_: None, turn_id=turn_id, fenced_write=True,
+            )
+        assert self._turn_status(main_db, turn_id) == "error"
+        assert launches == [1]
+
     @pytest.mark.asyncio
     async def test_a_refused_resume_that_closes_stdin_before_the_drain_still_rebuilds(
         self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch
@@ -1558,11 +1645,32 @@ class TestLoudFailure:
 
     @pytest.mark.asyncio
     async def test_ready_but_toolless_corsia_bridge_never_runs_the_turn(
-        self, main_db, fake_claude_toolless_bridge, tmp_path
+        self, main_db, fake_claude_toolless_bridge, tmp_path, monkeypatch
     ):
         """#1137: a ready CORSIA server with zero CORSIA tools is refused, never run toolless."""
+        import subagents.cc_accept as cc_accept
         import subagents.cc_runtime as rt
+        import subagents.cc_startup_process as startup
 
+        exited = asyncio.Event()
+        original_exit = startup._handle_process_exit
+        original_frame = cc_accept._feed_frame
+
+        async def mark_exit(*args, **kwargs):
+            try:
+                return await original_exit(*args, **kwargs)
+            finally:
+                exited.set()
+
+        async def frame_after_exit(*args, **kwargs):
+            # Hang ceiling, not a speed bound: on 3.14t with the GIL off at host
+            # load 22-45, this wait took at most 0.15 s (eight runs, Dec 3). 15 s
+            # still fails a hang before CI's 60 s faulthandler dump.
+            await asyncio.wait_for(exited.wait(), 15)
+            return await original_frame(*args, **kwargs)
+
+        monkeypatch.setattr(startup, "_handle_process_exit", mark_exit)
+        monkeypatch.setattr(cc_accept, "_feed_frame", frame_after_exit)
         casts: list[tuple[str, dict]] = []
         try:
             await _feed_main(
@@ -1593,7 +1701,30 @@ class TestLoudFailure:
     ):
         from subagents.cc_stream import CCStreamSession
 
+        import subagents.cc_accept as cc_accept
+        import subagents.cc_startup_process as startup
+
         original_feed = CCStreamSession.feed
+        original_exit = startup._handle_process_exit
+        original_prewrite = cc_accept._report_prewrite_failure
+        prewrite_settled = asyncio.Event()
+        exit_settled = asyncio.Event()
+
+        async def ordered_exit(*args, **kwargs):
+            await prewrite_settled.wait()
+            try:
+                return await original_exit(*args, **kwargs)
+            finally:
+                exit_settled.set()
+
+        async def settle_prewrite(*args, **kwargs):
+            try:
+                return await original_prewrite(*args, **kwargs)
+            finally:
+                prewrite_settled.set()
+
+        monkeypatch.setattr(startup, "_handle_process_exit", ordered_exit)
+        monkeypatch.setattr(cc_accept, "_report_prewrite_failure", settle_prewrite)
 
         async def feed_after_exit(session, *args, **kwargs):
             await session._proc.wait()
@@ -1607,11 +1738,16 @@ class TestLoudFailure:
                 claude_dir=str(tmp_path / "empty-claude-home"),
                 broadcast=lambda sid, m: casts.append((sid, m)),
             )
+        # Hang ceiling: measured at most 0.03 s under the same conditions as above.
+        await asyncio.wait_for(exit_settled.wait(), 15)
         assert await _wait(lambda: any(
-            (m.get("message", {}).get("metadata") or {}).get("type") == "cc_error"
-            and "tool bridge is unavailable" in m.get("message", {}).get("content", "")
+            (m.get("message", {}).get("metadata") or {}).get("type") == "tool_bridge_unavailable"
+            and "did not report CORSIA tool bridge tools" in m.get("message", {}).get("content", "")
             for _, m in casts
         ))
+        errors = [(m.get("message", {}).get("metadata") or {}).get("type") for _, m in casts]
+        assert errors.count("tool_bridge_unavailable") == 1
+        assert "cc_error" not in errors
         assert not any(
             m.get("type") == "step_text" and "toolless answer" in (m.get("content") or "")
             for _, m in casts

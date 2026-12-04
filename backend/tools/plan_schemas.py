@@ -187,7 +187,7 @@ READ_PARAMS = {
         "description": (
             "'status' (default): overview plus capped Current/Recent rows. "
             "'full': all nodes WITHOUT bodies, paged via continue_read; "
-            "branches with no open work left are folded into per-level "
+            "branches with no open work left are collapsed into per-level "
             "counts."
         ),
     },
@@ -217,8 +217,8 @@ READ_PARAMS = {
     "include_folded": {
         "type": "boolean",
         "description": (
-            "With mode='full' only: true also lists folded nodes (finished, "
-            "nothing open beneath them), each marked folded. A folded "
+            "With mode='full' only: true also lists collapsed nodes (finished, "
+            "nothing open beneath them), each marked `folded`. A collapsed "
             "top-level branch leaves progress; node_id reads one without this."
         ),
     },

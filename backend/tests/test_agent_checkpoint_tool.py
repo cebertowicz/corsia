@@ -280,7 +280,7 @@ async def test_agent_tool_keeps_warm_capture_refusal_message(isolated_db, monkey
         "boundary", _thread_id=THREAD,
     )
 
-    assert result == "The provider session cannot be folded right now. Try after your next turn."
+    assert result == "The provider session cannot be checkpointed right now. Try after your next turn."
     assert emitted[0][0][1:3] == ("refused", "warm_capture_refused")
 
 

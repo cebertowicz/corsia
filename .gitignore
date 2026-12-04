@@ -27,6 +27,9 @@ node_modules
 # (e.g. frontend/playwright.config.ts). Symlinks are user-specific; never commit.
 .venv
 .venv/
+# Installer Python environment transaction state.
+/.venv.prev
+/.venv-installing
 .check-pr-mypy-venv/
 .check-pr-mypy-venv.bootstrap.*/
 .check-pr-speed-gate/
