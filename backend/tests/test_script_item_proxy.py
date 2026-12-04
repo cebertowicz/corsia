@@ -134,6 +134,55 @@ async def test_an_item_goes_exactly_into_a_header_and_one_history_row_has_no_val
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['missing', 'locked', 'unauthorized', 'changed'])
+async def test_missing_value_respects_authorization(world, monkeypatch, case):
+    from infra import credential_generations, key_store_values, saved_items
+
+    if case == 'locked':
+        def locked(*args, **kwargs):
+            raise key_store_values.KeyStoreError('locked')
+        monkeypatch.setattr(saved_items, 'item_value_for_fill', locked)
+    else:
+        key_store_values._write({})
+    if case == 'missing':
+        original = saved_items.item_value_for_fill
+        def checked_read(*args, **kwargs):
+            assert not get_db().in_transaction
+            return original(*args, **kwargs)
+        monkeypatch.setattr(saved_items, 'item_value_for_fill', checked_read)
+    if case == 'unauthorized':
+        from infra import credential_scope
+        from infra.database import write_transaction
+        with write_transaction(None, scope='test_scope_refusal') as db:
+            credential_scope.set_selection(db, 'item', NAME,
+                {'everyone': False, 'projects': [], 'outside': False, 'agents': []}, expected_revision=0)
+        def must_not_read(*args, **kwargs):
+            pytest.fail('unauthorized value was read')
+        monkeypatch.setattr(saved_items, 'item_value_for_fill', must_not_read)
+    if case == 'changed':
+        snapshots = iter([1, 2])
+        monkeypatch.setattr(credential_generations, 'read_snapshot', lambda *args: next(snapshots))
+    status, body = await _ask(world, _get(f'https://{PLACE}/x', 'X-Key: {{corsia-item:billing-key}}'))
+    expected = (saved_items.MISSING_VALUE_LINE.format(label='Billing key') if case == 'missing' else
+                'Saved item is no longer available to this script.')
+    assert status == 403 and body.decode() == expected + '\n'
+    assert world.seen == [] and _audit() == []
+
+
+@pytest.mark.asyncio
+async def test_missing_login_value_is_reported_by_proxy(world):
+    from infra import key_store_values, saved_items
+    key_store_values._write({})
+    host = 'portal.example.org'
+    raw = _get(f'https://{host}/api', f'X-Password: {{{{corsia-login:{world.login}}}}}', host=host)
+    status, body = await _ask(world, raw)
+    expected = ("The saved login for portal.example.org wasn't used: its saved password is missing. "
+                "Save it again in Credentials.")
+    assert status == 403 and body.decode() == expected + '\n'
+    assert world.seen == [] and _audit() == []
+
+
+@pytest.mark.asyncio
 async def test_an_item_goes_json_escaped_into_a_json_body(world):
     payload = b'{"key": "{{corsia-item:billing-key}}"}'
     status, _ = await _ask(world, _post(f"https://{PLACE}/v1/keys", payload))

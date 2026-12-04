@@ -20,7 +20,7 @@ from host_access import (
 )
 from host_access.browser_session_state import BrowserSessionError
 from host_access.browser_shown import SHOWN
-from infra import key_store_values, saved_login_fills, saved_login_results, saved_logins
+from infra import key_store_values, saved_login_fills, saved_login_results, saved_login_scope, saved_logins
 from infra.database import get_db
 
 THREAD = "thread-fill"
@@ -78,7 +78,7 @@ def world(isolated_db, tmp_path, monkeypatch, caplog):
                         grants=[True], form=page.SignInForm(7, True), outcome="signed_in", linked=False)
     _clear_marks()
 
-    def may_fill(thread_id, login):
+    def may_fill(thread_id, login, *, db=None):
         w.steps.append("may_fill")
         return w.grants.pop(0) if len(w.grants) > 1 else w.grants[0]
 
@@ -138,7 +138,7 @@ def world(isolated_db, tmp_path, monkeypatch, caplog):
         return w.linked
 
     monkeypatch.setattr(fill, "_owner", lambda: w.owner)
-    monkeypatch.setattr(saved_login_fills, "may_fill", may_fill)
+    monkeypatch.setattr(saved_login_scope, "may_fill", may_fill)
     monkeypatch.setattr(key_store_values, "resolve", resolve)
     monkeypatch.setattr(browser_saved_fills, "mark_saved_fill", mark)
     monkeypatch.setattr(browser_cdp, "page_endpoint", endpoint)
@@ -224,13 +224,26 @@ async def test_a_step_already_open_on_the_sign_in_page_counts_as_the_persons_ste
 async def test_the_document_and_session_are_marked_and_the_approval_checked_just_before_the_value_is_read(world, caplog):
     text = await fill.fill_saved_login(THREAD, world.login_id)
     assert world.steps[world.steps.index("read") - 1] == "may_fill"
-    assert world.steps[-5:] == ["mark", "may_fill", "read", "type", "submit"]
+    assert world.steps[-6:] == ["mark", "may_fill", "read", "may_fill", "type", "submit"]
     assert world.typed == [(USER, world.sentinel)]
     # The mark names the document checked before typing: only it gets the filled-field allowlist.
     assert browser_saved_fills.saved_fill_session(THREAD, "s1")
     assert browser_control._saved_fill_document(THREAD, "s1", world.loaders[0])
     assert not browser_control._saved_fill_document(THREAD, "s1", "a-later-document")
     _never_shown(world, caplog, text)
+
+
+@pytest.mark.asyncio
+async def test_missing_password_does_not_ask_type_submit_or_record(world, monkeypatch):
+    key_store_values._write({})
+    results = _results(monkeypatch)
+    async def unexpected_ask(*args, **kwargs):
+        pytest.fail('missing value opened an approval request')
+    monkeypatch.setattr(fill, '_ask', unexpected_ask)
+    text = await fill.fill_saved_login(THREAD, world.login_id)
+    assert text == (f"The saved login for {SITE} wasn't filled: its saved password is missing. "
+                    'Ask the person to save it again in Settings › Credentials.')
+    assert not world.typed and 'submit' not in world.steps and results == []
 
 
 @pytest.mark.asyncio

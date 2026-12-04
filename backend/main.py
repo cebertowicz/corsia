@@ -107,6 +107,7 @@ from api.microsoft import router as microsoft_router
 from api.messages import router as messages_router
 from api.keys import router as keys_router
 from api.saved_logins import router as saved_logins_router
+from api.credential_scope import router as credential_scope_router
 
 
 logger = logging.getLogger(__name__)
@@ -205,6 +206,7 @@ app.include_router(system_router)
 app.include_router(system_perf_router)
 app.include_router(keys_router)
 app.include_router(saved_logins_router)
+app.include_router(credential_scope_router)
 app.include_router(google_router)
 app.include_router(microsoft_router)
 app.include_router(messages_router)

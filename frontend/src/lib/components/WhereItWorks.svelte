@@ -2,6 +2,7 @@
 	import { projects, loadProjects } from '$lib/stores/projects';
 	import { accountName } from '$lib/accountAddress';
 	import { Button, Modal } from '$lib/components/ui';
+	import ProjectReachChoice from './ProjectReachChoice.svelte';
 	import { ALL_PROJECTS_REACH, approveConnectedApp, isOnlyCorsia, saveAccountReach, saveConnectedAppReach, type ConnectedAppsRow } from '$lib/api/connectedApps';
 
 	let { app, approve = false, onClose, onSaved }: { app: ConnectedAppsRow; approve?: boolean; onClose: () => void; onSaved: (app: ConnectedAppsRow) => void } = $props();
@@ -96,9 +97,9 @@
 		{#if mode === 'selected'}
 			<div class="checklist">
 				{#each $projects as project}
-					<label class="choice"><input type="checkbox" checked={selected.has(project.id)} onchange={() => toggleProject(project.id)} /><span class="label">{project.name}</span></label>
+					<ProjectReachChoice name={project.name} checked={selected.has(project.id)} onchange={() => toggleProject(project.id)} variant="app" />
 				{/each}
-				<label class="choice"><input type="checkbox" checked={outsideProjects} onchange={() => (outsideProjects = !outsideProjects)} /><span class="label">Outside projects</span></label>
+				<ProjectReachChoice name="Outside projects" checked={outsideProjects} onchange={() => (outsideProjects = !outsideProjects)} variant="app" />
 			</div>
 		{/if}
 		<div class="effect">

@@ -58,6 +58,23 @@ async def test_running_clear_fences_then_removes_record(tmp_path, monkeypatch, r
 
 
 @pytest.mark.asyncio
+async def test_scope_and_timed_end_clear_once_and_second_job_is_a_noop(tmp_path, monkeypatch, reset_records):
+    profile = str(tmp_path / 'profile')
+    records.arm(profile, 'https://example.com')
+    records.end(profile, 'https://example.com', counted=False)
+    records.end(profile, 'https://example.com', counted=True)
+    assert records._grants[(profile, 'example.com')] == 0
+    clear = AsyncMock()
+    monkeypatch.setattr(cleanup.browser_site_clear, 'clear', clear)
+    parent = owner(runtime(profile))
+    await cleanup.clear_running(parent, profile, 'example.com', 'scope_removed')
+    await cleanup.clear_running(parent, profile, 'example.com', 'scope_removed')
+    clear.assert_awaited_once_with('ws://test', 'https://example.com')
+    assert not records.pending(profile) and not records.fenced(profile)
+    assert outcomes(reset_records) == ['cleared']
+
+
+@pytest.mark.asyncio
 async def test_failed_clear_closes_and_keeps_journal(tmp_path, monkeypatch, reset_records):
     profile = str(tmp_path / "profile")
     records.end(profile, "https://example.com")
