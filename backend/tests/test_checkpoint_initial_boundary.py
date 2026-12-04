@@ -203,6 +203,7 @@ async def test_cc_prewrite_failure_settles_outer_fence_before_terminal(
     live = SimpleNamespace(
         checkpoint_wait_scope=CheckpointWaitScope(),
         event_lock=asyncio.Lock(),
+        resume_verdict=None,
         session=_Session(),
     )
 
