@@ -11,6 +11,7 @@ from __future__ import annotations
 import sqlite3
 from contextlib import closing
 
+from doceditor.activity_reply_rows import _person_documents
 from infra.database import initialize_schema
 from infra.database_migrations import ADDITIVE_STEPS, MIGRATIONS
 from infra.doc_comments_schema import USER_COMMENTS_BY_ARTIFACT_INDEX_SQL
@@ -18,8 +19,6 @@ from infra.migration_217_to_218_user_comment_artifact_index import migrate_217_t
 from infra.schema import SCHEMA_VERSION
 
 _INDEX = "idx_doc_comments_user_artifact"
-_QUEUE_QUERY = ("SELECT DISTINCT artifact_id FROM doc_comments INDEXED BY idx_doc_comments_user_artifact "
-                "WHERE author_kind='user' ORDER BY artifact_id")
 
 
 def _fresh() -> sqlite3.Connection:
@@ -56,6 +55,20 @@ def test_the_step_adds_the_index_a_fresh_schema_has_and_runs_twice() -> None:
 def test_the_queue_read_walks_the_index_instead_of_the_table() -> None:
     """The read is one covering walk of the person's rows: no table lookup, no re-sort."""
     with closing(_fresh()) as db:
-        steps = [row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {_QUEUE_QUERY}")]
-        assert any("USING COVERING INDEX" in step and _INDEX in step for step in steps), steps
-        assert not any("TEMP B-TREE" in step for step in steps), steps
+        db.executemany(
+            "INSERT INTO doc_comments(id,artifact_id,author,author_kind,body,created_at,updated_at) "
+            "VALUES (?,?,?,?,'text','t','t')",
+            [('c1', 'b', 'Person', 'user'), ('c2', 'a', 'Person', 'user'),
+             ('c3', 'b', 'Person', 'user'), ('c4', 'c', 'Agent', 'agent')],
+        )
+        statements: list[str] = []
+        db.set_trace_callback(statements.append)
+        try:
+            assert _person_documents(db) == ['a', 'b']
+        finally:
+            db.set_trace_callback(None)
+        assert len(statements) == 1, statements
+        steps = [row[3] for row in db.execute('EXPLAIN QUERY PLAN ' + statements[0])]
+        assert any('USING COVERING INDEX' in step and _INDEX in step for step in steps), steps
+        assert not any('SCAN doc_comments' in step and 'USING' not in step for step in steps), steps
+        assert not any('TEMP B-TREE' in step for step in steps), steps
