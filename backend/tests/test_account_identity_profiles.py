@@ -316,6 +316,65 @@ def test_interrupted_publish_does_not_recover_a_changed_staged_cache(accounts, t
     assert _slug(target) == 'Old'
 
 
+def _interrupted_publish(db, custom, tmp_path, monkeypatch):
+    """A committed publish whose rename never ran, with the real publisher restored."""
+    from connections import account_discovery_commit
+
+    context, staged, _, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', lambda *_: None)
+    _commit(db, context, staged)
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+    return context, staged, target, _cache_receipt(db, custom['id'])
+
+
+def _recovery_warnings(caplog):
+    return [record.getMessage() for record in caplog.records
+            if record.name == 'connections.account_discovery_commit']
+
+
+def test_receipt_predating_staged_recovery_recovers_nothing_and_says_nothing(accounts, tmp_path, monkeypatch, caplog):
+    from connections.account_discovery_commit import recover_cache
+
+    db, _, custom, _ = accounts
+    _, staged, target, receipt = _interrupted_publish(db, custom, tmp_path, monkeypatch)
+    pre_change = {key: value for key, value in receipt.items()
+                  if key not in ('staged_path', 'expected_identity', 'account_id')}
+    with caplog.at_level(logging.WARNING, logger='connections.account_discovery_commit'):
+        assert recover_cache(pre_change, target) is False
+    assert _recovery_warnings(caplog) == []
+    assert _slug(target) == 'Old'
+    staged.close()
+
+
+def test_recovery_inside_another_writer_is_refused_as_a_programming_error(accounts, tmp_path, monkeypatch):
+    from connections.account_discovery_commit import recover_cache
+    from infra.database import TransactionOwnershipError, write_transaction
+
+    db, _, custom, _ = accounts
+    _, staged, target, receipt = _interrupted_publish(db, custom, tmp_path, monkeypatch)
+    with pytest.raises(TransactionOwnershipError, match='outermost'):
+        with write_transaction(db, scope='outer'):
+            recover_cache(receipt, target)
+    assert _slug(target) == 'Old'
+    staged.close()
+
+
+def test_a_changed_staged_cache_makes_recovery_report_its_cause(accounts, tmp_path, monkeypatch, caplog):
+    from connections.account_discovery_commit import recover_cache
+
+    db, _, custom, _ = accounts
+    _, staged, target, receipt = _interrupted_publish(db, custom, tmp_path, monkeypatch)
+    staged.cache_stage.fresh.write_text('{"models": [{"slug": "Foreign"}]}')
+    with caplog.at_level(logging.WARNING, logger='connections.account_discovery_commit'):
+        assert recover_cache(receipt, target) is False
+    assert _recovery_warnings(caplog) == [
+        f"model cache recovery failed for account {custom['id']}: RuntimeError: model_cache_path_changed"]
+    assert _slug(target) == 'Old'
+    assert staged.cache_stage.fresh.exists(), 'the retained stage was removed by a failed recovery'
+    staged.close()
+
+
 def test_bundle_nested_in_another_writer_is_refused_and_changes_nothing(accounts, tmp_path):
     from connections.vendor_accounts import get_account
     from infra.database import TransactionOwnershipError, write_transaction
