@@ -53,7 +53,7 @@ def test_child_state_batch_matches_individual_reads_without_per_plan_queries(db,
     assert small == {row["id"]: expected[row["id"]] for row in plans[:2]}
     assert actual == expected
     assert len(all_sql) <= len(small_sql) + 4
-    monkeypatch.setattr(child_state_batch, "_PREFETCH_BATCH", 2)
+    monkeypatch.setattr(child_state_batch.hierarchy, "_ID_CHUNK", 2)
     chunked, _ = batch(plans)
     assert chunked == expected
 
