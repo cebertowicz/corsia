@@ -20,7 +20,7 @@ def prefetch_plan_states(connection, plans, memo: dict[str, PlanState]) -> None:
     pairs = [
         (row, plan)
         for plan_id, plan in pending.items()
-        for row in projections._incomplete_leaves(open_tree.leaves(trees[plan_id]))
+        for row in node_states.incomplete_leaves(open_tree.leaves(trees[plan_id]))
     ]
     projected: dict[str, dict] = {}
     for start in range(0, len(pairs), hierarchy._ID_CHUNK):
