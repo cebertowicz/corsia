@@ -1,7 +1,7 @@
 """A batch path resolve visits each directory once and answers as before.
 
 ``resolve_with_memo`` and its two callers (``is_under_shared_roots`` with
-``parents=...`` and the sandbox's per-request ``_resolved_path``) must give
+``memo=...`` and the sandbox's per-request ``_resolved_path``) must give
 exactly what the plain per-path ``Path.resolve`` gives, for every shape of path
 a registry row or a sandbox check can hold.
 """
@@ -69,10 +69,10 @@ def _cases(tree: dict[str, Path]) -> list[str]:
 
 def test_batch_resolve_matches_plain_resolve(tree: dict[str, Path]) -> None:
     roots = [tree["root"] / "ws" / "shared"]
-    parents: dict = {}
+    memo: dict = {}
     for path in _cases(tree):
-        assert resolve_with_memo(path, parents) == Path(path).expanduser().resolve(strict=False), path
-        assert is_under_shared_roots(path, roots, parents=parents) == is_under_shared_roots(path, roots), path
+        assert resolve_with_memo(path, memo) == Path(path).expanduser().resolve(strict=False), path
+        assert is_under_shared_roots(path, roots, memo=memo) == is_under_shared_roots(path, roots), path
 
 
 def test_symlink_loop_leaf_behaves_as_plain_resolve(tree: dict[str, Path]) -> None:
@@ -90,11 +90,11 @@ def test_symlink_loop_leaf_behaves_as_plain_resolve(tree: dict[str, Path]) -> No
 
 def test_answers_for_symlinks_cross_the_root(tree: dict[str, Path]) -> None:
     roots = [tree["root"] / "ws" / "shared"]
-    parents: dict = {}
-    assert is_under_shared_roots(str(tree["outside"] / "in-link.md"), roots, parents=parents)
-    assert is_under_shared_roots(str(tree["root"] / "alias" / "a.md"), roots, parents=parents)
-    assert not is_under_shared_roots(str(tree["shared"] / "docs" / "out-link.md"), roots, parents=parents)
-    assert not is_under_shared_roots(str(tree["shared"] / "away" / "x.md"), roots, parents=parents)
+    memo: dict = {}
+    assert is_under_shared_roots(str(tree["outside"] / "in-link.md"), roots, memo=memo)
+    assert is_under_shared_roots(str(tree["root"] / "alias" / "a.md"), roots, memo=memo)
+    assert not is_under_shared_roots(str(tree["shared"] / "docs" / "out-link.md"), roots, memo=memo)
+    assert not is_under_shared_roots(str(tree["shared"] / "away" / "x.md"), roots, memo=memo)
 
 
 def test_sandbox_request_cache_matches_plain_resolve(tree: dict[str, Path]) -> None:

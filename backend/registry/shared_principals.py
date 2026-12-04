@@ -269,15 +269,15 @@ def shared_roots(*, workspace: Path, db) -> list[Path]:
 
 
 def is_under_shared_roots(
-    path: str | Path, roots: list[Path], *, parents: dict[Path, Path] | None = None,
+    path: str | Path, roots: list[Path], *, memo: dict[Path, Path] | None = None,
 ) -> bool:
     """Return whether ``path`` is below one of the precomputed ``roots``.
 
-    A caller checking many paths passes one ``parents`` dict for the batch, so
-    sibling files share their directory's resolve instead of each re-walking
-    every directory above it.
+    A caller checking many paths passes one ``memo`` dict for the batch (see
+    ``resolve_with_memo``), so sibling files share their directories' resolves
+    instead of each re-walking every directory above it.
     """
-    candidate = resolve_with_memo(path, parents)
+    candidate = resolve_with_memo(path, memo)
     return any(
         candidate != root and candidate.is_relative_to(root) for root in roots
     )
