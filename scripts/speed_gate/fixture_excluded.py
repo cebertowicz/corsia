@@ -57,6 +57,8 @@ EXCLUDED: dict[str, str] = {
         "connected_account_audit",
         "connected_account_reach", "connected_accounts",
         "connected_app_audit", "connected_app_reach", "connected_apps", "connection_rules",
+        "credential_generations", "credential_item_sites", "credential_scope_removals", "credential_scopes",
+        "credential_sequence", "credential_thread_removals",
         "doc_feedback_edit_items", "doc_suggestion_history", "durable_write_intents", "event_intake_records", "event_route_decisions",
         "event_rules",
         "email_screens", "held_replies", "key_store_entries", "key_write_attempts", "lesson_placement_checks",

@@ -25,9 +25,9 @@ from host_access import browser_grant_records, browser_login_fill, browser_sessi
 from host_access.browser_domain import registrable_domain
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
 import infra.saved_items as saved_items  # mypy resolves a new submodule only this way
-from infra import saved_item_fills, saved_login_results, saved_logins
-from infra.database import get_db
-from infra.key_store_values import KeyStoreError
+from infra import credential_generations, saved_item_fills, saved_login_results, saved_logins
+from infra.database import write_transaction
+from infra.key_store_values import KeyStoreError, MissingStoredValue
 from infra.saved_fill_identity import FillApprovalError
 
 log = logging.getLogger(__name__)
@@ -48,6 +48,7 @@ LINES = {
     "not_clean": _NOT + "an agent's script or browser change, or another open window, could reach this page.",
     "changed": _NOT + "the page changed while the field was being checked.",
     "no_grant": _NOT + "the person's approval ended before it could be used.",
+    "missing": saved_items.MISSING_VALUE_LINE,
     "page": _NOT + "the page didn't respond as expected. Take a snapshot to see where it is.",
     "uncertain": ('The saved item "{label}" may have been filled into the page on {site}: the page didn\'t respond '
                   "as expected. Take a snapshot to see where the page is."),
@@ -99,11 +100,11 @@ async def _fill(thread_id: str, item: saved_items.SavedItem, selector: str, runt
             found = await browser_dom_write.locate_target(command, cdp, selector)
             if found is None:
                 return _line("no_field", item, "")
-            site = await asyncio.to_thread(saved_item_fills.granted_site, thread_id, item.name)
+            origin = (await page.field_frame(found.cdp, found.frame_id))[1]
+            if origin is None:
+                return _line("http_frame", item, "")
+            site = await asyncio.to_thread(saved_item_fills.granted_site, thread_id, item.name, site=origin)
             if site is None:
-                origin = (await page.field_frame(found.cdp, found.frame_id))[1]
-                if origin is None:
-                    return _line("http_frame", item, "")
                 return await asyncio.to_thread(_ask, thread_id, item, origin, requested_seconds)
             domain = registrable_domain(urlsplit(site).hostname or "")
             if not await browser_login_fill.clean_page(thread_id, session, loader, domain, browser, endpoint):
@@ -137,7 +138,10 @@ def _ask(thread_id: str, item: saved_items.SavedItem, site: str, requested_secon
 
 async def _put(cdp: Any, field: page.ItemField, thread_id: str, name: str, site: str, deadline: float) -> str:
     """'no_grant' when nothing was read, so nothing was filled; else fill_item's status, or 'uncertain'."""
-    text = await asyncio.to_thread(_saved_value, thread_id, name, site)
+    try:
+        text = await asyncio.to_thread(_saved_value, thread_id, name, site)
+    except browser_login_fill.MissingValue:
+        return "missing"
     if text is None:
         return "no_grant"
     try:
@@ -152,15 +156,23 @@ async def _put(cdp: Any, field: page.ItemField, thread_id: str, name: str, site:
 
 def _saved_value(thread_id: str, name: str, site: str) -> str | None:
     """The item's value, only while this thread's live grant is for exactly this site, checked immediately before."""
-    db = get_db()
     try:
-        if saved_item_fills.granted_site(thread_id, name) != site:
-            return None
-        return saved_items.item_value_for_fill(name, db=db)
-    except ValueError:
+        with write_transaction(None, scope='saved_item_fill_read') as db:
+            if saved_item_fills.granted_site(thread_id, name, site=site, db=db) != site:
+                return None
+            before = credential_generations.read_snapshot(db, 'item', name, thread_id)
+        try:
+            value = saved_items.item_value_for_fill(name)
+        finally:
+            with write_transaction(None, scope='saved_item_fill_read') as db:
+                if (saved_item_fills.granted_site(thread_id, name, site=site, db=db) != site or
+                        credential_generations.read_snapshot(db, 'item', name, thread_id) != before):
+                    raise browser_login_fill.GrantEnded
+        return value
+    except MissingStoredValue:
+        raise browser_login_fill.MissingValue from None
+    except (browser_login_fill.GrantEnded, ValueError):
         return None
-    finally:
-        db.close()
 
 
 async def _record(thread_id: str, name: str, site: str, result: str) -> None:

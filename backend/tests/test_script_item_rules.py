@@ -53,6 +53,8 @@ def pending(world, tmp_path, monkeypatch):  # noqa: F811 - the imported fixture
             "tree_sha256": script_tree.tree_sha256(script_tree.read_tree(path))}
     db = get_db()
     try:
+        db.execute("INSERT INTO projects (id,name,status,created_at,updated_at) VALUES (?,?,?,?,?)",
+                   ("project-a", "Project A", "active", "t", "t"))
         schedule = script_schedules.create_script(
             OWNER, "project-a", script_path=path, script_sha256=script_schedules.file_sha256(path),
             cadence_seconds=None, series=[], timeout_seconds=30, now="2026-01-01T00:00:00+00:00", db=db,
@@ -90,6 +92,13 @@ def test_script_chat_matches_its_trigger_writer(pending, title):
     loaded = _loaded(pending)
     assert loaded["script_chat"] == (title or None)
     assert loaded["script_chat"] == (loaded["rules"][0]["written_by"] or None)
+
+
+def test_missing_project_refuses_saved_item_scope(world):
+    from automation.script_items import require_scope
+
+    with pytest.raises(ValueError, match="isn't available"):
+        require_scope(OWNER, 'item', NAME, 'Billing key')
 
 
 def test_a_rule_on_a_pending_script_is_accepted_and_starts_no_run(pending):

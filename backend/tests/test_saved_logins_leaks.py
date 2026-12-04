@@ -46,6 +46,14 @@ READER_ALLOWLIST = frozenset({
     "tests/test_saved_logins_leaks.py",
     "tests/test_saved_logins_keys_routes.py",
     "tests/test_saved_login_fills_leaks.py",
+    # Counts private reads while checking credential scope enforcement.
+    "tests/test_credential_scope.py",
+    # Pauses the private read to prove ordering under scope narrowing.
+    "tests/test_credential_scope_reads.py",
+    # Spies on the item reader to prove scope refusal and reads outside write transactions.
+    "tests/test_script_item_given.py",
+    # Spies on the item reader to prove scope refusal and reads outside write transactions.
+    "tests/test_script_item_proxy.py",
 })
 READERS = ("password_for_fill", "blanking_values", "item_value_for_fill", "item_blanking_values")
 

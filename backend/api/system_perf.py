@@ -21,7 +21,7 @@ def route_timing(
     user: dict = Depends(require_user),
 ):
     """Return historical aggregate route timing without request content."""
-    from infra.analytics_db import connection
+    from infra.analytics_db import cursor_connection as connection
     from infra.request_timing import query_route_timing
 
     with connection() as db:
@@ -29,7 +29,10 @@ def route_timing(
         try:
             rows = query_route_timing(cur, days)
         finally:
-            cur.close()
+            try:
+                cur.close()
+            finally:
+                del cur
     return {"rows": [list(row) for row in rows]}
 
 
@@ -76,7 +79,7 @@ def client_timing(
     user: dict = Depends(require_user),
 ):
     """Return browser-side timing aggregates: rows of day, engine, method, route, measure, count, sum, max, buckets."""
-    from infra.analytics_db import connection
+    from infra.analytics_db import cursor_connection as connection
     from infra.client_request_timing import query_client_timing
 
     with connection() as db:
@@ -84,5 +87,8 @@ def client_timing(
         try:
             rows = query_client_timing(cur, days)
         finally:
-            cur.close()
+            try:
+                cur.close()
+            finally:
+                del cur
     return {"rows": [[str(row[0]), *row[1:]] for row in rows]}

@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 import infra.saved_login_fills as fills
+import infra.saved_login_scope as fill_scope
 from auth_fixtures import OWNER_USER as PERSON
 from host_access import browser_cdp, browser_control, browser_login_capture as capture, browser_login_page as page
 from host_access import browser_login_fill as login_fill
@@ -372,7 +373,7 @@ async def test_a_wrong_saved_password_sent_with_enter_marks_the_login_out_of_dat
     assert status == "rejected"
     assert posts == [{"user": [ACCOUNT], "pw": [WRONG]}]
     assert saved_logins.get_login(login.id).status == saved_logins.STATUS_OUT_OF_DATE
-    assert not fills.may_fill(THREAD, login.id)
+    assert not fill_scope.may_fill(THREAD, login.id)
     assert owner.steps and "marked out of date" in result
     assert WRONG not in caplog.text and WRONG not in result
 

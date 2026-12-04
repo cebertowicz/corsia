@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import app_startup_init
 from contextlib import asynccontextmanager
 
@@ -96,6 +97,8 @@ async def lifespan(app: FastAPI):
     """Start and stop backend runtime services for the FastAPI app."""
     from loguru import logger
 
+    if hasattr(sys, "_is_gil_enabled"):
+        logger.info("backend startup: GIL enabled={}", sys._is_gil_enabled())
     await _begin_startup(app, logger)
     startup_tasks: list[asyncio.Task | None] = [None, None, None, None, None, None]
     body_cancel: asyncio.CancelledError | None = None
