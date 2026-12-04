@@ -117,6 +117,8 @@ def test_archived_worker_orphan_without_git_keeps_existing_removal(repo, monkeyp
     _age_tree(wt, 8 * DAY)
     report = _run(repo)
     assert not wt.exists() and report.orphan_removed == 1
+    assert not (repo.parent / f"{repo.name}-salvage").exists()
+    assert _git(repo, "for-each-ref", "refs/corsia-salvage/").strip() == ""
 
 
 def test_warning_includes_counts_and_elapsed(monkeypatch, isolated):
