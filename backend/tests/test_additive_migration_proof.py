@@ -86,6 +86,15 @@ _PINNED_BODIES = {
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='artifact_identities'").fetchone():
             conn.execute(EXTERNAL_ID_INDEX_SQL.strip().rstrip(';'))
     ''',
+    216: '''
+    def step(conn):
+        conn.execute(CREDENTIAL_SCOPES_SQL)
+        conn.execute(CREDENTIAL_ITEM_SITES_SQL)
+        conn.execute(CREDENTIAL_SEQUENCE_SQL)
+        conn.execute(CREDENTIAL_GENERATIONS_SQL)
+        conn.execute(CREDENTIAL_REMOVALS_SQL)
+        conn.execute(CREDENTIAL_THREAD_REMOVALS_SQL)
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is

@@ -41,7 +41,7 @@
 		<span class="t"></span>
 	{/if}
 	{#if hint && !error}
-		<span class="hint">{hint}</span>
+		<span class="hint" id={labelFor ? `${labelFor}-hint` : undefined}>{hint}</span>
 	{/if}
 	{#if error}
 		<span class="err error-text">{error}</span>

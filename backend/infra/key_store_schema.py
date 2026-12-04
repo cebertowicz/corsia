@@ -24,6 +24,40 @@ is the value of the key store entry ``saved-login-<id>`` (``infra.saved_logins``
 from __future__ import annotations
 
 KEY_STORE_SCHEMA_SQL = """
+    CREATE TABLE IF NOT EXISTS credential_scopes (
+        kind TEXT NOT NULL CHECK (kind IN ('login', 'item')),
+        credential_id TEXT NOT NULL,
+        selection TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        PRIMARY KEY (kind, credential_id)
+    );
+    CREATE TABLE IF NOT EXISTS credential_item_sites (
+        credential_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        site TEXT NOT NULL,
+        PRIMARY KEY (credential_id, agent_id, site)
+    );
+    CREATE TABLE IF NOT EXISTS credential_sequence (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        value INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS credential_generations (
+        kind TEXT NOT NULL CHECK (kind IN ('login', 'item')),
+        credential_id TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        PRIMARY KEY (kind, credential_id)
+    );
+    CREATE TABLE IF NOT EXISTS credential_scope_removals (
+        kind TEXT NOT NULL CHECK (kind IN ('login', 'item')),
+        credential_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        PRIMARY KEY (kind, credential_id, agent_id)
+    );
+    CREATE TABLE IF NOT EXISTS credential_thread_removals (
+        thread_id TEXT PRIMARY KEY,
+        revision INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS key_store_entries (
         name TEXT PRIMARY KEY,
         label TEXT,

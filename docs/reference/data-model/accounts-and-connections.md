@@ -209,6 +209,78 @@ Source: `backend/infra/connection_schema.py`.
 
 Indexes: `idx_connections_status` (type, status), `sqlite_autoindex_connections_1` (id, unique), `sqlite_autoindex_connections_2` (provider, unique).
 
+### `credential_generations`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `kind` | TEXT | Yes | Yes | — | — |
+| `credential_id` | TEXT | Yes | Yes | — | — |
+| `generation` | INTEGER | No | Yes | — | — |
+
+Indexes: `sqlite_autoindex_credential_generations_1` (kind, credential_id, unique).
+
+### `credential_item_sites`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `credential_id` | TEXT | Yes | Yes | — | — |
+| `agent_id` | TEXT | Yes | Yes | — | — |
+| `site` | TEXT | Yes | Yes | — | — |
+
+Indexes: `sqlite_autoindex_credential_item_sites_1` (credential_id, agent_id, site, unique).
+
+### `credential_scope_removals`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `kind` | TEXT | Yes | Yes | — | — |
+| `credential_id` | TEXT | Yes | Yes | — | — |
+| `agent_id` | TEXT | Yes | Yes | — | — |
+| `revision` | INTEGER | No | Yes | — | — |
+
+Indexes: `sqlite_autoindex_credential_scope_removals_1` (kind, credential_id, agent_id, unique).
+
+### `credential_scopes`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `kind` | TEXT | Yes | Yes | — | — |
+| `credential_id` | TEXT | Yes | Yes | — | — |
+| `selection` | TEXT | No | Yes | — | — |
+| `revision` | INTEGER | No | Yes | — | — |
+
+Indexes: `sqlite_autoindex_credential_scopes_1` (kind, credential_id, unique).
+
+### `credential_sequence`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `id` | INTEGER | Yes | No | — | — |
+| `value` | INTEGER | No | Yes | — | — |
+
+Indexes: None.
+
+### `credential_thread_removals`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `thread_id` | TEXT | Yes | No | — | — |
+| `revision` | INTEGER | No | Yes | — | — |
+
+Indexes: `sqlite_autoindex_credential_thread_removals_1` (thread_id, unique).
+
 ### `email_screens`
 
 Source: `backend/infra/email_screens_schema.py`.
