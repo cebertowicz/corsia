@@ -992,7 +992,7 @@ def test_removals_run_in_idle_order(repo, monkeypatch):
     monkeypatch.setattr(worktree_reaper, "remove_worktree", recording)
     keep = _add(repo, "keepable")
     (keep / "notes").write_text("keep")
-    _age_all(repo, keep, 9 * DAY)  # the oldest candidate, and the expensive one
+    _age_all(repo, keep, 9 * DAY)  # the oldest candidate
     cheap = _add(repo, "cheaper")
     _age(repo, cheap, 8 * DAY)
 
@@ -1379,8 +1379,6 @@ async def test_nightly_pass_failure_still_emits_the_metric(run_db, monkeypatch, 
 def test_dirty_removal_creates_no_copy_or_pin(repo, monkeypatch, isolated):
     monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
     _exclude(repo, ".qa/\nnode_modules/\nresults_cache/\n")
-    _git(repo, "config", "diff.external", "false")
-    _git(repo, "config", "color.ui", "always")
     wt = _add(repo, "salvage")
     (wt / "README").write_text("edited\n")
     (wt / "scratch").mkdir()
