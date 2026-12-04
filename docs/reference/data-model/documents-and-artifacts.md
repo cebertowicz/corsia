@@ -295,7 +295,7 @@ Source: `backend/infra/doc_comments_schema.py`.
 | `closed_by_agreement` | INTEGER | No | Yes | 0 | — |
 | `snapshot_id` | INTEGER | No | No | — | doc_comment_snapshots.id |
 
-Indexes: `idx_doc_comments_artifact` (artifact_id, created_at), `idx_doc_comments_decision_event` (decision_event_id), `idx_doc_comments_parent` (parent_id), `idx_doc_comments_region_number` (artifact_id, expression, region_number, partial unique), `idx_doc_comments_snapshot` (snapshot_id), `idx_doc_comments_user_created` (created_at, id), `sqlite_autoindex_doc_comments_1` (id, unique).
+Indexes: `idx_doc_comments_artifact` (artifact_id, created_at), `idx_doc_comments_decision_event` (decision_event_id), `idx_doc_comments_parent` (parent_id), `idx_doc_comments_region_number` (artifact_id, expression, region_number, partial unique), `idx_doc_comments_snapshot` (snapshot_id), `idx_doc_comments_user_artifact` (artifact_id), `idx_doc_comments_user_created` (created_at, id), `sqlite_autoindex_doc_comments_1` (id, unique).
 
 ### `doc_feedback_batch_items`
 

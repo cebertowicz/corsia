@@ -13,6 +13,16 @@ USER_COMMENTS_BY_TIME_INDEX_SQL = """
         ON doc_comments(created_at, id) WHERE author_kind='user';
 """
 
+#: The documents the person has commented on, in document order: the Activity queue reads
+#: that set on every poll (``doceditor.activity_reply_rows._person_documents``). Keyed on
+#: ``artifact_id`` so the read is one narrow covering walk of the person's own rows instead
+#: of a lookup of every one of those comments in the table plus a re-sort. Its own constant
+#: so step 217 creates it from this one definition.
+USER_COMMENTS_BY_ARTIFACT_INDEX_SQL = """
+    CREATE INDEX IF NOT EXISTS idx_doc_comments_user_artifact
+        ON doc_comments(artifact_id) WHERE author_kind='user';
+"""
+
 #: Replies by their thread: deciding a suggestion and routing a reply read a thread's
 #: replies on the request path. Its own constant so step 180 creates it from this one definition.
 REPLIES_BY_PARENT_INDEX_SQL = """
@@ -100,7 +110,7 @@ DOC_COMMENTS_SCHEMA_SQL = """
     CREATE INDEX IF NOT EXISTS idx_doc_comments_decision_event
         ON doc_comments(decision_event_id)
         WHERE decision_event_id IS NOT NULL;
-""" + f"    {REGION_NUMBER_INDEX_SQL};\n" + USER_COMMENTS_BY_TIME_INDEX_SQL + REPLIES_BY_PARENT_INDEX_SQL + ANCHORS_BY_SNAPSHOT_INDEX_SQL
+""" + f"    {REGION_NUMBER_INDEX_SQL};\n" + USER_COMMENTS_BY_TIME_INDEX_SQL + USER_COMMENTS_BY_ARTIFACT_INDEX_SQL + REPLIES_BY_PARENT_INDEX_SQL + ANCHORS_BY_SNAPSHOT_INDEX_SQL
 
 # Feedback batches reference doc_comments, so they follow it.
 # Tag and recipient state also follow their referenced comments.
