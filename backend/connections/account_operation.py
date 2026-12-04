@@ -36,6 +36,33 @@ def admit_operation(provider, model, request, *, actor_thread_id=None):
         db.close()
 
 
+def require_model_ready(model, request, *, actor_thread_id=None):
+    """Refuse an admitted account the one per-account decision calls unusable for ``model``.
+
+    This is the decision the picker, a turn and the reviewer use (``account_model_status``:
+    lifecycle, project policy, discovered models, then usage). It only refuses: it never
+    picks another account, retries or waits.
+    """
+    identity = request.vendor_account_id
+    if identity is None:
+        return
+    from connections.account_policy import AccountAdmissionError, thread_project_scopes
+    from connections.vendor_accounts import get_account
+    from llm.account_catalog import account_model_status
+
+    db = get_db()
+    try:
+        projects = thread_project_scopes(request.thread_id, actor_thread_id, db=db)
+        # The caller's target already carries the model's catalog availability; this adds only the account's.
+        decision = account_model_status(get_account(identity, db=db),
+                                        {'litellm_model': model, 'status': 'ready', 'status_reason': None},
+                                        project_ids=projects, db=db)
+    finally:
+        db.close()
+    if decision['status'] != 'ready':
+        raise AccountAdmissionError(decision['status_reason'] or 'model_unavailable')
+
+
 def require_operation(provider, model, request, *, actor_thread_id=None, db=None):
     return require_launch(provider, thread_id=request.thread_id, model=model,
         actor_thread_id=actor_thread_id, account_id=request.vendor_account_id, frozen=True,
