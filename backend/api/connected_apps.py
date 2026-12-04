@@ -235,7 +235,7 @@ async def update_server(app_id: str, body: dict[str, Any], user: dict = Depends(
     revision = _expected_revision(body)
     human = is_person_session(user)
     if not human and "reach" in body:
-        raise _refusal("Agents cannot change where an app works; ask the person in Connected apps.", 403)
+        raise _refusal("Agents cannot change an app's access; ask the person in Connected apps.", 403)
 
     def update() -> dict[str, object]:
         if human:
@@ -264,7 +264,7 @@ async def update_server(app_id: str, body: dict[str, Any], user: dict = Depends(
 async def update_server_reach(app_id: str, body: dict[str, Any], user: dict = Depends(require_user)) -> dict[str, object]:
     """A person changes reach through the core's revision-checked transaction."""
     if not is_person_session(user):
-        raise _refusal("Only the signed-in person can change where an app works; open Connected apps.", 403)
+        raise _refusal("Only the signed-in person can change an app's access; open Connected apps.", 403)
     if set(body) != {"reach", "expected_revision"}:
         raise _refusal("reach changes need reach and expected_revision")
     try:
@@ -287,7 +287,7 @@ _DECIDE_ONLY = "Only the signed-in person can approve or decline an app; open Co
 async def approve_server(
     app_id: str, body: dict[str, Any] | None = Body(None), user: dict = Depends(require_user),
 ) -> dict[str, object]:
-    """Approve a proposal, optionally choosing access in the same revision-checked write."""
+    """Approve a proposal, optionally setting access in the same revision-checked write."""
     person_only(user, "approve", app_id, copy=_DECIDE_ONLY, db=_db())
     body = body or {}
     if not set(body) <= {"reach", "expected_revision"}:

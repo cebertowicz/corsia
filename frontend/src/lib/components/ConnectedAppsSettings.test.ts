@@ -860,7 +860,7 @@ describe('WhereItWorks', () => {
 		const messages = { ...googleAccount, id: 'messages-row', provider: 'messages' as const, provider_display_name: 'Messages', address: 'This computer', capabilities: ['messages' as const], kind: 'account' as const };
 		component = mount(WhereItWorks, { target: host, props: { app: messages, onClose: vi.fn(), onSaved: vi.fn() } });
 		await settle();
-		expect(document.body.textContent).toContain('Where Messages — This computer works');
+		expect(document.body.textContent).toContain('Access for Messages — This computer');
 		expect(document.body.textContent).not.toContain('Google');
 	});
 

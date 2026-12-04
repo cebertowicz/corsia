@@ -127,7 +127,7 @@ test.describe('Google account rows capture', () => {
 			await capture(page, testInfo, `02-open-actions-${width}-${theme}`);
 
 			await page.getByRole('button', { name: 'Access…' }).click();
-			const whereSheet = page.locator('.modal').filter({ hasText: 'Where Google — sam.work@example.com works' });
+			const whereSheet = page.locator('.modal').filter({ hasText: 'Access for Google — sam.work@example.com' });
 			await expect(whereSheet).toBeVisible();
 			await capture(page, testInfo, `04-where-it-works-${width}-${theme}`);
 			await whereSheet.getByRole('button', { name: 'Cancel' }).click();
