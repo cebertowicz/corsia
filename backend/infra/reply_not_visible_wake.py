@@ -32,9 +32,11 @@ from infra.chat_comment_answers import (
     SHOWN_ANSWERS_FROM, VISIBLE_CONTENT, VISIBLE_CONTENT_JOIN, focus_mode_on, has_comment_cid,
     parse_answers, place_flipped_answers,
 )
+from infra.reply_not_visible_text import (
+    NO_REPLY, comment_nudge_text, first_run_nudge_text, nudge_text,
+)
 
 EVENT = "turn.reply_not_visible"
-NO_REPLY = "NO_REPLY"
 
 #: Newest FIFO inputs searched for the person's message, as ``post_update_reminder``
 #: does: every Turn end reads this window through the input-order index, never the
@@ -51,56 +53,6 @@ _HIDDEN_TEXT = (
     "role='assistant' AND TRIM(COALESCE(content,''))<>'' "
     "AND COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.for_user') END,0)=0"
 )
-
-
-#: Longest quote of the hidden words a nudge carries. The agent wrote those words and
-#: only needs to recognise them; a long reply quoted whole doubles it in the wake.
-_QUOTE_LIMIT = 200
-
-
-def _seen(hidden: str | None) -> str:
-    """The quote sentence: the words whole when short, else their opening, cut at a word."""
-    if not hidden:
-        return ""
-    if len(hidden) <= _QUOTE_LIMIT:
-        return f' Your last words, which they did not see: "{hidden}"'
-    flat = " ".join(hidden.split())
-    if len(flat) <= _QUOTE_LIMIT:
-        return f' Your last words, which they did not see: "{flat}"'
-    head = flat[:_QUOTE_LIMIT + 1]
-    cut = head.rsplit(" ", 1)[0] if " " in head else flat[:_QUOTE_LIMIT]
-    return f' Your last words, which they did not see, began: "{cut}…"'
-
-
-def nudge_text(hhmm: str, hidden: str | None) -> str:
-    """The approved #1904 wording; the quote sentence only when there are hidden words."""
-    return (
-        f"No reply is visible to the user after their {hhmm} message.{_seen(hidden)} If you intended to "
-        "send a visible response, please use post_update now. If no reply to their last "
-        "message was necessary or expected, DO NOT SEND AN UPDATE. "
-        f"Instead, answer with exactly {NO_REPLY} and nothing else."
-    )
-
-
-def comment_nudge_text(cids: list[str]) -> str:
-    """The wake for comments whose tagged answer is not in their thread; the person did get an update."""
-    first = f"[{cids[0]}]"
-    if len(cids) == 1:
-        return (f"Your answer to the comment {first} is not in its thread. Send it with "
-                f"post_update, starting with {first} and then your answer.")
-    more = ", and so on" if len(cids) > 2 else ""
-    return (f"Your answers to the comments {' '.join(f'[{c}]' for c in cids)} are not in their "
-            f"threads. Send them with post_update, each starting with its own tag ({first} first, "
-            f"then a blank line and [{cids[1]}]{more}).")
-
-
-def _first_run_nudge_text(hidden: str | None) -> str:
-    return (
-        "No reply is visible to the user after setup started." + _seen(hidden) +
-        " If you intended to send a visible response, please use post_update now. "
-        "If no reply was necessary or expected, DO NOT SEND AN UPDATE. "
-        f"Instead, answer with exactly {NO_REPLY} and nothing else."
-    )
 
 
 def _clock(created_at: str) -> str:
@@ -320,7 +272,7 @@ def _queue_nudge(db: sqlite3.Connection, thread_id: str, person: sqlite3.Row) ->
     words = (_unseen(db, thread_id, hidden) or None) if hidden is not None else None
     owed = _unanswered_cids(db, thread_id, person) if _sent_after(db, thread_id, person["seq"]) else []
     text = (
-        _first_run_nudge_text(words) if person["id"] == first_run_message_id(thread_id)
+        first_run_nudge_text(words) if person["id"] == first_run_message_id(thread_id)
         else comment_nudge_text(owed) if owed
         else nudge_text(_clock(str(person["created_at"])), words)
     )

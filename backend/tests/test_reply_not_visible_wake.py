@@ -15,7 +15,8 @@ import pytest
 
 from automation.plan_liveness_terminal import on_thread_turn_complete
 from automation.turn_end_effects import record_turn_end
-from infra.reply_not_visible_wake import EVENT, comment_nudge_text, nudge_text
+from infra.reply_not_visible_text import comment_nudge_text, nudge_text
+from infra.reply_not_visible_wake import EVENT
 
 pytestmark = pytest.mark.focus_nudge
 
@@ -116,7 +117,8 @@ def test_the_text_is_the_approved_wording() -> None:
 
 
 def test_a_long_hidden_reply_is_quoted_by_its_opening_only() -> None:
-    from infra.reply_not_visible_wake import _QUOTE_LIMIT, _first_run_nudge_text
+    from infra.reply_not_visible_text import QUOTE_LIMIT as _QUOTE_LIMIT
+    from infra.reply_not_visible_text import first_run_nudge_text as _first_run_nudge_text
 
     reply = "Here is the plan.\n\n" + " ".join(f"step{n} done" for n in range(400))
     expected = ' Your last words, which they did not see, began: "Here is the plan. step0 done'
