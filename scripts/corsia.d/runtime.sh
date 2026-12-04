@@ -1111,37 +1111,7 @@ prepare_redeploy_locked() {
     echo "  Pull + dependency check + build OK"
 }
 
-# Run one release operation under the checkout's existing Update mutex.
-run_with_update_mutex() {
-    local checkout="$1" refusal="$2" owner="$3" git_dir result
-    if ! git -C "$checkout" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
-        fail "$refusal: $checkout is not a git checkout"
-        return 1
-    fi
-    git_dir="$(git -C "$checkout" rev-parse --absolute-git-dir 2>/dev/null || true)"
-    if [ -z "$git_dir" ] || [ ! -d "$git_dir" ]; then
-        fail "$refusal: could not resolve the serving checkout Git directory"
-        return 1
-    fi
-
-    exec 8> "$git_dir/corsia-update.lock" || {
-        fail "$refusal: could not open the Update mutex"
-        return 1
-    }
-    if ! acquire_fd_mutex 8; then
-        exec 8>&-
-        fail "$refusal: another Update is already preparing this checkout"
-        return 1
-    fi
-    if "$owner" "$checkout" "$git_dir"; then
-        result=0
-    else
-        result=$?
-    fi
-    exec 8>&-
-    return "$result"
-}
-
+# The checkout Update mutex wrapper is shared with the installer.
 # Serialize pull/build preparation. A completed frontend build also carries a
 # durable `.prepared` marker until restart_prepared activates or discards it.
 prepare_redeploy() {

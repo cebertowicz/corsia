@@ -13,6 +13,7 @@ import uuid
 import pytest
 
 import infra.saved_login_fills as fills
+import infra.saved_login_scope as fill_scope
 from auth_fixtures import OWNER_USER as PERSON
 import infra.saved_items as saved_items  # mypy resolves a new submodule only this way
 from infra import key_store, key_store_values, saved_item_fills, saved_login_results, saved_logins
@@ -82,6 +83,19 @@ def test_items_are_the_entries_a_person_can_set_and_never_carry_a_value(world, c
     _never_shown(world, caplog, list(items.values()))
 
 
+def test_never_set_item_keeps_generic_error(world):
+    with pytest.raises(key_store_values.KeyStoreError) as error:
+        saved_items.item_value_for_fill('github-webhook')
+    assert type(error.value) is key_store_values.KeyStoreError
+
+
+def test_login_entry_is_not_an_item_value(world):
+    login = saved_logins.save_login(site=SITE, username='me', password=uuid.uuid4().hex, saved_by=PERSON)
+    with pytest.raises(key_store_values.KeyStoreError) as error:
+        saved_items.item_value_for_fill(saved_logins.entry_name(login))
+    assert type(error.value) is key_store_values.KeyStoreError
+
+
 def test_an_item_value_joins_the_blanking_set(world):
     assert world["sentinel"] in saved_logins.blanking_values()
     assert world["sentinel"] in saved_items.item_blanking_values()
@@ -93,15 +107,18 @@ def test_a_request_carries_the_field_site_and_the_item_label_never_a_value(world
     assert row["site"] == SITE and row["item_label"] == "Member number" and row["username"] == ""
     assert row["kind"] == "fill" and row["fill_kind"] == "item"
     assert row["requested_duration_seconds"] == 900 and row["agent"] == "Bookkeeper"
-    again = saved_item_fills.request_item_fill(THREAD, "member-number", "https://elsewhere.example")
-    assert again["id"] == row["id"] and again["site"] == SITE  # one per thread and item, as it is
-    assert saved_item_fills.granted_site(THREAD, "member-number") is None
+    again = saved_item_fills.request_item_fill(THREAD, "member-number", SITE + "/")
+    elsewhere = saved_item_fills.request_item_fill(THREAD, "member-number", "https://elsewhere.example")
+    assert again["id"] == row["id"] and again["site"] == SITE
+    assert elsewhere["id"] != row["id"] and elsewhere["site"] == "https://elsewhere.example"
+    assert saved_item_fills.granted_site(THREAD, "member-number", site=SITE) is None
     granted = _approve(row)
     assert granted["state"] == "active"
-    assert saved_item_fills.granted_site(THREAD, "member-number") == SITE
-    assert saved_item_fills.granted_site(OTHER_THREAD, "member-number") is None
-    assert saved_item_fills.granted_site(THREAD, "web-search") is None
-    _never_shown(world, caplog, row, granted, fills.listed(PERSON))
+    assert saved_item_fills.granted_site(THREAD, "member-number", site=SITE) == SITE
+    assert saved_item_fills.granted_site(THREAD, "member-number", site="https://elsewhere.example") is None
+    assert saved_item_fills.granted_site(OTHER_THREAD, "member-number", site=SITE) is None
+    assert saved_item_fills.granted_site(THREAD, "web-search", site=SITE) is None
+    _never_shown(world, caplog, row, elsewhere, granted, fills.listed(PERSON))
 
 
 def test_an_item_request_is_refused_off_https_unset_or_for_ever(world):
@@ -121,7 +138,8 @@ def test_only_the_person_makes_an_item_grant_standing(world):
     standing = fills.approve_fill(row["id"], user_id=PERSON, revision=row["revision"],
                                   application_hash=row["application_hash"], until_revoked=True)
     assert standing["standing"] is True
-    assert saved_item_fills.granted_site(THREAD, "member-number") == SITE
+    assert saved_item_fills.granted_site(THREAD, "member-number", site=SITE) == SITE
+    assert saved_item_fills.granted_site(THREAD, "member-number", site="https://elsewhere.example") is None
 
 
 def test_an_item_decision_logs_as_an_item(world):
@@ -155,7 +173,7 @@ def test_clearing_or_removing_the_entry_ends_its_grant(world, end):
 
 def test_a_grant_never_outlives_its_value_even_unannounced(world, monkeypatch):
     _approve(saved_item_fills.request_item_fill(THREAD, "member-number", SITE))
-    monkeypatch.setattr(key_store, "_end_fills", lambda _name: None)
+    monkeypatch.setattr(saved_item_fills, "stage_end_for_item", lambda _conn, _name: None)
     key_store.clear_value("member-number")
     assert saved_item_fills.granted_site(THREAD, "member-number") is None
     assert fills._approvals == {}
@@ -166,9 +184,9 @@ def test_ending_an_item_leaves_a_login_grant_alone(world):
     _approve(fills.request_fill(THREAD, login))
     _approve(saved_item_fills.request_item_fill(THREAD, "member-number", SITE))
     key_store.clear_value("member-number")
-    assert fills.may_fill(THREAD, login) is True
+    assert fill_scope.may_fill(THREAD, login) is True
     fills.end_for_login(login, deleted=True)
-    assert fills.may_fill(THREAD, login) is False
+    assert fill_scope.may_fill(THREAD, login) is False
 
 
 def test_an_item_fill_writes_one_audit_row_with_its_name_and_never_its_value(world):

@@ -10,6 +10,7 @@ import { connectionError } from '$lib/stores/connection';
 import { KEYS_SIGNED_OUT } from '$lib/stores/keys';
 import { providerCardRequest, requestConnectedAppKey, resetSettingsNavigation, settingsNavigation } from '$lib/stores/settingsNavigation';
 import { disconnect } from '$lib/ws/connection';
+import type { CredentialChoices } from '$lib/api/credentialScope';
 
 const VALUE = 'BSAmarkup-test-value-0123';
 const PASSWORD = 'typed-in-the-form';
@@ -35,6 +36,7 @@ let connectedAppsAnswers: ({ servers: unknown[] } | Error)[];
 let savedLogins: Record<string, unknown>[];
 /** The status the logins list answers with; anything but 200 is a load failure. */
 let loginsStatus: number;
+let scopeChoices: CredentialChoices;
 
 function json(status: number, body: unknown) {
 	return { ok: status < 400, status, json: async () => body } as Response;
@@ -54,7 +56,9 @@ beforeEach(() => {
 	connectedAppsAnswers = [];
 	savedLogins = [];
 	loginsStatus = 200;
+	scopeChoices = { logins: {}, items: {}, app_keys: {}, app_projects: [], project_names: {}, agent_names: {} };
 	fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+		if (url === '/api/credential-scope/choices' && (!init?.method || init.method === 'GET')) return json(200, scopeChoices);
 		if (url === '/api/saved-logins' && (!init?.method || init.method === 'GET')) {
 			return loginsStatus === 200 ? json(200, { logins: savedLogins }) : json(loginsStatus, {});
 		}
@@ -120,6 +124,45 @@ async function submit(card: string) {
 }
 
 describe('Settings › Credentials', () => {
+	it('spaces the status separator for saved items and connected app keys', async () => {
+		entries = [
+			{ ...maps, name: 'item', label: 'Item', description: '', added_by: null, is_set: true },
+			{ ...maps, name: 'app-key', label: 'App key', description: 'Used by this connected app.', added_by: null, is_set: true },
+		];
+		scopeChoices.items.item = { selection: null, revision: 0 };
+		scopeChoices.app_keys['app-key'] = { id: 'app', name: 'App', state: 'working', revision: 1,
+			reach: { mode: 'selected', project_ids: ['finance'], outside_projects: false } };
+		scopeChoices.project_names.finance = 'Finance';
+		await mountKeys('item');
+		await vi.waitFor(() => {
+			expect(host.querySelector('[data-key-entry="item"] .sub')?.textContent).toBe('Set · Not chosen');
+			expect(host.querySelector('[data-key-entry="app-key"] .sub')?.textContent).toBe('Set · Used by this connected app · Finance');
+		});
+	});
+
+	it('names unknown app reach without revealing project IDs', async () => {
+		entries = [{ ...maps, name: 'app-key', label: 'App key' }];
+		scopeChoices.app_keys['app-key'] = { id: 'app', name: 'Example app', state: 'working', revision: 1,
+			reach: { mode: 'selected', project_ids: ['missing-id'], outside_projects: true } };
+		await mountKeys('app-key');
+		await vi.waitFor(() => expect(host.querySelector('[data-key-entry="app-key"]')?.textContent).toContain('1 more'));
+		expect(host.querySelector('[data-key-entry="app-key"]')?.textContent).not.toContain('missing-id');
+		expect(button('app-key', 'Change in Connected apps').getAttribute('aria-label')).toBe('Change in Connected apps for App key');
+		button('app-key', 'Change in Connected apps').click();
+		expect(get(settingsNavigation).section).toBe('connected-apps');
+		expect(get(settingsNavigation).connectedAppId).toBe('app');
+	});
+
+	it('names an archived project in a connected app key’s reach', async () => {
+		entries = [{ ...maps, name: 'app-key', label: 'App key' }];
+		scopeChoices.app_keys['app-key'] = { id: 'app', name: 'Example app', state: 'disconnected', revision: 1,
+			reach: { mode: 'selected', project_ids: ['old'], outside_projects: false } };
+		scopeChoices.project_names.old = 'Archived project';
+		scopeChoices.app_projects = [{ id: 'old', name: 'Archived project', status: 'archived' }];
+		await mountKeys('app-key');
+		await vi.waitFor(() => expect(host.querySelector('[data-key-entry="app-key"]')?.textContent).toContain('Archived project'));
+	});
+
 	it('shows the help text and each row with its use or who added it', async () => {
 		await mountKeys();
 		expect(host.textContent).toContain(
@@ -220,7 +263,7 @@ describe('Settings › Credentials', () => {
 		type(inputs('web-search').value!, VALUE);
 		await submit('web-search');
 		expect(host.textContent).toContain('Enter your CORSIA password.');
-		expect(fetchMock.mock.calls.filter(([url]) => url !== '/api/keys' && url !== '/api/saved-logins')).toHaveLength(0);
+		expect(fetchMock.mock.calls.filter(([url, init]) => url !== '/api/keys' && url !== '/api/saved-logins' && !(url === '/api/credential-scope/choices' && (!init?.method || init.method === 'GET')))).toHaveLength(0);
 	});
 
 	it('sends the value and password in the body with the session header, and empties both fields', async () => {
@@ -420,12 +463,23 @@ describe('Settings › Credentials', () => {
 			expect(row('anthropic').textContent).toContain('Set');
 			expect(row('anthropic').textContent).toContain('Change in Providers');
 			expect(row('openai').textContent).toContain('Not set');
+			expect(row('openai').textContent).not.toContain('Everywhere');
 			expect(row('openai').textContent).toContain('Add in Providers');
 			expect(row('anthropic').querySelector('input')).toBeNull();
 			[...row('openai').querySelectorAll<HTMLButtonElement>('button')]
 				.find((b) => b.textContent?.trim() === 'Add in Providers')!.click();
 			expect(get(providerCardRequest)).toBe('openai');
 			expect(get(settingsNavigation).section).toBe('providers');
+		});
+
+		it('shows provider keys as available everywhere without a scope picker', async () => {
+			providerKeys = [anthropic];
+			serverKeys = [{ name: 'server-ns-1', server_id: 'ns-1', label: 'Studio', is_set: true }];
+			await mountKeys();
+			for (const entry of [row('anthropic'), host.querySelector<HTMLElement>('[data-server-key="ns-1"]')!]) {
+				expect(entry.textContent).toContain('Everywhere');
+				expect(entry.textContent).not.toContain('Where it works');
+			}
 		});
 
 		it('lists built-in keys first, then every provider as a row in one group with no heading per provider', async () => {
@@ -512,28 +566,62 @@ describe('Settings › Credentials', () => {
 			await vi.waitFor(() => expect(host.querySelectorAll('[data-login]').length).toBe(expected));
 		}
 
-		it('lists each login by site without the scheme, sorted, with its username, All agents and last use', async () => {
+		it('lists each login by site, username, choice and last use', async () => {
 			savedLogins = [linear, github];
+			scopeChoices.logins = {
+				a1: { selection: null, revision: 0 },
+				b2: { selection: { everyone: false, projects: [], outside: false, agents: [] }, revision: 1 },
+			};
 			await mountLogins(2);
+			await vi.waitFor(() => expect(loginRow('a1').textContent).toContain('Not chosen · Used 2 hours ago'));
 			expect([...host.querySelectorAll('[data-login] .site')].map((s) => s.textContent)).toEqual(['github.com', 'linear.app']);
 			expect(loginRow('a1').textContent).toContain('jordan@example.com');
-			expect(loginRow('a1').textContent).toContain('All agents · Used 2 hours ago');
-			expect(loginRow('b2').textContent).toContain('All agents · Not used yet');
+			expect(loginRow('b2').textContent).toContain('No one · Not used yet');
 			expect(host.textContent).toContain('Agents can fill in these logins but never see the passwords. To add one, sign in to the site yourself in the shared browser.');
 		});
 
-		it('offers Remove and nothing about where a login works', async () => {
+		it('shows named archived projects, everyone, and unmatched choices without exposing ids', async () => {
+			savedLogins = [github, linear, long];
+			scopeChoices.project_names = { old: 'Archived project' };
+			scopeChoices.logins = {
+				a1: { selection: { everyone: false, projects: ['old'], outside: false, agents: ['missing-id'] }, revision: 1 },
+				b2: { selection: { everyone: true, projects: [], outside: false, agents: [] }, revision: 2 },
+				c3: { selection: { everyone: false, projects: [], outside: false, agents: ['missing-id'] }, revision: 3 },
+			};
+			await mountLogins(3);
+			await vi.waitFor(() => expect(loginRow('a1').textContent).toContain('Archived project, 1 more'));
+			expect(loginRow('b2').textContent).toContain('All projects');
+			expect(loginRow('c3').textContent).toContain('1 more');
+			expect(host.textContent).not.toContain('missing-id');
+		});
+
+		it('orders selected project names alphabetically in the row', async () => {
+			savedLogins = [github];
+			scopeChoices.project_names = { z: 'Alpha', a: 'Zulu', m: 'Middle' };
+			scopeChoices.logins = { a1: { selection: { everyone: false, projects: ['a', 'm', 'z'], outside: false, agents: [] }, revision: 1 } };
+			await mountLogins();
+			await vi.waitFor(() => expect(loginRow('a1').textContent).toContain('Alpha, Middle, 1 more'));
+		});
+
+		it('shows the server name for an untitled selected agent', async () => {
+			savedLogins = [github];
+			scopeChoices.agent_names = { untitled: 'New Chat' };
+			scopeChoices.logins = { a1: { selection: { everyone: false, projects: [], outside: false, agents: ['untitled'] }, revision: 1 } };
+			await mountLogins();
+			await vi.waitFor(() => expect(loginRow('a1').textContent).toContain('New Chat'));
+		});
+
+		it('offers Where it works and Remove for a login', async () => {
 			savedLogins = [github];
 			await mountLogins();
-			expect([...loginRow('a1').querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Remove']);
-			expect(host.textContent).not.toContain('Where it works');
+			expect([...loginRow('a1').querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Where it works', 'Remove']);
 		});
 
 		it('marks an out-of-date login on its own line and leaves the others unmarked', async () => {
 			savedLogins = [github, linear];
 			await mountLogins(2);
-			expect(loginRow('b2').querySelector('.stale')?.textContent).toBe('Out of date. It updates the next time you sign in there.');
-			expect(loginRow('a1').querySelector('.stale')).toBeNull();
+			expect(loginRow('b2').querySelector('[data-row-note]')?.textContent).toBe('Out of date. It updates the next time you sign in there.');
+			expect(loginRow('a1').querySelector('[data-row-note]')).toBeNull();
 		});
 
 		it('keeps the full site and username for hover and screen readers when they are long', async () => {
@@ -610,7 +698,7 @@ describe('Settings › Credentials', () => {
 		it('names the login and next step when removal fails', async () => {
 			savedLogins = [github];
 			await mountLogins();
-			loginRow('a1').querySelector<HTMLButtonElement>('button')!.click();
+			loginRow('a1').querySelector<HTMLButtonElement>('button[aria-label="Remove github.com login"]')!.click();
 			flushSync();
 			writeAnswer = { status: 500, body: {} };
 			const form = loginRow('a1').querySelector('form')!;
@@ -622,9 +710,9 @@ describe('Settings › Credentials', () => {
 		it('names each row\'s buttons by its site, so two rows are told apart', async () => {
 			savedLogins = [github, linear];
 			await mountLogins(2);
-			const name = (id: string) => loginRow(id).querySelector('button')!.getAttribute('aria-label');
-			expect(name('a1')).toBe('Remove github.com login');
-			expect(name('b2')).toBe('Remove linear.app login');
+			const names = (id: string) => [...loginRow(id).querySelectorAll('button')].map((button) => button.getAttribute('aria-label'));
+			expect(names('a1')).toEqual(['Where it works for github.com', 'Remove github.com login']);
+			expect(names('b2')).toEqual(['Where it works for linear.app', 'Remove linear.app login']);
 			[...loginRow('a1').querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove')!.click();
 			flushSync();
 			expect([...loginRow('a1').querySelectorAll('form button')].map((b) => b.getAttribute('aria-label'))).toEqual(['Remove github.com login', 'Cancel removing github.com login']);

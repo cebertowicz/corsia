@@ -74,6 +74,7 @@ async def _settle_stop_work() -> None:
 
     while background_tasks:
         await asyncio.gather(*tuple(background_tasks), return_exceptions=True)
+        await asyncio.sleep(0)  # allow task-removal callbacks to run
 
 
 def _use_fixture_db(monkeypatch, main_db):

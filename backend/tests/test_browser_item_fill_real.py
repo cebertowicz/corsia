@@ -187,7 +187,7 @@ async def test_a_screenshot_of_a_page_that_shows_a_filled_item_is_refused_and_of
         site_origin = _admit_fixture(monkeypatch, origin)
         key_store.add_entry(NAME, LABEL, "", added_by_thread_id=None, added_by_name=None)
         key_store.set_value(NAME, browser.sentinel)
-        monkeypatch.setattr(saved_item_fills, "granted_site", lambda _thread, _name: site_origin)
+        monkeypatch.setattr(saved_item_fills, "granted_site", lambda _thread, _name, **_kwargs: site_origin)
         try:
             await _agent(browser, "open", f"{origin}/form.html")
             text = await browser_item_fill.fill_saved_item(browser.thread, NAME, "#key")

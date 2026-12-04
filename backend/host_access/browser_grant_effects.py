@@ -18,9 +18,13 @@ _timer_lock = threading.Lock()
 
 def profile(item: Any) -> str:
     """Derive the same profile as the thread-owner resolver, without persisting identity."""
-    if not isinstance(item.user_id, str) or not browser_launch._OWNER_KEY.fullmatch(item.user_id):
+    return owner_profile(item.user_id)
+
+
+def owner_profile(user_id: str) -> str:
+    if not isinstance(user_id, str) or not browser_launch._OWNER_KEY.fullmatch(user_id):
         raise ValueError("browser owner unavailable")
-    return str(browser_launch.profile_root() / item.user_id)
+    return str(browser_launch.profile_root() / user_id)
 
 
 def arm(item: Any) -> None:
@@ -28,7 +32,7 @@ def arm(item: Any) -> None:
 
 
 def arm_and_schedule(item: Any, expire: Callable[[str], None]) -> None:
-    if getattr(item, "kind", "login") != "login" or item.standing:
+    if item.kind != "login":
         return
     arm(item)
     try:
@@ -47,14 +51,14 @@ def start_timer(item: Any, expire: Callable[[str], None]) -> None:
     timer.start()
 
 
-def end(item: Any, commit: Callable[[], Any], cause: str) -> None:
+def end(item: Any, commit: Callable[[], Any], cause: str, *, schedule: bool = True) -> None:
     """Make the site PENDING, commit the grant end, then schedule its clear; ``cause`` names why it ended."""
-    if getattr(item, "kind", "login") != "login":
+    if item.kind != "login":
         commit()
         return
     target = profile(item)
     domain = url_domain(item.site)
-    records.end(target, item.site, counted=not getattr(item, "standing", False))
+    records.end(target, item.site, counted=True)
     try:
         commit()
     except Exception as exc:
@@ -65,6 +69,26 @@ def end(item: Any, commit: Callable[[], Any], cause: str) -> None:
     if timer is not None:
         timer.cancel()
     assert domain is not None
+    if schedule:
+        _schedule_clear(target, domain, cause)
+
+
+def stage_site_end(db: Any, user_id: str, site: str, cause: str, *, defer: bool = False) -> Callable[[], None]:
+    """Journal a scope end before commit and schedule its clear only after commit."""
+    from infra import write_effects
+
+    target = owner_profile(user_id)
+    domain = url_domain(site)
+    records.end(target, site, counted=False)
+    assert domain is not None
+    def clear() -> None:
+        _schedule_clear(target, domain, cause)
+    if not defer:
+        write_effects.after_commit(db, clear)
+    return clear
+
+
+def _schedule_clear(target: str, domain: str, cause: str) -> None:
     try:
         app_loop.submit(_clear(target, domain, cause))
     except app_loop.AppLoopUnavailable:

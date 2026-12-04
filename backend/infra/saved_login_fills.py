@@ -10,13 +10,12 @@ never decides a fill.
   route or tool reaches it. It may carry the timed duration the agent's task
   needs, which the drawer starts on; an agent can never ask for a standing grant.
 - :func:`approve_fill`, :func:`deny_fill` and :func:`revoke_fill` are the
-  person's, behind ``require_human_user``. Only :func:`approve_fill` makes a
-  standing grant (``until_revoked``): no deadline; it ends on revoke, when
-  the login is deleted or out of date (:func:`end_for_login`), or at a restart.
+  person's, behind ``require_human_user``. Only :func:`approve_fill` can add
+  standing access to a credential's stored scope.
 - :func:`listed` is the chat's lease list: waiting requests and timed grants
-  only. A standing grant is never listed, so no chip shows or opens one.
-- :func:`may_fill` is the fill executor's check: true only under a live grant
-  for exactly that thread and login. A grant is not a host-access lease.
+  only. Stored standing access is managed in Settings, not from the chat.
+- :func:`may_fill` checks the stored choice or a live timed grant for exactly
+  that thread and login. A grant is not a host-access lease.
 
 A saved item (``infra.saved_items``) goes through this same store, decisions,
 list, events and durations: ``infra.saved_item_fills`` raises its request and
@@ -31,9 +30,9 @@ Thread identity (C3, ``infra.saved_fill_identity``): the thread id comes from th
 call's server-side context, never a tool argument; inside an agent's turn any
 other thread is refused.
 
-Requests and grants live in this process's memory only, standing grants
-included, so a restart fails closed until the person approves again. Nothing
-here reads or holds a password or an item's value.
+Requests and timed grants live in process memory; standing choices and item-site
+access live in credential scope storage. Nothing here reads or holds a password
+or an item's value.
 """
 
 from __future__ import annotations
@@ -79,6 +78,7 @@ class _Approval:
     root_thread_id: str
     user_id: str
     agent: str
+    root_agent: str
     #: The saved login's id; None for an item.
     login_id: str | None
     #: The site the value may be filled on: the login's own site, or the one the person approved for an item.
@@ -89,14 +89,16 @@ class _Approval:
     updated_at: str
     revision: int
     state: str
+    credential_generation: int
+    thread_sequence: int
     duration_seconds: int | None = None
     expires_at: str | None = None
     #: Monotonic clock deadline; a wall-clock change can't stretch a grant.
     deadline: float | None = None
+    #: The credential choice shown when this request was raised.
+    scope_revision: int = 0
     #: The duration the agent asked for, which the person's drawer starts on; never a standing grant.
     requested_duration_seconds: int | None = None
-    #: The person chose "Until I turn it off": an active grant with no deadline.
-    standing: bool = False
     #: LOGIN or ITEM. Only a login's grant may act on its site when it starts or ends.
     kind: str = LOGIN
     #: An item's key store entry name and its label; None for a login.
@@ -113,10 +115,10 @@ class _Approval:
     def live(self, now: float) -> bool:
         if self.state == AWAITING_USER:
             return True
-        return self.state == ACTIVE and (self.standing or (self.deadline is not None and now < self.deadline))
+        return self.state == ACTIVE and self.deadline is not None and now < self.deadline
 
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 _approvals: dict[str, _Approval] = {}
 
 
@@ -179,7 +181,7 @@ def _remove(predicate, cause: str) -> list[_Approval]:
 
 
 def end_for_login(login_id: str, *, deleted: bool) -> None:
-    """End every request and grant for the login, standing ones included: ``fill_revoked`` on a delete,
+    """End every request and timed grant for the login: ``fill_revoked`` on a delete,
     ``fill_expired`` when it goes out of date. The paths that make a login unusable call this as they do,
     so a re-save can't revive a grant."""
     _ended(_remove(lambda item: item.kind == LOGIN and item.login_id == login_id,
@@ -231,19 +233,42 @@ def open_request(clean_thread: str, record: tuple[str, str, str], requested: int
     """Raise a waiting request with ``fields`` (login or item) for an already-checked thread, or return the
     request waiting or grant live for this thread that ``same`` matches, as it is. For this module and
     ``infra.saved_item_fills`` only."""
+    from infra.database import write_transaction
+    from infra.saved_login_scope import matching_requests, request_state
+
     user_id, root, agent = record
-    now_iso = utc_now_iso()
-    with _lock:
-        expired = _prune(now := time.monotonic())
-        existing = next((item for item in _approvals.values()
-                         if item.thread_id == clean_thread and same(item) and item.live(now)), None)
+    kind = fields.get('kind', LOGIN)
+    credential_id = fields.get('login_id') if kind == LOGIN else fields.get('item')
+    locked = False
+    try:
+        with write_transaction(None, scope='saved_fill_request') as db:
+            root_agent, generation, scope_revision, thread_sequence, thread_removed = request_state(
+                db, clean_thread, user_id, root, kind, credential_id, fields)
+            _lock.acquire()
+            locked = True
+            stale, existing = matching_requests(
+                db, clean_thread, root, kind, credential_id, generation, scope_revision, thread_removed, same)
+        now_iso = utc_now_iso()
+        expired = _prune(time.monotonic())
+        for old in stale:
+            if old.id in _approvals:
+                if old.state == ACTIVE:
+                    from host_access.browser_grant_effects import end
+                    end(old, lambda: _approvals.pop(old.id), "login_out_of_date")
+                else:
+                    _approvals.pop(old.id)
         if existing is None:
             item = _Approval(
                 id=uuid.uuid4().hex, thread_id=clean_thread, root_thread_id=root, user_id=user_id, agent=agent,
+                root_agent=root_agent,
                 created_at=now_iso, updated_at=now_iso, revision=1, state=AWAITING_USER,
-                requested_duration_seconds=requested, **fields,
+                requested_duration_seconds=requested, scope_revision=scope_revision,
+                credential_generation=generation, thread_sequence=thread_sequence, **fields,
             )
             _approvals[item.id] = item
+    finally:
+        if locked:
+            _lock.release()
     _emit_expired(expired)
     if existing is not None:
         return _public(existing)
@@ -253,65 +278,37 @@ def open_request(clean_thread: str, record: tuple[str, str, str], requested: int
     return _public(item)
 
 
-def may_fill(thread_id: str, login_id: str) -> bool:
-    """True only while the person's grant for exactly this thread and login is live, the running
-    turn is that thread, and the login is usable and theirs, so a grant never retries a refused password."""
-    if not isinstance(login_id, str) or not login_id:
-        return False
-    grant = live_grant(thread_id, lambda item: item.kind == LOGIN and item.login_id == login_id)
-    if grant is None:
-        return False
-    if _login_usable(login_id, grant.user_id):
-        return True
-    end_for_login(login_id, deleted=False)
-    return False
-
-
-def live_grant(thread_id: object, same) -> _Approval | None:
-    """The live grant for this thread that ``same`` matches, when the running turn is that thread; else None.
-    For this module and ``infra.saved_item_fills`` only."""
-    if not isinstance(thread_id, str) or not thread_id:
-        return None
-    running = _context_thread()
-    if running is not None and running != thread_id:
-        return None
-    now = time.monotonic()
-    with _lock:
-        return next((
-            item for item in _approvals.values()
-            if item.state == ACTIVE and item.live(now) and item.thread_id == thread_id and same(item)
-        ), None)
-
-
 def end_where(same, *, deleted: bool) -> None:
     """End every request and grant ``same`` matches, as :func:`end_for_login` does. For ``infra.saved_item_fills``."""
     _ended(_remove(same, "login_deleted" if deleted else "login_out_of_date"), deleted)
 
 
 def listed(user_id: str, root_thread_id: str | None = None) -> list[dict[str, Any]]:
-    """This person's waiting requests and live timed grants, oldest first; one chat's when a root is named.
+    """This person's waiting requests and live timed grants, oldest first; one chat's when a root is named."""
+    from infra.saved_login_scope import current_views
 
-    A standing grant is left out: the chat's lock chip is for timed grants only.
-    """
     with _lock:
         expired = _prune(now := time.monotonic())
         items = [
             item for item in _approvals.values()
-            if item.user_id == user_id and not item.standing and item.live(now)
+            if item.user_id == user_id and item.live(now)
             and (root_thread_id is None or root_thread_id in (item.root_thread_id, item.thread_id))
         ]
     _emit_expired(expired)
+    items = current_views(items)
     items.sort(key=lambda item: (item.created_at, item.id))
     return [_public(item) for item in items]
 
 
 def get(approval_id: str, *, user_id: str) -> dict[str, Any]:
     """One of this person's requests or grants, or :class:`FillApprovalNotFound`."""
+    from infra.saved_login_scope import current_views
+
     with _lock:
         expired = _prune(time.monotonic())
         item = _approvals.get(approval_id)
     _emit_expired(expired)
-    if item is None or item.user_id != user_id:
+    if item is None or item.user_id != user_id or not current_views([item]):
         raise FillApprovalNotFound(_NO_REQUEST)
     return _public(item)
 
@@ -336,20 +333,32 @@ def approve_fill(
         seconds = _duration(duration_seconds)
     else:
         raise FillDurationError(_DURATION)
-    with _lock:
-        item = _current(approval_id, user_id, AWAITING_USER, revision, application_hash)
+    from infra.database import write_transaction
+    from infra.saved_login_scope import validate_approval
+
+    locked = False
+    try:
+        with write_transaction(None, scope='saved_fill_approve') as db:
+            _lock.acquire()
+            locked = True
+            item = _current(approval_id, user_id, AWAITING_USER, revision, application_hash)
+            validate_approval(db, item, user_id, seconds)
         now_iso = utc_now_iso()
         if seconds is None:
-            item = replace(item, state=ACTIVE, revision=item.revision + 1, updated_at=now_iso, standing=True)
+            item = replace(item, state=ACTIVE, revision=item.revision + 1, updated_at=now_iso)
+            del _approvals[item.id]
         else:
             item = replace(
                 item, state=ACTIVE, revision=item.revision + 1, updated_at=now_iso, duration_seconds=seconds,
                 expires_at=(utc_now() + timedelta(seconds=seconds)).isoformat(),
                 deadline=time.monotonic() + seconds,
             )
-        from host_access.browser_grant_effects import arm_and_schedule
-        arm_and_schedule(item, _expire_deadline)
-        _approvals[item.id] = item
+            from host_access.browser_grant_effects import arm_and_schedule
+            arm_and_schedule(item, _expire_deadline)
+            _approvals[item.id] = item
+    finally:
+        if locked:
+            _lock.release()
     _emit("fill_approved", item, {"standing": True} if seconds is None else {"duration_minutes": _minutes(seconds)})
     logger.info("saved-{} fill approved: approval {} for {}", item.kind, item.id, "until revoked" if seconds is None else f"{seconds}s")
     _notify(item)

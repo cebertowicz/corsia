@@ -267,20 +267,114 @@ installed_version() {
         "$(git -C "$CORSIA_HOME" rev-parse --short HEAD 2> /dev/null || echo unknown)"
 }
 
+python_env_ok() {
+    [ -x "$1/bin/python" ] && "$1/bin/python" -c \
+        'import sys; assert sys.version_info[:2] == (3, 11); import fastapi, uvicorn' 2> /dev/null
+}
+
 ensure_python_env() {
-    # Skipped once the environment imports; the frontend is built by start.
-    local python="$CORSIA_HOME/.venv/bin/python"
-    if [ -x "$python" ] && "$python" -c 'import fastapi, uvicorn' 2> /dev/null; then
-        return 0
+    # Update uses the same checkout mutex while it writes the environment.
+    source "$CORSIA_HOME/scripts/corsia.d/git_lock_recovery.sh" || return 1
+    run_with_update_mutex "$CORSIA_HOME" "Install refused" ensure_python_env_locked
+}
+
+# The shared mutex wrapper reports failures through fail().
+fail() {
+    case "$*" in
+        *"another Update is already preparing this checkout"*)
+            printf '%s\n' "Couldn’t start the installation. Wait for any other installation or update to finish, then run the installer again." >&2 ;;
+        *"is not a git checkout"*|*"could not resolve the serving checkout Git directory"*)
+            printf '%s\n' "Couldn’t find the CORSIA folder. Run the installer again." >&2 ;;
+        *"could not open the Update mutex"*)
+            printf '%s\n' "Couldn’t prepare the CORSIA folder. Check its permissions, then run the installer again." >&2 ;;
+        *) printf '%s\n' "Couldn’t prepare CORSIA for installation. Run the installer again." >&2 ;;
+    esac
+}
+
+require_python_env_stopped() {
+    local processes checkout physical_env physical_previous
+    if ! processes="$(ps -ww -ax -o command= 2>/dev/null)" || [ -z "$processes" ]; then
+        stop "Couldn’t check whether CORSIA is running. Run the installer again."
     fi
+    checkout="$(cd -P "$CORSIA_HOME" && pwd)" || stop "Couldn’t find the CORSIA folder. Run the installer again."
+    physical_env="$checkout/.venv"
+    if [ -d "$CORSIA_HOME/.venv" ]; then
+        physical_env="$(cd -P "$CORSIA_HOME/.venv" && pwd)" || stop "Couldn’t find CORSIA’s files. Run the installer again."
+    fi
+    physical_previous="$checkout/.venv.prev"
+    if [ -d "$CORSIA_HOME/.venv.prev" ]; then
+        physical_previous="$(cd -P "$CORSIA_HOME/.venv.prev" && pwd)" || stop "Couldn’t find CORSIA’s previous files. Run the installer again."
+    fi
+    case "$processes" in
+        *"$CORSIA_HOME/.venv/"*|*"$physical_env/"*|*"$CORSIA_HOME/.venv.prev/"*|*"$physical_previous/"*)
+            stop "Stop CORSIA with $CORSIA_HOME/scripts/corsia stop and stop any other process using $CORSIA_HOME/.venv or .venv.prev, then run the installer again. To identify other processes, run: ps -ww -ax -o pid=,command=" ;;
+    esac
+}
+
+ensure_python_env_locked() {
+    local env="$CORSIA_HOME/.venv" previous="$CORSIA_HOME/.venv.prev"
+    local transaction="$CORSIA_HOME/.venv-installing"
+    # Recovery and rebuilding can replace files used by a running backend.
+    if [ -d "$transaction" ] || ! python_env_ok "$env"; then
+        if is_running; then
+            stop "Stop CORSIA with ~/.corsia/scripts/corsia stop, then run the installer again."
+        fi
+        require_python_env_stopped
+    fi
+    # Only recover backups that belong to an interrupted installer transaction.
+    if [ -d "$transaction" ]; then
+        if [ -f "$transaction/replace" ]; then
+            if [ -e "$previous" ] || [ -L "$previous" ]; then
+                if [ -f "$env/.corsia-install-complete" ] && python_env_ok "$env"; then
+                    rm -rf "$previous" || stop "Couldn’t remove CORSIA’s previous files. Run the installer again."
+                else
+                    rm -rf "$env" || stop "Couldn’t remove CORSIA’s incomplete files. Run the installer again."
+                    mv "$previous" "$env" || stop "Couldn’t restore CORSIA’s previous files. Run the installer again."
+                fi
+            fi
+        elif [ -f "$transaction/fresh" ]; then
+            if ! { [ -f "$env/.corsia-install-complete" ] && python_env_ok "$env"; }; then
+                rm -rf "$env" || stop "Couldn’t remove CORSIA’s incomplete files. Run the installer again."
+            fi
+        else
+            # Before a marker is written the installer has not moved the environment.
+            if [ -e "$previous" ] || [ -L "$previous" ] || ! rmdir "$transaction" 2>/dev/null; then
+                stop "CORSIA found files it cannot safely replace at $transaction or $previous. Move them to a safe location, then run the installer again."
+            fi
+        fi
+        rm -rf "$transaction" || stop "Couldn’t finish preparing CORSIA’s files. Run the installer again."
+    fi
+    if [ -e "$previous" ] || [ -L "$previous" ]; then
+        stop "CORSIA found previous files at $previous. Move them to a safe location, then run the installer again."
+    fi
+    if python_env_ok "$env"; then return 0; fi
     if [ "${CORSIA_INSTALL_LINUX:-}" = 1 ]; then
         say "     Building…"
     else
         say "3/4  Building"
     fi
-    "$(service_which python3.11)" -m venv "$CORSIA_HOME/.venv"
-    "$python" -m pip install --quiet --disable-pip-version-check \
-        -r "$CORSIA_HOME/backend/requirements.lock"
+    mkdir "$transaction" || stop "Couldn’t start preparing CORSIA’s files. Run the installer again."
+    if [ -e "$env" ] || [ -L "$env" ]; then
+        : > "$transaction/replace" || stop "Couldn’t prepare CORSIA’s files. Run the installer again."
+        mv "$env" "$previous" || stop "Couldn’t save CORSIA’s previous files. Run the installer again."
+    else
+        : > "$transaction/fresh" || stop "Couldn’t prepare CORSIA’s files. Run the installer again."
+    fi
+    if "$(service_which python3.11)" -m venv "$env" \
+        && "$env/bin/python" -m pip install --quiet --disable-pip-version-check \
+            -r "$CORSIA_HOME/backend/requirements.lock" \
+        && python_env_ok "$env" \
+        && : > "$env/.corsia-install-complete"; then
+        rm -rf "$previous" || stop "Couldn’t remove CORSIA’s previous files. Run the installer again."
+        rm -rf "$transaction" || stop "Couldn’t finish preparing CORSIA’s files. Run the installer again."
+        return 0
+    fi
+    rm -rf "$env" || stop "Couldn’t remove CORSIA’s incomplete files. Run the installer again."
+    if [ -e "$previous" ] || [ -L "$previous" ]; then
+        mv "$previous" "$env" || stop "Couldn’t restore CORSIA’s previous files. Run the installer again."
+    fi
+    rm -rf "$transaction" || stop "Couldn’t finish preparing CORSIA’s files. Run the installer again."
+    stop "Couldn’t prepare CORSIA’s files. Run the installer again."
 }
 
 # gws is reached only through its tool, so it is installed to the runtime cache and not linked onto PATH.

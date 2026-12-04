@@ -107,8 +107,8 @@ async def test_bash_consumes_exact_permit_immediately_before_process_creation(
     )
     monkeypatch.setattr(
         processes.ProcessOwner,
-        "_runtime_marker_processes",
-        lambda _self, _runtime: (),
+        "_owned_marker_processes",
+        lambda _self, _marker, **_kwargs: (),
     )
 
     result = await shell.BashTool(

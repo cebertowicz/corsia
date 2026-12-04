@@ -200,6 +200,7 @@ async def clear_key_value(
     from connections.mailhost.check import reset_after_key_clear
 
     result = await _guarded(request, session, name, lambda body: key_store.clear_value(name), "clear")
+    await _reconnect_connected_app_for_key(name)
     await reset_after_key_clear(name)
     return result
 

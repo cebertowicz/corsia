@@ -62,6 +62,7 @@ async def _settle_dispatch() -> None:
 
     while _BG_DISPATCH:
         await asyncio.gather(*list(_BG_DISPATCH), return_exceptions=True)
+        await asyncio.sleep(0)  # allow task-removal callbacks to run
 
 
 async def _post_webhook(event_type: str, payload: dict, delivery_id: str):

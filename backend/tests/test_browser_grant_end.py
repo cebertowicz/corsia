@@ -1,5 +1,6 @@
 """Every grant-end cause journals the site, including an unattended deadline."""
 import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,6 +8,8 @@ import pytest
 
 import infra.saved_login_fills as fills
 import infra.saved_logins as saved_logins
+from infra import credential_scope, key_store, saved_login_scope
+from infra.database import get_db
 from host_access import browser_grant_cleanup as cleanup, browser_grant_effects as effects, browser_grant_records as records
 from tests.test_saved_login_fills import AGENT_THREAD, PERSON, world  # noqa: F401
 
@@ -37,6 +40,13 @@ def revoke(grant):
                       application_hash=grant["application_hash"])
 
 
+def remove_standing(login):
+    revision = credential_scope.get(get_db(), 'login', login)['revision']
+    saved_login_scope.change_scope('login', login,
+                                   {'everyone': False, 'projects': [], 'outside': False, 'agents': []},
+                                   expected_revision=revision)
+
+
 def pending_site():
     item = type("Owner", (), {"user_id": PERSON})()
     return records.pending(effects.profile(item))
@@ -45,7 +55,9 @@ def pending_site():
 @pytest.mark.parametrize("cause", ["revoke", "delete", "out_of_date", "standing"])
 def test_end_causes_leave_pending_site(world, cause):
     grant = approve(world["login"], standing=cause == "standing")
-    if cause in ("revoke", "standing"):
+    if cause == "standing":
+        remove_standing(world['login'])
+    elif cause == "revoke":
         revoke(grant)
     elif cause == "delete":
         saved_logins.delete_login(world["login"])
@@ -80,7 +92,7 @@ async def test_standing_end_journals_then_clears(world, monkeypatch, cause):
     assert records._grants == {}
     assert records.SiteState.ARMED not in records._states.values()
     if cause == "revoke":
-        revoke(grant)
+        remove_standing(world['login'])
     else:
         saved_logins.delete_login(world["login"])
         fills.end_for_login(world["login"], deleted=True)
@@ -114,8 +126,8 @@ async def test_failed_journal_write_leaves_standing_grant_active(world, monkeypa
     with monkeypatch.context() as failure:
         failure.setattr(records, "_write", fail_write)
         with pytest.raises(OSError, match="write failed"):
-            revoke(grant)
-        assert grant["id"] in fills._approvals
+            remove_standing(world['login'])
+        assert saved_login_scope.may_fill(AGENT_THREAD, world['login'])
         assert records.fenced(profile)
         assert pending_site() == {}
     restart(monkeypatch)
@@ -130,19 +142,22 @@ async def test_failed_journal_write_leaves_standing_grant_active(world, monkeypa
 @pytest.mark.asyncio
 async def test_failed_revocation_commit_leaves_journal_for_restart(world, monkeypatch):
     grant = approve(world["login"], standing=True)
-    class FailingDelete(dict):
-        def pop(self, key):
+    real_transaction = saved_login_scope.write_transaction
+    @contextmanager
+    def failing_transaction(*args, **kwargs):
+        with real_transaction(*args, **kwargs) as db:
+            yield db
             raise RuntimeError("commit failed")
-    monkeypatch.setattr(fills, "_approvals", FailingDelete(fills._approvals))
+    monkeypatch.setattr(saved_login_scope, "write_transaction", failing_transaction)
     submitted = []
     def hold_clear(coro):
         submitted.append(True)
         coro.close()
     monkeypatch.setattr(effects.app_loop, "submit", hold_clear)
     with pytest.raises(RuntimeError, match="commit failed"):
-        revoke(grant)
-    assert grant["id"] in fills._approvals
-    assert not submitted
+        remove_standing(world['login'])
+    assert saved_login_scope.may_fill(AGENT_THREAD, world['login'])
+    assert submitted == [True]
     assert "example.com" in pending_site()
     profile = effects.profile(SimpleNamespace(user_id=PERSON))
     clear = AsyncMock()
@@ -173,6 +188,8 @@ def test_item_grant_writes_no_record_and_its_revoke_leaves_a_login_grant_armed(w
     profile = effects.profile(SimpleNamespace(user_id=PERSON))
     key = (profile, "example.com")
     timers = set(effects._timers)
+    key_store.add_entry('member-number', 'Member number', '', added_by_thread_id=None, added_by_name=None)
+    key_store.set_value('member-number', 'test-item-value')
     request = request_item(None if standing else 60)
     item_grant = fills.approve_fill(request["id"], user_id=PERSON, revision=request["revision"],
                                     application_hash=request["application_hash"],
@@ -183,7 +200,13 @@ def test_item_grant_writes_no_record_and_its_revoke_leaves_a_login_grant_armed(w
     login_grant = approve(world["login"])
     assert records._states[key] is records.SiteState.ARMED
     count = records._grants[key]
-    revoke(item_grant)
+    if standing:
+        revision = credential_scope.get(get_db(), 'item', 'member-number')['revision']
+        saved_login_scope.change_scope('item', 'member-number',
+                                      {'everyone': False, 'projects': [], 'outside': False, 'agents': []},
+                                      expected_revision=revision)
+    else:
+        revoke(item_grant)
     assert item_grant["id"] not in fills._approvals
     assert not records.pending(profile)
     assert not submitted
@@ -214,7 +237,7 @@ def test_an_end_with_no_app_loop_defers_the_clear_to_the_next_launch(tmp_path, m
     release = records.release
     monkeypatch.setattr(records, "release", lambda *args: (released.append(args), release(*args)))
     monkeypatch.setattr(effects, "emit_product_event", lambda *args, **kwargs: events.append((args, kwargs)))
-    effects.end(SimpleNamespace(id="grant", site="https://login.example.com"), lambda: None, "expired")
+    effects.end(SimpleNamespace(id="grant", kind="login", site="https://login.example.com"), lambda: None, "expired")
     assert released == [(target, "example.com")]
     assert not records.fenced(target)
     assert records.pending(target) == {"example.com": (["https://login.example.com"], 1)}

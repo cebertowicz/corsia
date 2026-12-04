@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 from infra.default_port import DEFAULT_BACKEND_PORT
+from tests.install_script_fixtures import PYTHON_311_PROBE
 from tools.managed_runtime import RUNTIME_PINS
 
 REPO = Path(__file__).resolve().parents[2]
@@ -52,7 +53,7 @@ UV_URL = {
 # The real commands the script and its fixtures need; nothing else leaks in.
 REAL_TOOLS = (
     "bash sh env mkdir rm ln cp mv cat tar xz gzip install mktemp dirname basename readlink "
-    "grep head tail sed awk tr sort chmod touch ls cut sha256sum"
+    "grep head tail sed awk tr sort chmod touch ls cut sha256sum lockf flock"
 ).split()
 
 APT_BASE = "build-essential curl ca-certificates xz-utils unzip jq sqlite3 python3 lsof"
@@ -60,13 +61,13 @@ APT_ENV = "env DEBIAN_FRONTEND=noninteractive apt-get"
 
 GIT = (
     'case "$*" in *--version*) echo "git version ${STUB_GIT_VERSION:-2.43.0}" ;; '
+    '*--absolute-git-dir*) echo "$HOME/.corsia/.git" ;; '
     '*describe*) echo test-version ;; *rev-parse*) echo test-sha ;; esac'
 )
 GH = 'echo gh version 2.45.0'
 PYTHON = (
-    'if [ "$1" = -c ]; then exec "$STUB_PYTHON" -c "import sqlite3\n'
-    'sqlite3.sqlite_version_info = ${STUB_SQLITE_INFO:-(3, 50, 4)}\n$2"; fi; '
-    'if [ "$1" = -m ] && [ "$2" = venv ]; then mkdir -p "$3/bin"; '
+    PYTHON_311_PROBE
+    + 'if [ "$1" = -m ] && [ "$2" = venv ]; then mkdir -p "$3/bin"; '
     "printf '#!/bin/bash\\nexit 0\\n' > \"$3/bin/python\"; chmod +x \"$3/bin/python\"; fi"
 )
 NODE = 'echo v${STUB_NODE_VERSION:-26.12.0}'
@@ -76,6 +77,7 @@ UV = (
 )
 
 STUBS = {
+    "ps": '[ "${STUB_PS_FAIL:-0}" = 0 ] || exit 1; printf "/usr/bin/ps\\n%s\\n" "${STUB_PROCESS_COMMAND:-}"',
     "agent-browser": 'echo "agent-browser 0.31.2"',
     "bwrap": 'if [ "$1" = --version ]; then echo "bubblewrap 0.9.0"; fi',
     "uname": 'case "$1" in -s) echo "${STUB_OS:-Linux}" ;; -m) echo "${STUB_ARCH:-aarch64}" ;; esac',
@@ -168,7 +170,9 @@ def env(tmp_path: Path) -> dict[str, str]:
 
     home = tmp_path / "home"
     checkout = home / ".corsia"
-    (checkout / "scripts").mkdir(parents=True)
+    (checkout / "scripts" / "corsia.d").mkdir(parents=True)
+    (checkout / ".git").mkdir()
+    shutil.copy2(REPO / "scripts" / "corsia.d" / "git_lock_recovery.sh", checkout / "scripts" / "corsia.d")
     (checkout / "backend").mkdir()
     shutil.copytree(REPO / "backend" / "infra", checkout / "backend" / "infra")
     (checkout / "backend" / "tools").mkdir()
@@ -490,7 +494,35 @@ def test_the_local_model_flag_is_refused_on_linux(env):
     assert _calls(env) == []
 
 
+def test_running_service_prevents_rebuilding_python(env):
+    python = Path(env["HOME"]) / ".corsia" / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/bash\nexit 1\n")
+    python.chmod(0o755)
+    result = _run(_everything_installed(env), STUB_RUNNING="1")
+    assert result.returncode == 1
+    assert "Stop CORSIA" in result.stderr
+    assert python.read_text() == "#!/bin/bash\nexit 1\n"
+    assert not python.parents[1].with_name(".venv.prev").exists()
+
+
+def test_unhealthy_venv_process_prevents_rebuilding_python(env):
+    python = Path(env["HOME"]) / ".corsia" / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/bash\nexit 1\n")
+    python.chmod(0o755)
+    result = _run(_everything_installed(env), STUB_PROCESS_COMMAND=f"{python} -m uvicorn main:app")
+    assert result.returncode == 1
+    assert "stop" in result.stderr.lower()
+    assert python.read_text() == "#!/bin/bash\nexit 1\n"
+    assert not python.parents[1].with_name(".venv.prev").exists()
+
+
 def test_a_running_install_shows_the_update_hint_without_restarting(env):
+    python = Path(env["HOME"]) / ".corsia" / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/bash\nexit 0\n")
+    python.chmod(0o755)
     result = _run(_everything_installed(env), STUB_RUNNING="1")
 
     assert result.returncode == 0, result.stderr
