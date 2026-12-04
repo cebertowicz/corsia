@@ -130,6 +130,20 @@ def test_scope_only_login_end_signs_out(signout, action):
     assert len(scheduled) == 1
 
 
+@pytest.mark.parametrize(('chosen', 'should_clear'), [
+    (selection('missing-root'), False),
+    ({**selection(), 'projects': ['missing-project']}, False),
+    (selection('root'), True),
+    ({**selection(), 'projects': ['p']}, True),
+])
+def test_login_end_only_signs_out_matching_owner_roots(signout, chosen, should_clear):
+    login, profile, scheduled = signout
+    choose(login, chosen)
+    saved_logins.delete_login(login)
+    assert bool(scheduled) is should_clear
+    assert bool(records.pending(profile)) is should_clear
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('action', ['delete', 'rejected'])
 @pytest.mark.parametrize('rollback', [False, True])
