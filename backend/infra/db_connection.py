@@ -135,7 +135,25 @@ class PooledConnection(sqlite3.Connection):
     db_lane: str | None = None  # set by apply_thread_lane on a read or bulk lane
     wal_checkpoint: WalCheckpoint | None = None
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._owner_ident = threading.get_ident()
+        self._owner_name = threading.current_thread().name
+        self._off_thread_producers: set[tuple] = set()
+        self._off_thread_lock = threading.Lock()
+
     def cursor(self, factory=sqlite3.Cursor):
+        if threading.get_ident() != self._owner_ident:
+            producer = _producer(sys._getframe(1))
+            with self._off_thread_lock:
+                first = producer not in self._off_thread_producers
+                self._off_thread_producers.add(producer)
+            if first:
+                log.error(
+                    "pooled connection used off its owning thread: scope=%s owner=%s current=%s producer=%s",
+                    getattr(_jobs, "scope", None), self._owner_name,
+                    threading.current_thread().name, _describe(producer),
+                )
         cursor = super().cursor(factory)
         cursors = getattr(_jobs, "cursors", None)
         if cursors is not None:
@@ -170,6 +188,21 @@ def _describe(producer: tuple) -> str:
     return f"{path.rpartition('/backend/')[2] or path}:{code.co_qualname}:{line}"
 
 
+def job_cursor_producers() -> list[str]:
+    """Name tracked producers without stepping or exposing their statements."""
+    cursors = getattr(_jobs, "cursors", None)
+    return sorted({_describe(producer) for producer in cursors.values()}) if cursors is not None else []
+
+
+def report_unfinished_statements(scope: str, error: BaseException) -> bool:
+    """Report a pending-statement commit refusal separately from a lock."""
+    if not isinstance(error, sqlite3.OperationalError) or "sql statements in progress" not in str(error).lower():
+        return False
+    log.error("SQLite commit refused: statements still in progress: scope=%s producers=%s",
+              scope, job_cursor_producers())
+    return True
+
+
 @contextmanager
 def job_cursors(scope: str) -> Iterator[None]:
     """Close every pooled cursor this job opened before the next job can run.
@@ -185,15 +218,16 @@ def job_cursors(scope: str) -> Iterator[None]:
     private values.
     """
     outer = getattr(_jobs, "cursors", None)
+    outer_scope = getattr(_jobs, "scope", None)
     owned: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-    _jobs.cursors = owned
+    _jobs.cursors, _jobs.scope = owned, scope
     try:
         yield
     except BaseException as error:
-        _jobs.cursors = outer
+        _jobs.cursors, _jobs.scope = outer, outer_scope
         _close(owned, scope, raised=type(error).__name__)
         raise
-    _jobs.cursors = outer
+    _jobs.cursors, _jobs.scope = outer, outer_scope
     _close(owned, scope, raised=None)
 
 
