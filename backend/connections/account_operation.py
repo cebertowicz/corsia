@@ -37,7 +37,7 @@ def admit_operation(provider, model, request, *, actor_thread_id=None):
 
 
 def require_model_ready(model, request, *, actor_thread_id=None):
-    """Refuse an admitted account the one per-account decision calls unusable for ``model``.
+    """Refuse an admitted account the per-account decision calls unusable for ``model``.
 
     This is the decision the picker, a turn and the reviewer use (``account_model_status``:
     lifecycle, project policy, discovered models, then usage). It only refuses: it never
