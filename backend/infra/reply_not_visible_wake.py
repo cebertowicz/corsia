@@ -53,11 +53,29 @@ _HIDDEN_TEXT = (
 )
 
 
+#: Longest quote of the hidden words a nudge carries. The agent wrote those words and
+#: only needs to recognise them; a long reply quoted whole doubles it in the wake.
+_QUOTE_LIMIT = 200
+
+
+def _seen(hidden: str | None) -> str:
+    """The quote sentence: the words whole when short, else their opening, cut at a word."""
+    if not hidden:
+        return ""
+    if len(hidden) <= _QUOTE_LIMIT:
+        return f' Your last words, which they did not see: "{hidden}"'
+    flat = " ".join(hidden.split())
+    if len(flat) <= _QUOTE_LIMIT:
+        return f' Your last words, which they did not see: "{flat}"'
+    head = flat[:_QUOTE_LIMIT + 1]
+    cut = head.rsplit(" ", 1)[0] if " " in head else flat[:_QUOTE_LIMIT]
+    return f' Your last words, which they did not see, began: "{cut}…"'
+
+
 def nudge_text(hhmm: str, hidden: str | None) -> str:
     """The approved #1904 wording; the quote sentence only when there are hidden words."""
-    seen = f' Your last words, which they did not see: "{hidden}"' if hidden else ""
     return (
-        f"No reply is visible to the user after their {hhmm} message.{seen} If you intended to "
+        f"No reply is visible to the user after their {hhmm} message.{_seen(hidden)} If you intended to "
         "send a visible response, please use post_update now. If no reply to their last "
         "message was necessary or expected, DO NOT SEND AN UPDATE. "
         f"Instead, answer with exactly {NO_REPLY} and nothing else."
@@ -77,9 +95,8 @@ def comment_nudge_text(cids: list[str]) -> str:
 
 
 def _first_run_nudge_text(hidden: str | None) -> str:
-    seen = f' Your last words, which they did not see: "{hidden}"' if hidden else ""
     return (
-        "No reply is visible to the user after setup started." + seen +
+        "No reply is visible to the user after setup started." + _seen(hidden) +
         " If you intended to send a visible response, please use post_update now. "
         "If no reply was necessary or expected, DO NOT SEND AN UPDATE. "
         f"Instead, answer with exactly {NO_REPLY} and nothing else."
