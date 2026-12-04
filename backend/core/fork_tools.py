@@ -18,7 +18,12 @@ async def execute_fork_tool(kind, request, registry, cancel_event, name, argumen
     if cancel_event.is_set():
         raise asyncio.CancelledError
     name = normalize_tool_name(name)
-    if name not in kind.tool_allowlist:
+    target = name
+    if kind.name == "artifact_review":
+        from core.artifact_review_fork_kind import unwrap_review_tool
+
+        target, _ = unwrap_review_tool(name, arguments)
+    if target not in kind.tool_allowlist:
         log_tool_call(request, kind, name, arguments, "refused", kind.tool_refusal)
         return kind.tool_refusal
     outcome, result = "raised", None
