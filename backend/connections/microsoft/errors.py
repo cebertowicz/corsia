@@ -67,8 +67,8 @@ _TEXT: dict[str, tuple[str, str]] = {
         "Too many Microsoft sign-ins are waiting. Go back to CORSIA and try again later.",
     ),
     ALREADY_CONNECTED: (
-        "{address} is already connected. To change where it works, use Where it works… on its row in Connected apps.",
-        "{address} is already connected. To change where it works, use Where it works… on its row in Connected apps.",
+        "{address} is already connected. To change its access, use Access… on its row in Connected apps.",
+        "{address} is already connected. To change its access, use Access… on its row in Connected apps.",
     ),
     ALREADY_NEEDS_SIGN_IN: (
         "{address} is already connected, but it needs you to sign in again. Use Sign in on its row in Connected apps.",

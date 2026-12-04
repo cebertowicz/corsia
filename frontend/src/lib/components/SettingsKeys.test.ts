@@ -478,7 +478,7 @@ describe('Settings › Credentials', () => {
 			await mountKeys();
 			for (const entry of [row('anthropic'), host.querySelector<HTMLElement>('[data-server-key="ns-1"]')!]) {
 				expect(entry.textContent).toContain('Everywhere');
-				expect(entry.textContent).not.toContain('Where it works');
+				expect(entry.textContent).not.toContain('Access');
 			}
 		});
 
@@ -611,10 +611,10 @@ describe('Settings › Credentials', () => {
 			await vi.waitFor(() => expect(loginRow('a1').textContent).toContain('New Chat'));
 		});
 
-		it('offers Where it works and Remove for a login', async () => {
+		it('offers Access and Remove for a login', async () => {
 			savedLogins = [github];
 			await mountLogins();
-			expect([...loginRow('a1').querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Where it works', 'Remove']);
+			expect([...loginRow('a1').querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Access', 'Remove']);
 		});
 
 		it('marks an out-of-date login on its own line and leaves the others unmarked', async () => {
@@ -711,8 +711,8 @@ describe('Settings › Credentials', () => {
 			savedLogins = [github, linear];
 			await mountLogins(2);
 			const names = (id: string) => [...loginRow(id).querySelectorAll('button')].map((button) => button.getAttribute('aria-label'));
-			expect(names('a1')).toEqual(['Where it works for github.com', 'Remove github.com login']);
-			expect(names('b2')).toEqual(['Where it works for linear.app', 'Remove linear.app login']);
+			expect(names('a1')).toEqual(['Access for github.com', 'Remove github.com login']);
+			expect(names('b2')).toEqual(['Access for linear.app', 'Remove linear.app login']);
 			[...loginRow('a1').querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove')!.click();
 			flushSync();
 			expect([...loginRow('a1').querySelectorAll('form button')].map((b) => b.getAttribute('aria-label'))).toEqual(['Remove github.com login', 'Cancel removing github.com login']);

@@ -21,7 +21,7 @@ from connections.google.client import (
 )
 
 NONE_AVAILABLE = (
-    "No Google account is available here. If one should be, ask the person to change Where it works "
+    "No Google account is available here. If one should be, ask the person to change its Access "
     "on its row in Connected apps."
 )
 CHOOSE = (

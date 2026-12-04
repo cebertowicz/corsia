@@ -6,7 +6,7 @@ Said to the person on the callback page and to the agent in ``google_connect``; 
 from __future__ import annotations
 
 ALREADY_CONNECTED = (
-    "{address} is already connected{reach}. To change where it works, use Where it works… on its row in "
+    "{address} is already connected{reach}. To change its access, use Access… on its row in "
     "Connected apps."
 )
 ALREADY_NEEDS_SIGN_IN = (
@@ -14,11 +14,11 @@ ALREADY_NEEDS_SIGN_IN = (
     "Connected apps."
 )
 CONNECTED_NOT_FOR_PROJECT = (
-    "{address} is connected, but not for {project}. To add {project}, use Where it works… on its row in "
+    "{address} is connected, but not for {project}. To add {project}, use Access… on its row in "
     "Connected apps."
 )
 CONNECTED_NOT_FOR_ALL = (
-    "{address} is connected, but not for all your projects. To make it work for all of them, use Where it works… "
+    "{address} is connected, but not for all your projects. To make it work for all of them, use Access… "
     "on its row in Connected apps."
 )
 STILL_CONNECTED = "{address} is already connected."

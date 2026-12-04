@@ -149,7 +149,7 @@ def test_approve_refuses_an_empty_reach_and_changes_nothing(api):
     response = client.post(f"/api/mcp/servers/{row['id']}/approve", json={"expected_revision": before[1]})
 
     assert response.status_code == 422
-    assert "Choose where it works" in response.json()["detail"]
+    assert "Set access" in response.json()["detail"]
     assert _state(db, row["id"]) == before and before[0] == "awaiting_approval"
     assert connects == []
 
@@ -173,7 +173,7 @@ def test_approve_refuses_a_reach_whose_only_project_was_deleted(api):
     response = client.post(f"/api/mcp/servers/{created['id']}/approve", json={"expected_revision": before[1]})
 
     assert response.status_code == 422
-    assert "Choose where it works" in response.json()["detail"]
+    assert "Set access" in response.json()["detail"]
     assert _state(db, created["id"]) == before
     assert connects == []
 
