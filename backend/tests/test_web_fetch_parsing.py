@@ -2,6 +2,7 @@
 import asyncio
 import json
 import threading
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
@@ -23,6 +24,33 @@ def test_concurrent_html_extraction_preserves_each_document():
     for i, result in enumerate(results):
         assert f"Title {i}" in result
         assert f"Distinct content {i}" in result
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_document_released_under_parse_lock(monkeypatch, fail):
+    import readability
+
+    released = []
+
+    class Document:
+        def __init__(self, content):
+            weakref.finalize(self, lambda: released.append(web._HTML_PARSE_LOCK._is_owned()))
+
+        def summary(self):
+            if fail:
+                raise ValueError("parse failed")
+            return "<p>body</p>"
+
+        def title(self):
+            return "Title"
+
+    monkeypatch.setattr(readability, "Document", Document)
+    if fail:
+        with pytest.raises(RuntimeError, match="parse failed"):
+            WebFetchTool()._extract_html("html", "text")
+    else:
+        assert WebFetchTool()._extract_html("html", "text") == "# Title\n\nbody"
+    assert released == [True]
 
 
 @pytest.mark.asyncio
