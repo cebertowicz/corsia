@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Callable
 
-from infra.analytics_db import connection
+from infra.analytics_db import cursor_connection as connection
 from infra.product_events import analytics_disabled
 from infra.request_timing_storage import write_batch
 
@@ -370,7 +370,10 @@ def prune_retention(now: datetime | None = None) -> None:
                 try:
                     cur.execute(sql, (cutoff,))
                 finally:
-                    cur.close()
+                    try:
+                        cur.close()
+                    finally:
+                        del cur
     except Exception:
         log.exception("request timing analytics retention failed")
 

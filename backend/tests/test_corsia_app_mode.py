@@ -291,7 +291,7 @@ def _build_app(bundle: Path) -> None:
     # Read by the rollback's schema check, which never imports it.
     (infra / "schema.py").write_text(f"SCHEMA_VERSION = {APP_SCHEMA_VERSION}\n")
     _python_tool(
-        resources / "python" / "bin" / "python3",
+        resources / "python314t" / "bin" / "python3",
         """
 import os, sys
 from pathlib import Path

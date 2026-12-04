@@ -44,5 +44,5 @@ def main(argv: list[str]) -> int:
 if __name__ == "__main__":
     # Run isolated (-I): the backend and, in an app bundle, its packages by path.
     backend = Path(__file__).resolve().parents[1]
-    sys.path[:0] = [str(backend), str(backend.parent / "python" / "backend-packages")]
+    sys.path[:0] = [str(backend), str(backend.parent / "python314t" / "backend-packages")]
     raise SystemExit(main(sys.argv))
