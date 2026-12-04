@@ -215,7 +215,23 @@ async def test_first_tools_in_existing_and_fresh_conversations_after_restart(tmp
         existing = await client.create_session("existing restart conversation")
         before = await _read_probe(client, existing, "before-restart")
         await asyncio.to_thread(backend.stop)
+        restart_log_offset = backend.log_path.stat().st_size
         await asyncio.to_thread(backend.boot)
+        # Wait for this restart's discovery completion before sending (#3717).
+        # The old receipt can otherwise be superseded during turn admission.
+        async with asyncio.timeout(90):
+            while True:
+                with backend.log_path.open("rb") as log:
+                    log.seek(restart_log_offset)
+                    startup_log = log.read().decode(errors="replace")
+                if "harness model discovery startup failures:" in startup_log or (
+                    "harness model discovery startup failed:" in startup_log
+                ):
+                    raise AssertionError(startup_log)
+                if "harness model discovery startup:" in startup_log:
+                    break
+                assert backend.process.poll() is None, backend.log_tail(60)
+                await asyncio.sleep(0.1)
         fresh = await client.create_session("fresh post-restart conversation")
         after = []
         for label, thread_id in (("existing", existing), ("fresh", fresh)):
