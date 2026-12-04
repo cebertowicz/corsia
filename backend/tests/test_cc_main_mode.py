@@ -17,6 +17,7 @@ from tests.registry_helpers import artifact_rows_for_thread
 from tests.vendor_account_fixtures import point_default_home
 
 from tests.cc_main_mode_fixtures import (  # noqa: F401
+    RESUME_HOLD_SECONDS,
     fake_claude_crash,
     fake_claude_init_then_reject_resume,
     fake_claude_oneshot,
@@ -1049,7 +1050,8 @@ class TestLoudFailure:
                 assert len(launches) == 1 and session.resume_session_id is not None
                 assert session._proc is not None
                 hold_path.unlink(missing_ok=True)
-                exits.append(await asyncio.wait_for(session._proc.wait(), timeout=15))
+                # Released fake: one process step, the same bound as the fake's hold.
+                exits.append(await asyncio.wait_for(session._proc.wait(), timeout=RESUME_HOLD_SECONDS))
                 if failure == "broken_pipe":
                     raise BrokenPipeError("pipe closed before write")
             return await original(session, *args, **kwargs)
@@ -1062,7 +1064,7 @@ class TestLoudFailure:
             claude_dir=str(tmp_path / "claude"),
             broadcast=lambda sid, m: casts.append((sid, m)),
             turn_id=turn_id, fenced_write=True,
-        ), timeout=30)
+        ), timeout=2 * RESUME_HOLD_SECONDS)  # Covers the fake's hold plus the hook's wait.
         assert await _wait(lambda: any(
             sid == "main-1" and m.get("type") == "step_text"
             and (m.get("content") or "").startswith("echo:resume after exit")
