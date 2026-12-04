@@ -219,6 +219,7 @@ async def test_first_tools_in_existing_and_fresh_conversations_after_restart(tmp
         await asyncio.to_thread(backend.boot)
         # Wait for this restart's discovery completion before sending (#3717).
         # The old receipt can otherwise be superseded during turn admission.
+        # Match backend.boot's 90s readiness bound for this startup task.
         async with asyncio.timeout(90):
             while True:
                 with backend.log_path.open("rb") as log:
