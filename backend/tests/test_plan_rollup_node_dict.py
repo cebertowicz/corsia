@@ -12,7 +12,7 @@ from dataclasses import asdict, fields
 
 import pytest
 
-from plans import mutations, node_states, operator_chat_state, operator_projection, rollup, service
+from plans import child_state_batch, mutations, node_states, operator_chat_state, operator_projection, rollup, service
 from plans.boundary import PlanActor
 from plans.models import PlanNode
 from tests.plan_close_next_helpers import HUMAN, plan_update, revision, task
@@ -130,7 +130,7 @@ def test_polling_reads_return_identical_payloads(db, scene, monkeypatch):
     assert {"moving", "paused", "blocked_on_you"} <= {value["state"] for value in states.values()}
 
 
-def test_chat_list_batches_child_plan_reads(db, scene):
+def test_chat_list_batches_child_plan_reads(db, scene, monkeypatch):
     """One chat-list request reads summaries for several workers in set queries."""
     parent = PlanActor("parent", "user", None)
     parent_plan = _plan(db, "parent")
@@ -146,6 +146,10 @@ def test_chat_list_batches_child_plan_reads(db, scene):
         _activate(db, parent_plan.id, delegated.id, parent)
         mutations.attach_spawned_thread(delegated.id, child_id, db=db)
 
+    with monkeypatch.context() as baseline:
+        baseline.setattr(child_state_batch, "prefetch_plan_states", lambda *_args: None)
+        expected = operator_chat_state.read_thread_states(["parent"], actor=HUMAN, db=db)
+
     statements: list[str] = []
     db.set_trace_callback(statements.append)
     try:
@@ -159,14 +163,15 @@ def test_chat_list_batches_child_plan_reads(db, scene):
         if "SELECT n.id AS attached_node_id,p.* FROM plan_nodes n" in statement
     ]
     child_plan_ids = [str(child_plan.id) for child_plan, _step, _id in child_steps]
-    # The rollup reads each shown child's open rows once (#731 S2-2: a plan's open work,
-    # not the plan); admission's own single-plan walks are not this read.
-    tree_queries = [
-        statement for statement in statements if _open_read_of(statement) in child_plan_ids
-    ]
-    # ``fetch_all`` prepares then executes the one packed result query.
+    child_plan_ids.append(str(service.ensure_plan("thread", "worker-a", db=db).id))
+    # Count packed reads, distinguishing the parent batch from the child batch.
+    child_batches = [ids for statement in statements if (ids := _batch_open_ids(statement))
+                     and set(ids) & set(child_plan_ids)]
     assert len(child_queries) == 2
-    assert sorted(_open_read_of(statement) for statement in tree_queries) == sorted(child_plan_ids)
+    assert len(child_batches) == 1
+    assert sorted(child_batches[0]) == sorted(child_plan_ids)
+    assert not [statement for statement in statements if _open_read_of(statement) in child_plan_ids]
+    assert states == expected
 
     child_plan, child_step, child_id = child_steps[0]
     _activate(db, child_plan.id, child_step.id, PlanActor(child_id, "user", None))
@@ -196,6 +201,14 @@ def _open_read_of(statement: str) -> str | None:
     return found.group(1) if found else None
 
 
+def _batch_open_ids(statement: str) -> list[str]:
+    match = re.search(
+        r"^WITH q\(.*AS \(SELECT \* FROM plan_nodes WHERE plan_id IN \(([^)]+)\) AND "
+        + re.escape(node_states.listed_open_sql("plan_nodes")) + r"\)", statement, re.DOTALL,
+    )
+    return re.findall(r"'([^']+)'", match.group(1)) if match else []
+
+
 def _tree_reads_of(db, plan_id: str, read) -> list[str]:
     statements: list[str] = []
     db.set_trace_callback(statements.append)
@@ -205,7 +218,8 @@ def _tree_reads_of(db, plan_id: str, read) -> list[str]:
         db.set_trace_callback(None)
     # ``fetch_all`` first prepares each read with a ``LIMIT 0`` probe for its
     # column names; the probe reads no rows, so it is not a read of the tree.
-    return [statement for statement in statements if _open_read_of(statement) == plan_id]
+    return [statement for statement in statements
+            if _open_read_of(statement) == plan_id or plan_id in _batch_open_ids(statement)]
 
 
 @pytest.mark.parametrize("read", [

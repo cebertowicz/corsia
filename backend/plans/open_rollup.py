@@ -19,7 +19,8 @@ from typing import Any, Literal, overload
 
 from infra.packed_rows import fetch_all
 from plans import (
-    artifact_links, hierarchy, node_states, node_waits, open_tree, open_tree_many, projections, rollup, service,
+    artifact_links, child_state_batch, hierarchy, node_states, node_waits, open_tree, open_tree_many, projections,
+    rollup, service,
 )
 from plans.models import PlanState
 
@@ -140,6 +141,9 @@ def rollup_open(
     waits = facts.waits
     titles = rollup._dependent_titles(connection, str(plan["id"]), rows)
     completed, linked = facts.completed, facts.linked
+    child_state_batch.prefetch_plan_states(
+        connection, (child_plans[str(row["id"])] for row in rows if str(row["id"]) in child_plans), memo,
+    )
     ordered: list[dict] = []
     for row, path in listed:
         node = rollup._node_rollup(
