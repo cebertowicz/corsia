@@ -326,7 +326,7 @@
 	.rail {
 		width: 36px; height: 100%; flex-shrink: 0; box-sizing: border-box;
 		display: flex; flex-direction: column; align-items: center; gap: 6px;
-		padding: calc(var(--header-bottom) + 12px) 0 12px;
+		padding: calc(var(--header-bottom) + var(--status-notices-height, 0px) + 12px) 0 12px;
 		border: none; border-left: 1px solid var(--border-subtle);
 		background: var(--glass-thin); cursor: pointer;
 	}
@@ -347,7 +347,7 @@
 	.leaf {
 		height: 100%; display: flex; flex: 1; flex-direction: column; min-width: 0;
 		min-height: 0; overflow: hidden; position: relative;
-		box-sizing: border-box; padding-top: var(--header-bottom);
+		box-sizing: border-box; padding-top: calc(var(--header-bottom) + var(--status-notices-height, 0px));
 		border-left: none;
 		background: var(--bg-primary);
 	}

@@ -358,15 +358,15 @@
 	   pins at `--sticky-top`, 8px under it. */
 	.messages {
 		flex: 1; overflow-y: auto; min-width: 0;
-		--sticky-top: calc(var(--header-bottom) + 8px);
-		--messages-lead: calc(var(--header-bottom) + 24px);
+		--sticky-top: calc(var(--header-bottom) + var(--status-notices-height, 0px) + 8px);
+		--messages-lead: calc(var(--header-bottom) + var(--status-notices-height, 0px) + 24px);
 		padding: 0 16px calc(var(--input-bar-height, 100px) + 16px);
 	}
 	.messages::before { content: ''; display: block; flex: none; height: var(--messages-lead); }
 	@media (max-width: 768px) {
 		.messages {
-			--sticky-top: calc(var(--header-bottom) + 8px);
-			--messages-lead: var(--messages-pad-top, calc(var(--header-bottom) + 24px));
+			--sticky-top: calc(var(--header-bottom) + var(--status-notices-height, 0px) + 8px);
+			--messages-lead: var(--messages-pad-top, calc(var(--header-bottom) + var(--status-notices-height, 0px) + 24px));
 			padding-left: 12px;
 			padding-right: 12px;
 			padding-bottom: calc(var(--input-bar-height, 100px) + var(--kb-toolbar-inset, 0px) + var(--empty-parallax-offset, 0px) + 16px);

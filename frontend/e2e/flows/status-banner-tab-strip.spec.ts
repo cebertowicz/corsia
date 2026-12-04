@@ -3,13 +3,13 @@ import { expect } from '@playwright/test';
 import { createSession, loginByUrl, saveEvidenceScreenshot, sidebarThread, waitForWsConnected } from '../support/corsia';
 
 /**
- * A status notice and the pane's tab strip never overlap.
+ * A status notice, the pane's tab strip and a toast never overlap.
  *
- * The strip lives in the shared header band and the notice floats just under it, over the content, so
- * neither the strip nor the pane's content moves when a notice appears.
+ * The strip lives in the shared header band and the notice floats just under it. The pane's content makes room
+ * for the notice at its top, and a toast lands under the notice once its entrance ends.
  */
 test.describe('@flow:status-banner-tab-strip tab strip stays in the header band', () => {
-	test('the Reconnecting notice sits below the open tab pill', async ({ page, request }, testInfo) => {
+	test('the Reconnecting notice sits below the open tab pill and above the content and toasts', async ({ page, request }, testInfo) => {
 		test.skip((page.viewportSize()?.width ?? 0) <= 1024, 'the expanded strip is a desktop surface');
 		const title = `banner-strip-${Date.now()}`;
 		await createSession(request, title);
@@ -21,7 +21,6 @@ test.describe('@flow:status-banner-tab-strip tab strip stays in the header band'
 		const pill = page.locator('.canvas-header-strip .tab-wrap');
 		await expect(pill).toBeVisible();
 		const before = (await pill.boundingBox())!;
-		const bodyBefore = (await page.locator('.leaf-body').boundingBox())!;
 
 		await page.evaluate(async () => {
 			const connection = await import('/src/lib/stores/connection.ts');
@@ -29,18 +28,32 @@ test.describe('@flow:status-banner-tab-strip tab strip stays in the header band'
 		});
 		const notice = page.locator('.notice.connection');
 		await expect(notice).toBeVisible();
-		await saveEvidenceScreenshot(page, testInfo, 'status-banner-tab-strip');
-
+		// Wait out the entrance: the notice's drop and the content's padding both end at --dur-tight.
+		await page.waitForFunction(() => document.querySelector('.notice.connection')?.getAnimations().length === 0);
+		await page.waitForTimeout(200);
 		const noticeBox = (await notice.boundingBox())!;
-		const after = (await pill.boundingBox())!;
+		const noticeBottom = noticeBox.y + noticeBox.height;
+
 		// The pill keeps its place in the header band, clear of the notice underneath.
+		const after = (await pill.boundingBox())!;
 		expect(after.y + after.height).toBeLessThanOrEqual(noticeBox.y + 0.5);
 		expect(Math.abs(after.y - before.y)).toBeLessThan(1);
-		// The notice floats over the pane, so its content does not move, and the notice's own button stays reachable.
+		// The pane's content starts below the notice, so nothing at its top is covered.
 		const body = (await page.locator('.leaf-body').boundingBox())!;
-		expect(Math.abs(body.y - bodyBefore.y)).toBeLessThan(1);
+		expect(body.y).toBeGreaterThanOrEqual(noticeBottom - 0.5);
 		const retry = page.getByRole('button', { name: 'Retry' });
 		const retryBox = (await retry.boundingBox())!;
 		expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.textContent?.trim(), [retryBox.x + retryBox.width / 2, retryBox.y + retryBox.height / 2])).toBe('Retry');
+
+		// A toast sits --space-2 (8px) under the notice's settled position.
+		await page.evaluate(async () => {
+			const toast = await import('/src/lib/stores/toast.ts');
+			toast.toasts.show('Saved', 'info', 10_000);
+		});
+		const toastBox = page.locator('.toast-container');
+		await expect(page.locator('.toast').first()).toBeVisible();
+		const containerTop = (await toastBox.boundingBox())!.y;
+		expect(Math.abs(containerTop - (noticeBottom + 8))).toBeLessThan(1);
+		await saveEvidenceScreenshot(page, testInfo, 'status-banner-tab-strip');
 	});
 });
