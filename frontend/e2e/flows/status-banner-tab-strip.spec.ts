@@ -29,7 +29,8 @@ test.describe('@flow:status-banner-tab-strip tab strip stays in the header band'
 		const notice = page.locator('.notice.connection');
 		await expect(notice).toBeVisible();
 		// Wait out the entrance: the notice's drop and the content's padding both end at --dur-tight.
-		await page.waitForFunction(() => document.querySelector('.notice.connection')?.getAnimations().length === 0);
+		// The entrance fills forwards, so it stays listed once it ends: wait for it to finish, not to disappear.
+		await page.waitForFunction(() => document.querySelector('.notice.connection')?.getAnimations().every((animation) => animation.playState === 'finished'));
 		await page.waitForTimeout(200);
 		const noticeBox = (await notice.boundingBox())!;
 		const noticeBottom = noticeBox.y + noticeBox.height;
