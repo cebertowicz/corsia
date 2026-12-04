@@ -34,6 +34,15 @@ def test_off_thread_connection_use_logs_once_per_producer(isolated_db, caplog):
     assert all("MainThread" in r and "foreign" in r for r in records)
 
 
+def test_pool_shutdown_checkpoint_is_not_reported_as_off_thread_use(isolated_db, caplog):
+    with ThreadPoolExecutor(1, thread_name_prefix="owner") as pool:
+        pool.submit(lambda: database.get_db().execute("SELECT 1").fetchall()).result()
+        caplog.set_level(logging.ERROR, logger="infra.db_connection")
+        database.shutdown_pool()
+
+    assert not any("pooled connection used off its owning thread" in r.getMessage() for r in caplog.records)
+
+
 def test_pending_returning_commit_names_producer_without_lock_report(isolated_db, caplog):
     with database.write_transaction(None, scope="diagnostic_seed") as db:
         db.execute("CREATE TABLE diagnostic_rows (id INTEGER PRIMARY KEY)")

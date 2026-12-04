@@ -109,6 +109,8 @@ def checkpoint_and_close(conns: list[sqlite3.Connection]) -> None:
     which denies the checkpoint PRAGMA, is lifted first.
     """
     for conn in conns:
+        if isinstance(conn, PooledConnection):
+            conn.adopt_for_shutdown()
         try:
             conn.set_authorizer(None)
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -141,6 +143,11 @@ class PooledConnection(sqlite3.Connection):
         self._owner_name = threading.current_thread().name
         self._off_thread_producers: set[tuple] = set()
         self._off_thread_lock = threading.Lock()
+
+    def adopt_for_shutdown(self) -> None:
+        """Hand ownership to the closing thread once admission is closed."""
+        self._owner_ident = threading.get_ident()
+        self._owner_name = threading.current_thread().name
 
     def cursor(self, factory=sqlite3.Cursor):
         if threading.get_ident() != self._owner_ident:
