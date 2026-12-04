@@ -7,7 +7,7 @@ Declarations are transcribed from package metadata where available; unspecified 
 
 ## Package counts
 
-- Python: 247
+- Python: 253
 - Rust: 547
 - bundled tool: 4
 - npm: 228
@@ -21,7 +21,7 @@ Each identifier in a compound expression is counted; totals can exceed package c
 - Apache-2.0 WITH LLVM-exception: 6
 - BSD-1-Clause: 1
 - BSD-2-Clause: 15
-- BSD-3-Clause: 78
+- BSD-3-Clause: 79
 - CC0-1.0: 2
 - CDLA-Permissive-2.0: 1
 - CNRI-Python: 2
@@ -31,9 +31,9 @@ Each identifier in a compound expression is counted; totals can exceed package c
 - LGPL-2.1-only: 1
 - LGPL-2.1-or-later: 2
 - LGPL-3.0: 1
-- MIT: 775
+- MIT: 781
 - MIT-0: 3
-- MIT-CMU: 2
+- MIT-CMU: 1
 - MPL-2.0: 11
 - PSF-2.0: 5
 - Unicode-3.0: 19
@@ -15740,9 +15740,9 @@ SOFTWARE.
 ### agent-client-protocol 0.10.1 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/agent_client_protocol-0.10.1.dist-info/METADATA; licence text: Resources/python/backend-packages/agent_client_protocol-0.10.1.dist-info/licenses/LICENSE
+- Declaration source: Resources/python314t/backend-packages/agent_client_protocol-0.10.1.dist-info/METADATA; licence text: Resources/python314t/backend-packages/agent_client_protocol-0.10.1.dist-info/licenses/LICENSE
 
-#### Resources/python/backend-packages/agent_client_protocol-0.10.1.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/agent_client_protocol-0.10.1.dist-info/licenses/LICENSE
 
 ```
 
@@ -15952,9 +15952,9 @@ SOFTWARE.
 ### aioboto3 15.5.0 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/aioboto3-15.5.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/aioboto3-15.5.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/aioboto3-15.5.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/aioboto3-15.5.0.dist-info/licenses/LICENSE
 
 ```
 Apache License
@@ -16163,9 +16163,9 @@ Apache License
 ### aiobotocore 2.25.1 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/aiobotocore-2.25.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/aiobotocore-2.25.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/aiobotocore-2.25.1.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/aiobotocore-2.25.1.dist-info/licenses/LICENSE
 
 ```
 Apache License
@@ -16374,9 +16374,9 @@ Apache License
 ### aiofiles 25.1.0 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/aiofiles-25.1.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/aiofiles-25.1.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/aiofiles-25.1.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/aiofiles-25.1.0.dist-info/licenses/LICENSE
 
 ```
 Apache License
@@ -16582,7 +16582,7 @@ Apache License
    limitations under the License.
 ```
 
-#### Resources/python/backend-packages/aiofiles-25.1.0.dist-info/licenses/NOTICE
+#### Resources/python314t/backend-packages/aiofiles-25.1.0.dist-info/licenses/NOTICE
 
 ```
 Asyncio support for files
@@ -16592,9 +16592,9 @@ Copyright 2016 Tin Tvrtkovic
 ### aiohappyeyeballs 2.6.2 (Python)
 
 - Declared licence: PSF-2.0
-- Declaration source: Resources/python/backend-packages/aiohappyeyeballs-2.6.2.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/aiohappyeyeballs-2.6.2.dist-info/METADATA
 
-#### Resources/python/backend-packages/aiohappyeyeballs-2.6.2.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/aiohappyeyeballs-2.6.2.dist-info/licenses/LICENSE
 
 ```
 A. HISTORY OF THE SOFTWARE
@@ -16878,15 +16878,203 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### aiohttp 3.13.5 (Python)
+### aiohttp 3.14.4 (Python)
 
 - Declared licence: Apache-2.0 AND MIT
-- Declaration source: Resources/python/backend-packages/aiohttp-3.13.5.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/aiohttp-3.14.4.dist-info/METADATA
 
-#### Resources/python/backend-packages/aiohttp-3.13.5.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/aiohttp-3.14.4.dist-info/licenses/LICENSE.txt
 
 ```
-   Copyright aio-libs contributors.
+Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "{}"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright aio-libs contributors
 
    Licensed under the Apache License, Version 2.0 (the "License");
    you may not use this file except in compliance with the License.
@@ -16901,12 +17089,12 @@ PERFORMANCE OF THIS SOFTWARE.
    limitations under the License.
 ```
 
-#### Resources/python/backend-packages/aiohttp-3.13.5.dist-info/licenses/vendor/llhttp/LICENSE
+#### Resources/python314t/backend-packages/aiohttp-3.14.4.dist-info/licenses/vendor/llhttp/LICENSE
 
 ```
-This software is licensed under the MIT License.
+MIT License
 
-Copyright Fedor Indutny, 2018.
+Copyright © 2018 Fedor Indutny
 
 Permission is hereby granted, free of charge, to any person obtaining a
 copy of this software and associated documentation files (the
@@ -16931,9 +17119,9 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 ### aioitertools 0.13.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/aioitertools-0.13.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/aioitertools-0.13.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/aioitertools-0.13.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/aioitertools-0.13.0.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -16962,9 +17150,9 @@ SOFTWARE.
 ### aiosignal 1.4.0 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/aiosignal-1.4.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/aiosignal-1.4.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/aiosignal-1.4.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/aiosignal-1.4.0.dist-info/licenses/LICENSE
 
 ```
 Apache License
@@ -17173,9 +17361,9 @@ Apache License
 ### annotated-doc 0.0.4 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/annotated_doc-0.0.4.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/annotated_doc-0.0.4.dist-info/METADATA; Resources/python/classifier-packages/annotated_doc-0.0.4.dist-info/METADATA
 
-#### Resources/python/backend-packages/annotated_doc-0.0.4.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/annotated_doc-0.0.4.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -17235,9 +17423,9 @@ THE SOFTWARE.
 ### annotated-types 0.7.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/annotated_types-0.7.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/annotated_types-0.7.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/annotated_types-0.7.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/annotated_types-0.7.0.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -17297,9 +17485,9 @@ SOFTWARE.
 ### anthropic 0.100.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/anthropic-0.100.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/anthropic-0.100.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/anthropic-0.100.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/anthropic-0.100.0.dist-info/licenses/LICENSE
 
 ```
 Copyright 2023 Anthropic, PBC.
@@ -17311,12 +17499,12 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### anyio 4.13.0 (Python)
+### anyio 4.14.2 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/anyio-4.13.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/anyio-4.14.2.dist-info/METADATA; Resources/python/classifier-packages/anyio-4.14.2.dist-info/METADATA
 
-#### Resources/python/backend-packages/anyio-4.13.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/anyio-4.14.2.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -17374,9 +17562,9 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ### attrs 26.1.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/attrs-26.1.0.dist-info/METADATA; Resources/python/omlx-packages/attrs-26.1.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/attrs-26.1.0.dist-info/METADATA; Resources/python/omlx-packages/attrs-26.1.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/attrs-26.1.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/attrs-26.1.0.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -17607,9 +17795,9 @@ IN THE SOFTWARE.
 ### beautifulsoup4 4.14.3 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/beautifulsoup4-4.14.3.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/beautifulsoup4-4.14.3.dist-info/METADATA
 
-#### Resources/python/backend-packages/beautifulsoup4-4.14.3.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/beautifulsoup4-4.14.3.dist-info/licenses/LICENSE
 
 ```
 Beautiful Soup is made available under the MIT license:
@@ -17645,7 +17833,7 @@ which is also made available under the MIT license. Copyright (c)
 Isaac Muse
 ```
 
-#### Resources/python/backend-packages/beautifulsoup4-4.14.3.dist-info/licenses/AUTHORS
+#### Resources/python314t/backend-packages/beautifulsoup4-4.14.3.dist-info/licenses/AUTHORS
 
 ```
 Behold, mortal, the origins of Beautiful Soup...
@@ -17797,9 +17985,9 @@ found ways to break Beautiful Soup:
 ### boto3 1.40.61 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/boto3-1.40.61.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/boto3-1.40.61.dist-info/METADATA
 
-#### Resources/python/backend-packages/boto3-1.40.61.dist-info/LICENSE
+#### Resources/python314t/backend-packages/boto3-1.40.61.dist-info/LICENSE
 
 ```
 
@@ -17981,7 +18169,7 @@ found ways to break Beautiful Soup:
    END OF TERMS AND CONDITIONS
 ```
 
-#### Resources/python/backend-packages/boto3-1.40.61.dist-info/NOTICE
+#### Resources/python314t/backend-packages/boto3-1.40.61.dist-info/NOTICE
 
 ```
 boto3
@@ -17991,9 +18179,9 @@ Copyright 2013-2017 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 ### botocore 1.40.61 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/botocore-1.40.61.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/botocore-1.40.61.dist-info/METADATA
 
-#### Resources/python/backend-packages/botocore-1.40.61.dist-info/LICENSE.txt
+#### Resources/python314t/backend-packages/botocore-1.40.61.dist-info/LICENSE.txt
 
 ```
 
@@ -18175,7 +18363,7 @@ Copyright 2013-2017 Amazon.com, Inc. or its affiliates. All Rights Reserved.
    END OF TERMS AND CONDITIONS
 ```
 
-#### Resources/python/backend-packages/botocore-1.40.61.dist-info/NOTICE
+#### Resources/python314t/backend-packages/botocore-1.40.61.dist-info/NOTICE
 
 ```
 Botocore
@@ -18240,6 +18428,36 @@ one at http://mozilla.org/MPL/2.0/.
 ***** END LICENSE BLOCK *****
 ```
 
+### certifi 2026.10.18 (Python)
+
+- Declared licence: MPL-2.0
+- Declaration source: Resources/python314t/backend-packages/certifi-2026.10.18.dist-info/METADATA; Resources/python/classifier-packages/certifi-2026.10.18.dist-info/METADATA
+
+#### Resources/python314t/backend-packages/certifi-2026.10.18.dist-info/licenses/LICENSE
+
+```
+This package contains a modified version of ca-bundle.crt:
+
+ca-bundle.crt -- Bundle of CA Root Certificates
+
+This is a bundle of X.509 certificates of public Certificate Authorities
+(CA). These were automatically extracted from Mozilla's root certificates
+file (certdata.txt).  This file can be found in the mozilla source tree:
+https://hg.mozilla.org/mozilla-central/file/tip/security/nss/lib/ckfw/builtins/certdata.txt
+It contains the certificates in PEM format and therefore
+can be directly used with curl / libcurl / php_curl, or with
+an Apache+mod_ssl webserver for SSL client authentication.
+Just configure this file as the SSLCACertificateFile.#
+
+***** BEGIN LICENSE BLOCK *****
+This Source Code Form is subject to the terms of the Mozilla Public License,
+v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain
+one at http://mozilla.org/MPL/2.0/.
+
+***** END LICENSE BLOCK *****
+@(#) $RCSfile: certdata.txt,v $ $Revision: 1.80 $ $Date: 2011/11/03 15:11:58 $
+```
+
 ### certifi 2026.11.20 (Python)
 
 - Declared licence: MPL-2.0
@@ -18270,42 +18488,12 @@ one at http://mozilla.org/MPL/2.0/.
 @(#) $RCSfile: certdata.txt,v $ $Revision: 1.80 $ $Date: 2011/11/03 15:11:58 $
 ```
 
-### certifi 2026.5.20 (Python)
-
-- Declared licence: MPL-2.0
-- Declaration source: Resources/python/backend-packages/certifi-2026.5.20.dist-info/METADATA
-
-#### Resources/python/backend-packages/certifi-2026.5.20.dist-info/licenses/LICENSE
-
-```
-This package contains a modified version of ca-bundle.crt:
-
-ca-bundle.crt -- Bundle of CA Root Certificates
-
-This is a bundle of X.509 certificates of public Certificate Authorities
-(CA). These were automatically extracted from Mozilla's root certificates
-file (certdata.txt).  This file can be found in the mozilla source tree:
-https://hg.mozilla.org/mozilla-central/file/tip/security/nss/lib/ckfw/builtins/certdata.txt
-It contains the certificates in PEM format and therefore
-can be directly used with curl / libcurl / php_curl, or with
-an Apache+mod_ssl webserver for SSL client authentication.
-Just configure this file as the SSLCACertificateFile.#
-
-***** BEGIN LICENSE BLOCK *****
-This Source Code Form is subject to the terms of the Mozilla Public License,
-v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain
-one at http://mozilla.org/MPL/2.0/.
-
-***** END LICENSE BLOCK *****
-@(#) $RCSfile: certdata.txt,v $ $Revision: 1.80 $ $Date: 2011/11/03 15:11:58 $
-```
-
 ### cffi 2.0.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/cffi-2.0.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/cffi-2.0.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/cffi-2.0.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/cffi-2.0.0.dist-info/licenses/LICENSE
 
 ```
 
@@ -18332,7 +18520,7 @@ documentation is licensed as follows:
     DEALINGS IN THE SOFTWARE.
 ```
 
-#### Resources/python/backend-packages/cffi-2.0.0.dist-info/licenses/AUTHORS
+#### Resources/python314t/backend-packages/cffi-2.0.0.dist-info/licenses/AUTHORS
 
 ```
 This package has been mostly done by Armin Rigo with help from
@@ -18380,9 +18568,9 @@ documentation is licensed as follows:
 ### chardet 7.4.3 (Python)
 
 - Declared licence: 0BSD
-- Declaration source: Resources/python/backend-packages/chardet-7.4.3.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/chardet-7.4.3.dist-info/METADATA
 
-#### Resources/python/backend-packages/chardet-7.4.3.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/chardet-7.4.3.dist-info/licenses/LICENSE
 
 ```
 Copyright (c) 2026 Dan Blanchard
@@ -18402,9 +18590,9 @@ THIS SOFTWARE.
 ### charset-normalizer 3.4.7 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/charset_normalizer-3.4.7.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/charset_normalizer-3.4.7.dist-info/METADATA
 
-#### Resources/python/backend-packages/charset_normalizer-3.4.7.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/charset_normalizer-3.4.7.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -18464,9 +18652,9 @@ SOFTWARE.
 ### click 8.2.1 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/click-8.2.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/click-8.2.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/click-8.2.1.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/click-8.2.1.dist-info/licenses/LICENSE.txt
 
 ```
 Copyright 2014 Pallets
@@ -18574,12 +18762,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### cryptography 48.0.0 (Python)
+### cryptography 48.0.1 (Python)
 
 - Declared licence: Apache-2.0 OR BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/cryptography-48.0.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/cryptography-48.0.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/cryptography-48.0.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/cryptography-48.0.1.dist-info/licenses/LICENSE
 
 ```
 This software is made available under the terms of *either* of the licenses
@@ -18587,7 +18775,7 @@ found in LICENSE.APACHE or LICENSE.BSD. Contributions to cryptography are made
 under the terms of *both* these licenses.
 ```
 
-#### Resources/python/backend-packages/cryptography-48.0.0.dist-info/licenses/LICENSE.APACHE
+#### Resources/python314t/backend-packages/cryptography-48.0.1.dist-info/licenses/LICENSE.APACHE
 
 ```
 
@@ -18794,7 +18982,7 @@ under the terms of *both* these licenses.
    limitations under the License.
 ```
 
-#### Resources/python/backend-packages/cryptography-48.0.0.dist-info/licenses/LICENSE.BSD
+#### Resources/python314t/backend-packages/cryptography-48.0.1.dist-info/licenses/LICENSE.BSD
 
 ```
 Copyright (c) Individual contributors.
@@ -18826,12 +19014,12 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### cryptography 50.0.2 (Python)
+### cryptography 51.0.0 (Python)
 
 - Declared licence: Apache-2.0 OR BSD-3-Clause
-- Declaration source: Resources/python/omlx-packages/cryptography-50.0.2.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/cryptography-51.0.0.dist-info/METADATA
 
-#### Resources/python/omlx-packages/cryptography-50.0.2.dist-info/licenses/LICENSE
+#### Resources/python/omlx-packages/cryptography-51.0.0.dist-info/licenses/LICENSE
 
 ```
 This software is made available under the terms of *either* of the licenses
@@ -18839,7 +19027,7 @@ found in LICENSE.APACHE or LICENSE.BSD. Contributions to cryptography are made
 under the terms of *both* these licenses.
 ```
 
-#### Resources/python/omlx-packages/cryptography-50.0.2.dist-info/licenses/LICENSE.APACHE
+#### Resources/python/omlx-packages/cryptography-51.0.0.dist-info/licenses/LICENSE.APACHE
 
 ```
 
@@ -19046,7 +19234,7 @@ under the terms of *both* these licenses.
    limitations under the License.
 ```
 
-#### Resources/python/omlx-packages/cryptography-50.0.2.dist-info/licenses/LICENSE.BSD
+#### Resources/python/omlx-packages/cryptography-51.0.0.dist-info/licenses/LICENSE.BSD
 
 ```
 Copyright (c) Individual contributors.
@@ -19081,9 +19269,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### cssselect 1.4.0 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/cssselect-1.4.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/cssselect-1.4.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/cssselect-1.4.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/cssselect-1.4.0.dist-info/licenses/LICENSE
 
 ```
 Copyright (c) 2007-2012 Ian Bicking and contributors. See AUTHORS
@@ -19120,7 +19308,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/backend-packages/cssselect-1.4.0.dist-info/licenses/AUTHORS
+#### Resources/python314t/backend-packages/cssselect-1.4.0.dist-info/licenses/AUTHORS
 
 ```
 Daniel Graña
@@ -19366,9 +19554,9 @@ HuggingFace Inc.
 ### ddgs 9.16.1 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/ddgs-9.16.1.dist-info/METADATA; Resources/python/omlx-packages/ddgs-9.16.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/ddgs-9.16.1.dist-info/METADATA; Resources/python/omlx-packages/ddgs-9.16.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/ddgs-9.16.1.dist-info/licenses/LICENSE.md
+#### Resources/python314t/backend-packages/ddgs-9.16.1.dist-info/licenses/LICENSE.md
 
 ```
 MIT License
@@ -19397,9 +19585,9 @@ SOFTWARE.
 ### debugpy 1.8.20 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/debugpy-1.8.20.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/debugpy-1.8.20.dist-info/METADATA
 
-#### Resources/python/backend-packages/debugpy-1.8.20.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/debugpy-1.8.20.dist-info/licenses/LICENSE
 
 ```
     debugpy
@@ -19532,9 +19720,9 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### distro 1.9.0 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/distro-1.9.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/distro-1.9.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/distro-1.9.0.dist-info/LICENSE
+#### Resources/python314t/backend-packages/distro-1.9.0.dist-info/LICENSE
 
 ```
 Apache License
@@ -19740,12 +19928,12 @@ Apache License
    limitations under the License.
 ```
 
-### dnspython 2.8.0 (Python)
+### dnspython 2.9.2 (Python)
 
 - Declared licence: ISC
-- Declaration source: Resources/python/backend-packages/dnspython-2.8.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/dnspython-2.9.2.dist-info/METADATA
 
-#### Resources/python/backend-packages/dnspython-2.8.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/dnspython-2.9.2.dist-info/licenses/LICENSE
 
 ```
 ISC License
@@ -19788,9 +19976,9 @@ OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ### docstring_parser 0.18.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/docstring_parser-0.18.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/docstring_parser-0.18.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/docstring_parser-0.18.0.dist-info/licenses/LICENSE.md
+#### Resources/python314t/backend-packages/docstring_parser-0.18.0.dist-info/licenses/LICENSE.md
 
 ```
 The MIT License (MIT)
@@ -19819,9 +20007,9 @@ SOFTWARE.
 ### duckdb 1.5.3 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/duckdb-1.5.3.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/duckdb-1.5.3.dist-info/METADATA
 
-#### Resources/python/backend-packages/duckdb-1.5.3.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/duckdb-1.5.3.dist-info/licenses/LICENSE
 
 ```
 Copyright 2018-2026 Stichting DuckDB Foundation
@@ -19836,9 +20024,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ### fastapi 0.137.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/fastapi-0.137.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/fastapi-0.137.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/fastapi-0.137.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/fastapi-0.137.0.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -19898,9 +20086,9 @@ THE SOFTWARE.
 ### fastuuid 0.14.0 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/fastuuid-0.14.0.dist-info/METADATA; licence text: Resources/python/backend-packages/fastuuid-0.14.0.dist-info/licenses/LICENSE
+- Declaration source: Resources/python314t/backend-packages/fastuuid-0.14.0.dist-info/METADATA; licence text: Resources/python314t/backend-packages/fastuuid-0.14.0.dist-info/licenses/LICENSE
 
-#### Resources/python/backend-packages/fastuuid-0.14.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/fastuuid-0.14.0.dist-info/licenses/LICENSE
 
 ```
 
@@ -19936,9 +20124,9 @@ THE SOFTWARE.
 ### filelock 3.29.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/filelock-3.29.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/filelock-3.29.0.dist-info/METADATA; Resources/python/classifier-packages/filelock-3.29.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/filelock-3.29.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/filelock-3.29.0.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -19964,12 +20152,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### filelock 4.3.1 (Python)
+### filelock 4.3.2 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/omlx-packages/filelock-4.3.1.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/filelock-4.3.2.dist-info/METADATA
 
-#### Resources/python/omlx-packages/filelock-4.3.1.dist-info/licenses/LICENSE
+#### Resources/python/omlx-packages/filelock-4.3.2.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -19998,15 +20186,15 @@ SOFTWARE.
 ### flatbuffers 25.12.19 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/flatbuffers-25.12.19.dist-info/METADATA; Resources/python/omlx-packages/flatbuffers-25.12.19.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/flatbuffers-25.12.19.dist-info/METADATA; Resources/python/omlx-packages/flatbuffers-25.12.19.dist-info/METADATA; Resources/python/classifier-packages/flatbuffers-25.12.19.dist-info/METADATA
 - licence text not bundled; see declaration source above.
 
 ### frozenlist 1.8.0 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/frozenlist-1.8.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/frozenlist-1.8.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/frozenlist-1.8.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/frozenlist-1.8.0.dist-info/licenses/LICENSE
 
 ```
 Apache License
@@ -20215,9 +20403,9 @@ Apache License
 ### fsspec 2025.9.0 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/fsspec-2025.9.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/fsspec-2025.9.0.dist-info/METADATA; Resources/python/classifier-packages/fsspec-2025.9.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/fsspec-2025.9.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/fsspec-2025.9.0.dist-info/licenses/LICENSE
 
 ```
 BSD 3-Clause License
@@ -20293,9 +20481,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### h11 0.16.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/h11-0.16.0.dist-info/METADATA; Resources/python/omlx-packages/h11-0.16.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/h11-0.16.0.dist-info/METADATA; Resources/python/omlx-packages/h11-0.16.0.dist-info/METADATA; Resources/python/classifier-packages/h11-0.16.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/h11-0.16.0.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/h11-0.16.0.dist-info/licenses/LICENSE.txt
 
 ```
 The MIT License (MIT)
@@ -20322,12 +20510,43 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+### h2 4.4.1 (Python)
+
+- Declared licence: MIT
+- Declaration source: Resources/python314t/backend-packages/h2-4.4.1.dist-info/METADATA
+
+#### Resources/python314t/backend-packages/h2-4.4.1.dist-info/licenses/LICENSE
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2015-2020 Cory Benfield and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
 ### hf-xet 1.5.0 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/hf_xet-1.5.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/hf_xet-1.5.0.dist-info/METADATA; Resources/python/classifier-packages/hf_xet-1.5.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/hf_xet-1.5.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/hf_xet-1.5.0.dist-info/licenses/LICENSE
 
 ```
                                  Apache License
@@ -20744,12 +20963,43 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
    limitations under the License.
 ```
 
+### hpack 4.2.0 (Python)
+
+- Declared licence: MIT
+- Declaration source: Resources/python314t/backend-packages/hpack-4.2.0.dist-info/METADATA
+
+#### Resources/python314t/backend-packages/hpack-4.2.0.dist-info/licenses/LICENSE
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2014 Cory Benfield
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
 ### httpcore 1.0.9 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/httpcore-1.0.9.dist-info/METADATA; Resources/python/omlx-packages/httpcore-1.0.9.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/httpcore-1.0.9.dist-info/METADATA; Resources/python/omlx-packages/httpcore-1.0.9.dist-info/METADATA; Resources/python/classifier-packages/httpcore-1.0.9.dist-info/METADATA
 
-#### Resources/python/backend-packages/httpcore-1.0.9.dist-info/licenses/LICENSE.md
+#### Resources/python314t/backend-packages/httpcore-1.0.9.dist-info/licenses/LICENSE.md
 
 ```
 Copyright © 2020, [Encode OSS Ltd](https://www.encode.io/).
@@ -20781,12 +21031,12 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### httpcore2 2.16.2 (Python)
+### httpcore2 2.17.0 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/omlx-packages/httpcore2-2.16.2.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/httpcore2-2.17.0.dist-info/METADATA
 
-#### Resources/python/omlx-packages/httpcore2-2.16.2.dist-info/licenses/LICENSE.md
+#### Resources/python/omlx-packages/httpcore2-2.17.0.dist-info/licenses/LICENSE.md
 
 ```
 Copyright © 2026 to present Pydantic Services Inc. and individual contributors.
@@ -20822,9 +21072,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### httptools 0.8.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/httptools-0.8.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/httptools-0.8.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/httptools-0.8.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/httptools-0.8.0.dist-info/licenses/LICENSE
 
 ```
 The MIT License
@@ -20850,7 +21100,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-#### Resources/python/backend-packages/httptools-0.8.0.dist-info/licenses/vendor/http-parser/LICENSE-MIT
+#### Resources/python314t/backend-packages/httptools-0.8.0.dist-info/licenses/vendor/http-parser/LICENSE-MIT
 
 ```
 Copyright Joyent, Inc. and other Node contributors.
@@ -20874,7 +21124,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 IN THE SOFTWARE. 
 ```
 
-#### Resources/python/backend-packages/httptools-0.8.0.dist-info/licenses/vendor/llhttp/LICENSE
+#### Resources/python314t/backend-packages/httptools-0.8.0.dist-info/licenses/vendor/llhttp/LICENSE
 
 ```
 MIT License
@@ -20904,9 +21154,31 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 ### httpx 0.28.1 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/httpx-0.28.1.dist-info/METADATA; Resources/python/omlx-packages/httpx-0.28.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/httpx-0.28.1.dist-info/METADATA; Resources/python/classifier-packages/httpx-0.28.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/httpx-0.28.1.dist-info/licenses/LICENSE.md
+#### Resources/python314t/backend-packages/httpx-0.28.1.dist-info/licenses/LICENSE.md
+
+```
+Copyright © 2019, [Encode OSS Ltd](https://www.encode.io/).
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+* Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### httpx 0.29.0 (Python)
+
+- Declared licence: BSD-3-Clause
+- Declaration source: Resources/python/omlx-packages/httpx-0.29.0.dist-info/METADATA
+
+#### Resources/python/omlx-packages/httpx-0.29.0.dist-info/licenses/LICENSE.md
 
 ```
 Copyright © 2019, [Encode OSS Ltd](https://www.encode.io/).
@@ -20926,9 +21198,9 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 ### httpx-sse 0.4.3 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/httpx_sse-0.4.3.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/httpx_sse-0.4.3.dist-info/METADATA
 
-#### Resources/python/backend-packages/httpx_sse-0.4.3.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/httpx_sse-0.4.3.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -20954,12 +21226,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### httpx2 2.16.2 (Python)
+### httpx2 2.17.0 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/omlx-packages/httpx2-2.16.2.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/httpx2-2.17.0.dist-info/METADATA
 
-#### Resources/python/omlx-packages/httpx2-2.16.2.dist-info/licenses/LICENSE.md
+#### Resources/python/omlx-packages/httpx2-2.17.0.dist-info/licenses/LICENSE.md
 
 ```
 Copyright © 2026 to present Pydantic Services Inc. and individual contributors.
@@ -20980,9 +21252,9 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 ### huggingface_hub 1.16.1 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/huggingface_hub-1.16.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/huggingface_hub-1.16.1.dist-info/METADATA; Resources/python/classifier-packages/huggingface_hub-1.16.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/huggingface_hub-1.16.1.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/huggingface_hub-1.16.1.dist-info/licenses/LICENSE
 
 ```
                                  Apache License
@@ -21188,12 +21460,12 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
    limitations under the License.
 ```
 
-### huggingface_hub 2.4.0 (Python)
+### huggingface_hub 2.5.0 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/omlx-packages/huggingface_hub-2.4.0.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/huggingface_hub-2.5.0.dist-info/METADATA
 
-#### Resources/python/omlx-packages/huggingface_hub-2.4.0.dist-info/licenses/LICENSE
+#### Resources/python/omlx-packages/huggingface_hub-2.5.0.dist-info/licenses/LICENSE
 
 ```
                                  Apache License
@@ -21397,14 +21669,77 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+```
+
+### Hypercorn 0.18.0 (Python)
+
+- Declared licence: MIT
+- Declaration source: Resources/python314t/backend-packages/hypercorn-0.18.0.dist-info/METADATA
+
+#### Resources/python314t/backend-packages/hypercorn-0.18.0.dist-info/licenses/LICENSE
+
+```
+Copyright P G Jones 2018.
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### hyperframe 6.1.0 (Python)
+
+- Declared licence: MIT
+- Declaration source: Resources/python314t/backend-packages/hyperframe-6.1.0.dist-info/METADATA
+
+#### Resources/python314t/backend-packages/hyperframe-6.1.0.dist-info/LICENSE
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2014 Cory Benfield
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 ```
 
 ### icalendar 7.3.0 (Python)
 
 - Declared licence: BSD-2-Clause
-- Declaration source: Resources/python/backend-packages/icalendar-7.3.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/icalendar-7.3.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/icalendar-7.3.0.dist-info/licenses/LICENSE.rst
+#### Resources/python314t/backend-packages/icalendar-7.3.0.dist-info/licenses/LICENSE.rst
 
 ```
 =======
@@ -21438,9 +21773,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### idna 3.16 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/idna-3.16.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/idna-3.16.dist-info/METADATA; Resources/python/classifier-packages/idna-3.16.dist-info/METADATA
 
-#### Resources/python/backend-packages/idna-3.16.dist-info/licenses/LICENSE.md
+#### Resources/python314t/backend-packages/idna-3.16.dist-info/licenses/LICENSE.md
 
 ```
 BSD 3-Clause License
@@ -21520,9 +21855,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### ijson 3.5.0 (Python)
 
 - Declared licence: BSD-3-Clause AND ISC
-- Declaration source: Resources/python/backend-packages/ijson-3.5.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/ijson-3.5.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/ijson-3.5.0.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/ijson-3.5.0.dist-info/licenses/LICENSE.txt
 
 ```
 ijson
@@ -21658,9 +21993,9 @@ limitations under the License.
 ### importlib_metadata 8.9.0 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/importlib_metadata-8.9.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/importlib_metadata-8.9.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/importlib_metadata-8.9.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/importlib_metadata-8.9.0.dist-info/licenses/LICENSE
 
 ```
 Apache License
@@ -21741,9 +22076,9 @@ limitations under the License.
 ### iniconfig 2.3.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/iniconfig-2.3.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/iniconfig-2.3.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/iniconfig-2.3.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/iniconfig-2.3.0.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -21772,9 +22107,9 @@ SOFTWARE.
 ### inspect_ai 0.3.239 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/inspect_ai-0.3.239.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/inspect_ai-0.3.239.dist-info/METADATA
 
-#### Resources/python/backend-packages/inspect_ai-0.3.239.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/inspect_ai-0.3.239.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -21924,9 +22259,9 @@ IN THE SOFTWARE.
 ### Jinja2 3.1.6 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/jinja2-3.1.6.dist-info/METADATA; licence text: Resources/python/backend-packages/jinja2-3.1.6.dist-info/licenses/LICENSE.txt; Resources/python/omlx-packages/jinja2-3.1.6.dist-info/METADATA; licence text: Resources/python/omlx-packages/jinja2-3.1.6.dist-info/licenses/LICENSE.txt
+- Declaration source: Resources/python314t/backend-packages/jinja2-3.1.6.dist-info/METADATA; licence text: Resources/python314t/backend-packages/jinja2-3.1.6.dist-info/licenses/LICENSE.txt; Resources/python/omlx-packages/jinja2-3.1.6.dist-info/METADATA; licence text: Resources/python/omlx-packages/jinja2-3.1.6.dist-info/licenses/LICENSE.txt
 
-#### Resources/python/backend-packages/jinja2-3.1.6.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/jinja2-3.1.6.dist-info/licenses/LICENSE.txt
 
 ```
 Copyright 2007 Pallets
@@ -21962,9 +22297,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### jiter 0.15.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/jiter-0.15.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/jiter-0.15.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/jiter-0.15.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/jiter-0.15.0.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -21993,9 +22328,9 @@ SOFTWARE.
 ### jmespath 1.1.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/jmespath-1.1.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/jmespath-1.1.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/jmespath-1.1.0.dist-info/LICENSE
+#### Resources/python314t/backend-packages/jmespath-1.1.0.dist-info/LICENSE
 
 ```
 MIT License
@@ -22024,9 +22359,9 @@ SOFTWARE.
 ### json_repair 0.60.1 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/json_repair-0.60.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/json_repair-0.60.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/json_repair-0.60.1.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/json_repair-0.60.1.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -22055,9 +22390,9 @@ SOFTWARE.
 ### jsonlines 4.0.0 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/jsonlines-4.0.0.dist-info/METADATA; licence text: Resources/python/backend-packages/jsonlines-4.0.0.dist-info/LICENSE.rst
+- Declaration source: Resources/python314t/backend-packages/jsonlines-4.0.0.dist-info/METADATA; licence text: Resources/python314t/backend-packages/jsonlines-4.0.0.dist-info/LICENSE.rst
 
-#### Resources/python/backend-packages/jsonlines-4.0.0.dist-info/LICENSE.rst
+#### Resources/python314t/backend-packages/jsonlines-4.0.0.dist-info/LICENSE.rst
 
 ```
 *(This is the OSI approved 3-clause "New BSD License".)*
@@ -22095,9 +22430,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### jsonpatch 1.33 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/jsonpatch-1.33.dist-info/METADATA; licence text: Resources/python/backend-packages/jsonpatch-1.33.dist-info/LICENSE
+- Declaration source: Resources/python314t/backend-packages/jsonpatch-1.33.dist-info/METADATA; licence text: Resources/python314t/backend-packages/jsonpatch-1.33.dist-info/LICENSE
 
-#### Resources/python/backend-packages/jsonpatch-1.33.dist-info/LICENSE
+#### Resources/python314t/backend-packages/jsonpatch-1.33.dist-info/LICENSE
 
 ```
 Copyright (c) 2011 Stefan Kögl <stefan@skoegl.net>
@@ -22116,9 +22451,9 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 ### jsonpath-ng 1.8.0 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/jsonpath_ng-1.8.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/jsonpath_ng-1.8.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/jsonpath_ng-1.8.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/jsonpath_ng-1.8.0.dist-info/licenses/LICENSE
 
 ```
 
@@ -22328,9 +22663,9 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 ### jsonpointer 3.1.1 (Python)
 
 - Declared licence: BSD-2-Clause
-- Declaration source: Resources/python/backend-packages/jsonpointer-3.1.1.dist-info/METADATA; licence text: Resources/python/backend-packages/jsonpointer-3.1.1.dist-info/licenses/LICENSE.txt
+- Declaration source: Resources/python314t/backend-packages/jsonpointer-3.1.1.dist-info/METADATA; licence text: Resources/python314t/backend-packages/jsonpointer-3.1.1.dist-info/licenses/LICENSE.txt
 
-#### Resources/python/backend-packages/jsonpointer-3.1.1.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/jsonpointer-3.1.1.dist-info/licenses/LICENSE.txt
 
 ```
 Copyright (c) 2011 Stefan Kögl <stefan@skoegl.net>
@@ -22360,7 +22695,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/backend-packages/jsonpointer-3.1.1.dist-info/licenses/AUTHORS
+#### Resources/python314t/backend-packages/jsonpointer-3.1.1.dist-info/licenses/AUTHORS
 
 ```
 Stefan Kögl <stefan@skoegl.net>
@@ -22371,9 +22706,9 @@ Christopher J. White <chris@grierwhite.com>
 ### jsonref 1.1.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/jsonref-1.1.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/jsonref-1.1.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/jsonref-1.1.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/jsonref-1.1.0.dist-info/licenses/LICENSE
 
 ```
 The MIT License
@@ -22402,9 +22737,9 @@ THE SOFTWARE.
 ### jsonschema 4.26.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/jsonschema-4.26.0.dist-info/METADATA; Resources/python/omlx-packages/jsonschema-4.26.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/jsonschema-4.26.0.dist-info/METADATA; Resources/python/omlx-packages/jsonschema-4.26.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/jsonschema-4.26.0.dist-info/licenses/COPYING
+#### Resources/python314t/backend-packages/jsonschema-4.26.0.dist-info/licenses/COPYING
 
 ```
 Copyright (c) 2013 Julian Berman
@@ -22431,9 +22766,9 @@ THE SOFTWARE.
 ### jsonschema-specifications 2025.9.1 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/jsonschema_specifications-2025.9.1.dist-info/METADATA; Resources/python/omlx-packages/jsonschema_specifications-2025.9.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/jsonschema_specifications-2025.9.1.dist-info/METADATA; Resources/python/omlx-packages/jsonschema_specifications-2025.9.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/jsonschema_specifications-2025.9.1.dist-info/licenses/COPYING
+#### Resources/python314t/backend-packages/jsonschema_specifications-2025.9.1.dist-info/licenses/COPYING
 
 ```
 Copyright (c) 2022 Julian Berman
@@ -22460,9 +22795,9 @@ THE SOFTWARE.
 ### linkify-it-py 2.1.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/linkify_it_py-2.1.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/linkify_it_py-2.1.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/linkify_it_py-2.1.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/linkify_it_py-2.1.0.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -22518,9 +22853,9 @@ OTHER DEALINGS IN THE SOFTWARE.
 ### litellm 1.84.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/litellm-1.84.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/litellm-1.84.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/litellm-1.84.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/litellm-1.84.0.dist-info/licenses/LICENSE
 
 ```
 Portions of this software are licensed as follows:
@@ -22585,15 +22920,15 @@ SOFTWARE.
 ### loguru 0.7.3 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/loguru-0.7.3.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/loguru-0.7.3.dist-info/METADATA; Resources/python/classifier-packages/loguru-0.7.3.dist-info/METADATA
 - licence text not bundled; see declaration source above.
 
 ### lxml 6.1.1 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/lxml-6.1.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/lxml-6.1.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/lxml-6.1.1.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/lxml-6.1.1.dist-info/licenses/LICENSE.txt
 
 ```
 BSD 3-Clause License
@@ -22629,7 +22964,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/backend-packages/lxml-6.1.1.dist-info/licenses/LICENSES.txt
+#### Resources/python314t/backend-packages/lxml-6.1.1.dist-info/licenses/LICENSES.txt
 
 ```
 lxml is copyright Infrae and distributed under the BSD license (see
@@ -22663,12 +22998,12 @@ The isoschematron implementation uses several XSL and RelaxNG resources:
    src/lxml/isoschematron/resources/xsl/XSD2Schtrn.xsl)
 ```
 
-### lxml 6.1.3 (Python)
+### lxml 6.2.1 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/omlx-packages/lxml-6.1.3.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/lxml-6.2.1.dist-info/METADATA
 
-#### Resources/python/omlx-packages/lxml-6.1.3.dist-info/licenses/LICENSE.txt
+#### Resources/python/omlx-packages/lxml-6.2.1.dist-info/licenses/LICENSE.txt
 
 ```
 BSD 3-Clause License
@@ -22704,7 +23039,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/omlx-packages/lxml-6.1.3.dist-info/licenses/LICENSES.txt
+#### Resources/python/omlx-packages/lxml-6.2.1.dist-info/licenses/LICENSES.txt
 
 ```
 lxml is copyright Infrae and distributed under the BSD license (see
@@ -22839,9 +23174,9 @@ ings in this Software without prior written authorization from him.
 ### lxml_html_clean 0.4.5 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/lxml_html_clean-0.4.5.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/lxml_html_clean-0.4.5.dist-info/METADATA
 
-#### Resources/python/backend-packages/lxml_html_clean-0.4.5.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/lxml_html_clean-0.4.5.dist-info/licenses/LICENSE.txt
 
 ```
 Copyright (c) 2004 Infrae. All rights reserved.
@@ -22916,9 +23251,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### markdown-it-py 4.2.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/markdown_it_py-4.2.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/markdown_it_py-4.2.0.dist-info/METADATA; Resources/python/classifier-packages/markdown_it_py-4.2.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/markdown_it_py-4.2.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/markdown_it_py-4.2.0.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -22944,7 +23279,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-#### Resources/python/backend-packages/markdown_it_py-4.2.0.dist-info/licenses/LICENSE.markdown-it
+#### Resources/python314t/backend-packages/markdown_it_py-4.2.0.dist-info/licenses/LICENSE.markdown-it
 
 ```
 Copyright (c) 2014 Vitaly Puzrin, Alex Kocharin.
@@ -23032,9 +23367,9 @@ OTHER DEALINGS IN THE SOFTWARE.
 ### markdownify 1.2.2 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/markdownify-1.2.2.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/markdownify-1.2.2.dist-info/METADATA
 
-#### Resources/python/backend-packages/markdownify-1.2.2.dist-info/LICENSE
+#### Resources/python314t/backend-packages/markdownify-1.2.2.dist-info/LICENSE
 
 ```
 The MIT License (MIT)
@@ -23100,9 +23435,9 @@ SOFTWARE.
 ### MarkupSafe 3.0.3 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/markupsafe-3.0.3.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/markupsafe-3.0.3.dist-info/METADATA
 
-#### Resources/python/backend-packages/markupsafe-3.0.3.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/markupsafe-3.0.3.dist-info/licenses/LICENSE.txt
 
 ```
 Copyright 2010 Pallets
@@ -23176,9 +23511,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### mcp 1.27.2 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/mcp-1.27.2.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/mcp-1.27.2.dist-info/METADATA
 
-#### Resources/python/backend-packages/mcp-1.27.2.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/mcp-1.27.2.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -23207,9 +23542,9 @@ SOFTWARE.
 ### mdit-py-plugins 0.6.1 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/mdit_py_plugins-0.6.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/mdit_py_plugins-0.6.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/mdit_py_plugins-0.6.1.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/mdit_py_plugins-0.6.1.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -23238,9 +23573,9 @@ SOFTWARE.
 ### mdurl 0.1.2 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/mdurl-0.1.2.dist-info/METADATA; Resources/python/omlx-packages/mdurl-0.1.2.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/mdurl-0.1.2.dist-info/METADATA; Resources/python/omlx-packages/mdurl-0.1.2.dist-info/METADATA; Resources/python/classifier-packages/mdurl-0.1.2.dist-info/METADATA
 
-#### Resources/python/backend-packages/mdurl-0.1.2.dist-info/LICENSE
+#### Resources/python314t/backend-packages/mdurl-0.1.2.dist-info/LICENSE
 
 ```
 Copyright (c) 2015 Vitaly Puzrin, Alex Kocharin.
@@ -23754,9 +24089,9 @@ SOFTWARE.
 ### mmh3 5.2.1 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/mmh3-5.2.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/mmh3-5.2.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/mmh3-5.2.1.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/mmh3-5.2.1.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -23814,9 +24149,9 @@ SOFTWARE.
 ### multidict 6.7.1 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/multidict-6.7.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/multidict-6.7.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/multidict-6.7.1.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/multidict-6.7.1.dist-info/licenses/LICENSE
 
 ```
    Copyright 2016 Andrew Svetlov and aio-libs contributors
@@ -23917,9 +24252,9 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### nest-asyncio2 1.7.2 (Python)
 
 - Declared licence: BSD-2-Clause
-- Declaration source: Resources/python/backend-packages/nest_asyncio2-1.7.2.dist-info/METADATA; licence text: Resources/python/backend-packages/nest_asyncio2-1.7.2.dist-info/licenses/LICENSE
+- Declaration source: Resources/python314t/backend-packages/nest_asyncio2-1.7.2.dist-info/METADATA; licence text: Resources/python314t/backend-packages/nest_asyncio2-1.7.2.dist-info/licenses/LICENSE
 
-#### Resources/python/backend-packages/nest_asyncio2-1.7.2.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/nest_asyncio2-1.7.2.dist-info/licenses/LICENSE
 
 ```
 BSD 2-Clause License
@@ -24933,9 +25268,9 @@ License: LGPL-2.1-or-later
 ### numpy 2.4.6 (Python)
 
 - Declared licence: BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0
-- Declaration source: Resources/python/backend-packages/numpy-2.4.6.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/numpy-2.4.6.dist-info/METADATA; Resources/python/classifier-packages/numpy-2.4.6.dist-info/METADATA
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/LICENSE.txt
 
 ```
 Copyright (c) 2005-2025, NumPy Developers.
@@ -25875,7 +26210,7 @@ License: LGPL-2.1-or-later
     https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/_core/include/numpy/libdivide/LICENSE.txt
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/_core/include/numpy/libdivide/LICENSE.txt
 
 ```
   zlib License
@@ -25901,7 +26236,7 @@ License: LGPL-2.1-or-later
   3. This notice may not be removed or altered from any source distribution.
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/_core/src/common/pythoncapi-compat/COPYING
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/_core/src/common/pythoncapi-compat/COPYING
 
 ```
 BSD Zero Clause License
@@ -25920,7 +26255,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/_core/src/highway/LICENSE
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/_core/src/highway/LICENSE
 
 ```
 This project is primarily dual-licensed under your choice of either the Apache
@@ -26296,7 +26631,7 @@ express Statement of Purpose.
     this CC0 or use of the Work.
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/_core/src/npysort/x86-simd-sort/LICENSE.md
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/_core/src/npysort/x86-simd-sort/LICENSE.md
 
 ```
 BSD 3-Clause License
@@ -26329,7 +26664,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/_core/src/umath/svml/LICENSE
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/_core/src/umath/svml/LICENSE
 
 ```
 Copyright (c) 2005-2021, NumPy Developers.
@@ -26364,7 +26699,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/fft/pocketfft/LICENSE.md
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/fft/pocketfft/LICENSE.md
 
 ```
 Copyright (C) 2010-2018 Max-Planck-Society
@@ -26394,7 +26729,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/linalg/lapack_lite/LICENSE.txt
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/linalg/lapack_lite/LICENSE.txt
 
 ```
 Copyright (c) 1992-2013 The University of Tennessee and The University
@@ -26447,7 +26782,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/ma/LICENSE
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/ma/LICENSE
 
 ```
 * Copyright (c) 2006, University of Georgia and Pierre G.F. Gerard-Marchant
@@ -26476,7 +26811,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/random/LICENSE.md
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/random/LICENSE.md
 
 ```
 **This software is dual-licensed under the The University of Illinois/NCSA
@@ -26552,7 +26887,7 @@ often the algorithm's designer. Component licenses are located with
 the component code.
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/random/src/distributions/LICENSE.md
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/random/src/distributions/LICENSE.md
 
 ```
 ## NumPy
@@ -26618,7 +26953,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/random/src/mt19937/LICENSE.md
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/random/src/mt19937/LICENSE.md
 
 ```
 # MT19937
@@ -26684,7 +27019,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/random/src/pcg64/LICENSE.md
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/random/src/pcg64/LICENSE.md
 
 ```
 # PCG64
@@ -26711,7 +27046,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/random/src/philox/LICENSE.md
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/random/src/philox/LICENSE.md
 
 ```
 # PHILOX
@@ -26747,7 +27082,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/random/src/sfc64/LICENSE.md
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/random/src/sfc64/LICENSE.md
 
 ```
 # SFC64
@@ -26779,7 +27114,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/random/src/splitmix64/LICENSE.md
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/random/src/splitmix64/LICENSE.md
 
 ```
 # SPLITMIX64
@@ -26793,7 +27128,7 @@ worldwide. This software is distributed without any warranty.
 See <http://creativecommons.org/publicdomain/zero/1.0/>.
 ```
 
-#### Resources/python/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/_core/src/multiarray/dragon4_LICENSE.txt
+#### Resources/python314t/backend-packages/numpy-2.4.6.dist-info/licenses/numpy/_core/src/multiarray/dragon4_LICENSE.txt
 
 ```
 Copyright (c) 2014 Ryan Juckett
@@ -27028,7 +27363,7 @@ permission to include it under the MIT license instead.
 ### onnxruntime 1.31.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/onnxruntime-1.31.0.dist-info/METADATA
+- Declaration source: Resources/python/classifier-packages/onnxruntime-1.31.0.dist-info/METADATA
 - licence text not bundled; see declaration source above.
 
 ### onnxruntime 1.32.0 (Python)
@@ -27040,9 +27375,9 @@ permission to include it under the MIT license instead.
 ### openai 2.30.0 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/openai-2.30.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/openai-2.30.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/openai-2.30.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/openai-2.30.0.dist-info/licenses/LICENSE
 
 ```
                                  Apache License
@@ -31144,9 +31479,9 @@ SOFTWARE.
 ### opentelemetry-api 1.42.1 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/opentelemetry_api-1.42.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/opentelemetry_api-1.42.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/opentelemetry_api-1.42.1.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/opentelemetry_api-1.42.1.dist-info/licenses/LICENSE
 
 ```
                                  Apache License
@@ -31352,12 +31687,12 @@ SOFTWARE.
    limitations under the License.
 ```
 
-### opentelemetry-api 1.45.2 (Python)
+### opentelemetry-api 1.45.3 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/omlx-packages/opentelemetry_api-1.45.2.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/opentelemetry_api-1.45.3.dist-info/METADATA
 
-#### Resources/python/omlx-packages/opentelemetry_api-1.45.2.dist-info/licenses/LICENSE
+#### Resources/python/omlx-packages/opentelemetry_api-1.45.3.dist-info/licenses/LICENSE
 
 ```
                                  Apache License
@@ -31566,9 +31901,9 @@ SOFTWARE.
 ### opentelemetry-proto 1.43.0 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/opentelemetry_proto-1.43.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/opentelemetry_proto-1.43.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/opentelemetry_proto-1.43.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/opentelemetry_proto-1.43.0.dist-info/licenses/LICENSE
 
 ```
                                  Apache License
@@ -31777,9 +32112,9 @@ SOFTWARE.
 ### opentelemetry-sdk 1.42.1 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/opentelemetry_sdk-1.42.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/opentelemetry_sdk-1.42.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/opentelemetry_sdk-1.42.1.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/opentelemetry_sdk-1.42.1.dist-info/licenses/LICENSE
 
 ```
                                  Apache License
@@ -31988,9 +32323,9 @@ SOFTWARE.
 ### opentelemetry-semantic-conventions 0.63b1 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/opentelemetry_semantic_conventions-0.63b1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/opentelemetry_semantic_conventions-0.63b1.dist-info/METADATA
 
-#### Resources/python/backend-packages/opentelemetry_semantic_conventions-0.63b1.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/opentelemetry_semantic_conventions-0.63b1.dist-info/licenses/LICENSE
 
 ```
                                  Apache License
@@ -32422,9 +32757,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### packaging 26.2 (Python)
 
 - Declared licence: Apache-2.0 OR BSD-2-Clause
-- Declaration source: Resources/python/backend-packages/packaging-26.2.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/packaging-26.2.dist-info/METADATA; Resources/python/classifier-packages/packaging-26.2.dist-info/METADATA
 
-#### Resources/python/backend-packages/packaging-26.2.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/packaging-26.2.dist-info/licenses/LICENSE
 
 ```
 This software is made available under the terms of *either* of the licenses
@@ -32432,7 +32767,7 @@ found in LICENSE.APACHE or LICENSE.BSD. Contributions to this software is made
 under the terms of *both* these licenses.
 ```
 
-#### Resources/python/backend-packages/packaging-26.2.dist-info/licenses/LICENSE.APACHE
+#### Resources/python314t/backend-packages/packaging-26.2.dist-info/licenses/LICENSE.APACHE
 
 ```
 
@@ -32614,7 +32949,7 @@ under the terms of *both* these licenses.
    END OF TERMS AND CONDITIONS
 ```
 
-#### Resources/python/backend-packages/packaging-26.2.dist-info/licenses/LICENSE.BSD
+#### Resources/python314t/backend-packages/packaging-26.2.dist-info/licenses/LICENSE.BSD
 
 ```
 Copyright (c) Donald Stufft and individual contributors.
@@ -32642,12 +32977,12 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### packaging 26.3 (Python)
+### packaging 26.4 (Python)
 
 - Declared licence: Apache-2.0 OR BSD-2-Clause
-- Declaration source: Resources/python/omlx-packages/packaging-26.3.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/packaging-26.4.dist-info/METADATA
 
-#### Resources/python/omlx-packages/packaging-26.3.dist-info/licenses/LICENSE
+#### Resources/python/omlx-packages/packaging-26.4.dist-info/licenses/LICENSE
 
 ```
 This software is made available under the terms of *either* of the licenses
@@ -32655,7 +32990,7 @@ found in LICENSE.APACHE or LICENSE.BSD. Contributions to this software is made
 under the terms of *both* these licenses.
 ```
 
-#### Resources/python/omlx-packages/packaging-26.3.dist-info/licenses/LICENSE.APACHE
+#### Resources/python/omlx-packages/packaging-26.4.dist-info/licenses/LICENSE.APACHE
 
 ```
 
@@ -32837,7 +33172,7 @@ under the terms of *both* these licenses.
    END OF TERMS AND CONDITIONS
 ```
 
-#### Resources/python/omlx-packages/packaging-26.3.dist-info/licenses/LICENSE.BSD
+#### Resources/python/omlx-packages/packaging-26.4.dist-info/licenses/LICENSE.BSD
 
 ```
 Copyright (c) Donald Stufft and individual contributors.
@@ -32865,12 +33200,12 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### pandas 3.1.1 (Python)
+### pandas 3.1.2 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/omlx-packages/pandas-3.1.1.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/pandas-3.1.2.dist-info/METADATA
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSE
 
 ```
 BSD 3-Clause License
@@ -32906,7 +33241,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/subprojects/fast_float-8.2.10/LICENSE-APACHE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/subprojects/fast_float-8.2.10/LICENSE-APACHE
 
 ```
                                  Apache License
@@ -33101,7 +33436,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
    limitations under the License.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/subprojects/fast_float-8.2.10/LICENSE-BOOST
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/subprojects/fast_float-8.2.10/LICENSE-BOOST
 
 ```
 Boost Software License - Version 1.0 - August 17th, 2003
@@ -33129,7 +33464,7 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/subprojects/fast_float-8.2.10/LICENSE-MIT
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/subprojects/fast_float-8.2.10/LICENSE-MIT
 
 ```
 MIT License
@@ -33161,7 +33496,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSES/BOTTLENECK_LICENCE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSES/BOTTLENECK_LICENCE
 
 ```
 Copyright (c) 2010-2019 Keith Goodman
@@ -33191,7 +33526,7 @@ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSES/DATEUTIL_LICENSE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSES/DATEUTIL_LICENSE
 
 ```
 Copyright 2017- Paul Ganssle <paul@ganssle.io>
@@ -33250,7 +33585,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 The above BSD License Applies to all code, even that also covered by Apache 2.0.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSES/HAVEN_LICENSE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSES/HAVEN_LICENSE
 
 ```
 # MIT License
@@ -33276,7 +33611,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSES/HAVEN_MIT
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSES/HAVEN_MIT
 
 ```
 Based on http://opensource.org/licenses/MIT
@@ -33313,7 +33648,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSES/KLIB_LICENSE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSES/KLIB_LICENSE
 
 ```
 The MIT License
@@ -33341,7 +33676,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSES/MUSL_LICENSE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSES/MUSL_LICENSE
 
 ```
 musl as a whole is licensed under the following standard MIT license:
@@ -33539,7 +33874,7 @@ permissive licensing, and of not having licensing issues being an
 obstacle to adoption, that text has been removed.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSES/NUMPY_LICENSE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSES/NUMPY_LICENSE
 
 ```
 Copyright (c) 2005-2023, NumPy Developers.
@@ -33574,7 +33909,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSES/PACKAGING_LICENSE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSES/PACKAGING_LICENSE
 
 ```
 
@@ -33781,7 +34116,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSES/PSF_LICENSE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSES/PSF_LICENSE
 
 ```
 A. HISTORY OF THE SOFTWARE
@@ -34065,7 +34400,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSES/PYPERCLIP_LICENSE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSES/PYPERCLIP_LICENSE
 
 ```
 Copyright (c) 2014, Al Sweigart
@@ -34097,7 +34432,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSES/PYUPGRADE_LICENSE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSES/PYUPGRADE_LICENSE
 
 ```
 Copyright (c) 2017 Anthony Sottile
@@ -34121,7 +34456,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSES/SAS7BDAT_LICENSE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSES/SAS7BDAT_LICENSE
 
 ```
 Copyright (c) 2015-2019 Jared Hobbs
@@ -34145,7 +34480,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSES/STATSBASE_JL_LICENSE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSES/STATSBASE_JL_LICENSE
 
 ```
 StatsBase.jl is licensed under the MIT License:
@@ -34173,7 +34508,7 @@ StatsBase.jl is licensed under the MIT License:
 > WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSES/ULTRAJSON_LICENSE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSES/ULTRAJSON_LICENSE
 
 ```
 Developed by ESN, an Electronic Arts Inc. studio.
@@ -34292,7 +34627,7 @@ https://opensource.apple.com/source/tcl/tcl-14/tcl/license.terms
   terms specified in this license.
 ```
 
-#### Resources/python/omlx-packages/pandas-3.1.1.dist-info/licenses/LICENSES/XSIMD_LICENSE
+#### Resources/python/omlx-packages/pandas-3.1.2.dist-info/licenses/LICENSES/XSIMD_LICENSE
 
 ```
 Copyright (c) 2016, Johan Mabille, Sylvain Corlay, Wolf Vollprecht and Martin Renou
@@ -34329,9 +34664,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### pathlib_abc 0.5.2 (Python)
 
 - Declared licence: PSF-2.0
-- Declaration source: Resources/python/backend-packages/pathlib_abc-0.5.2.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pathlib_abc-0.5.2.dist-info/METADATA
 
-#### Resources/python/backend-packages/pathlib_abc-0.5.2.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/pathlib_abc-0.5.2.dist-info/licenses/LICENSE.txt
 
 ```
 1. This LICENSE AGREEMENT is between the Python Software Foundation
@@ -34442,1545 +34777,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### pillow 12.2.0 (Python)
-
-- Declared licence: MIT-CMU
-- Declaration source: Resources/python/backend-packages/pillow-12.2.0.dist-info/METADATA
-
-#### Resources/python/backend-packages/pillow-12.2.0.dist-info/licenses/LICENSE
-
-````
-The Python Imaging Library (PIL) is
-
-    Copyright © 1997-2011 by Secret Labs AB
-    Copyright © 1995-2011 by Fredrik Lundh and contributors
-
-Pillow is the friendly PIL fork. It is
-
-    Copyright © 2010 by Jeffrey 'Alex' Clark and contributors
-
-Like PIL, Pillow is licensed under the open source MIT-CMU License:
-
-By obtaining, using, and/or copying this software and/or its associated
-documentation, you agree that you have read, understood, and will comply
-with the following terms and conditions:
-
-Permission to use, copy, modify and distribute this software and its
-documentation for any purpose and without fee is hereby granted,
-provided that the above copyright notice appears in all copies, and that
-both that copyright notice and this permission notice appear in supporting
-documentation, and that the name of Secret Labs AB or the author not be
-used in advertising or publicity pertaining to distribution of the software
-without specific, written prior permission.
-
-SECRET LABS AB AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS
-SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS.
-IN NO EVENT SHALL SECRET LABS AB OR THE AUTHOR BE LIABLE FOR ANY SPECIAL,
-INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
-LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
-OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
-PERFORMANCE OF THIS SOFTWARE.
-
-
-----
-
-AOM
-
-Copyright (c) 2016, Alliance for Open Media. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions
-are met:
-
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright
-   notice, this list of conditions and the following disclaimer in
-   the documentation and/or other materials provided with the
-   distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
-FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
-COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
-INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
-BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
-LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
-ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-POSSIBILITY OF SUCH DAMAGE.
-
-
-----
-
-BROTLI
-
-Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-
-----
-
-BZIP2
-
-
---------------------------------------------------------------------------
-
-This program, "bzip2", the associated library "libbzip2", and all
-documentation, are copyright (C) 1996-2019 Julian R Seward.  All
-rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions
-are met:
-
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-
-2. The origin of this software must not be misrepresented; you must
-   not claim that you wrote the original software.  If you use this
-   software in a product, an acknowledgment in the product
-   documentation would be appreciated but is not required.
-
-3. Altered source versions must be plainly marked as such, and must
-   not be misrepresented as being the original software.
-
-4. The name of the author may not be used to endorse or promote
-   products derived from this software without specific prior written
-   permission.
-
-THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS
-OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
-DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
-GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
-WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
-NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-Julian Seward, jseward@acm.org
-bzip2/libbzip2 version 1.0.8 of 13 July 2019
-
---------------------------------------------------------------------------
-
-
-----
-
-DAV1D
-
-Copyright © 2018-2019, VideoLAN and dav1d authors
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this
-   list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
-ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
-ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
-ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-
-----
-
-FREETYPE2
-
-The FreeType  2 font  engine is  copyrighted work  and cannot  be used
-legally without  a software  license.  In order  to make  this project
-usable to  a vast majority of  developers, we distribute it  under two
-mutually exclusive open-source licenses.
-
-This means that *you* must choose  *one* of the two licenses described
-below, then obey all its terms and conditions when using FreeType 2 in
-any of your projects or products.
-
-  - The FreeType License,  found in the file  `docs/FTL.TXT`, which is
-    similar to the  original BSD license *with*  an advertising clause
-    that forces  you to explicitly  cite the FreeType project  in your
-    product's  documentation.  All  details are  in the  license file.
-    This license is suited to products which don't use the GNU General
-    Public License.
-
-    Note that  this license  is compatible to  the GNU  General Public
-    License version 3, but not version 2.
-
-  - The   GNU   General   Public   License   version   2,   found   in
-    `docs/GPLv2.TXT`  (any  later  version  can  be  used  also),  for
-    programs  which  already  use  the  GPL.  Note  that  the  FTL  is
-    incompatible with GPLv2 due to its advertisement clause.
-
-The contributed  BDF and PCF  drivers come  with a license  similar to
-that  of the  X Window  System.   It is  compatible to  the above  two
-licenses (see files `src/bdf/README`  and `src/pcf/README`).  The same
-holds   for   the   source    code   files   `src/base/fthash.c`   and
-`include/freetype/internal/fthash.h`; they were part of the BDF driver
-in earlier FreeType versions.
-
-The gzip  module uses the  zlib license (see  `src/gzip/zlib.h`) which
-too is compatible to the above two licenses.
-
-The files `src/autofit/ft-hb.c` and `src/autofit/ft-hb.h` contain code
-taken almost  verbatim from the  HarfBuzz file `hb-ft.cc`,  which uses
-the 'Old MIT' license, compatible to the above two licenses.
-
-The  MD5 checksum  support  (only used  for  debugging in  development
-builds) is in the public domain.
-
---------------------------------------------------------------------------
-
-                    The FreeType Project LICENSE
-                    ----------------------------
-
-                            2006-Jan-27
-
-                    Copyright 1996-2002, 2006 by
-          David Turner, Robert Wilhelm, and Werner Lemberg
-
-
-
-Introduction
-============
-
-  The FreeType  Project is distributed in  several archive packages;
-  some of them may contain, in addition to the FreeType font engine,
-  various tools and  contributions which rely on, or  relate to, the
-  FreeType Project.
-
-  This  license applies  to all  files found  in such  packages, and
-  which do not  fall under their own explicit  license.  The license
-  affects  thus  the  FreeType   font  engine,  the  test  programs,
-  documentation and makefiles, at the very least.
-
-  This  license   was  inspired  by  the  BSD,   Artistic,  and  IJG
-  (Independent JPEG  Group) licenses, which  all encourage inclusion
-  and  use of  free  software in  commercial  and freeware  products
-  alike.  As a consequence, its main points are that:
-
-    o We don't promise that this software works. However, we will be
-      interested in any kind of bug reports. (`as is' distribution)
-
-    o You can  use this software for whatever you  want, in parts or
-      full form, without having to pay us. (`royalty-free' usage)
-
-    o You may not pretend that  you wrote this software.  If you use
-      it, or  only parts of it,  in a program,  you must acknowledge
-      somewhere  in  your  documentation  that  you  have  used  the
-      FreeType code. (`credits')
-
-  We  specifically  permit  and  encourage  the  inclusion  of  this
-  software, with  or without modifications,  in commercial products.
-  We  disclaim  all warranties  covering  The  FreeType Project  and
-  assume no liability related to The FreeType Project.
-
-
-  Finally,  many  people  asked  us  for  a  preferred  form  for  a
-  credit/disclaimer to use in compliance with this license.  We thus
-  encourage you to use the following text:
-
-   """
-    Portions of this software are copyright © <year> The FreeType
-    Project (www.freetype.org).  All rights reserved.
-   """
-
-  Please replace <year> with the value from the FreeType version you
-  actually use.
-
-
-Legal Terms
-===========
-
-0. Definitions
---------------
-
-  Throughout this license,  the terms `package', `FreeType Project',
-  and  `FreeType  archive' refer  to  the  set  of files  originally
-  distributed  by the  authors  (David Turner,  Robert Wilhelm,  and
-  Werner Lemberg) as the `FreeType Project', be they named as alpha,
-  beta or final release.
-
-  `You' refers to  the licensee, or person using  the project, where
-  `using' is a generic term including compiling the project's source
-  code as  well as linking it  to form a  `program' or `executable'.
-  This  program is  referred to  as  `a program  using the  FreeType
-  engine'.
-
-  This  license applies  to all  files distributed  in  the original
-  FreeType  Project,   including  all  source   code,  binaries  and
-  documentation,  unless  otherwise  stated   in  the  file  in  its
-  original, unmodified form as  distributed in the original archive.
-  If you are  unsure whether or not a particular  file is covered by
-  this license, you must contact us to verify this.
-
-  The FreeType  Project is copyright (C) 1996-2000  by David Turner,
-  Robert Wilhelm, and Werner Lemberg.  All rights reserved except as
-  specified below.
-
-1. No Warranty
---------------
-
-  THE FREETYPE PROJECT  IS PROVIDED `AS IS' WITHOUT  WARRANTY OF ANY
-  KIND, EITHER  EXPRESS OR IMPLIED,  INCLUDING, BUT NOT  LIMITED TO,
-  WARRANTIES  OF  MERCHANTABILITY   AND  FITNESS  FOR  A  PARTICULAR
-  PURPOSE.  IN NO EVENT WILL ANY OF THE AUTHORS OR COPYRIGHT HOLDERS
-  BE LIABLE  FOR ANY DAMAGES CAUSED  BY THE USE OR  THE INABILITY TO
-  USE, OF THE FREETYPE PROJECT.
-
-2. Redistribution
------------------
-
-  This  license  grants  a  worldwide, royalty-free,  perpetual  and
-  irrevocable right  and license to use,  execute, perform, compile,
-  display,  copy,   create  derivative  works   of,  distribute  and
-  sublicense the  FreeType Project (in  both source and  object code
-  forms)  and  derivative works  thereof  for  any  purpose; and  to
-  authorize others  to exercise  some or all  of the  rights granted
-  herein, subject to the following conditions:
-
-    o Redistribution of  source code  must retain this  license file
-      (`FTL.TXT') unaltered; any  additions, deletions or changes to
-      the original  files must be clearly  indicated in accompanying
-      documentation.   The  copyright   notices  of  the  unaltered,
-      original  files must  be  preserved in  all  copies of  source
-      files.
-
-    o Redistribution in binary form must provide a  disclaimer  that
-      states  that  the software is based in part of the work of the
-      FreeType Team,  in  the  distribution  documentation.  We also
-      encourage you to put an URL to the FreeType web page  in  your
-      documentation, though this isn't mandatory.
-
-  These conditions  apply to any  software derived from or  based on
-  the FreeType Project,  not just the unmodified files.   If you use
-  our work, you  must acknowledge us.  However, no  fee need be paid
-  to us.
-
-3. Advertising
---------------
-
-  Neither the  FreeType authors and  contributors nor you  shall use
-  the name of the  other for commercial, advertising, or promotional
-  purposes without specific prior written permission.
-
-  We suggest,  but do not require, that  you use one or  more of the
-  following phrases to refer  to this software in your documentation
-  or advertising  materials: `FreeType Project',  `FreeType Engine',
-  `FreeType library', or `FreeType Distribution'.
-
-  As  you have  not signed  this license,  you are  not  required to
-  accept  it.   However,  as  the FreeType  Project  is  copyrighted
-  material, only  this license, or  another one contracted  with the
-  authors, grants you  the right to use, distribute,  and modify it.
-  Therefore,  by  using,  distributing,  or modifying  the  FreeType
-  Project, you indicate that you understand and accept all the terms
-  of this license.
-
-4. Contacts
------------
-
-  There are two mailing lists related to FreeType:
-
-    o freetype@nongnu.org
-
-      Discusses general use and applications of FreeType, as well as
-      future and  wanted additions to the  library and distribution.
-      If  you are looking  for support,  start in  this list  if you
-      haven't found anything to help you in the documentation.
-
-    o freetype-devel@nongnu.org
-
-      Discusses bugs,  as well  as engine internals,  design issues,
-      specific licenses, porting, etc.
-
-  Our home page can be found at
-
-    https://www.freetype.org
-
-
---- end of FTL.TXT ---
-
-The following license details are part of `src/bdf/README`:
-
-```
-License
-*******
-
-Copyright (C) 2001-2002 by Francesco Zappa Nardelli
-
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
-
-The above copyright notice and this permission notice shall be
-included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-*** Portions of the driver (that is, bdflib.c and bdf.h):
-
-Copyright 2000 Computing Research Labs, New Mexico State University
-Copyright 2001-2002, 2011 Francesco Zappa Nardelli
-
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the "Software"),
-to deal in the Software without restriction, including without limitation
-the rights to use, copy, modify, merge, publish, distribute, sublicense,
-and/or sell copies of the Software, and to permit persons to whom the
-Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
-THE COMPUTING RESEARCH LAB OR NEW MEXICO STATE UNIVERSITY BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT
-OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
-THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-Credits
-*******
-
-This driver is based on excellent Mark Leisher's bdf library.  If you
-find something good in this driver you should probably thank him, not
-me.
-```
-
-The following license details are part of `src/pcf/README`:
-
-```
-License
-*******
-
-Copyright (C) 2000 by Francesco Zappa Nardelli
-
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
-
-The above copyright notice and this permission notice shall be
-included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-Credits
-*******
-
-Keith Packard wrote the pcf driver found in XFree86.  His work is at
-the same time the specification and the sample implementation of the
-PCF format.  Undoubtedly, this driver is inspired from his work.
-```
-
-
-----
-
-HARFBUZZ
-
-HarfBuzz is licensed under the so-called "Old MIT" license.  Details follow.
-For parts of HarfBuzz that are licensed under different licenses see individual
-files names COPYING in subdirectories where applicable.
-
-Copyright © 2010-2022  Google, Inc.
-Copyright © 2015-2020  Ebrahim Byagowi
-Copyright © 2019,2020  Facebook, Inc.
-Copyright © 2012,2015  Mozilla Foundation
-Copyright © 2011  Codethink Limited
-Copyright © 2008,2010  Nokia Corporation and/or its subsidiary(-ies)
-Copyright © 2009  Keith Stribley
-Copyright © 2011  Martin Hosken and SIL International
-Copyright © 2007  Chris Wilson
-Copyright © 2005,2006,2020,2021,2022,2023  Behdad Esfahbod
-Copyright © 2004,2007,2008,2009,2010,2013,2021,2022,2023  Red Hat, Inc.
-Copyright © 1998-2005  David Turner and Werner Lemberg
-Copyright © 2016  Igalia S.L.
-Copyright © 2022  Matthias Clasen
-Copyright © 2018,2021  Khaled Hosny
-Copyright © 2018,2019,2020  Adobe, Inc
-Copyright © 2013-2015  Alexei Podtelezhnikov
-
-For full copyright notices consult the individual files in the package.
-
-
-Permission is hereby granted, without written agreement and without
-license or royalty fees, to use, copy, modify, and distribute this
-software and its documentation for any purpose, provided that the
-above copyright notice and the following two paragraphs appear in
-all copies of this software.
-
-IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE TO ANY PARTY FOR
-DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES
-ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS DOCUMENTATION, EVEN
-IF THE COPYRIGHT HOLDER HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH
-DAMAGE.
-
-THE COPYRIGHT HOLDER SPECIFICALLY DISCLAIMS ANY WARRANTIES, INCLUDING,
-BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
-FITNESS FOR A PARTICULAR PURPOSE.  THE SOFTWARE PROVIDED HEREUNDER IS
-ON AN "AS IS" BASIS, AND THE COPYRIGHT HOLDER HAS NO OBLIGATION TO
-PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
-
-
-----
-
-LCMS2
-
-Little CMS
-Copyright (c) 1998-2020 Marti Maria Saguer
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-----
-
-LIBAVIF
-
-Copyright 2019 Joe Drago. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this
-list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice,
-this list of conditions and the following disclaimer in the documentation
-and/or other materials provided with the distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-------------------------------------------------------------------------------
-
-Files: src/obu.c
-
-Copyright © 2018-2019, VideoLAN and dav1d authors
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this
-   list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
-ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
-ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
-ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-------------------------------------------------------------------------------
-
-Files: third_party/iccjpeg/*
-
-In plain English:
-
-1. We don't promise that this software works.  (But if you find any bugs,
-   please let us know!)
-2. You can use this software for whatever you want.  You don't have to pay us.
-3. You may not pretend that you wrote this software.  If you use it in a
-   program, you must acknowledge somewhere in your documentation that
-   you've used the IJG code.
-
-In legalese:
-
-The authors make NO WARRANTY or representation, either express or implied,
-with respect to this software, its quality, accuracy, merchantability, or
-fitness for a particular purpose.  This software is provided "AS IS", and you,
-its user, assume the entire risk as to its quality and accuracy.
-
-This software is copyright (C) 1991-2013, Thomas G. Lane, Guido Vollbeding.
-All Rights Reserved except as specified below.
-
-Permission is hereby granted to use, copy, modify, and distribute this
-software (or portions thereof) for any purpose, without fee, subject to these
-conditions:
-(1) If any part of the source code for this software is distributed, then this
-README file must be included, with this copyright and no-warranty notice
-unaltered; and any additions, deletions, or changes to the original files
-must be clearly indicated in accompanying documentation.
-(2) If only executable code is distributed, then the accompanying
-documentation must state that "this software is based in part on the work of
-the Independent JPEG Group".
-(3) Permission for use of this software is granted only if the user accepts
-full responsibility for any undesirable consequences; the authors accept
-NO LIABILITY for damages of any kind.
-
-These conditions apply to any software derived from or based on the IJG code,
-not just to the unmodified library.  If you use our work, you ought to
-acknowledge us.
-
-Permission is NOT granted for the use of any IJG author's name or company name
-in advertising or publicity relating to this software or products derived from
-it.  This software may be referred to only as "the Independent JPEG Group's
-software".
-
-We specifically permit and encourage the use of this software as the basis of
-commercial products, provided that all warranty or liability claims are
-assumed by the product vendor.
-
-
-The Unix configuration script "configure" was produced with GNU Autoconf.
-It is copyright by the Free Software Foundation but is freely distributable.
-The same holds for its supporting scripts (config.guess, config.sub,
-ltmain.sh).  Another support script, install-sh, is copyright by X Consortium
-but is also freely distributable.
-
-The IJG distribution formerly included code to read and write GIF files.
-To avoid entanglement with the Unisys LZW patent, GIF reading support has
-been removed altogether, and the GIF writer has been simplified to produce
-"uncompressed GIFs".  This technique does not use the LZW algorithm; the
-resulting GIF files are larger than usual, but are readable by all standard
-GIF decoders.
-
-We are required to state that
-    "The Graphics Interchange Format(c) is the Copyright property of
-    CompuServe Incorporated.  GIF(sm) is a Service Mark property of
-    CompuServe Incorporated."
-
-------------------------------------------------------------------------------
-
-Files: contrib/gdk-pixbuf/*
-
-Copyright 2020 Emmanuel Gil Peyrot. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this
-list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice,
-this list of conditions and the following disclaimer in the documentation
-and/or other materials provided with the distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-------------------------------------------------------------------------------
-
-Files: android_jni/gradlew*
-
-
-                                 Apache License
-                           Version 2.0, January 2004
-                        http://www.apache.org/licenses/
-
-   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-   1. Definitions.
-
-      "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 9 of this document.
-
-      "Licensor" shall mean the copyright owner or entity authorized by
-      the copyright owner that is granting the License.
-
-      "Legal Entity" shall mean the union of the acting entity and all
-      other entities that control, are controlled by, or are under common
-      control with that entity. For the purposes of this definition,
-      "control" means (i) the power, direct or indirect, to cause the
-      direction or management of such entity, whether by contract or
-      otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (iii) beneficial ownership of such entity.
-
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
-
-      "Source" form shall mean the preferred form for making modifications,
-      including but not limited to software source code, documentation
-      source, and configuration files.
-
-      "Object" form shall mean any form resulting from mechanical
-      transformation or translation of a Source form, including but
-      not limited to compiled object code, generated documentation,
-      and conversions to other media types.
-
-      "Work" shall mean the work of authorship, whether in Source or
-      Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
-
-      "Derivative Works" shall mean any work, whether in Source or Object
-      form, that is based on (or derived from) the Work and for which the
-      editorial revisions, annotations, elaborations, or other modifications
-      represent, as a whole, an original work of authorship. For the purposes
-      of this License, Derivative Works shall not include works that remain
-      separable from, or merely link (or bind by name) to the interfaces of,
-      the Work and Derivative Works thereof.
-
-      "Contribution" shall mean any work of authorship, including
-      the original version of the Work and any modifications or additions
-      to that Work or Derivative Works thereof, that is intentionally
-      submitted to Licensor for inclusion in the Work by the copyright owner
-      or by an individual or Legal Entity authorized to submit on behalf of
-      the copyright owner. For the purposes of this definition, "submitted"
-      means any form of electronic, verbal, or written communication sent
-      to the Licensor or its representatives, including but not limited to
-      communication on electronic mailing lists, source code control systems,
-      and issue tracking systems that are managed by, or on behalf of, the
-      Licensor for the purpose of discussing and improving the Work, but
-      excluding communication that is conspicuously marked or otherwise
-      designated in writing by the copyright owner as "Not a Contribution."
-
-      "Contributor" shall mean Licensor and any individual or Legal Entity
-      on behalf of whom a Contribution has been received by Licensor and
-      subsequently incorporated within the Work.
-
-   2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
-      publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
-
-   3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
-      where such license applies only to those patent claims licensable
-      by such Contributor that are necessarily infringed by their
-      Contribution(s) alone or by combination of their Contribution(s)
-      with the Work to which such Contribution(s) was submitted. If You
-      institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a lawsuit) alleging that the Work
-      or a Contribution incorporated within the Work constitutes direct
-      or contributory patent infringement, then any patent licenses
-      granted to You under this License for that Work shall terminate
-      as of the date such litigation is filed.
-
-   4. Redistribution. You may reproduce and distribute copies of the
-      Work or Derivative Works thereof in any medium, with or without
-      modifications, and in Source or Object form, provided that You
-      meet the following conditions:
-
-      (a) You must give any other recipients of the Work or
-          Derivative Works a copy of this License; and
-
-      (b) You must cause any modified files to carry prominent notices
-          stating that You changed the files; and
-
-      (c) You must retain, in the Source form of any Derivative Works
-          that You distribute, all copyright, patent, trademark, and
-          attribution notices from the Source form of the Work,
-          excluding those notices that do not pertain to any part of
-          the Derivative Works; and
-
-      (d) If the Work includes a "NOTICE" text file as part of its
-          distribution, then any Derivative Works that You distribute must
-          include a readable copy of the attribution notices contained
-          within such NOTICE file, excluding those notices that do not
-          pertain to any part of the Derivative Works, in at least one
-          of the following places: within a NOTICE text file distributed
-          as part of the Derivative Works; within the Source form or
-          documentation, if provided along with the Derivative Works; or,
-          within a display generated by the Derivative Works, if and
-          wherever such third-party notices normally appear. The contents
-          of the NOTICE file are for informational purposes only and
-          do not modify the License. You may add Your own attribution
-          notices within Derivative Works that You distribute, alongside
-          or as an addendum to the NOTICE text from the Work, provided
-          that such additional attribution notices cannot be construed
-          as modifying the License.
-
-      You may add Your own copyright statement to Your modifications and
-      may provide additional or different license terms and conditions
-      for use, reproduction, or distribution of Your modifications, or
-      for any such Derivative Works as a whole, provided Your use,
-      reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
-
-   5. Submission of Contributions. Unless You explicitly state otherwise,
-      any Contribution intentionally submitted for inclusion in the Work
-      by You to the Licensor shall be under the terms and conditions of
-      this License, without any additional terms or conditions.
-      Notwithstanding the above, nothing herein shall supersede or modify
-      the terms of any separate license agreement you may have executed
-      with Licensor regarding such Contributions.
-
-   6. Trademarks. This License does not grant permission to use the trade
-      names, trademarks, service marks, or product names of the Licensor,
-      except as required for reasonable and customary use in describing the
-      origin of the Work and reproducing the content of the NOTICE file.
-
-   7. Disclaimer of Warranty. Unless required by applicable law or
-      agreed to in writing, Licensor provides the Work (and each
-      Contributor provides its Contributions) on an "AS IS" BASIS,
-      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-      implied, including, without limitation, any warranties or conditions
-      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-      PARTICULAR PURPOSE. You are solely responsible for determining the
-      appropriateness of using or redistributing the Work and assume any
-      risks associated with Your exercise of permissions under this License.
-
-   8. Limitation of Liability. In no event and under no legal theory,
-      whether in tort (including negligence), contract, or otherwise,
-      unless required by applicable law (such as deliberate and grossly
-      negligent acts) or agreed to in writing, shall any Contributor be
-      liable to You for damages, including any direct, indirect, special,
-      incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
-      Work (including but not limited to damages for loss of goodwill,
-      work stoppage, computer failure or malfunction, or any and all
-      other commercial damages or losses), even if such Contributor
-      has been advised of the possibility of such damages.
-
-   9. Accepting Warranty or Additional Liability. While redistributing
-      the Work or Derivative Works thereof, You may choose to offer,
-      and charge a fee for, acceptance of support, warranty, indemnity,
-      or other liability obligations and/or rights consistent with this
-      License. However, in accepting such obligations, You may act only
-      on Your own behalf and on Your sole responsibility, not on behalf
-      of any other Contributor, and only if You agree to indemnify,
-      defend, and hold each Contributor harmless for any liability
-      incurred by, or claims asserted against, such Contributor by reason
-      of your accepting any such warranty or additional liability.
-
-   END OF TERMS AND CONDITIONS
-
-   APPENDIX: How to apply the Apache License to your work.
-
-      To apply the Apache License to your work, attach the following
-      boilerplate notice, with the fields enclosed by brackets "[]"
-      replaced with your own identifying information. (Don't include
-      the brackets!)  The text should be enclosed in the appropriate
-      comment syntax for the file format. We also recommend that a
-      file or class name and description of purpose be included on the
-      same "printed page" as the copyright notice for easier
-      identification within third-party archives.
-
-   Copyright [yyyy] [name of copyright owner]
-
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
-
-       http://www.apache.org/licenses/LICENSE-2.0
-
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
-
-------------------------------------------------------------------------------
-
-Files: third_party/libyuv/*
-
-Copyright 2011 The LibYuv Project Authors. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-  * Redistributions of source code must retain the above copyright
-    notice, this list of conditions and the following disclaimer.
-
-  * Redistributions in binary form must reproduce the above copyright
-    notice, this list of conditions and the following disclaimer in
-    the documentation and/or other materials provided with the
-    distribution.
-
-  * Neither the name of Google nor the names of its contributors may
-    be used to endorse or promote products derived from this software
-    without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-
-----
-
-LIBJPEG
-
-1. We don't promise that this software works.  (But if you find any bugs,
-   please let us know!)
-2. You can use this software for whatever you want.  You don't have to pay us.
-3. You may not pretend that you wrote this software.  If you use it in a
-   program, you must acknowledge somewhere in your documentation that
-   you've used the IJG code.
-
-In legalese:
-
-The authors make NO WARRANTY or representation, either express or implied,
-with respect to this software, its quality, accuracy, merchantability, or
-fitness for a particular purpose.  This software is provided "AS IS", and you,
-its user, assume the entire risk as to its quality and accuracy.
-
-This software is copyright (C) 1991-2020, Thomas G. Lane, Guido Vollbeding.
-All Rights Reserved except as specified below.
-
-Permission is hereby granted to use, copy, modify, and distribute this
-software (or portions thereof) for any purpose, without fee, subject to these
-conditions:
-(1) If any part of the source code for this software is distributed, then this
-README file must be included, with this copyright and no-warranty notice
-unaltered; and any additions, deletions, or changes to the original files
-must be clearly indicated in accompanying documentation.
-(2) If only executable code is distributed, then the accompanying
-documentation must state that "this software is based in part on the work of
-the Independent JPEG Group".
-(3) Permission for use of this software is granted only if the user accepts
-full responsibility for any undesirable consequences; the authors accept
-NO LIABILITY for damages of any kind.
-
-These conditions apply to any software derived from or based on the IJG code,
-not just to the unmodified library.  If you use our work, you ought to
-acknowledge us.
-
-Permission is NOT granted for the use of any IJG author's name or company name
-in advertising or publicity relating to this software or products derived from
-it.  This software may be referred to only as "the Independent JPEG Group's
-software".
-
-We specifically permit and encourage the use of this software as the basis of
-commercial products, provided that all warranty or liability claims are
-assumed by the product vendor.
-
-
-----
-
-LIBLZMA
-
-XZ Utils Licensing
-==================
-
-    Different licenses apply to different files in this package. Here
-    is a rough summary of which licenses apply to which parts of this
-    package (but check the individual files to be sure!):
-
-      - liblzma is in the public domain.
-
-      - xz, xzdec, and lzmadec command line tools are in the public
-        domain unless GNU getopt_long had to be compiled and linked
-        in from the lib directory. The getopt_long code is under
-        GNU LGPLv2.1+.
-
-      - The scripts to grep, diff, and view compressed files have been
-        adapted from gzip. These scripts and their documentation are
-        under GNU GPLv2+.
-
-      - All the documentation in the doc directory and most of the
-        XZ Utils specific documentation files in other directories
-        are in the public domain.
-
-      - Translated messages are in the public domain.
-
-      - The build system contains public domain files, and files that
-        are under GNU GPLv2+ or GNU GPLv3+. None of these files end up
-        in the binaries being built.
-
-      - Test files and test code in the tests directory, and debugging
-        utilities in the debug directory are in the public domain.
-
-      - The extra directory may contain public domain files, and files
-        that are under various free software licenses.
-
-    You can do whatever you want with the files that have been put into
-    the public domain. If you find public domain legally problematic,
-    take the previous sentence as a license grant. If you still find
-    the lack of copyright legally problematic, you have too many
-    lawyers.
-
-    As usual, this software is provided "as is", without any warranty.
-
-    If you copy significant amounts of public domain code from XZ Utils
-    into your project, acknowledging this somewhere in your software is
-    polite (especially if it is proprietary, non-free software), but
-    naturally it is not legally required. Here is an example of a good
-    notice to put into "about box" or into documentation:
-
-        This software includes code from XZ Utils <http://tukaani.org/xz/>.
-
-    The following license texts are included in the following files:
-      - COPYING.LGPLv2.1: GNU Lesser General Public License version 2.1
-      - COPYING.GPLv2: GNU General Public License version 2
-      - COPYING.GPLv3: GNU General Public License version 3
-
-    Note that the toolchain (compiler, linker etc.) may add some code
-    pieces that are copyrighted. Thus, it is possible that e.g. liblzma
-    binary wouldn't actually be in the public domain in its entirety
-    even though it contains no copyrighted code from the XZ Utils source
-    package.
-
-    If you have questions, don't hesitate to ask the author(s) for more
-    information.
-
-
-----
-
-LIBPNG
-
-COPYRIGHT NOTICE, DISCLAIMER, and LICENSE
-=========================================
-
-PNG Reference Library License version 2
----------------------------------------
-
- * Copyright (c) 1995-2022 The PNG Reference Library Authors.
- * Copyright (c) 2018-2022 Cosmin Truta.
- * Copyright (c) 2000-2002, 2004, 2006-2018 Glenn Randers-Pehrson.
- * Copyright (c) 1996-1997 Andreas Dilger.
- * Copyright (c) 1995-1996 Guy Eric Schalnat, Group 42, Inc.
-
-The software is supplied "as is", without warranty of any kind,
-express or implied, including, without limitation, the warranties
-of merchantability, fitness for a particular purpose, title, and
-non-infringement.  In no event shall the Copyright owners, or
-anyone distributing the software, be liable for any damages or
-other liability, whether in contract, tort or otherwise, arising
-from, out of, or in connection with the software, or the use or
-other dealings in the software, even if advised of the possibility
-of such damage.
-
-Permission is hereby granted to use, copy, modify, and distribute
-this software, or portions hereof, for any purpose, without fee,
-subject to the following restrictions:
-
- 1. The origin of this software must not be misrepresented; you
-    must not claim that you wrote the original software.  If you
-    use this software in a product, an acknowledgment in the product
-    documentation would be appreciated, but is not required.
-
- 2. Altered source versions must be plainly marked as such, and must
-    not be misrepresented as being the original software.
-
- 3. This Copyright notice may not be removed or altered from any
-    source or altered source distribution.
-
-
-PNG Reference Library License version 1 (for libpng 0.5 through 1.6.35)
------------------------------------------------------------------------
-
-libpng versions 1.0.7, July 1, 2000, through 1.6.35, July 15, 2018 are
-Copyright (c) 2000-2002, 2004, 2006-2018 Glenn Randers-Pehrson, are
-derived from libpng-1.0.6, and are distributed according to the same
-disclaimer and license as libpng-1.0.6 with the following individuals
-added to the list of Contributing Authors:
-
-    Simon-Pierre Cadieux
-    Eric S. Raymond
-    Mans Rullgard
-    Cosmin Truta
-    Gilles Vollant
-    James Yu
-    Mandar Sahastrabuddhe
-    Google Inc.
-    Vadim Barkov
-
-and with the following additions to the disclaimer:
-
-    There is no warranty against interference with your enjoyment of
-    the library or against infringement.  There is no warranty that our
-    efforts or the library will fulfill any of your particular purposes
-    or needs.  This library is provided with all faults, and the entire
-    risk of satisfactory quality, performance, accuracy, and effort is
-    with the user.
-
-Some files in the "contrib" directory and some configure-generated
-files that are distributed with libpng have other copyright owners, and
-are released under other open source licenses.
-
-libpng versions 0.97, January 1998, through 1.0.6, March 20, 2000, are
-Copyright (c) 1998-2000 Glenn Randers-Pehrson, are derived from
-libpng-0.96, and are distributed according to the same disclaimer and
-license as libpng-0.96, with the following individuals added to the
-list of Contributing Authors:
-
-    Tom Lane
-    Glenn Randers-Pehrson
-    Willem van Schaik
-
-libpng versions 0.89, June 1996, through 0.96, May 1997, are
-Copyright (c) 1996-1997 Andreas Dilger, are derived from libpng-0.88,
-and are distributed according to the same disclaimer and license as
-libpng-0.88, with the following individuals added to the list of
-Contributing Authors:
-
-    John Bowler
-    Kevin Bracey
-    Sam Bushell
-    Magnus Holmgren
-    Greg Roelofs
-    Tom Tanner
-
-Some files in the "scripts" directory have other copyright owners,
-but are released under this license.
-
-libpng versions 0.5, May 1995, through 0.88, January 1996, are
-Copyright (c) 1995-1996 Guy Eric Schalnat, Group 42, Inc.
-
-For the purposes of this copyright and license, "Contributing Authors"
-is defined as the following set of individuals:
-
-    Andreas Dilger
-    Dave Martindale
-    Guy Eric Schalnat
-    Paul Schmidt
-    Tim Wegner
-
-The PNG Reference Library is supplied "AS IS".  The Contributing
-Authors and Group 42, Inc. disclaim all warranties, expressed or
-implied, including, without limitation, the warranties of
-merchantability and of fitness for any purpose.  The Contributing
-Authors and Group 42, Inc. assume no liability for direct, indirect,
-incidental, special, exemplary, or consequential damages, which may
-result from the use of the PNG Reference Library, even if advised of
-the possibility of such damage.
-
-Permission is hereby granted to use, copy, modify, and distribute this
-source code, or portions hereof, for any purpose, without fee, subject
-to the following restrictions:
-
- 1. The origin of this source code must not be misrepresented.
-
- 2. Altered versions must be plainly marked as such and must not
-    be misrepresented as being the original source.
-
- 3. This Copyright notice may not be removed or altered from any
-    source or altered source distribution.
-
-The Contributing Authors and Group 42, Inc. specifically permit,
-without fee, and encourage the use of this source code as a component
-to supporting the PNG file format in commercial products.  If you use
-this source code in a product, acknowledgment is not required but would
-be appreciated.
-
-
-----
-
-LIBTIFF
-
-Copyright (c) 1988-1997 Sam Leffler
-Copyright (c) 1991-1997 Silicon Graphics, Inc.
-
-Permission to use, copy, modify, distribute, and sell this software and
-its documentation for any purpose is hereby granted without fee, provided
-that (i) the above copyright notices and this permission notice appear in
-all copies of the software and related documentation, and (ii) the names of
-Sam Leffler and Silicon Graphics may not be used in any advertising or
-publicity relating to the software without the specific, prior written
-permission of Sam Leffler and Silicon Graphics.
-
-THE SOFTWARE IS PROVIDED "AS-IS" AND WITHOUT WARRANTY OF ANY KIND,
-EXPRESS, IMPLIED OR OTHERWISE, INCLUDING WITHOUT LIMITATION, ANY
-WARRANTY OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
-
-IN NO EVENT SHALL SAM LEFFLER OR SILICON GRAPHICS BE LIABLE FOR
-ANY SPECIAL, INCIDENTAL, INDIRECT OR CONSEQUENTIAL DAMAGES OF ANY KIND,
-OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
-WHETHER OR NOT ADVISED OF THE POSSIBILITY OF DAMAGE, AND ON ANY THEORY OF
-LIABILITY, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE
-OF THIS SOFTWARE.
-
-
-----
-
-LIBWEBP
-
-Copyright (c) 2010, Google Inc. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-  * Redistributions of source code must retain the above copyright
-    notice, this list of conditions and the following disclaimer.
-
-  * Redistributions in binary form must reproduce the above copyright
-    notice, this list of conditions and the following disclaimer in
-    the documentation and/or other materials provided with the
-    distribution.
-
-  * Neither the name of Google nor the names of its contributors may
-    be used to endorse or promote products derived from this software
-    without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-
-----
-
-LIBYUV
-
-Copyright 2011 The LibYuv Project Authors. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-  * Redistributions of source code must retain the above copyright
-    notice, this list of conditions and the following disclaimer.
-
-  * Redistributions in binary form must reproduce the above copyright
-    notice, this list of conditions and the following disclaimer in
-    the documentation and/or other materials provided with the
-    distribution.
-
-  * Neither the name of Google nor the names of its contributors may
-    be used to endorse or promote products derived from this software
-    without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-
-----
-
-OPENJPEG
-
-*
- * The copyright in this software is being made available under the 2-clauses
- * BSD License, included below. This software may be subject to other third
- * party and contributor rights, including patent rights, and no such rights
- * are granted under this license.
- *
- * Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium
- * Copyright (c) 2002-2014, Professor Benoit Macq
- * Copyright (c) 2003-2014, Antonin Descampe
- * Copyright (c) 2003-2009, Francois-Olivier Devaux
- * Copyright (c) 2005, Herve Drolon, FreeImage Team
- * Copyright (c) 2002-2003, Yannick Verschueren
- * Copyright (c) 2001-2003, David Janssens
- * Copyright (c) 2011-2012, Centre National d'Etudes Spatiales (CNES), France
- * Copyright (c) 2012, CS Systemes d'Information, France
- *
- * All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- * 1. Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS `AS IS'
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.
- */
-
-
-----
-
-RAQM
-
-The MIT License (MIT)
-
-Copyright © 2015 Information Technology Authority (ITA) <foss@ita.gov.om>
-Copyright © 2016 Khaled Hosny <khaledhosny@eglug.org>
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-
-----
-
-XAU
-
-Copyright 1988, 1993, 1994, 1998  The Open Group
-
-Permission to use, copy, modify, distribute, and sell this software and its
-documentation for any purpose is hereby granted without fee, provided that
-the above copyright notice appear in all copies and that both that
-copyright notice and this permission notice appear in supporting
-documentation.
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
-OPEN GROUP BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
-AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-Except as contained in this notice, the name of The Open Group shall not be
-used in advertising or otherwise to promote the sale, use or other dealings
-in this Software without prior written authorization from The Open Group.
-
-
-----
-
-XCB
-
-Copyright (C) 2001-2006 Bart Massey, Jamey Sharp, and Josh Triplett.
-All Rights Reserved.
-
-Permission is hereby granted, free of charge, to any person
-obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without limitation
-the rights to use, copy, modify, merge, publish, distribute,
-sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so,
-subject to the following conditions:
-
-The above copyright notice and this permission notice shall
-be included in all copies or substantial portions of the
-Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
-KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
-WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
-PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS
-BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
-IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
-OTHER DEALINGS IN THE SOFTWARE.
-
-Except as contained in this notice, the names of the authors
-or their institutions shall not be used in advertising or
-otherwise to promote the sale, use or other dealings in this
-Software without prior written authorization from the
-authors.
-
-
-----
-
-XDMCP
-
-Copyright 1989, 1998  The Open Group
-
-Permission to use, copy, modify, distribute, and sell this software and its
-documentation for any purpose is hereby granted without fee, provided that
-the above copyright notice appear in all copies and that both that
-copyright notice and this permission notice appear in supporting
-documentation.
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
-OPEN GROUP BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
-AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-Except as contained in this notice, the name of The Open Group shall not be
-used in advertising or otherwise to promote the sale, use or other dealings
-in this Software without prior written authorization from The Open Group.
-
-Author:  Keith Packard, MIT X Consortium
-
-
-----
-
-ZLIB
-
- (C) 1995-2017 Jean-loup Gailly and Mark Adler
-
-  This software is provided 'as-is', without any express or implied
-  warranty.  In no event will the authors be held liable for any damages
-  arising from the use of this software.
-
-  Permission is granted to anyone to use this software for any purpose,
-  including commercial applications, and to alter it and redistribute it
-  freely, subject to the following restrictions:
-
-  1. The origin of this software must not be misrepresented; you must not
-     claim that you wrote the original software. If you use this software
-     in a product, an acknowledgment in the product documentation would be
-     appreciated but is not required.
-  2. Altered source versions must be plainly marked as such, and must not be
-     misrepresented as being the original software.
-  3. This notice may not be removed or altered from any source distribution.
-
-  Jean-loup Gailly        Mark Adler
-  jloup@gzip.org          madler@alumni.caltech.edu
-
-If you use the zlib library in a product, we would appreciate *not* receiving
-lengthy legal documents to sign.  The sources are provided for free but without
-warranty of any kind.  The library has been entirely written by Jean-loup
-Gailly and Mark Adler; it does not include third-party code.
-
-If you redistribute modified sources, we would appreciate that you include in
-the file ChangeLog history information documenting your changes.  Please read
-the FAQ for more information on the distribution of modified source versions.
-
-
-----
-
-ZSTD
-
-BSD License
-
-For Zstandard software
-
-Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without modification,
-are permitted provided that the following conditions are met:
-
- * Redistributions of source code must retain the above copyright notice, this
-   list of conditions and the following disclaimer.
-
- * Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
- * Neither the name Facebook, nor Meta, nor the names of its contributors may
-   be used to endorse or promote products derived from this software without
-   specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
-ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
-ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
-ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-````
-
 ### pillow 13.0.0 (Python)
 
 - Declared licence: MIT-CMU
-- Declaration source: Resources/python/omlx-packages/pillow-13.0.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pillow-13.0.0.dist-info/METADATA; Resources/python/omlx-packages/pillow-13.0.0.dist-info/METADATA
 
-#### Resources/python/omlx-packages/pillow-13.0.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/pillow-13.0.0.dist-info/licenses/LICENSE
 
 ````
 The Python Imaging Library (PIL) is
@@ -37562,9 +36364,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### pillow_heif 1.7.0 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/pillow_heif-1.7.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pillow_heif-1.7.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/pillow_heif-1.7.0.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/pillow_heif-1.7.0.dist-info/licenses/LICENSE.txt
 
 ```
 Copyright (c) 2021-2023, Pillow-Heif contributors.
@@ -37599,7 +36401,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/backend-packages/pillow_heif-1.7.0.dist-info/licenses/LICENSES_bundled.txt
+#### Resources/python314t/backend-packages/pillow_heif-1.7.0.dist-info/licenses/LICENSES_bundled.txt
 
 ```
 The "pillow-heif" source code is licensed under the BSD-3-Clause license, see LICENSE.txt.
@@ -39797,9 +38599,9 @@ Zvezdan Petkovic
 ### platformdirs 4.10.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/platformdirs-4.10.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/platformdirs-4.10.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/platformdirs-4.10.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/platformdirs-4.10.0.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -39859,9 +38661,9 @@ SOFTWARE.
 ### pluggy 1.6.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/pluggy-1.6.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pluggy-1.6.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/pluggy-1.6.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/pluggy-1.6.0.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -39890,15 +38692,50 @@ SOFTWARE.
 ### primp 2.0.1 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/primp-2.0.1.dist-info/METADATA; Resources/python/omlx-packages/primp-2.0.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/primp-2.0.1.dist-info/METADATA
 - licence text not bundled; see declaration source above.
+
+### primp 2.0.2 (Python)
+
+- Declared licence: MIT
+- Declaration source: Resources/python/omlx-packages/primp-2.0.2.dist-info/METADATA
+- licence text not bundled; see declaration source above.
+
+### priority 2.0.0 (Python)
+
+- Declared licence: MIT
+- Declaration source: Resources/python314t/backend-packages/priority-2.0.0.dist-info/METADATA
+
+#### Resources/python314t/backend-packages/priority-2.0.0.dist-info/LICENSE
+
+```
+Copyright (c) 2015 Cory Benfield
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
 
 ### propcache 0.5.2 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/propcache-0.5.2.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/propcache-0.5.2.dist-info/METADATA
 
-#### Resources/python/backend-packages/propcache-0.5.2.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/propcache-0.5.2.dist-info/licenses/LICENSE
 
 ```
 
@@ -40105,7 +38942,7 @@ SOFTWARE.
    limitations under the License.
 ```
 
-#### Resources/python/backend-packages/propcache-0.5.2.dist-info/licenses/NOTICE
+#### Resources/python314t/backend-packages/propcache-0.5.2.dist-info/licenses/NOTICE
 
 ```
    Copyright 2016-2021, Andrew Svetlov and aio-libs team
@@ -40126,9 +38963,9 @@ SOFTWARE.
 ### protobuf 7.36.2 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/protobuf-7.36.2.dist-info/METADATA; licence text: Resources/python/backend-packages/protobuf-7.36.2.dist-info/LICENSE; Resources/python/omlx-packages/protobuf-7.36.2.dist-info/METADATA; licence text: Resources/python/omlx-packages/protobuf-7.36.2.dist-info/LICENSE
+- Declaration source: Resources/python314t/backend-packages/protobuf-7.36.2.dist-info/METADATA; licence text: Resources/python314t/backend-packages/protobuf-7.36.2.dist-info/LICENSE; Resources/python/omlx-packages/protobuf-7.36.2.dist-info/METADATA; licence text: Resources/python/omlx-packages/protobuf-7.36.2.dist-info/LICENSE; Resources/python/classifier-packages/protobuf-7.36.2.dist-info/METADATA; licence text: Resources/python/classifier-packages/protobuf-7.36.2.dist-info/LICENSE
 
-#### Resources/python/backend-packages/protobuf-7.36.2.dist-info/LICENSE
+#### Resources/python314t/backend-packages/protobuf-7.36.2.dist-info/LICENSE
 
 ```
 Copyright 2008 Google Inc.  All rights reserved.
@@ -40168,9 +39005,9 @@ support library is itself covered by the above license.
 ### psutil 7.2.2 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/psutil-7.2.2.dist-info/METADATA; Resources/python/omlx-packages/psutil-7.2.2.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/psutil-7.2.2.dist-info/METADATA; Resources/python/omlx-packages/psutil-7.2.2.dist-info/METADATA; Resources/python/classifier-packages/psutil-7.2.2.dist-info/METADATA
 
-#### Resources/python/backend-packages/psutil-7.2.2.dist-info/LICENSE
+#### Resources/python314t/backend-packages/psutil-7.2.2.dist-info/licenses/LICENSE
 
 ```
 BSD 3-Clause License
@@ -40207,9 +39044,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### publicsuffixlist 1.1.0.20261010 (Python)
 
 - Declared licence: MPL-2.0
-- Declaration source: Resources/python/backend-packages/publicsuffixlist-1.1.0.20261010.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/publicsuffixlist-1.1.0.20261010.dist-info/METADATA
 
-#### Resources/python/backend-packages/publicsuffixlist-1.1.0.20261010.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/publicsuffixlist-1.1.0.20261010.dist-info/licenses/LICENSE
 
 ```
 Mozilla Public License, version 2.0
@@ -43408,9 +42245,9 @@ DAMAGES.
 ### pycparser 3.0 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/pycparser-3.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pycparser-3.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/pycparser-3.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/pycparser-3.0.dist-info/licenses/LICENSE
 
 ```
 pycparser -- A C parser in Python
@@ -43482,9 +42319,9 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### pycrdt 0.14.8 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/pycrdt-0.14.8.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pycrdt-0.14.8.dist-info/METADATA
 
-#### Resources/python/backend-packages/pycrdt-0.14.8.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/pycrdt-0.14.8.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -43513,9 +42350,9 @@ SOFTWARE.
 ### pydantic 2.13.4 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/pydantic-2.13.4.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pydantic-2.13.4.dist-info/METADATA
 
-#### Resources/python/backend-packages/pydantic-2.13.4.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/pydantic-2.13.4.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -43606,9 +42443,9 @@ SOFTWARE.
 ### pydantic-settings 2.14.1 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/pydantic_settings-2.14.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pydantic_settings-2.14.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/pydantic_settings-2.14.1.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/pydantic_settings-2.14.1.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -43637,9 +42474,9 @@ SOFTWARE.
 ### pydantic_core 2.46.4 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/pydantic_core-2.46.4.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pydantic_core-2.46.4.dist-info/METADATA
 
-#### Resources/python/backend-packages/pydantic_core-2.46.4.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/pydantic_core-2.46.4.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -43699,9 +42536,9 @@ SOFTWARE.
 ### Pygments 2.20.0 (Python)
 
 - Declared licence: BSD-2-Clause
-- Declaration source: Resources/python/backend-packages/pygments-2.20.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pygments-2.20.0.dist-info/METADATA; Resources/python/classifier-packages/pygments-2.20.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/pygments-2.20.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/pygments-2.20.0.dist-info/licenses/LICENSE
 
 ```
 Copyright (c) 2006-2022 by the respective authors (see AUTHORS file).
@@ -43731,7 +42568,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/backend-packages/pygments-2.20.0.dist-info/licenses/AUTHORS
+#### Resources/python314t/backend-packages/pygments-2.20.0.dist-info/licenses/AUTHORS
 
 ```
 Pygments is written and maintained by Georg Brandl <georg@python.org>.
@@ -44367,9 +43204,9 @@ Many thanks for all contributions!
 ### PyJWT 2.13.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/pyjwt-2.13.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pyjwt-2.13.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/pyjwt-2.13.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/pyjwt-2.13.0.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -44395,7 +43232,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-#### Resources/python/backend-packages/pyjwt-2.13.0.dist-info/licenses/AUTHORS.rst
+#### Resources/python314t/backend-packages/pyjwt-2.13.0.dist-info/licenses/AUTHORS.rst
 
 ```
 Authors
@@ -44407,12 +43244,12 @@ Originally written and maintained by `Jeff Lindsay <https://github.com/progrium>
 A full list of contributors can be found on GitHub’s `overview <https://github.com/jpadilla/pyjwt/graphs/contributors>`_.
 ```
 
-### pypdf 6.12.2 (Python)
+### pypdf 6.21.4 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/pypdf-6.12.2.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pypdf-6.21.4.dist-info/METADATA
 
-#### Resources/python/backend-packages/pypdf-6.12.2.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/pypdf-6.21.4.dist-info/licenses/LICENSE
 
 ```
 Copyright (c) 2006-2008, Mathieu Fenniak
@@ -44449,9 +43286,9 @@ POSSIBILITY OF SUCH DAMAGE.
 ### pypdfium2 5.14.0 (Python)
 
 - Declared licence: unspecified (see metadata)
-- Declaration source: Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/METADATA; no single licence identified from metadata or licence text; metadata licence: BSD-3-Clause, Apache-2.0, dependency licenses; Source, https://github.com/pypdfium2-team/pypdfium2
+- Declaration source: Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/METADATA; no single licence identified from metadata or licence text; metadata licence: BSD-3-Clause, Apache-2.0, dependency licenses; Source, https://github.com/pypdfium2-team/pypdfium2
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/abseil.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/abseil.txt
 
 ```
 
@@ -44658,7 +43495,7 @@ POSSIBILITY OF SUCH DAMAGE.
    limitations under the License.
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/agg23.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/agg23.txt
 
 ```
 //----------------------------------------------------------------------------
@@ -44677,7 +43514,7 @@ POSSIBILITY OF SUCH DAMAGE.
 //----------------------------------------------------------------------------
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/fast_float.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/fast_float.txt
 
 ```
 MIT License
@@ -44709,7 +43546,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/freetype.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/freetype.txt
 
 ```
                     The FreeType Project LICENSE
@@ -44883,7 +43720,7 @@ Legal Terms
 --- end of FTL.TXT ---
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/icu.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/icu.txt
 
 ```
 UNICODE LICENSE V3
@@ -45456,7 +44293,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/lcms.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/lcms.txt
 
 ```
 //---------------------------------------------------------------------------------
@@ -45488,7 +44325,7 @@ SOFTWARE.
 //
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/libjpeg_turbo.ijg
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/libjpeg_turbo.ijg
 
 ```
 libjpeg-turbo note:  This file has been modified by The libjpeg-turbo Project
@@ -45753,7 +44590,7 @@ TO DO
 Please send bug reports, offers of help, etc. to jpeg-info@jpegclub.org.
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/libjpeg_turbo.md
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/libjpeg_turbo.md
 
 ```
 libjpeg-turbo Licenses
@@ -45893,7 +44730,7 @@ desirable to choose a license that granted us the same protections for new code
 that were granted to the IJG for code derived from their software.
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/libopenjpeg.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/libopenjpeg.txt
 
 ```
 /*
@@ -45930,7 +44767,7 @@ that were granted to the IJG for code derived from their software.
  */
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/libpng.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/libpng.txt
 
 ```
 COPYRIGHT NOTICE, DISCLAIMER, and LICENSE
@@ -46069,7 +44906,7 @@ this source code in a product, acknowledgment is not required but would
 be appreciated.
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/llvm-libc.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/llvm-libc.txt
 
 ```
 ==============================================================================
@@ -46352,7 +45189,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS WITH THE
 SOFTWARE.
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/pdfium-binaries.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/pdfium-binaries.txt
 
 ```
 Copyright 2014-2025 Benoit Blanchon
@@ -46366,7 +45203,7 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 This package also includes third-party software. See the licenses/ directory for their respective licenses.
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/pdfium.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/pdfium.txt
 
 ```
 // Copyright 2014 The PDFium Authors
@@ -46601,7 +45438,7 @@ This package also includes third-party software. See the licenses/ directory for
    limitations under the License.
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/simdutf.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/simdutf.txt
 
 ```
 Copyright 2021 The simdutf authors
@@ -46624,7 +45461,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/zlib.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/data/darwin_arm64/BUILD_LICENSES/zlib.txt
 
 ```
 /* zlib.h -- interface of the 'zlib' general purpose compression library
@@ -46658,7 +45495,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/LICENSES/Apache-2.0.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/LICENSES/Apache-2.0.txt
 
 ```
 
@@ -46865,7 +45702,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
    limitations under the License.
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/LICENSES/BSD-3-Clause.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/LICENSES/BSD-3-Clause.txt
 
 ```
 Copyright (c) <year> <owner>.
@@ -46896,7 +45733,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/backend-packages/pypdfium2-5.14.0.dist-info/licenses/LICENSES/CC-BY-4.0.txt
+#### Resources/python314t/backend-packages/pypdfium2-5.14.0.dist-info/licenses/LICENSES/CC-BY-4.0.txt
 
 ```
 Creative Commons Attribution 4.0 International Public License
@@ -51007,9 +49844,9 @@ Section 8 -- Interpretation.
 ### pytest 9.0.3 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/pytest-9.0.3.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pytest-9.0.3.dist-info/METADATA
 
-#### Resources/python/backend-packages/pytest-9.0.3.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/pytest-9.0.3.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -51038,9 +49875,9 @@ SOFTWARE.
 ### pytest-asyncio 1.4.0 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/pytest_asyncio-1.4.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pytest_asyncio-1.4.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/pytest_asyncio-1.4.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/pytest_asyncio-1.4.0.dist-info/licenses/LICENSE
 
 ```
 Apache License
@@ -51249,9 +50086,9 @@ Apache License
 ### python-dateutil 2.9.0.post0 (Python)
 
 - Declared licence: Apache-2.0 OR BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/python_dateutil-2.9.0.post0.dist-info/METADATA; licence text: Resources/python/backend-packages/python_dateutil-2.9.0.post0.dist-info/LICENSE
+- Declaration source: Resources/python314t/backend-packages/python_dateutil-2.9.0.post0.dist-info/METADATA; licence text: Resources/python314t/backend-packages/python_dateutil-2.9.0.post0.dist-info/LICENSE
 
-#### Resources/python/backend-packages/python_dateutil-2.9.0.post0.dist-info/LICENSE
+#### Resources/python314t/backend-packages/python_dateutil-2.9.0.post0.dist-info/LICENSE
 
 ```
 Copyright 2017- Paul Ganssle <paul@ganssle.io>
@@ -51524,9 +50361,9 @@ Unless someone has deliberately given permission to publish their e-mail, I have
 ### python-dotenv 1.2.2 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/python_dotenv-1.2.2.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/python_dotenv-1.2.2.dist-info/METADATA
 
-#### Resources/python/backend-packages/python_dotenv-1.2.2.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/python_dotenv-1.2.2.dist-info/licenses/LICENSE
 
 ```
 Copyright (c) 2014, Saurabh Kumar (python-dotenv), 2013, Ted Tieken (django-dotenv-rw), 2013, Jacob Kaplan-Moss (django-dotenv)
@@ -51561,9 +50398,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### python-frontmatter 1.3.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/python_frontmatter-1.3.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/python_frontmatter-1.3.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/python_frontmatter-1.3.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/python_frontmatter-1.3.0.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -51592,9 +50429,9 @@ THE SOFTWARE.
 ### python-multipart 0.0.32 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/python_multipart-0.0.32.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/python_multipart-0.0.32.dist-info/METADATA
 
-#### Resources/python/backend-packages/python_multipart-0.0.32.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/python_multipart-0.0.32.dist-info/licenses/LICENSE.txt
 
 ```
 
@@ -52046,9 +50883,9 @@ THE SOFTWARE.
 ### PyYAML 6.0.3 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/pyyaml-6.0.3.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/pyyaml-6.0.3.dist-info/METADATA; Resources/python/classifier-packages/pyyaml-6.0.3.dist-info/METADATA
 
-#### Resources/python/backend-packages/pyyaml-6.0.3.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/pyyaml-6.0.3.dist-info/licenses/LICENSE
 
 ```
 Copyright (c) 2017-2021 Ingy döt Net
@@ -52106,9 +50943,9 @@ SOFTWARE.
 ### readability-lxml 0.8.4.1 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/readability_lxml-0.8.4.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/readability_lxml-0.8.4.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/readability_lxml-0.8.4.1.dist-info/LICENSE
+#### Resources/python314t/backend-packages/readability_lxml-0.8.4.1.dist-info/LICENSE
 
 ```
                                  Apache License
@@ -52317,9 +51154,9 @@ SOFTWARE.
 ### referencing 0.37.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/referencing-0.37.0.dist-info/METADATA; Resources/python/omlx-packages/referencing-0.37.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/referencing-0.37.0.dist-info/METADATA; Resources/python/omlx-packages/referencing-0.37.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/referencing-0.37.0.dist-info/licenses/COPYING
+#### Resources/python314t/backend-packages/referencing-0.37.0.dist-info/licenses/COPYING
 
 ```
 Copyright (c) 2022 Julian Berman
@@ -52343,12 +51180,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### regex 2026.11.19 (Python)
+### regex 2026.12.2 (Python)
 
 - Declared licence: Apache-2.0 AND CNRI-Python
-- Declaration source: Resources/python/omlx-packages/regex-2026.11.19.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/regex-2026.12.2.dist-info/METADATA
 
-#### Resources/python/omlx-packages/regex-2026.11.19.dist-info/licenses/LICENSE.txt
+#### Resources/python/omlx-packages/regex-2026.12.2.dist-info/licenses/LICENSE.txt
 
 ```
 This work was derived from the 're' module of CPython 2.6 and CPython 3.1,
@@ -52564,9 +51401,9 @@ All additions and alterations are licensed under the Apache 2.0 License.
 ### regex 2026.5.9 (Python)
 
 - Declared licence: Apache-2.0 AND CNRI-Python
-- Declaration source: Resources/python/backend-packages/regex-2026.5.9.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/regex-2026.5.9.dist-info/METADATA
 
-#### Resources/python/backend-packages/regex-2026.5.9.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/regex-2026.5.9.dist-info/licenses/LICENSE.txt
 
 ```
 This work was derived from the 're' module of CPython 2.6 and CPython 3.1,
@@ -52782,9 +51619,9 @@ All additions and alterations are licensed under the Apache 2.0 License.
 ### requests 2.34.2 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/requests-2.34.2.dist-info/METADATA; Resources/python/omlx-packages/requests-2.34.2.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/requests-2.34.2.dist-info/METADATA; Resources/python/omlx-packages/requests-2.34.2.dist-info/METADATA
 
-#### Resources/python/backend-packages/requests-2.34.2.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/requests-2.34.2.dist-info/licenses/LICENSE
 
 ```
 
@@ -52964,7 +51801,7 @@ All additions and alterations are licensed under the Apache 2.0 License.
       of your accepting any such warranty or additional liability.
 ```
 
-#### Resources/python/backend-packages/requests-2.34.2.dist-info/licenses/NOTICE
+#### Resources/python314t/backend-packages/requests-2.34.2.dist-info/licenses/NOTICE
 
 ```
 Requests
@@ -52974,9 +51811,9 @@ Copyright 2019 Kenneth Reitz
 ### rich 15.0.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/rich-15.0.0.dist-info/METADATA; Resources/python/omlx-packages/rich-15.0.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/rich-15.0.0.dist-info/METADATA; Resources/python/omlx-packages/rich-15.0.0.dist-info/METADATA; Resources/python/classifier-packages/rich-15.0.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/rich-15.0.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/rich-15.0.0.dist-info/licenses/LICENSE
 
 ```
 Copyright (c) 2020 Will McGugan
@@ -53003,9 +51840,9 @@ SOFTWARE.
 ### rpds-py 0.30.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/rpds_py-0.30.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/rpds_py-0.30.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/rpds_py-0.30.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/rpds_py-0.30.0.dist-info/licenses/LICENSE
 
 ```
 Copyright (c) 2023 Julian Berman
@@ -53061,9 +51898,9 @@ THE SOFTWARE.
 ### s3fs 2025.9.0 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/s3fs-2025.9.0.dist-info/METADATA; licence text: Resources/python/backend-packages/s3fs-2025.9.0.dist-info/licenses/LICENSE.txt
+- Declaration source: Resources/python314t/backend-packages/s3fs-2025.9.0.dist-info/METADATA; licence text: Resources/python314t/backend-packages/s3fs-2025.9.0.dist-info/licenses/LICENSE.txt
 
-#### Resources/python/backend-packages/s3fs-2025.9.0.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/s3fs-2025.9.0.dist-info/licenses/LICENSE.txt
 
 ```
 ﻿Copyright (c) 2016, Continuum Analytics, Inc. and contributors
@@ -53099,9 +51936,9 @@ THE POSSIBILITY OF SUCH DAMAGE.
 ### s3transfer 0.14.0 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/s3transfer-0.14.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/s3transfer-0.14.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/s3transfer-0.14.0.dist-info/LICENSE.txt
+#### Resources/python314t/backend-packages/s3transfer-0.14.0.dist-info/LICENSE.txt
 
 ```
 
@@ -53308,7 +52145,7 @@ THE POSSIBILITY OF SUCH DAMAGE.
    limitations under the License.
 ```
 
-#### Resources/python/backend-packages/s3transfer-0.14.0.dist-info/NOTICE.txt
+#### Resources/python314t/backend-packages/s3transfer-0.14.0.dist-info/NOTICE.txt
 
 ```
 s3transfer
@@ -53529,9 +52366,9 @@ Copyright 2016 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 ### scipy 1.17.1 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/scipy-1.17.1.dist-info/METADATA; licence text: Resources/python/backend-packages/scipy-1.17.1.dist-info/LICENSE.txt; Resources/python/omlx-packages/scipy-1.17.1.dist-info/METADATA; licence text: Resources/python/omlx-packages/scipy-1.17.1.dist-info/LICENSE.txt
+- Declaration source: Resources/python314t/backend-packages/scipy-1.17.1.dist-info/METADATA; licence text: Resources/python314t/backend-packages/scipy-1.17.1.dist-info/LICENSE.txt; Resources/python/omlx-packages/scipy-1.17.1.dist-info/METADATA; licence text: Resources/python/omlx-packages/scipy-1.17.1.dist-info/LICENSE.txt
 
-#### Resources/python/backend-packages/scipy-1.17.1.dist-info/LICENSE.txt
+#### Resources/python314t/backend-packages/scipy-1.17.1.dist-info/LICENSE.txt
 
 ```
 Copyright (c) 2001-2002 Enthought, Inc. 2003, SciPy Developers.
@@ -54473,9 +53310,9 @@ License: LGPL-2.1-or-later
 ### semver 3.0.4 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/semver-3.0.4.dist-info/METADATA; licence text: Resources/python/backend-packages/semver-3.0.4.dist-info/LICENSE.txt
+- Declaration source: Resources/python314t/backend-packages/semver-3.0.4.dist-info/METADATA; licence text: Resources/python314t/backend-packages/semver-3.0.4.dist-info/LICENSE.txt
 
-#### Resources/python/backend-packages/semver-3.0.4.dist-info/LICENSE.txt
+#### Resources/python314t/backend-packages/semver-3.0.4.dist-info/LICENSE.txt
 
 ```
 Copyright (c) 2013, Konstantine Rybnikov
@@ -54581,9 +53418,9 @@ IN THE SOFTWARE.
 ### shellingham 1.5.4 (Python)
 
 - Declared licence: ISC
-- Declaration source: Resources/python/backend-packages/shellingham-1.5.4.dist-info/METADATA; Resources/python/omlx-packages/shellingham-1.5.4.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/shellingham-1.5.4.dist-info/METADATA; Resources/python/omlx-packages/shellingham-1.5.4.dist-info/METADATA; Resources/python/classifier-packages/shellingham-1.5.4.dist-info/METADATA
 
-#### Resources/python/backend-packages/shellingham-1.5.4.dist-info/LICENSE
+#### Resources/python314t/backend-packages/shellingham-1.5.4.dist-info/LICENSE
 
 ```
 Copyright (c) 2018, Tzu-ping Chung <uranusjr@gmail.com>
@@ -54604,9 +53441,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ### shortuuid 1.0.13 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/shortuuid-1.0.13.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/shortuuid-1.0.13.dist-info/METADATA
 
-#### Resources/python/backend-packages/shortuuid-1.0.13.dist-info/COPYING
+#### Resources/python314t/backend-packages/shortuuid-1.0.13.dist-info/COPYING
 
 ```
 Copyright (c) 2011, Stavros Korokithakis
@@ -54643,9 +53480,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### six 1.17.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/six-1.17.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/six-1.17.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/six-1.17.0.dist-info/LICENSE
+#### Resources/python314t/backend-packages/six-1.17.0.dist-info/LICENSE
 
 ```
 Copyright (c) 2010-2024 Benjamin Peterson
@@ -54671,9 +53508,9 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ### sniffio 1.3.1 (Python)
 
 - Declared licence: MIT OR Apache-2.0
-- Declaration source: Resources/python/backend-packages/sniffio-1.3.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/sniffio-1.3.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/sniffio-1.3.1.dist-info/LICENSE
+#### Resources/python314t/backend-packages/sniffio-1.3.1.dist-info/LICENSE
 
 ```
 This software is made available under the terms of *either* of the
@@ -54681,7 +53518,7 @@ licenses found in LICENSE.APACHE2 or LICENSE.MIT. Contributions to are
 made under the terms of *both* these licenses.
 ```
 
-#### Resources/python/backend-packages/sniffio-1.3.1.dist-info/LICENSE.APACHE2
+#### Resources/python314t/backend-packages/sniffio-1.3.1.dist-info/LICENSE.APACHE2
 
 ```
 
@@ -54888,7 +53725,7 @@ made under the terms of *both* these licenses.
    limitations under the License.
 ```
 
-#### Resources/python/backend-packages/sniffio-1.3.1.dist-info/LICENSE.MIT
+#### Resources/python314t/backend-packages/sniffio-1.3.1.dist-info/LICENSE.MIT
 
 ```
 The MIT License (MIT)
@@ -54976,9 +53813,9 @@ THE SOFTWARE.
 ### soupsieve 2.8.4 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/soupsieve-2.8.4.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/soupsieve-2.8.4.dist-info/METADATA
 
-#### Resources/python/backend-packages/soupsieve-2.8.4.dist-info/licenses/LICENSE.md
+#### Resources/python314t/backend-packages/soupsieve-2.8.4.dist-info/licenses/LICENSE.md
 
 ```
 MIT License
@@ -55004,12 +53841,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### soupsieve 4.1.3 (Python)
+### soupsieve 4.1.4 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/omlx-packages/soupsieve-4.1.3.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/soupsieve-4.1.4.dist-info/METADATA
 
-#### Resources/python/omlx-packages/soupsieve-4.1.3.dist-info/licenses/LICENSE.md
+#### Resources/python/omlx-packages/soupsieve-4.1.4.dist-info/licenses/LICENSE.md
 
 ```
 MIT License
@@ -55038,9 +53875,9 @@ SOFTWARE.
 ### spake2 0.9 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/spake2-0.9.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/spake2-0.9.dist-info/METADATA
 
-#### Resources/python/backend-packages/spake2-0.9.dist-info/LICENSE
+#### Resources/python314t/backend-packages/spake2-0.9.dist-info/LICENSE
 
 ```
 "python-spake2" Copyright (c) 2015 Brian Warner
@@ -55069,9 +53906,9 @@ SOFTWARE.
 ### sse-starlette 3.4.4 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/sse_starlette-3.4.4.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/sse_starlette-3.4.4.dist-info/METADATA
 
-#### Resources/python/backend-packages/sse_starlette-3.4.4.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/sse_starlette-3.4.4.dist-info/licenses/LICENSE
 
 ```
 Copyright © 2020, [sysid](https://sysid.github.io/).
@@ -55103,7 +53940,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### Resources/python/backend-packages/sse_starlette-3.4.4.dist-info/licenses/AUTHORS
+#### Resources/python314t/backend-packages/sse_starlette-3.4.4.dist-info/licenses/AUTHORS
 
 ```
 sysid <sysid@gmx.de>
@@ -55158,9 +53995,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### starlette 1.3.1 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/starlette-1.3.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/starlette-1.3.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/starlette-1.3.1.dist-info/licenses/LICENSE.md
+#### Resources/python314t/backend-packages/starlette-1.3.1.dist-info/licenses/LICENSE.md
 
 ```
 Copyright © 2018, [Encode OSS Ltd](https://www.encode.io/).
@@ -55225,9 +54062,9 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ### tenacity 9.1.4 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/tenacity-9.1.4.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/tenacity-9.1.4.dist-info/METADATA
 
-#### Resources/python/backend-packages/tenacity-9.1.4.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/tenacity-9.1.4.dist-info/licenses/LICENSE
 
 ```
 
@@ -55437,9 +54274,9 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ### textual 8.2.7 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/textual-8.2.7.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/textual-8.2.7.dist-info/METADATA
 
-#### Resources/python/backend-packages/textual-8.2.7.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/textual-8.2.7.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -55468,9 +54305,9 @@ SOFTWARE.
 ### tiktoken 0.13.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/tiktoken-0.13.0.dist-info/METADATA; licence text: Resources/python/backend-packages/tiktoken-0.13.0.dist-info/licenses/LICENSE
+- Declaration source: Resources/python314t/backend-packages/tiktoken-0.13.0.dist-info/METADATA; licence text: Resources/python314t/backend-packages/tiktoken-0.13.0.dist-info/licenses/LICENSE
 
-#### Resources/python/backend-packages/tiktoken-0.13.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/tiktoken-0.13.0.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -55530,13 +54367,13 @@ SOFTWARE.
 ### tokenizers 0.23.1 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/tokenizers-0.23.1.dist-info/METADATA
+- Declaration source: Resources/python/classifier-packages/tokenizers-0.23.1.dist-info/METADATA
 - licence text not bundled; see declaration source above.
 
 ### tokenizers 0.23.3 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/omlx-packages/tokenizers-0.23.3.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/tokenizers-0.23.3.dist-info/METADATA; Resources/python/omlx-packages/tokenizers-0.23.3.dist-info/METADATA
 - licence text not bundled; see declaration source above.
 
 ### tomli 2.4.0 (Python)
@@ -55573,9 +54410,9 @@ SOFTWARE.
 ### tqdm 4.67.3 (Python)
 
 - Declared licence: MPL-2.0 AND MIT
-- Declaration source: Resources/python/backend-packages/tqdm-4.67.3.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/tqdm-4.67.3.dist-info/METADATA; Resources/python/classifier-packages/tqdm-4.67.3.dist-info/METADATA
 
-#### Resources/python/backend-packages/tqdm-4.67.3.dist-info/licenses/LICENCE
+#### Resources/python314t/backend-packages/tqdm-4.67.3.dist-info/licenses/LICENCE
 
 ```
 `tqdm` is a product of collaborative work.
@@ -55935,9 +54772,9 @@ THE SOFTWARE.
 ### typer 0.26.2 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/typer-0.26.2.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/typer-0.26.2.dist-info/METADATA; Resources/python/classifier-packages/typer-0.26.2.dist-info/METADATA
 
-#### Resources/python/backend-packages/typer-0.26.2.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/typer-0.26.2.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -55963,12 +54800,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### typer 0.29.2 (Python)
+### typer 0.29.3 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/omlx-packages/typer-0.29.2.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/typer-0.29.3.dist-info/METADATA
 
-#### Resources/python/omlx-packages/typer-0.29.2.dist-info/licenses/LICENSE
+#### Resources/python/omlx-packages/typer-0.29.3.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -55997,9 +54834,9 @@ THE SOFTWARE.
 ### typing-inspection 0.4.2 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/typing_inspection-0.4.2.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/typing_inspection-0.4.2.dist-info/METADATA
 
-#### Resources/python/backend-packages/typing_inspection-0.4.2.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/typing_inspection-0.4.2.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -56059,9 +54896,9 @@ SOFTWARE.
 ### typing_extensions 4.15.0 (Python)
 
 - Declared licence: PSF-2.0
-- Declaration source: Resources/python/backend-packages/typing_extensions-4.15.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/typing_extensions-4.15.0.dist-info/METADATA; Resources/python/classifier-packages/typing_extensions-4.15.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/typing_extensions-4.15.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/typing_extensions-4.15.0.dist-info/licenses/LICENSE
 
 ```
 A. HISTORY OF THE SOFTWARE
@@ -56637,9 +55474,9 @@ PERFORMANCE OF THIS SOFTWARE.
 ### tzdata 2026.5 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/tzdata-2026.5.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/tzdata-2026.5.dist-info/METADATA
 
-#### Resources/python/backend-packages/tzdata-2026.5.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/tzdata-2026.5.dist-info/licenses/LICENSE
 
 ```
 Apache Software License 2.0
@@ -56660,7 +55497,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-#### Resources/python/backend-packages/tzdata-2026.5.dist-info/licenses/licenses/LICENSE_APACHE
+#### Resources/python314t/backend-packages/tzdata-2026.5.dist-info/licenses/licenses/LICENSE_APACHE
 
 ```
                                  Apache License
@@ -57101,9 +55938,9 @@ limitations under the License.
 ### uc-micro-py 2.0.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/uc_micro_py-2.0.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/uc_micro_py-2.0.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/uc_micro_py-2.0.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/uc_micro_py-2.0.0.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -57157,9 +55994,9 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ### universal_pathlib 0.3.10 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/universal_pathlib-0.3.10.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/universal_pathlib-0.3.10.dist-info/METADATA
 
-#### Resources/python/backend-packages/universal_pathlib-0.3.10.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/universal_pathlib-0.3.10.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -57185,43 +56022,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### urllib3 2.7.0 (Python)
-
-- Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/urllib3-2.7.0.dist-info/METADATA
-
-#### Resources/python/backend-packages/urllib3-2.7.0.dist-info/licenses/LICENSE.txt
-
-```
-MIT License
-
-Copyright (c) 2008-2020 Andrey Petrov and contributors.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
 ### urllib3 2.8.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/omlx-packages/urllib3-2.8.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/urllib3-2.8.0.dist-info/METADATA; Resources/python/omlx-packages/urllib3-2.8.0.dist-info/METADATA
 
-#### Resources/python/omlx-packages/urllib3-2.8.0.dist-info/licenses/LICENSE.txt
+#### Resources/python314t/backend-packages/urllib3-2.8.0.dist-info/licenses/LICENSE.txt
 
 ```
 MIT License
@@ -57250,9 +56056,9 @@ SOFTWARE.
 ### uvicorn 0.49.0 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/uvicorn-0.49.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/uvicorn-0.49.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/uvicorn-0.49.0.dist-info/licenses/LICENSE.md
+#### Resources/python314t/backend-packages/uvicorn-0.49.0.dist-info/licenses/LICENSE.md
 
 ```
 Copyright © 2017-present, [Encode OSS Ltd](https://www.encode.io/).
@@ -57284,12 +56090,12 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### uvicorn 0.54.0 (Python)
+### uvicorn 0.55.0 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/omlx-packages/uvicorn-0.54.0.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/uvicorn-0.55.0.dist-info/METADATA
 
-#### Resources/python/omlx-packages/uvicorn-0.54.0.dist-info/licenses/LICENSE.md
+#### Resources/python/omlx-packages/uvicorn-0.55.0.dist-info/licenses/LICENSE.md
 
 ```
 Copyright © 2017-present, [Encode OSS Ltd](https://www.encode.io/).
@@ -57324,9 +56130,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### uvloop 0.22.1 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/uvloop-0.22.1.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/uvloop-0.22.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/uvloop-0.22.1.dist-info/licenses/LICENSE-APACHE
+#### Resources/python314t/backend-packages/uvloop-0.22.1.dist-info/licenses/LICENSE-APACHE
 
 ```
 Copyright (C) 2016-present the uvloop authors and contributors.
@@ -57534,7 +56340,7 @@ Copyright (C) 2016-present the uvloop authors and contributors.
    limitations under the License.
 ```
 
-#### Resources/python/backend-packages/uvloop-0.22.1.dist-info/licenses/LICENSE-MIT
+#### Resources/python314t/backend-packages/uvloop-0.22.1.dist-info/licenses/LICENSE-MIT
 
 ```
 The MIT License
@@ -57563,9 +56369,9 @@ THE SOFTWARE.
 ### watchfiles 1.2.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/watchfiles-1.2.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/watchfiles-1.2.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/watchfiles-1.2.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/watchfiles-1.2.0.dist-info/licenses/LICENSE
 
 ```
 The MIT License (MIT)
@@ -57594,9 +56400,9 @@ SOFTWARE.
 ### websockets 16.0 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/websockets-16.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/websockets-16.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/websockets-16.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/websockets-16.0.dist-info/licenses/LICENSE
 
 ```
 Copyright (c) Aymeric Augustin and contributors
@@ -57693,9 +56499,9 @@ OTHER DEALINGS IN THE SOFTWARE.
 ### wrapt 1.17.3 (Python)
 
 - Declared licence: BSD-2-Clause
-- Declaration source: Resources/python/backend-packages/wrapt-1.17.3.dist-info/METADATA; licence text: Resources/python/backend-packages/wrapt-1.17.3.dist-info/licenses/LICENSE
+- Declaration source: Resources/python314t/backend-packages/wrapt-1.17.3.dist-info/METADATA; licence text: Resources/python314t/backend-packages/wrapt-1.17.3.dist-info/licenses/LICENSE
 
-#### Resources/python/backend-packages/wrapt-1.17.3.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/wrapt-1.17.3.dist-info/licenses/LICENSE
 
 ```
 Copyright (c) 2013-2023, Graham Dumpleton
@@ -57724,12 +56530,43 @@ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### xlsxwriter 3.3.4 (Python)
+### wsproto 1.3.2 (Python)
+
+- Declared licence: MIT
+- Declaration source: Resources/python314t/backend-packages/wsproto-1.3.2.dist-info/METADATA
+
+#### Resources/python314t/backend-packages/wsproto-1.3.2.dist-info/licenses/LICENSE
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2017 Benno Rice and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+### xlsxwriter 3.3.5 (Python)
 
 - Declared licence: BSD-2-Clause
-- Declaration source: Resources/python/omlx-packages/xlsxwriter-3.3.4.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/xlsxwriter-3.3.5.dist-info/METADATA
 
-#### Resources/python/omlx-packages/xlsxwriter-3.3.4.dist-info/licenses/LICENSE.txt
+#### Resources/python/omlx-packages/xlsxwriter-3.3.5.dist-info/licenses/LICENSE.txt
 
 ```
 BSD 2-Clause License
@@ -57791,12 +56628,12 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### yarl 1.24.2 (Python)
+### yarl 1.25.1 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/backend-packages/yarl-1.24.2.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/yarl-1.25.1.dist-info/METADATA
 
-#### Resources/python/backend-packages/yarl-1.24.2.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/yarl-1.25.1.dist-info/licenses/LICENSE
 
 ```
 
@@ -58003,7 +56840,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
    limitations under the License.
 ```
 
-#### Resources/python/backend-packages/yarl-1.24.2.dist-info/licenses/NOTICE
+#### Resources/python314t/backend-packages/yarl-1.25.1.dist-info/licenses/NOTICE
 
 ```
    Copyright 2016-2021, Andrew Svetlov and aio-libs team
@@ -58024,9 +56861,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### zipfile-zstd 0.0.4 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/zipfile_zstd-0.0.4.dist-info/METADATA; licence text: Resources/python/backend-packages/zipfile_zstd-0.0.4.dist-info/LICENSE
+- Declaration source: Resources/python314t/backend-packages/zipfile_zstd-0.0.4.dist-info/METADATA; licence text: Resources/python314t/backend-packages/zipfile_zstd-0.0.4.dist-info/LICENSE
 
-#### Resources/python/backend-packages/zipfile_zstd-0.0.4.dist-info/LICENSE
+#### Resources/python314t/backend-packages/zipfile_zstd-0.0.4.dist-info/LICENSE
 
 ```
 The MIT License (MIT)
@@ -58083,9 +56920,9 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 ### zipp 4.1.0 (Python)
 
 - Declared licence: MIT
-- Declaration source: Resources/python/backend-packages/zipp-4.1.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/zipp-4.1.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/zipp-4.1.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/zipp-4.1.0.dist-info/licenses/LICENSE
 
 ```
 MIT License
@@ -58111,9 +56948,9 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 ### zstandard 0.25.0 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/backend-packages/zstandard-0.25.0.dist-info/METADATA
+- Declaration source: Resources/python314t/backend-packages/zstandard-0.25.0.dist-info/METADATA
 
-#### Resources/python/backend-packages/zstandard-0.25.0.dist-info/licenses/LICENSE
+#### Resources/python314t/backend-packages/zstandard-0.25.0.dist-info/licenses/LICENSE
 
 ```
 Copyright (c) 2016, Gregory Szorc

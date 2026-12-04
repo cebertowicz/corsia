@@ -198,17 +198,45 @@ def test_a_commit_with_unchanged_files_never_beats_and_joins_on_error(tmp_path, 
 def test_migration_commit_checkpoint_advances_seq_without_vm_callbacks(tmp_path, monkeypatch):
     """A real WAL autocheckpoint writes the DB while COMMIT makes no VM calls."""
     runtime = tmp_path / "runtime"
+    database = tmp_path / "corsia.db"
+    poll_seconds = 0.0001
+    observer_wait_seconds = 5  # 50,000 poll intervals for the observer to be scheduled.
     commits = []
+    commit_before = {}
+    observed_change, observer_published = threading.Event(), threading.Event()
+    real_stamp, real_beat = startup_progress._file_stamp, startup_progress.beat
+
+    def stamp(file):
+        value = real_stamp(file)
+        if (threading.current_thread().name == "startup-database-writes"
+                and file == database and "file" in commit_before and value != commit_before["file"]):
+            observed_change.set()
+        return value
+
+    def beat(*args, **kwargs):
+        real_beat(*args, **kwargs)
+        if (threading.current_thread().name == "startup-database-writes"
+                and observed_change.is_set() and read(runtime)["seq"] > commit_before["seq"]):
+            observer_published.set()
+
+    monkeypatch.setattr(startup_progress, "_file_stamp", stamp)
+    monkeypatch.setattr(startup_progress, "beat", beat)
 
     class ObservedCommit(sqlite3.Connection):
         def commit(self):
             if startup_progress._state is None:
                 return super().commit()
             before = read(runtime)["seq"]
+            commit_before.update(seq=before, file=real_stamp(database))
             vm_calls = []
             self.set_progress_handler(lambda: vm_calls.append(1) or 0, 100_000)
             super().commit()
-            commits.append((before, read(runtime)["seq"], len(vm_calls)))
+            after_file = real_stamp(database)
+            # SQLite exposes no hook to schedule an observer inside native COMMIT.
+            # Hold this call after the real checkpoint so the observer can publish;
+            # this proves file-change detection, not publication before COMMIT returns.
+            assert observer_published.wait(observer_wait_seconds), "observer did not publish the checkpoint write"
+            commits.append((before, read(runtime)["seq"], len(vm_calls), commit_before["file"], after_file))
 
     conn = sqlite3.connect(tmp_path / "corsia.db", factory=ObservedCommit)
     conn.execute("PRAGMA journal_mode=WAL")
@@ -227,7 +255,7 @@ def test_migration_commit_checkpoint_advances_seq_without_vm_callbacks(tmp_path,
     monkeypatch.setitem(MIGRATIONS, 1, migrate)
     monkeypatch.setattr(startup_progress, "HEARTBEAT_SECONDS", 0.0)
     # Poll much faster than production for this small, real 64 MiB checkpoint.
-    monkeypatch.setattr(startup_progress, "FILE_ACTIVITY_SECONDS", 0.0001, raising=False)
+    monkeypatch.setattr(startup_progress, "FILE_ACTIVITY_SECONDS", poll_seconds, raising=False)
     try:
         startup_progress.begin(runtime)
         assert migrate_to_current(conn, 2).migrated
@@ -235,9 +263,10 @@ def test_migration_commit_checkpoint_advances_seq_without_vm_callbacks(tmp_path,
         startup_progress.finish()
         conn.close()
     assert len(commits) == 1
-    before, after, vm_calls = commits[0]
+    before, after, vm_calls, before_file, after_file = commits[0]
+    assert after_file != before_file, "COMMIT did not write the database file"
     assert vm_calls == 0
-    assert after > before, "COMMIT wrote the database but published no progress"
+    assert after > before, "checkpoint write produced no observer progress"
 
 
 def test_a_migration_publishes_backup_steps_and_heartbeats(tmp_path, monkeypatch):
