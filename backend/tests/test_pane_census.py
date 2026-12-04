@@ -197,6 +197,35 @@ def test_census_line_holds_counts_only(db):
     assert ".md" not in census[0]
 
 
+def test_census_line_puts_number_lists_after_every_count(db, monkeypatch):
+    from loguru import logger
+
+    counts = {
+        "open_pr_numbers.acme/app": "8,12",
+        "open_pr_prs.acme/app": 2,
+        "open_pr_numbers.acme/site": "9",
+        "pr_webhooks_30d.acme/site": 0,
+        "threads": 1,
+    }
+    monkeypatch.setattr(pane_census, "count", lambda _db: counts)
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="INFO", format="{message}")
+    try:
+        pane_census.log_census()
+    finally:
+        logger.remove(sink)
+
+    census = next(line for line in lines if "pane_census:" in line)
+    keys = [field.split("=", 1)[0] for field in census.split()[2:]]
+    assert keys == [
+        "open_pr_prs.acme/app",
+        "pr_webhooks_30d.acme/site",
+        "threads",
+        "open_pr_numbers.acme/app",
+        "open_pr_numbers.acme/site",
+    ]
+
+
 def test_census_failure_never_stops_startup(db, monkeypatch):
     def broken(_db):
         raise RuntimeError("boom")
