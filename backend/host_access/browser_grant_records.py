@@ -182,6 +182,14 @@ def end(profile: str, site: str, *, counted: bool = True) -> int:
         return _generation[key]
 
 
+def drop_grant(profile: str, site: str) -> None:
+    """Remove one active grant after its end commits."""
+    _, key = _key(profile, site)
+    with _records_lock:
+        if _grants.get(key, 0):
+            _grants[key] -= 1
+
+
 def _raise_fence(key: Key) -> None:
     with _fence_lock:
         _fences[key] = _fences.get(key, 0) + 1

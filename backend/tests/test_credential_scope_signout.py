@@ -101,6 +101,34 @@ async def test_save_with_timed_grant_runs_one_clear(signout, monkeypatch):
     assert not records.pending(profile)
 
 
+@pytest.mark.asyncio
+async def test_scope_removal_of_two_live_grants_clears_once(signout, monkeypatch):
+    from host_access import browser_grant_cleanup as cleanup
+    from tests.test_browser_grant_cleanup import owner, runtime
+
+    login, profile, _ = signout
+    revision = choose(login, selection('root', 'other'))
+    for agent in ('root', 'other'):
+        request = fills.request_fill(agent, login)
+        fills.approve_fill(request['id'], user_id='person', revision=request['revision'],
+                           application_hash=request['application_hash'], duration_seconds=60)
+    jobs = []
+    monkeypatch.setattr(effects.app_loop, 'submit', jobs.append)
+    parent = owner(runtime(profile))
+    clear = AsyncMock()
+    monkeypatch.setattr(cleanup.browser_site_clear, 'clear', clear)
+    async def run_clear(target, domain, cause):
+        await cleanup.clear_running(parent, target, domain, cause)
+    monkeypatch.setattr(effects, '_clear', run_clear)
+    choose(login, selection(), revision)
+    assert len(jobs) == 3
+    for job in jobs:
+        await job
+    clear.assert_awaited_once_with('ws://test', 'https://example.com')
+    assert not records.fenced(profile)
+    assert not records.pending(profile)
+
+
 def test_item_change_never_signs_out(signout, monkeypatch):
     login, profile, scheduled = signout
     calls = []
