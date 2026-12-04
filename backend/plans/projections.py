@@ -44,6 +44,13 @@ _WALKING = PlanState(
 )
 
 
+def _incomplete_leaves(rows):
+    """Select the leaves whose admission state contributes to plan progress."""
+    from plans import service
+
+    return [row for row in rows if row["state"] not in service._TERMINAL_STATES]
+
+
 def _plan_state(
     connection, plan_id: str, memo: dict[str, PlanState], *, plan=None, nodes=None, tree=None,
     projected=None, use_open: bool | None = None, has_later: bool | None = None,
@@ -69,7 +76,7 @@ def _plan_state(
         nodes = service._plan_tree_rows(connection, plan_id) if nodes is None else nodes
         rows, counted = node_states.leaves(nodes), node_states.in_play(nodes)
     done = settled_done + sum(row["state"] in service._ACCEPTED_STATES for row in counted)
-    incomplete = [row for row in rows if row["state"] not in service._TERMINAL_STATES]
+    incomplete = _incomplete_leaves(rows)
     if projected is None:
         projected = admission.project_many([(row, plan) for row in incomplete], db=connection, memo=memo)
     else:
