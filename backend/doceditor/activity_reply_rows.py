@@ -101,11 +101,14 @@ def _person_documents(db) -> list[str]:
 
     Only these can hold a qualifying reply: one needs the person to have written its
     thread's root or a reply under it, on the same document. A comment by the person is
-    ``author_kind='user'``, as in the qualifying test below. ``INDEXED BY``: the person's
-    comments by time (idx_doc_comments_user_created) hold only their rows, so the read
-    never visits an agent's comment; with no ANALYZE the planner would scan every comment.
+    ``author_kind='user'``, as in the qualifying test below. ``INDEXED BY``: this wants the
+    person's documents in id order, which the partial index on ``artifact_id`` answers with
+    one narrow covering walk. The by-time index (idx_doc_comments_user_created) also holds
+    only their rows, but it is keyed on time: the read looks every one of those comments up
+    in the table and sorts the set again, which is the pages this poll touches on every
+    call. With no ANALYZE the planner would scan every comment ever written.
     """
-    rows = db.execute("""SELECT DISTINCT artifact_id FROM doc_comments INDEXED BY idx_doc_comments_user_created
+    rows = db.execute("""SELECT DISTINCT artifact_id FROM doc_comments INDEXED BY idx_doc_comments_user_artifact
                          WHERE author_kind='user' ORDER BY artifact_id""").fetchall()
     return [str(row[0]) for row in rows]
 
