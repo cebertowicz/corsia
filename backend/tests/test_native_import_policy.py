@@ -31,6 +31,12 @@ def test_native_imports_stay_at_reviewed_entry_points():
             )
             if helper_import and relative.as_posix() != "infra/agent_pool_child.py":
                 violations.append(f"{relative}:{node.lineno}: keyless helper imported outside child")
+            if isinstance(node, ast.ImportFrom) and node.module == "infra.analytics_db":
+                if any(alias.name == "get_db" for alias in node.names):
+                    violations.append(f"{relative}:{node.lineno}: direct analytics get_db import")
+            if (isinstance(node, ast.Attribute) and node.attr == "get_db"
+                    and isinstance(node.value, ast.Name) and node.value.id == "analytics_db"):
+                violations.append(f"{relative}:{node.lineno}: direct analytics get_db access")
             if isinstance(node, ast.Import):
                 imports = [alias.name.split(".")[0] for alias in node.names]
             elif isinstance(node, ast.ImportFrom) and node.module:

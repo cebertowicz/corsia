@@ -18,7 +18,7 @@ from tools.web_search_outcome import WORKS, outcome_line, run_search
 USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_2) AppleWebKit/537.36"
 MAX_REDIRECTS = 5
 
-# HTML parsing and keyless-search fallback share the same lock.
+# Serialize in-process lxml use and teardown for web fetch; ddgs runs only in a child process.
 
 
 def _strip_tags(text: str) -> str:
