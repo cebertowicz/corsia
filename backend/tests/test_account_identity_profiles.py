@@ -360,6 +360,29 @@ def test_recovery_inside_another_writer_is_refused_as_a_programming_error(accoun
     staged.close()
 
 
+@pytest.mark.parametrize('error', ['lane', 'loop_thread'])
+def test_a_misplaced_write_in_recovery_is_raised_not_reported_as_a_changed_cache(
+        accounts, tmp_path, monkeypatch, caplog, error):
+    from connections import account_discovery_commit
+    from infra.db_connection import LaneWriteError
+    from infra.db_loop_guard import LoopThreadWriteError
+
+    db, _, custom, _ = accounts
+    _, staged, target, receipt = _interrupted_publish(db, custom, tmp_path, monkeypatch)
+    raised = {'lane': LaneWriteError, 'loop_thread': LoopThreadWriteError}[error]
+
+    def misplaced_write(*_):
+        raise raised('write outside the writer')
+
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', misplaced_write)
+    with caplog.at_level(logging.WARNING, logger='connections.account_discovery_commit'):
+        with pytest.raises(raised):
+            account_discovery_commit.recover_cache(receipt, target)
+    assert _recovery_warnings(caplog) == []
+    assert _slug(target) == 'Old'
+    staged.close()
+
+
 def test_a_changed_staged_cache_makes_recovery_report_its_cause(accounts, tmp_path, monkeypatch, caplog):
     from connections.account_discovery_commit import recover_cache
 

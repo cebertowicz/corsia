@@ -58,12 +58,20 @@ def recover_cache(cache_receipt, path):
         stage = ModelCacheStage(staged, path, cache_id,
                                 tuple(expected) if expected is not None else None)
         return _publish_cache(account_id, stage, cache_receipt, None)
-    except TransactionOwnershipError:
-        raise
     except (OSError, RuntimeError) as exc:
+        # Only a filesystem failure or a cache that changed under the publish
+        # is "not recoverable". Any other RuntimeError (writer ownership, a
+        # write from the read lane or the loop thread) is a programming error
+        # and must not come back as "cache changed".
+        if isinstance(exc, RuntimeError) and not _cache_changed(exc):
+            raise
         logger.warning('model cache recovery failed for account %s: %s: %s',
                        account_id, type(exc).__name__, exc)
         return False
+
+
+def _cache_changed(exc):
+    return type(exc) is RuntimeError and exc.args == ('model_cache_path_changed',)
 
 
 def _retain_committed_stage(stage, context, receipt, db):
