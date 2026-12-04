@@ -1021,22 +1021,35 @@ class TestLoudFailure:
         await rt.retire("main-1")
 
     @pytest.mark.parametrize("failure", ["process_exited", "broken_pipe"])
+    @pytest.mark.parametrize("startup_delay", [False, True], ids=["normal", "delayed-start"])
     @pytest.mark.asyncio
     async def test_refused_resume_exits_before_write_still_rebuilds(
-        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch, failure
+        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch, failure, startup_delay
     ):
         """A refusal observed before the input write retains the same Turn."""
         import subagents.cc_runtime as rt
         from subagents.cc_stream import CCStreamSession
 
-        _, cc_sid = _seed_native_resume(main_db, tmp_path, monkeypatch)
+        launches, cc_sid = _seed_native_resume(main_db, tmp_path, monkeypatch)
+        hold_path = tmp_path / "fake_claude_reject_resume_once.hold"
+        hold_path.touch()
+        if startup_delay:
+            start = CCStreamSession.start
+
+            async def delayed_start(session):
+                await start(session)
+                await asyncio.sleep(0.25)
+
+            monkeypatch.setattr(CCStreamSession, "start", delayed_start)
         original = CCStreamSession.feed
         exits = []
 
         async def feed_after_exit(session, *args, **kwargs):
             if not exits:
+                assert len(launches) == 1 and session.resume_session_id is not None
                 assert session._proc is not None
-                exits.append(await session._proc.wait())
+                hold_path.unlink(missing_ok=True)
+                exits.append(await asyncio.wait_for(session._proc.wait(), timeout=15))
                 if failure == "broken_pipe":
                     raise BrokenPipeError("pipe closed before write")
             return await original(session, *args, **kwargs)
@@ -1044,12 +1057,12 @@ class TestLoudFailure:
         monkeypatch.setattr(CCStreamSession, "feed", feed_after_exit)
         casts: list[tuple[str, dict]] = []
         turn_id = str(uuid.uuid4())
-        await _feed_main(
+        await asyncio.wait_for(_feed_main(
             "main-1", "resume after exit", binary=fake_claude_reject_resume_once,
             claude_dir=str(tmp_path / "claude"),
             broadcast=lambda sid, m: casts.append((sid, m)),
             turn_id=turn_id, fenced_write=True,
-        )
+        ), timeout=30)
         assert await _wait(lambda: any(
             sid == "main-1" and m.get("type") == "step_text"
             and (m.get("content") or "").startswith("echo:resume after exit")

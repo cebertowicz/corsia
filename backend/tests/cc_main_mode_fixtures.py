@@ -42,7 +42,7 @@ _FAKE_ONESHOT = textwrap.dedent(
 _FAKE_REJECT_RESUME_ONCE = textwrap.dedent(
     '''\
     #!{python}
-    import json, os, sys
+    import json, os, sys, time
     count_path = sys.argv[0] + ".count"
     try:
         with open(count_path) as f:
@@ -52,6 +52,11 @@ _FAKE_REJECT_RESUME_ONCE = textwrap.dedent(
     with open(count_path, "w") as f:
         f.write(str(count + 1))
     if "--resume" in sys.argv and count == 0:
+        # A pre-write test can hold this first rejection until its feed hook is ready.
+        hold = sys.argv[0] + ".hold"
+        deadline = time.monotonic() + 15
+        while os.path.exists(hold) and time.monotonic() < deadline:
+            time.sleep(0.01)
         sid = sys.argv[sys.argv.index("--resume") + 1]
         sys.stderr.write("No conversation found with session ID: " + sid + "\\n")
         sys.stderr.flush()
