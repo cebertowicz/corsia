@@ -320,8 +320,7 @@ def history_grain(first: date, now: datetime) -> Grain:
 
 def _subtrees(nodes: Sequence[Mapping[str, Any]], run_ids: Iterable[str],
               stops: Iterable[str] = ()) -> dict[str, list[Mapping[str, Any]]]:
-    """Each run's tasks in its own plan: itself and every descendant, stopping at another run (one of
-    ``run_ids`` or of ``stops``)."""
+    """Each run's tasks in its own plan: itself and every descendant, stopping at any run in ``run_ids`` or ``stops``."""
     children: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for node in nodes:
         if node["parent_id"]:
