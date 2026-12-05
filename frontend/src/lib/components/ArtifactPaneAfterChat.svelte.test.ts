@@ -96,6 +96,19 @@ describe('ArtifactPane reads after the chat', () => {
 		await vi.waitFor(() => expect(fetchArtifactPane).toHaveBeenCalledTimes(1));
 	});
 
+	it("shows no other chat's list while the new chat's first page loads", async () => {
+		vi.mocked(fetchArtifactPane).mockResolvedValue(EMPTY as never);
+		component = mount(ArtifactPane, { target: host, props });
+		await vi.waitFor(() => expect(host.textContent).toContain('show up here'));
+
+		trackFirstPage('thread-b', new Promise(() => {}));
+		props.threadId = 'thread-b';
+		await flush();
+		expect(fetchArtifactPane).toHaveBeenCalledTimes(1);
+		expect(host.textContent).not.toContain('show up here');
+		expect(host.textContent).toContain('Loading');
+	});
+
 	it('reads at once when Retry is pressed while the chat first page is still loading', async () => {
 		vi.mocked(fetchArtifactPane).mockRejectedValueOnce(new Error('500')).mockResolvedValue(EMPTY as never);
 		component = mount(ArtifactPane, { target: host, props });

@@ -31,6 +31,8 @@
 	let retrying = $state(false);
 	let retryingLoad = $state(false);
 	let paneGeneration = 0;
+	// The chat whose rows `data` holds. The pane stays mounted across chat switches.
+	let rowsFor: string | null = null;
 
 	// The pane has at most one read of its list in flight. A turn ending, a comment changing on a
 	// shown document or a file-change frame joins it: while it runs they only mark one more read
@@ -73,8 +75,16 @@
 		const tok = get(token);
 		if (!sid || !tok) {
 			data = null;
+			rowsFor = null;
 			loaded = true;
 			return;
+		}
+		// Another chat's files never stay on screen, or take Hide and Pin, while this chat's are read.
+		if (rowsFor !== sid) {
+			rowsFor = sid;
+			data = null;
+			fetchError = false;
+			loaded = false;
 		}
 		// The chat's messages go first; the list asks once their first page has settled.
 		if (afterChat) {

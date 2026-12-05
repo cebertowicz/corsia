@@ -5,6 +5,11 @@
  * messages' on the server. The chat records its first-page read here; the file list waits for
  * it to settle (shown, failed or replaced) before asking for its own rows. With no first page in
  * flight for that chat, the list reads at once.
+ *
+ * The order holds only where the first-page read is recorded in the same tick the chat is put on
+ * screen, before the list's effect runs: `ChatPanel.selectThread`, the path for switching chats.
+ * A path that awaits in between (creating a chat, deleting the open chat) reads both together, as
+ * before this module.
  */
 const pending = new Map<string, Promise<void>>();
 
