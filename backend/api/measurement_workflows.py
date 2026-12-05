@@ -130,35 +130,45 @@ def workflow_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope,
                                      frozenset(str(row["id"]) for row in roots))
         if coverage_only:
             return body
-    else:
-        roots = [row for row in roots if str(row["workflow_ref"]) == workflow]
     root_ids = frozenset(str(row["id"]) for row in roots)
-    if not root_ids:
+    opened = frozenset(str(row["id"]) for row in roots if str(row["workflow_ref"]) == workflow)
+    if not (opened if workflow else root_ids):
         return {**body, "workflows": []} if workflow else {**body, **_table(db, None, root_ids, frozenset(), grain)}
-    in_window = _started_in_window(db, root_ids, grain, window)
+    # Every workflow the scope ran is read, even for one opened workflow: a run of another workflow nested in
+    # one of its runs is its own run, so its corrections and its cost stay out of the opened run's figures.
     full = read_snapshot(db, now=now or datetime.now(timezone.utc),
                          workflow_refs=sorted({str(row["workflow_ref"]) for row in roots}))
     if workflow is None:
+        in_window = _started_in_window(db, root_ids, grain, window)
         return {**body, **_table(db, full, root_ids, in_window, grain, offset=offset, limit=limit)}
-    scoped = _priced_scope_runs(db, full, root_ids)
+    in_window = _started_in_window(db, opened, grain, window)
+    one = replace(full, workflows=tuple(history for history in full.workflows if history.ref == workflow))
+    scoped = _priced_scope_runs(db, one, opened, full, root_ids)
     windowed = replace(scoped, workflows=tuple(
         replace(history, runs=tuple(run for run in history.runs if run.run_id in in_window))
         for history in scoped.workflows))
-    return {**body, "workflows": _entries(db, windowed, full, grain, scoped)}
+    return {**body, "workflows": _entries(db, windowed, one, grain, scoped)}
 
 
-def _priced_scope_runs(db: sqlite3.Connection, full: Snapshot, keep: frozenset[str]) -> Snapshot:
-    """The scope's runs of this snapshot, from its first run to its latest, priced.
+def _priced_scope_runs(db: sqlite3.Connection, part: Snapshot, keep: frozenset[str], full: Snapshot,
+                       root_ids: frozenset[str]) -> Snapshot:
+    """The ``keep`` runs of this part of the scope's snapshot, from its first run to its latest, priced.
 
     ``read_snapshot`` reads every run of the named workflows on this install, so the scope's run ids decide
     what is kept; the weekly trends and version summaries need every one of them, not only the window's.
+    Only ``keep`` is priced, as one part of the scope's runs (``root_ids`` in ``full``), so each run's cost is
+    the one pricing the whole scope at once gives it, whichever part a reader asks for.
     """
     from core.workflow_verdict_read import price_snapshot
 
-    narrowed = replace(full, workflows=tuple(
-        replace(history, runs=tuple(run for run in history.runs if run.run_id in keep))
-        for history in full.workflows), plans={}, reached=frozenset())
-    return price_snapshot(db, narrowed) if keep else narrowed
+    def narrow(snapshot: Snapshot, ids: frozenset[str]) -> Snapshot:
+        return replace(snapshot, workflows=tuple(
+            replace(history, runs=tuple(run for run in history.runs if run.run_id in ids))
+            for history in snapshot.workflows), plans={}, reached=frozenset())
+
+    narrowed = narrow(part, keep)
+    among = [run for history in narrow(full, root_ids).workflows for run in history.runs]
+    return price_snapshot(db, narrowed, among=among) if keep else narrowed
 
 
 def _coverage(db: sqlite3.Connection, params: dict[str, Any], grain: Grain, window: Window,

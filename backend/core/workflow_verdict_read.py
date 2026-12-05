@@ -318,24 +318,27 @@ def history_grain(first: date, now: datetime) -> Grain:
                  end=text[-2], current_end=text[-1], precision=13)
 
 
-def _subtrees(nodes: Sequence[Mapping[str, Any]], run_ids: Iterable[str]) -> dict[str, list[Mapping[str, Any]]]:
-    """Each run's tasks in its own plan: itself and every descendant, stopping at another run."""
+def _subtrees(nodes: Sequence[Mapping[str, Any]], run_ids: Iterable[str],
+              stops: Iterable[str] = ()) -> dict[str, list[Mapping[str, Any]]]:
+    """Each run's tasks in its own plan: itself and every descendant, stopping at another run (one of
+    ``run_ids`` or of ``stops``)."""
     children: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for node in nodes:
         if node["parent_id"]:
             children[node["parent_id"]].append(node)
     by_id, wanted, trees = {node["id"]: node for node in nodes}, set(run_ids), {}
+    stop = wanted | set(stops)
     for run_id in wanted:
         stack, tree = [by_id[run_id]], []
         while stack:
             node = stack.pop()
             tree.append(node)
-            stack += [child for child in children[node["id"]] if child["id"] not in wanted]
+            stack += [child for child in children[node["id"]] if child["id"] not in stop]
         trees[run_id] = [node for node in tree if node["kind"] == "task" and (node["assignee"] or "") != "user"]
     return trees
 
 
-def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot) -> Snapshot:
+def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterable[Run] = ()) -> Snapshot:
     """Each settled run's cost: the API-equivalent price of the chains held by the tasks in its subtree.
 
     Measurement's own walk (``measurement_chain``) prices each accepted task, its non-accepted descendants and
@@ -346,19 +349,24 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot) -> Snapshot:
     Unknown (None), never 0, when the run has no tasks, when any call in a chain counted for it can't be priced or
     failed to reach the ledger, when its plan's owner is unknown, or when a task in the subtree is held by no
     chain of the subtree (still open, a revision still open, or counted in another run's chain).
+
+    ``among`` names the larger set of runs this snapshot is one part of, for a reader that prices a part at a
+    time: each subtree stops at those runs too, and the price chain's weeks start at the first of them, so a
+    run's cost is the one pricing the whole set gives it.
     """
     runs = [run for history in snapshot.workflows for run in history.runs if run.terminal_at]
     if not runs:
         return snapshot
+    others = [run for run in among if run.terminal_at]
     plan_of = {row["id"]: row["plan_id"] for row in db.execute(
         "SELECT id, plan_id FROM plan_nodes WHERE id IN (SELECT value FROM json_each(:ids))",
         {"ids": json_ids(run.run_id for run in runs)}).fetchall()}
-    trees = _subtrees(_nodes(db, set(plan_of.values())), [run.run_id for run in runs])
+    trees = _subtrees(_nodes(db, set(plan_of.values())), [run.run_id for run in runs], [run.run_id for run in others])
     owner_of = {row["id"]: row["user_id"] for row in db.execute("""
         SELECT p.id, t.user_id FROM plans p JOIN threads t ON t.id=p.owner_id
         WHERE p.owner_kind='thread' AND p.id IN (SELECT value FROM json_each(:plans))
     """, {"plans": json_ids(plan_of.values())}).fetchall()}
-    first = min(parse_ts(run.started_at) for run in runs).date()
+    first = min(parse_ts(run.started_at) for run in [*runs, *others]).date()
     grain = history_grain(first, parse_ts(snapshot.now))
     unknown: set[str] = set()
     dollars: defaultdict[str, float] = defaultdict(float)

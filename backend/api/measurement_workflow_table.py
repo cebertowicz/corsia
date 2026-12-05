@@ -11,7 +11,8 @@ same runs, so the two never disagree:
 * ``verdict`` is the engine's call on the current version, read as the opened workflow reads it.
 
 Only the window's runs on the requested page are priced and read run by run, which is what keeps the table
-fast on an install with a long workflow history. ``measures`` carries the four figures a row shows: working
+fast on an install with a long workflow history. They are priced as one part of the scope's runs, so a run's
+cost is the same on every page size and in the opened workflow. ``measures`` carries the four figures a row shows: working
 time is read only for an opened workflow, and the owner's own measure has no per-run reader yet.
 """
 from __future__ import annotations
@@ -56,7 +57,7 @@ def table(db: sqlite3.Connection, full: Snapshot | None, root_ids: frozenset[str
         return {"workflows": [], "total": len(order), "offset": offset, "next_offset": following}
     page_full = replace(full, workflows=tuple(history for history in full.workflows if history.ref in set(page)))
     keep = frozenset(run.run_id for ref in page for run in windowed[ref])
-    priced = {run.run_id: run for history in _priced_scope_runs(db, page_full, keep).workflows
+    priced = {run.run_id: run for history in _priced_scope_runs(db, page_full, keep, full, root_ids).workflows
               for run in history.runs}
     records = run_end_records(db, sorted(keep))
     zone = parse_zone(grain.zone)

@@ -49,6 +49,7 @@
   try {
    const params = grainScopeParams(get(measurementGrain), get(measurementScope));
    const rows: WorkflowRow[] = [];
+   const seen = new Set<string>();
    let page: WorkflowTable | null = null;
    let offset: number | null = 0;
    while (offset !== null) {
@@ -57,7 +58,10 @@
     page = await result.json() as WorkflowTable;
     if (!Array.isArray(page.workflows) || !page.window || !page.coverage) throw new Error('workflows response shape');
     if (page.next_offset !== null && page.next_offset <= offset) throw new Error('workflows paging did not advance');
-    rows.push(...page.workflows); offset = page.next_offset;
+    // Each page is its own read: a run recorded between two of them can move a row across the page edge,
+    // so a row read twice is kept once (its first read) rather than shown twice.
+    for (const row of page.workflows) if (!seen.has(row.ref)) { seen.add(row.ref); rows.push(row); }
+    offset = page.next_offset;
    }
    if (controller !== next || !page) return;
    const data: WorkflowTable = { ...page, workflows: rows, offset: 0, next_offset: null };
@@ -83,8 +87,10 @@
    if (detailController !== next) return;
    detail = entry;
   } catch (failure) {
-   if (detailController !== next) return;
+   if (detailController !== next || next.signal.aborted) return;
    console.warn('[workflows] detail load failed', failure); detailError = true;
+   // Nothing will open, so a focus restore waiting for it is dropped rather than firing on a later open.
+   returnFocus = null; returnScroll = null;
   }
  }
  // Each table load re-reads the opened workflow, so the two always describe the same window and scope.

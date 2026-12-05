@@ -10,9 +10,13 @@ import pytest
 
 from api.measurement_workflow_table import ROW_MEASURES
 from core.measurement_scope import MeasurementScope
+from tests.plan_writer_authorizer import raw_plan_seed
 from tests.test_measurement_workflows import (  # noqa: F401  (fixtures)
-    CLOSE, INVOICE, NOW, db, measured_owners, read, seed, table,
+    CLOSE, INVOICE, NOW, V3, db, end_run, measured_owners, read, rows_by_id, seed, step, table, usage,
 )
+from tests.test_workflow_verdict_read import correction
+
+REVIEW = "close-review"
 
 _SCOPES = (
     MeasurementScope("all", None), MeasurementScope("alpha", None),
@@ -63,9 +67,9 @@ def test_only_the_window_runs_on_the_page_are_priced(db, monkeypatch) -> None:
     priced: list[set[str]] = []
     real = workflow_verdict_read.price_snapshot
 
-    def spy(connection, snapshot):
+    def spy(connection, snapshot, **among):
         priced.append({run.run_id for history in snapshot.workflows for run in history.runs})
-        return real(connection, snapshot)
+        return real(connection, snapshot, **among)
 
     monkeypatch.setattr(workflow_verdict_read, "price_snapshot", spy)
     window_close = {run["run_id"] for run in read()["workflows"][0]["runs"]}
@@ -74,6 +78,64 @@ def test_only_the_window_runs_on_the_page_are_priced(db, monkeypatch) -> None:
     priced.clear()
     table(limit=1)
     assert priced == [window_close]
+
+
+def nest_a_run_of_another_workflow() -> None:
+    """A run of a second workflow inside the clean version 3 close run, in the same plan, with its own priced
+    call and a correction of its own: it is its own run, so neither may reach the close run's figures."""
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        with raw_plan_seed(db):
+            db.execute("INSERT INTO plan_nodes (id,plan_id,parent_id,order_key,kind,title,acceptance_criteria,state,"
+                       "size,workflow_ref,workflow_version,commitment_id,requirements_revision,revision,created_at,"
+                       "updated_at) VALUES ('review-1','plan-root','close-v3-d',2,'phase','Run close-review',"
+                       "'Run recorded','accepted','M',?,?,'review-1',1,1,'2026-10-16T09:35:00Z',"
+                       "'2026-10-19T00:00:00Z')", (REVIEW, V3))
+        step(db, "r-check", "plan-root", "review-1", "check", title="Check the close", workflow=REVIEW,
+             created="2026-10-16T09:40:00Z", ended="2026-10-16T09:50:00Z")
+        usage(db, "u-r-check", "r-check", "2026-10-16T09:45:00Z")
+        end_run(db, "r-check", "accepted")
+        correction(db, "msg-r", "r-check", at="2026-10-17T10:00:00Z")
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_a_nested_run_of_another_workflow_never_reaches_the_run_around_it(db) -> None:
+    """Each page and each opened workflow is priced and read as one part of the whole scope, so the run around a
+    nested run reads what it read before the nested run existed, on every page size."""
+    from dataclasses import replace
+
+    from core.workflow_verdict_read import price_snapshot, read_snapshot
+    from infra.database import get_db
+
+    seed()
+    before_rows = table(limit=1)["workflows"]
+    before_run = rows_by_id(table(workflow=CLOSE))["close-v3-d"]
+    nest_a_run_of_another_workflow()
+
+    # The nested call would land on the close run if the page were priced alone, so the seed sees the mechanism.
+    connection = get_db()
+    try:
+        alone = read_snapshot(connection, now=NOW, workflow_refs=[CLOSE])
+        alone = replace(alone, workflows=tuple(replace(history, runs=tuple(
+            run for run in history.runs if run.run_id == "close-v3-d")) for history in alone.workflows),
+            plans={}, reached=frozenset())
+        unbounded = next(run for history in price_snapshot(connection, alone).workflows for run in history.runs)
+    finally:
+        connection.close()
+    assert unbounded.cost and unbounded.cost > before_run["cost"]
+
+    for limit in (1, 2, 25):
+        page = table(limit=limit)["workflows"]
+        assert page[0] == before_rows[0], f"limit={limit}"
+    after_run = rows_by_id(table(workflow=CLOSE))["close-v3-d"]
+    for key in ("cost", "corrections", "caught"):
+        assert after_run[key] == before_run[key], key
+    nested = rows_by_id(table(workflow=REVIEW))["review-1"]
+    assert nested["cost"] and nested["cost"] > 0 and nested["corrections"] == 1
 
 
 def test_an_opened_workflow_the_scope_never_ran_is_empty(db) -> None:
