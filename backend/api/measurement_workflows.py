@@ -50,12 +50,12 @@ from api.measurement_queries import outcome_ctes
 from api.measurement_workflow_copy import summary as _summary
 from api.measurement_workflow_threads import agents as _agents, labels as _labels, plan_targets as _plan_targets
 from api.measurement_scope import resolve_grain, validate_scope
+from api.measurement_workflow_engine import priced_scope_runs, verdicts as _verdicts
 from api.measurement_workflow_rows import run_row as _run_row
 from api.measurement_workflow_table import PAGE as TABLE_PAGE, table as _table
 from core.measurement_scope import Grain, MeasurementScope, Window, parse_zone, query_params, scope_cte
 from core.workflow_builtin_operands import scoped_runs
-from core.workflow_verdict_rules import compute
-from core.workflow_verdict_types import Snapshot, WorkflowHistory, subject_of
+from core.workflow_verdict_types import Snapshot, WorkflowHistory
 from core.workflow_verdicts import parse_ts
 from infra.auth import require_user
 from infra.database import get_db
@@ -133,7 +133,8 @@ def workflow_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope,
     root_ids = frozenset(str(row["id"]) for row in roots)
     opened = frozenset(str(row["id"]) for row in roots if str(row["workflow_ref"]) == workflow)
     if not (opened if workflow else root_ids):
-        return {**body, "workflows": []} if workflow else {**body, **_table(db, None, root_ids, frozenset(), grain)}
+        return ({**body, "workflows": []} if workflow
+                else {**body, **_table(db, None, root_ids, frozenset(), grain, offset=offset, limit=limit)})
     # Every workflow the scope ran is read, even for one opened workflow: a run of another workflow nested in
     # one of its runs is its own run, so its corrections and its cost stay out of the opened run's figures.
     full = read_snapshot(db, now=now or datetime.now(timezone.utc),
@@ -143,32 +144,11 @@ def workflow_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope,
         return {**body, **_table(db, full, root_ids, in_window, grain, offset=offset, limit=limit)}
     in_window = _started_in_window(db, opened, grain, window)
     one = replace(full, workflows=tuple(history for history in full.workflows if history.ref == workflow))
-    scoped = _priced_scope_runs(db, one, opened, full, root_ids)
+    scoped = priced_scope_runs(db, one, opened, full, root_ids)
     windowed = replace(scoped, workflows=tuple(
         replace(history, runs=tuple(run for run in history.runs if run.run_id in in_window))
         for history in scoped.workflows))
     return {**body, "workflows": _entries(db, windowed, one, grain, scoped)}
-
-
-def _priced_scope_runs(db: sqlite3.Connection, part: Snapshot, keep: frozenset[str], full: Snapshot,
-                       root_ids: frozenset[str]) -> Snapshot:
-    """The ``keep`` runs of this part of the scope's snapshot, from its first run to its latest, priced.
-
-    ``read_snapshot`` reads every run of the named workflows on this install, so the scope's run ids decide
-    what is kept; the weekly trends and version summaries need every one of them, not only the window's.
-    Only ``keep`` is priced, as one part of the scope's runs (``root_ids`` in ``full``), so each run's cost is
-    the one pricing the whole scope at once gives it, whichever part a reader asks for.
-    """
-    from core.workflow_verdict_read import price_snapshot
-
-    def narrow(snapshot: Snapshot, ids: frozenset[str]) -> Snapshot:
-        return replace(snapshot, workflows=tuple(
-            replace(history, runs=tuple(run for run in history.runs if run.run_id in ids))
-            for history in snapshot.workflows), plans={}, reached=frozenset())
-
-    narrowed = narrow(part, keep)
-    among = [run for history in narrow(full, root_ids).workflows for run in history.runs]
-    return price_snapshot(db, narrowed, among=among) if keep else narrowed
 
 
 def _coverage(db: sqlite3.Connection, params: dict[str, Any], grain: Grain, window: Window,
@@ -281,43 +261,6 @@ def _entry(history: WorkflowHistory, rows: Mapping[str, dict[str, Any]], labels:
         "excluded": dict(full_history.excluded),
         "verdict": verdict,
     }
-
-
-def _verdicts(db: sqlite3.Connection, full: Snapshot) -> tuple[dict[str, dict[str, Any] | None], dict[str, list[dict[str, Any]]]]:
-    """Where each workflow's current version stands with the engine, over its full history.
-
-    ``workflow_verdict_rules.compute`` is the evaluator's own assembly — the recorded plan where a version
-    has one, a frozen plan otherwise — so the floors, the next look and the reason words are the engine's,
-    never recomputed here. A version whose verdict was reached is read from its record instead, because the
-    engine never recomputes one. Null only where no run of the workflow carries an exact version: there is
-    nothing to compare, and no zero is standing in for it.
-    """
-    from core.workflow_verdict_evaluator import reached_detail
-
-    current = {history.ref: (versions[-1] if (versions := history.versions()) else None)
-               for history in full.workflows}
-    subjects = {subject_of("workflow", ref, version) for ref, version in current.items() if version}
-    stored = reached_detail(db, sorted(subjects & full.reached))
-    open_versions = {evaluation.subject: evaluation.verdict for evaluation in compute(full)}
-    verdicts: dict[str, dict[str, Any] | None] = {}
-    calls: dict[str, list[dict[str, Any]]] = {}
-    for ref, version in current.items():
-        subject = subject_of("workflow", ref, version) if version else ""
-        if subject in stored:
-            record = stored[subject]
-            verdicts[ref] = {"word": record["word"], "reason": record["reason"],
-                             "look": record.get("look"), "inputs": dict(record.get("inputs") or {})}
-            calls[ref] = [{"name": call[0], "call": call[1], "reason": call[2]}
-                          for call in record.get("calls", []) if len(call) >= 3]
-        elif subject in open_versions:
-            verdict = open_versions[subject]
-            verdicts[ref] = {"word": verdict.word, "reason": verdict.reason, "look": verdict.look,
-                             "inputs": dict(verdict.inputs)}
-            calls[ref] = [{"name": call.name, "call": call.call, "reason": call.reason} for call in verdict.calls]
-        else:
-            # No run of this workflow carries an exact version, so there is no version to compare.
-            verdicts[ref] = None
-    return verdicts, calls
 
 
 def _step_titles(db: sqlite3.Connection, node_ids: Iterable[str]) -> dict[str, str]:

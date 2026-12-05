@@ -59,6 +59,11 @@ def test_the_table_pages_in_the_section_order(db) -> None:
     assert past["coverage"] == whole["coverage"]
 
 
+def test_a_scope_with_no_runs_reports_the_page_it_was_asked_for(db) -> None:
+    empty = table(offset=5, limit=3)
+    assert (empty["workflows"], empty["total"], empty["offset"], empty["next_offset"]) == ([], 0, 5, None)
+
+
 def test_only_the_window_runs_on_the_page_are_priced(db, monkeypatch) -> None:
     """Pricing walks each run's chains; the table prices nothing outside the window or the page."""
     from core import workflow_verdict_read

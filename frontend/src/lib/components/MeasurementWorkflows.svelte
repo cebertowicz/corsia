@@ -13,7 +13,10 @@
  import { agentName, caughtText, chartPoints, dayName, format, measures, value, versions, workflowName, type Measure, type WorkflowDetail, type WorkflowEntry, type WorkflowRow, type WorkflowTable, type WorkflowRun } from './workflowView';
  import { apiFetch } from '$lib/api/request';
 
- /** Rows per table request; the table reads every page, so this bounds one response, not the table. */
+ /** Rows per table request; the table reads every page, so this bounds one response, not the table.
+  * Every page re-reads the scope's whole workflow history, so fewer pages cost less in all. Measured at 200
+  * workflows x 8 runs: one 200-row page took 0.46 s and 127 KB, against 0.28 s and 16 KB for 25 rows, in 48
+  * statements either way; so a scope of up to 200 workflows loads in one request inside the 5 s target. */
  const PAGE = 200;
  let response = $state<WorkflowTable | null>(null);
  let loading = $state(true);

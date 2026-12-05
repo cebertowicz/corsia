@@ -21,6 +21,7 @@ import sqlite3
 from dataclasses import replace
 from typing import Any
 
+from api.measurement_workflow_engine import priced_scope_runs, verdicts as _verdicts
 from api.measurement_workflow_history import measures as _measures
 from api.measurement_workflow_rows import run_row
 from api.measurement_workflow_threads import labels as _labels
@@ -44,8 +45,6 @@ def table(db: sqlite3.Connection, full: Snapshot | None, root_ids: frozenset[str
     scope's runs and ``in_window`` those that started in the window. ``total`` counts every row, and
     ``next_offset`` is where the next page starts, null on the last.
     """
-    from api.measurement_workflows import _priced_scope_runs, _verdicts
-
     scoped = {history.ref: history for history in (full.workflows if full else ())
               if any(run.run_id in root_ids for run in history.runs)}
     windowed = {ref: [run for run in history.runs if run.run_id in root_ids and run.run_id in in_window]
@@ -57,7 +56,7 @@ def table(db: sqlite3.Connection, full: Snapshot | None, root_ids: frozenset[str
         return {"workflows": [], "total": len(order), "offset": offset, "next_offset": following}
     page_full = replace(full, workflows=tuple(history for history in full.workflows if history.ref in set(page)))
     keep = frozenset(run.run_id for ref in page for run in windowed[ref])
-    priced = {run.run_id: run for history in _priced_scope_runs(db, page_full, keep, full, root_ids).workflows
+    priced = {run.run_id: run for history in priced_scope_runs(db, page_full, keep, full, root_ids).workflows
               for run in history.runs}
     records = run_end_records(db, sorted(keep))
     zone = parse_zone(grain.zone)
