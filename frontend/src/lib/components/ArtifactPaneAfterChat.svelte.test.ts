@@ -73,6 +73,22 @@ describe('ArtifactPane reads after the chat', () => {
 		await vi.waitFor(() => expect(fetchArtifactPane).toHaveBeenCalledTimes(1));
 	});
 
+	it('still reads its list, without a tap, when the chat first page it waited for is replaced', async () => {
+		const first = deferred<void>();
+		trackFirstPage('thread-a', first.promise);
+		vi.mocked(fetchArtifactPane).mockResolvedValue(EMPTY as never);
+		component = mount(ArtifactPane, { target: host, props });
+		await flush();
+		expect(fetchArtifactPane).not.toHaveBeenCalled();
+
+		// A newer first-page read replaces it; the replaced one is cancelled and settles.
+		const second = deferred<void>();
+		trackFirstPage('thread-a', second.promise);
+		first.resolve();
+		await vi.waitFor(() => expect(fetchArtifactPane).toHaveBeenCalledTimes(1));
+		second.resolve();
+	});
+
 	it('does not wait for another chat', async () => {
 		trackFirstPage('thread-b', new Promise(() => {}));
 		vi.mocked(fetchArtifactPane).mockResolvedValue(EMPTY as never);
