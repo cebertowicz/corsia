@@ -85,6 +85,7 @@ test('capture live workflow states', async ({ page, request }, testInfo) => {
   await page.route('**/api/measurement/workflows?*workflow=*', async (route) => { await held; await route.continue(); });
   await section.getByRole('button', { name: 'e2e-close', exact: true }).click();
   await expect(page.getByTestId('workflow-detail-loading')).toBeVisible();
+  await page.getByTestId('workflow-detail-loading').scrollIntoViewIfNeeded();
   await shot('10-detail-loading-1440-light');
   release(); // the route stays, now passing every read straight through
  } else expect(body.workflows).toHaveLength(1);
