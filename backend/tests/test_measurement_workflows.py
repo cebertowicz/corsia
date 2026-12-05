@@ -258,16 +258,23 @@ def seed() -> None:
         db.close()
 
 
-def read(scope: MeasurementScope | None = None) -> dict[str, Any]:
-    """The section for the pinned grain and scope."""
+def table(scope: MeasurementScope | None = None, *, now: datetime = NOW, **asked: Any) -> dict[str, Any]:
+    """The section's table (or, with ``workflow=``, one opened workflow) for the pinned grain and scope."""
     from infra.database import get_db
 
-    grain: Grain = resolve_grain("weeks", "UTC", now=NOW)
+    grain: Grain = resolve_grain("weeks", "UTC", now=now)
     connection = get_db()
     try:
-        return workflow_runs(connection, "steve", scope or MeasurementScope("all", None), grain, now=NOW)
+        return workflow_runs(connection, "steve", scope or MeasurementScope("all", None), grain, now=now, **asked)
     finally:
         connection.close()
+
+
+def read(scope: MeasurementScope | None = None, *, now: datetime = NOW) -> dict[str, Any]:
+    """The whole section: the table's coverage and order, with every row opened in its place."""
+    rows = table(scope, now=now)
+    return {**rows, "workflows": [table(scope, now=now, workflow=row["ref"])["workflows"][0]
+                                  for row in rows["workflows"]]}
 
 
 @pytest.fixture
@@ -315,9 +322,9 @@ def test_verdict_reason_has_specific_copy(reason: str) -> None:
 def test_workflow_with_only_older_runs_remains_visible(db) -> None:
     seed()
     later = NOW + timedelta(days=90)
-    grain = resolve_grain("weeks", "UTC", now=later)
-    body = workflow_runs(db, "steve", MeasurementScope("all", None), grain, now=later)
-    close = entry_by_ref(body, CLOSE)
+    row = entry_by_ref(table(now=later), CLOSE)
+    assert row["runs"] == 0 and row["history_runs"] == 5
+    close = entry_by_ref(read(now=later), CLOSE)
     assert close["runs"] == []
     assert close["history"]
     assert close["weekly"]
@@ -382,6 +389,7 @@ def test_an_unrelated_reached_record_never_reaches_the_section(section, db) -> N
     older = history.versions()[0]  # V3: superseded by the current version, so not this entry's verdict
     write_verdicts(db, [Evaluation(subject_of("workflow", CLOSE, older), "root", freeze_plan(history, older),
                                    Verdict("revert", "quality_fell", 3, (), {}), False)])
+    db.commit()  # as the daily job's write transaction does; each read ends by rolling back
     assert reached_detail(db, [subject_of("workflow", CLOSE, older)])[
         subject_of("workflow", CLOSE, older)]["word"] == "revert"
     verdict = entry_by_ref(read(), CLOSE)["verdict"]
@@ -401,6 +409,7 @@ def test_a_reached_verdict_is_read_from_its_record_and_never_redecided(section, 
     subject = subject_of("workflow", CLOSE, current)
     write_verdicts(db, [Evaluation(subject, "root", freeze_plan(history, current),
                                    Verdict("keep", "quality_held", 2, (), {"baseline": V3}), False)])
+    db.commit()  # as the daily job's write transaction does; each read ends by rolling back
     assert subject in read_snapshot(db, now=NOW, workflow_refs=[CLOSE]).reached
     assert entry_by_ref(read(), CLOSE)["verdict"] == {
         "word": "keep", "reason": "quality_held", "look": 2, "inputs": {"baseline": V3}}
@@ -631,7 +640,8 @@ def test_route_returns_visible_plan_target_for_worker_run(db) -> None:
     app = FastAPI()
     app.include_router(measurement.router)
     app.dependency_overrides[measurement.require_user] = lambda: {'id': 'steve'}
-    response = TestClient(app).get('/api/measurement/workflows?project=all&agent=none&grain=weeks&timezone=UTC')
+    response = TestClient(app).get(
+        f'/api/measurement/workflows?project=all&agent=none&grain=weeks&timezone=UTC&workflow={CLOSE}')
     assert response.status_code == 200
     runs = {run['run_id']: run for run in response.json()['workflows'][0]['runs']}
     assert runs['worker-run']['agent'] == {'id': 'worker', 'label': 'Worker'}
@@ -644,8 +654,11 @@ def test_route_returns_visible_plan_target_for_worker_run(db) -> None:
     with raw_plan_seed(db):
         db.execute("UPDATE plan_nodes SET state='closed' WHERE id=?", (node.id,))
     db.commit()
-    response = TestClient(app).get('/api/measurement/workflows?project=all&agent=none&grain=weeks&timezone=UTC')
-    assert all(run['plan_target'] is None for run in response.json()['workflows'][0]['runs'])
+    response = TestClient(app).get(
+        f'/api/measurement/workflows?project=all&agent=none&grain=weeks&timezone=UTC&workflow={CLOSE}')
+    detached = response.json()['workflows'][0]['runs']
+    assert {run['run_id'] for run in detached} == {'worker-run', 'nested-run'}
+    assert all(run['plan_target'] is None for run in detached)
 
 
 def test_the_route_answers_for_the_page_parameters_and_the_live_window(db) -> None:
@@ -673,11 +686,20 @@ def test_the_route_answers_for_the_page_parameters_and_the_live_window(db) -> No
 
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"definition_version", "scope", "period", "window", "coverage", "workflows"}
+    assert set(body) == {"definition_version", "scope", "period", "window", "coverage", "workflows",
+                         "total", "offset", "next_offset"}
     assert body["definition_version"] == 1 and body["scope"] == {"project": "all", "agent": None}
     assert body["window"] == {"from": live.latest.first, "to": live.period_end(live.latest.last)}
     assert headline(body["coverage"]) == {"under_workflow": 1, "all_tasks": 2}
-    (entry,) = body["workflows"]
+    assert (body["total"], body["offset"], body["next_offset"]) == (1, 0, None)
+    (row,) = body["workflows"]
+    assert row["ref"] == CLOSE and row["owner"] is None and row["runs"] == 1 and row["history_runs"] == 2
+
+    # One opened workflow: its runs in the window, and no coverage or paging.
+    opened = TestClient(app).get(
+        f"/api/measurement/workflows?project=all&agent=none&grain=weeks&timezone=UTC&workflow={CLOSE}").json()
+    assert set(opened) == {"definition_version", "scope", "period", "window", "workflows"}
+    (entry,) = opened["workflows"]
     assert [run["run_id"] for run in entry["runs"]] == ["clock-run-in"]
     assert entry["ref"] == CLOSE and entry["owner"] is None
 
@@ -688,7 +710,8 @@ def test_the_route_answers_for_the_page_parameters_and_the_live_window(db) -> No
         alone = TestClient(app).get(
             "/api/measurement/workflows?project=all&agent=none&grain=weeks&timezone=UTC&coverage_only=true")
     assert alone.status_code == 200
-    assert alone.json() == {key: value for key, value in body.items() if key != "workflows"}
+    assert alone.json() == {key: value for key, value in body.items()
+                            if key not in {"workflows", "total", "offset", "next_offset"}}
 
 
 def test_the_coverage_headline_is_the_share_series_summed_over_its_window(db, monkeypatch) -> None:

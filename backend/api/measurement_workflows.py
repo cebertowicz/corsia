@@ -1,4 +1,9 @@
-"""The Workflows section: the page's coverage and the workflow runs in its window.
+"""The Workflows section: the page's coverage, its table of workflows, and one workflow's runs in its window.
+
+The section is read in two parts so each answers in seconds and fits an agent's tool: the table
+(``api.measurement_workflow_table``: one row per workflow with the figures the page's table shows, paged), and
+one opened workflow (``workflow=<ref>``: its runs, versions, weekly trend and verdict). Only the opened
+workflow's history is priced and read run by run.
 
 Every field is read from the module that owns the fact, so a correction to one rule lands here by itself:
 
@@ -38,7 +43,6 @@ import sqlite3
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Query
 
@@ -46,37 +50,22 @@ from api.measurement_queries import outcome_ctes
 from api.measurement_workflow_copy import summary as _summary
 from api.measurement_workflow_threads import agents as _agents, labels as _labels, plan_targets as _plan_targets
 from api.measurement_scope import resolve_grain, validate_scope
-from core.corrections_recording import (
-    SOURCE_KIND_CHAT_COMMENT, SOURCE_KIND_DECISION_ANSWER, SOURCE_KIND_DOC_COMMENT,
-    SOURCE_KIND_MESSAGE, SOURCE_KIND_SENT_BACK,
-)
+from api.measurement_workflow_rows import run_row as _run_row
+from api.measurement_workflow_table import PAGE as TABLE_PAGE, table as _table
 from core.measurement_scope import Grain, MeasurementScope, Window, parse_zone, query_params, scope_cte
 from core.workflow_builtin_operands import scoped_runs
 from core.workflow_verdict_rules import compute
 from core.workflow_verdict_types import Snapshot, WorkflowHistory, subject_of
-from core.workflow_verdicts import Run, parse_ts
+from core.workflow_verdicts import parse_ts
 from infra.auth import require_user
 from infra.database import get_db
 from infra.db_async import run_bulk
 from infra.packed_rows import fetch_all
 from plans.public import node_working_seconds, run_end_records
-from tools.workflow_task_fields import version_short_hash
 from api.measurement_workflow_history import measures as _measures, version_summaries as _version_summaries, weekly as _weekly
 from api.measurement_workflow_share import under_workflow
 
 router = APIRouter()
-
-#: How a run's failure came to light, as the section words it.
-CAUGHT_AGENT = "agent_closed"
-CAUGHT_SENT_BACK = "sent_back"
-CAUGHT_LATER = "corrected_later"
-#: What ``plans.run_end`` records for a step that was done, and for one the agent itself failed.
-STEP_DONE = "done"
-STEP_FAILED = "failed"
-RUN_FAILED = "failed"
-#: Person-sourced corrections: a later correction, as opposed to a reviewer sending a step back.
-_PERSON_SOURCES = frozenset({SOURCE_KIND_MESSAGE, SOURCE_KIND_DOC_COMMENT, SOURCE_KIND_CHAT_COMMENT,
-                             SOURCE_KIND_DECISION_ANSWER})
 
 
 @router.get("/workflows")
@@ -86,9 +75,14 @@ async def measurement_workflows(
     timezone_name: str = Query(..., alias="timezone"),
     grain: str = "days",
     coverage_only: bool = False,
+    workflow: str | None = None,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(TABLE_PAGE, ge=1),
     user: dict = Depends(require_user),
 ) -> dict[str, Any]:
-    """Return the Workflows section: coverage, then one entry per workflow with the runs in the window.
+    """Return the Workflows section: coverage and the table, a page of ``limit`` rows from ``offset``
+    (``next_offset`` reads the next page; null on the last). ``workflow=<ref>`` returns that one workflow's
+    entry instead, with its runs in the window, its history, versions and verdict, and no coverage.
     ``coverage_only`` drops ``workflows`` and its history read, for a bounded agent read of coverage alone.
 
     The scope and the window are the page's own: ``validate_scope``'s composite scope and the grain's
@@ -98,10 +92,12 @@ async def measurement_workflows(
     step that failed with how it was caught, its gate rounds and its owner's own measure; each is null
     where the install records none (see this module's table).
     """
-    return await workflows_read(project, agent, resolve_grain(grain, timezone_name), user, coverage_only=coverage_only)
+    return await workflows_read(project, agent, resolve_grain(grain, timezone_name), user, coverage_only=coverage_only,
+                                workflow=workflow, offset=offset, limit=limit)
 
 
-async def workflows_read(project: str, agent: str, page_grain: Grain, user: dict, *, coverage_only=False) -> dict[str, Any]:
+async def workflows_read(project: str, agent: str, page_grain: Grain, user: dict, *, coverage_only=False,
+                         workflow: str | None = None, offset: int = 0, limit: int = TABLE_PAGE) -> dict[str, Any]:
     """The section for one resolved grain, on the bulk lane the priced chain needs."""
 
     def query() -> dict[str, Any]:
@@ -110,7 +106,8 @@ async def workflows_read(project: str, agent: str, page_grain: Grain, user: dict
             selected_scope = validate_scope(db, user["id"], project, agent)
             return {"definition_version": 1, "scope": selected_scope.response(),
                     "period": page_grain.describe(),
-                    **workflow_runs(db, user["id"], selected_scope, page_grain, coverage_only=coverage_only)}
+                    **workflow_runs(db, user["id"], selected_scope, page_grain, coverage_only=coverage_only,
+                                    workflow=workflow, offset=offset, limit=limit)}
         finally:
             db.close()
 
@@ -118,30 +115,36 @@ async def workflows_read(project: str, agent: str, page_grain: Grain, user: dict
 
 
 def workflow_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope,
-                  grain: Grain, *, now: datetime | None = None, coverage_only: bool = False) -> dict[str, Any]:
-    """Coverage and the window's runs, for one already validated scope and grain; coverage alone if asked."""
+                  grain: Grain, *, now: datetime | None = None, coverage_only: bool = False,
+                  workflow: str | None = None, offset: int = 0, limit: int = TABLE_PAGE) -> dict[str, Any]:
+    """Coverage and a page of the table, or one workflow's entry, for one validated scope and grain;
+    coverage alone if asked."""
     from core.workflow_verdict_read import read_snapshot
 
     window = grain.latest
     nodes, roots = scoped_runs(db, user_id, scope)
-    parents = {str(row["id"]): row["parent_id"] for row in nodes}
+    body: dict[str, Any] = {"window": {"from": window.first, "to": grain.period_end(window.last)}}
+    if workflow is None:
+        parents = {str(row["id"]): row["parent_id"] for row in nodes}
+        body["coverage"] = _coverage(db, scope.params(user_id), grain, window, parents,
+                                     frozenset(str(row["id"]) for row in roots))
+        if coverage_only:
+            return body
+    else:
+        roots = [row for row in roots if str(row["workflow_ref"]) == workflow]
     root_ids = frozenset(str(row["id"]) for row in roots)
-    coverage = _coverage(db, scope.params(user_id), grain, window, parents, root_ids)
-    if coverage_only:
-        return {"window": {"from": window.first, "to": grain.period_end(window.last)}, "coverage": coverage}
     if not root_ids:
-        return {"window": {"from": window.first, "to": grain.period_end(window.last)},
-                "coverage": coverage, "workflows": []}
+        return {**body, "workflows": []} if workflow else {**body, **_table(db, None, root_ids, frozenset(), grain)}
     in_window = _started_in_window(db, root_ids, grain, window)
     full = read_snapshot(db, now=now or datetime.now(timezone.utc),
                          workflow_refs=sorted({str(row["workflow_ref"]) for row in roots}))
+    if workflow is None:
+        return {**body, **_table(db, full, root_ids, in_window, grain, offset=offset, limit=limit)}
     scoped = _priced_scope_runs(db, full, root_ids)
     windowed = replace(scoped, workflows=tuple(
         replace(history, runs=tuple(run for run in history.runs if run.run_id in in_window))
         for history in scoped.workflows))
-    return {"window": {"from": window.first, "to": grain.period_end(window.last)},
-            "coverage": coverage,
-            "workflows": _entries(db, windowed, full, grain, scoped)}
+    return {**body, "workflows": _entries(db, windowed, full, grain, scoped)}
 
 
 def _priced_scope_runs(db: sqlite3.Connection, full: Snapshot, keep: frozenset[str]) -> Snapshot:
@@ -305,83 +308,6 @@ def _verdicts(db: sqlite3.Connection, full: Snapshot) -> tuple[dict[str, dict[st
             # No run of this workflow carries an exact version, so there is no version to compare.
             verdicts[ref] = None
     return verdicts, calls
-
-
-def _run_row(run: Run, record: Mapping[str, Any] | None, titles: Mapping[str, str],
-             agent: dict[str, Any] | None, working: float | None, zone: ZoneInfo) -> dict[str, Any]:
-    """One run as the section reads it, with null for every figure this install does not record."""
-    return {
-        "run_id": run.run_id,  # the run's root plan node, which is what the plan surface opens
-        "started": parse_ts(run.started_at).astimezone(zone).date().isoformat(),
-        "version": version_short_hash(run.version),
-        "version_id": run.version,
-        "agent": agent,
-        "cost": run.cost,
-        "minutes": None if working is None else round(working / 60, 1),
-        "failed_step": _failed_step(record, titles),
-        "focus_node_id": _failed_step_id(record) or run.run_id,
-        "caught": _caught(run, record),
-        "gate_rounds": _gate_rounds(record),
-        "corrections": None if run.terminal_at is None else len({
-            (fact.source_kind, fact.source_id) for fact in run.corrections if fact.is_correction and
-            fact.source_kind in _PERSON_SOURCES | {SOURCE_KIND_SENT_BACK}}),
-        "finished": record is not None,
-        "first_try": None if record is None else all(
-            step["state"] == STEP_DONE and int(step["rounds"]) == 0 and
-            step.get("gate_answer") != "changes_requested"
-            for step in record["steps"] if step["required"]),
-        "owner_measure": None,  # No per-run owner measure exists yet: read_snapshot fills Run.kpi_rows only through a KpiReader, which nothing on dev passes.
-    }
-
-
-def _failed_step(record: Mapping[str, Any] | None, titles: Mapping[str, str]) -> str | None:
-    """The title of the required step the run's record does not settle as done, or None.
-
-    ``plans.run_end`` owns whether the run failed at all, and records its steps in definition order;
-    this names the first required step it did not settle as done and reads that node's title.
-    """
-    node_id = _failed_step_id(record)
-    return titles.get(node_id) if node_id else None
-
-
-def _failed_step_id(record: Mapping[str, Any] | None) -> str | None:
-    if record is None or record.get("outcome") != RUN_FAILED:
-        return None
-    for step in record["steps"]:
-        if step["required"] and step["state"] != STEP_DONE and step["node_ids"]:
-            return str(step["node_ids"][-1])
-    return None
-
-
-def _caught(run: Run, record: Mapping[str, Any] | None) -> str | None:
-    """How the run came to light as wrong: the agent's own failed step, a send-back, or a later correction.
-
-    The order is the order the facts can arrive: a failed required step fails its run once the run's work
-    settles (``plans.run_end.fail_run`` closes what depends on it), a person's send-back keeps it running,
-    and a correction follows a run that settled. A run that settled clean and was never corrected reads None; a run whose only
-    not-done step was closed some other way (the person's Won't do, a handed-off gate) reads None too,
-    since none of the three words fits it.
-    """
-    if record is not None and any(step["required"] and step["state"] == STEP_FAILED for step in record["steps"]):
-        return CAUGHT_AGENT
-    if (any(fact.source_kind == SOURCE_KIND_SENT_BACK for fact in run.corrections) or
-            record is not None and any(step.get("gate_answer") == "changes_requested" for step in record["steps"])):
-        return CAUGHT_SENT_BACK
-    if any(fact.is_correction and fact.source_kind in _PERSON_SOURCES for fact in run.corrections):
-        return CAUGHT_LATER
-    return None
-
-
-def _gate_rounds(record: Mapping[str, Any] | None) -> int | None:
-    """How many times the run went through its acceptance gate, or None when it has none.
-
-    ``plans.run_end`` records each step's re-runs as ``rounds`` (0 for a step tried once) and names a
-    step's gate mode only for an acceptance gate, so one gate step's rounds plus its first try is the run's.
-    """
-    if record is None:
-        return None
-    gates = [step for step in record["steps"] if step["gate_mode"] is not None]
-    return sum(int(step["rounds"]) + 1 for step in gates) if gates else None
 
 
 def _step_titles(db: sqlite3.Connection, node_ids: Iterable[str]) -> dict[str, str]:

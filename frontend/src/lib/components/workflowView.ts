@@ -43,12 +43,38 @@ export interface WorkflowEntry {
   verdict: { word: string; reason: string; look: number; inputs: Record<string, unknown> } | null;
   test_start: string | null;
 }
-export interface WorkflowResponse {
+/** One row of the Workflows table: the figures the table shows, read over the same runs as the opened entry. */
+export interface WorkflowRow {
+  ref: string;
+  name: string | null;
+  owner: { id: string; label: string | null } | null;
+  /** Runs that started in the window. */
+  runs: number;
+  /** The scope's judged runs from the first. */
+  history_runs: number;
+  versions: number;
+  version: { id: string; label: string; started: string };
+  verdict: WorkflowEntry['verdict'];
+  measures: Record<RowMeasure, MeasureValue>;
+  /** Some of the window's runs are priced and some are not. */
+  cost_partial: boolean;
+}
+/** One page of the table; `next_offset` is null on the last page. */
+export interface WorkflowTable {
   window: { from: string; to: string };
   coverage: { under_workflow: number; all_tasks: number };
+  workflows: WorkflowRow[];
+  total: number;
+  offset: number;
+  next_offset: number | null;
+}
+/** One opened workflow (`workflow=<ref>`). */
+export interface WorkflowDetail {
+  window: { from: string; to: string };
   workflows: WorkflowEntry[];
 }
 export type Measure = 'corrections' | 'gate_rounds' | 'first_try' | 'cost' | 'minutes' | 'owner_measure';
+export type RowMeasure = 'first_try' | 'corrections' | 'gate_rounds' | 'cost';
 export const measures: { key: Measure; label: string }[] = [
   { key: 'corrections', label: 'Your corrections per run' },
   { key: 'gate_rounds', label: 'Gate rounds per run' },
@@ -62,8 +88,8 @@ export const caughtText: Record<NonNullable<WorkflowRun['caught']>, string> = {
 };
 export const dayName = (value: string) => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T00:00:00Z`));
 export const agentName = (run: WorkflowRun) => run.agent?.label ?? '—';
-export const workflowName = (entry: WorkflowEntry) => entry.name ?? entry.ref;
-export function value(measures: Record<Measure, MeasureValue>, measure: Measure): number | null {
+export const workflowName = (entry: { ref: string; name: string | null }) => entry.name ?? entry.ref;
+export function value<M extends Measure>(measures: Record<M, MeasureValue>, measure: M): number | null {
   const result = measures[measure].value;
   return result === null ? null : measure === 'first_try' ? result * 100 : result;
 }
