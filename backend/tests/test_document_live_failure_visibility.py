@@ -164,6 +164,8 @@ async def test_blocked_flush_refusal_carries_the_blocking_broadcast_message(owne
         opened_frame = await socket.next("doc_opened")
         frame = {"type": "doc_flush", "artifact_id": entry.artifact_id, "store_id": opened_frame["store_id"],
                  "request_id": "flush"}
+        # The open-time drain resets the retry delay when it finds no work.
+        await entry.publisher.task
         monkeypatch.setattr(live_publisher, "publish_one", refused)
         entry.publisher.delay = 0.01
         await document_control.handle_frame(socket, user, {**frame, "request_id": "owes"})
