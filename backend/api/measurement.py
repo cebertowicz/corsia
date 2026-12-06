@@ -16,6 +16,7 @@ from api.measurement_cost import register_cost_route
 from api.measurement_findings import derive_findings_state
 from api.measurement_join import joined_read
 from api.measurement_limits import first_recorded_period, limits_by_period, router as limits_router
+from api.measurement_no_task_calls import router as no_task_calls_router
 from api.measurement_recent import router as recent_router
 from api.measurement_workflow_share import workflow_share_family
 from api.measurement_workflows import router as workflows_router
@@ -48,6 +49,7 @@ router = APIRouter(prefix="/api/measurement", tags=["measurement"])
 router.include_router(limits_router)
 router.include_router(recent_router)
 router.include_router(workflows_router)
+router.include_router(no_task_calls_router)
 router.include_router(agent_kpis_router)
 
 
