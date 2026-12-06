@@ -82,13 +82,36 @@
   const next = new AbortController(); detailController = next;
   detailError = false;
   try {
-   const result = await apiFetch(`/api/measurement/workflows?${grainScopeParams(get(measurementGrain), get(measurementScope))}&workflow=${encodeURIComponent(ref)}`, { signal: next.signal });
-   if (!result.ok) throw new Error(`workflow request failed: ${result.status}`);
-   const data = await result.json() as WorkflowDetail;
-   const entry = Array.isArray(data.workflows) ? data.workflows[0] : undefined;
-   if (!entry || entry.ref !== ref) throw new Error('workflow response shape');
-   if (detailController !== next) return;
-   detail = entry;
+   // The entry comes in pages, read in full like the table: each page carries the same figures and the next
+   // slice of the runs, weekly points, versions and agents' figures.
+   const params = grainScopeParams(get(measurementGrain), get(measurementScope));
+   let entry: WorkflowDetail['workflows'][number] | undefined;
+   const history: WorkflowRun[] = [];
+   const runs: WorkflowRun[] = [];
+   const weekly: WorkflowEntry['weekly'] = [];
+   const versionList: WorkflowEntry['versions'] = [];
+   const agentMeasures: WorkflowEntry['agent_measures'] = {};
+   const seen = new Set<string>();
+   let offset: number | null = 0;
+   while (offset !== null) {
+    const result = await apiFetch(`/api/measurement/workflows?${params}&workflow=${encodeURIComponent(ref)}&offset=${offset}&limit=${PAGE}`, { signal: next.signal });
+    if (!result.ok) throw new Error(`workflow request failed: ${result.status}`);
+    const data = await result.json() as WorkflowDetail;
+    const page = Array.isArray(data.workflows) ? data.workflows[0] : undefined;
+    if (!page || page.ref !== ref || !Array.isArray(page.history)) throw new Error('workflow response shape');
+    if (data.next_offset !== null && data.next_offset <= offset) throw new Error('workflow paging did not advance');
+    entry ??= page;
+    // A run recorded between two pages can shift the rest by one, so a run read twice is kept once.
+    for (const { in_window: inWindow, ...run } of page.history) {
+     if (seen.has(run.run_id)) continue;
+     seen.add(run.run_id); history.push(run);
+     if (inWindow) runs.push(run);
+    }
+    weekly.push(...page.weekly); versionList.push(...page.versions); Object.assign(agentMeasures, page.agent_measures);
+    offset = data.next_offset;
+   }
+   if (detailController !== next || !entry) return;
+   detail = { ...entry, history, runs, weekly, versions: versionList, agent_measures: agentMeasures };
   } catch (failure) {
    if (detailController !== next || next.signal.aborted) return;
    console.warn('[workflows] detail load failed', failure); detailError = true;

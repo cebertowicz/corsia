@@ -32,10 +32,14 @@ test('capture live workflow states', async ({ page, request }, testInfo) => {
  const response = await request.get('/api/measurement/workflows', { params });
  expect(response.ok()).toBeTruthy();
  const body = await response.json();
- const opened = await request.get('/api/measurement/workflows', { params: { ...params, workflow: 'e2e-close' } });
+ // One page holds the seed's whole history; the window's runs are the rows that say so.
+ const opened = await request.get('/api/measurement/workflows', { params: { ...params, workflow: 'e2e-close', limit: 500 } });
  expect(opened.ok()).toBeTruthy();
- const entry = (await opened.json()).workflows.find((item: { ref: string }) => item.ref === 'e2e-close');
+ const openedBody = await opened.json();
+ expect(openedBody.next_offset).toBeNull();
+ const entry = openedBody.workflows.find((item: { ref: string }) => item.ref === 'e2e-close');
  expect(entry).toBeTruthy();
+ entry.runs = entry.history.filter((run: { in_window: boolean }) => run.in_window);
  if (process.env.CORSIA_E2E_WORKFLOW_ONE !== '1') {
   expect(body.workflows.length).toBeGreaterThanOrEqual(3);
   expect(body.workflows.find((item: { ref: string }) => item.ref === 'e2e-close').owner?.id).toBe(first);

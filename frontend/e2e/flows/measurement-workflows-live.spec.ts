@@ -36,11 +36,14 @@ test('workflow records reach the Measurement section and its plan', async ({ pag
  const table = await request.get(`/api/measurement/workflows?${query}`);
  expect(table.ok()).toBeTruthy();
  const row = (await table.json()).workflows.find((item: { ref: string }) => item.ref === 'e2e-close');
- const response = await request.get(`/api/measurement/workflows?${query}&workflow=e2e-close`);
+ // One page holds the seed's whole history; the window's runs are the rows that say so.
+ const response = await request.get(`/api/measurement/workflows?${query}&workflow=e2e-close&limit=500`);
  expect(response.ok()).toBeTruthy();
  const body = await response.json();
+ expect(body.next_offset).toBeNull();
  const entry = body.workflows.find((item: { ref: string }) => item.ref === 'e2e-close');
  expect(entry).toBeTruthy();
+ entry.runs = entry.history.filter((run: { in_window: boolean }) => run.in_window);
  const closeRuns = created.detail.filter((run) => run.ref === 'e2e-close').map((run) => run.phase);
  expect(row.history_runs).toBe(closeRuns.length);
  expect(row.runs).toBe(entry.runs.length);
