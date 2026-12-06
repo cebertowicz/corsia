@@ -20,7 +20,9 @@ from subagents.cc_resume_redelivery import DeferredFinish as _DeferredFinish, re
 from subagents.cc_runtime_errors import CCLiveTurnBusy, ResumeVerdictOwnsWrite
 from subagents.cc_runtime_helpers import _default_broadcast
 from subagents.cc_runtime_state import Broadcast, _LIVE, _Live
+from subagents.cc_fence_exit import retire_exit_deferred_to_fence
 from subagents.cc_process_exit import _CommittedTerminalFailure
+from subagents.cc_runtime_lifecycle import finalize
 from subagents.cc_stream_control import start_terminal_driver
 from subagents.child_thread import record_user_frame
 
@@ -318,7 +320,13 @@ async def ensure_live_then_feed(
     )
     try:
         async with transition.held_lock:
-            return await _accept_under_lock(transition, acceptance)
+            try:
+                return await _accept_under_lock(transition, acceptance)
+            finally:
+                await retire_exit_deferred_to_fence(
+                    thread_id, broadcast or _default_broadcast, db,
+                    finalize_callback=finalize,
+                )
     except _CommittedTerminalFailure as failure:
         live = _LIVE.get(thread_id)
         start_terminal_driver(live.session if live else None, failure.settlement)

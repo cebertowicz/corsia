@@ -295,7 +295,7 @@ async def handle_process_exit(
     if not needs_terminal:
         # The callback entered while the handle looked idle. Revalidate after
         # quiescence, and never retire through an active transition fence: its
-        # acceptance/Stop owner must finish or replace the bound handle.
+        # owner finishes or replaces the handle (cc_fence_exit for the feed).
         async with live.event_lock:
             transition_lock = _LIVE.existing_lock(child_thread_id)
             if (

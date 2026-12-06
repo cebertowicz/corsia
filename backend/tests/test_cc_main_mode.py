@@ -1673,11 +1673,20 @@ class TestLoudFailure:
         if live is not None and live.session is not None:
             await live.session.terminate()
 
+    @pytest.mark.parametrize(
+        "exit_before_activation", [False, True], ids=["exit-after-admission", "exit-in-bind-window"],
+    )
     @pytest.mark.asyncio
     async def test_ready_but_toolless_corsia_bridge_never_runs_the_turn(
-        self, main_db, fake_claude_toolless_bridge, tmp_path, monkeypatch
+        self, main_db, fake_claude_toolless_bridge, tmp_path, monkeypatch,
+        exit_before_activation,
     ):
-        """#1137: a ready CORSIA server with zero CORSIA tools is refused, never run toolless."""
+        """#1137: a ready CORSIA server with zero CORSIA tools is refused, never run toolless.
+
+        exit-in-bind-window: Claude exits after the Turn is bound but before it
+        is active, so the exit observer defers to the feed holding the fence;
+        the feed must still retire the dead handle before it releases.
+        """
         import subagents.cc_accept as cc_accept
         import subagents.cc_runtime as rt
         import subagents.cc_startup_process as startup
@@ -1685,6 +1694,15 @@ class TestLoudFailure:
         exited = asyncio.Event()
         original_exit = startup._handle_process_exit
         original_frame = cc_accept._feed_frame
+        original_bind = cc_accept.bind_preadmitted_turn
+
+        async def bind_then_wait_for_exit(*args, **kwargs):
+            await original_bind(*args, **kwargs)
+            # Hang ceiling, as below: the exit follows init within milliseconds.
+            await asyncio.wait_for(exited.wait(), 15)
+
+        if exit_before_activation:
+            monkeypatch.setattr(cc_accept, "bind_preadmitted_turn", bind_then_wait_for_exit)
 
         async def mark_exit(*args, **kwargs):
             try:
