@@ -28,18 +28,19 @@ test('capture live workflow states', async ({ page, request }, testInfo) => {
   cwd: path.resolve('..'), encoding: 'utf8',
   env: { ...process.env, PYTHONPATH: 'backend', CORSIA_WORKSPACE: workspace, CORSIA_STATE_DIR: state, CORSIA_TEST_MODE: '1', CORSIA_ANALYTICS_DISABLE: '1' },
  });
- const response = await request.get('/api/measurement/workflows', {
-  params: { project: project.id, agent: 'none', grain: 'days', timezone: 'UTC', token: TEST_TOKEN },
- });
+ const params = { project: project.id, agent: 'none', grain: 'days', timezone: 'UTC', token: TEST_TOKEN };
+ const response = await request.get('/api/measurement/workflows', { params });
  expect(response.ok()).toBeTruthy();
  const body = await response.json();
- const entry = body.workflows.find((item: { ref: string }) => item.ref === 'e2e-close');
+ const opened = await request.get('/api/measurement/workflows', { params: { ...params, workflow: 'e2e-close' } });
+ expect(opened.ok()).toBeTruthy();
+ const entry = (await opened.json()).workflows.find((item: { ref: string }) => item.ref === 'e2e-close');
  expect(entry).toBeTruthy();
  if (process.env.CORSIA_E2E_WORKFLOW_ONE !== '1') {
   expect(body.workflows.length).toBeGreaterThanOrEqual(3);
   expect(body.workflows.find((item: { ref: string }) => item.ref === 'e2e-close').owner?.id).toBe(first);
   expect(body.workflows.find((item: { ref: string }) => item.ref === 'e2e-invoice').owner?.id).toBe(second);
-  expect(body.workflows.find((item: { ref: string }) => item.ref === 'e2e-archive').runs).toHaveLength(0);
+  expect(body.workflows.find((item: { ref: string }) => item.ref === 'e2e-archive').runs).toBe(0);
   const versions = [...new Set(entry.history.map((run: { version_id: string }) => run.version_id))];
   expect(versions).toHaveLength(2);
   expect(entry.history.filter((run: { version_id: string }) => run.version_id === versions[0]).length).toBeGreaterThanOrEqual(20);
@@ -77,8 +78,17 @@ test('capture live workflow states', async ({ page, request }, testInfo) => {
  const section = page.getByTestId('measurement-workflows');
  await expect(section).toContainText('e2e-close');
  const one = process.env.CORSIA_E2E_WORKFLOW_ONE === '1';
- if (!one) await section.getByRole('button', { name: 'e2e-close', exact: true }).click();
- else expect(body.workflows).toHaveLength(1);
+ if (!one) {
+  // The opened workflow loads on its own: hold its read to capture the loading state, then let it through.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/api/measurement/workflows?*workflow=*', async (route) => { await held; await route.continue(); });
+  await section.getByRole('button', { name: 'e2e-close', exact: true }).click();
+  await expect(page.getByTestId('workflow-detail-loading')).toBeVisible();
+  await page.getByTestId('workflow-detail-loading').scrollIntoViewIfNeeded();
+  await shot('10-detail-loading-1440-light');
+  release(); // the route stays, now passing every read straight through
+ } else expect(body.workflows).toHaveLength(1);
  await expect(page.getByTestId('workflow-detail')).toBeVisible();
  if (one) {
   expect(new Set(entry.history.map((run: { version_id: string }) => run.version_id)).size).toBe(2);
