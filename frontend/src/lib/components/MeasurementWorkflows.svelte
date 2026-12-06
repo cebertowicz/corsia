@@ -82,9 +82,13 @@
   const next = new AbortController(); detailController = next;
   detailError = false;
   try {
-   // The entry comes in pages, read in full like the table: each page carries the same figures and the next
-   // slice of the runs, weekly points, versions and agents' figures.
+   // The screen reads the whole entry in one request. Every page of an opened workflow re-reads its whole
+   // history, so paging here would multiply that read: 17 pages for a workflow of 3,324 runs. A page of as
+   // many runs as the table row counts holds the whole entry, since the weekly points, versions and agents'
+   // figures never outnumber the runs. Paging exists for agents' bounded reads; the loop stays only for a run
+   // recorded between the table read and this one, which spills onto a second page.
    const params = grainScopeParams(get(measurementGrain), get(measurementScope));
+   const size = Math.max(PAGE, response?.workflows.find((row) => row.ref === ref)?.history_runs ?? 0);
    let entry: WorkflowDetail['workflows'][number] | undefined;
    const history: WorkflowRun[] = [];
    const runs: WorkflowRun[] = [];
@@ -94,7 +98,7 @@
    const seen = new Set<string>();
    let offset: number | null = 0;
    while (offset !== null) {
-    const result = await apiFetch(`/api/measurement/workflows?${params}&workflow=${encodeURIComponent(ref)}&offset=${offset}&limit=${PAGE}`, { signal: next.signal });
+    const result = await apiFetch(`/api/measurement/workflows?${params}&workflow=${encodeURIComponent(ref)}&offset=${offset}&limit=${size}`, { signal: next.signal });
     if (!result.ok) throw new Error(`workflow request failed: ${result.status}`);
     const data = await result.json() as WorkflowDetail;
     const page = Array.isArray(data.workflows) ? data.workflows[0] : undefined;
