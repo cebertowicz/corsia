@@ -10,6 +10,7 @@ from infra.doc_feedback_schema import DOC_FEEDBACK_SCHEMA_SQL
 from infra.migration_46_to_47_guidance_manifests import _GUIDANCE_47_DDL
 from infra.migration_115_to_116_corrections_checker_cleanup import migrate_115_to_116
 from infra.schema import SCHEMA_VERSION
+from keep_migration_fixture import add_registry_tables
 
 
 def _settings(db: sqlite3.Connection) -> dict[str, object]:
@@ -63,6 +64,7 @@ def test_runs_when_migrating_an_existing_115_database(tmp_path):
         _seed(connection)
         connection.execute(_GUIDANCE_47_DDL[1])
         connection.executescript(DOC_FEEDBACK_SCHEMA_SQL)
+        add_registry_tables(connection)
         connection.execute("PRAGMA user_version=115")
     with sqlite3.connect(path) as connection:
         migrate_to_current(connection, SCHEMA_VERSION)
