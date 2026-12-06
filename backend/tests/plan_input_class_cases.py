@@ -919,7 +919,7 @@ _CASES = {
         "add", {"kind": "task", "title": "Write it", "acceptance_criteria": "Done",
                 "deliverable": "   "},
     ),
-    ("boundary_fields.py", 'f"{name} exceeds the {STATED_FIELD_MAX_BYTES}-byte limit"'): _operation(
+    ("boundary_fields.py", 'f"{name} exceeds the {MAX_INTENT_BYTES}-byte limit"'): _operation(
         "add", {"kind": "task", "title": "Write it", "acceptance_criteria": "Done",
                 "no_workflow_reason": "x" * 601},
     ),

@@ -7,6 +7,7 @@ from typing import Any
 import plans.bulk_fields as bulk_fields
 import plans.service as service
 from plans import later_fields
+from plans.intent_creation import MAX_INTENT_BYTES
 from plans.size_fields import require_task_size, validate_size
 
 #: Re-exported so this module's raise sites read against one taxonomy. The class
@@ -49,7 +50,6 @@ _CREATE = {
 
 #: Creation fields kept only on the node_created event, with intent's byte bound.
 STATED_FIELDS = ("no_workflow_reason", "deliverable")
-STATED_FIELD_MAX_BYTES = 600
 
 #: Operations that end their executor's work on a task.
 CLOSING_OPERATIONS = frozenset({
@@ -327,8 +327,8 @@ def stated_fields(params: dict[str, Any]) -> dict[str, str]:
         value = params[name]
         if not isinstance(value, str) or not value.strip():
             raise PlanInputError(f"{name} must be non-blank text")
-        if len(value.strip().encode()) > STATED_FIELD_MAX_BYTES:
-            raise PlanInputError(f"{name} exceeds the {STATED_FIELD_MAX_BYTES}-byte limit")
+        if len(value.strip().encode()) > MAX_INTENT_BYTES:
+            raise PlanInputError(f"{name} exceeds the {MAX_INTENT_BYTES}-byte limit")
         stated[name] = value.strip()
     return stated
 

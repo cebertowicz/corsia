@@ -2,13 +2,17 @@
 
 An agent's add or insert of a task sized M or larger (or sized unknown) outside any workflow
 run is refused until it names its workflow (a run, or ``workflow_ref``) or carries
-``no_workflow_reason`` (why no workflow fits), and until it names its ``deliverable``. Nothing
+``no_workflow_reason`` (why no workflow fits), and until it names its ``deliverable``. A run
+(a phase with ``workflow_ref``) is asked for its deliverable only when it carries such a size;
+phases need no size, so an unsized run is not asked. Nothing
 is held: adding it again with the fields goes through, and the plans boundary keeps them on
 the node_created event.
 
 Not asked: split, follow-ups and corrections (other operations), tasks the platform or the
 person makes (they don't come through this tool), and a temporary worker's tasks (its
-parent's run or reason already covers the step it works on).
+parent's run or reason already covers the step it works on). That read is a live
+structured attachment, so a persistent agent attached to another plan's task is also not
+asked while it stays attached.
 """
 
 from __future__ import annotations
