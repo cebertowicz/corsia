@@ -1,4 +1,4 @@
-"""The Workflows section: the page's coverage, its table of workflows, and one workflow's runs in its window.
+"""The Workflows section: the page's coverage, its table of workflows, and one workflow's whole run history.
 
 The section is read in two parts so each answers in seconds and fits an agent's tool: the table
 (``api.measurement_workflow_table``: one row per workflow with the figures the page's table shows, paged), and
@@ -27,9 +27,10 @@ no per-run reader until the KPI formula engine supplies one (``core.workflow_ver
 Only judged runs are listed: ``read_snapshot`` keeps unversioned and locally-edited runs in ``excluded``
 because no version comparison can use them, and the list is the same set the verdicts count.
 
-The run list is windowed; the excluded count and the verdict are not. They are read from the workflow's full
-history, because a run outside the window is still a run the engine has or has not compared, and the next
-look belongs to the whole version, not to the week being viewed.
+An opened workflow lists its whole run history, each run marked with whether it started in the window; its
+figures are its window's runs. The excluded count and the verdict are read from the workflow's full history,
+because a run outside the window is still a run the engine has or has not compared, and the next look
+belongs to the whole version, not to the week being viewed.
 
 They ignore the scope for the same reason: the engine pools a workflow version's runs by workflow reference
 across the install, and the nightly job settles that one call. A scoped page that recomputed it from the
@@ -234,10 +235,11 @@ def _started_in_window(db: sqlite3.Connection, run_ids: frozenset[str], grain: G
 
 def _entries(db: sqlite3.Connection, windowed: Snapshot, full: Snapshot, grain: Grain,
              scoped: Snapshot) -> list[dict[str, Any]]:
-    """One entry per workflow, biggest first, each with its runs in start order.
+    """One entry per workflow, biggest first, each with its whole run history in start order.
 
-    ``windowed`` carries the runs to list, ``full`` the history the excluded count and the verdict are read
-    from: a run outside the window is not listed, but it is still a run the engine has or has not compared.
+    ``scoped`` carries every run the history lists, ``windowed`` the window's runs its figures are read from,
+    and ``full`` the history the excluded count and the verdict are read from: a run outside the window is
+    listed and counts in neither figure, but it is still a run the engine has or has not compared.
     """
     history_runs = [run for history in scoped.workflows for run in history.runs]
     if not history_runs:
