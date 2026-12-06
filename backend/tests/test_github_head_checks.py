@@ -9,11 +9,18 @@ from types import SimpleNamespace
 import pytest
 
 from events.connectors import github_head_checks as checks
+from events.connectors import github_head_pending as pending
 from events.connectors import github_repo_activity as poller
 from events.connectors.github_notifications_feed import GhResponse
 from tests.test_github_pr_facts import _rule
 
 READ_FACT = {"field": "draft", "op": "present"}
+
+
+@pytest.fixture(autouse=True)
+def own_pending_lock(monkeypatch):
+    """Each test gets its own pending-heads lock (see test_github_head_checks_restart.py)."""
+    monkeypatch.setattr(pending, "_lock", asyncio.Lock())
 
 
 def payload(sha="abc"):
