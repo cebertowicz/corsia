@@ -28,7 +28,7 @@ def validate(operation: str, params: dict[str, Any], db, plan_id: str, actor) ->
         validate_run_move(params, db, plan_id, actor)
 
 
-def _reachable(db, plan_id: str, actor) -> bool:
+def plan_reachable(db, plan_id: str, actor) -> bool:
     """Whether ``actor`` may reach this plan under the one access rule (``authorize_thread_owner``)."""
 
     plan = db.execute("SELECT owner_kind, owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
@@ -55,7 +55,7 @@ def validate_run_parent(params: dict[str, Any], db, plan_id: str, actor) -> None
         return
     before = params.get("before_node_id")
     if before is not None:
-        if not _reachable(db, plan_id, actor):
+        if not plan_reachable(db, plan_id, actor):
             return
         sibling = db.execute(
             "SELECT parent_id FROM plan_nodes WHERE id=? AND plan_id=?", (before, plan_id),
@@ -76,7 +76,7 @@ def validate_run_move(params: dict[str, Any], db, plan_id: str, actor) -> None:
         return
     ids = params.get("node_ids") or [params.get("node_id")]
     ids = [node_id for node_id in ids if isinstance(node_id, str)]
-    if not ids or not _reachable(db, plan_id, actor):
+    if not ids or not plan_reachable(db, plan_id, actor):
         return
     marks = ",".join("?" for _ in ids)
     lifted = db.execute(
