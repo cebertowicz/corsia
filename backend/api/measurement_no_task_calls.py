@@ -14,21 +14,29 @@ recorded call), and rolled into the scope's top-level agent the way ``/agents`` 
 
 What the read cannot show, stated on every response (``LIMITS``): the no-task count is a lower bound, because
 the writer keeps it in memory until the Turn ends, so a restart mid-Turn or a failed write loses that Turn's
-calls; and it exists only from the table's first row. Calls with a task are counted from that same instant, so
-the share compares like with like; days before it are not listed.
+calls; it exists only from the table's first row, and calls with a task are counted from that same instant;
+and the two counts are dated by different events (a no-task row when its Turn ended, a with-task row when its
+call started), so a Turn that crosses midnight puts its no-task calls on a later day than the calls beside them.
+
+Temporary, with its table: ``plan_unattributed_dispatches`` is a temporary diagnosis
+(``infra.unattributed_dispatch_schema``), and this read is deleted when that table is.
+
+Cost: one read scans both tables over the window, which runs from when counting started unless ``from`` narrows
+it, and every page repeats it before slicing. Rows are grouped by UTC hour, or part of an hour where the zone's
+midnight falls off the hour (``core.measurement_scope.day_bucket_sql``), so groups grow with days, not calls.
 """
 from __future__ import annotations
 
 import sqlite3
 from collections import defaultdict
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.measurement_scope import validate_scope
 from api.measurement_workflow_threads import labels as _labels
-from core.measurement_scope import ScopeError, parse_zone, scope_cte
+from core.measurement_scope import ScopeError, day_bucket_sql, local_midnights, parse_zone, scope_cte
 from infra.auth import require_user
 from infra.database import get_db
 from infra.db_async import run_bulk
@@ -46,19 +54,21 @@ LIMITS = (
     "so a restart during a Turn, or a failed write, loses that Turn's calls.",
     "Nothing was counted before counting_started; calls with a task are counted from the same instant, "
     "and days before it are not listed.",
+    "The two counts are dated differently: calls_without_task when their Turn ended, calls_with_task when "
+    "each call started. A Turn that crosses midnight puts its no-task calls on the day it ended, so one day's "
+    "share can mix calls from two days; counting_started is the end of the first Turn counted.",
     "Counted: tool calls through CORSIA's tool registry by a running Turn. Plans' own tools are in neither count.",
 )
 
 _NO_TASK_SQL = """
-    SELECT st.root_id AS root, replace(substr(u.created_at,1,:precision),'T',' ') AS bucket,
-           SUM(u.call_count) AS calls
+    SELECT st.root_id AS root, {bucket} AS bucket, SUM(u.call_count) AS calls
     FROM plan_unattributed_dispatches u JOIN scope_threads st ON st.id=u.thread_id
     WHERE u.created_at>=:from_ts AND u.created_at<:to_ts
     GROUP BY root, bucket
 """
 
 _WITH_TASK_SQL = """
-    SELECT st.root_id AS root, replace(substr(d.started_at,1,:precision),'T',' ') AS bucket, COUNT(*) AS calls
+    SELECT st.root_id AS root, {bucket} AS bucket, COUNT(*) AS calls
     FROM plan_tool_dispatches d JOIN plan_node_attempts a ON a.id=d.attempt_id
     JOIN scope_threads st ON st.id=a.executor_thread_id
     WHERE d.started_at>=:from_ts AND d.started_at<:to_ts
@@ -99,6 +109,8 @@ async def measurement_no_task_calls(
             return {"definition_version": 1, "scope": scope.response(), "timezone": timezone_name,
                     **no_task_calls(db, scope.params(user["id"]), zone, from_day, to_day,
                                     offset=offset, limit=limit or PAGE)}
+        except ScopeError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
         finally:
             db.close()
 
@@ -108,9 +120,14 @@ async def measurement_no_task_calls(
 def no_task_calls(db: sqlite3.Connection, params: dict[str, Any], zone, from_day: date | None,
                   to_day: date | None, *, offset: int = 0, limit: int = PAGE,
                   now: datetime | None = None) -> dict[str, Any]:
-    """The counts for one validated scope (``MeasurementScope.params``) and one local date range."""
-    started = db.execute("SELECT MIN(created_at) AS first FROM plan_unattributed_dispatches").fetchone()["first"]
+    """The counts for one validated scope (``MeasurementScope.params``) and one local date range.
+
+    ``to`` after today in ``zone`` is rejected: those days have no calls yet.
+    """
     today = (now or datetime.now(timezone.utc)).astimezone(zone).date()
+    if to_day and to_day > today:
+        raise ScopeError(400, "to must not be after today in timezone")
+    started = db.execute("SELECT MIN(created_at) AS first FROM plan_unattributed_dispatches").fetchone()["first"]
     last = to_day or today
     body: dict[str, Any] = {"counting_started": started, "limits": list(LIMITS)}
     if started is None:
@@ -122,15 +139,14 @@ def no_task_calls(db: sqlite3.Connection, params: dict[str, Any], zone, from_day
         return {**body, "window": None, "total": _figures(0, 0), "agents": [], "days": [],
                 "offset": offset, "limit": limit, "next_offset": None}
     days = [first + timedelta(days=n) for n in range((last - first).days + 1)]
-    midnights = [datetime.combine(day, time.min, zone).astimezone(timezone.utc) for day in (*days, last + timedelta(days=1))]
-    precision = 13 if all(instant.minute == 0 for instant in midnights) else 16
+    midnights, _ = local_midnights((*days, last + timedelta(days=1)), zone)
     # Stored as ``isoformat`` text, so a whole-second bound with no offset sorts at or before every instant in
     # that second; the first row's own text is the bound when counting started after the first midnight.
-    bounds = {**params, "precision": precision,
+    bounds = {**params,
               "from_ts": started if started_at > midnights[0] else midnights[0].strftime("%Y-%m-%dT%H:%M:%S"),
               "to_ts": midnights[-1].strftime("%Y-%m-%dT%H:%M:%S")}
-    no_task = _counts(db, _NO_TASK_SQL, bounds, zone, precision)
-    with_task = _counts(db, _WITH_TASK_SQL, bounds, zone, precision)
+    no_task = _counts(db, _NO_TASK_SQL.format(bucket=day_bucket_sql("u.created_at", midnights)), bounds, zone)
+    with_task = _counts(db, _WITH_TASK_SQL.format(bucket=day_bucket_sql("d.started_at", midnights)), bounds, zone)
 
     by_day: dict[str, list[int]] = {day.isoformat(): [0, 0] for day in days}
     by_agent: dict[str, list[int]] = defaultdict(lambda: [0, 0])
@@ -150,12 +166,13 @@ def no_task_calls(db: sqlite3.Connection, params: dict[str, Any], zone, from_day
             "next_offset": end if end < max(len(agents), len(day_rows)) else None}
 
 
-def _counts(db: sqlite3.Connection, sql: str, bounds: dict[str, Any], zone, precision: int) -> dict[tuple[str, str], int]:
-    """Calls per (top-level agent, local day): grouped by UTC hour (or minute) in SQL, then placed in the zone."""
+def _counts(db: sqlite3.Connection, sql: str, bounds: dict[str, Any], zone) -> dict[tuple[str, str], int]:
+    """Calls per (top-level agent, local day): grouped by UTC hour (or part of one) in SQL, placed in the zone."""
     found: dict[tuple[str, str], int] = defaultdict(int)
-    form = "%Y-%m-%d %H" if precision == 13 else "%Y-%m-%d %H:%M"
     for row in fetch_all(db, scope_cte() + sql, bounds):
-        instant = datetime.strptime(row["bucket"], form).replace(tzinfo=timezone.utc)
+        bucket = row["bucket"]
+        instant = datetime.strptime(bucket, "%Y-%m-%d %H" if len(bucket) == 13 else "%Y-%m-%d %H:%M")
+        instant = instant.replace(tzinfo=timezone.utc)
         found[(str(row["root"]), instant.astimezone(zone).date().isoformat())] += int(row["calls"])
     return found
 

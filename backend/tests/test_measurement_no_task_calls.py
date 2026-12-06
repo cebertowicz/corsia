@@ -2,7 +2,7 @@
 
 * Per top-level agent (a worker's calls count under its parent), per local day, and for the scope.
 * Calls with a task are counted only from the instant counting no-task calls started, and no earlier day is
-  listed, so the share compares like with like.
+  listed. The response says the two counts are dated by different events.
 * Days are the viewer's zone's; pages carry the scope's total every time; another project never appears.
 """
 from __future__ import annotations
@@ -98,7 +98,8 @@ def test_counts_per_agent_per_day_and_for_the_project_from_when_counting_started
             for row in body["days"]] == [("2026-11-02", 3, 2, 0.6), ("2026-11-03", 4, 6, 0.4),
                                          ("2026-11-04", 1, 0, 1.0), ("2026-11-05", 0, 0, None)]
     assert body["next_offset"] is None
-    assert len(body["limits"]) == 3 and "lower bound" in body["limits"][0]
+    assert len(body["limits"]) == 4 and "lower bound" in body["limits"][0]
+    assert "when their Turn ended" in body["limits"][2]
 
 
 def test_one_agent_reads_its_own_days_with_its_workers(seeded):
@@ -119,6 +120,24 @@ def test_days_are_the_viewers_and_a_window_narrows_them(seeded):
     assert narrowed["total"]["calls_without_task"] == 7
 
     assert _read(seeded, last=date(2026, 11, 1))["window"] is None
+
+
+def test_a_zone_whose_midnight_is_off_the_hour_splits_the_hour_at_it(seeded):
+    from core.measurement_scope import ScopeError
+
+    # Kolkata's midnight is 18:30 UTC: 18:29 is still Nov 3 there, 18:30 is Nov 4.
+    _no_task(seeded, "k1", "agent-b", 2, "2026-11-03T18:29:59+00:00")
+    _no_task(seeded, "k2", "agent-b", 5, "2026-11-03T18:30:00+00:00")
+    seeded.commit()
+    body = _read(seeded, zone=ZoneInfo("Asia/Kolkata"))
+    by_day = {row["day"]: row["calls_without_task"] for row in body["days"]}
+    # Nov 3 Kolkata: t2 (08:00Z) and k1; Nov 4: k2 and t3 (03:00Z Nov 4 is 08:30 local).
+    assert (by_day["2026-11-03"], by_day["2026-11-04"]) == (4 + 2, 5 + 1)
+
+    with pytest.raises(ScopeError):
+        _read(seeded, last=date(2026, 11, 6))
+    with pytest.raises(ScopeError):
+        _read(seeded, last=date(9999, 12, 31))
 
 
 def test_pages_carry_the_total_and_point_at_the_next(seeded):
@@ -163,6 +182,8 @@ def test_route_answers_for_an_agent_tool(seeded, monkeypatch):
     assert client.get("/api/measurement/no-task-calls?project=p-a&agent=none&timezone=UTC"
                       "&from=2026-11-04&to=2026-11-03").status_code == 400
     assert client.get("/api/measurement/no-task-calls?project=p-a&agent=none&timezone=Nowhere").status_code == 422
+    assert client.get("/api/measurement/no-task-calls?project=p-a&agent=none&timezone=UTC"
+                      "&to=9999-12-31").status_code == 400
 
 
 class _Clock(datetime):
