@@ -57,8 +57,8 @@ const RUNTIME_PROVIDED = new Set([
 	'--artifact-header-inset',
 	// HomeShell's `style:--header-right-controls-inset` on main: the measured width of the header's right controls.
 	'--header-right-controls-inset',
-	// HomeShell's `style:--status-banners-height` on main: the height the status banners add to the column's flow.
-	'--status-banners-height',
+	// HomeShell's `style:--status-notices-height` on the app content: the status-notice strip's height under the header.
+	'--status-notices-height',
 	// DocViewerStatus's `style:--panel-max` on the Details panel: the height left below its top edge.
 	'--panel-max',
 	// DocTouchCommentBar measures its own height and writes it on the document column, so the end room can clear the bar.
