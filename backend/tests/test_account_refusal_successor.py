@@ -92,6 +92,41 @@ async def test_resume_failure_drives_settlement_after_feed_returns(monkeypatch):
     assert order == ['caller', 'driver']
 
 
+@pytest.mark.asyncio
+async def test_failed_fence_retire_never_hides_a_committed_refusal(monkeypatch):
+    """finalize raising while retiring a refused Turn's dead handle keeps the refusal's settlement."""
+    from core.turn_core import TerminalResult, TerminalSettlement
+    from subagents import cc_feed, cc_fence_exit
+    from subagents.cc_process_exit import _CommittedTerminalFailure
+
+    driven = asyncio.Event()
+    lock = asyncio.Lock()
+    settlement = TerminalSettlement(TerminalResult.APPLIED, 'thread')
+
+    async def refuse():
+        raise _CommittedTerminalFailure(settlement, RuntimeError('launch refused'))
+
+    async def finalize_fails(*_args, **_kwargs):
+        raise RuntimeError('finalize broadcast failed')
+
+    async def drive(actual):
+        assert actual is settlement
+        driven.set()
+
+    transition = SimpleNamespace(thread_id='thread', held_lock=lock, resume=refuse)
+    monkeypatch.setattr(cc_feed, '_LIVE', SimpleNamespace(get=lambda _: None, lock=lambda _: lock))
+    monkeypatch.setattr(cc_feed, 'CCFeedTransition', lambda **_: transition)
+    monkeypatch.setattr(cc_feed, 'require_owned_accept_db', lambda _: None)
+    monkeypatch.setattr(cc_fence_exit, 'retire_exit_deferred_to_fence', finalize_fails)
+    monkeypatch.setattr('infra.thread_execution.drive_terminal_settlement', drive)
+    target = SimpleNamespace(harness='claude-code', transport_model='claude-code/test')
+
+    with pytest.raises(RuntimeError, match='launch refused'):
+        await cc_feed.ensure_live_then_feed('thread', 'hello', target=target, turn_id='turn')
+    await asyncio.wait_for(driven.wait(), timeout=5)
+    assert not lock.locked()
+
+
 def test_codex_refusal_holds_until_new_sign_in(accounts, monkeypatch):  # noqa: F811
     from pathlib import Path
     from connections.account_holds import refresh_account_holds

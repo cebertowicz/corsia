@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
-from typing import cast
+import logging
+from collections.abc import Awaitable
+from typing import TYPE_CHECKING, cast
 
 from core.checkpoint_wait import CheckpointWaitScope
-from subagents.cc_process_exit import _retire_idle_exit
+from subagents.cc_process_exit import _CommittedTerminalFailure, _retire_idle_exit
 from subagents.cc_runtime_helpers import _proc_is_alive
 from subagents.cc_runtime_state import Broadcast, _LIVE
+
+if TYPE_CHECKING:
+    from core.turn_core import TurnIdentity
+
+log = logging.getLogger("subagents.cc_runtime")
 
 
 async def retire_exit_deferred_to_fence(
@@ -35,3 +42,31 @@ async def retire_exit_deferred_to_fence(
         return await _retire_idle_exit(
             child_thread_id, live, broadcast, db, finalize_callback, True,
         )
+
+
+async def accept_then_retire_deferred_exit(
+    accept: Awaitable[TurnIdentity | None],
+    child_thread_id: str, broadcast: Broadcast, db=None, *, finalize_callback,
+) -> TurnIdentity | None:
+    """Run ``accept`` under the held fence, then retire an exit it deferred.
+
+    A retire failure never replaces a failure already leaving ``accept``: as
+    in ``handle_process_exit``, a committed terminal must still reach its
+    driver, so for one even a cancelled retire is logged, not raised.
+    """
+    try:
+        identity = await accept
+    except BaseException as failure:
+        try:
+            await retire_exit_deferred_to_fence(
+                child_thread_id, broadcast, db, finalize_callback=finalize_callback,
+            )
+        except BaseException as error:
+            if not isinstance(error, Exception) and not isinstance(failure, _CommittedTerminalFailure):
+                raise
+            log.error("cc_runtime: %s kept its exited process after a failed accept", child_thread_id, exc_info=error)
+        raise
+    await retire_exit_deferred_to_fence(
+        child_thread_id, broadcast, db, finalize_callback=finalize_callback,
+    )
+    return identity
