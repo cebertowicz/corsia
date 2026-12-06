@@ -52,6 +52,21 @@ test('workflow records reach the Measurement section and its plan', async ({ pag
  expect(entry.history.some((run: { caught: string }) => run.caught === 'agent_closed')).toBeTruthy();
  expect(entry.history.some((run: { caught: string }) => run.caught === 'sent_back')).toBeTruthy();
  expect(entry.weekly.length).toBeGreaterThan(0);
+ // The screen reads an opened workflow whole, in one request sized from its table row, because every page
+ // re-reads the whole history. The row here claims more runs than a table page so the request's size shows it.
+ const claimed = 5000;
+ await page.route('**/api/measurement/workflows?**', async (route) => {
+  if (new URL(route.request().url()).searchParams.has('workflow')) return route.continue();
+  const fetched = await route.fetch();
+  const json = await fetched.json();
+  for (const item of json.workflows ?? []) if (item.ref === 'e2e-close') item.history_runs = claimed;
+  await route.fulfill({ response: fetched, json });
+ });
+ const detailReads: URL[] = [];
+ page.on('request', (sent) => {
+  const url = new URL(sent.url());
+  if (url.pathname === '/api/measurement/workflows' && url.searchParams.get('workflow') === 'e2e-close') detailReads.push(url);
+ });
  await page.setViewportSize({ width: 1440, height: 1000 });
  await loginByUrl(page, { waitForComposer: false });
  await openSettings(page);
@@ -62,6 +77,8 @@ test('workflow records reach the Measurement section and its plan', async ({ pag
  await section.getByRole('button', { name: 'e2e-close', exact: true }).click();
  const detail = page.getByTestId('workflow-detail');
  await expect(detail).toBeVisible();
+ expect(detailReads.map((url) => [url.searchParams.get('offset'), url.searchParams.get('limit')])).toEqual([['0', String(claimed)]]);
+ await page.unroute('**/api/measurement/workflows?**');
  await expect(detail).toContainText('Which step fails');
  await expect(page.getByRole('img', { name: /First-try success by week/ }).first()).toBeVisible();
  for (const version of entry.versions.slice(-2)) {
