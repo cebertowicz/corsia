@@ -128,15 +128,24 @@ async def test_failed_fence_retire_never_hides_a_committed_refusal(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('rejected', [True, False])
-async def test_fence_retire_leaves_a_rejected_resume_for_the_next_feed(monkeypatch, rejected):
-    """A refused native resume keeps its dead handle bound, so the next feed rebuilds it."""
+@pytest.mark.parametrize('observed', ['deferred', 'not-yet-observed', 'rejected-resume'])
+async def test_fence_retire_takes_only_an_exit_its_observer_deferred(monkeypatch, observed):
+    """The fence holder retires only an exit the observer deferred to it.
+
+    An exit the observer has not yet seen (the child is reaped before its
+    callback runs) stays the observer's, and a refused native resume, which
+    never defers, stays bound so the next feed rebuilds it.
+    """
     from subagents import cc_fence_exit
 
     finalized = []
+    session = SimpleNamespace(returncode=1)
+    kept = observed != 'deferred'
     live = SimpleNamespace(
-        session=SimpleNamespace(returncode=1), event_lock=asyncio.Lock(),
-        turn_active=False, pending_process_exit=None, resume_rejected=rejected,
+        session=session, event_lock=asyncio.Lock(),
+        turn_active=False, pending_process_exit=None,
+        resume_rejected=observed == 'rejected-resume',
+        exit_deferred_session=session if observed == 'deferred' else None,
         checkpoint_wait_scope=SimpleNamespace(stop_requested=False),
         process_exit_resolved=False,
     )
@@ -153,9 +162,9 @@ async def test_fence_retire_leaves_a_rejected_resume_for_the_next_feed(monkeypat
         'thread', None, finalize_callback=finalize,
     )
 
-    assert retired is not rejected
-    assert finalized == ([] if rejected else ['thread'])
-    assert (bound.get('thread') is live) is rejected
+    assert retired is not kept
+    assert finalized == ([] if kept else ['thread'])
+    assert (bound.get('thread') is live) is kept
 
 
 def test_codex_refusal_holds_until_new_sign_in(accounts, monkeypatch):  # noqa: F811

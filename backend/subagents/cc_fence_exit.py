@@ -25,19 +25,23 @@ async def retire_exit_deferred_to_fence(
     ``handle_process_exit`` never retires an idle handle through a held
     transition fence; the holder calls this before it releases the fence, so
     an exit observed during its transition (a refusal before the Turn became
-    active, say) never leaves a dead handle bound. A handle Stop is closing
-    stays Stop's, and a rejected native resume stays bound for the next feed
-    to rebuild, as it does when no fence is held.
+    active, say) never leaves a dead handle bound. It retires only an exit the
+    observer has already deferred: one it has not yet seen is still its own, and
+    a rejected native resume never reaches that deferral, so it stays bound for
+    the next feed to rebuild. A handle Stop is closing stays Stop's.
     """
     live = _LIVE.get(child_thread_id)
-    if live is None or live.session is None or _proc_is_alive(live.session):
+    if (
+        live is None or live.session is None or _proc_is_alive(live.session)
+        or live.exit_deferred_session is not live.session
+    ):
         return False
     async with live.event_lock:
         if (
             _LIVE.get(child_thread_id) is not live
+            or live.exit_deferred_session is not live.session
             or live.turn_active
             or live.pending_process_exit is not None
-            or live.resume_rejected
             or cast(CheckpointWaitScope, live.checkpoint_wait_scope).stop_requested
         ):
             return False

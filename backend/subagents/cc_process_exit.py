@@ -303,12 +303,10 @@ async def handle_process_exit(
                 or live.corsia_turn != identity
                 or live.turn_active
                 or live.pending_process_exit is not None
-                or (
-                    identity is not None
-                    and transition_lock is not None
-                    and transition_lock.locked()
-                )
             ):
+                return False
+            if identity is not None and transition_lock is not None and transition_lock.locked():
+                live.exit_deferred_session = live.session
                 return False
             return await _retire_idle_exit(
                 child_thread_id, live, broadcast, db,
