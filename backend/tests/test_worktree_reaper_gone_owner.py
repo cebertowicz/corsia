@@ -2,8 +2,8 @@
 
 A purged thread cannot come back to its worktree. Its tree goes once idle for
 a day, uncommitted and unpublished work included, without a salvage copy. A
-temporary worker archived for any reason can come back, so its tree goes after
-a day too, but with its work copied out first. A gone owner's tree with
+temporary worker archived for any reason can come back; its tree also goes after
+a day without a copy. A gone owner's tree with
 nothing uncommitted takes the ordinary clean removal. Unmatched full UUIDs
 are treated as gone in both passes; unmatched short names keep ordinary checks.
 """
@@ -43,7 +43,7 @@ HOUR = 3600
 
 @pytest.fixture
 def owners(monkeypatch):
-    table = {GONE: RemovalVerdict.DISCARD, LIVE: None, SETTLED: RemovalVerdict.SALVAGE}
+    table = {GONE: RemovalVerdict.DISCARD, LIVE: None, SETTLED: RemovalVerdict.DIRTY}
     monkeypatch.setattr(worktree_reaper_checks, "_load_thread_lifecycles", lambda: dict(table))
     return table
 
@@ -65,11 +65,11 @@ def test_a_gone_workers_unfinished_worktree_is_removed_without_a_copy(repo, owne
     report = _run(repo)
 
     assert report.removed == 1 and not wt.exists()
-    assert report.salvaged == [] and report.discarded == [f"{GONE}-task"]
+    assert report.discarded == [f"{GONE}-task"]
     assert _git(repo, "rev-parse", "--verify", f"b-{GONE}-task")  # the branch stays
 
 
-def test_a_settled_workers_unfinished_worktree_is_removed_after_its_work_is_copied_out(
+def test_a_settled_workers_unfinished_worktree_is_removed_without_a_copy(
     repo, owners,
 ):
     wt = _unfinished(repo, f"{SETTLED}-task")
@@ -78,7 +78,8 @@ def test_a_settled_workers_unfinished_worktree_is_removed_after_its_work_is_copi
     report = _run(repo)
 
     assert report.removed == 1 and not wt.exists()
-    assert [item.name for item in report.salvaged] == [f"{SETTLED}-task"]
+    assert not (repo.parent / f"{repo.name}-salvage").exists()
+    assert _git(repo, "for-each-ref", "refs/corsia-salvage/").strip() == ""
     assert report.discarded == []
 
 
@@ -100,7 +101,7 @@ def test_a_gone_owners_clean_worktree_takes_the_ordinary_clean_removal(
     report = _run(repo)
 
     assert report.removed == 1 and not wt.exists()
-    assert report.salvaged == [] and report.discarded == []
+    assert report.discarded == []
     assert [path.parent.name for path in rechecked] == ["corsia-reaping"]  # re-checked in quarantine
     assert not (repo.parent / f"{repo.name}-salvage").exists()
     assert _git(repo, "for-each-ref", "refs/corsia-salvage/").strip() == ""
@@ -266,7 +267,7 @@ def test_thread_rows_are_classified_by_lifecycle(monkeypatch):
     monkeypatch.setattr(infra.database, "get_db", lambda: _Unclosable())
 
     assert _REAL_LIFECYCLES() == {
-        "settled-worker": RemovalVerdict.SALVAGE, "user-archived-worker": RemovalVerdict.SALVAGE,
-        "dormant-worker": RemovalVerdict.SALVAGE, "running-worker": None, "archived-agent": None,
+        "settled-worker": RemovalVerdict.DIRTY, "user-archived-worker": RemovalVerdict.DIRTY,
+        "dormant-worker": RemovalVerdict.DIRTY, "running-worker": None, "archived-agent": None,
         "archived-root": None, "purged-root": RemovalVerdict.DISCARD, "legacy-row": None,
     }

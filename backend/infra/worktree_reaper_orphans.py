@@ -48,10 +48,9 @@ def orphan_skip_reason(
     worktree records, at one that no longer exists, does not keep a tree Git
     has already forgotten when either it is a shell a removal left behind (no
     subdirectory) or its owner is purged; it then goes once idle for
-    ``SHORT_IDLE_THRESHOLD_SECONDS``. Orphans are never salvaged, so a full tree whose
-    record was pruned while its owner lives or can come back (archived) keeps its
-    ``.git`` entry's protection. Every check reads live
-    state, so it doubles as the recheck.
+    ``SHORT_IDLE_THRESHOLD_SECONDS``. A full tree whose record was pruned while
+    its owner lives or can come back (archived) keeps its ``.git`` entry's
+    protection. Every check reads live state, so it doubles as the recheck.
     """
     path = orphan.path
     if path.is_symlink():

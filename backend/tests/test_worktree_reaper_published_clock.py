@@ -136,7 +136,7 @@ def test_published_untracked_worktree_is_not_salvaged_at_two_days(repo):
     report = _run(repo)
 
     assert {item.name: item.reason for item in report.skips} == {"scratch": "untracked"}
-    assert wt.is_dir() and not report.salvaged
+    assert wt.is_dir() and report.removed == 0
 
 
 def test_open_pr_branch_is_kept_at_25_hours(repo, monkeypatch):
