@@ -94,7 +94,7 @@ async def test_resume_failure_drives_settlement_after_feed_returns(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_failed_fence_retire_never_hides_a_committed_refusal(monkeypatch):
-    """finalize raising while retiring a refused Turn's dead handle keeps the refusal's settlement."""
+    """A failing retire of a refused Turn's dead handle keeps the refusal's settlement."""
     from core.turn_core import TerminalResult, TerminalSettlement
     from subagents import cc_feed, cc_fence_exit
     from subagents.cc_process_exit import _CommittedTerminalFailure
@@ -106,8 +106,8 @@ async def test_failed_fence_retire_never_hides_a_committed_refusal(monkeypatch):
     async def refuse():
         raise _CommittedTerminalFailure(settlement, RuntimeError('launch refused'))
 
-    async def finalize_fails(*_args, **_kwargs):
-        raise RuntimeError('finalize broadcast failed')
+    async def retire_fails(*_args, **_kwargs):
+        raise RuntimeError('retire failed')
 
     async def drive(actual):
         assert actual is settlement
@@ -117,7 +117,7 @@ async def test_failed_fence_retire_never_hides_a_committed_refusal(monkeypatch):
     monkeypatch.setattr(cc_feed, '_LIVE', SimpleNamespace(get=lambda _: None, lock=lambda _: lock))
     monkeypatch.setattr(cc_feed, 'CCFeedTransition', lambda **_: transition)
     monkeypatch.setattr(cc_feed, 'require_owned_accept_db', lambda _: None)
-    monkeypatch.setattr(cc_fence_exit, 'retire_exit_deferred_to_fence', finalize_fails)
+    monkeypatch.setattr(cc_fence_exit, 'retire_exit_deferred_to_fence', retire_fails)
     monkeypatch.setattr('infra.thread_execution.drive_terminal_settlement', drive)
     target = SimpleNamespace(harness='claude-code', transport_model='claude-code/test')
 
@@ -125,6 +125,37 @@ async def test_failed_fence_retire_never_hides_a_committed_refusal(monkeypatch):
         await cc_feed.ensure_live_then_feed('thread', 'hello', target=target, turn_id='turn')
     await asyncio.wait_for(driven.wait(), timeout=5)
     assert not lock.locked()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('rejected', [True, False])
+async def test_fence_retire_leaves_a_rejected_resume_for_the_next_feed(monkeypatch, rejected):
+    """A refused native resume keeps its dead handle bound, so the next feed rebuilds it."""
+    from subagents import cc_fence_exit
+
+    finalized = []
+    live = SimpleNamespace(
+        session=SimpleNamespace(returncode=1), event_lock=asyncio.Lock(),
+        turn_active=False, pending_process_exit=None, resume_rejected=rejected,
+        checkpoint_wait_scope=SimpleNamespace(stop_requested=False),
+        process_exit_resolved=False,
+    )
+    bound = {'thread': live}
+
+    def finalize(child_thread_id, *_args, **_kwargs):
+        finalized.append(child_thread_id)
+        bound.pop(child_thread_id, None)
+
+    monkeypatch.setattr(cc_fence_exit, '_LIVE', SimpleNamespace(get=bound.get))
+    monkeypatch.setattr('subagents.cc_process_exit._LIVE', SimpleNamespace(get=bound.get))
+
+    retired = await cc_fence_exit.retire_exit_deferred_to_fence(
+        'thread', None, finalize_callback=finalize,
+    )
+
+    assert retired is not rejected
+    assert finalized == ([] if rejected else ['thread'])
+    assert (bound.get('thread') is live) is rejected
 
 
 def test_codex_refusal_holds_until_new_sign_in(accounts, monkeypatch):  # noqa: F811
