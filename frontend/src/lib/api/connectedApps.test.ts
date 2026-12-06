@@ -113,7 +113,7 @@ describe('the account controls', () => {
 		expect(sent(fetchMock)).toMatchObject({ path: '/api/mcp/accounts/acc%201', init: { method: 'DELETE' } });
 	});
 
-	it('saves where it works with the reach alone, and returns the row', async () => {
+	it('saves access with the reach alone, and returns the row', async () => {
 		const reach = { mode: 'selected' as const, project_ids: ['p1'], outside_projects: false };
 		const fetchMock = answer({ row: { ...account, reach } });
 
@@ -128,8 +128,8 @@ describe('the account controls', () => {
 	it('shows the fixed refusal the server sends, and its own plain sentence for a code', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		const refuse = (detail: string) => vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 403, json: async () => ({ detail }) }));
-		refuse('Only the signed-in person can widen where an account works; open Connected apps.');
-		await expect(saveAccountReach(account, { mode: 'all', project_ids: [], outside_projects: false })).rejects.toThrow('Only the signed-in person can widen where an account works; open Connected apps.');
+		refuse("Only the signed-in person can widen this account's access; open Connected apps.");
+		await expect(saveAccountReach(account, { mode: 'all', project_ids: [], outside_projects: false })).rejects.toThrow("Only the signed-in person can widen this account's access; open Connected apps.");
 		refuse('connected_account_gone');
 		await expect(signOutOfAccount(account)).rejects.toThrow("Couldn't change this Google account. Try again.");
 		await expect(removeAccount({ ...account, provider: 'microsoft', provider_display_name: 'Microsoft' })).rejects.toThrow("Couldn't change this Microsoft account. Try again.");

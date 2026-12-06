@@ -1,7 +1,7 @@
 """The Messages tools that set up and read: ``messages_connect``, ``messages_chats``, ``messages_read``, ``messages_search``.
 
 Reads open the Mac's Messages database read-only in a worker thread. A thread may read only while a
-connected Messages row reaches it (the same "Where it works" rule as email); every state the Mac can
+connected Messages row reaches it (the same "Access" rule as email); every state the Mac can
 be in answers with one fixed sentence from ``tools.messages_texts``.
 """
 

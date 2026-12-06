@@ -289,7 +289,7 @@ describe('ConnectedAppsSettings with sign-in', () => {
 		(host.querySelector('button.face.open') as HTMLButtonElement).click();
 		flushSync();
 		const labels = [...host.querySelectorAll('.actions button')].map((b) => b.textContent?.trim());
-		expect(labels).toEqual(['Where it works…', 'Reconnect', 'Sign out', 'Remove']);
+		expect(labels).toEqual(['Access…', 'Reconnect', 'Sign out', 'Remove']);
 		button('Sign out')!.click();
 		flushSync();
 		expect(host.textContent).toContain('Sign out of Linear?');

@@ -84,7 +84,7 @@ test.describe('Microsoft Connected apps capture', () => {
 			await expect(page.getByText('Connected · All projects')).toBeVisible();
 			await capture(page, testInfo, `ms-connected-${label}-${theme}`);
 			await open();
-			const whereItWorks = page.getByRole('button', { name: 'Where it works…' });
+			const whereItWorks = page.getByRole('button', { name: 'Access…' });
 			await whereItWorks.focus();
 			await page.keyboard.press('Tab');
 			await page.keyboard.press('Shift+Tab');

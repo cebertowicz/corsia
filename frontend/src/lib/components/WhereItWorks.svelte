@@ -82,7 +82,7 @@
 	}
 </script>
 
-<Modal title={`Where ${appName} works`} size="sm" {onClose}>
+<Modal title={`Access for ${appName}`} size="sm" {onClose}>
 	<div class="where-it-works">
 		{#if onlyCorsia}<p class="second">Today, only CORSIA can use this account.</p>{/if}
 		<label class="choice">

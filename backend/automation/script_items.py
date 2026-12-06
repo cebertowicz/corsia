@@ -172,7 +172,7 @@ def require_scope(owner: str, kind: str, credential_id: str, label: str, *, db=N
         row = conn.execute('SELECT title FROM threads WHERE id=?', (decision.agent_id,)).fetchone()
         agent = (row['title'] or '').strip() if row else ''
         raise ValueError(f"{label} isn't available to {agent or 'an agent'}. "
-                         'The person can add that agent under Where it works in Credentials.')
+                         'The person can add that agent under Access in Credentials.')
 
 
 def check_use(owner: str, use: ItemUse, *, db=None) -> None:
