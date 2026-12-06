@@ -68,10 +68,14 @@ export interface WorkflowTable {
   offset: number;
   next_offset: number | null;
 }
-/** One opened workflow (`workflow=<ref>`). */
+/** One page of an opened workflow (`workflow=<ref>`): its entry with a page of its run history, in start order,
+ * weekly points, versions and agents' figures. */
 export interface WorkflowDetail {
   window: { from: string; to: string };
-  workflows: WorkflowEntry[];
+  workflows: (Omit<WorkflowEntry, 'runs' | 'history'> & { history: (WorkflowRun & { in_window: boolean })[] })[];
+  total: number;
+  offset: number;
+  next_offset: number | null;
 }
 export type Measure = 'corrections' | 'gate_rounds' | 'first_try' | 'cost' | 'minutes' | 'owner_measure';
 export type RowMeasure = 'first_try' | 'corrections' | 'gate_rounds' | 'cost';

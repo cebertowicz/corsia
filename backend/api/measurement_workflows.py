@@ -2,8 +2,8 @@
 
 The section is read in two parts so each answers in seconds and fits an agent's tool: the table
 (``api.measurement_workflow_table``: one row per workflow with the figures the page's table shows, paged), and
-one opened workflow (``workflow=<ref>``: its runs, versions, weekly trend and verdict). Only the opened
-workflow's history is priced and read run by run.
+one opened workflow (``workflow=<ref>``: its versions, weekly trend, figures and verdict, with its run history
+paged). Only the opened workflow's history is priced and read run by run.
 
 Every field is read from the module that owns the fact, so a correction to one rule lands here by itself:
 
@@ -67,6 +67,11 @@ from api.measurement_workflow_share import under_workflow
 
 router = APIRouter()
 
+#: Items of each paged part per page of an opened workflow when the reader names no ``limit``. A run, a weekly
+#: point, a version and an agent's figures are each about 350 to 500 bytes, and the first pages can carry all
+#: four: 12 of each is about 22 KB with the rest of the entry, leaving room inside an agent tool's 32 KB.
+DETAIL_PAGE = 12
+
 
 @router.get("/workflows")
 async def measurement_workflows(
@@ -77,12 +82,14 @@ async def measurement_workflows(
     coverage_only: bool = False,
     workflow: str | None = None,
     offset: int = Query(0, ge=0),
-    limit: int = Query(TABLE_PAGE, ge=1),
+    limit: int | None = Query(None, ge=1),
     user: dict = Depends(require_user),
 ) -> dict[str, Any]:
     """Return the Workflows section: coverage and the table, a page of ``limit`` rows from ``offset``
     (``next_offset`` reads the next page; null on the last). ``workflow=<ref>`` returns that one workflow's
-    entry instead, with its runs in the window, its history, versions and verdict, and no coverage.
+    entry instead, read over its whole history and paged: up to ``limit`` of its runs (each with ``in_window``),
+    weekly points, versions and agents' figures from ``offset``, with its own figures and verdict on every page,
+    and no coverage.
     ``coverage_only`` drops ``workflows`` and its history read, for a bounded agent read of coverage alone.
 
     The scope and the window are the page's own: ``validate_scope``'s composite scope and the grain's
@@ -96,8 +103,8 @@ async def measurement_workflows(
                                 workflow=workflow, offset=offset, limit=limit)
 
 
-async def workflows_read(project: str, agent: str, page_grain: Grain, user: dict, *, coverage_only=False,
-                         workflow: str | None = None, offset: int = 0, limit: int = TABLE_PAGE) -> dict[str, Any]:
+async def workflows_read(project: str, agent: str, page_grain: Grain, user: dict, *, coverage_only: bool = False,
+                         workflow: str | None = None, offset: int = 0, limit: int | None = None) -> dict[str, Any]:
     """The section for one resolved grain, on the bulk lane the priced chain needs."""
 
     def query() -> dict[str, Any]:
@@ -116,10 +123,13 @@ async def workflows_read(project: str, agent: str, page_grain: Grain, user: dict
 
 def workflow_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope,
                   grain: Grain, *, now: datetime | None = None, coverage_only: bool = False,
-                  workflow: str | None = None, offset: int = 0, limit: int = TABLE_PAGE) -> dict[str, Any]:
+                  workflow: str | None = None, offset: int = 0, limit: int | None = None) -> dict[str, Any]:
     """Coverage and a page of the table, or one workflow's entry, for one validated scope and grain;
-    coverage alone if asked."""
+    coverage alone if asked. With no ``limit``, a page is ``TABLE_PAGE`` rows or ``DETAIL_PAGE`` of each list."""
     from core.workflow_verdict_read import read_snapshot
+
+    if limit is None:
+        limit = DETAIL_PAGE if workflow else TABLE_PAGE
 
     window = grain.latest
     nodes, roots = scoped_runs(db, user_id, scope)
@@ -133,7 +143,7 @@ def workflow_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope,
     root_ids = frozenset(str(row["id"]) for row in roots)
     opened = frozenset(str(row["id"]) for row in roots if str(row["workflow_ref"]) == workflow)
     if not (opened if workflow else root_ids):
-        return ({**body, "workflows": []} if workflow
+        return ({**body, **_history_page([], frozenset(), offset, limit)} if workflow
                 else {**body, **_table(db, None, root_ids, frozenset(), grain, offset=offset, limit=limit)})
     # Every workflow the scope ran is read, even for one opened workflow: a run of another workflow nested in
     # one of its runs is its own run, so its corrections and its cost stay out of the opened run's figures.
@@ -148,7 +158,35 @@ def workflow_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope,
     windowed = replace(scoped, workflows=tuple(
         replace(history, runs=tuple(run for run in history.runs if run.run_id in in_window))
         for history in scoped.workflows))
-    return {**body, "workflows": _entries(db, windowed, one, grain, scoped)}
+    return {**body, **_history_page(_entries(db, windowed, one, grain, scoped), in_window, offset, limit)}
+
+
+def _history_page(entries: list[dict[str, Any]], in_window: frozenset[str], offset: int,
+                  limit: int) -> dict[str, Any]:
+    """The opened workflow's entry a page at a time, so a long history fits an agent's tool.
+
+    Everything is read over every run, as before; only the parts that grow with the workflow's history are
+    paged: its runs (``history``, in start order), its weekly trend points (``weekly``), its versions
+    (``versions``) and the figures of each agent that ran it in the window (``agent_measures``, by agent id),
+    each sliced at the same ``offset`` and ``limit`` in its own order, and each complete once ``next_offset``
+    is null. The figures, verdict, summary and steps do not grow with history, so every page carries them. Each run says whether it started in the window: the window's runs are those rows, so they
+    are not sent twice. ``total`` counts the runs.
+    """
+    if not entries:
+        return {"workflows": [], "total": 0, "offset": offset, "next_offset": None}
+    whole = entries[0]
+    entry = {key: value for key, value in whole.items() if key not in ("runs", *_PAGED)}
+    longest = max(len(whole[key]) for key in _PAGED)
+    for key in _PAGED[:-1]:
+        entry[key] = whole[key][offset:offset + limit]
+    entry["agent_measures"] = dict(sorted(whole["agent_measures"].items())[offset:offset + limit])
+    entry["history"] = [{**row, "in_window": row["run_id"] in in_window} for row in entry["history"]]
+    following = offset + limit if offset + limit < longest else None
+    return {"workflows": [entry], "total": len(whole["history"]), "offset": offset, "next_offset": following}
+
+
+#: The opened workflow's parts that grow with its history, paged together; the last is keyed by agent id.
+_PAGED = ("history", "weekly", "versions", "agent_measures")
 
 
 def _coverage(db: sqlite3.Connection, params: dict[str, Any], grain: Grain, window: Window,
