@@ -347,7 +347,19 @@ def test_startup_escalates_each_orphaned_review_once(review_env):
     escalated = stored(db, orphan["id"])
     assert escalated["node_id"] and escalated["fork_id"] is None
     assert escalated["state"] == "handed_back" and escalated["reason"] == "interrupted"
-    assert db.execute("SELECT COUNT(*) FROM plan_nodes").fetchone()[0] == 1
+    # Count the reviewer's nodes only. The escalation wakes the reviewer, and that turn's end
+    # may deliver the fork's earlier comment to the document owner as a feedback node in the
+    # owner's plan; whether it lands before this count is timing, not escalation.
+    reviewer_nodes = db.execute(
+        "SELECT COUNT(*) FROM plan_nodes n JOIN plans p ON p.id=n.plan_id "
+        "WHERE p.owner_kind='thread' AND p.owner_id='reviewer'"
+    ).fetchone()[0]
+    assert reviewer_nodes == 1
+    other_nodes = db.execute(
+        "SELECT COUNT(*) FROM plan_nodes n JOIN plans p ON p.id=n.plan_id "
+        "WHERE NOT (p.owner_kind='thread' AND p.owner_id IN ('reviewer','owner'))"
+    ).fetchone()[0]
+    assert other_nodes == 0
     assert {rid: stored(db, rid) for rid in before} == before
 
 
