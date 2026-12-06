@@ -243,8 +243,12 @@ def unread_comment_rows(
     within = f"IN ({','.join('?' * len(scope))})"
     # The thread's watermark joins first so the read test runs before the per-comment ones: most
     # comments are read, and SQLite tests a term at the first join that has all its tables.
+    # ``CROSS JOIN`` keeps ``item`` first and finds each root by its id. Left to choose, with no
+    # ANALYZE the planner starts from ``root`` for a short document list (a single document
+    # included) and then reads every comment of every listed document again for each root, which
+    # took tens of seconds for a file list of a few hundred commented documents.
     sql = f"""FROM doc_comments item
-           JOIN doc_comments root ON root.id=COALESCE(item.parent_id, item.id)
+           CROSS JOIN doc_comments root ON root.id=COALESCE(item.parent_id, item.id)
            LEFT JOIN doc_comment_thread_views thread_view
              ON thread_view.user_id=? AND thread_view.root_id=root.id
            LEFT JOIN (

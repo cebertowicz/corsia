@@ -53,6 +53,7 @@ class LiveEntry:
     policy: SharedLivePolicy | None = None
     lifetime: DocumentLifetime | None = None
     email_draft_id: str | None = None
+    damage: DamageSave | None = None
 
 
 class LiveDocuments:
@@ -255,7 +256,8 @@ class LiveDocuments:
             self.documents[artifact_id] = entry
             self._release_opening(state_path)
             # Every store object this document's work reads reports damage to one save owner.
-            live.store.observe_refusal = publisher.store.observe_refusal = DamageSave(entry).observe
+            entry.damage = DamageSave(entry)
+            live.store.observe_refusal = publisher.store.observe_refusal = entry.damage.observe
             publisher.notify()
             live_events.emit("live_opened", artifact_id=artifact_id, store_id=live.store.store_id)
             return entry
@@ -326,7 +328,11 @@ class LiveDocuments:
             await entry.lane.close()
             await self._compact(entry.live, force=True)
         finally:
-            # Compaction can itself classify damage and stop this owner.
+            # Compaction can itself classify damage and stop this owner. Its finding is
+            # queued from the store's thread, and an executor result can resume this
+            # coroutine before the loop runs that callback, so settle it here first.
+            if entry.damage is not None:
+                entry.damage.settle()
             if entry.publisher.closed:
                 await entry.publisher.close()
             self.documents.pop(artifact_id, None)
