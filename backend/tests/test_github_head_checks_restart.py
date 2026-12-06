@@ -35,6 +35,14 @@ class Sink:
 
 
 @pytest.fixture(autouse=True)
+def own_pending_lock(monkeypatch):
+    """Each test gets its own pending-heads lock. The module's lock lives for the whole process,
+    while each test has its own event loop: a task from an earlier test that ends with that lock
+    held, or bound to its loop, would otherwise fail this test with 'bound to a different event loop'."""
+    monkeypatch.setattr(pending, "_lock", asyncio.Lock())
+
+
+@pytest.fixture(autouse=True)
 def reads(monkeypatch):
     async def read(*_args):
         return GhResponse(200, {}, {"check_suites": [SUITE]}), None

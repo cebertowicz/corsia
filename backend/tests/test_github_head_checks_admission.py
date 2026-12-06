@@ -9,8 +9,15 @@ import pytest
 from events import ingress, router
 from events.connectors import github_admission as admission
 from events.connectors import github_head_checks as checks
+from events.connectors import github_head_pending as pending
 from events.connectors import github_webhook as webhook
 from infra import drain
+
+
+@pytest.fixture(autouse=True)
+def own_pending_lock(monkeypatch):
+    """Each test gets its own pending-heads lock (see test_github_head_checks_restart.py)."""
+    monkeypatch.setattr(pending, "_lock", asyncio.Lock())
 
 
 @pytest.mark.asyncio
