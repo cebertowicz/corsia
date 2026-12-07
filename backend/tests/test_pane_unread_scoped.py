@@ -36,6 +36,18 @@ def test_the_pane_query_reads_its_documents_through_their_index():
     assert "idx_doc_comments_artifact (artifact_id=?)" in plan, plan
 
 
+def test_every_scope_size_finds_each_root_by_its_id():
+    """A short list must not start from the roots and re-read every comment once per root."""
+    db = _db()
+    for size in (1, 2, 20, 120, _SCOPE_CHUNK - 1, _SCOPE_CHUNK):
+        sql, params = unread_comment_rows("owner", tuple(f"doc-{n}" for n in range(size)))
+        plan = [row[3] for row in db.execute(f"EXPLAIN QUERY PLAN SELECT DISTINCT root.artifact_id {sql}", params)]
+        assert plan.index(next(step for step in plan if step.startswith("SEARCH item "))) < plan.index(
+            next(step for step in plan if step.startswith("SEARCH root "))), (size, plan)
+        assert any(step.startswith("SEARCH root USING INDEX sqlite_autoindex_doc_comments_1 (id=?)")
+                   for step in plan), (size, plan)
+
+
 def test_a_full_chunk_binds_no_more_than_sqlites_oldest_default_limit():
     for chunk in (_SCOPE_CHUNK, _READ_CHUNK):
         sql, params = unread_comment_rows("owner", tuple(f"doc-{n}" for n in range(chunk)))

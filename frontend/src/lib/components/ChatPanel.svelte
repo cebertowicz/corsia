@@ -19,6 +19,7 @@
 	import { createTranscriptPagerPort } from '$lib/chatTranscriptPagerPort';
 	import { adoptThreadSnapshot, retainDisplayedRows } from '$lib/stores/displayedThreads';
 	import { beginThreadOpen, failThreadOpen, markFirstPageRendered, type ThreadOpenSource } from '$lib/openTimingRuntime';
+	import { trackFirstPage } from '$lib/chatFirstPage';
 	import MessageList from './MessageList.svelte';
 	import ChatMarginColumn from './ChatMarginColumn.svelte';
 	import { createChatCommentMargin } from './chatCommentMargin.svelte';
@@ -228,7 +229,15 @@
 		retainDisplayedRows(threadId);
 		failThreadOpen(threadId);
 	}
-	async function loadFirstPage(threadId: string, gen: number): Promise<void> {
+	/** The file list beside the chat waits for this read to settle (`chatFirstPage`). */
+	function loadFirstPage(threadId: string, gen: number): Promise<void> {
+		// Same check readFirstPage makes before it reads: a stale call must not stand in for the real read.
+		const reads = !!$token && isCurrentFirstPageRequest(threadId, gen);
+		const read = readFirstPage(threadId, gen);
+		if (reads) trackFirstPage(threadId, read);
+		return read;
+	}
+	async function readFirstPage(threadId: string, gen: number): Promise<void> {
 		const t = $token;
 		// A stale call's page is always discarded: it must not start, and so abort, the current read.
 		if (!t || !isCurrentFirstPageRequest(threadId, gen)) return;

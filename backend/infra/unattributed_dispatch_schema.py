@@ -8,6 +8,8 @@ agents running work calls with no plan task selected need a reminder, and
 whether that reminder moves the number. Delete the table, its writer in
 ``plans.tool_dispatches`` and this module once that decision is settled;
 reviewed at each Plans release.
+Delete its reader with it: ``api/measurement_no_task_calls.py`` (the route
+``GET /api/measurement/no-task-calls``), its tests and its CHANGELOG line.
 """
 
 from __future__ import annotations

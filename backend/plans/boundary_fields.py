@@ -7,6 +7,7 @@ from typing import Any
 import plans.bulk_fields as bulk_fields
 import plans.service as service
 from plans import later_fields
+from plans.intent_creation import MAX_INTENT_BYTES
 from plans.size_fields import require_task_size, validate_size
 
 #: Re-exported so this module's raise sites read against one taxonomy. The class
@@ -41,7 +42,14 @@ _CREATE = {
     "depends_on_node_id",
     "instructions_artifact_id",
     "later",
+    # What the agent said about how the work runs and what it hands over: kept on the
+    # node_created event only (``stated_fields``); the tool layer decides when they're required.
+    "no_workflow_reason",
+    "deliverable",
 }
+
+#: Creation fields kept only on the node_created event, with intent's byte bound.
+STATED_FIELDS = ("no_workflow_reason", "deliverable")
 
 #: Operations that end their executor's work on a task.
 CLOSING_OPERATIONS = frozenset({
@@ -277,6 +285,7 @@ def node_fields(
     skill, never read from caller params.
     """
     _user_step_description(params)
+    stated = stated_fields(params)
     kind = params.get("kind", "task")
     missing_size = kind == "task" and params.get("size") is None
     missing_intent = kind == "task" and intent_required and params.get("intent") is None
@@ -305,7 +314,23 @@ def node_fields(
         "later": later,
         **({"before_node_id": params["before_node_id"]}
            if include_before and "before_node_id" in params else {}),
+        **({"stated": stated} if stated else {}),
     }
+
+
+def stated_fields(params: dict[str, Any]) -> dict[str, str]:
+    """The creation fields kept only on the node_created event, each a non-blank string."""
+    stated: dict[str, str] = {}
+    for name in STATED_FIELDS:
+        if params.get(name) is None:
+            continue
+        value = params[name]
+        if not isinstance(value, str) or not value.strip():
+            raise PlanInputError(f"{name} must be non-blank text")
+        if len(value.strip().encode()) > MAX_INTENT_BYTES:
+            raise PlanInputError(f"{name} exceeds the {MAX_INTENT_BYTES}-byte limit")
+        stated[name] = value.strip()
+    return stated
 
 
 def edit_fields(params: dict[str, Any]) -> dict[str, Any]:

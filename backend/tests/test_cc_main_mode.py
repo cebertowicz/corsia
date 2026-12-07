@@ -1107,26 +1107,56 @@ class TestLoudFailure:
         assert self._turn_status(main_db, turn_id) == "error"
         assert launches == [1]
 
+    @pytest.mark.parametrize("startup_delay", [False, True], ids=["normal", "delayed-start"])
     @pytest.mark.asyncio
     async def test_a_refused_resume_that_closes_stdin_before_the_drain_still_rebuilds(
-        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch
+        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch, startup_delay
     ):
         """Claude exits on the refusal before the frame's drain: the verdict decides."""
         import subagents.cc_runtime as rt
         from subagents import cc_write_confirmation
+        from subagents.cc_stream import CCStreamSession
 
-        _, cc_sid = _seed_native_resume(main_db, tmp_path, monkeypatch)
+        launches, cc_sid = _seed_native_resume(main_db, tmp_path, monkeypatch)
+        hold_path = tmp_path / "fake_claude_reject_resume_once.hold"
+        hold_path.touch()
+        start = CCStreamSession.start
+        first_session = None
+
+        async def capture_start(session):
+            nonlocal first_session
+            if first_session is None:
+                assert launches == [1] and session.resume_session_id is not None
+                first_session = session
+            await start(session)
+            if startup_delay and session is first_session:
+                await asyncio.sleep(0.25)
+
+        monkeypatch.setattr(CCStreamSession, "start", capture_start)
+        original_feed = CCStreamSession.feed
         original = cc_write_confirmation.confirm_frame_drain
+        first_writer = None
         drains: list[str] = []
+
+        async def capture_first_writer(session, *args, **kwargs):
+            nonlocal first_writer
+            if first_writer is None:
+                assert session is first_session
+                assert session._proc is not None
+                first_writer = session._proc.stdin
+            return await original_feed(session, *args, **kwargs)
 
         async def drain_after_claude_closed_stdin(writer, on_accepted):
             if not drains:
-                # The refused process never reads stdin; wait until its pipe is gone.
-                with contextlib.suppress(Exception):
-                    await writer.wait_closed()
+                # Release the rejecting process only after this exact writer is in the drain.
+                assert writer is first_writer
+                hold_path.unlink(missing_ok=True)
+                with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                    await asyncio.wait_for(writer.wait_closed(), RESUME_HOLD_SECONDS)
             drains.append("drain")
             return await original(writer, on_accepted)
 
+        monkeypatch.setattr(CCStreamSession, "feed", capture_first_writer)
         monkeypatch.setattr(
             cc_write_confirmation, "confirm_frame_drain", drain_after_claude_closed_stdin,
         )
@@ -1643,11 +1673,20 @@ class TestLoudFailure:
         if live is not None and live.session is not None:
             await live.session.terminate()
 
+    @pytest.mark.parametrize(
+        "exit_before_activation", [False, True], ids=["exit-after-admission", "exit-in-bind-window"],
+    )
     @pytest.mark.asyncio
     async def test_ready_but_toolless_corsia_bridge_never_runs_the_turn(
-        self, main_db, fake_claude_toolless_bridge, tmp_path, monkeypatch
+        self, main_db, fake_claude_toolless_bridge, tmp_path, monkeypatch,
+        exit_before_activation,
     ):
-        """#1137: a ready CORSIA server with zero CORSIA tools is refused, never run toolless."""
+        """#1137: a ready CORSIA server with zero CORSIA tools is refused, never run toolless.
+
+        exit-in-bind-window: Claude exits after the Turn is bound but before it
+        is active, so the exit observer defers to the feed holding the fence;
+        the feed must still retire the dead handle before it releases.
+        """
         import subagents.cc_accept as cc_accept
         import subagents.cc_runtime as rt
         import subagents.cc_startup_process as startup
@@ -1655,6 +1694,15 @@ class TestLoudFailure:
         exited = asyncio.Event()
         original_exit = startup._handle_process_exit
         original_frame = cc_accept._feed_frame
+        original_bind = cc_accept.bind_preadmitted_turn
+
+        async def bind_then_wait_for_exit(*args, **kwargs):
+            await original_bind(*args, **kwargs)
+            # Hang ceiling, as below: the exit follows init within milliseconds.
+            await asyncio.wait_for(exited.wait(), 15)
+
+        if exit_before_activation:
+            monkeypatch.setattr(cc_accept, "bind_preadmitted_turn", bind_then_wait_for_exit)
 
         async def mark_exit(*args, **kwargs):
             try:
@@ -1681,8 +1729,13 @@ class TestLoudFailure:
         except RuntimeError as exc:
             assert "tool bridge is unavailable" in str(exc)
         assert await _wait(lambda: any(
-            (m.get("message", {}).get("metadata") or {}).get("type") == "cc_error"
-            and "tool bridge is unavailable" in m.get("message", {}).get("content", "")
+            (
+                (m.get("message", {}).get("metadata") or {}).get("type") == "cc_error"
+                and "tool bridge is unavailable" in m.get("message", {}).get("content", "")
+            ) or (
+                (m.get("message", {}).get("metadata") or {}).get("type") == "tool_bridge_unavailable"
+                and "did not report CORSIA tool bridge tools" in m.get("message", {}).get("content", "")
+            )
             for _, m in casts
         )), "the refused Turn must end visibly with its cause"
         assert not any(

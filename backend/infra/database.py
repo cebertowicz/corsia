@@ -18,7 +18,7 @@ from infra.db_wal_checkpoint import WalCheckpoint, checkpoint_after_write
 from infra.config import DB_PATH
 from infra.db_connection import (
     _NoOpClose, PooledConnection, ThreadConnectionLifetime, apply_thread_lane, checkpoint_and_close,
-    refuse_lane_write, register_message_sql_functions,
+    refuse_lane_write, register_message_sql_functions, report_unfinished_statements,
 )
 
 log = logging.getLogger(__name__)
@@ -80,8 +80,8 @@ def is_lock_refusal(error: BaseException) -> bool:
 
 
 def _log_database_lock(scope: str, error: BaseException) -> None:
-    """Report lock contention, and only lock contention, with its holders."""
-    if is_lock_refusal(error):
+    """Distinguish unfinished statements from lock contention in diagnostics."""
+    if not report_unfinished_statements(scope, error) and is_lock_refusal(error):
         log.error("SQLite database is locked: refused_scope=%s holders=%s errorcode=%s errorname=%s",
                   scope, write_admission.holders_summary(),
                   getattr(error, "sqlite_errorcode", None), getattr(error, "sqlite_errorname", None))

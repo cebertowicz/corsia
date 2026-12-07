@@ -295,7 +295,7 @@ async def handle_process_exit(
     if not needs_terminal:
         # The callback entered while the handle looked idle. Revalidate after
         # quiescence, and never retire through an active transition fence: its
-        # acceptance/Stop owner must finish or replace the bound handle.
+        # owner finishes or replaces the handle (cc_fence_exit for the feed).
         async with live.event_lock:
             transition_lock = _LIVE.existing_lock(child_thread_id)
             if (
@@ -303,12 +303,10 @@ async def handle_process_exit(
                 or live.corsia_turn != identity
                 or live.turn_active
                 or live.pending_process_exit is not None
-                or (
-                    identity is not None
-                    and transition_lock is not None
-                    and transition_lock.locked()
-                )
             ):
+                return False
+            if identity is not None and transition_lock is not None and transition_lock.locked():
+                live.exit_deferred_session = live.session
                 return False
             return await _retire_idle_exit(
                 child_thread_id, live, broadcast, db,

@@ -102,6 +102,9 @@ class _Live(LiveBase):
     # missing tool results and terminal transition are durably committed.
     pending_process_exit: PendingProcessExit | None = None
     process_exit_resolved: bool = False
+    # The exited session whose idle exit observer deferred to a held transition
+    # fence; only the fence holder may then retire it (cc_fence_exit).
+    exit_deferred_session: object | None = field(default=None, repr=False)
     synthetic_resume: bool = False
     tool_registry: object | None = None
     #: Stream content-block index -> the provider call whose input it is streaming, held
