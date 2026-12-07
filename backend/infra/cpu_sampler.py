@@ -115,19 +115,6 @@ def _callable_name(fn: Callable) -> str:
     return f"{target.__module__}.{target.__qualname__}"
 
 
-def run_profiled_db_job(sampler, worker, fn, scope, lane: str):
-    """Run ``worker(fn, scope)`` and add the thread CPU it used to ``lane``'s total for ``fn``.
-
-    The name is resolved before the job runs, so only the counter update follows it.
-    """
-    name = _callable_name(fn)
-    started = time.thread_time_ns()
-    try:
-        return worker(fn, scope)
-    finally:
-        sampler.record_job_cpu(lane, name, time.thread_time_ns() - started)
-
-
 class CpuSampler:
     """Attribute process native-thread CPU deltas to Python stack snapshots."""
 

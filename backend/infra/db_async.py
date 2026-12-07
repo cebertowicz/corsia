@@ -44,12 +44,21 @@ _pool_closing = False
 
 @dataclass
 class _TimedResult:
+    """One DB job's wall window, the rows it read and the CPU its thread spent.
+
+    ``cpu_ns`` is thread CPU, so a job that spent its window waiting on a lock or
+    the disk reports almost none of it: the two together tell a slow read from a
+    slow wait.
+    """
+
     value: object
     started_at: float
     finished_at: float
+    rows: int = 0
+    cpu_ns: int = 0
 
 
-def _run_db_job(fn, scope: str):
+def _run_db_job(fn, scope: str, rows: list[int] | None = None):
     from infra.database import db_job_boundary
     from infra.db_connection import job_cursors
 
@@ -59,7 +68,7 @@ def _run_db_job(fn, scope: str):
             _admission.wait()
         _active_jobs += 1
     try:
-        with db_job_boundary(scope), job_cursors(scope):
+        with db_job_boundary(scope), job_cursors(scope, rows):
             return fn()
     finally:
         with _admission:
@@ -72,16 +81,28 @@ def _run_timed_db_job(fn, scope: str, pool: str) -> _TimedResult:
 
     ``pool`` names the executor the job was sent to, for the CPU sampler's per-pool totals.
     """
+    rows = [0]
     started_at = time.perf_counter()
+    cpu_started = time.thread_time_ns()
+    sampler = cpu_sampler._sampler
     try:
-        if (sampler := cpu_sampler._sampler) is not None:
-            value = cpu_sampler.run_profiled_db_job(sampler, _run_db_job, fn, scope, pool)
-        else:
-            value = _run_db_job(fn, scope)
+        value = _run_db_job(fn, scope, rows)
     except BaseException as error:
-        error._corsia_db_timing = (started_at, time.perf_counter())
+        # One measurement serves both readers: the job's own figure and the
+        # sampler's per-pool total. The rows and CPU the job reached are still what
+        # its window did, and this is the only place they can be read: the counter
+        # goes out of scope with the job.
+        cpu_ns = time.thread_time_ns() - cpu_started
+        if sampler is not None:
+            sampler.record_job_cpu(pool, cpu_sampler._callable_name(fn), cpu_ns)
+        error._corsia_db_timing = (  # type: ignore[attr-defined]  # the carrier _run_shielded reads back
+            started_at, time.perf_counter(), rows[0], cpu_ns,
+        )
         raise
-    return _TimedResult(value, started_at, time.perf_counter())
+    cpu_ns = time.thread_time_ns() - cpu_started
+    if sampler is not None:
+        sampler.record_job_cpu(pool, cpu_sampler._callable_name(fn), cpu_ns)
+    return _TimedResult(value, started_at, time.perf_counter(), rows[0], cpu_ns)
 
 
 async def run_in_db(fn, *args, **kwargs):
@@ -196,13 +217,15 @@ async def _run_shielded(executor, lane, fn, /, *args, **kwargs):
             timed.started_at - submitted_at,
             timed.finished_at - timed.started_at,
             lane,
+            timed.rows,
+            timed.cpu_ns,
         )
         return timed.value
     except BaseException as error:
         if timing := getattr(error, "_corsia_db_timing", None):
             from infra.request_timing import add_db_timing
 
-            add_db_timing(timing[0] - submitted_at, timing[1] - timing[0], lane)
+            add_db_timing(timing[0] - submitted_at, timing[1] - timing[0], lane, timing[2], timing[3])
         if not isinstance(error, asyncio.CancelledError):
             raise
         cancelled = error

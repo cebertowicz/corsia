@@ -61,11 +61,21 @@ async def test_renamed_thread_keeps_its_lane(monkeypatch, lane):
 
 @pytest.mark.asyncio
 async def test_sampler_off_does_not_measure(monkeypatch):
+    """A job runs with no sampler involved at all while no sampler is running.
+
+    The timing path reads the sampler once before the job and records only when one
+    is installed, so a disabled sampler costs the job nothing: no name resolution,
+    no recording, no second clock pair.
+    """
     monkeypatch.setattr(cpu_sampler, "_sampler", None)
-    def unexpected(*args):
-        pytest.fail("disabled sampler ran a measurement")
-    monkeypatch.setattr(cpu_sampler, "run_profiled_db_job", unexpected)
+    recorded: list[tuple] = []
+
+    def record(self, lane, name, cpu_ns):
+        recorded.append((lane, name, cpu_ns))
+
+    monkeypatch.setattr(cpu_sampler.CpuSampler, "record_job_cpu", record)
     await db_async.run_in_db(lambda: None)
+    assert recorded == []
 
 
 @pytest.mark.asyncio
@@ -101,7 +111,8 @@ async def test_job_failure_unchanged_and_timing_preserved(monkeypatch):
     with pytest.raises(ValueError) as caught:
         await db_async.run_in_db(fail)
     assert caught.value is failure
-    assert len(failure._corsia_db_timing) == 2
+    started_at, finished_at, rows, cpu_ns = failure._corsia_db_timing
+    assert finished_at > started_at and rows == 0 and cpu_ns >= 0
     assert sum(item[0] for item in sampler._job_cpu.values()) == 1
 
 

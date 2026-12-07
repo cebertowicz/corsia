@@ -7,6 +7,7 @@ import struct
 
 import pytest
 
+from infra.db_row_count import row_counter
 from infra.packed_rows import fetch_all
 
 
@@ -39,6 +40,17 @@ def _same(db, sql, params=()):
         assert [row.keys() for row in actual] == [row.keys() for row in expected]
         assert [dict(row) for row in actual] == [dict(row) for row in expected]
     return actual
+
+
+def test_a_packed_read_reports_the_rows_the_caller_got(db):
+    """The read steps one JSON blob, so it has to say how many rows it decoded."""
+    with row_counter() as rows:
+        assert len(fetch_all(db, "SELECT * FROM t ORDER BY id")) == 4
+    assert rows[0] == 4
+
+    with row_counter() as rows:
+        assert fetch_all(db, "SELECT * FROM t WHERE name = 'nobody'") == []
+    assert rows[0] == 0
 
 
 def test_rows_values_and_order_match_fetchall(db):
