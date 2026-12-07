@@ -75,31 +75,32 @@ _VISIBLE_SQL = (
     "SELECT id, seq FROM anchors WHERE vis = 1 ORDER BY seq DESC LIMIT :budget"
 )
 
-# Every hidden run among the first `:cap` anchors, aggregated in SQLite. A run closes
+# Every hidden run among the newest `:newest_n` anchors, aggregated in SQLite. A run closes
 # at each visible anchor (`seg` counts the visible anchors above a row) and wherever
 # two consecutive rows with a known Turn disagree on whether it is live; a row with no
-# Turn stays with the run above it. `turn_ids` lists a run's Turns oldest-first, a
-# repeat of the Turn just above collapsed. `kinds` is the distinct `row_kind` of a
-# run's rows. `browser_chip` is the newest chip a run's Steps carry, stored when the open
-# settled (`core.tool_result_delivery`); a zero-padded seq prefix makes MAX pick the newest
-# without another sort. One `meta` row reports how many anchors the
-# CTE held (`count`, up to `:newest_n`) and the oldest one within the cap (`first_id`).
+# Turn stays with the run above it. `prev_known` carries that nearest known row above a
+# row in its parity, and `seq * 2 + live` serves as its key because the anchors are read
+# in seq order: the row nearest above is the frame's smallest seq. `turn_ids` lists a
+# run's Turns oldest-first, a repeat of the Turn just above collapsed. `kinds` is the
+# distinct `row_kind` of a run's rows. A run's oldest row, its newest row, and the
+# newest chip its Steps carry (`core.tool_result_delivery`) all come from MIN/MAX over a
+# zero-padded seq prefix, which picks them without a pass that orders a run's rows.
+# One `meta` row reports where the walk stopped (`first_seq`, the oldest seq read, and
+# `last_seq` the newest), how many anchors the CTE held (`count`, at most `:newest_n`) and
+# the oldest one's id (`first_id`).
 _RUNS_SQL = f"""
 WITH {_anchors_cte(_RUN_COLUMNS)},
-scanned AS (
-    SELECT *, ROW_NUMBER() OVER (ORDER BY seq DESC) AS rn FROM anchors
-),
 bounded AS (
-    SELECT id, seq, vis, weight, row_kind, turn_id, chip, rn, retry_for, error_turn,
+    SELECT id, seq, vis, weight, row_kind, turn_id, chip, retry_for, error_turn,
         COALESCE(SUM(vis) OVER (ORDER BY seq DESC
             ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS seg,
         CASE WHEN turn_id IS NOT NULL
             THEN turn_id IN (SELECT id FROM active_turns WHERE thread_id = :thread
                 AND status IN ({_LIVE_STATUS_LIST})) END AS live
-    FROM scanned WHERE rn <= :cap
+    FROM anchors
 ),
 hidden AS (
-    SELECT *, MAX(CASE WHEN live IS NOT NULL THEN rn * 2 + live END) OVER (
+    SELECT *, MIN(CASE WHEN live IS NOT NULL THEN seq * 2 + live END) OVER (
         PARTITION BY seg ORDER BY seq DESC
         ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prev_known
     FROM bounded WHERE vis = 0
@@ -109,14 +110,6 @@ split AS (
         AND prev_known % 2 != live THEN 1 ELSE 0 END) OVER (
         PARTITION BY seg ORDER BY seq DESC ROWS UNBOUNDED PRECEDING) AS run_no
     FROM hidden
-),
-ends AS (
-    SELECT *,
-        FIRST_VALUE(id) OVER ends_window AS newest_id,
-        LAST_VALUE(id) OVER ends_window AS oldest_id
-    FROM split
-    WINDOW ends_window AS (PARTITION BY seg, run_no ORDER BY seq DESC
-        ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
 ),
 turns AS (
     SELECT seg, run_no, seq, turn_id, LAG(turn_id) OVER (
@@ -128,19 +121,20 @@ run_turns AS (
     FROM turns WHERE newer_turn IS NULL OR newer_turn != turn_id
     GROUP BY seg, run_no
 )
-SELECT 'run' AS kind, MIN(ends.seq) AS first_seq, MAX(ends.seq) AS last_seq,
-    SUM(CASE WHEN ends.retry_for IS NOT NULL AND EXISTS (
-        SELECT 1 FROM bounded AS notice WHERE notice.error_turn=ends.retry_for
-    ) THEN 0 ELSE 1 END) AS count, SUM(ends.weight) AS weight,
-    MAX(ends.oldest_id) AS first_id, MAX(ends.newest_id) AS last_id,
+SELECT 'run' AS kind, MIN(split.seq) AS first_seq, MAX(split.seq) AS last_seq,
+    SUM(CASE WHEN split.retry_for IS NOT NULL AND EXISTS (
+        SELECT 1 FROM bounded AS notice WHERE notice.error_turn=split.retry_for
+    ) THEN 0 ELSE 1 END) AS count, SUM(split.weight) AS weight,
+    substr(MIN(printf('%020d', split.seq) || split.id), 21) AS first_id,
+    substr(MAX(printf('%020d', split.seq) || split.id), 21) AS last_id,
     COALESCE(MAX(run_turns.turn_ids), '[]') AS turn_ids,
-    json_group_array(DISTINCT ends.row_kind) AS kinds,
-    substr(MAX(printf('%020d', ends.seq) || ends.chip), 21) AS browser_chip
-FROM ends LEFT JOIN run_turns USING (seg, run_no)
-GROUP BY ends.seg, ends.run_no
+    json_group_array(DISTINCT split.row_kind) AS kinds,
+    substr(MAX(printf('%020d', split.seq) || split.chip), 21) AS browser_chip
+FROM split LEFT JOIN run_turns USING (seg, run_no)
+GROUP BY split.seg, split.run_no
 UNION ALL
-SELECT 'meta', NULL, NULL, (SELECT COUNT(*) FROM anchors), 0,
-    (SELECT id FROM scanned WHERE rn = MIN((SELECT COUNT(*) FROM anchors), :cap)),
+SELECT 'meta', (SELECT MIN(seq) FROM anchors), (SELECT MAX(seq) FROM anchors),
+    (SELECT COUNT(*) FROM anchors), 0, (SELECT id FROM anchors ORDER BY seq LIMIT 1),
     NULL, NULL, '[]', NULL
 ORDER BY first_seq
 """
@@ -172,20 +166,23 @@ def _walk(
 
     Two statements, both aggregating in SQLite: the first finds the visible anchors
     (and so where the walk stops), the second reduces the hidden rows in that range
-    to run stubs. Only visible anchors and stubs cross into Python.
+    to run stubs. Both read the same `cap` anchors, so the second never re-reads a
+    row the first passed over. Only visible anchors and stubs cross into Python.
     """
-    args = {"thread": thread_id, "after": cursor_seq, "floor": None, "cap": cap}
+    args = {"thread": thread_id, "after": cursor_seq, "floor": None}
     visible = db.execute(_VISIBLE_SQL, {**args, "newest_n": cap, "budget": budget}).fetchall()
     walk = _Walk(visible_ids=[row["id"] for row in reversed(visible)])
     floor = visible[-1]["seq"] if len(visible) >= budget else None
-    rows = db.execute(_RUNS_SQL, {**args, "floor": floor, "newest_n": cap + 1}).fetchall()
+    rows = db.execute(_RUNS_SQL, {**args, "floor": floor, "newest_n": cap}).fetchall()
     meta = next(row for row in rows if row["kind"] == "meta")
     walk.oldest_id = meta["first_id"]
-    walk.scanned = min(meta["count"], cap)
-    if floor is None:
-        walk.has_more = meta["count"] > cap
-    else:
-        walk.has_more = db.execute(_OLDER_EXISTS_SQL, (thread_id, floor)).fetchone() is not None
+    walk.scanned = meta["count"]
+    # Did the walk stop early? The answer is the same question however it stopped: the
+    # cap cut the read at its last anchor, or the budget filled at `floor`, which is
+    # then the oldest seq the second statement read. Ask for one anchor the walk's own
+    # filters accept, older than where it stopped.
+    walk.has_more = db.execute(
+        _OLDER_EXISTS_SQL, (thread_id, meta["first_seq"])).fetchone() is not None
     runs = [row for row in rows if row["kind"] == "run"]
     for row in runs:
         walk.runs.append({
