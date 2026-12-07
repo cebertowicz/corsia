@@ -1,10 +1,10 @@
-"""The Focus walk reads each anchor once and still returns the same page.
+"""The Focus walk's shape: where it stops, and what it says lies beyond that stop.
 
-`_OLD_RUNS_SQL` and `_old_walk` are the walk this replaced, kept here and nowhere
-else, so the shorter read is proved row for row in CI instead of in a benchmark
-transcript: each fixture is walked both ways and the whole `_Walk` must agree.
-Every fixture also asserts the shape it exists to cover, so the comparison cannot
-pass on a page that came back empty.
+Each fixture asserts the page it exists to produce, with the numbers written out, and
+every cap-bound page is checked against the question `has_more` answers -- an anchor the
+walk's own filters accept, older than the oldest row it read, asked of the database here
+rather than taken from the walk. The comparison against the walk this replaced ran once
+against `origin/dev` before it was deleted; its result is in the pull request.
 """
 
 from __future__ import annotations
@@ -18,117 +18,13 @@ from infra.chat_comment_schema import CHAT_VISIBLE_CONTENT_SQL
 from infra.message_update_schema import MESSAGE_UPDATE_SCHEMA_SQL
 from api.thread_focus_page import (
     FOCUS_SCAN_CAP,
-    _LIVE_STATUS_LIST,
-    _RUN_COLUMNS,
-    _VISIBLE_SQL,
     _OLDER_EXISTS_SQL,
-    _Walk,
-    _anchors_cte,
+    _VISIBLE_SQL,
     _walk as walk_page,
 )
 
 _SID = "sess-walk-identical"
 _CALLS = json.dumps([{"id": "c", "function": {"name": "Read", "arguments": "{}"}}])
-
-# The two-statement walk: anchors numbered by a ROW_NUMBER window, one probe row
-# beyond the cap to answer `has_more`, and a run's ends found by FIRST_VALUE and
-# LAST_VALUE over each run's rows.
-_OLD_RUNS_SQL = f"""
-WITH {_anchors_cte(_RUN_COLUMNS)},
-scanned AS (
-    SELECT *, ROW_NUMBER() OVER (ORDER BY seq DESC) AS rn FROM anchors
-),
-bounded AS (
-    SELECT id, seq, vis, weight, row_kind, turn_id, chip, rn, retry_for, error_turn,
-        COALESCE(SUM(vis) OVER (ORDER BY seq DESC
-            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS seg,
-        CASE WHEN turn_id IS NOT NULL
-            THEN turn_id IN (SELECT id FROM active_turns WHERE thread_id = :thread
-                AND status IN ({_LIVE_STATUS_LIST})) END AS live
-    FROM scanned WHERE rn <= :cap
-),
-hidden AS (
-    SELECT *, MAX(CASE WHEN live IS NOT NULL THEN rn * 2 + live END) OVER (
-        PARTITION BY seg ORDER BY seq DESC
-        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prev_known
-    FROM bounded WHERE vis = 0
-),
-split AS (
-    SELECT *, SUM(CASE WHEN live IS NOT NULL AND prev_known IS NOT NULL
-        AND prev_known % 2 != live THEN 1 ELSE 0 END) OVER (
-        PARTITION BY seg ORDER BY seq DESC ROWS UNBOUNDED PRECEDING) AS run_no
-    FROM hidden
-),
-ends AS (
-    SELECT *,
-        FIRST_VALUE(id) OVER ends_window AS newest_id,
-        LAST_VALUE(id) OVER ends_window AS oldest_id
-    FROM split
-    WINDOW ends_window AS (PARTITION BY seg, run_no ORDER BY seq DESC
-        ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
-),
-turns AS (
-    SELECT seg, run_no, seq, turn_id, LAG(turn_id) OVER (
-        PARTITION BY seg, run_no ORDER BY seq DESC) AS newer_turn
-    FROM split WHERE turn_id IS NOT NULL
-),
-run_turns AS (
-    SELECT seg, run_no, json_group_array(turn_id ORDER BY seq ASC) AS turn_ids
-    FROM turns WHERE newer_turn IS NULL OR newer_turn != turn_id
-    GROUP BY seg, run_no
-)
-SELECT 'run' AS kind, MIN(ends.seq) AS first_seq, MAX(ends.seq) AS last_seq,
-    SUM(CASE WHEN ends.retry_for IS NOT NULL AND EXISTS (
-        SELECT 1 FROM bounded AS notice WHERE notice.error_turn=ends.retry_for
-    ) THEN 0 ELSE 1 END) AS count, SUM(ends.weight) AS weight,
-    MAX(ends.oldest_id) AS first_id, MAX(ends.newest_id) AS last_id,
-    COALESCE(MAX(run_turns.turn_ids), '[]') AS turn_ids,
-    json_group_array(DISTINCT ends.row_kind) AS kinds,
-    substr(MAX(printf('%020d', ends.seq) || ends.chip), 21) AS browser_chip
-FROM ends LEFT JOIN run_turns USING (seg, run_no)
-GROUP BY ends.seg, ends.run_no
-UNION ALL
-SELECT 'meta', NULL, NULL, (SELECT COUNT(*) FROM anchors), 0,
-    (SELECT id FROM scanned WHERE rn = MIN((SELECT COUNT(*) FROM anchors), :cap)),
-    NULL, NULL, '[]', NULL
-ORDER BY first_seq
-"""
-
-
-def _old_walk(db, thread_id: str, cursor_seq: int | None, budget: int, cap: int) -> _Walk:
-    """The previous `_walk`, byte for byte, to compare the current one against."""
-    args = {"thread": thread_id, "after": cursor_seq, "floor": None, "cap": cap}
-    visible = db.execute(_VISIBLE_SQL, {**args, "newest_n": cap, "budget": budget}).fetchall()
-    walk = _Walk(visible_ids=[row["id"] for row in reversed(visible)])
-    floor = visible[-1]["seq"] if len(visible) >= budget else None
-    rows = db.execute(_OLD_RUNS_SQL, {**args, "floor": floor, "newest_n": cap + 1}).fetchall()
-    meta = next(row for row in rows if row["kind"] == "meta")
-    walk.oldest_id = meta["first_id"]
-    walk.scanned = min(meta["count"], cap)
-    if floor is None:
-        walk.has_more = meta["count"] > cap
-    else:
-        walk.has_more = db.execute(_OLDER_EXISTS_SQL, (thread_id, floor)).fetchone() is not None
-    for row in rows:
-        if row["kind"] != "run":
-            continue
-        walk.runs.append({
-            "kind": "run",
-            "first_id": row["first_id"],
-            "last_id": row["last_id"],
-            "first_seq": row["first_seq"],
-            "last_seq": row["last_seq"],
-            "count": row["count"],
-            "turn_ids": json.loads(row["turn_ids"]),
-            "weight": int(row["weight"] or 0),
-            "kinds": sorted(json.loads(row["kinds"])),
-            "continues_older": False,
-        })
-        if row["browser_chip"]:
-            walk.runs[-1]["browser_chip"] = json.loads(row["browser_chip"])
-    if walk.runs and walk.runs[0]["first_id"] == walk.oldest_id:
-        walk.runs[0]["continues_older"] = walk.has_more
-    return walk
 
 
 def _db() -> sqlite3.Connection:
@@ -154,7 +50,7 @@ def _db() -> sqlite3.Connection:
 
 class _Thread:
     """Appends anchors in order. `kind`: `u` human, `s` said-to-you, `w` Step,
-    `t` tool result, `c` context event."""
+    `t` tool result, `c` context event, `n` notice."""
 
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
@@ -192,6 +88,18 @@ class _Thread:
     def live(self, turn_id: str, status: str = "running") -> None:
         self.conn.execute("INSERT INTO active_turns (id,thread_id,status) VALUES (?,?,?)",
                           (turn_id, _SID, status))
+
+
+def _rejected_tail(t: _Thread, rows: int) -> None:
+    """Rows the walk's anchor filters reject: a Step's result row, a context seed that is
+    never drawn, a provider result. None of them can stop the walk's probe."""
+    for i in range(rows):
+        if i % 3 == 0:
+            t.add("t")
+        elif i % 3 == 1:
+            t.add("n", meta={"type": "seed"})
+        else:
+            t.add("n", meta={"type": "result", "is_error": False})
 
 
 def _sparse() -> sqlite3.Connection:
@@ -266,6 +174,40 @@ def _browser_chip() -> sqlite3.Connection:
     return t.conn
 
 
+def _older_history(*, under: int, turns: int, below: bool = False) -> sqlite3.Connection:
+    """A thread whose oldest rows are ones the walk's filters reject.
+
+    `under` rejected rows lie under everything, and `below` puts a single Step down there
+    with them. Above sit `turns` visible inputs with Steps between, few enough that the
+    walk's budget never fills: the scan cap, or the end of the thread, ends the read.
+    """
+    t = _Thread(_db())
+    if below:
+        t.add("w", "t-oldest")
+    _rejected_tail(t, under)
+    for turn in range(1, turns + 1):
+        t.add("u", f"t{turn}")
+        for _ in range(6):
+            t.add("w", f"t{turn}")
+    return t.conn
+
+
+def _oldest_anchor(conn: sqlite3.Connection, older_than: int | None = None) -> str:
+    bound = "" if older_than is None else "AND seq < ?"
+    args = () if older_than is None else (older_than,)
+    row = conn.execute(
+        "SELECT id FROM messages WHERE thread_id = ? AND seq IS NOT NULL " + _anchor_filters()
+        + bound + " ORDER BY seq LIMIT 1", (_SID, *args)).fetchone()
+    return row["id"] if row else ""
+
+
+def _anchor_filters() -> str:
+    from api.thread_paging import _DISPLAY_ANCHOR_FILTER
+    from infra.focus_rows import NEVER_DRAWN_FILTER
+
+    return _DISPLAY_ANCHOR_FILTER + NEVER_DRAWN_FILTER
+
+
 FIXTURES = {
     "sparse": _sparse,
     "dense": _dense,
@@ -273,6 +215,8 @@ FIXTURES = {
     "no_live_turn": _no_live_turn,
     "retry_notice": _retry_notice,
     "browser_chip": _browser_chip,
+    "older_history": lambda: _older_history(under=30, turns=3),
+    "older_history_one_below": lambda: _older_history(under=30, turns=3, below=True),
 }
 
 # `cap` below the thread's anchors exercises the cap branch; above it the budget.
@@ -282,12 +226,22 @@ _PAGE_SIZES = [(1, 4), (2, 6), (2, 8), (3, 8), (50, 8), (2, FOCUS_SCAN_CAP),
 
 @pytest.mark.parametrize("name", sorted(FIXTURES))
 @pytest.mark.parametrize("budget,cap", _PAGE_SIZES)
-def test_the_shorter_walk_returns_the_same_page(name, budget, cap):
+def test_the_walk_reports_what_lies_beyond_where_it_stopped(name, budget, cap):
     conn = FIXTURES[name]()
     for cursor in (None, 12, 7, 1):
-        mine = walk_page(conn, _SID, cursor, budget, cap)
-        theirs = _old_walk(conn, _SID, cursor, budget, cap)
-        assert mine == theirs, (name, budget, cap, cursor)
+        walk = walk_page(conn, _SID, cursor, budget, cap)
+        assert walk.scanned <= cap, (name, budget, cap, cursor)
+        assert len(walk.visible_ids) <= budget, (name, budget, cap, cursor)
+        if not walk.visible_ids and walk.scanned == 0:
+            assert walk.oldest_id is None and not walk.runs and not walk.has_more
+            continue
+        stop = conn.execute("SELECT seq FROM messages WHERE id = ?",
+                            (walk.oldest_id,)).fetchone()[0]
+        beyond = conn.execute(_OLDER_EXISTS_SQL, (_SID, stop)).fetchone() is not None
+        if len(walk.visible_ids) < budget:  # the cap ended the read, so `stop` is its floor
+            assert walk.has_more == beyond, (name, budget, cap, cursor)
+            if not walk.has_more:
+                assert walk.oldest_id == _oldest_anchor(conn, cursor), (name, budget, cap, cursor)
 
 
 def test_the_fixtures_cover_what_they_are_named_for():
@@ -321,18 +275,57 @@ def test_the_fixtures_cover_what_they_are_named_for():
     assert "context_update" in chip.runs[0]["kinds"]
 
 
-def test_a_cursor_page_agrees_on_the_older_half():
+def test_a_tail_of_rejected_rows_does_not_become_history():
+    """30 rows under the thread's oldest anchor are not older pages: with the read short of
+    the scan cap the walk says there is nothing older, and its boundary is that anchor."""
+    conn = _older_history(under=30, turns=3)
+    walk = walk_page(conn, _SID, None, 10, FOCUS_SCAN_CAP)
+    assert len(walk.visible_ids) == 3 and walk.scanned == 21, walk.scanned
+    assert walk.has_more is False, "a rejected tail is not an older page"
+    assert walk.oldest_id == _oldest_anchor(conn) == "m031", walk.oldest_id
+
+
+def test_a_tail_below_the_scan_cap_is_still_checked_for_an_older_anchor():
+    """Where the read fills the cap, the answer needs a look: the tail is walked, and what
+    lies under it decides the page."""
+    no_anchor = _older_history(under=30, turns=1)  # 7 anchors, cap 7: nothing under the tail
+    walk = walk_page(no_anchor, _SID, None, 10, 7)
+    assert walk.scanned == 7 and walk.has_more is False, (walk.scanned, walk.has_more)
+    assert walk.oldest_id == "m031", walk.oldest_id  # the cap cut here, above the tail
+
+    one_anchor = _older_history(under=30, turns=1, below=True)  # one Step under the tail
+    walk = walk_page(one_anchor, _SID, None, 10, 7)
+    assert walk.scanned == 7 and walk.has_more is True, (walk.scanned, walk.has_more)
+    assert walk.oldest_id == "m032", walk.oldest_id  # ... and the walk stopped above it
+    assert not any(run["continues_older"] for run in walk.runs), walk.runs
+
+
+def test_an_older_page_starts_where_the_newest_one_stopped():
     conn = _sparse()
     newest = walk_page(conn, _SID, None, 2, 8)
     older_than = conn.execute("SELECT seq FROM messages WHERE id = ?",
                              (newest.oldest_id,)).fetchone()[0]
-    mine = walk_page(conn, _SID, older_than, 2, 8)
-    assert mine == _old_walk(conn, _SID, older_than, 2, 8)
-    assert mine.visible_ids and mine.has_more
-    assert mine.oldest_id != newest.oldest_id, "the page moved older"
+    older = walk_page(conn, _SID, older_than, 2, 8)
+    assert older.visible_ids and older.has_more
+    assert older.oldest_id != newest.oldest_id, "the page moved older"
+    id_to_seq = {row["id"]: row["seq"] for row in
+                 conn.execute("SELECT id, seq FROM messages").fetchall()}
+    assert max(id_to_seq[i] for i in older.visible_ids) < min(
+        id_to_seq[i] for i in newest.visible_ids), "the older page is entirely older"
 
 
-def test_an_empty_thread_walks_both_ways():
-    conn = _db()
-    assert walk_page(conn, _SID, None, 5, 8) == _old_walk(conn, _SID, None, 5, 8)
-    assert walk_page(conn, _SID, None, 5, 8).has_more is False
+def test_an_empty_thread_walks():
+    walk = walk_page(_db(), _SID, None, 5, 8)
+    assert walk.visible_ids == [] and walk.runs == []
+    assert walk.oldest_id is None and walk.scanned == 0
+    assert walk.has_more is False, "nothing was read and nothing lies older"
+
+
+def test_the_budget_is_what_stops_a_walk_with_history_below():
+    """The page that fills its budget stops mid-thread, so an older page follows even
+    though the rejected tail under the thread holds no anchor of its own."""
+    conn = _older_history(under=30, turns=3)
+    walk = walk_page(conn, _SID, None, 2, FOCUS_SCAN_CAP)
+    assert len(walk.visible_ids) == 2, "the budget fills, so the walk stops at `floor`"
+    assert walk.has_more is True and walk.scanned < FOCUS_SCAN_CAP
+    assert walk.oldest_id == "m038", walk.oldest_id  # the middle input, where the budget ran out

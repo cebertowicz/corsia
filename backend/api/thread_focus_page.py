@@ -82,12 +82,10 @@ _VISIBLE_SQL = (
 # row in its parity, and `seq * 2 + live` serves as its key because the anchors are read
 # in seq order: the row nearest above is the frame's smallest seq. `turn_ids` lists a
 # run's Turns oldest-first, a repeat of the Turn just above collapsed. `kinds` is the
-# distinct `row_kind` of a run's rows. A run's oldest row, its newest row, and the
-# newest chip its Steps carry (`core.tool_result_delivery`) all come from MIN/MAX over a
-# zero-padded seq prefix, which picks them without a pass that orders a run's rows.
-# One `meta` row reports where the walk stopped (`first_seq`, the oldest seq read, and
-# `last_seq` the newest), how many anchors the CTE held (`count`, at most `:newest_n`) and
-# the oldest one's id (`first_id`).
+# distinct `row_kind` of a run's rows, and a run's oldest row, newest row and newest chip
+# (`core.tool_result_delivery`) come from MIN/MAX over a zero-padded seq prefix, which
+# picks them without a pass that orders a run's rows. The `meta` row adds where the read
+# stopped (`first_seq`) and how many anchors it held (`count`, at most `:newest_n`).
 _RUNS_SQL = f"""
 WITH {_anchors_cte(_RUN_COLUMNS)},
 bounded AS (
@@ -133,13 +131,14 @@ SELECT 'run' AS kind, MIN(split.seq) AS first_seq, MAX(split.seq) AS last_seq,
 FROM split LEFT JOIN run_turns USING (seg, run_no)
 GROUP BY split.seg, split.run_no
 UNION ALL
-SELECT 'meta', (SELECT MIN(seq) FROM anchors), (SELECT MAX(seq) FROM anchors),
-    (SELECT COUNT(*) FROM anchors), 0, (SELECT id FROM anchors ORDER BY seq LIMIT 1),
-    NULL, NULL, '[]', NULL
+SELECT 'meta', (SELECT MIN(seq) FROM anchors), NULL, (SELECT COUNT(*) FROM anchors), 0,
+    (SELECT id FROM anchors ORDER BY seq LIMIT 1), NULL, NULL, '[]', NULL
 ORDER BY first_seq
 """
 
 _OLDER_EXISTS_SQL = (
+    # One anchor the walk's own filters accept, older than a seq; its cost is the rows
+    # between the two, a handful in a chat and more under a thread's oldest anchor.
     "SELECT 1 FROM messages WHERE thread_id = ? AND seq IS NOT NULL AND seq < ? "
     f"{_DISPLAY_ANCHOR_FILTER}{NEVER_DRAWN_FILTER}LIMIT 1"
 )
@@ -164,10 +163,11 @@ def _walk(
 ) -> _Walk:
     """Walk newest-first until `budget` visible anchors or `cap` rows are read.
 
-    Two statements, both aggregating in SQLite: the first finds the visible anchors
-    (and so where the walk stops), the second reduces the hidden rows in that range
-    to run stubs. Both read the same `cap` anchors, so the second never re-reads a
-    row the first passed over. Only visible anchors and stubs cross into Python.
+    Two statements, both aggregating in SQLite: the first finds the visible anchors and
+    so where the walk stops, the second reduces the hidden rows to run stubs. Both read
+    the same `cap` anchors, so the second never re-reads a row the first passed over.
+    `floor` is where it stopped: the last visible anchor where the budget filled, the
+    last anchor read where the scan cap ended it.
     """
     args = {"thread": thread_id, "after": cursor_seq, "floor": None}
     visible = db.execute(_VISIBLE_SQL, {**args, "newest_n": cap, "budget": budget}).fetchall()
@@ -177,12 +177,15 @@ def _walk(
     meta = next(row for row in rows if row["kind"] == "meta")
     walk.oldest_id = meta["first_id"]
     walk.scanned = meta["count"]
-    # Did the walk stop early? The answer is the same question however it stopped: the
-    # cap cut the read at its last anchor, or the budget filled at `floor`, which is
-    # then the oldest seq the second statement read. Ask for one anchor the walk's own
-    # filters accept, older than where it stopped.
-    walk.has_more = db.execute(
-        _OLDER_EXISTS_SQL, (thread_id, meta["first_seq"])).fetchone() is not None
+    if floor is None and walk.scanned < cap:
+        # The read held fewer anchors than the cap: it read every anchor in the range,
+        # so nothing older exists and no statement is needed.
+        walk.has_more = False
+    else:
+        # One anchor older than where the read stopped -- `floor`, or the last anchor
+        # read. Its cost is the rows between that seq and the next anchor it accepts.
+        bound = floor if floor is not None else meta["first_seq"]
+        walk.has_more = db.execute(_OLDER_EXISTS_SQL, (thread_id, bound)).fetchone() is not None
     runs = [row for row in rows if row["kind"] == "run"]
     for row in runs:
         walk.runs.append({
