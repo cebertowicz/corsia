@@ -113,7 +113,7 @@ describe('ConnectedAppsSettings', () => {
 		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({ ok: true, json: async () => String(input).includes('/api/projects') ? { projects: catalog } : { servers: kind === 'app' ? [app] : [], accounts: kind === 'account' ? [account] : [] } })));
 		component = mount(ConnectedAppsSettings, { target: host });
 		await vi.waitFor(() => expect(host.querySelector('.sub')?.textContent).toContain(known ? 'Finance, 1 more' : '1 more'));
-		expect(host.querySelector('.sub')?.textContent).not.toContain('Set access');
+		expect(host.querySelector('.sub')?.textContent).not.toContain('Choose access');
 	});
 
 	it('shows an empty-reach row as waiting for a place, with no Approve until one is saved', async () => {
@@ -123,7 +123,7 @@ describe('ConnectedAppsSettings', () => {
 		await vi.waitFor(() => expect(host.textContent).toContain('Waiting for your approval'));
 		expect(host.querySelector('[data-settings-row] .sub.attention')?.textContent).toBe('Waiting for your approval');
 		const labels = [...host.querySelectorAll('.settings-row .actions button')].map((button) => button.textContent?.trim());
-		expect(labels).toEqual(['Set access…', 'Decline']);
+		expect(labels).toEqual(['Choose access…', 'Decline']);
 	});
 
 	it('shows the folder label as plain text under the status', async () => {
@@ -172,7 +172,7 @@ describe('ConnectedAppsSettings', () => {
 		vi.stubGlobal('fetch', fetch);
 		component = mount(ConnectedAppsSettings, { target: host });
 		await vi.waitFor(() => expect(host.textContent).toContain('Request expired'));
-		expect(host.textContent).not.toContain('Set access…');
+		expect(host.textContent).not.toContain('Choose access…');
 		expect(host.textContent).not.toContain('Reconnect');
 		(host.querySelector('.item button.open') as HTMLButtonElement).click();
 		flushSync();
@@ -188,7 +188,7 @@ describe('ConnectedAppsSettings', () => {
 		await vi.waitFor(() => expect(host.textContent).toContain('Waiting for your approval'));
 		const labels = [...host.querySelectorAll('.settings-row .actions button')].map((button) => button.textContent?.trim());
 		expect(labels).toEqual(['Approve', 'Decline']);
-		expect(host.textContent).not.toContain('Set access…');
+		expect(host.textContent).not.toContain('Choose access…');
 	});
 
 	it('shows a failed action on its own row only', async () => {
@@ -212,8 +212,8 @@ describe('ConnectedAppsSettings', () => {
 			: String(input).includes('/api/projects') ? { projects: catalog } : { servers: [folderApp] } }));
 		vi.stubGlobal('fetch', fetch);
 		component = mount(ConnectedAppsSettings, { target: host });
-		await vi.waitFor(() => expect(host.textContent).toContain('Set access…'));
-		([...host.querySelectorAll('button')].find((button) => button.textContent?.includes('Set access…')) as HTMLButtonElement).click();
+		await vi.waitFor(() => expect(host.textContent).toContain('Choose access…'));
+		([...host.querySelectorAll('button')].find((button) => button.textContent?.includes('Choose access…')) as HTMLButtonElement).click();
 		flushSync();
 		const approve = () => [...document.body.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Approve') as HTMLButtonElement;
 		expect(approve().disabled).toBe(true);
@@ -271,8 +271,8 @@ describe('ConnectedAppsSettings', () => {
 			const fetch = serve(placeless, 'needs_sign_in');
 			vi.stubGlobal('fetch', fetch);
 			component = mount(ConnectedAppsSettings, { target: host });
-			await vi.waitFor(() => expect(host.textContent).toContain('Set access…'));
-			([...host.querySelectorAll('button')].find((button) => button.textContent?.includes('Set access…')) as HTMLButtonElement).click();
+			await vi.waitFor(() => expect(host.textContent).toContain('Choose access…'));
+			([...host.querySelectorAll('button')].find((button) => button.textContent?.includes('Choose access…')) as HTMLButtonElement).click();
 			flushSync();
 			([...document.body.querySelectorAll('input[type="checkbox"]')].find((input) => (input.parentElement?.textContent ?? '').includes('Q4 launch')) as HTMLInputElement).click();
 			flushSync();
@@ -998,9 +998,9 @@ describe('ConnectedAppsSettings chat link to an app row', () => {
 		expect(host.querySelector('[data-connected-app-id="github"] [data-chat-link-focus] .btn')).toBe(document.activeElement);
 	});
 
-	it('focuses Set access… when the app needs a place first', async () => {
+	it('focuses Choose access… when the app needs a place first', async () => {
 		await linkTo('github', [{ ...github, reach: place }]);
-		await vi.waitFor(() => expect(focused()).toBe('Set access…'));
+		await vi.waitFor(() => expect(focused()).toBe('Choose access…'));
 		expect(host.querySelector('[data-chat-link-focus]')).not.toBeNull();
 	});
 

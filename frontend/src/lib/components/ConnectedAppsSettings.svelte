@@ -193,11 +193,11 @@
 	/** Retry and Edit server's Save close the row and its pressed button with it: focus goes to that row's header. */
 	const closeRow = (id: string): void => { openId = null; void refresh(); void tick().then(() => [...document.querySelectorAll<HTMLElement>('[data-connected-account-id]')].find((item) => item.dataset.connectedAccountId === id)?.querySelector<HTMLElement>('.face.open')?.focus()); };
 
-	/** The button a chat link lands on: an account's Sign in or Access…, an app waiting on approval's Approve or Set access…. */
+	/** The button a chat link lands on: an account's Sign in or Access…, an app waiting on approval's Approve or Choose access…. */
 	function linkLabel(row: ConnectedAppsRow): string | null {
 		if (isAccount(row)) return accountNeedsSignIn(row) ? 'Sign in' : 'Access…';
 		if (row.state !== 'awaiting_approval') return null;
-		return needsPlace(row) ? 'Set access…' : 'Approve';
+		return needsPlace(row) ? 'Choose access…' : 'Approve';
 	}
 	$effect(() => {
 		const id = $settingsNavigation.connectedAppId;
@@ -278,7 +278,7 @@
 						<div class="item" data-connected-app-id={row.id}>
 							<SettingsRow name={row.name} subTone={tone(row)} stackActions>
 								{#snippet sub()}{@render appSecondLine(row)}{#if row.notice}<span class="line">{row.notice}</span>{/if}{/snippet}
-								{#snippet actions()}<span class="row-action" class:deep-link-focus={linkedRowId === row.id} data-chat-link-focus={linkedRowId === row.id || undefined} onfocusout={clearLinkedFocus}>{#if needsPlace(row)}<Button variant="primary" size="sm" onclick={() => { clearLinkedFocus(); whereApprove = true; whereRow = row; }}>Set access…</Button>{:else}<Button variant="primary" size="sm" loading={isBusy(row.id, 'approve')} disabled={isBusy(row.id, 'decline')} onclick={() => { clearLinkedFocus(); void runApp(row, 'approve'); }}>Approve</Button>{/if}</span><Button variant="ghost" size="sm" loading={isBusy(row.id, 'decline')} disabled={isBusy(row.id, 'approve')} onclick={() => runApp(row, 'decline')}>Decline</Button>{/snippet}
+								{#snippet actions()}<span class="row-action" class:deep-link-focus={linkedRowId === row.id} data-chat-link-focus={linkedRowId === row.id || undefined} onfocusout={clearLinkedFocus}>{#if needsPlace(row)}<Button variant="primary" size="sm" onclick={() => { clearLinkedFocus(); whereApprove = true; whereRow = row; }}>Choose access…</Button>{:else}<Button variant="primary" size="sm" loading={isBusy(row.id, 'approve')} disabled={isBusy(row.id, 'decline')} onclick={() => { clearLinkedFocus(); void runApp(row, 'approve'); }}>Approve</Button>{/if}</span><Button variant="ghost" size="sm" loading={isBusy(row.id, 'decline')} disabled={isBusy(row.id, 'approve')} onclick={() => runApp(row, 'decline')}>Decline</Button>{/snippet}
 							</SettingsRow>
 							{#if errorId === row.id && actionError && !rowBusy(row.id)}<p class="error" role="alert">{actionError}</p>{/if}
 							{#if hasSignInToShow(row)}<div class="details"><AppSignInPanel app={row} {signInHere} confirmOut={confirmingAppOut === row.id} onConfirmOut={(on) => confirmingAppOut = on ? row.id : null} onChange={(patch) => replaceApp({ ...row, ...patch })} onRefresh={refresh} onSignedOut={() => signedOut = new Set(signedOut).add(row.id)} /></div>{/if}

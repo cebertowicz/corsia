@@ -1,4 +1,4 @@
-export function placeLine({ all, onlyCorsia = false, names, unknown = 0, empty = 'Set access' }: {
+export function placeLine({ all, onlyCorsia = false, names, unknown = 0, empty = 'Choose access' }: {
 	all: boolean; onlyCorsia?: boolean; names: string[]; unknown?: number; empty?: string;
 }): string {
 	if (all) return 'All projects';
