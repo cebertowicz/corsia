@@ -61,7 +61,7 @@ def _choices(user_id: str) -> dict:
     items = set(key_store.BUILTINS)
     items.update(row['name'] for row in entries if row['label'] is not None and saved_items._added(row['name']))
     scopes = {(row['kind'], row['credential_id']):
-              {'selection': credential_scope._selection(json.loads(row['selection'])), 'revision': row['revision']}
+              {'selection': credential_scope.selection_value(json.loads(row['selection'])), 'revision': row['revision']}
               for row in db.execute('SELECT kind,credential_id,selection,revision FROM credential_scopes')}
     generations = {(row['kind'], row['credential_id']): row['generation']
                    for row in db.execute('SELECT kind,credential_id,generation FROM credential_generations')}
@@ -111,10 +111,10 @@ def _options(kind: str, credential_id: str, user_id: str) -> dict:
     _eligible(db, kind, credential_id, user_id)
     choice = credential_scope.get(db, kind, credential_id)
     selection = choice['selection'] if choice else {'projects': [], 'agents': []}
-    return _catalog(db, user_id, selection, include_hidden=kind == 'login' and choice is not None)
+    return catalog(db, user_id, selection, include_hidden=kind == 'login' and choice is not None)
 
 
-def _catalog(db, user_id: str, selection: dict, *, include_hidden: bool = False) -> dict:
+def catalog(db, user_id: str, selection: dict, *, include_hidden: bool = False) -> dict:
     from infra.queries import thread_available_sql
 
     rows = db.execute(
@@ -136,7 +136,7 @@ def _catalog(db, user_id: str, selection: dict, *, include_hidden: bool = False)
         all_agents = db.execute('SELECT id,project_id FROM threads WHERE user_id=? AND spawned_by IS NULL',
                                 (user_id,)).fetchall()
         hidden_matched_agents = [dict(row) for row in all_agents if row['id'] not in listed and
-                                 credential_scope._matches(selection, row['id'], row['project_id'])]
+                                 credential_scope.selection_covers(selection, row['id'], row['project_id'])]
     return {'projects': projects, 'agents': agents, 'hidden_matched_agents': hidden_matched_agents}
 
 
@@ -166,7 +166,7 @@ async def put_scope(kind: str, credential_id: str, request: Request,
                 if old['revision'] != revision:
                     raise credential_scope.ScopeConflict('The credential choice changed. Review it and try again.')
                 if credential_scope.signs_out(db, kind, credential_id, old['selection'],
-                                              credential_scope._selection(selection)) != signs_out:
+                                              credential_scope.selection_value(selection)) != signs_out:
                     raise credential_scope.ScopeConflict('The credential choice changed. Review it and try again.')
 
             return saved_login_scope.change_scope(kind, credential_id, selection,

@@ -11,6 +11,12 @@ export const SAVE_OFFER_TEXT = {
 	saved: 'Saved',
 	updated: 'Updated',
 	error: 'Couldn’t save the login. Try again.',
+	/** The offer's third action: stop asking about this site for this person, on every chat and every agent. */
+	never: 'Never for this site',
+	/** The confirmation when the saved login ends up with no place named: it says what happens instead. */
+	askEachTime: 'Saved. Agents ask you each time.',
+	/** Removing a site from the Never list failed. SettingsLogins and the logins store say the same sentence. */
+	neverRemoveFailed: 'Couldn’t update this site. Try again.',
 	question,
 	/** What the screen reader hears as the dock appears: the question with the site, then the username, as the screen shows them. */
 	announce: (offer: SaveOffer) => `${question(offer, offer.domain)} ${offer.username}`,

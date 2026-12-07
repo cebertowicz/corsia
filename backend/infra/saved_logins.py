@@ -168,31 +168,27 @@ def save_login(
     if not isinstance(saved_by, str) or not saved_by:
         raise KeyStoreError(_SAVED_BY_REFUSAL)
     with write_transaction(db, scope="saved_login_save") as conn:
-        return _save_login(conn, clean_site, clean_username, clean_password, saved_by)
-
-
-def _save_login(conn: sqlite3.Connection, site: str, username: str, password: str, saved_by: str) -> str:
-    """Write validated login data inside the caller's transaction."""
-    now = utc_now_iso()
-    row = conn.execute(
-        "SELECT id FROM saved_logins WHERE site = ? AND username = ?", (site, username),
-    ).fetchone()
-    login_id = row[0] if row is not None else uuid.uuid4().hex
-    from infra import credential_generations
-    credential_generations.ensure(conn, 'login', login_id)
-    name = entry_name(login_id)
-    ref = key_store_values.put(conn, name, password)  # also sweeps the replaced value after commit
-    conn.execute(
-        "INSERT INTO key_store_entries (name, created_at, set_at, value_ref) VALUES (?, ?, ?, ?)"
-        " ON CONFLICT(name) DO UPDATE SET set_at = excluded.set_at, value_ref = excluded.value_ref",
-        (name, now, now, ref),
-    )
-    conn.execute(
-        "INSERT INTO saved_logins (id, site, username, status, saved_by, created_at) VALUES (?, ?, ?, ?, ?, ?)"
-        " ON CONFLICT(id) DO UPDATE SET status = excluded.status, saved_by = excluded.saved_by",
-        (login_id, site, username, STATUS_OK, saved_by, now),
-    )
-    return login_id
+        # Written here and nowhere else: save_login is the only writer and this is the transaction that owns it.
+        now = utc_now_iso()
+        row = conn.execute(
+            "SELECT id FROM saved_logins WHERE site = ? AND username = ?", (clean_site, clean_username),
+        ).fetchone()
+        login_id = row[0] if row is not None else uuid.uuid4().hex
+        from infra import credential_generations
+        credential_generations.ensure(conn, 'login', login_id)
+        name = entry_name(login_id)
+        ref = key_store_values.put(conn, name, clean_password)  # also sweeps the replaced value after commit
+        conn.execute(
+            "INSERT INTO key_store_entries (name, created_at, set_at, value_ref) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(name) DO UPDATE SET set_at = excluded.set_at, value_ref = excluded.value_ref",
+            (name, now, now, ref),
+        )
+        conn.execute(
+            "INSERT INTO saved_logins (id, site, username, status, saved_by, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(id) DO UPDATE SET status = excluded.status, saved_by = excluded.saved_by",
+            (login_id, clean_site, clean_username, STATUS_OK, saved_by, now),
+        )
+        return login_id
 
 
 def logins_for_site(site: object, *, db: sqlite3.Connection | None = None) -> list[SavedLogin]:

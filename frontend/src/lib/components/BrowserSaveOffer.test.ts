@@ -1045,6 +1045,26 @@ describe('save-login offer: access and Never', () => {
 		expect(calls).toContain(`POST /api/saved-logins/offer/save ${JSON.stringify({ thread_id: 'thread', selection })}`);
 	});
 
+	it.each([
+		['a login saved earlier by another path, which leaves no scope row', null],
+		['a choice the person left empty on purpose', { everyone: false, projects: [], outside: false, agents: [] }],
+	])('confirms an unnamed place from the returned selection, not from a summary word (%s)', async (_name, place) => {
+		// Reviewer thread 4831631023: summarizing the answer produced "Saved for Not chosen" / "Saved for No one"
+		// for a save that named no place. What happens is that agents ask, and the line has to say that.
+		vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+			if (input.startsWith('/api/saved-logins/offer?')) return { ok: true, status: 200, json: async () => ({ offer: OFFER }) };
+			if (input.includes('/offer/options?')) return { ok: true, status: 200, json: async () => ({ agent: { id: 'a', title: 'Agent', project_id: 'p', active: true }, selection, options }) };
+			if (input.endsWith('/save')) return { ok: true, status: 200, json: async () => ({ saved: true, place }) };
+			return { ok: true, status: 200, json: async () => ({}) };
+		}));
+		const { socket, canvas } = render();
+		await signIn(socket, canvas);
+		await vi.waitFor(() => expect(button('Save').disabled).toBe(false));
+		button('Save').click();
+		await vi.waitFor(() => expect(dock()?.textContent).toContain('Saved. Agents ask you each time.'));
+		expect(dock()?.textContent).not.toContain('Saved for');
+	});
+
 	it.each([200, 500])('Never closes only on success (%i)', async (status) => {
 		mockOffer(status);
 		const { socket, canvas } = render();

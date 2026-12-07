@@ -26,7 +26,7 @@ class ScopeCheck:
     agent_id: str | None = None
 
 
-def _selection(value: object) -> dict:
+def selection_value(value: object) -> dict:
     if not isinstance(value, dict) or set(value) != {'everyone', 'projects', 'outside', 'agents'}:
         raise ValueError('Invalid credential scope')
     everyone, projects, outside, agents = (value[k] for k in ('everyone', 'projects', 'outside', 'agents'))
@@ -48,7 +48,7 @@ def get(db: sqlite3.Connection, kind: str, credential_id: str) -> dict | None:
                      (kind, credential_id)).fetchone()
     if row is None:
         return None
-    return {'selection': _selection(json.loads(row['selection'])), 'revision': row['revision']}
+    return {'selection': selection_value(json.loads(row['selection'])), 'revision': row['revision']}
 
 
 def validate_selection(db: sqlite3.Connection, selection: object, user_id: str,
@@ -56,7 +56,7 @@ def validate_selection(db: sqlite3.Connection, selection: object, user_id: str,
     """Validate selected projects and visible agents against the person's existing choice."""
     from infra.queries import thread_available_sql
 
-    value = _selection(selection)
+    value = selection_value(selection)
     previous = get(db, kind, credential_id)
     old = previous['selection'] if previous else {'projects': [], 'agents': []}
     projects = db.execute(
@@ -78,7 +78,7 @@ def validate_selection(db: sqlite3.Connection, selection: object, user_id: str,
         raise ValueError('Invalid credential scope')
 
 
-def _matches(value: dict, agent_id: str, project_id: str | None) -> bool:
+def selection_covers(value: dict, agent_id: str, project_id: str | None) -> bool:
     return (value['everyone'] or agent_id in value['agents'] or
             (project_id is None and value['outside']) or project_id in value['projects'])
 
@@ -91,7 +91,7 @@ def loses_access(db: sqlite3.Connection, old: dict | None, new: dict, thread_id:
     row = db.execute('SELECT project_id FROM threads WHERE id=?', (root,)).fetchone() if root else None
     if row is None:
         return True
-    return _matches(old, root, row['project_id']) and not _matches(new, root, row['project_id'])
+    return selection_covers(old, root, row['project_id']) and not selection_covers(new, root, row['project_id'])
 
 
 def _remove_lost_sites(db: sqlite3.Connection, credential_id: str, old: dict, new: dict) -> None:
@@ -102,29 +102,29 @@ def _remove_lost_sites(db: sqlite3.Connection, credential_id: str, old: dict, ne
     for row in rows:
         agent = row['agent_id']
         project = row['project_id']
-        if row['thread_id'] is None or (_matches(old, agent, project) and not _matches(new, agent, project)):
+        if row['thread_id'] is None or (selection_covers(old, agent, project) and not selection_covers(new, agent, project)):
             db.execute('DELETE FROM credential_item_sites WHERE credential_id=? AND agent_id=?',
                        (credential_id, agent))
 
 
-def _removed_agents(db: sqlite3.Connection, kind: str, credential_id: str, old: dict, new: dict):
+def agents_removed(db: sqlite3.Connection, kind: str, credential_id: str, old: dict, new: dict):
     if kind == 'login':
         rows = db.execute('SELECT id,project_id FROM threads WHERE spawned_by IS NULL AND user_id='
                           '(SELECT saved_by FROM saved_logins WHERE id=?)', (credential_id,)).fetchall()
     else:
         rows = db.execute('SELECT id,project_id FROM threads WHERE spawned_by IS NULL').fetchall()
-    return [row['id'] for row in rows if _matches(old, row['id'], row['project_id'])
-            and not _matches(new, row['id'], row['project_id'])]
+    return [row['id'] for row in rows if selection_covers(old, row['id'], row['project_id'])
+            and not selection_covers(new, row['id'], row['project_id'])]
 
 
 def signs_out(db: sqlite3.Connection, kind: str, credential_id: str, old: dict | None, new: dict) -> bool:
     return bool(kind == 'login' and old is not None and (
-        (old['everyone'] and not new['everyone']) or _removed_agents(db, kind, credential_id, old, new)))
+        (old['everyone'] and not new['everyone']) or agents_removed(db, kind, credential_id, old, new)))
 
 
 def _mark_removed(db: sqlite3.Connection, kind: str, credential_id: str,
                   old: dict, new: dict, revision: int) -> None:
-    for agent_id in _removed_agents(db, kind, credential_id, old, new):
+    for agent_id in agents_removed(db, kind, credential_id, old, new):
         db.execute('INSERT INTO credential_scope_removals (kind,credential_id,agent_id,revision) '
                    'VALUES (?,?,?,?) ON CONFLICT(kind,credential_id,agent_id) '
                    'DO UPDATE SET revision=excluded.revision', (kind, credential_id, agent_id, revision))
@@ -134,7 +134,7 @@ def set_selection(db: sqlite3.Connection, kind: str, credential_id: str, value: 
                   *, expected_revision: int) -> None:
     if kind not in {'login', 'item'} or not isinstance(credential_id, str) or not credential_id:
         raise ValueError('Invalid credential')
-    selected = _selection(value)
+    selected = selection_value(value)
     old = get(db, kind, credential_id)
     revision = old['revision'] if old is not None else 0
     if isinstance(expected_revision, bool) or not isinstance(expected_revision, int) or expected_revision != revision:
@@ -157,7 +157,7 @@ def remove_agent(db: sqlite3.Connection, agent_id: str) -> None:
 
     rows = db.execute('SELECT kind,credential_id,selection FROM credential_scopes').fetchall()
     for row in rows:
-        selection = _selection(json.loads(row['selection']))
+        selection = selection_value(json.loads(row['selection']))
         if agent_id in selection['agents']:
             selection['agents'].remove(agent_id)
             db.execute('UPDATE credential_scopes SET selection=?,revision=? '
@@ -224,7 +224,7 @@ def check(db: sqlite3.Connection, kind: str, credential_id: str, thread_id: str,
     if record is None:
         return ScopeCheck('not_chosen', agent_id=root)
     value = record['selection']
-    inside = _matches(value, root, row['project_id'])
+    inside = selection_covers(value, root, row['project_id'])
     if not inside:
         return ScopeCheck('outside', agent_id=root)
     standing = kind == 'login' or (site is not None and db.execute(

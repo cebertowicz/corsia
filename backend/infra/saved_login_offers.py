@@ -144,9 +144,12 @@ def offer_login(
             if owner is None:
                 return False
             person_id = owner['user_id']
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
             # An offer that cannot be bound to a person cannot be filtered to them, so this stays closed.
             # Only the database's own failures are covered, so a programming error still surfaces.
+            # Never str(exc) or a traceback, as on the Never-list line below: the offer being made here holds
+            # the password, so the exception's own message could carry it into the log.
+            log.warning('Login owner lookup failed when offering %s: %s', clean_site, type(exc).__name__)
             return False
         with _lock:
             claim.person_id, claim.site = person_id, clean_site
@@ -247,7 +250,7 @@ def save_offer(session_key: str | None, *, saved_by: str, selection: object = _M
             if selection is not _MISSING:
                 raise ValueError('Invalid credential scope')
         else:
-            credential_scope._selection(selection)
+            credential_scope.selection_value(selection)
         with write_transaction(db, scope='saved_login_offer_save') as conn:
             thread_id = session_key.rsplit(':', 1)[0]
             owner = conn.execute('SELECT user_id FROM threads WHERE id=?', (thread_id,)).fetchone()

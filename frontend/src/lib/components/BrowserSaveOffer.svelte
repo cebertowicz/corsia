@@ -218,11 +218,15 @@
 		holdHeight();
 		phase = 'saved';
 		const names = { project_names: Object.fromEntries((scopeOptions?.projects ?? []).map((item) => [item.id, item.name])), agent_names: Object.fromEntries((scopeOptions?.agents ?? []).map((item) => [item.id, item.title])) };
-		const place = scopeSummary({ selection: result.place, revision: 0 }, names);
-		// An empty scope has no place to name, so the confirmation says what happens instead of reading "Saved for Not chosen".
+		// The selection the server answered with decides the line, not the word the summary happens to use. A login
+		// that was already saved by another path gets no scope row from this save, so the answer can carry no
+		// selection at all, and a deliberately empty choice is summarized in its own words (reviewer thread
+		// 4831631023). Either way there is no place to name, so the line says what happens instead.
+		const chosen = result.place;
+		const named = !!chosen && (chosen.everyone || chosen.outside || chosen.projects.length > 0 || chosen.agents.length > 0);
 		if (offer.update) confirmation = text.updated;
-		else if (!place || place === 'No one') confirmation = 'Saved. Agents ask you each time.';
-		else confirmation = `Saved for ${place}`;
+		else if (!named) confirmation = text.askEachTime;
+		else confirmation = `Saved for ${scopeSummary({ selection: chosen, revision: 0 }, names)}`;
 		announcement = confirmation;
 		finishAfterHold();
 	}
@@ -283,7 +287,7 @@
 		const done = await neverOffer(threadId);
 		if (mine !== generation || mineShown !== shown || !offer) return;
 		saving = false;
-		if (!done) { failure = 'Couldn’t update this site. Try again.'; announcement = failure; return; }
+		if (!done) { failure = text.neverRemoveFailed; announcement = failure; return; }
 		if (!document.activeElement || document.activeElement === document.body) onrestorefocus();
 		close();
 	}
@@ -327,7 +331,7 @@
 					{:else}
 						<span class="save"><Button variant="primary" loading={saving} disabled={!offer.update && !selection} bind:el={saveButton} onclick={() => void save()}>{offer.update ? text.update : text.save}</Button></span>
 						<Button variant="ghost" onclick={notNow}>{text.notNow}</Button>
-						{#if !offer.update}<Button variant="ghost" disabled={saving} onclick={() => void never()}>Never for this site</Button>{/if}
+						{#if !offer.update}<Button variant="ghost" disabled={saving} onclick={() => void never()}>{text.never}</Button>{/if}
 					{/if}
 				</div>
 			</div>

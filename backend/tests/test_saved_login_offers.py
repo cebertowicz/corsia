@@ -936,17 +936,23 @@ def test_a_failed_never_read_on_read_back_still_shows_the_offer_and_warns_once(s
     assert SECRET not in caplog.text
 
 
-def test_a_failed_owner_lookup_still_offers_nothing(sessions, monkeypatch):
+def test_a_failed_owner_lookup_still_offers_nothing(sessions, monkeypatch, caplog):
     """The read that binds an offer to a person still fails closed: an unbound offer cannot be filtered."""
     key = _key(sessions)
 
     def no_database():
         raise sqlite3.OperationalError(SECRET)
 
-    with monkeypatch.context() as failing:
+    with monkeypatch.context() as failing, caplog.at_level(logging.WARNING, logger=offers.__name__):
         failing.setattr(offers, 'get_db', no_database)
         assert offers.offer_login(key, SITE, 'me', SECRET) is False
     assert offers.pending_offer(key) is None
+    # Closed, and now said out loud, but only as the site and the exception's type name: the offer this call
+    # would have made holds the password, so the exception's own message may never reach the log.
+    [record] = _warnings(caplog)
+    assert SITE in record.getMessage() and 'OperationalError' in record.getMessage()
+    leaked = caplog.text + ''.join(repr(record.msg) + repr(record.args) for record in caplog.records)
+    assert SECRET not in leaked
 
 
 def test_never_invalidates_an_inflight_offer_for_the_same_site(sessions, monkeypatch):
@@ -980,11 +986,11 @@ def test_never_prevents_a_failed_save_restoring_another_sessions_offer(sessions,
     _confirmed(first)
     _confirmed(second)
 
-    def fail_after_never(_selection):
+    def fail_after_never(selection_value):
         offers.never_offer(first, person_id=OWNER_USER)
         raise ValueError('Invalid credential scope')
 
-    monkeypatch.setattr(credential_scope, '_selection', fail_after_never)
+    monkeypatch.setattr(credential_scope, 'selection_value', fail_after_never)
     with pytest.raises(ValueError):
         offers.save_offer(second, saved_by=OWNER_USER, selection=SELECTION)
     saved_login_never_sites.remove(db, OWNER_USER, SITE)
@@ -1036,7 +1042,7 @@ def test_never_does_not_cancel_another_sessions_claimed_save(sessions, monkeypat
     first, second = _key(sessions), _key(sessions, 't-second')
     _confirmed(first)
     _confirmed(second)
-    original = credential_scope._selection
+    original = credential_scope.selection_value
     called = False
 
     def never_during_save(selection):
@@ -1046,7 +1052,7 @@ def test_never_does_not_cancel_another_sessions_claimed_save(sessions, monkeypat
             offers.never_offer(first, person_id=OWNER_USER)
         return original(selection)
 
-    monkeypatch.setattr(credential_scope, '_selection', never_during_save)
+    monkeypatch.setattr(credential_scope, 'selection_value', never_during_save)
     login_id = offers.save_offer(second, saved_by=OWNER_USER, selection=SELECTION)
     assert saved_logins.get_login(login_id).site == SITE
     assert saved_login_never_sites.contains(db, OWNER_USER, SITE)

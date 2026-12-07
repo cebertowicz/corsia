@@ -6,6 +6,7 @@
 	import CredentialScopePicker from './CredentialScopePicker.svelte';
 	import { scopeSummary, type CredentialChoice, type ScopeNames, type ScopeOptions } from '$lib/api/credentialScope';
 	import { fitMiddleEllipsis } from '$lib/actions/middleEllipsis';
+	import { SAVE_OFFER_TEXT } from '$lib/browserSaveOfferText';
 	import { KeyWriteError } from '$lib/stores/keys';
 	import {
 		listSavedLogins,
@@ -63,7 +64,7 @@
 		neverBusy = site;
 		neverError = '';
 		try { await removeNeverSite(site); neverSites = neverSites.filter((value) => value !== site); }
-		catch { neverError = 'Couldn’t update this site. Try again.'; }
+		catch { neverError = SAVE_OFFER_TEXT.neverRemoveFailed; }
 		finally { neverBusy = null; }
 	}
 
