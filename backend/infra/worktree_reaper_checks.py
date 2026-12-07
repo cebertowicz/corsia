@@ -233,7 +233,9 @@ def _entry_reason(entry: WorktreeEntry | None) -> str | None:
 
 
 class RemovalVerdict(Enum):
-    DIRTY = "dirty"
+    # Remove the tree although it holds uncommitted, untracked, ignored or submodule
+    # work; nothing is copied out. The opposite of the ``dirty`` skip reason, which keeps it.
+    DIRTY = "remove_with_work"
     # The owner is purged.
     DISCARD = "discard"
     # A gone owner's tree with nothing uncommitted: the ordinary clean removal.

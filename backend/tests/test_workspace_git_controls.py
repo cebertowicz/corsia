@@ -77,7 +77,6 @@ def test_reaper_keeps_gitlinks_without_running_nested_git(tmp_path):
     from infra.worktree_reaper_checks import _status_verdict
     from infra.worktree_reaper_probe import status_skip_reason, worktree_git_env
 
-
     repo = tmp_path / 'workspace'
     init(repo)
     nested = repo / 'nested'
@@ -96,7 +95,6 @@ def test_reaper_keeps_gitlinks_without_running_nested_git(tmp_path):
     git_env = worktree_git_env(repo, repo / '.git', repo)
     assert status_skip_reason(repo, git_env) == 'submodule'
     assert _status_verdict(None, None, repo, 'submodule', 0, 0) == 'submodule'
-
     assert not marker.exists()
 
 
@@ -149,7 +147,6 @@ def worktree_with_rewritten_commondir(tmp_path):
 def test_reaper_reads_ignore_a_rewritten_commondir(tmp_path):
     from infra.worktree_reaper_probe import status_skip_reason, worktree_git_env
 
-
     repo, worktree, admin, marker = worktree_with_rewritten_commondir(tmp_path)
     assert status_skip_reason(worktree, worktree_git_env(repo, admin, worktree)) is None
     (worktree / 'tracked').write_text('two')
@@ -157,7 +154,6 @@ def test_reaper_reads_ignore_a_rewritten_commondir(tmp_path):
     (worktree / 'notes').write_text('keep')
     assert status_skip_reason(worktree, worktree_git_env(repo, admin, worktree)) == 'dirty'
     assert not marker.exists()
-
 
 
 def test_reaper_removal_and_its_recheck_ignore_a_rewritten_commondir(tmp_path):

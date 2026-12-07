@@ -52,7 +52,6 @@ def test_missing_owner_clean_tree_takes_clean_removal(repo):
     assert report.removed == 1 and not wt.exists()
 
 
-
 def test_ambiguous_archived_owners_are_removed_in_nightly_pass(repo, monkeypatch):
     dirty = worktree_reaper_checks.RemovalVerdict.DIRTY
     monkeypatch.setattr(worktree_reaper_checks, "_load_thread_lifecycles", lambda: {
@@ -97,7 +96,7 @@ def test_archived_owners_dirty_worktree_with_submodule_is_removed_like_the_rest(
     report = _run(repo)
 
     assert report.removed == 1 and not wt.exists()
-    assert report.dirty == [wt.name]
+    assert report.removed_with_work == [wt.name]
 
 
 def test_missing_owner_with_open_process_is_kept(repo):

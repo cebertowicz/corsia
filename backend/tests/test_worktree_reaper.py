@@ -795,7 +795,6 @@ def test_an_entry_with_no_record_is_never_deleted(repo, state):
     assert sorted(str(path.relative_to(entry)) for path in entry.rglob("*")) == before
 
 
-
 def test_a_record_write_failure_keeps_the_entry(repo, monkeypatch):
     def _no_record(_entry: Path) -> None:
         raise OSError("read-only file system")
@@ -1261,7 +1260,7 @@ def test_run_metric_payload_shape(repo, isolated):
     assert event["repo"] == str(repo) and event["trigger"] == "idle"
     assert (event["scanned"], event["removed"], event["remaining_count"]) == (1, 0, 1)
     assert event["skip_counts"] == {"pr_state_unknown": 1}
-    assert event["discarded"] == [] and event["dirty"] == []
+    assert event["discarded"] == [] and event["removed_with_work"] == []
     assert event["oldest_skipped_idle_days"] >= 7.9
     assert event["skipped"] == [{
         "name": f"{UUID}-dirty", "owner_thread": UUID, "reason": "pr_state_unknown",
@@ -1463,7 +1462,6 @@ def test_dirty_removal_respects_existing_exclusions(repo, monkeypatch, condition
     _age_all(repo, wt, 8 * DAY)
     probe = FakeProbe({name: "in_use"} if condition == "process" else {})
     assert _reasons(_run(repo, probe)) == {name: reason} and wt.is_dir()
-
 
 
 def test_recent_edit_inside_the_tree_blocks_removal(repo, monkeypatch):
