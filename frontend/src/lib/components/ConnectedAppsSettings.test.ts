@@ -113,7 +113,7 @@ describe('ConnectedAppsSettings', () => {
 		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({ ok: true, json: async () => String(input).includes('/api/projects') ? { projects: catalog } : { servers: kind === 'app' ? [app] : [], accounts: kind === 'account' ? [account] : [] } })));
 		component = mount(ConnectedAppsSettings, { target: host });
 		await vi.waitFor(() => expect(host.querySelector('.sub')?.textContent).toContain(known ? 'Finance, 1 more' : '1 more'));
-		expect(host.querySelector('.sub')?.textContent).not.toContain('Access not set');
+		expect(host.querySelector('.sub')?.textContent).not.toContain('Set access');
 	});
 
 	it('shows an empty-reach row as waiting for a place, with no Approve until one is saved', async () => {
