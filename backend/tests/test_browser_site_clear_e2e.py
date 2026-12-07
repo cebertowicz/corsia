@@ -12,8 +12,9 @@ from host_access.browser_sessions import BrowserSessionOwner
 
 # #3776: the reopen after a site clear once stalled on `get cdp-url` with nothing in the log to say why.
 # On a failure there, print the native daemon's own debug log and Chrome's target list.
-DAEMON_LOG_TAIL_LINES = 200
-TARGETS_READ_SECONDS = 5
+# Temporary: delete these diagnostics, and the debug-mode daemon they need, once #3776's cause is
+# found and fixed or #3776 is closed. Until then this test runs the daemon with AGENT_BROWSER_DEBUG=1,
+# which the product does not set.
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -47,7 +48,10 @@ def _daemon_log(socket_dir, session):
         lines = (socket_dir / f"{session}.log").read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as exc:
         return f"daemon log unreadable: {type(exc).__name__}"
-    return "\n".join(lines[-DAEMON_LOG_TAIL_LINES:])
+    # The whole log: it is this test's own session (one open, a site clear, one reopen), which wrote
+    # 9 lines on agent-browser 0.31.2 with Chrome 152, and its first lines may be the ones that explain
+    # a stall.
+    return "\n".join(lines)
 
 
 async def _target_list(browser_endpoint):
@@ -57,7 +61,8 @@ async def _target_list(browser_endpoint):
             return await browser.call("Target.getTargets")
 
     try:
-        result = await asyncio.wait_for(read(), TARGETS_READ_SECONDS)
+        # Target.getTargets is a browser-wide call; BROWSER_CALL_TIMEOUT carries its basis.
+        result = await asyncio.wait_for(read(), browser_cdp.BROWSER_CALL_TIMEOUT)
     except Exception as exc:  # diagnostics only: the original failure is re-raised below
         return f"target list unreadable: {type(exc).__name__}"
     return "\n".join(
