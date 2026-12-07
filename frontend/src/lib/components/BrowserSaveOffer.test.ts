@@ -1052,8 +1052,8 @@ describe('save-login offer: access and Never', () => {
 		['a login saved earlier by another path, which leaves no scope row', null],
 		['a choice the person left empty on purpose', { everyone: false, projects: [], outside: false, agents: [] }],
 	])('confirms an unnamed place from the returned selection, not from a summary word (%s)', async (_name, place) => {
-		// Reviewer thread 4831631023: summarizing the answer produced "Saved for Not chosen" / "Saved for No one"
-		// for a save that named no place. What happens is that agents ask, and the line has to say that.
+		// Summarizing the answer is not enough: a save that named no place would read "Saved for Not chosen" or
+		// "Saved for No one". What happens is that agents ask, and the line has to say that.
 		vi.stubGlobal('fetch', vi.fn(async (input: string) => {
 			if (input.startsWith('/api/saved-logins/offer?')) return { ok: true, status: 200, json: async () => ({ offer: OFFER }) };
 			if (input.includes('/offer/options?')) return { ok: true, status: 200, json: async () => ({ agent: { id: 'a', title: 'Agent', project_id: 'p', active: true }, selection, options }) };

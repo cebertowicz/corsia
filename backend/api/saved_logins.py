@@ -43,14 +43,6 @@ _BAD_SELECTION = "Invalid credential scope."
 _NEVER_FAILED = "Couldn’t update this site. Try again."
 #: Largest body read: a JSON object holding one thread id, which is a 36-character UUID, with ample room.
 MAX_BODY_BYTES = 1024
-#: Largest body that carries a selection. Fixed, so answering it reads no table (reviewer thread 4831630610).
-#: Arithmetic: an id is a 36-character UUID, so one element of a JSON id list costs 36 + 2 quotes + 1 comma
-#: = 39 bytes, rounded to 40. The access picker offers one row per active project and one per top-level
-#: chat and sets no server-side ceiling, so this is sized for a person who selects everything they have:
-#: 49,152 / 40 = 1,229 ids, while the rest of the object (`everyone`, `outside`, the two list keys, braces
-#: and the thread id) stays under 100 bytes. It is a transport bound only: `validate_selection` remains the
-#: real check and still refuses any id that is not this person's, whatever the body's size.
-MAX_SELECTION_BODY_BYTES = 49_152
 
 
 def require_person_write(user: dict = Depends(require_user_header_only)) -> dict:
@@ -78,22 +70,19 @@ async def _thread_id(request: Request) -> str:
 async def _save_body(request: Request) -> dict:
     """Read a save body, which is a thread id and optionally one access selection.
 
-    The cap is a constant, so stopping an oversized body costs no database read; a body bigger than
-    ``MAX_BODY_BYTES`` still has to carry a selection object to survive parsing.
+    Read the way Settings' own scope change is read (`put_scope` in `api/credential_scope.py`): the body is parsed
+    as it is, with no size cap of this route's own, so any selection Settings accepts here is accepted here too.
+    Only the shape is checked below; `validate_selection` is the real check and refuses any id that is not this
+    person's. This route answers a person's own session and reading its body touches no table.
     """
-    raw = bytearray()
-    async for chunk in request.stream():
-        if len(raw) + len(chunk) > MAX_SELECTION_BODY_BYTES:
-            raise HTTPException(400, _BAD_BODY)
-        raw.extend(chunk)
     try:
-        body = json.loads(raw)
+        body = await request.json()
         if not isinstance(body, dict) or not isinstance(body.get('thread_id'), str) or not body['thread_id']:
-            raise ValueError
+            raise ValueError('Invalid credential scope')
+        if 'selection' in body and not isinstance(body['selection'], dict):
+            raise ValueError('Invalid credential scope')
     except (ValueError, UnicodeDecodeError):
         raise HTTPException(400, _BAD_BODY) from None
-    if len(raw) > MAX_BODY_BYTES and ('selection' not in body or not isinstance(body['selection'], dict)):
-        raise HTTPException(400, _BAD_BODY)
     return body
 
 

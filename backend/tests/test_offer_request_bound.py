@@ -1,8 +1,9 @@
-"""Oversized save bodies are stopped while they stream in, and stopping one reads no table.
+"""How a save body is read: a thread id and an optional access selection, whatever its size.
 
-The bound is the constant ``saved_logins.MAX_SELECTION_BODY_BYTES``, not a size worked out from how many
-projects and chats a person has (reviewer thread 4831630610): an oversized body was previously answered by
-scanning both tables, which put a growing read on every save that carried a large selection.
+``saved_logins._save_body`` parses the body the way the Settings scope route parses its own
+(``api/credential_scope.py:148-157``): no size cap of the route's own, only the shape checked. An id that is not
+the person's is refused by ``validate_selection``, which is the real check; the route that calls this one reads no
+table on the way in.
 """
 
 import json
@@ -15,51 +16,48 @@ from api import saved_logins
 _THREAD_ID = 'a' * 36
 
 
-def _request(*chunks: bytes):
-    consumed: list[bytes] = []
+def _request(payload: bytes):
+    """A request that hands ``payload`` to ``request.json()`` the way the real one hands its body."""
 
     class Request:
-        async def stream(self):
-            for chunk in chunks:
-                consumed.append(chunk)
-                yield chunk
+        async def json(self) -> object:
+            text = payload.decode()
+            return json.loads(text)
 
-    return Request(), consumed
-
-
-@pytest.mark.asyncio
-async def test_save_body_stops_reading_at_the_fixed_cap():
-    """One byte past the cap refuses, and the rest of the stream is never read."""
-    request, consumed = _request(
-        b'x' * saved_logins.MAX_SELECTION_BODY_BYTES, b'x', b'must not be read')
-
-    with pytest.raises(HTTPException) as refused:
-        await saved_logins._save_body(request)
-    assert refused.value.status_code == 400
-    assert len(consumed) == 2
+    return Request()
 
 
 @pytest.mark.asyncio
-async def test_a_body_past_the_plain_bound_has_to_carry_a_selection():
-    """Padding is only tolerated while it is an access selection taking the room."""
-    padded = ('{"thread_id":"' + _THREAD_ID + '","padding":"' + 'p' * saved_logins.MAX_BODY_BYTES + '"}').encode()
-    request, _consumed = _request(padded)
-
-    with pytest.raises(HTTPException) as refused:
-        await saved_logins._save_body(request)
-    assert refused.value.status_code == 400
-
-
-@pytest.mark.asyncio
-async def test_a_selection_inside_the_cap_is_answered_without_a_database_read(monkeypatch):
+async def test_a_selection_of_1500_ids_is_answered_without_a_database_read(monkeypatch):
     def forbidden(*_args, **_kwargs):
-        raise AssertionError('sizing a save body must not read the database')
+        raise AssertionError('reading a save body reads no table')
 
     monkeypatch.setattr(saved_logins, 'run_in_db', forbidden)
-    selection = {'everyone': False, 'projects': ['b' * 32], 'outside': False, 'agents': ['c' * 32]}
-    body = json.dumps({'thread_id': _THREAD_ID, 'selection': selection}).encode()
-    assert len(body) < saved_logins.MAX_SELECTION_BODY_BYTES
-    request, consumed = _request(body)
+    selection = {'everyone': False, 'projects': [], 'outside': False, 'agents': [f'{n:036x}' for n in range(1500)]}
+    payload = json.dumps({'thread_id': _THREAD_ID, 'selection': selection}).encode()
+    assert len(payload) > 60_000
 
-    assert await saved_logins._save_body(request) == {'thread_id': _THREAD_ID, 'selection': selection}
-    assert len(consumed) == 1
+    assert await saved_logins._save_body(_request(payload)) == {'thread_id': _THREAD_ID, 'selection': selection}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('payload', [
+    b'',
+    b'not json',
+    b'{"thread_id": "',
+    b'[]',
+    b'"a thread id"',
+    b'{}',
+    b'{"thread_id": ""}',
+    b'{"thread_id": 3}',
+    b'{"thread_id": "t", "selection": []}',
+    b'{"thread_id": "t", "selection": "everyone"}',
+    b'{"selection": {}}',
+    b'\xff',
+])
+async def test_a_body_that_is_not_a_thread_id_with_an_optional_selection_is_refused(payload):
+    """Only these shapes are answered: a named thread, and a selection that is an object when it is there."""
+    with pytest.raises(HTTPException) as refused:
+        await saved_logins._save_body(_request(payload))
+    assert refused.value.status_code == 400
+    assert refused.value.detail == saved_logins._BAD_BODY

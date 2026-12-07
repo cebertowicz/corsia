@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 import logging
 import re
 import sqlite3
@@ -762,6 +763,50 @@ async def test_inactive_project_defaults_to_empty_and_rejects_its_agent(client, 
     assert saved.status_code == 200 and saved.json() == {'saved': True, 'place': empty}
     [login] = saved_logins.list_logins()
     assert credential_scope.get(db, 'login', login.id)['selection'] == empty
+
+
+@pytest.mark.asyncio
+async def test_a_selection_of_1500_of_the_persons_own_chats_saves(client, sessions):
+    """A selection as large as a person with very many chats can send is answered, not refused for its size.
+
+    The save reads its body the way the Settings scope route reads one, which sets no ceiling either; the ids are
+    what get checked, one by one, and every one of these belongs to the person sending it.
+    """
+    from infra import credential_scope
+
+    db = get_db()
+    chats = [f'00000000-0000-4000-8000-{n:012d}' for n in range(1500)]
+    db.executemany("INSERT INTO threads (id,user_id,title,created_at,updated_at) VALUES (?,?,?,?,?)",
+                   [(chat, OWNER_USER, f'Chat {chat}', 't', 't') for chat in chats])
+    db.commit()
+    _confirmed(_key(sessions))
+    selection = {'everyone': False, 'projects': [], 'outside': False, 'agents': chats}
+    body = {'thread_id': 't-mine', 'selection': selection}
+    assert len(json.dumps(body).encode()) > 60_000
+
+    saved = await client.post('/api/saved-logins/offer/save', json=body, headers=_person())
+    assert saved.status_code == 200 and saved.json() == {'saved': True, 'place': selection}
+    [login] = saved_logins.list_logins()
+    assert credential_scope.get(db, 'login', login.id)['selection'] == selection
+
+
+@pytest.mark.asyncio
+async def test_a_large_body_naming_another_persons_chats_is_refused_by_the_selection_check(client, sessions):
+    """The same size and shape is refused when none of those ids is the person's: the check is ownership, not room."""
+    db = get_db()
+    foreign = [f'00000001-0000-4000-8000-{n:012d}' for n in range(1500)]
+    db.executemany("INSERT INTO threads (id,user_id,title,created_at,updated_at) VALUES (?,?,?,?,?)",
+                   [(chat, OTHER_USER, f'Chat {chat}', 't', 't') for chat in foreign])
+    db.commit()
+    _confirmed(_key(sessions))
+    selection = {'everyone': False, 'projects': [], 'outside': False, 'agents': foreign}
+    body = {'thread_id': 't-mine', 'selection': selection}
+    assert len(json.dumps(body).encode()) > 60_000
+
+    refused = await client.post('/api/saved-logins/offer/save', json=body, headers=_person())
+    assert refused.status_code == 400 and refused.json() == {'detail': 'Invalid credential scope.'}
+    assert offers.pending_offer(_key(sessions)) is not None
+    assert saved_logins.list_logins() == []
 
 
 @pytest.mark.asyncio

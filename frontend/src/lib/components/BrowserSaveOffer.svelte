@@ -218,10 +218,10 @@
 		holdHeight();
 		phase = 'saved';
 		const names = { project_names: Object.fromEntries((scopeOptions?.projects ?? []).map((item) => [item.id, item.name])), agent_names: Object.fromEntries((scopeOptions?.agents ?? []).map((item) => [item.id, item.title])) };
-		// The selection the server answered with decides the line, not the word the summary happens to use. A login
-		// that was already saved by another path gets no scope row from this save, so the answer can carry no
-		// selection at all, and a deliberately empty choice is summarized in its own words (reviewer thread
-		// 4831631023). Either way there is no place to name, so the line says what happens instead.
+		// A summary word is not the place: the selection the server answered with decides the line. A login already
+		// saved by another path gets no scope row from this save, so the answer can carry no selection at all, and a
+		// deliberately empty choice is summarized in its own words. Either way there is no place to name, so the line
+		// says what happens instead.
 		const chosen = result.place;
 		const named = !!chosen && (chosen.everyone || chosen.outside || chosen.projects.length > 0 || chosen.agents.length > 0);
 		if (offer.update) confirmation = text.updated;
