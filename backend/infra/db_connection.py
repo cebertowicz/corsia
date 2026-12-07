@@ -9,7 +9,7 @@ import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
-from infra.db_row_count import CountingCursor, row_counter
+from infra.db_row_count import CountingCursor, row_counter, stop_counting
 from infra.db_wal_checkpoint import WalCheckpoint
 
 log = logging.getLogger(__name__)
@@ -252,7 +252,9 @@ def _close(owned: weakref.WeakKeyDictionary, scope: str, *, raised: str | None) 
             # row, so a finished SELECT, an empty one and DML return None here
             # without stepping; only a statement still holding a pending row
             # (and its snapshot) yields one. The cursor closes next, so the
-            # probed row is not lost to anyone.
+            # probed row is not lost to anyone. It is detached from the row
+            # counter first: a row the caller never took is not a row it read.
+            stop_counting(cursor)
             query = cursor.fetchone() is not None
         except sqlite3.ProgrammingError:
             continue  # its connection or cursor is already closed: no snapshot remains

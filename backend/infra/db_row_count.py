@@ -51,15 +51,40 @@ def row_counter(rows: list[int] | None = None) -> Iterator[list[int]]:
             outer[0] += rows[0]
 
 
+@contextmanager
+def uncounted() -> Iterator[None]:
+    """Drop the rows read inside this frame: work the platform does for itself.
+
+    Opening a pooled connection reads two bookkeeping statements of its own
+    (``PRAGMA page_size`` and ``PRAGMA database_list``, both in
+    ``infra.db_wal_checkpoint.WalCheckpoint.configure``). Those rows belong to no
+    read, so that measuring opens this frame and a job reports only its own SQL,
+    whether or not its thread already had a connection. Unlike :func:`row_counter`
+    the total is not handed to the enclosing frame on close: that is the whole
+    point of it.
+    """
+    outer = getattr(_local, "rows", None)
+    _local.rows = [0]  # a frame nobody reads: the rows land here and vanish
+    try:
+        yield
+    finally:
+        _local.rows = outer
+
+
+def stop_counting(cursor: object) -> None:
+    """Detach a cursor from its job's counter: whatever it hands back next is nobody's read."""
+    detach = getattr(cursor, "stop_counting", None)
+    if detach is not None:
+        detach()
+
+
 def packed_read_started(cursor: object) -> None:
     """Take the packed blob out of the count: it is not one of the caller's rows.
 
     A pair with :func:`packed_read_finished`, used by ``infra.packed_rows``, which
     steps a single JSON row and decodes the read's rows from it.
     """
-    detach = getattr(cursor, "stop_counting", None)
-    if detach is not None:
-        detach()
+    stop_counting(cursor)
 
 
 def add_rows(count: int) -> None:

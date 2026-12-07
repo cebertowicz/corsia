@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from infra import database, db_async, db_connection, db_row_count, packed_rows, request_timing
@@ -96,18 +98,69 @@ async def test_rows_read_in_a_lane_job_reach_the_request(row_store):
     timing = request_timing.DbTiming()
     token = request_timing._request_db_timing.set(timing)
     try:
-        # A job that opens this thread's pooled connection counts the setup rows it
-        # reads in that same window, so exactness is measured on a warm connection.
+        # Exact on every job: the two may land on different pool threads, and the one
+        # that opens its pooled connection reports only its own read (see
+        # test_opening_a_pooled_connection_adds_nothing_to_the_read_it_serves).
         assert len(await db_async.run_in_db(_read_counted_rows)) == READS
-        warmed = timing.rows_fetched
-        assert warmed >= READS
+        assert timing.rows_fetched == READS
 
         assert len(await db_async.run_in_db(_read_counted_rows)) == READS
-        assert timing.rows_fetched - warmed == READS
+        assert timing.rows_fetched == 2 * READS
         # The CPU is the job thread's own, so a job that ran Python spent some of it.
         assert timing.cpu_ns > 0
     finally:
         request_timing._request_db_timing.reset(token)
+
+
+def test_opening_a_pooled_connection_adds_nothing_to_the_read_it_serves(row_store):
+    """A job that opens its own pooled connection reports its own rows, not its own plus two.
+
+    A brand-new thread has no pooled connection, so this is the case a full test run
+    hits and a single-file run never does: the job's window contains the connection
+    opening, and that opening reads two rows for itself (`PRAGMA page_size` and
+    `PRAGMA database_list`, both inside WalCheckpoint.configure). They belong to no
+    read, so the figure stays the caller's.
+    """
+    seen: list[tuple[int, int]] = []
+
+    def worker():
+        with db_connection.job_cursors("row_count_fresh_connection") as rows:
+            opened = rows[0]
+            database.get_db().execute("SELECT id, name FROM counted").fetchall()
+            seen.append((opened, rows[0] - opened))
+
+    thread = threading.Thread(target=worker, name="fresh-connection-job")
+    thread.start()
+    thread.join()
+
+    assert seen == [(0, READS)]
+
+
+def test_the_row_only_the_close_probe_takes_is_not_counted(row_store):
+    """The row ``job_cursors`` fetches to check a leftover cursor is nobody's read.
+
+    A job that leaves a statement mid-flight is closed for it: the frame fetches one
+    row through that same cursor to learn whether it still pins a read snapshot, and
+    the row it fetches is one nobody was handed. The cursor holds the job's counter,
+    so the probe has to be detached from it first. The total is read after the frame
+    closes: the probe runs after the frame's own window ends, so a figure taken
+    inside it cannot see the row, which is how this went unnoticed once.
+    """
+    totals: list[tuple[int, int]] = []
+
+    def worker():
+        connection = database.get_db()
+        with db_connection.job_cursors("row_count_close_probe") as rows:
+            cursor = connection.cursor()
+            cursor.execute("SELECT id, name FROM counted ORDER BY id")  # left unfetched
+            inside = rows[0]
+        totals.append((inside, rows[0]))
+
+    thread = threading.Thread(target=worker, name="close-probe-job")
+    thread.start()
+    thread.join()
+
+    assert totals == [(0, 0)]
 
 
 @pytest.mark.asyncio
@@ -119,7 +172,7 @@ async def test_a_failed_job_reports_the_rows_it_read_first(row_store):
             database.get_db().execute("SELECT id FROM counted").fetchall()
             raise ValueError("job failure after reading")
 
-        await db_async.run_in_db(_read_counted_rows)  # warm this thread's connection
+        await db_async.run_in_db(_read_counted_rows)  # a first job, so this is not the only window
         warmed = timing.rows_fetched
         with pytest.raises(ValueError, match="job failure"):
             await db_async.run_in_db(read_then_fail)
