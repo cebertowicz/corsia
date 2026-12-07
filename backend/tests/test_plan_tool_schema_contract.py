@@ -413,7 +413,11 @@ def test_add_defaults_kind_and_activate_advertises_its_requirement():
 # local model, the old text sent both kinds of choice as cards and the new text sent them as
 # briefs. It also corrects "the parent tier reviews before raise", which was wrong for an agent
 # with no parent: that agent calls parent_review itself.
-_PUBLISHED_BYTES = {"plan_update": 9_680, "plan_decision": 3_650}
+# plan_update 9,680 -> 10,160 (schema 9,650 -> 10,156 bytes, measured Dec 6): add and insert
+# publish `no_workflow_reason` (its approved text, word for word) and a short `deliverable`, because a task of an hour or
+# more (or sized unknown) outside a run is refused without them (`tools.add_needs_workflow`); an
+# agent told of them up front answers in the first call instead of paying a refused one.
+_PUBLISHED_BYTES = {"plan_update": 10_160, "plan_decision": 3_650}
 
 
 def test_the_operation_text_names_each_neighboring_settlement_choice():
