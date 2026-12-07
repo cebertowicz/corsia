@@ -142,6 +142,8 @@ class CountingCursor(sqlite3.Cursor):
         taken exactly the rows it stepped, so the row after the last one it used is
         still there for a later fetch. StopIteration passes through untouched.
         """
-        row = super().__next__()
-        self._add(1)
+        row = sqlite3.Cursor.__next__(self)
+        rows = self._rows
+        if rows is not None:
+            rows[0] += 1
         return row
