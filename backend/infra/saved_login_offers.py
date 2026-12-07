@@ -16,8 +16,9 @@ browser has a new identity, so an offer from an earlier session is never shown.
 The person's routes (``api.saved_logins``) resolve the current key with
 :func:`session_key_for`; the capture passes the same string.
 
-No agent tool, event, websocket message, plan step or log names an offer, and
-no view carries the password. A test pins which modules may name
+No agent tool, event, websocket message or plan step names an offer. The only line this module logs is a failed
+read of a person's Never list, which carries the site and the exception's type name and never a value, an
+identity or the offer itself. A test pins which modules may name
 :func:`offer_login`, :func:`confirm_offer`, :func:`note_username` and
 ``password_matches``.
 Errors raised here carry fixed text and never a value.
@@ -25,6 +26,7 @@ Errors raised here carry fixed text and never a value.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 from dataclasses import dataclass, field, replace
@@ -36,6 +38,8 @@ from infra.own_sites import is_own_site
 from infra.saved_logins import (
     logins_for_site, normalized_site, password_matches, save_login, validated_password, validated_username,
 )
+
+log = logging.getLogger(__name__)
 
 _SESSION_REFUSAL = (
     "The shared browser this sign-in came from has closed, so it can’t be saved. "
@@ -140,14 +144,20 @@ def offer_login(
             if owner is None:
                 return False
             person_id = owner['user_id']
-            with _lock:
-                claim.person_id, claim.site = person_id, clean_site
+        except sqlite3.Error:
+            # An offer that cannot be bound to a person cannot be filtered to them, so this stays closed.
+            # Only the database's own failures are covered, so a programming error still surfaces.
+            return False
+        with _lock:
+            claim.person_id, claim.site = person_id, clean_site
+        try:
             if saved_login_never_sites.contains(conn, person_id, clean_site):
                 return False
-        except sqlite3.Error:
-            # Call 6: a failed suppression read means no offer. Only the database's own failures are
-            # covered, so a programming error still surfaces instead of silently disabling offers.
-            return False
+        except sqlite3.Error as exc:
+            # A failed read of the Never list falls open: asking someone who said Never again costs a tap,
+            # while a missing offer is a failure the person has to find. Never str(exc) or a traceback -
+            # the offer being made here holds the password.
+            log.warning('Never-list read failed when offering %s: %s', clean_site, type(exc).__name__)
         offer = _checked_offer(site, username, password, noted, db)
         if offer is not None:
             offer = replace(offer, person_id=person_id)
@@ -205,9 +215,10 @@ def pending_offer(session_key: str | None, *, person_id: str | None = None) -> O
     try:
         if saved_login_never_sites.contains(get_db(), offer.person_id, offer.site):
             return None
-    except sqlite3.Error:
-        # Call 6: a failed suppression read means no offer, the same way creation treats it.
-        return None
+    except sqlite3.Error as exc:
+        # A failed read of the Never list falls open here too, so the person still sees the offer they
+        # were shown before; only the site and the exception's type name are logged, never a value.
+        log.warning('Never-list read failed on read-back for %s: %s', offer.site, type(exc).__name__)
     return offer.view()
 
 

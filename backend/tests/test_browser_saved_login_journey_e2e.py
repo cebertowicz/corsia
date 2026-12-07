@@ -389,8 +389,11 @@ async def person_saves(owner, thread, top, origin, password, client, headers, ev
     assert offer.json()["offer"]["site"] == origin
     assert offer.json()["offer"]["username"] == USERNAME
     await bounded("capture save offer", evidence.frame(endpoint, "Person signed in; the backend exposed the save offer"))
-    saved = await bounded("save login", client.post("/api/saved-logins/offer/save", json={"thread_id": thread, 'selection': {'everyone': False, 'projects': [], 'outside': True, 'agents': []}}, headers=headers))
-    assert saved.status_code == 200 and saved.json() == {'saved': True, 'place': {'everyone': False, 'projects': [], 'outside': True, 'agents': []}}
+    # Not-chosen on purpose: a choice that covered this thread would let the fresh agent fill without ever
+    # asking, and the journey exists to prove that the fill approval is asked for.
+    not_chosen = {'everyone': False, 'projects': [], 'outside': False, 'agents': []}
+    saved = await bounded("save login", client.post("/api/saved-logins/offer/save", json={"thread_id": thread, 'selection': not_chosen}, headers=headers))
+    assert saved.status_code == 200 and saved.json() == {'saved': True, 'place': not_chosen}
     listing = await bounded("list saved logins", client.get("/api/saved-logins", headers=headers))
     assert listing.status_code == 200
     logins = listing.json()["logins"]

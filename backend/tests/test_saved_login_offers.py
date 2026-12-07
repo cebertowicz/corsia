@@ -893,18 +893,60 @@ def test_never_suppresses_same_person_and_site_across_sessions(sessions):
     assert offers.offer_login(first, 'https://sub.example.com', 'me', 'password') is True  # gitleaks:allow - a fake fixture value
 
 
-def test_a_failed_suppression_read_offers_nothing(sessions, monkeypatch):
-    """Call 6: when the Never marker cannot be read, capture makes no offer and the person is shown none."""
+SECRET = 'secret-offer-password-value'  # gitleaks:allow - a fake fixture value
+
+
+def _unreadable_never(*_args):
+    """A Never-list read that fails, carrying the offer's own password in the exception text."""
+    raise sqlite3.OperationalError(SECRET)
+
+
+def _warnings(caplog) -> list:
+    return [record for record in caplog.records if record.name == offers.__name__ and record.levelno == logging.WARNING]
+
+
+def test_a_failed_never_read_still_offers_and_warns_once(sessions, monkeypatch, caplog):
+    """A Never list that cannot be read must not hide the offer: a tap is cheaper than a missing offer."""
     from infra import saved_login_never_sites
 
     key = _key(sessions)
-    _confirmed(key)
+    with monkeypatch.context() as failing, caplog.at_level(logging.WARNING, logger=offers.__name__):
+        failing.setattr(saved_login_never_sites, 'contains', _unreadable_never)
+        assert offers.offer_login(key, SITE, 'me', SECRET) is True
+        assert offers.confirm_offer(key) is True
+    assert offers.pending_offer(key) is not None
+    [record] = _warnings(caplog)
+    assert SITE in record.getMessage() and 'OperationalError' in record.getMessage()
+    assert SECRET not in caplog.text
+
+
+def test_a_failed_never_read_on_read_back_still_shows_the_offer_and_warns_once(sessions, monkeypatch, caplog):
+    """The read-back guard falls open too, so a person mid-offer is not silently left without one."""
+    from infra import saved_login_never_sites
+
+    key = _key(sessions)
+    assert offers.offer_login(key, SITE, 'me', SECRET) is True
+    assert offers.confirm_offer(key) is True
+    with monkeypatch.context() as failing, caplog.at_level(logging.WARNING, logger=offers.__name__):
+        failing.setattr(saved_login_never_sites, 'contains', _unreadable_never)
+        view = offers.pending_offer(key)
+    assert view is not None and view.site == SITE
+    [record] = _warnings(caplog)
+    assert SITE in record.getMessage() and 'OperationalError' in record.getMessage()
+    assert SECRET not in caplog.text
+
+
+def test_a_failed_owner_lookup_still_offers_nothing(sessions, monkeypatch):
+    """The read that binds an offer to a person still fails closed: an unbound offer cannot be filtered."""
+    key = _key(sessions)
+
+    def no_database():
+        raise sqlite3.OperationalError(SECRET)
+
     with monkeypatch.context() as failing:
-        failing.setattr(saved_login_never_sites, 'contains',
-                        lambda *_args: (_ for _ in ()).throw(sqlite3.OperationalError()))
-        assert offers.pending_offer(key) is None
-        assert offers.offer_login(key, SITE, 'me', 'password') is False  # gitleaks:allow - a fake fixture value
-    assert offers.offer_login(key, SITE, 'me', 'password') is True  # gitleaks:allow - a fake fixture value
+        failing.setattr(offers, 'get_db', no_database)
+        assert offers.offer_login(key, SITE, 'me', SECRET) is False
+    assert offers.pending_offer(key) is None
 
 
 def test_never_invalidates_an_inflight_offer_for_the_same_site(sessions, monkeypatch):
