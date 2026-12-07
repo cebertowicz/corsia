@@ -51,7 +51,7 @@ it('does not reopen a linked account or steal focus on refresh', async () => {
  await vi.waitFor(() => expect(host.querySelector('[data-connected-account-id="account"]')).not.toBeNull());
  requestConnectedApp('account');
  const row = () => host.querySelector<HTMLElement>('[data-connected-account-id="account"]')!;
- await vi.waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe('Where it works…'));
+ await vi.waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe('Access…'));
  row().querySelector<HTMLButtonElement>('.face.open')!.click();
  flushSync();
  const other = host.querySelector<HTMLButtonElement>('[data-connected-app-id="a"] button')!;

@@ -1,4 +1,4 @@
-"""Sign out, Remove and Where it works for one connected account: the backend actions behind its row.
+"""Sign out, Remove and Access for one connected account: the backend actions behind its row.
 
 One path for every provider. Each action takes the account id and who acted,
 changes only that account and never returns credential material. Sign out and
@@ -29,7 +29,7 @@ SIGN_OUT_FROM = frozenset(("connected", "needs_sign_in"))
 NOT_FOUND = "connected account not found"
 NOT_SIGNED_IN = "account is not signed in"
 INVALID_REACH = "invalid app reach"
-EMPTY_REACH = "Where it works needs at least one place"
+EMPTY_REACH = "Access needs at least one place"
 PERSON_ONLY = "only the person can widen where an account works"
 
 
