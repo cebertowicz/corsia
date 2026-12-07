@@ -23,12 +23,14 @@ from tests.conftest import _wait
 
 from automation import plan_liveness_terminal
 from automation.turn_end_effects import PendingTurnEndEffects
+from core.turn_core import TurnIdentity
 from infra.database import get_db
 from infra.thread_driver import finish_turn
 from subagents import cc_runtime_events
+from subagents.cc_accept import _bind_turn
 from subagents.cc_event_context import CCEventContext
 from subagents.cc_event_result import _result_metadata
-from subagents.cc_swallowed_cap import SWALLOWED_CAP_ERROR
+from subagents.cc_swallowed_cap import SWALLOWED_CAP_ERROR, plan_error
 from subagents.cc_runtime_state import _Live
 from tests.event_routing_helpers import mk_session
 from tests.test_plan_provider_reset import (
@@ -66,12 +68,42 @@ def _metadata(ev: dict, *, refused: str | None = None, apply_now: bool = False):
     )
 
 
-def test_blank_result_after_refused_window_errors_as_swallowed_cap():
-    is_error, metadata = _metadata(dict(_RESULT), refused=_RESET)
+# Claude Code 2.1.325's own close (is_error true) and the same close read as completed.
+@pytest.mark.parametrize("closed_in_error", [True, False])
+def test_blank_result_after_refused_window_errors_as_swallowed_cap(closed_in_error):
+    is_error, metadata = _metadata(dict(_RESULT, is_error=closed_in_error), refused=_RESET)
     assert is_error is True
     assert metadata["is_error"] is True
     assert metadata["cause"] == "usageLimitExceeded"
     assert metadata.get("cause_kind") == "usage_limit"
+    # The row carries the held reset, and the plan error is read from the same row.
+    assert metadata.get("resets_at") == _RESET
+    assert plan_error("", metadata) == SWALLOWED_CAP_ERROR
+
+
+def test_unrelated_blank_failure_keeps_its_text_without_refusal():
+    is_error, metadata = _metadata(dict(_RESULT, is_error=True))
+    assert is_error is True
+    assert metadata.get("cause") != "usageLimitExceeded"
+    assert "resets_at" not in metadata
+    assert plan_error("", metadata) == ""
+
+
+def test_refusal_never_carries_into_the_next_turn():
+    """A refusal held on a Turn that ended without its own result (preempt, Stop,
+    release) or that arrived between Turns never flips the next Turn's blank close."""
+    ctx = _ctx()
+    _bind_turn(ctx.live, None, TurnIdentity("turn-1", 1))
+    ctx.live.provider_refused_reset_at = _RESET
+    _bind_turn(ctx.live, None, TurnIdentity("turn-2", 2))
+    is_error, metadata = _result_metadata(
+        ctx, dict(_RESULT),
+        identity=SimpleNamespace(turn_id="turn-2"),
+        apply_now_interrupt_owns_result=False,
+    )
+    assert is_error is False
+    assert metadata["is_error"] is False
+    assert "cause" not in metadata
 
 
 def test_blank_result_without_refusal_stays_completed():

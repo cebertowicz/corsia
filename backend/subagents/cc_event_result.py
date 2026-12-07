@@ -108,10 +108,10 @@ def _result_metadata(
             "cause": "context_window_exceeded",
             "repair_owner": "ctx-stability",
         })
-    is_error = swallowed_cap.errors_blank_close(ctx, ev, metadata, is_error, apply_now_interrupt_owns_result)
+    is_error, held_reset = swallowed_cap.classify(ctx, ev, metadata, is_error, apply_now_interrupt_owns_result)
     if is_error and metadata.get("stop_reason") != "interrupted":
         metadata.update(cause_fields(
-            "claude-code", metadata.get("cause"), ev.get("result"), None, ctx.live.model,
+            "claude-code", metadata.get("cause"), ev.get("result"), held_reset, ctx.live.model,
             login_answered=answered,
         ))
     return is_error, metadata
@@ -259,7 +259,7 @@ async def _record_plan_error(
     return await record_external_turn_end(
         ctx.child_id,
         outcome="error",
-        error=swallowed_cap.plan_error(error, clears_at),
+        error=error,
         turn_id=turn_id,
         clears_at=clears_at,
     )
@@ -322,7 +322,7 @@ async def on_result(ctx: CCEventContext, ev: dict) -> None:
         ctx, ev, is_error=is_error, metadata=metadata,
     )
     outcome = _result_outcome(is_error, metadata)
-    refused_reset_at = getattr(ctx.live, "provider_refused_reset_at", None)
+    refused_reset_at = ctx.live.provider_refused_reset_at
     await _handle_result_error(ctx, ev, metadata, is_error=is_error)
     error = terminal_error(ev, metadata, outcome, stop_requested=ctx.live.checkpoint_wait_scope.stop_requested)
     settlement = await claim_terminal(identity, outcome, error)
@@ -358,7 +358,8 @@ async def on_result(ctx: CCEventContext, ev: dict) -> None:
         if metadata.get("stop_reason") != "interrupted":
             if is_error:
                 effects = await _record_plan_error(
-                    ctx, error=content, turn_id=identity.turn_id, clears_at=refused_reset_at,
+                    ctx, error=swallowed_cap.plan_error(content, metadata),
+                    turn_id=identity.turn_id, clears_at=refused_reset_at,
                 )
             else:
                 effects = await _record_plan_completion(ctx, turn_id=identity.turn_id)
