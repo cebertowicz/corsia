@@ -4,7 +4,7 @@
 	import ProjectReachChoice from './ProjectReachChoice.svelte';
 	import { loadCredentialChoice, loadScopeOptions, saveCredentialChoice, type CredentialChoice, type CredentialKind, type CredentialSelection, type ScopeAgent, type ScopeOptions, type ScopeProject } from '$lib/api/credentialScope';
 
-	let { kind, id, name, site = '', onClose, onSaved }: { kind: CredentialKind; id: string; name: string; site?: string; onClose: () => void; onSaved: (choice: CredentialChoice, options: ScopeOptions) => void } = $props();
+	let { kind, id, name, site = '', provisional, onClose, onSaved }: { kind: CredentialKind; id: string; name: string; site?: string; provisional?: { selection: CredentialSelection; options: ScopeOptions; expandProject?: string }; onClose: () => void; onSaved: (choice: CredentialChoice, options: ScopeOptions) => void } = $props();
 	let choice = $state<CredentialChoice | null>(null);
 	let options = $state<ScopeOptions>({ projects: [], agents: [], hidden_matched_agents: [] });
 	let everyone = $state(false);
@@ -21,8 +21,9 @@
 		loading = true;
 		error = '';
 		try {
-			const current = await loadCredentialChoice(kind, id);
-			const catalog = await loadScopeOptions(kind, id);
+			const current = provisional ? { selection: provisional.selection, revision: 0 } : await loadCredentialChoice(kind, id);
+			const catalog = provisional ? provisional.options : await loadScopeOptions(kind, id);
+			if (provisional?.expandProject) expanded = new Set([provisional.expandProject]);
 			choice = current;
 			options = catalog;
 			everyone = current.selection?.everyone ?? false;
@@ -63,7 +64,7 @@
 			(agent.project_id === null ? value.outside : value.projects.includes(agent.project_id)));
 	}
 	const losses = $derived.by(() => {
-		if (!choice?.selection) return [];
+		if (provisional || !choice?.selection) return [];
 		const names = options.agents.filter((agent) => matches(choice!.selection, agent) && !matches(selection, agent)).map((agent) => agent.title);
 		if (!selection.everyone) {
 			for (const project of options.projects) {
@@ -76,7 +77,7 @@
 		}
 		return names;
 	});
-	const removesAgent = $derived(!!choice?.selection && ((choice.selection.everyone && !selection.everyone) ||
+	const removesAgent = $derived(!provisional && !!choice?.selection && ((choice.selection.everyone && !selection.everyone) ||
 		[...options.agents, ...options.hidden_matched_agents].some((agent) => matches(choice!.selection, agent) && !matches(selection, agent))));
 	const summary = $derived.by(() => {
 		if (everyone) return 'Everyone';
@@ -93,7 +94,10 @@
 		if (!choice || saving) return;
 		saving = true;
 		error = '';
-		try { onSaved(await saveCredentialChoice(kind, id, { selection, revision: choice.revision, signs_out: kind === 'login' && removesAgent }), options); }
+		try {
+			const result = provisional ? { selection, revision: 0 } : await saveCredentialChoice(kind, id, { selection, revision: choice.revision, signs_out: kind === 'login' && removesAgent });
+			onSaved(result, options);
+		}
 		catch (cause) {
 			error = cause instanceof Error ? cause.message : 'Couldn’t save this choice. Try again.';
 		}
@@ -149,7 +153,7 @@
 			{#if choice && error}<p class="error" role="alert">{error}</p>{/if}
 			{#if losses.length}<p class="note" role="status">Access will be removed from {losses.join(', ')}.</p>{/if}
 			{#if kind === 'login' && removesAgent}<p class="note" role="status">Saving signs the shared browser out of {site}.</p>{/if}
-			<div class="foot"><span class="note">{choice ? summary : ''}</span><div class="actions"><Button variant="ghost" onclick={close} disabled={saving}>Cancel</Button><Button variant="primary" onclick={save} disabled={!choice || loading} loading={saving}>Save</Button></div></div>
+			<div class="foot"><span class="note">{choice ? summary : ''}</span><div class="actions"><Button variant="ghost" onclick={close} disabled={saving}>Cancel</Button><Button variant="primary" onclick={save} disabled={!choice || loading} loading={saving}>{provisional ? 'Done' : 'Save'}</Button></div></div>
 		</div>
 	{/snippet}
 </Modal>

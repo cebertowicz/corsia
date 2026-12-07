@@ -21,6 +21,21 @@ export async function listSavedLogins(): Promise<SavedLogin[]> {
 	return (body.logins ?? []) as SavedLogin[];
 }
 
+export async function listNeverSites(): Promise<string[]> {
+	const response = await apiFetch('/api/saved-logins/never-sites');
+	if (!response.ok) throw new SavedLoginsLoadError('never sites');
+	const body = await response.json() as { sites?: unknown };
+	if (!Array.isArray(body.sites) || !body.sites.every((site) => typeof site === 'string')) throw new SavedLoginsLoadError('never sites');
+	return body.sites;
+}
+
+export async function removeNeverSite(site: string): Promise<void> {
+	const response = await apiFetch('/api/saved-logins/never-sites', {
+		method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ site }),
+	});
+	if (!response.ok) throw new Error('Couldn’t update this site. Try again.');
+}
+
 /** Removal is the person's alone and needs the CORSIA password, as a key's does. Throws `KeyWriteError`. */
 export function removeSavedLogin(id: string, password: string): Promise<void> {
 	return write(`/api/saved-logins/${encodeURIComponent(id)}`, 'DELETE', { password });

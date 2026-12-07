@@ -36,6 +36,7 @@ from infra.settings import set_devices_outside_address
 
 BACKEND = Path(__file__).resolve().parents[1]
 SITE = "https://example.com"
+SELECTION = {'everyone': False, 'projects': [], 'outside': True, 'agents': []}
 #: The only modules that may make, confirm or check an offer.
 SEAM_ALLOWLIST = frozenset({
     "infra/saved_login_offers.py",
@@ -103,10 +104,22 @@ def test_an_unconfirmed_offer_is_not_shown_or_saved(sessions):
     assert offers.offer_login(key, SITE, "me", "pw one 1") is True
     assert offers.pending_offer(key) is None
     with pytest.raises(KeyStoreError, match="Saving isn’t available for this sign-in"):
-        offers.save_offer(key, saved_by=OWNER_USER)
+        offers.save_offer(key, saved_by=OWNER_USER, selection=SELECTION)
     assert saved_logins.list_logins() == []
     offers.confirm_offer(key)
     assert offers.pending_offer(key) == offers.OfferView(SITE, "example.com", "me", False)
+
+
+def test_offer_cannot_be_saved_after_thread_owner_changes(sessions):
+    key = _key(sessions)
+    _confirmed(key)
+    db = get_db()
+    db.execute("UPDATE threads SET user_id=? WHERE id=?", (OTHER_USER, "t-mine"))
+    db.commit()
+    assert offers.pending_offer(key, person_id=OTHER_USER) is None
+    with pytest.raises(KeyStoreError, match="Saving isn’t available for this sign-in"):
+        offers.save_offer(key, saved_by=OTHER_USER, selection=SELECTION)
+    assert saved_logins.list_logins() == []
 
 
 def test_a_new_offer_replaces_the_old_one(sessions):
@@ -158,7 +171,7 @@ def test_confirming_or_saving_uses_up_the_noted_username(sessions):
     offers.confirm_offer(key)
     assert offers._usernames == {}
     offers.note_username(key, SITE, "me@example.com")  # noted again after the confirm
-    offers.save_offer(key, saved_by=OWNER_USER)
+    offers.save_offer(key, saved_by=OWNER_USER, selection=SELECTION)
     assert offers._usernames == {}
     assert offers.offer_login(key, SITE, None, "pw two 2") is False
 
@@ -335,20 +348,23 @@ async def test_get_answers_null_with_no_browser_open(client, sessions):
 @pytest.mark.asyncio
 async def test_save_writes_the_login_as_the_person_and_drops_the_offer(client, sessions):
     _confirmed(_key(sessions), password="pw one 1")
-    saved = await client.post("/api/saved-logins/offer/save", json={"thread_id": "t-mine"}, headers=_person())
-    assert saved.status_code == 200 and saved.json() == {"saved": True}
+    body = {'thread_id': 't-mine', 'selection': SELECTION}
+    saved = await client.post("/api/saved-logins/offer/save", json=body, headers=_person())
+    assert saved.status_code == 200 and saved.json() == {'saved': True, 'place': SELECTION}
     [login] = saved_logins.list_logins()
+    from infra import credential_scope
+    assert credential_scope.get(get_db(), 'login', login.id)['selection'] == SELECTION
     assert (login.site, login.username, login.saved_by) == (SITE, "me@example.com", OWNER_USER)
     assert saved_logins.password_matches(login.id, "pw one 1")
     assert offers.pending_offer(_key(sessions)) is None
-    again = await client.post("/api/saved-logins/offer/save", json={"thread_id": "t-mine"}, headers=_person())
+    again = await client.post("/api/saved-logins/offer/save", json=body, headers=_person())
     assert again.status_code == 409
 
 
 @pytest.mark.asyncio
 async def test_save_refuses_an_unconfirmed_offer_and_keeps_it(client, sessions):
     offers.offer_login(_key(sessions), SITE, "me", "pw one 1")
-    refused = await client.post("/api/saved-logins/offer/save", json={"thread_id": "t-mine"}, headers=_person())
+    refused = await client.post("/api/saved-logins/offer/save", json={'thread_id': 't-mine', 'selection': SELECTION}, headers=_person())
     assert refused.status_code == 409
     assert saved_logins.list_logins() == []
     assert offers.confirm_offer(_key(sessions)) is True
@@ -388,7 +404,7 @@ async def test_save_with_no_offer_answers_409_with_its_text(client, sessions):
 
 @pytest.mark.asyncio
 async def test_a_failed_save_answers_500_keeps_the_offer_and_can_be_pressed_again(client, sessions, monkeypatch, caplog):
-    body = {"thread_id": "t-mine"}
+    body = {'thread_id': 't-mine', 'selection': SELECTION}
     _confirmed(_key(sessions))
     with monkeypatch.context() as failing, caplog.at_level(logging.ERROR, logger=saved_logins_api.__name__):
         failing.setattr(saved_logins.key_store_values, "put", _unreadable_store)
@@ -399,11 +415,14 @@ async def test_a_failed_save_answers_500_keeps_the_offer_and_can_be_pressed_agai
     assert record.levelno == logging.ERROR
     assert record.getMessage() == f"Saving a login for thread t-mine failed: {_UNREADABLE}"
     assert saved_logins.list_logins() == []
-    shown = await client.get("/api/saved-logins/offer", params=body, headers=_person())
+    assert get_db().execute("SELECT count(*) FROM credential_scopes WHERE kind='login'").fetchone()[0] == 0
+    shown = await client.get("/api/saved-logins/offer", params={'thread_id': 't-mine'}, headers=_person())
     assert shown.json() == {"offer": asdict(offers.OfferView(SITE, "example.com", "me@example.com", False))}
     saved = await client.post("/api/saved-logins/offer/save", json=body, headers=_person())
-    assert saved.status_code == 200 and saved.json() == {"saved": True}
+    assert saved.status_code == 200 and saved.json() == {'saved': True, 'place': SELECTION}
     [login] = saved_logins.list_logins()
+    from infra import credential_scope
+    assert credential_scope.get(get_db(), 'login', login.id)['selection'] == SELECTION
     assert login.username == "me@example.com" and saved_logins.password_matches(login.id, "pw one 1")
     assert offers.pending_offer(_key(sessions)) is None and offers._claims == {}
 
@@ -417,7 +436,7 @@ def test_a_save_that_raises_anything_else_keeps_the_offer_and_raises_it(sessions
 
     monkeypatch.setattr(saved_logins.key_store_values, "put", locked)
     with pytest.raises(sqlite3.OperationalError):
-        offers.save_offer(key, saved_by=OWNER_USER)
+        offers.save_offer(key, saved_by=OWNER_USER, selection=SELECTION)
     assert offers.pending_offer(key) == offers.OfferView(SITE, "example.com", "me@example.com", False)
     assert offers._claims == {}
 
@@ -432,7 +451,7 @@ def test_a_newer_offer_during_a_failing_save_is_not_overwritten(sessions, monkey
 
     monkeypatch.setattr(saved_logins.key_store_values, "put", newer_then_fail)
     with pytest.raises(KeyStoreError):
-        offers.save_offer(key, saved_by=OWNER_USER)
+        offers.save_offer(key, saved_by=OWNER_USER, selection=SELECTION)
     assert offers.pending_offer(key) == offers.OfferView(SITE, "example.com", "newer@example.com", False)
     assert offers._claims == {}
 
@@ -451,8 +470,21 @@ def test_a_drop_during_a_failing_save_is_not_undone(sessions, monkeypatch, drop)
 
     monkeypatch.setattr(saved_logins.key_store_values, "put", dropped_then_fail)
     with pytest.raises(KeyStoreError):
-        offers.save_offer(key, saved_by=OWNER_USER)
+        offers.save_offer(key, saved_by=OWNER_USER, selection=SELECTION)
     assert offers._offers == {} and offers._claims == {}
+
+
+@pytest.mark.asyncio
+async def test_another_persons_thread_with_their_agent_selected_is_not_found(client, sessions):
+    sessions['t-other'] = 's9'
+    key = _key(sessions, 't-other')
+    _confirmed(key)
+    selection = {'everyone': False, 'projects': [], 'outside': False, 'agents': ['t-other']}
+    shown = await client.get('/api/saved-logins/offer', params={'thread_id': 't-other'}, headers=_person())
+    saved = await client.post('/api/saved-logins/offer/save', json={'thread_id': 't-other', 'selection': selection}, headers=_person())
+    dropped = await client.post('/api/saved-logins/offer/not-now', json={'thread_id': 't-other'}, headers=_person())
+    assert [shown.status_code, saved.status_code, dropped.status_code] == [404, 404, 404]
+    assert offers.pending_offer(key) is not None
 
 
 @pytest.mark.asyncio
@@ -460,7 +492,7 @@ async def test_another_persons_thread_is_not_found(client, sessions):
     sessions["t-other"] = "s9"
     _confirmed(_key(sessions, "t-other"))
     shown = await client.get("/api/saved-logins/offer", params={"thread_id": "t-other"}, headers=_person())
-    saved = await client.post("/api/saved-logins/offer/save", json={"thread_id": "t-other"}, headers=_person())
+    saved = await client.post("/api/saved-logins/offer/save", json={'thread_id': 't-other', 'selection': SELECTION}, headers=_person())
     dropped = await client.post("/api/saved-logins/offer/not-now", json={"thread_id": "t-other"}, headers=_person())
     assert [shown.status_code, saved.status_code, dropped.status_code] == [404, 404, 404]
     assert offers.pending_offer(_key(sessions, "t-other")) is not None
@@ -540,8 +572,12 @@ async def test_deleting_a_login_that_is_not_there_says_so(client, sessions, logi
 
 _ROUTES = [
     ("GET", "/api/saved-logins/offer?thread_id=t-mine", None),
-    ("POST", "/api/saved-logins/offer/save", {"thread_id": "t-mine"}),
+    ('GET', '/api/saved-logins/offer/options?thread_id=t-mine', None),
+    ("POST", "/api/saved-logins/offer/save", {'thread_id': 't-mine', 'selection': SELECTION}),
     ("POST", "/api/saved-logins/offer/not-now", {"thread_id": "t-mine"}),
+    ('POST', '/api/saved-logins/offer/never', {'thread_id': 't-mine'}),
+    ('GET', '/api/saved-logins/never-sites', None),
+    ('DELETE', '/api/saved-logins/never-sites', {'site': SITE}),
     ("GET", "/api/saved-logins", None),
     ("DELETE", "/api/saved-logins/" + "0" * 32, None),
 ]
@@ -581,8 +617,426 @@ def test_every_route_is_the_persons_alone():
     for route in routes:
         if route.methods == {"GET"}:
             expected = require_human_user
-        elif route.methods == {"DELETE"}:
+        elif route.methods == {"DELETE"} and route.path == '/api/saved-logins/{login_id}':
             expected = saved_logins_api._human_session  # the session and the account password, as Keys' writes
         else:
             expected = saved_logins_api.require_person_write
         assert any(dep.call is expected for dep in route.dependant.dependencies), route.path
+
+
+def test_new_offer_saves_its_scope_in_the_same_transaction(sessions, monkeypatch):
+    from infra import credential_scope
+
+    key = _key(sessions)
+    selection = {'everyone': False, 'projects': [], 'outside': True, 'agents': []}
+    _confirmed(key)
+    original = credential_scope.set_selection
+
+    def fail_scope(*args, **kwargs):
+        original(*args, **kwargs)
+        raise sqlite3.OperationalError('scope write failed')
+
+    with monkeypatch.context() as failing:
+        failing.setattr(credential_scope, 'set_selection', fail_scope)
+        with pytest.raises(sqlite3.OperationalError, match='scope write failed'):
+            offers.save_offer(key, saved_by=OWNER_USER, selection=selection)
+    assert saved_logins.list_logins() == []
+    assert get_db().execute("SELECT count(*) FROM credential_scopes WHERE kind='login'").fetchone()[0] == 0
+    assert offers.pending_offer(key) is not None
+
+    login_id = offers.save_offer(key, saved_by=OWNER_USER, selection=selection)
+    assert credential_scope.get(get_db(), 'login', login_id)['selection'] == selection
+    assert offers.pending_offer(key) is None
+
+
+@pytest.mark.parametrize('update', [False, True])
+def test_failed_offer_commit_rolls_back_login_and_scope(sessions, update):
+    from infra import credential_scope, database
+    from infra.database import write_transaction
+
+    db = get_db()
+    key = _key(sessions)
+    login_id = None
+    old_scope = None
+    if update:
+        login_id = saved_logins.save_login(site=SITE, username='me@example.com', password=TEST_PASSWORD, saved_by=OWNER_USER)
+        with write_transaction(None, scope='test_initial_scope') as conn:
+            credential_scope.set_selection(conn, 'login', login_id, SELECTION, expected_revision=0)
+        old_scope = credential_scope.get(db, 'login', login_id)
+    _confirmed(key)
+
+    class FailCommit(database._NoOpClose):
+        def commit(self):
+            raise sqlite3.OperationalError('offer commit failed')
+
+    args = {} if update else {'selection': SELECTION}
+    with pytest.raises(sqlite3.OperationalError, match='offer commit failed'):
+        offers.save_offer(key, saved_by=OWNER_USER, db=FailCommit(db), **args)
+    assert offers.pending_offer(key) is not None
+    if update:
+        assert saved_logins.password_matches(login_id, TEST_PASSWORD)
+        assert credential_scope.get(db, 'login', login_id) == old_scope
+    else:
+        assert saved_logins.list_logins() == []
+        assert db.execute("SELECT count(*) FROM credential_scopes WHERE kind='login'").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM key_store_entries WHERE name LIKE ?", (saved_logins.LOGIN_PREFIX + '%',)).fetchone()[0] == 0
+
+
+def test_offer_updates_preserve_scope_and_deleted_update_defaults_to_empty(sessions):
+    from infra import credential_scope
+
+    key = _key(sessions)
+    selection = {'everyone': False, 'projects': [], 'outside': True, 'agents': []}
+    _confirmed(key)
+    login_id = offers.save_offer(key, saved_by=OWNER_USER, selection=selection)
+    original = credential_scope.get(get_db(), 'login', login_id)
+    _confirmed(key, password='another password')  # gitleaks:allow - a fake fixture value
+    assert offers.save_offer(key, saved_by=OWNER_USER) == login_id
+    assert credential_scope.get(get_db(), 'login', login_id) == original
+
+    _confirmed(key, password='yet another password')  # gitleaks:allow - a fake fixture value
+    saved_logins.delete_login(login_id)
+    replacement = offers.save_offer(key, saved_by=OWNER_USER)
+    assert credential_scope.get(get_db(), 'login', replacement)['selection'] == {
+        'everyone': False, 'projects': [], 'outside': False, 'agents': [],
+    }
+
+
+def test_new_offer_that_becomes_an_update_preserves_existing_scope(sessions):
+    from infra import credential_scope
+    from infra.database import write_transaction
+
+    key = _key(sessions)
+    _confirmed(key)
+    login_id = saved_logins.save_login(site=SITE, username='me@example.com',
+                                       password='first password', saved_by=OWNER_USER)  # gitleaks:allow - a fake fixture value
+    original_selection = {'everyone': True, 'projects': [], 'outside': False, 'agents': []}
+    with write_transaction(None, scope='test_initial_scope') as conn:
+        credential_scope.set_selection(conn, 'login', login_id, original_selection, expected_revision=0)
+    original = credential_scope.get(get_db(), 'login', login_id)
+    offered_selection = {'everyone': False, 'projects': [], 'outside': True, 'agents': []}
+    assert offers.save_offer(key, saved_by=OWNER_USER, selection=offered_selection) == login_id
+    assert credential_scope.get(get_db(), 'login', login_id) == original
+
+
+def test_new_offer_that_becomes_an_update_ignores_a_newly_inactive_selection(sessions):
+    from infra import credential_scope
+    from infra.database import write_transaction
+
+    db = get_db()
+    db.execute("INSERT INTO projects (id,name,status,created_at,updated_at) VALUES ('project','Project','active','t','t')")
+    db.commit()
+    key = _key(sessions)
+    _confirmed(key)
+    login_id = saved_logins.save_login(site=SITE, username='me@example.com', password='old-value', saved_by=OWNER_USER)  # gitleaks:allow
+    original = {'everyone': True, 'projects': [], 'outside': False, 'agents': []}
+    with write_transaction(None, scope='test_initial_scope') as conn:
+        credential_scope.set_selection(conn, 'login', login_id, original, expected_revision=0)
+    before = credential_scope.get(db, 'login', login_id)
+    db.execute("UPDATE projects SET status='archived' WHERE id='project'")
+    db.commit()
+    selection = {'everyone': False, 'projects': ['project'], 'outside': False, 'agents': []}
+    assert offers.save_offer(key, saved_by=OWNER_USER, selection=selection) == login_id
+    assert credential_scope.get(db, 'login', login_id) == before
+
+
+@pytest.mark.asyncio
+async def test_inactive_project_defaults_to_empty_and_rejects_its_agent(client, sessions):
+    from infra import credential_scope
+
+    db = get_db()
+    db.execute("INSERT INTO projects (id,name,status,created_at,updated_at) VALUES ('old','Old','archived','t','t')")
+    db.execute("UPDATE threads SET project_id='old' WHERE id='t-mine'")
+    db.commit()
+    _confirmed(_key(sessions))
+    options = await client.get('/api/saved-logins/offer/options', params={'thread_id': 't-mine'}, headers=_person())
+    empty = {'everyone': False, 'projects': [], 'outside': False, 'agents': []}
+    assert options.status_code == 200 and options.json()['selection'] == empty
+    bad = {**empty, 'agents': ['t-mine']}
+    refused = await client.post('/api/saved-logins/offer/save',
+                                json={'thread_id': 't-mine', 'selection': bad}, headers=_person())
+    assert refused.status_code == 400 and refused.json() == {'detail': 'Invalid credential scope.'}
+    assert offers.pending_offer(_key(sessions)) is not None
+    saved = await client.post('/api/saved-logins/offer/save',
+                              json={'thread_id': 't-mine', 'selection': empty}, headers=_person())
+    assert saved.status_code == 200 and saved.json() == {'saved': True, 'place': empty}
+    [login] = saved_logins.list_logins()
+    assert credential_scope.get(db, 'login', login.id)['selection'] == empty
+
+
+@pytest.mark.asyncio
+async def test_empty_selection_requires_a_fill_approval(client, sessions, monkeypatch):
+    from infra import credential_scope, saved_login_fills, saved_login_scope
+
+    monkeypatch.setattr(saved_login_fills, '_approvals', {})
+    _confirmed(_key(sessions))
+    empty = {'everyone': False, 'projects': [], 'outside': False, 'agents': []}
+    saved = await client.post('/api/saved-logins/offer/save',
+                              json={'thread_id': 't-mine', 'selection': empty}, headers=_person())
+    assert saved.status_code == 200
+    [login] = saved_logins.list_logins()
+    assert credential_scope.get(get_db(), 'login', login.id)['selection'] == empty
+    assert not saved_login_scope.may_fill('t-mine', login.id)
+    assert saved_login_fills.request_fill('t-mine', login.id)['state'] == 'awaiting_user'
+
+
+@pytest.mark.asyncio
+async def test_never_can_be_undone_only_for_the_person(client, sessions):
+    from infra import saved_login_never_sites
+
+    _confirmed(_key(sessions))
+    suppressed = await client.post('/api/saved-logins/offer/never', json={'thread_id': 't-mine'}, headers=_person())
+    assert suppressed.status_code == 200 and suppressed.json() == {'offer': None}
+    assert (await client.get('/api/saved-logins/never-sites', headers=_person())).json() == {'sites': [SITE]}
+    saved_login_never_sites.add(get_db(), OTHER_USER, SITE)
+    get_db().commit()
+    removed = await client.request('DELETE', '/api/saved-logins/never-sites', json={'site': SITE}, headers=_person())
+    assert removed.status_code == 200
+    assert not saved_login_never_sites.contains(get_db(), OWNER_USER, SITE)
+    assert saved_login_never_sites.contains(get_db(), OTHER_USER, SITE)
+    assert offers.offer_login(_key(sessions), SITE, 'me', 'password') is True  # gitleaks:allow - a fake fixture value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('body', [{'thread_id': 't-mine'}, {'thread_id': 't-mine', 'selection': {}}])
+async def test_new_offer_refuses_missing_or_invalid_selection(client, sessions, body):
+    key = _key(sessions)
+    _confirmed(key)
+    refused = await client.post('/api/saved-logins/offer/save', json=body, headers=_person())
+    assert refused.status_code == 400 and refused.json() == {'detail': 'Invalid credential scope.'}
+    assert offers.pending_offer(key) is not None
+    assert saved_logins.list_logins() == []
+
+
+@pytest.mark.asyncio
+async def test_update_offer_refuses_selection_then_returns_existing_place(client, sessions):
+    from infra import credential_scope
+    from infra.database import write_transaction
+
+    login_id = saved_logins.save_login(site=SITE, username='me@example.com', password=TEST_PASSWORD, saved_by=OWNER_USER)
+    with write_transaction(None, scope='test_initial_scope') as conn:
+        credential_scope.set_selection(conn, 'login', login_id, SELECTION, expected_revision=0)
+    before = credential_scope.get(get_db(), 'login', login_id)
+    key = _key(sessions)
+    _confirmed(key)
+    refused = await client.post('/api/saved-logins/offer/save', json={'thread_id': 't-mine', 'selection': SELECTION}, headers=_person())
+    assert refused.status_code == 400 and refused.json() == {'detail': 'Invalid credential scope.'}
+    assert offers.pending_offer(key) is not None
+    assert credential_scope.get(get_db(), 'login', login_id) == before
+    saved = await client.post('/api/saved-logins/offer/save', json={'thread_id': 't-mine'}, headers=_person())
+    assert saved.status_code == 200 and saved.json() == {'saved': True, 'place': SELECTION}
+    assert credential_scope.get(get_db(), 'login', login_id) == before
+
+
+@pytest.mark.asyncio
+async def test_failed_never_keeps_the_offer_for_retry(client, sessions, monkeypatch):
+    from infra import saved_login_never_sites
+
+    key = _key(sessions)
+    _confirmed(key)
+    with monkeypatch.context() as failing:
+        failing.setattr(saved_login_never_sites, 'add', lambda *_args: (_ for _ in ()).throw(sqlite3.OperationalError()))
+        result = await client.post('/api/saved-logins/offer/never', json={'thread_id': 't-mine'}, headers=_person())
+    assert result.status_code == 500 and result.json() == {'detail': 'Couldn’t update this site. Try again.'}
+    assert offers.pending_offer(key) is not None
+    assert (await client.post('/api/saved-logins/offer/never', json={'thread_id': 't-mine'}, headers=_person())).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_failed_never_logs_the_type_only_and_never_the_secret(client, sessions, monkeypatch, caplog):
+    """The offer in scope carries the password, so a Never failure logs neither its text nor a traceback."""
+    from infra import saved_login_never_sites
+
+    secret = "hunter2-not-a-real-password"  # gitleaks:allow - a fake fixture value
+    key = _key(sessions)
+    _confirmed(key)
+    with monkeypatch.context() as failing, caplog.at_level(logging.ERROR, logger=saved_logins_api.__name__):
+        failing.setattr(saved_login_never_sites, 'add',
+                        lambda *_args: (_ for _ in ()).throw(sqlite3.OperationalError(secret)))
+        result = await client.post('/api/saved-logins/offer/never', json={'thread_id': 't-mine'}, headers=_person())
+    assert result.status_code == 500 and result.json() == {'detail': 'Couldn’t update this site. Try again.'}
+    [record] = [record for record in caplog.records if record.name == saved_logins_api.__name__]
+    assert record.levelno == logging.ERROR
+    assert record.getMessage() == 'Saving a Never choice for thread t-mine failed: OperationalError'
+    assert record.exc_info is None, 'a formatted traceback would carry the exception text'
+    leaked = caplog.text + "".join(repr(record.msg) + repr(record.args) for record in caplog.records)
+    assert secret not in leaked
+    assert offers.pending_offer(key) is not None
+
+
+def test_a_capture_without_a_thread_owner_cannot_offer_or_write_never(sessions):
+    assert offers.offer_login('missing-thread:session', SITE, 'me', 'password') is False  # gitleaks:allow - a fake fixture value
+    assert offers.pending_offer('missing-thread:session') is None
+    with pytest.raises(KeyStoreError, match='Saving isn’t available'):
+        offers.never_offer('missing-thread:session', person_id=OWNER_USER)
+    assert get_db().execute('SELECT count(*) FROM saved_login_never_sites').fetchone()[0] == 0
+
+
+def test_never_suppresses_same_person_and_site_across_sessions(sessions):
+    from infra import saved_login_never_sites
+
+    db = get_db()
+    db.execute("INSERT INTO threads (id, user_id, model, created_at, updated_at) VALUES (?, ?, 'm', 't', 't')",
+               ('t-second', OWNER_USER))
+    db.commit()
+    sessions['t-second'] = 's2'
+    sessions['t-other'] = 's9'
+    first, second, other = (_key(sessions, thread) for thread in ('t-mine', 't-second', 't-other'))
+    _confirmed(first)
+    _confirmed(second)
+    _confirmed(other)
+    offers.never_offer(first, person_id=OWNER_USER)
+    assert saved_login_never_sites.contains(db, OWNER_USER, SITE)
+    assert offers.pending_offer(first) is None and offers.pending_offer(second) is None
+    assert offers.pending_offer(other) is not None
+    assert offers.offer_login(first, SITE, 'me', 'password') is False  # gitleaks:allow - a fake fixture value
+    assert offers.offer_login(first, 'https://sub.example.com', 'me', 'password') is True  # gitleaks:allow - a fake fixture value
+
+
+def test_a_failed_suppression_read_offers_nothing(sessions, monkeypatch):
+    """Call 6: when the Never marker cannot be read, capture makes no offer and the person is shown none."""
+    from infra import saved_login_never_sites
+
+    key = _key(sessions)
+    _confirmed(key)
+    with monkeypatch.context() as failing:
+        failing.setattr(saved_login_never_sites, 'contains',
+                        lambda *_args: (_ for _ in ()).throw(sqlite3.OperationalError()))
+        assert offers.pending_offer(key) is None
+        assert offers.offer_login(key, SITE, 'me', 'password') is False  # gitleaks:allow - a fake fixture value
+    assert offers.offer_login(key, SITE, 'me', 'password') is True  # gitleaks:allow - a fake fixture value
+
+
+def test_never_invalidates_an_inflight_offer_for_the_same_site(sessions, monkeypatch):
+    db = get_db()
+    db.execute("INSERT INTO threads (id, user_id, model, created_at, updated_at) VALUES (?, ?, 'm', 't', 't')",
+               ('t-second', OWNER_USER))
+    db.commit()
+    sessions['t-second'] = 's2'
+    first, second = _key(sessions), _key(sessions, 't-second')
+    _confirmed(first)
+    original = offers._checked_offer
+
+    def never_during_check(*args):
+        offers.never_offer(first, person_id=OWNER_USER)
+        return original(*args)
+
+    monkeypatch.setattr(offers, '_checked_offer', never_during_check)
+    assert offers.offer_login(second, SITE, 'me', 'password') is False  # gitleaks:allow - a fake fixture value
+    assert offers.pending_offer(second) is None
+
+
+def test_never_prevents_a_failed_save_restoring_another_sessions_offer(sessions, monkeypatch):
+    from infra import credential_scope, saved_login_never_sites
+
+    db = get_db()
+    db.execute("INSERT INTO threads (id, user_id, model, created_at, updated_at) VALUES (?, ?, 'm', 't', 't')",
+               ('t-second', OWNER_USER))
+    db.commit()
+    sessions['t-second'] = 's2'
+    first, second = _key(sessions), _key(sessions, 't-second')
+    _confirmed(first)
+    _confirmed(second)
+
+    def fail_after_never(_selection):
+        offers.never_offer(first, person_id=OWNER_USER)
+        raise ValueError('Invalid credential scope')
+
+    monkeypatch.setattr(credential_scope, '_selection', fail_after_never)
+    with pytest.raises(ValueError):
+        offers.save_offer(second, saved_by=OWNER_USER, selection=SELECTION)
+    saved_login_never_sites.remove(db, OWNER_USER, SITE)
+    db.commit()
+    assert offers.pending_offer(second) is None
+
+
+def test_never_prevents_a_failed_never_restoring_another_sessions_offer(sessions, monkeypatch):
+    from contextlib import contextmanager
+    from infra import saved_login_never_sites
+
+    db = get_db()
+    db.execute("INSERT INTO threads (id, user_id, model, created_at, updated_at) VALUES (?, ?, 'm', 't', 't')",
+               ('t-second', OWNER_USER))
+    db.commit()
+    sessions['t-second'] = 's2'
+    first, second = _key(sessions), _key(sessions, 't-second')
+    _confirmed(first)
+    _confirmed(second)
+    original = offers.write_transaction
+    called = False
+
+    @contextmanager
+    def fail_after_other_never(*args, **kwargs):
+        nonlocal called
+        if not called:
+            called = True
+            offers.never_offer(first, person_id=OWNER_USER)
+            raise RuntimeError('write failed')
+        with original(*args, **kwargs) as conn:
+            yield conn
+
+    monkeypatch.setattr(offers, 'write_transaction', fail_after_other_never)
+    with pytest.raises(RuntimeError, match='write failed'):
+        offers.never_offer(second, person_id=OWNER_USER)
+    saved_login_never_sites.remove(db, OWNER_USER, SITE)
+    db.commit()
+    assert offers.pending_offer(second) is None
+
+
+def test_never_does_not_cancel_another_sessions_claimed_save(sessions, monkeypatch):
+    from infra import credential_scope, saved_login_never_sites
+
+    db = get_db()
+    db.execute("INSERT INTO threads (id, user_id, model, created_at, updated_at) VALUES (?, ?, 'm', 't', 't')",
+               ('t-second', OWNER_USER))
+    db.commit()
+    sessions['t-second'] = 's2'
+    first, second = _key(sessions), _key(sessions, 't-second')
+    _confirmed(first)
+    _confirmed(second)
+    original = credential_scope._selection
+    called = False
+
+    def never_during_save(selection):
+        nonlocal called
+        if not called:
+            called = True
+            offers.never_offer(first, person_id=OWNER_USER)
+        return original(selection)
+
+    monkeypatch.setattr(credential_scope, '_selection', never_during_save)
+    login_id = offers.save_offer(second, saved_by=OWNER_USER, selection=SELECTION)
+    assert saved_logins.get_login(login_id).site == SITE
+    assert saved_login_never_sites.contains(db, OWNER_USER, SITE)
+
+
+def test_save_and_never_cannot_claim_the_same_offer(sessions, monkeypatch):
+    from infra import saved_login_never_sites
+
+    key = _key(sessions)
+    selection = {'everyone': False, 'projects': [], 'outside': True, 'agents': []}
+    _confirmed(key)
+    original_put = saved_logins.key_store_values.put
+
+    def never_during_save(*args, **kwargs):
+        with pytest.raises(KeyStoreError, match='Saving isn’t available'):
+            offers.never_offer(key, person_id=OWNER_USER)
+        return original_put(*args, **kwargs)
+
+    with monkeypatch.context() as changing:
+        changing.setattr(saved_logins.key_store_values, 'put', never_during_save)
+        offers.save_offer(key, saved_by=OWNER_USER, selection=selection)
+    assert not saved_login_never_sites.contains(get_db(), OWNER_USER, SITE)
+
+    _confirmed(key, username='another')
+    original_add = saved_login_never_sites.add
+
+    def save_during_never(*args, **kwargs):
+        with pytest.raises(KeyStoreError, match='Saving isn’t available'):
+            offers.save_offer(key, saved_by=OWNER_USER, selection=selection)
+        return original_add(*args, **kwargs)
+
+    with monkeypatch.context() as changing:
+        changing.setattr(saved_login_never_sites, 'add', save_during_never)
+        offers.never_offer(key, person_id=OWNER_USER)
+    assert saved_login_never_sites.contains(get_db(), OWNER_USER, SITE)

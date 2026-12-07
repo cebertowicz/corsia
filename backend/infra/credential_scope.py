@@ -51,6 +51,33 @@ def get(db: sqlite3.Connection, kind: str, credential_id: str) -> dict | None:
     return {'selection': _selection(json.loads(row['selection'])), 'revision': row['revision']}
 
 
+def validate_selection(db: sqlite3.Connection, selection: object, user_id: str,
+                       kind: str, credential_id: str) -> None:
+    """Validate selected projects and visible agents against the person's existing choice."""
+    from infra.queries import thread_available_sql
+
+    value = _selection(selection)
+    previous = get(db, kind, credential_id)
+    old = previous['selection'] if previous else {'projects': [], 'agents': []}
+    projects = db.execute(
+        'SELECT id,status FROM projects WHERE id IN (SELECT value FROM json_each(?))',
+        (json.dumps(value['projects']),),
+    ).fetchall()
+    agents = db.execute(
+        'SELECT t.id,t.project_id,p.status AS project_status, '
+        f'{thread_available_sql("t")} AS active FROM threads t '
+        'LEFT JOIN projects p ON p.id=t.project_id '
+        'WHERE t.user_id=? AND t.spawned_by IS NULL '
+        f'AND {thread_available_sql("t", include_explicit_archives=True)} '
+        'AND t.id IN (SELECT value FROM json_each(?))', (user_id, json.dumps(value['agents'])),
+    ).fetchall()
+    if (len(projects) != len(value['projects']) or len(agents) != len(value['agents']) or
+            any(row['status'] != 'active' and row['id'] not in old['projects'] for row in projects) or
+            any((not row['active'] or (row['project_id'] is not None and row['project_status'] != 'active'))
+                and row['id'] not in old['agents'] for row in agents)):
+        raise ValueError('Invalid credential scope')
+
+
 def _matches(value: dict, agent_id: str, project_id: str | None) -> bool:
     return (value['everyone'] or agent_id in value['agents'] or
             (project_id is None and value['outside']) or project_id in value['projects'])

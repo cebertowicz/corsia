@@ -32,6 +32,18 @@ SITE = "https://accounts.example.com"
 MARKER = "zq-marker-7c41e0b9-only-in-the-offer"
 
 
+@pytest.fixture
+def capture_owner(isolated_db):
+    """Real owner and suppression table for tests that exercise the real holder."""
+    from auth_fixtures import OWNER_USER
+    from infra.database import get_db
+
+    db = get_db()
+    db.execute("INSERT INTO threads (id,user_id,model,created_at,updated_at) VALUES (?,?,'m','t','t')",
+               (THREAD, OWNER_USER))
+    db.commit()
+
+
 class Holder:
     """The offer holder's four calls, stubbed on the real module and recorded; offer_login answers `offered`."""
 
@@ -909,7 +921,7 @@ async def test_rule8_no_username_or_an_open_password_step_notes_nothing(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_two_inflight_submits_keep_the_real_holders_noted_username(monkeypatch):
+async def test_two_inflight_submits_keep_the_real_holders_noted_username(monkeypatch, capture_owner):
     entered, release = threading.Event(), threading.Event()
     original = saved_login_offers._checked_offer
     lock = threading.Lock()
@@ -952,8 +964,9 @@ async def test_two_inflight_submits_keep_the_real_holders_noted_username(monkeyp
         await drain_capture()
         offer = saved_login_offers.pending_offer(KEY)
         assert offer is not None and offer.username == "person@example.com"
+        from auth_fixtures import OWNER_USER
         assert saved_login_offers._offers[KEY] == saved_login_offers._Offer(
-            SITE, "person@example.com", "new-value", update=False, confirmed=True)
+            SITE, "person@example.com", "new-value", update=False, confirmed=True, person_id=OWNER_USER)  # gitleaks:allow - a fake fixture value
         assert calls == 2
     finally:
         release.set()
@@ -961,7 +974,7 @@ async def test_two_inflight_submits_keep_the_real_holders_noted_username(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_empty_first_submit_keeps_the_real_holders_noted_username(monkeypatch):
+async def test_empty_first_submit_keeps_the_real_holders_noted_username(monkeypatch, capture_owner):
     saved_login_offers.drop_thread(THREAD)
     monkeypatch.setattr(saved_login_offers, "is_own_site", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(saved_login_offers, "logins_for_site", lambda *_args, **_kwargs: [])
@@ -1100,7 +1113,7 @@ async def test_any_document_mark_is_never_evicted(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_session_end_skips_queued_old_session_offer_before_new_session(monkeypatch):
+async def test_session_end_skips_queued_old_session_offer_before_new_session(monkeypatch, capture_owner):
     entered, release = threading.Event(), threading.Event()
     original = saved_login_offers._checked_offer
     checks = []
@@ -1142,7 +1155,7 @@ async def test_session_end_skips_queued_old_session_offer_before_new_session(mon
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("event", ["step", "session"])
-async def test_real_holder_has_no_offer_after_slow_call_and_ending(monkeypatch, event):
+async def test_real_holder_has_no_offer_after_slow_call_and_ending(monkeypatch, event, capture_owner):
     entered, release = threading.Event(), threading.Event()
     original = saved_login_offers._checked_offer
 
@@ -1179,7 +1192,7 @@ async def test_real_holder_has_no_offer_after_slow_call_and_ending(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_ended_session_skips_queued_username_and_new_session_works(monkeypatch):
+async def test_ended_session_skips_queued_username_and_new_session_works(monkeypatch, capture_owner):
     entered, release = threading.Event(), threading.Event()
     original = saved_login_offers._checked_offer
 
@@ -1244,7 +1257,7 @@ async def test_transition_table(monkeypatch, ending):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("slow", [False, True])
 @pytest.mark.parametrize("new_session", [False, True])
-async def test_new_group_drops_old_offer_and_username(monkeypatch, slow, new_session):
+async def test_new_group_drops_old_offer_and_username(monkeypatch, slow, new_session, capture_owner):
     entered, release = threading.Event(), threading.Event()
     original = saved_login_offers._checked_offer
 
@@ -1289,7 +1302,7 @@ async def test_new_group_drops_old_offer_and_username(monkeypatch, slow, new_ses
 
 
 @pytest.mark.asyncio
-async def test_a_new_session_that_ends_before_its_submit_runs_still_drops_the_replaced_offer(monkeypatch):
+async def test_a_new_session_that_ends_before_its_submit_runs_still_drops_the_replaced_offer(monkeypatch, capture_owner):
     """The old session stays open, so nothing else would drop its offer."""
     monkeypatch.setattr(saved_login_offers, "is_own_site", lambda *_a, **_k: False)
     monkeypatch.setattr(saved_login_offers, "logins_for_site", lambda *_a, **_k: [])

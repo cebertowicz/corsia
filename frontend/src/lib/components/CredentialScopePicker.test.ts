@@ -138,6 +138,22 @@ it('keeps the edit and shows a conflict next to Save', async () => {
 	expect(saved).not.toHaveBeenCalled();
 });
 
+it('returns a provisional choice on Done without saving or loading it', async () => {
+	const saved = vi.fn();
+	component = mount(CredentialScopePicker, { target: host, props: { kind: 'login', id: '', name: 'the login', provisional: { selection, options, expandProject: 'p' }, onClose: vi.fn(), onSaved: saved } });
+	await vi.waitFor(() => expect(checkbox('Bookkeeper').checked).toBe(true));
+	checkbox('Project').click();
+	flushSync();
+	checkbox('Bookkeeper').click();
+	flushSync();
+	[...document.body.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Done')!.click();
+	await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+	expect(saved).toHaveBeenCalledWith({ selection: { ...selection, projects: [], agents: ['a'] }, revision: 0 }, options);
+	expect(loadCredentialChoice).not.toHaveBeenCalled();
+	expect(loadScopeOptions).not.toHaveBeenCalled();
+	expect(saveCredentialChoice).not.toHaveBeenCalled();
+});
+
 it('shows a stale-save error without claiming the choice saved', async () => {
 	const saved = await open();
 	vi.mocked(saveCredentialChoice).mockRejectedValue(new Error('This choice changed.'));

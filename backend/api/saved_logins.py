@@ -21,8 +21,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from api.key_write_guard import verified_write
 from api.keys import _body, _human_session
+import infra.saved_login_never_sites as saved_login_never_sites  # mypy resolves a new submodule only this way
 from infra import saved_login_offers, saved_logins
 from infra.auth import require_human_user, require_user_header_only
+from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.key_store_values import KeyStoreError
 from infra.queries import get_thread_for_user
@@ -37,6 +39,8 @@ _NO_LOGIN_TO_DELETE = "There’s no saved login to delete."
 #: Save's answer to any other key store refusal. The offer is kept, so Save can be pressed again;
 #: the refusal's own fixed text goes to the log with the thread id, never to the person.
 _SAVE_FAILED = "Couldn’t save the login. Try again."
+_BAD_SELECTION = "Invalid credential scope."
+_NEVER_FAILED = "Couldn’t update this site. Try again."
 #: Largest body read: a JSON object holding one thread id, which is a 36-character UUID, with ample room.
 MAX_BODY_BYTES = 1024
 
@@ -52,12 +56,45 @@ async def _thread_id(request: Request) -> str:
     try:
         if len(raw) > MAX_BODY_BYTES:
             raise ValueError
-        thread_id = json.loads(raw).get("thread_id")
+        body = json.loads(raw)
+        if not isinstance(body, dict) or set(body) != {'thread_id'}:
+            raise ValueError
+        thread_id = body.get("thread_id")
     except (ValueError, AttributeError):
         raise HTTPException(400, _BAD_BODY) from None
     if not isinstance(thread_id, str) or not thread_id:
         raise HTTPException(400, _BAD_BODY)
     return thread_id
+
+
+def _save_body_limit(user_id: str) -> int:
+    """Bound a selection by the IDs this person could be offered, including JSON escapes."""
+    db = get_db()
+    rows = db.execute('SELECT id FROM projects UNION ALL '
+                      'SELECT id FROM threads WHERE user_id=? AND spawned_by IS NULL', (user_id,))
+    return MAX_BODY_BYTES + sum(12 * len(row[0]) + 4 for row in rows)
+
+
+async def _save_body(request: Request, user_id: str) -> dict:
+    raw = bytearray()
+    limit = MAX_BODY_BYTES
+    extended = False
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > limit and not extended:
+            limit = await run_in_db(_save_body_limit, user_id)
+            extended = True
+        if len(raw) + len(chunk) > limit:
+            raise HTTPException(400, _BAD_BODY)
+        raw.extend(chunk)
+    try:
+        body = json.loads(raw)
+        if not isinstance(body, dict) or not isinstance(body.get('thread_id'), str) or not body['thread_id']:
+            raise ValueError
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(400, _BAD_BODY) from None
+    if len(raw) > MAX_BODY_BYTES and ('selection' not in body or not isinstance(body['selection'], dict)):
+        raise HTTPException(400, _BAD_BODY)
+    return body
 
 
 async def _session_key(thread_id: str, user: dict) -> str | None:
@@ -73,8 +110,43 @@ async def get_offer(thread_id: str, user: dict = Depends(require_human_user)) ->
 
     Answers null, not an error, while no confirmed offer is held; safe to repeat.
     """
-    view = saved_login_offers.pending_offer(await _session_key(thread_id, user))
+    view = await run_in_db(saved_login_offers.pending_offer, await _session_key(thread_id, user), person_id=user['id'])
     return {"offer": asdict(view) if view is not None else None}
+
+
+def _offer_options(thread_id: str, key: str | None, user_id: str) -> dict:
+    from api.credential_scope import _catalog
+    from core.thread_identity import root_visible_thread_id
+    from infra.queries import thread_available_sql
+    from infra.thread_title_constants import DEFAULT_THREAD_TITLE
+
+    if saved_login_offers.pending_offer(key, person_id=user_id) is None:
+        raise HTTPException(409, saved_login_offers.NO_OFFER)
+    db = get_db()
+    root = root_visible_thread_id(thread_id, db=db)
+    row = db.execute(
+        'SELECT t.id,t.title,t.project_id,p.status AS project_status, '
+        f'{thread_available_sql("t")} AS active FROM threads t '
+        'LEFT JOIN projects p ON p.id=t.project_id WHERE t.id=? AND t.user_id=?', (root, user_id),
+    ).fetchone() if root else None
+    selection = {'everyone': False, 'projects': [], 'outside': False, 'agents': []}
+    agent = None
+    if row is not None:
+        active = bool(row['active'] and (row['project_id'] is None or row['project_status'] == 'active'))
+        if active:
+            if row['project_id'] is None:
+                selection['outside'] = True
+            else:
+                selection['projects'] = [row['project_id']]
+        agent = {'id': row['id'], 'title': (row['title'] or '').strip() or DEFAULT_THREAD_TITLE,
+                 'project_id': row['project_id'], 'active': active}
+    return {'agent': agent, 'selection': selection, 'options': _catalog(db, user_id, selection)}
+
+
+@router.get('/offer/options')
+async def offer_options(thread_id: str, user: dict = Depends(require_human_user)) -> dict:
+    key = await _session_key(thread_id, user)
+    return await run_in_db(_offer_options, thread_id, key, user['id'])
 
 
 @router.post("/offer/save")
@@ -86,16 +158,72 @@ async def save_offer(request: Request, user: dict = Depends(require_person_write
     refusal, the offer kept and the refusal's fixed text logged; 400 for a bad
     body; 404 when the person has no such chat.
     """
-    thread_id = await _thread_id(request)
+    body = await _save_body(request, user['id'])
+    thread_id = body['thread_id']
     key = await _session_key(thread_id, user)
     try:
-        await run_in_db(saved_login_offers.save_offer, key, saved_by=user["id"])
+        if set(body) - {'thread_id', 'selection'}:
+            raise ValueError('Invalid credential scope')
+
+        def save() -> dict:
+            from infra import credential_scope
+
+            arguments = {'selection': body['selection']} if 'selection' in body else {}
+            login_id = saved_login_offers.save_offer(key, saved_by=user['id'], **arguments)
+            choice = credential_scope.get(get_db(), 'login', login_id)
+            return {'saved': True, 'place': choice['selection'] if choice else None}
+
+        return await run_in_db(save)
     except KeyStoreError as refused:
         if str(refused) == saved_login_offers.NO_OFFER:
             raise HTTPException(409, str(refused)) from None
         log.error("Saving a login for thread %s failed: %s", thread_id, refused)
         raise HTTPException(500, _SAVE_FAILED) from None
-    return {"saved": True}
+    except ValueError:
+        raise HTTPException(400, _BAD_SELECTION) from None
+
+
+@router.post('/offer/never')
+async def never_offer(request: Request, user: dict = Depends(require_person_write)) -> dict:
+    thread_id = await _thread_id(request)
+    key = await _session_key(thread_id, user)
+    try:
+        await run_in_db(saved_login_offers.never_offer, key, person_id=user['id'])
+    except KeyStoreError as refused:
+        if str(refused) == saved_login_offers.NO_OFFER:
+            raise HTTPException(409, saved_login_offers.NO_OFFER) from None
+        raise HTTPException(500, _NEVER_FAILED) from None
+    except Exception as exc:
+        # The pending offer carries the password, so neither this exception's message nor its
+        # traceback may reach the log: only the thread id and the exception's type name.
+        log.error('Saving a Never choice for thread %s failed: %s', thread_id, type(exc).__name__)
+        raise HTTPException(500, _NEVER_FAILED) from None
+    return {'offer': None}
+
+
+@router.get('/never-sites')
+async def list_never_sites(user: dict = Depends(require_human_user)) -> dict:
+    def read() -> list[str]:
+        return saved_login_never_sites.list_sites(get_db(), user['id'])
+
+    return {'sites': await run_in_db(read)}
+
+
+@router.delete('/never-sites')
+async def remove_never_site(request: Request, user: dict = Depends(require_person_write)) -> dict:
+    body = await _body(request)
+    if set(body) != {'site'}:
+        raise HTTPException(400, _NEVER_FAILED)
+
+    def remove() -> None:
+        with write_transaction(None, scope='saved_login_never_remove') as conn:
+            saved_login_never_sites.remove(conn, user['id'], body['site'])
+
+    try:
+        await run_in_db(remove)
+    except KeyStoreError:
+        raise HTTPException(400, _NEVER_FAILED) from None
+    return {'removed': True}
 
 
 @router.post("/offer/not-now")

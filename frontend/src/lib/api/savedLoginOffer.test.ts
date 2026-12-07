@@ -10,8 +10,19 @@ afterEach(() => {
 
 describe('saveOffer: whose words the person reads', () => {
 	it('reports a save', async () => {
-		answer(200, { saved: true });
-		expect(await saveOffer('thread')).toEqual({ saved: true });
+		const place = { everyone: false, projects: [], outside: true, agents: [] };
+		answer(200, { saved: true, place });
+		expect(await saveOffer('thread', place)).toEqual({ saved: true, place });
+	});
+
+	it('sends only the selection and thread for a new login, and only the thread for an update', async () => {
+		const place = { everyone: false, projects: [], outside: true, agents: [] };
+		answer(200, { saved: true, place });
+		await saveOffer('thread', place);
+		await saveOffer('thread');
+		const calls = vi.mocked(fetch).mock.calls;
+		expect(JSON.parse(calls[0][1]!.body as string)).toEqual({ thread_id: 'thread', selection: place });
+		expect(JSON.parse(calls[1][1]!.body as string)).toEqual({ thread_id: 'thread' });
 	});
 
 	it.each([404, 409])('passes the server’s sentence through for a %i', async (status) => {

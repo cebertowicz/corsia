@@ -9,6 +9,8 @@
 	import { KeyWriteError } from '$lib/stores/keys';
 	import {
 		listSavedLogins,
+		listNeverSites,
+		removeNeverSite,
 		removeSavedLogin,
 		siteHost,
 		splitEnd,
@@ -24,6 +26,10 @@
 	let editing = $state<SavedLogin | null>(null);
 	let loading = $state(true);
 	let failed = $state(false);
+	let neverSites = $state<string[]>([]);
+	let neverLoading = $state(true);
+	let neverError = $state('');
+	let neverBusy = $state<string | null>(null);
 	let removing = $state<string | null>(null);
 	let password = $state('');
 	let formError = $state('');
@@ -44,7 +50,24 @@
 		}
 	}
 
-	onMount(load);
+	async function loadNever() {
+		neverLoading = true;
+		neverError = '';
+		try { neverSites = await listNeverSites(); }
+		catch { neverError = 'Couldn’t load these sites. Try again.'; }
+		finally { neverLoading = false; }
+	}
+
+	async function removeNever(site: string) {
+		if (neverBusy) return;
+		neverBusy = site;
+		neverError = '';
+		try { await removeNeverSite(site); neverSites = neverSites.filter((value) => value !== site); }
+		catch { neverError = 'Couldn’t update this site. Try again.'; }
+		finally { neverBusy = null; }
+	}
+
+	onMount(() => { void load(); void loadNever(); });
 
 	/** Marks the line `data-wrapped` once the last use has dropped to a line of its own, so the separator before it can hide. */
 	function watchWrap(node: HTMLElement) {
@@ -180,6 +203,16 @@
 			{/if}
 		</div>
 	{/each}
+	{#if neverLoading}<p class="note" role="status">Loading sites…</p>{/if}
+	{#if neverError}<p class="note failed" role="alert">{neverError}</p><div class="retry"><Button variant="ghost" size="sm" onclick={loadNever}>Retry</Button></div>{/if}
+	{#if neverSites.length}
+		<p class="note">Never offered</p>
+		{#each neverSites as site (site)}
+			<SettingsRow name={siteHost(site)} ariaLabel={siteHost(site)}>
+				{#snippet actions()}<Button variant="ghost" size="sm" ariaLabel={`Remove ${siteHost(site)} from Never offered`} disabled={!!neverBusy} onclick={() => removeNever(site)}>Remove</Button>{/snippet}
+			</SettingsRow>
+		{/each}
+	{/if}
 </SettingsGroup>
 
 {#if editing}
