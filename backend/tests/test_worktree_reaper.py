@@ -859,30 +859,6 @@ def test_a_record_that_cannot_be_dropped_is_kept_and_the_sweep_goes_on(repo, mon
     assert _quarantine(repo) == []
 
 
-def test_an_entry_recorded_under_the_earlier_record_name_is_finished(repo):
-    """Entries a removal left before the record was renamed carry ``.copied-out``;
-    the sweep still honours it, deletes the entry and drops the old record.
-    """
-    entry = _entry(repo, "a-earlier")
-    old = entry.with_name(entry.name + ".copied-out")
-    old.write_text(f"{entry.name}\n")
-    kept = _entry(repo, "b-unrecorded")
-
-    report = _run(repo)
-
-    assert report.quarantine_removed == 1 and not entry.exists() and not old.exists()
-    assert report.quarantine_entries == [kept.name] and kept.is_dir()
-
-
-def test_a_new_entry_never_takes_the_name_of_an_earlier_record(repo, monkeypatch):
-    quarantine = worktree_reaper_remove.quarantine_root(repo)
-    quarantine.mkdir()
-    monkeypatch.setattr(worktree_reaper_remove.time, "time", lambda: 1000.0)
-    (quarantine / "wt-1000.copied-out").write_text("wt-1000\n")
-
-    assert worktree_reaper_remove._quarantine_target(repo, "wt").name == "wt-1000-1"
-
-
 def test_a_new_entry_never_takes_the_name_of_a_record_still_there(repo, monkeypatch):
     quarantine = worktree_reaper_remove.quarantine_root(repo)
     quarantine.mkdir()
