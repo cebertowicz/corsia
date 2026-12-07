@@ -8,8 +8,8 @@ import pytest
 
 from plans.intent_creation import MAX_INTENT_BYTES
 from tests.test_workflow_runs import SHIP_BODY, SHIP_STEPS, Run
-from tools import workflow_gate
-from tools.workflow_gate import DELIVERABLE_REFUSAL, DELIVERABLE_TOO, TASK_REFUSAL
+from tools import add_needs_workflow
+from tools.add_needs_workflow import DELIVERABLE_REFUSAL, DELIVERABLE_TOO, TASK_REFUSAL
 
 pytestmark = pytest.mark.asyncio
 
@@ -124,7 +124,7 @@ async def test_a_temporary_workers_tasks_are_not_asked(run, monkeypatch):
         seen.append(thread_id)
         return True
 
-    monkeypatch.setattr(workflow_gate, "has_open_structured_attachment", attached)
+    monkeypatch.setattr(add_needs_workflow, "has_open_structured_attachment", attached)
 
     reply = await run.update("add", _task(size="L"))
 

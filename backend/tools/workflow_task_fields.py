@@ -16,7 +16,7 @@ from infra.guidance_git import GitFault, file_version, workspace_repository
 from infra.guidance_history_paths import LOCAL_EDIT_MARK
 from infra.system_package import system_package_dir
 from plans.public import PlanInputError
-from tools.workflow_gate import validate as validate_workflow_gate
+from tools.add_needs_workflow import validate as validate_add_needs_workflow
 from tools.workflow_run_parent import validate as validate_run_placement
 
 
@@ -172,12 +172,12 @@ def prepare_mutation(
 ) -> tuple[str | None, tuple[dict[str, Any], ...]]:
     """Check a mutation against the workflow rules: the reference an add or insert names,
     where a run sits (``workflow_run_parent``), and whether hour-plus work says how it runs
-    (``workflow_gate``). Returns the version and steps an add builds."""
+    (``add_needs_workflow``). Returns the version and steps an add builds."""
 
     if operation in {"add", "insert"}:
         validate_creation_reference(params, workflows)
     validate_run_placement(operation, params, db, plan_id, actor)
-    validate_workflow_gate(operation, params, db, plan_id, actor, workflows)
+    validate_add_needs_workflow(operation, params, db, plan_id, actor, workflows)
     if operation not in {"add", "insert"}:
         return None, ()
     return creation_version(params, workflows), creation_run(params, workflows)

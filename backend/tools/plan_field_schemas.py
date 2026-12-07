@@ -73,7 +73,7 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
     # operation schema spends the published contract budget without teaching.
     "workflow_ref": {"type": "string"},
     "workflow_step": {"type": "string"},
-    # When each is required: ``tools.workflow_gate``.
+    # When each is required: ``tools.add_needs_workflow``.
     "no_workflow_reason": {
         **TEXT,
         "description": (
@@ -85,8 +85,8 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
     "deliverable": {
         **TEXT,
         "description": (
-            "Required with no_workflow_reason or workflow_ref on work sized M or larger: "
-            "what it hands over when done."
+            "Required with no_workflow_reason or workflow_ref on work sized M or larger (or "
+            "sized unknown): what it hands over when done."
         ),
     },
     # `workflow_fields` owns the rubric and rejects invalid levels with its
