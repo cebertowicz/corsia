@@ -37,3 +37,24 @@ it('keeps a Never choice and reports an error if removal fails', async () => {
 	await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t update this site. Try again.'));
 	expect(host.textContent).toContain('Never offered');
 });
+
+it('shows the Never list loading state while the list is pending', async () => {
+	vi.mocked(listNeverSites).mockReturnValue(new Promise<string[]>(() => {}));
+	component = mount(SettingsLogins, { target: host, props });
+	// The logins list has its own role="status" (SettingsLogins.svelte:164), so the assertion reads every
+	// status node rather than the first one.
+	await vi.waitFor(() => expect(
+		[...host.querySelectorAll('[role="status"]')].some((node) => node.textContent?.includes('Loading sites')),
+	).toBe(true));
+	expect(host.textContent).not.toContain('Never offered');
+});
+
+it('reports a Never list load failure and asks again through its Retry', async () => {
+	vi.mocked(listNeverSites).mockRejectedValue(new Error('offline'));
+	component = mount(SettingsLogins, { target: host, props });
+	await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t load these sites. Try again.'));
+	const retry = [...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Retry') as HTMLButtonElement;
+	expect(retry).toBeTruthy();
+	retry.click();
+	await vi.waitFor(() => expect(listNeverSites).toHaveBeenCalledTimes(2));
+});
