@@ -84,26 +84,25 @@ def _run_timed_db_job(fn, scope: str, pool: str) -> _TimedResult:
     rows = [0]
     started_at = time.perf_counter()
     cpu_started = time.thread_time_ns()
+    sampler = cpu_sampler._sampler
     try:
-        if (sampler := cpu_sampler._sampler) is not None:
-            value = cpu_sampler.run_profiled_db_job(sampler, _job_counting(rows), fn, scope, pool)
-        else:
-            value = _run_db_job(fn, scope, rows)
+        value = _run_db_job(fn, scope, rows)
     except BaseException as error:
-        # The rows and CPU the job reached are still what its window did, and this is
-        # the only place they can be read: the counter goes out of scope with the job.
-        error._corsia_db_timing = (  # type: ignore[attr-defined]  # the carrier _run_timed_db_job reads back
-            started_at, time.perf_counter(), rows[0], time.thread_time_ns() - cpu_started,
+        # One measurement serves both readers: the job's own figure and the
+        # sampler's per-pool total. The rows and CPU the job reached are still what
+        # its window did, and this is the only place they can be read: the counter
+        # goes out of scope with the job.
+        cpu_ns = time.thread_time_ns() - cpu_started
+        if sampler is not None:
+            sampler.record_job_cpu(pool, cpu_sampler._callable_name(fn), cpu_ns)
+        error._corsia_db_timing = (  # type: ignore[attr-defined]  # the carrier _run_shielded reads back
+            started_at, time.perf_counter(), rows[0], cpu_ns,
         )
         raise
-    return _TimedResult(
-        value, started_at, time.perf_counter(), rows[0], time.thread_time_ns() - cpu_started,
-    )
-
-
-def _job_counting(rows: list[int]):
-    """``_run_db_job`` with the caller's row counter attached, for the sampler's worker."""
-    return partial(_run_db_job, rows=rows)
+    cpu_ns = time.thread_time_ns() - cpu_started
+    if sampler is not None:
+        sampler.record_job_cpu(pool, cpu_sampler._callable_name(fn), cpu_ns)
+    return _TimedResult(value, started_at, time.perf_counter(), rows[0], cpu_ns)
 
 
 async def run_in_db(fn, *args, **kwargs):

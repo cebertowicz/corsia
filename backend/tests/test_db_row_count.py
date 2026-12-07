@@ -41,6 +41,51 @@ def test_every_fetch_verb_counts_the_rows_it_hands_back(row_store):
         assert rows[0] == 2 * READS + 3
 
 
+def test_iterating_a_cursor_counts_its_rows_and_stays_its_own_iterator(row_store):
+    """``for row in cursor`` counts rows, and ``iter(cursor) is cursor`` still holds.
+
+    SQLite's cursor is its own iterator and hands over one row at a time. The
+    counting subclass has to keep both halves of that: an override that made the
+    cursor a generator over chunks would report a different cursor from the one the
+    caller opened, and would step past the rows the caller asked for.
+    """
+    assert iter(database.get_db().cursor()) is not None  # a cursor, not a generator
+
+    with db_row_count.row_counter() as rows:
+        cursor = database.get_db().cursor()  # inside the frame: that is when it binds the counter
+        assert iter(cursor) is cursor
+        cursor.execute("SELECT id FROM counted ORDER BY id")
+        assert sum(1 for _ in cursor) == READS
+        assert rows[0] == READS
+
+
+def test_a_loop_that_stops_early_counts_and_loses_only_the_rows_it_took(row_store):
+    """Breaking after one row counts one, and the row after it is still there.
+
+    The chunked iteration this replaced stepped 256 rows at a time, so an early
+    break billed the request for up to 255 rows it never took, and the caller lost
+    them too: ``fetchone`` afterwards returned the *third* row of the read, because
+    the second had been consumed inside the chunk and handed to nobody.
+    """
+    wanted = [row[0] for row in database.get_db().execute(
+        "SELECT id FROM counted ORDER BY id LIMIT 3").fetchall()]
+
+    with db_row_count.row_counter() as rows:
+        cursor = database.get_db().cursor()  # inside the frame: that is when it binds the counter
+        cursor.execute("SELECT id FROM counted ORDER BY id LIMIT 3")
+        taken = None
+        for row in cursor:
+            taken = row[0]
+            break
+        assert rows[0] == 1
+
+        second = cursor.fetchone()
+        assert rows[0] == 2
+
+    assert taken == wanted[0]
+    assert second is not None and second[0] == wanted[1]
+
+
 def test_a_statement_that_hands_back_no_rows_counts_none(row_store):
     connection = database.get_db()
 

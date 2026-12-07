@@ -85,5 +85,3 @@ def fetch_all(db, sql: str, params: Any = ()) -> list:
 
 def _unpack(value: Any) -> Any:
     return float(value["r"]) if type(value) is dict else value
-
-from infra import db_row_count

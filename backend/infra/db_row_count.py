@@ -15,11 +15,6 @@ import threading
 from contextlib import contextmanager
 from typing import Iterator
 
-#: Rows taken per counted step when a caller iterates a cursor. SQLite's own row
-#: iterator is C-level and cannot be seen, so iteration is stepped through
-#: :meth:`CountingCursor.fetchmany` in chunks of this size.
-ITER_CHUNK = 256
-
 _local = threading.local()
 
 
@@ -139,9 +134,14 @@ class CountingCursor(sqlite3.Cursor):
         self._add(len(rows))
         return rows
 
-    def __iter__(self) -> Iterator:  # type: ignore[override]  # SQLite's stub spells this one -> Self
-        while True:
-            rows = self.fetchmany(ITER_CHUNK)
-            if not rows:
-                return
-            yield from rows
+    def __next__(self):
+        """Count the row this iteration actually hands over.
+
+        Overridden instead of :meth:`__iter__` so the cursor stays its own iterator,
+        as SQLite's is: ``iter(cursor) is cursor``, and a loop that stops early has
+        taken exactly the rows it stepped, so the row after the last one it used is
+        still there for a later fetch. StopIteration passes through untouched.
+        """
+        row = super().__next__()
+        self._add(1)
+        return row
