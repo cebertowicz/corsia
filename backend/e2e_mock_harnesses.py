@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from loguru import logger
@@ -51,19 +52,17 @@ def connect_fixture_harnesses(db, binaries: dict[str, str | None], rows, now: st
 def _probed_version(binary: str) -> str:
     """The version the catalog check will read for this binary, so the stamped envelope matches it.
 
-    The check reads it through ``connections.harness_models.binary_version``, which is async; this
-    seeding runs in synchronous start-up code, so the same command and the same version pattern are
-    used here. Naming the version instead would let the two drift apart: an envelope carrying a
-    version the check does not read makes it re-ask the harness, which is what #3717 is about.
+    It is read by the check's own reader, ``connections.harness_models.binary_version``, so the
+    command, its time limit and the version pattern stay the product's. Naming the version instead,
+    or reading it some other way, would let the two drift apart: an envelope carrying a version the
+    check does not read makes it re-ask the harness, which is what #3717 is about.
+    The reader is async and this seeding is synchronous code called from inside the app's lifespan,
+    where an event loop is already running, so it gets a loop of its own on a one-off thread.
     """
-    from connections.harness_model_rows import VERSION
+    from connections.harness_models import binary_version
 
-    read = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=10, check=False)
-    match = VERSION.search(read.stdout)
-    if read.returncode or match is None:
-        detail = (read.stderr or "").strip() or "invalid output"
-        raise RuntimeError(f"fixture harness {binary} --version failed: {detail}")
-    return match.group(0)
+    with ThreadPoolExecutor(max_workers=1) as reader:
+        return reader.submit(asyncio.run, binary_version(binary)).result()
 
 
 def _sign_in_default(harness: str, rows, *, db) -> None:
