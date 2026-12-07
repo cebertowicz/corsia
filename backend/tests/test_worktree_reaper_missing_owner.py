@@ -84,6 +84,22 @@ def test_archived_owner_with_submodule_has_dirty_verdict_in_nightly_pass(repo, m
     assert verdicts == [dirty]
 
 
+def test_archived_owners_dirty_worktree_with_submodule_is_removed_like_the_rest(repo, monkeypatch):
+    # Before the copy step was removed, a submodule kept such a tree only because the
+    # copy refused it; eligibility is unchanged, so it now goes like any dirty tree.
+    dirty = worktree_reaper_checks.RemovalVerdict.DIRTY
+    monkeypatch.setattr(worktree_reaper_checks, "_load_thread_lifecycles", lambda: {MISSING: dirty})
+    wt = _unfinished(repo, f"{MISSING}-task")
+    sha = _git(wt, "rev-parse", "HEAD")
+    _git(wt, "update-index", "--add", "--cacheinfo", f"160000,{sha},module")
+    _age_all(repo, wt, 2 * DAY)
+
+    report = _run(repo)
+
+    assert report.removed == 1 and not wt.exists()
+    assert report.dirty == [wt.name]
+
+
 def test_missing_owner_with_open_process_is_kept(repo):
     wt = _unfinished(repo, f"{MISSING}-task")
     _age_all(repo, wt, 2 * DAY)

@@ -655,12 +655,12 @@ def test_merged_worktree_with_a_running_owner_turn_waits_for_the_idle_pass(
 
 # --- failure paths ---------------------------------------------------------
 #
-# One rule: the removal path writes the copied-out record once the entry's work
-# is copied out or its check passed at the quarantine path, and only an entry
-# with a record is ever deleted. These tests walk each state and failure.
+# One rule: the removal path writes the delete-ok record once the entry's check
+# passed at the quarantine path (nothing is copied out), and only an entry with
+# a record is ever deleted. These tests walk each state and failure.
 
 def _record(entry: Path) -> Path:
-    return entry.with_name(entry.name + worktree_reaper_remove.COPIED_OUT_SUFFIX)
+    return entry.with_name(entry.name + worktree_reaper_remove.DELETE_OK_SUFFIX)
 
 
 def test_a_tree_git_cannot_fully_delete_is_finished_on_its_record(repo):
@@ -736,7 +736,7 @@ def test_a_dirty_removal_cut_off_is_finished_on_its_record(repo, monkeypatch):
     assert not (repo.parent / "repo-salvage").exists()
     assert _git(repo, "for-each-ref", "refs/corsia-salvage/") == ""
     entry_name = worktree_reaper_remove.quarantine_entries(repo)[0]
-    assert _quarantine(repo) == [entry_name, entry_name + worktree_reaper_remove.COPIED_OUT_SUFFIX]
+    assert _quarantine(repo) == [entry_name, entry_name + worktree_reaper_remove.DELETE_OK_SUFFIX]
 
     monkeypatch.setattr(worktree_reaper_remove, "git", real_git)
     second = _run(repo)
@@ -800,7 +800,7 @@ def test_a_record_write_failure_keeps_the_entry(repo, monkeypatch):
     def _no_record(_entry: Path) -> None:
         raise OSError("read-only file system")
 
-    monkeypatch.setattr(worktree_reaper_remove, "mark_copied_out", _no_record)
+    monkeypatch.setattr(worktree_reaper_remove, "mark_delete_ok", _no_record)
     wt = _add(repo, "unrecorded")
     _age(repo, wt, 8 * DAY)
 
@@ -817,7 +817,7 @@ def test_a_record_swept_before_its_entry_exists_never_deletes_that_entry(repo):
     """
     quarantine = worktree_reaper_remove.quarantine_root(repo)
     quarantine.mkdir()
-    record = quarantine / f"racing-1{worktree_reaper_remove.COPIED_OUT_SUFFIX}"
+    record = quarantine / f"racing-1{worktree_reaper_remove.DELETE_OK_SUFFIX}"
     record.write_text("racing-1\n")
 
     _run(repo)
@@ -834,10 +834,10 @@ def test_a_record_that_cannot_be_dropped_is_kept_and_the_sweep_goes_on(repo, mon
     """
     quarantine = worktree_reaper_remove.quarantine_root(repo)
     quarantine.mkdir()
-    record = quarantine / f"a-orphan-1{worktree_reaper_remove.COPIED_OUT_SUFFIX}"
+    record = quarantine / f"a-orphan-1{worktree_reaper_remove.DELETE_OK_SUFFIX}"
     record.write_text("a-orphan-1\n")
     entry = _entry(repo, "b-done")
-    worktree_reaper_remove.mark_copied_out(entry)
+    worktree_reaper_remove.mark_delete_ok(entry)
     real_unlink = Path.unlink
 
     def refuse(self: Path, missing_ok: bool = False) -> None:
@@ -860,11 +860,35 @@ def test_a_record_that_cannot_be_dropped_is_kept_and_the_sweep_goes_on(repo, mon
     assert _quarantine(repo) == []
 
 
+def test_an_entry_recorded_under_the_earlier_record_name_is_finished(repo):
+    """Entries a removal left before the record was renamed carry ``.copied-out``;
+    the sweep still honours it, deletes the entry and drops the old record.
+    """
+    entry = _entry(repo, "a-earlier")
+    old = entry.with_name(entry.name + ".copied-out")
+    old.write_text(f"{entry.name}\n")
+    kept = _entry(repo, "b-unrecorded")
+
+    report = _run(repo)
+
+    assert report.quarantine_removed == 1 and not entry.exists() and not old.exists()
+    assert report.quarantine_entries == [kept.name] and kept.is_dir()
+
+
+def test_a_new_entry_never_takes_the_name_of_an_earlier_record(repo, monkeypatch):
+    quarantine = worktree_reaper_remove.quarantine_root(repo)
+    quarantine.mkdir()
+    monkeypatch.setattr(worktree_reaper_remove.time, "time", lambda: 1000.0)
+    (quarantine / "wt-1000.copied-out").write_text("wt-1000\n")
+
+    assert worktree_reaper_remove._quarantine_target(repo, "wt").name == "wt-1000-1"
+
+
 def test_a_new_entry_never_takes_the_name_of_a_record_still_there(repo, monkeypatch):
     quarantine = worktree_reaper_remove.quarantine_root(repo)
     quarantine.mkdir()
     monkeypatch.setattr(worktree_reaper_remove.time, "time", lambda: 1000.0)
-    (quarantine / f"wt-1000{worktree_reaper_remove.COPIED_OUT_SUFFIX}").write_text("wt-1000\n")
+    (quarantine / f"wt-1000{worktree_reaper_remove.DELETE_OK_SUFFIX}").write_text("wt-1000\n")
 
     assert worktree_reaper_remove._quarantine_target(repo, "wt").name == "wt-1000-1"
 
@@ -876,7 +900,7 @@ def test_a_removal_cut_off_mid_delete_is_finished_with_real_git(repo):
     drops only that entry's registration; nothing calls prune.
     """
     entry = _entry(repo, "a-cut")
-    worktree_reaper_remove.mark_copied_out(entry)
+    worktree_reaper_remove.mark_delete_ok(entry)
     admin = worktree_reaper_probe.admin_dir(entry)
     (entry / ".git").unlink()
     (entry / "README").unlink()
@@ -903,7 +927,7 @@ def test_a_registration_git_keeps_refusing_keeps_its_record(repo, monkeypatch):
     finishes the registration.
     """
     entry = _entry(repo, "refused")
-    worktree_reaper_remove.mark_copied_out(entry)
+    worktree_reaper_remove.mark_delete_ok(entry)
     real_git = worktree_reaper_remove.git
 
     def _refusing(cwd: Path, args: list[str], **kwargs):
@@ -934,7 +958,7 @@ def test_a_recorded_entry_git_no_longer_registers_is_finished(repo):
     path, and the record is what lets the sweep delete the directory left.
     """
     entry = _entry(repo, "dropped")
-    worktree_reaper_remove.mark_copied_out(entry)
+    worktree_reaper_remove.mark_delete_ok(entry)
     _unregister(entry)
 
     report = _run(repo)
@@ -947,7 +971,7 @@ def test_finishing_one_entry_leaves_another_ones_registration(repo):
     stranded entry, including one kept for a person.
     """
     finished = _entry(repo, "a-done")
-    worktree_reaper_remove.mark_copied_out(finished)
+    worktree_reaper_remove.mark_delete_ok(finished)
     _unregister(finished)
     kept = _entry(repo, "b-work")
     _strand(repo, kept)
@@ -1023,7 +1047,7 @@ def test_the_sweep_runs_after_clean_removals_and_finishes_every_entry(repo):
     entries = []
     for name in ("q1", "q2", "q3"):
         entries.append(_entry(repo, name))
-        worktree_reaper_remove.mark_copied_out(entries[-1])
+        worktree_reaper_remove.mark_delete_ok(entries[-1])
     clean = _add(repo, "clean")
     _age(repo, clean, 8 * DAY)
 
@@ -1073,7 +1097,7 @@ def test_busy_repo_lock_holds_the_quarantine_sweep(repo):
     the base-checkout fast-forward holds.
     """
     entry = _entry(repo, "held")
-    worktree_reaper_remove.mark_copied_out(entry)
+    worktree_reaper_remove.mark_delete_ok(entry)
 
     with repo_flock.repo_lock(repo):
         report = _run(repo)
@@ -1237,6 +1261,7 @@ def test_run_metric_payload_shape(repo, isolated):
     assert event["repo"] == str(repo) and event["trigger"] == "idle"
     assert (event["scanned"], event["removed"], event["remaining_count"]) == (1, 0, 1)
     assert event["skip_counts"] == {"pr_state_unknown": 1}
+    assert event["discarded"] == [] and event["dirty"] == []
     assert event["oldest_skipped_idle_days"] >= 7.9
     assert event["skipped"] == [{
         "name": f"{UUID}-dirty", "owner_thread": UUID, "reason": "pr_state_unknown",

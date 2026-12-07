@@ -34,10 +34,15 @@ if TYPE_CHECKING:
     import subprocess
 
 QUARANTINE_DIR = "corsia-reaping"
-# Suffix of the record beside a quarantine entry that says nothing in it is owed to
-# anyone. Only the removal path writes it after its checks pass. It is the only
+# Suffix of the record beside a quarantine entry that says the removal path's
+# checks passed and the entry may be deleted. It says nothing about copies: no
+# pass copies anything out. Only the removal path writes it. It is the only
 # thing that lets any pass delete an entry: losing it can strand an entry.
-COPIED_OUT_SUFFIX = ".copied-out"
+DELETE_OK_SUFFIX = ".delete-ok"
+# The same record under its earlier name. Entries a removal left in quarantine
+# before the rename still carry it, so it is read and dropped, never written.
+_EARLIER_DELETE_OK_SUFFIX = ".copied-out"
+_RECORD_SUFFIXES = (DELETE_OK_SUFFIX, _EARLIER_DELETE_OK_SUFFIX)
 
 
 def quarantine_root(repo: Path) -> Path:
@@ -45,8 +50,21 @@ def quarantine_root(repo: Path) -> Path:
     return repo / ".git" / QUARANTINE_DIR
 
 
-def _copied_out_record(entry: Path) -> Path:
-    return entry.with_name(entry.name + COPIED_OUT_SUFFIX)
+def _delete_ok_record(entry: Path) -> Path:
+    return entry.with_name(entry.name + DELETE_OK_SUFFIX)
+
+
+def _records(entry: Path) -> list[Path]:
+    """Every path that can hold ``entry``'s record, current name first."""
+    return [entry.with_name(entry.name + suffix) for suffix in _RECORD_SUFFIXES]
+
+
+def _record_owner(name: str) -> str | None:
+    """The entry name a record file belongs to, or None when ``name`` is not a record."""
+    for suffix in _RECORD_SUFFIXES:
+        if name.endswith(suffix):
+            return name.removesuffix(suffix)
+    return None
 
 
 def _quarantine_target(repo: Path, name: str) -> Path:
@@ -56,7 +74,7 @@ def _quarantine_target(repo: Path, name: str) -> Path:
     stamp = int(time.time())
     target = root / f"{name}-{stamp}"
     suffix = 1
-    while os.path.lexists(target) or os.path.lexists(_copied_out_record(target)):
+    while os.path.lexists(target) or any(os.path.lexists(record) for record in _records(target)):
         target = root / f"{name}-{stamp}-{suffix}"
         suffix += 1
     return target
@@ -108,7 +126,7 @@ def delete_quarantined(repo: Path, path: Path) -> bool:
 def quarantine_entries(repo: Path) -> list[str]:
     """Return every entry still in the quarantine; unreadable counts as one.
 
-    A copied-out record is not an entry: it names the entry it belongs to.
+    A delete-ok record is not an entry: it names the entry it belongs to.
     """
     root = quarantine_root(repo)
     if not os.path.lexists(root):
@@ -118,34 +136,34 @@ def quarantine_entries(repo: Path) -> list[str]:
     try:
         return sorted(
             entry.name for entry in root.iterdir()
-            if not entry.name.endswith(COPIED_OUT_SUFFIX)
+            if _record_owner(entry.name) is None
         )
     except OSError as exc:
         return [f"<unreadable: {exc.__class__.__name__}>"]
 
 
-def mark_copied_out(entry: Path) -> None:
-    """Record that nothing in ``entry`` is owed to anyone any more.
+def mark_delete_ok(entry: Path) -> None:
+    """Record that the removal path's checks passed and ``entry`` may be deleted.
 
     Only the removal path calls it, once the entry exists in the quarantine and
-    the applicable checks have passed.
+    the applicable checks have passed. Nothing is copied out first.
     """
-    _copied_out_record(entry).write_text(f"{entry.name}\n", encoding="utf-8")
+    _delete_ok_record(entry).write_text(f"{entry.name}\n", encoding="utf-8")
 
 
-def is_copied_out(entry: Path) -> bool:
-    """Return whether the removal path recorded that this entry owes nobody anything."""
-    return _copied_out_record(entry).is_file()
+def is_delete_ok(entry: Path) -> bool:
+    """Return whether the removal path recorded that this entry may be deleted."""
+    return any(record.is_file() for record in _records(entry))
 
 
 def _drop_record(entry: Path) -> None:
-    """Drop an entry's record; call only once the entry itself is gone."""
-    record = _copied_out_record(entry)
-    try:
-        record.unlink(missing_ok=True)
-    except OSError as exc:
-        # Harmless: the record stays, and the next sweep drops it once its entry is gone.
-        logger.warning("worktree_reaper: could not drop {}: {}", record.name, exc)
+    """Drop an entry's record under either name; call only once the entry itself is gone."""
+    for record in _records(entry):
+        try:
+            record.unlink(missing_ok=True)
+        except OSError as exc:
+            # Harmless: the record stays, and the next sweep drops it once its entry is gone.
+            logger.warning("worktree_reaper: could not drop {}: {}", record.name, exc)
 
 
 def _registered(repo: Path, entry: Path) -> bool:
@@ -192,7 +210,7 @@ def _finish(repo: Path, entry: Path) -> bool:
 def sweep_quarantine(repo: Path) -> int:
     """Finish the entries a removal recorded and left; return how many went.
 
-    An entry with a copied-out record is finished (``_finish``). An entry without
+    An entry with a delete-ok record is finished (``_finish``). An entry without
     one is kept whatever state it is in, and every run report lists it until a
     person acts. A record whose entry is gone is deleted, unless Git still
     registers that entry: then it is finished. Each finish changes Git's worktree
@@ -204,8 +222,8 @@ def sweep_quarantine(repo: Path) -> int:
         return 0
     finished = 0
     for entry in sorted(root.iterdir()):
-        if entry.name.endswith(COPIED_OUT_SUFFIX):
-            record, entry = entry, entry.with_name(entry.name.removesuffix(COPIED_OUT_SUFFIX))
+        if (owner := _record_owner(entry.name)) is not None:
+            entry = entry.with_name(owner)
             if os.path.lexists(entry):
                 continue
             try:
@@ -215,7 +233,7 @@ def sweep_quarantine(repo: Path) -> int:
             if gone:
                 _drop_record(entry)
                 continue
-        elif not is_copied_out(entry):
+        elif not is_delete_ok(entry):
             continue
         try:
             with repo_lock(repo):
@@ -266,7 +284,7 @@ def remove_worktree(
     if reason is not None:
         return "raced_dirty" if _move_back(repo, target, worktree, name) else "quarantine_pending"
     try:
-        mark_copied_out(target)
+        mark_delete_ok(target)
     except OSError as exc:
         logger.warning("worktree_reaper: {} kept in quarantine; no record: {}", name, exc)
         return "quarantine_pending"
@@ -289,7 +307,7 @@ def remove_orphan(repo: Path, orphan: Path) -> str:
     except OSError:
         return "move_failed"
     try:
-        mark_copied_out(target)
+        mark_delete_ok(target)
     except OSError as exc:
         logger.warning("worktree_reaper: orphan {} kept in quarantine; no record: {}", orphan.name, exc)
         return "quarantine_pending"

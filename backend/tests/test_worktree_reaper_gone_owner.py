@@ -81,6 +81,7 @@ def test_a_settled_workers_unfinished_worktree_is_removed_without_a_copy(
     assert not (repo.parent / f"{repo.name}-salvage").exists()
     assert _git(repo, "for-each-ref", "refs/corsia-salvage/").strip() == ""
     assert report.discarded == []
+    assert report.dirty == [f"{SETTLED}-task"]  # named, as a discarded tree is
 
 
 @pytest.mark.parametrize("owner", [SETTLED, GONE])
@@ -101,7 +102,7 @@ def test_a_gone_owners_clean_worktree_takes_the_ordinary_clean_removal(
     report = _run(repo)
 
     assert report.removed == 1 and not wt.exists()
-    assert report.discarded == []
+    assert report.discarded == [] and report.dirty == []
     assert [path.parent.name for path in rechecked] == ["corsia-reaping"]  # re-checked in quarantine
     assert not (repo.parent / f"{repo.name}-salvage").exists()
     assert _git(repo, "for-each-ref", "refs/corsia-salvage/").strip() == ""
@@ -208,7 +209,8 @@ def test_a_live_owners_full_tree_git_has_forgotten_is_kept(repo, owners):
 
 
 def test_a_settled_owners_full_tree_git_has_forgotten_is_kept(repo, owners):
-    # Orphans are never salvaged, and an archived worker can come back.
+    # The forgotten-by-Git rule covers only a shell or a purged owner's tree; a full
+    # tree of an archived worker keeps its .git entry's protection.
     wt = _add(repo, f"{SETTLED}-task")
     shutil.rmtree(_admin(wt))
     _age_tree(wt, 2 * DAY)

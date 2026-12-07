@@ -64,6 +64,9 @@ class RepoReport:
     scanned: int = 0
     removed: int = 0
     discarded: list[str] = field(default_factory=list)  # purged owners' trees
+    # Trees removed with uncommitted work, no copy kept: a gone worker's or an idle
+    # worktree's tracked edits. Named so the loss is visible, as for ``discarded``.
+    dirty: list[str] = field(default_factory=list)
     orphan_removed: int = 0
     quarantine_removed: int = 0
     quarantine_entries: list[str] = field(default_factory=list)
@@ -107,6 +110,7 @@ def emit_report(report: RepoReport) -> None:
         "scanned": report.scanned,
         "removed": report.removed,
         "discarded": report.discarded[:METRIC_ITEM_CAP],
+        "dirty": report.dirty[:METRIC_ITEM_CAP],
         "remaining_count": report.remaining_count,
         "orphan_removed": report.orphan_removed,
         "quarantine_removed": report.quarantine_removed,
@@ -158,6 +162,9 @@ def _remove_candidate(
         if verdict is RemovalVerdict.DISCARD:
             logger.info("worktree_reaper: discarded {} (owner {} gone)", candidate.name, owner)
             report.discarded.append(candidate.name)
+        elif verdict is RemovalVerdict.DIRTY:
+            logger.info("worktree_reaper: removed {} with its uncommitted work (owner {})", candidate.name, owner)
+            report.dirty.append(candidate.name)
         forget_pr_terminal(candidate.path)
     else:
         reason = "quarantine_removal_pending" if outcome == "quarantine_pending" else outcome
