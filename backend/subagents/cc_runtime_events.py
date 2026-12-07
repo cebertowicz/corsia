@@ -45,16 +45,16 @@ async def _on_rate_limit(ctx: CCEventContext, event: dict) -> None:
 
     info = event.get("rate_limit_info")
     try:
+        # A refusal is held for the Turn first, so a failed usage write cannot
+        # lose it: a blank closing result then ends as the errored cap.
+        if (reset_at := refused_reset_at(info)) is not None:
+            ctx.live.provider_refused_reset_at = reset_at
         needs_control_read = await run_in_db(
             apply_rate_limit_event, info,
             receipt=session_receipt(ctx.live.session),
         )
         if needs_control_read and ctx.live.session is not None:
             ctx.live.session._corsia_usage_control_read_after_turn = True
-        # A refusal is held for the Turn so a blank closing result cannot be
-        # filed as completed; the terminal errors it with this reset time.
-        if (reset_at := refused_reset_at(info)) is not None:
-            ctx.live.provider_refused_reset_at = reset_at
     except Exception:
         log.exception("cc_runtime: rate-limit observation failed; event stream continues")
 

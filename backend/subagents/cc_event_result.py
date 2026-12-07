@@ -15,7 +15,6 @@ from infra.queries import insert_message
 from infra.send_broadcast import broadcast_message_rows, broadcast_stored_message
 from llm.error_cause import cause_fields
 import subagents.cc_event_tool_boundary as tool_boundary
-from subagents.provider_usage_limits import is_provider_usage_or_quota_limit
 import subagents.cc_trust as cc_trust
 from subagents.cc_event_context import CCEventContext, claim_terminal, event_identity, frame
 from subagents.cc_event_context_usage import (
@@ -277,19 +276,12 @@ async def _record_plan_error(
 ) -> TurnEndEffects:
     """Commit and prepare failed-Turn effects through the canonical owner."""
 
-    if clears_at is not None:
-        return await record_external_turn_end(
-            ctx.child_id,
-            outcome="error",
-            error=error,
-            turn_id=turn_id,
-            clears_at=clears_at,
-        )
     return await record_external_turn_end(
         ctx.child_id,
         outcome="error",
         error=error,
         turn_id=turn_id,
+        clears_at=clears_at,
     )
 
 
@@ -388,18 +380,15 @@ async def on_result(ctx: CCEventContext, ev: dict) -> None:
         )
         if metadata.get("stop_reason") != "interrupted":
             if is_error:
-                plan_error = content
-                if refused_reset_at is not None and not is_provider_usage_or_quota_limit(content):
-                    # Name the observed refusal so the shared terminal seam
-                    # reads this as the provider-limit error it is and arms
-                    # the reset wait instead of a generic re-run.
-                    plan_error = (
-                        SWALLOWED_CAP_ERROR if not content.strip()
-                        else f"{SWALLOWED_CAP_ERROR}: {content}"
-                    )
+                # A blank failed close after a refused window is the swallowed
+                # cap: name it so the shared terminal seam arms the reset wait
+                # (as the Codex terminal does) instead of a generic re-run.
+                # Any other error keeps its own text; clears_at only applies
+                # when that text itself classifies as a provider limit.
+                swallowed = refused_reset_at is not None and not content.strip()
                 effects = await _record_plan_error(
                     ctx,
-                    error=plan_error,
+                    error=SWALLOWED_CAP_ERROR if swallowed else content,
                     turn_id=identity.turn_id,
                     clears_at=refused_reset_at,
                 )

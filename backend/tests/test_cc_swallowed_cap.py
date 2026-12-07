@@ -10,9 +10,16 @@ still gets only its plain liveness re-wake.
 
 from __future__ import annotations
 
+import json
+import stat
+import sys
+import textwrap
 from types import SimpleNamespace
 
 import pytest
+
+from cc_runtime_fixtures import cc_target, feed_main_with_persisted_input
+from tests.conftest import _wait
 
 from automation import plan_liveness_terminal
 from automation.turn_end_effects import PendingTurnEndEffects
@@ -121,6 +128,66 @@ async def test_swallowed_cap_terminal_arms_one_reset_wake(isolated_db):
     assert wake["provider_reset_at"] == _RESET
     assert wake["provider_reset_turn_id"] == "cap-turn"
     assert wake["deadline"] == _RESET
+
+
+_FAKE_SWALLOWED = textwrap.dedent(
+    '''\
+    #!{python}
+    import sys, json
+    def emit(o):
+        sys.stdout.write(json.dumps(o) + "\\n"); sys.stdout.flush()
+    emit({{"type":"system","subtype":"init","session_id":"fake","model":"m","tools":[],"mcp_servers":[],"cwd":"."}})
+    sys.stdin.readline()
+    emit({{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","rateLimitType":"five_hour","resetsAt":{reset}}}}})
+    emit({{"type":"assistant","message":{{"content":[{{"type":"text","text":"No response requested."}}]}}}})
+    emit({{"type":"result","subtype":"success","is_error":{is_error},"result":{result},"total_cost_usd":0.0,"num_turns":1,"stop_reason":"stop_sequence"}})
+    '''
+)
+
+
+# Claude Code 2.1.325's own close for its 429 fallback is the first shape: the
+# engine latches the "No response requested." API-error message, blanks that
+# placeholder, and emits success/is_error true/result "". The second shape is
+# the same close read as completed; the third is an unrelated failure.
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("is_error", "result", "expected_error"), [
+    (True, "", SWALLOWED_CAP_ERROR),
+    (False, "", SWALLOWED_CAP_ERROR),
+    (True, "Fatal error: something went wrong", "Fatal error: something went wrong"),
+])
+async def test_refused_window_then_closing_result_reaches_reset_path(
+    main_db, tmp_path, monkeypatch, is_error, result, expected_error,
+):
+    import subagents.cc_event_result as cc_event_result
+    import subagents.cc_runtime as rt
+
+    fake = tmp_path / "fake_claude_swallowed_cap"
+    fake.write_text(_FAKE_SWALLOWED.format(
+        python=sys.executable, reset=_RESET_EPOCH,
+        is_error=is_error, result=json.dumps(result),
+    ))
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    ends: list[dict] = []
+
+    async def capture(thread_id, **outcome):
+        ends.append({"thread_id": thread_id, **outcome})
+
+    monkeypatch.setattr(cc_event_result, "record_external_turn_end", capture)
+    casts: list[tuple[str, dict]] = []
+    await feed_main_with_persisted_input(
+        "main-1", "go on", binary=str(fake),
+        target=cc_target("opus"),
+        claude_dir=str(tmp_path / "empty-home"),
+        broadcast=lambda sid, m: casts.append((sid, m)),
+    )
+    assert await _wait(lambda: any(m.get("type") == "turn_complete" for _, m in casts))
+    assert await _wait(lambda: bool(ends))
+    await rt.retire("main-1")
+
+    assert len(ends) == 1
+    assert ends[0]["outcome"] == "error"
+    assert ends[0]["error"] == expected_error
+    assert ends[0]["clears_at"] == _RESET
 
 
 def _terminal_completed(thread_id: str, turn_id: str):
