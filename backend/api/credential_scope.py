@@ -32,7 +32,6 @@ def _eligible(db, kind: str, credential_id: str, user_id: str) -> None:
         raise HTTPException(404, 'Credential not found.') from None
 
 
-# Selection validation is shared with the save-offer transaction.
 def _choice(db, kind: str, credential_id: str) -> dict:
     from infra import credential_generations
 

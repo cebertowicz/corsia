@@ -1,9 +1,8 @@
 """How a save body is read: a thread id and an optional access selection, whatever its size.
 
-``saved_logins._save_body`` parses the body the way the Settings scope route parses its own
-(``api/credential_scope.py:148-157``): no size cap of the route's own, only the shape checked. An id that is not
-the person's is refused by ``validate_selection``, which is the real check; the route that calls this one reads no
-table on the way in.
+``saved_logins._save_body`` parses the body the way ``put_scope`` in ``api/credential_scope.py`` parses its own:
+no size cap of the route's own, only the shape checked. An id that is not the person's is refused by
+``validate_selection``, which is the real check; the route that calls this one reads no table on the way in.
 """
 
 import json
