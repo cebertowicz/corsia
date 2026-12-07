@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 from loguru import logger
@@ -15,9 +16,18 @@ def connect_fixture_harnesses(db, binaries: dict[str, str | None], rows, now: st
     """Connect each configured fixture harness and sign in its Default: a harness runs only on its own account.
 
     ``rows`` are the fixture catalog rows, ``(model_id, harness, provider_model_id, ...)``.
+    The Codex connection also carries a fresh refresh envelope, the way a successful catalog sweep
+    leaves one: with none, every catalog trigger is armed to re-ask the harness, and the re-ask
+    republishes the account's model cache under the first send's turn (#3717).
     """
+    from connections.harness_model_rows import CODEX_SOURCE
+    from connections.harness_models import record_refresh_attempt
     from infra.database import write_transaction
+    from infra.time import utc_now_iso
 
+    # Read the version before the write transaction: the read starts a process, and a process has no
+    # business holding a write ticket open.
+    codex_version = _probed_version(binaries["codex"]) if binaries.get("codex") else None
     with write_transaction(db, scope="fixture_harnesses") as connection:
         for harness, binary in binaries.items():
             if binary is None:
@@ -30,6 +40,30 @@ def connect_fixture_harnesses(db, binaries: dict[str, str | None], rows, now: st
                 (f"mock-{harness}", harness, json.dumps(config), now, now),
             )
             _sign_in_default(harness, [row for row in rows if row[1] == harness], db=connection)
+            if harness == "codex" and codex_version is not None:
+                # The envelope is the clock the stale check reads, so it carries this sweep's moment
+                # rather than the fixed date the seeded catalog rows carry: an old date reads as stale
+                # and the check re-asks the harness anyway.
+                record_refresh_attempt(harness, harness_version=codex_version, source=CODEX_SOURCE,
+                                       timestamp=utc_now_iso(), error=None, db=connection)
+
+
+def _probed_version(binary: str) -> str:
+    """The version the catalog check will read for this binary, so the stamped envelope matches it.
+
+    The check reads it through ``connections.harness_models.binary_version``, which is async; this
+    seeding runs in synchronous start-up code, so the same command and the same version pattern are
+    used here. Naming the version instead would let the two drift apart: an envelope carrying a
+    version the check does not read makes it re-ask the harness, which is what #3717 is about.
+    """
+    from connections.harness_model_rows import VERSION
+
+    read = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=10, check=False)
+    match = VERSION.search(read.stdout)
+    if read.returncode or match is None:
+        detail = (read.stderr or "").strip() or "invalid output"
+        raise RuntimeError(f"fixture harness {binary} --version failed: {detail}")
+    return match.group(0)
 
 
 def _sign_in_default(harness: str, rows, *, db) -> None:
