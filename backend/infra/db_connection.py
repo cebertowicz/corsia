@@ -9,6 +9,7 @@ import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
+from infra.db_row_count import CountingCursor, row_counter
 from infra.db_wal_checkpoint import WalCheckpoint
 
 log = logging.getLogger(__name__)
@@ -149,7 +150,7 @@ class PooledConnection(sqlite3.Connection):
         self._owner_ident = threading.get_ident()
         self._owner_name = threading.current_thread().name
 
-    def cursor(self, factory=sqlite3.Cursor):
+    def cursor(self, factory=CountingCursor):
         if threading.get_ident() != self._owner_ident:
             producer = _producer(sys._getframe(1))
             with self._off_thread_lock:
@@ -211,8 +212,12 @@ def report_unfinished_statements(scope: str, error: BaseException) -> bool:
 
 
 @contextmanager
-def job_cursors(scope: str) -> Iterator[None]:
+def job_cursors(scope: str, rows: list[int] | None = None) -> Iterator[list[int]]:
     """Close every pooled cursor this job opened before the next job can run.
+
+    The window also opens this job's row counter and yields it: every cursor
+    created here adds the rows it hands back, so the caller can report how many
+    rows the job read.
 
     Only cursors created on this thread's pooled connections while this job
     runs are owned; a nested job owns only its own. Private and caller-owned
@@ -229,7 +234,8 @@ def job_cursors(scope: str) -> Iterator[None]:
     owned: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
     _jobs.cursors, _jobs.scope = owned, scope
     try:
-        yield
+        with row_counter(rows) as counted:
+            yield counted
     except BaseException as error:
         _jobs.cursors, _jobs.scope = outer, outer_scope
         _close(owned, scope, raised=type(error).__name__)

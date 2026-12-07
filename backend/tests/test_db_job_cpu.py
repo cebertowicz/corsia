@@ -101,7 +101,8 @@ async def test_job_failure_unchanged_and_timing_preserved(monkeypatch):
     with pytest.raises(ValueError) as caught:
         await db_async.run_in_db(fail)
     assert caught.value is failure
-    assert len(failure._corsia_db_timing) == 2
+    started_at, finished_at, rows, cpu_ns = failure._corsia_db_timing
+    assert finished_at > started_at and rows == 0 and cpu_ns >= 0
     assert sum(item[0] for item in sampler._job_cpu.values()) == 1
 
 
