@@ -15,6 +15,7 @@ from infra.queries import insert_message
 from infra.send_broadcast import broadcast_message_rows, broadcast_stored_message
 from llm.error_cause import cause_fields
 import subagents.cc_event_tool_boundary as tool_boundary
+from subagents.provider_usage_limits import is_provider_usage_or_quota_limit
 import subagents.cc_trust as cc_trust
 from subagents.cc_event_context import CCEventContext, claim_terminal, event_identity, frame
 from subagents.cc_event_context_usage import (
@@ -28,6 +29,11 @@ from subagents.cc_runtime_errors import is_empty_text_block_rejection
 from subagents.terminal_marker_writer import insert_terminal_marker
 
 log = logging.getLogger("subagents.cc_runtime_events")
+
+# The plan-facing error a Turn carries when Claude Code closed it with no
+# answer after its rate_limit_event refused the window. The shared terminal
+# seam classifies this text as a provider limit and arms the reset wait.
+SWALLOWED_CAP_ERROR = "usage_limit (Claude Code rate_limit_event refused the turn)"
 
 
 async def _flush_pending_reasoning(
@@ -107,6 +113,23 @@ def _result_metadata(
             "cause": "context_window_exceeded",
             "repair_owner": "ctx-stability",
         })
+    if (
+        not is_error
+        and not apply_now_interrupt_owns_result
+        and metadata.get("stop_reason") != "interrupted"
+        and not getattr(
+            getattr(ctx.live, "checkpoint_wait_scope", None), "stop_requested", False,
+        )
+        and getattr(ctx.live, "provider_refused_reset_at", None) is not None
+        and not str(ev.get("result") or "").strip()
+    ):
+        # Claude Code refused its window and closed the Turn with no answer:
+        # the blank result is the swallowed cap, not a completed Turn. Error
+        # it so the provider-reset wait arms on the Turn's recorded reset
+        # time instead of a generic re-run back into the refusal.
+        is_error = True
+        metadata["is_error"] = True
+        metadata["cause"] = "usageLimitExceeded"
     if is_error and metadata.get("stop_reason") != "interrupted":
         metadata.update(cause_fields(
             "claude-code", metadata.get("cause"), ev.get("result"), None, ctx.live.model,
@@ -173,6 +196,7 @@ def _clear_terminal_live_state(ctx: CCEventContext) -> None:
     ctx.live.turn_active = False
     ctx.live.interrupt_requested = False
     ctx.live.apply_now_interrupt_turn = None
+    ctx.live.provider_refused_reset_at = None
 
 
 async def _insert_result_marker(
@@ -249,10 +273,18 @@ async def _record_plan_completion(ctx: CCEventContext, *, turn_id: str) -> TurnE
 
 
 async def _record_plan_error(
-    ctx: CCEventContext, *, error: str, turn_id: str,
+    ctx: CCEventContext, *, error: str, turn_id: str, clears_at: str | None = None,
 ) -> TurnEndEffects:
     """Commit and prepare failed-Turn effects through the canonical owner."""
 
+    if clears_at is not None:
+        return await record_external_turn_end(
+            ctx.child_id,
+            outcome="error",
+            error=error,
+            turn_id=turn_id,
+            clears_at=clears_at,
+        )
     return await record_external_turn_end(
         ctx.child_id,
         outcome="error",
@@ -321,6 +353,7 @@ async def on_result(ctx: CCEventContext, ev: dict) -> None:
         ctx, ev, is_error=is_error, metadata=metadata,
     )
     outcome = _result_outcome(is_error, metadata)
+    refused_reset_at = getattr(ctx.live, "provider_refused_reset_at", None)
     await _handle_result_error(ctx, ev, metadata, is_error=is_error)
     error = terminal_error(ev, metadata, outcome, stop_requested=ctx.live.checkpoint_wait_scope.stop_requested)
     settlement = await claim_terminal(identity, outcome, error)
@@ -355,10 +388,20 @@ async def on_result(ctx: CCEventContext, ev: dict) -> None:
         )
         if metadata.get("stop_reason") != "interrupted":
             if is_error:
+                plan_error = content
+                if refused_reset_at is not None and not is_provider_usage_or_quota_limit(content):
+                    # Name the observed refusal so the shared terminal seam
+                    # reads this as the provider-limit error it is and arms
+                    # the reset wait instead of a generic re-run.
+                    plan_error = (
+                        SWALLOWED_CAP_ERROR if not content.strip()
+                        else f"{SWALLOWED_CAP_ERROR}: {content}"
+                    )
                 effects = await _record_plan_error(
                     ctx,
-                    error=content,
+                    error=plan_error,
                     turn_id=identity.turn_id,
+                    clears_at=refused_reset_at,
                 )
             else:
                 effects = await _record_plan_completion(ctx, turn_id=identity.turn_id)

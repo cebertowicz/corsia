@@ -110,6 +110,10 @@ class LiveBase:
     last_assistant_message_id: str | None = None
     turn_has_assistant_row: bool = False
     dropped_line_this_turn: bool = False
+    # Turn-scoped: the ISO reset time of the latest refused provider
+    # rate_limit_event observed this Turn. While it is set, a blank closing
+    # result is a swallowed cap, and the terminal owns this reset time.
+    provider_refused_reset_at: str | None = None
     corsia_turn: TurnIdentity | None = None
     context_usage_stale_reason: str | None = None
     # Only a synchronously-created hard-wall checkpoint is cancellable by the

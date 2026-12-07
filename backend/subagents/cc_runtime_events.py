@@ -40,16 +40,21 @@ log = logging.getLogger(__name__)
 
 async def _on_rate_limit(ctx: CCEventContext, event: dict) -> None:
     """Persist a vendor limit signal on the session's own login, never breaking the pump."""
-    from connections.claude_usage import apply_rate_limit_event
+    from connections.claude_usage import apply_rate_limit_event, refused_reset_at
     from subagents.vendor_write_admission import session_receipt
 
+    info = event.get("rate_limit_info")
     try:
         needs_control_read = await run_in_db(
-            apply_rate_limit_event, event.get("rate_limit_info"),
+            apply_rate_limit_event, info,
             receipt=session_receipt(ctx.live.session),
         )
         if needs_control_read and ctx.live.session is not None:
             ctx.live.session._corsia_usage_control_read_after_turn = True
+        # A refusal is held for the Turn so a blank closing result cannot be
+        # filed as completed; the terminal errors it with this reset time.
+        if (reset_at := refused_reset_at(info)) is not None:
+            ctx.live.provider_refused_reset_at = reset_at
     except Exception:
         log.exception("cc_runtime: rate-limit observation failed; event stream continues")
 
