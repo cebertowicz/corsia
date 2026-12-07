@@ -342,8 +342,13 @@
 {/if}
 
 <style>
-	/* The docked card of the document review bar (.rb-dock): over the page's bottom edge, solid, top corners rounded, and the same hairline on its top and sides, so its edge shows on a white page. */
-	.save-offer { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; box-sizing: border-box; container-type: inline-size; display: flex; flex-direction: column; justify-content: center; border: 1px solid var(--border-subtle); border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--bg-secondary); box-shadow: var(--glass-elevation-1); animation: dock-in var(--dur-standard) var(--ease-entrance) backwards; transition: opacity var(--dur-standard) var(--ease-snap); }
+	/* The docked card of the document review bar (.rb-dock): solid, top corners rounded, and the same hairline on its
+	   top and sides, so its edge shows on a white page. It takes its own strip under the canvas rather than floating
+	   over it, which is what the approved frames draw; the canvas above it shrinks by this strip's height. The pane
+	   then re-fits the agent's page to that smaller canvas (the ResizeObserver at BrowserLeaf.svelte:322-329, the
+	   appearance message in browserPaneGeometry.ts:17-22), and the pointer mapping needs nothing for it: every event
+	   maps through the canvas's own rect, read fresh on that event (browserPaneGeometry.ts:4-14). */
+	.save-offer { flex: none; width: 100%; box-sizing: border-box; container-type: inline-size; display: flex; flex-direction: column; justify-content: center; border: 1px solid var(--border-subtle); border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--bg-secondary); box-shadow: var(--glass-elevation-1); animation: dock-in var(--dur-standard) var(--ease-entrance) backwards; transition: opacity var(--dur-standard) var(--ease-snap); }
 	.save-offer.fading { opacity: 0; }
 	@keyframes dock-in { from { opacity: 0; transform: translateY(var(--space-4)); } }
 	@keyframes dock-fade { from { opacity: 0; } }

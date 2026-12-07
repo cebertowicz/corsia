@@ -750,12 +750,15 @@ describe('save-login offer: Save, Not now and closing', () => {
 		expect(dock()).toBeNull();
 	});
 
-	it('lies over the bottom edge of the page, so the canvas keeps its size and a new target, density and theme go out as they are', async () => {
+	it('docks under the page and sends a new target, density and theme out as they are', async () => {
 		const { socket, canvas } = render();
 		const appearances = () => socket.sent.filter(message => message.type === 'appearance');
 		await signIn(socket, canvas);
-		expect(dock()!.parentElement!.classList.contains('browser-page')).toBe(true);
-		expect(dock()!.parentElement!.contains(canvas)).toBe(true);
+		// The dock is a strip of the pane's own column, below the page box rather than inside it, so the canvas
+		// shrinks while the offer is up. That is what the approved frames draw (design lines 21/68/161).
+		expect(dock()!.parentElement!.classList.contains('browser-leaf')).toBe(true);
+		expect(dock()!.closest('.browser-page')).toBeNull();
+		expect(dock()!.parentElement!.querySelector('.browser-page')!.contains(canvas)).toBe(true);
 		const before = appearances().length;
 		socket.receive({ type: 'browser_target_changed' });
 		expect(appearances()).toHaveLength(before + 1);
