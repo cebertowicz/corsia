@@ -15,6 +15,7 @@ from infra.queries import insert_message
 from infra.send_broadcast import broadcast_message_rows, broadcast_stored_message
 from llm.error_cause import cause_fields
 import subagents.cc_event_tool_boundary as tool_boundary
+import subagents.cc_swallowed_cap as swallowed_cap
 import subagents.cc_trust as cc_trust
 from subagents.cc_event_context import CCEventContext, claim_terminal, event_identity, frame
 from subagents.cc_event_context_usage import (
@@ -28,11 +29,6 @@ from subagents.cc_runtime_errors import is_empty_text_block_rejection
 from subagents.terminal_marker_writer import insert_terminal_marker
 
 log = logging.getLogger("subagents.cc_runtime_events")
-
-# The plan-facing error a Turn carries when Claude Code closed it with no
-# answer after its rate_limit_event refused the window. The shared terminal
-# seam classifies this text as a provider limit and arms the reset wait.
-SWALLOWED_CAP_ERROR = "usage_limit (Claude Code rate_limit_event refused the turn)"
 
 
 async def _flush_pending_reasoning(
@@ -112,23 +108,7 @@ def _result_metadata(
             "cause": "context_window_exceeded",
             "repair_owner": "ctx-stability",
         })
-    if (
-        not is_error
-        and not apply_now_interrupt_owns_result
-        and metadata.get("stop_reason") != "interrupted"
-        and not getattr(
-            getattr(ctx.live, "checkpoint_wait_scope", None), "stop_requested", False,
-        )
-        and getattr(ctx.live, "provider_refused_reset_at", None) is not None
-        and not str(ev.get("result") or "").strip()
-    ):
-        # Claude Code refused its window and closed the Turn with no answer:
-        # the blank result is the swallowed cap, not a completed Turn. Error
-        # it so the provider-reset wait arms on the Turn's recorded reset
-        # time instead of a generic re-run back into the refusal.
-        is_error = True
-        metadata["is_error"] = True
-        metadata["cause"] = "usageLimitExceeded"
+    is_error = swallowed_cap.errors_blank_close(ctx, ev, metadata, is_error, apply_now_interrupt_owns_result)
     if is_error and metadata.get("stop_reason") != "interrupted":
         metadata.update(cause_fields(
             "claude-code", metadata.get("cause"), ev.get("result"), None, ctx.live.model,
@@ -279,7 +259,7 @@ async def _record_plan_error(
     return await record_external_turn_end(
         ctx.child_id,
         outcome="error",
-        error=error,
+        error=swallowed_cap.plan_error(error, clears_at),
         turn_id=turn_id,
         clears_at=clears_at,
     )
@@ -336,10 +316,7 @@ async def on_result(ctx: CCEventContext, ev: dict) -> None:
             identity=event_identity(ctx, ev), bcast=ctx.bcast, db=ctx.db,
         )
     is_error, metadata = _result_metadata(
-        ctx,
-        ev,
-        identity=identity,
-        apply_now_interrupt_owns_result=apply_now,
+        ctx, ev, identity=identity, apply_now_interrupt_owns_result=apply_now,
     )
     content = _marker_content(
         ctx, ev, is_error=is_error, metadata=metadata,
@@ -380,17 +357,8 @@ async def on_result(ctx: CCEventContext, ev: dict) -> None:
         )
         if metadata.get("stop_reason") != "interrupted":
             if is_error:
-                # A blank failed close after a refused window is the swallowed
-                # cap: name it so the shared terminal seam arms the reset wait
-                # (as the Codex terminal does) instead of a generic re-run.
-                # Any other error keeps its own text; clears_at only applies
-                # when that text itself classifies as a provider limit.
-                swallowed = refused_reset_at is not None and not content.strip()
                 effects = await _record_plan_error(
-                    ctx,
-                    error=SWALLOWED_CAP_ERROR if swallowed else content,
-                    turn_id=identity.turn_id,
-                    clears_at=refused_reset_at,
+                    ctx, error=content, turn_id=identity.turn_id, clears_at=refused_reset_at,
                 )
             else:
                 effects = await _record_plan_completion(ctx, turn_id=identity.turn_id)

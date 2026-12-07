@@ -27,7 +27,8 @@ from infra.database import get_db
 from infra.thread_driver import finish_turn
 from subagents import cc_runtime_events
 from subagents.cc_event_context import CCEventContext
-from subagents.cc_event_result import SWALLOWED_CAP_ERROR, _result_metadata
+from subagents.cc_event_result import _result_metadata
+from subagents.cc_swallowed_cap import SWALLOWED_CAP_ERROR
 from subagents.cc_runtime_state import _Live
 from tests.event_routing_helpers import mk_session
 from tests.test_plan_provider_reset import (
