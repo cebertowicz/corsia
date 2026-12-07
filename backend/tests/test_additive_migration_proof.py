@@ -95,6 +95,10 @@ _PINNED_BODIES = {
         conn.execute(CREDENTIAL_REMOVALS_SQL)
         conn.execute(CREDENTIAL_THREAD_REMOVALS_SQL)
     ''',
+    217: '''
+    def step(conn):
+        conn.execute(NEVER_SITES_SQL)
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
@@ -278,6 +282,17 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "draft_id TEXT NOT NULL REFERENCES action_drafts(id) ON DELETE CASCADE, "
         "PRIMARY KEY (user_id, draft_id) );"
     )
+    from infra.key_store_schema import KEY_STORE_SCHEMA_SQL
+    from infra.migration_217_to_218_never_sites import NEVER_SITES_SQL
+    # No references clause, like saved_logins itself: the step creates an empty table, so it
+    # cannot add a foreign-key violation, which is what makes 217 safe as an additive step.
+    assert ' '.join(NEVER_SITES_SQL.split()) == (
+        'CREATE TABLE IF NOT EXISTS saved_login_never_sites ( '
+        'person_id TEXT NOT NULL, site TEXT NOT NULL, PRIMARY KEY (person_id, site) )'
+    )
+    # And the freshly created schema carries the same table, so a migrated database and a new
+    # one cannot disagree about it.
+    assert ' '.join(NEVER_SITES_SQL.split()) in ' '.join(KEY_STORE_SCHEMA_SQL.split())
 
 
 def test_metadata_guarded_steps_only_issue_safe_actions():
