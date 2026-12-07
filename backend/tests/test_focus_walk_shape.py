@@ -3,8 +3,7 @@
 Each fixture asserts the page it exists to produce, with the numbers written out, and
 every cap-bound page is checked against the question `has_more` answers -- an anchor the
 walk's own filters accept, older than the oldest row it read, asked of the database here
-rather than taken from the walk. The comparison against the walk this replaced ran once
-against `origin/dev` before it was deleted; its result is in the pull request.
+rather than taken from the walk.
 """
 
 from __future__ import annotations
