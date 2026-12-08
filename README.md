@@ -46,7 +46,7 @@ Each agent works toward a goal you can measure, such as how much of your time a 
 <ul>
 <li>Draft goals, and the KPIs that track them.</li>
 <li>Instrument those KPIs themselves, from your product and tools. CORSIA already records what the work cost: your minutes, rework and money.</li>
-<li>A KPI slips, and its agent wakes and changes how it works. Each change is a version, compared with the last.</li>
+<li>When a KPI lands on the wrong side of its line for the week, its agent is told and looks into it.</li>
 <li>Then measure again.</li>
 </ul>
 </td>
@@ -127,9 +127,9 @@ The installer opens CORSIA at `http://localhost:1956`. More in the [getting-star
 Agents act as your own user account, with network access, so they can work without stopping to ask at every step. What limits a mistake:
 
 - **Sandboxed by default.** Shell commands run inside an open-source sandbox (Agent Safehouse on a Mac, bubblewrap on Linux). Reaching outside it takes a short-lived lease that a reviewer model checks; as a model, it can miss things. Leases work on macOS; on Linux, agents stay inside the sandbox.
-- **Keys out of reach.** Provider keys live in a key store no agent command can read.
+- **Keys out of commands' reach.** No agent command can open the key store directly. It isn't encrypted, so other programs running as you can read it.
 - **Only the accounts you connect.** An agent reaches your email, calendar or other apps only after you sign in to connect them. Its instructions tell it to ask you before sending, publishing, deleting or paying on your behalf; that is an instruction, not a hard block.
-- **Untrusted input is screened.** A local model screens incoming email for injection; as a model, it can miss things. Isolated workers read untrusted files with no tools to act.
+- **Email is screened.** A local model screens incoming email for injection and labels it, but the agent still sees the text; as a model, it can miss things. Web pages, attachments and other content aren't screened. Isolated workers read untrusted files with no tools to act.
 - **Your workspace stays on your machine,** in plain files and a SQLite database. What an agent sends to a model goes to the provider you chose; with a local model, model calls stay on your Mac. Everything that leaves your machine, item by item, and the **Local only** setting that keeps a chat or project on local models: [data and privacy](docs/security/data-and-privacy.md).
 
 How each control works and every known limit: [security documentation](docs/security/README.md).
