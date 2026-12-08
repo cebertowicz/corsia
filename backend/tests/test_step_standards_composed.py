@@ -225,3 +225,67 @@ async def test_a_start_with_a_pending_trial_records_trial_and_receipt_together(i
     assert started["trial_lessons"] and started["standards"]["files"][0]["text"] == "Be careful.\n"
     assert [r["kind"] for r in _receipts()] == ["delivered"]
     assert run.rows("SELECT variant FROM guidance_loads WHERE node_id=?", draft) == [{"variant": "with"}]
+
+
+def _hold_write_lock(path, seconds):
+    """Hold SQLite's write lock from a second connection for ``seconds``; returns once it is held."""
+    import threading
+    import time
+
+    held = threading.Event()
+
+    def hold():
+        conn = sqlite3.connect(path, timeout=5, isolation_level=None)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            held.set()
+            time.sleep(seconds)
+            conn.execute("ROLLBACK")
+        finally:
+            conn.close()
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    assert held.wait(5)
+    return thread
+
+
+async def test_a_first_read_waits_for_the_write_lock_and_then_delivers(isolated_db, tmp_path, monkeypatch, capsys):
+    """Design 7.6: the doer's first read writes a receipt, so it queues behind another writer.
+
+    The wait is the other writer's hold, bounded by the connection's busy timeout; the read neither
+    fails nor delivers twice. The measured wait is printed with ``-s`` and recorded in the return.
+    """
+    import time
+
+    from infra.database import CONNECTION_BUSY_TIMEOUT_MS
+
+    run = Run(tmp_path, monkeypatch, {"ship": (SHIP_BODY, SHIP_STEPS)})
+    _standards(tmp_path, monkeypatch)
+    draft, *_ = await _steps(run)
+    db = get_db()
+    try:
+        admission.activate(draft, expected_revision=run.revision(draft), actor_id=run.thread_id,
+                           provenance="test.standards", db=db)
+        db.commit()
+        path = db.execute("PRAGMA database_list").fetchone()["file"]
+    finally:
+        db.close()
+    hold_seconds = 0.3
+    holder = _hold_write_lock(path, hold_seconds)
+    began = time.monotonic()
+    first = await _read(run, run.thread_id)
+    waited_ms = (time.monotonic() - began) * 1000
+    holder.join()
+
+    assert first["standards"]["files"][0]["text"] == "Be careful.\n"
+    assert [(r["node_id"], r["kind"]) for r in _receipts()] == [(draft, "delivered")]
+    assert hold_seconds * 1000 * 0.5 <= waited_ms < CONNECTION_BUSY_TIMEOUT_MS
+    with capsys.disabled():
+        print(f"\nfirst-read wait behind a {hold_seconds * 1000:.0f} ms write hold: {waited_ms:.0f} ms")
+
+    began = time.monotonic()
+    await _read(run, run.thread_id)
+    quiet_ms = (time.monotonic() - began) * 1000
+    with capsys.disabled():
+        print(f"read after delivery, no contention: {quiet_ms:.0f} ms")
