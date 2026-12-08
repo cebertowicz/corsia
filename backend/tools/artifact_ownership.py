@@ -49,9 +49,11 @@ def _owner_check(integration: str, type_: str, external_id: str, new_owner: str)
     if new_owner != "user":
         return check_owner_change(path, new_owner, workspace=config.WORKSPACE, db=db), None
     # The person may own any document; only an agent that may not own the file may not give it to them.
+    check = check_owner_change(path, None, workspace=config.WORKSPACE, db=db)
     unchosen = unchosen_owner_refusal(
-        path, "Handing it to the person from an agent that may not own it", workspace=config.WORKSPACE, db=db)
-    return check_owner_change(path, None, workspace=config.WORKSPACE, db=db), unchosen
+        path, "Handing it to the person from an agent that may not own it",
+        owners=check.owners or (), workspace=config.WORKSPACE, db=db)
+    return check, unchosen
 
 
 class ArtifactRehomeTool(Tool):

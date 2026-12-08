@@ -127,15 +127,13 @@ def _creation_owner(
             )
         except ValueError as exc:
             raise DurableWritePolicyError(str(exc)) from exc
-        # Nobody who may own a shared instruction file chose this owner.
-        refusal = unchosen_owner_refusal(
-            path, "Creating it with an owner you named", workspace=config.WORKSPACE, db=db)
-        if refusal:
-            raise DurableWritePolicyError(refusal)
-    refusal = check_owner_change(path, owner, workspace=config.WORKSPACE, db=db).refusal
-    if refusal:
-        raise DurableWritePolicyError(unchosen_owner_refusal(
-            path, "Creating it with an owner it may not have", workspace=config.WORKSPACE, db=db) or refusal)
+    check = check_owner_change(path, owner, workspace=config.WORKSPACE, db=db)
+    # With no persistent caller, nobody who may own a shared instruction file chose this owner.
+    if not persistent or check.refusal:
+        what = "Creating it with an owner it may not have" if persistent else "Creating it with an owner you named"
+        refusal = unchosen_owner_refusal(path, what, owners=check.owners or (), workspace=config.WORKSPACE, db=db)
+        if refusal or check.refusal:
+            raise DurableWritePolicyError(refusal or check.refusal)
     return owner
 
 

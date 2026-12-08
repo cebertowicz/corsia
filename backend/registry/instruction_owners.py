@@ -360,18 +360,19 @@ def check_owner_change(
     return OwnerChangeCheck(judged, refusal, owners)
 
 
-def unchosen_owner_refusal(path: str | Path | None, what: str, *, workspace: str | Path, db) -> str | None:
+def unchosen_owner_refusal(
+    path: str | Path | None, what: str, *, owners: tuple[str, ...], workspace: str | Path, db,
+) -> str | None:
     """The sentence refusing ``what`` for a shared `context/` or `shared/standards/` file, or None for any other file.
 
     The caller decides when the act lacks the owner's choice. An agent's own files are never refused.
-    Reads a standards file's workflow from disk, so no caller asks inside a write transaction.
+    ``owners`` is the file's allowed agents as ``check_owner_change`` read them, so the workflow is read once.
     """
     from registry.document_supervisor import UNCHOSEN_OWNER_REFUSAL
 
     file = classify(path, workspace=workspace, db=db) if path else None
     if file is None or file.scope == "agent":
         return None
-    owners = _agent_owners(file, workflow_owner(file, db=db), db=db)
     return UNCHOSEN_OWNER_REFUSAL.format(
         path=display_path(file, workspace=workspace, db=db), what=what,
         who=principal_label(owners[0] if owners else None, db=db))
