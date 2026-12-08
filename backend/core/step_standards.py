@@ -423,12 +423,16 @@ class StepStandards:
             logger.exception("standards receipt write failed for step {}", self._node_id)
             self._receipt_failed = True
 
-    def finish(self, *, only_due: bool = False) -> None:
+    def finish(self, *, only_due: bool = False, trial_lessons: list[dict] | None = None) -> None:
         """Write receipts nothing else wrote, then put the fragment (and any receipt error) in the reply.
 
         ``only_due`` leaves the reply alone unless some file's text, or news of one, is still owed.
+        ``trial_lessons`` are the lessons the caller will add to the reply after this returns — the
+        trial draw returns already-recorded text without ever consulting ``in_trial_draw`` — so the
+        budget is sized against the reply as it will actually be sent.
         """
-        plan = self._decide(self._facts)
+        base = {**self._facts, "trial_lessons": trial_lessons} if trial_lessons else self._facts
+        plan = self._decide(base)
         if only_due and not _due(plan):
             return
         if plan.rows and not self._in_trial_draw:

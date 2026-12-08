@@ -239,6 +239,28 @@ def test_a_failure_after_the_receipt_insert_rolls_back_receipt_and_trial_togethe
     assert facts["standards"]["files"][0]["text"] and _receipts(db) == [("delivered", 0)]
 
 
+def test_recorded_trials_count_against_the_reply_budget(db, env, monkeypatch):
+    """The draw returns already-recorded lessons without consulting in_trial_draw: finish must still
+    size the standards against the reply that carries them, so the text is named, never squeezed in."""
+    from core.step_standards_attach import run_with_standards
+    from tests.test_lesson_delivery import _node, _resolved, _trial
+
+    node = _node_row(db, _node("with"))
+    trial = _trial(payload="- trial (trial, unproven): " + "check the ledger twice. " * 410 + "(SKILL.md)")
+    _resolved(monkeypatch, [trial])
+    assert start_trials(db, thread_id="doer", node_id=node)      # an earlier start recorded the trial
+    _write(env, "Rule. " * 1300)                                 # text that fits alone but not beside the lesson
+    facts: dict = {}
+    lessons = run_with_standards(
+        db, facts, thread_id="doer", node_id=node,
+        draw=lambda extra: start_trials(db, thread_id="doer", node_id=node, extra=extra),
+    )
+    assert lessons and len(str(lessons)) > 3000
+    facts["trial_lessons"] = lessons                             # as _attach does after the delivery
+    assert facts["standards"]["named"] and "text" not in str(facts["standards"])
+    assert _receipts(db) == [("named", 0)]                       # named once, never delivered over budget
+
+
 def test_first_read_after_wake_delivers_then_lists(db, env, monkeypatch):
     _write(env)
     node = _node_row(db)

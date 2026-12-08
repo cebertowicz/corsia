@@ -104,7 +104,9 @@ def run_with_standards(db: sqlite3.Connection, facts: dict, *, thread_id: str, n
     """Run the trial ``draw`` with this step's standards riding in its transaction; return the draw's result.
 
     ``draw(extra)`` is the trial draw, given the receipts' write (or None). The standards are read before
-    its transaction opens, and a failure of theirs never fails the draw or the plan call.
+    its transaction opens, and a failure of theirs never fails the draw or the plan call. The draw's
+    delivered lessons are counted against the reply's budget even when it returned them without drawing
+    (already recorded): the caller adds them to the reply after this returns.
     """
     standards: StepStandards | None = None
     try:
@@ -114,8 +116,10 @@ def run_with_standards(db: sqlite3.Connection, facts: dict, *, thread_id: str, n
     except Exception:  # noqa: BLE001 - standards never fail a plan call
         logger.exception("standards delivery failed for step {}", node_id)
         standards = None
+    delivered: object = None
     try:
-        return draw(None if standards is None else standards.in_trial_draw)
+        delivered = draw(None if standards is None else standards.in_trial_draw)
+        return delivered
     except Exception:
         if standards is not None:
             standards.trial_draw_failed()
@@ -123,6 +127,7 @@ def run_with_standards(db: sqlite3.Connection, facts: dict, *, thread_id: str, n
     finally:
         if standards is not None:
             try:
-                standards.finish()
+                lessons = delivered if isinstance(delivered, list) else None
+                standards.finish(trial_lessons=lessons)
             except Exception:  # noqa: BLE001 - standards never fail a plan call
                 logger.exception("standards delivery failed for step {}", node_id)
