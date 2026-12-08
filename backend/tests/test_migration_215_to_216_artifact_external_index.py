@@ -23,7 +23,7 @@ def test_migration_preserves_collision_and_uses_indexes():
     assert identity_row_for('collision', db=db)['id'] == 'first'
     assert MIGRATIONS[215] is migrate_215_to_216
     result = migrate_to_current(db, SCHEMA_VERSION)
-    assert (result.from_version, result.to_version) == (215, 217)
+    assert (result.from_version, result.to_version) == (215, 218)
     assert identity_row_for('collision', db=db)['id'] == 'first'
     plan = [row[3] for row in db.execute(
         'EXPLAIN QUERY PLAN SELECT * FROM artifact_identities '
