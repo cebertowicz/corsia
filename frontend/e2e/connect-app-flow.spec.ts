@@ -109,7 +109,7 @@ for (const viewport of viewports) {
 			await dialog.getByLabel('Name').fill('Files');
 			await dialog.getByLabel('What it runs').fill('npx -y @example/app');
 			await dialog.getByRole('button', { name: 'Continue', exact: true }).click();
-			await expect(dialog.getByRole('heading', { name: 'Where it works' })).toBeVisible();
+			await expect(dialog.getByRole('heading', { name: 'Access' })).toBeVisible();
 			await capture(page, testInfo, `all-projects-${viewport.name}-${theme}`, { fullPage: false });
 
 			await dialog.getByLabel('Select individually').click();
@@ -209,7 +209,7 @@ for (const viewport of viewports) {
 			const accountRow = page.locator('[data-connected-account-id="google-work"]');
 			await expect(accountRow).toBeVisible();
 			await expect(accountRow.getByRole('button', { name: 'Google — sam.work@example.com' })).toHaveAttribute('aria-expanded', 'true');
-			await expect(accountRow.getByRole('button', { name: 'Where it works…' })).toBeFocused();
+			await expect(accountRow.getByRole('button', { name: 'Access…' })).toBeFocused();
 		});
 	}
 }

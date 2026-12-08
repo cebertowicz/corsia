@@ -1,6 +1,7 @@
 """Account bundle commit used by the canonical harness refresh owner."""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from connections.account_discovery_types import AccountRefreshResult
@@ -9,6 +10,8 @@ from connections.account_receipts import receipt_is_current
 from connections.vendor_accounts import get_account
 from infra.database import TransactionOwnershipError, write_transaction
 from infra.write_effects import after_commit
+
+logger = logging.getLogger(__name__)
 
 
 def _publish_cache(account_id, stage, cache_receipt, db):
@@ -32,20 +35,45 @@ def _publish_cache(account_id, stage, cache_receipt, db):
 
 
 def recover_cache(cache_receipt, path):
-    """Finish an interrupted publish under the same current-receipt guard."""
+    """Finish an interrupted publish under the same current-receipt guard.
+
+    False means "not recoverable"; the caller then fails closed, so a real
+    recovery failure is logged and only the log tells it apart from a cache
+    that genuinely changed. A receipt written before staged receipts existed
+    has nothing to recover, and the key it lacks is all it says, at debug.
+    """
     from connections.model_cache_stage import ModelCacheStage
 
     try:
         staged = Path(cache_receipt['staged_path'])
         expected = cache_receipt['expected_identity']
-        if (str(path) != cache_receipt['path'] or staged.parent != path.parent
-                or not staged.name.startswith('.corsia-model-cache-')):
-            return False
-        stage = ModelCacheStage(staged, path, cache_receipt['cache_id'],
-                                tuple(expected) if expected is not None else None)
-        return _publish_cache(cache_receipt['account_id'], stage, cache_receipt, None)
-    except (KeyError, TypeError, OSError, RuntimeError):
+        cache_id = cache_receipt['cache_id']
+        account_id = cache_receipt['account_id']
+    except KeyError as missing:
+        logger.debug('model cache receipt has no %s: nothing to recover',
+                     missing.args[0] if missing.args else missing)
         return False
+    if (str(path) != cache_receipt['path'] or staged.parent != path.parent
+            or not staged.name.startswith('.corsia-model-cache-')):
+        return False
+    try:
+        stage = ModelCacheStage(staged, path, cache_id,
+                                tuple(expected) if expected is not None else None)
+        return _publish_cache(account_id, stage, cache_receipt, None)
+    except (OSError, RuntimeError) as exc:
+        # Only a filesystem failure or a cache that changed under the publish
+        # is "not recoverable". Any other RuntimeError (writer ownership, a
+        # write from the read lane or the loop thread) is a programming error
+        # and must not come back as "cache changed".
+        if isinstance(exc, RuntimeError) and not _cache_changed(exc):
+            raise
+        logger.warning('model cache recovery failed for account %s: %s: %s',
+                       account_id, type(exc).__name__, exc)
+        return False
+
+
+def _cache_changed(exc):
+    return type(exc) is RuntimeError and exc.args == ('model_cache_path_changed',)
 
 
 def _retain_committed_stage(stage, context, receipt, db):

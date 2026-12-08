@@ -58,12 +58,15 @@ def end(item: Any, commit: Callable[[], Any], cause: str, *, schedule: bool = Tr
         return
     target = profile(item)
     domain = url_domain(item.site)
-    records.end(target, item.site, counted=True)
+    records.end(target, item.site, counted=False)
     try:
         commit()
     except Exception as exc:
+        assert domain is not None
+        records.release(target, domain)
         log.warning("saved-login grant end failed for %s (%s)", domain, type(exc).__name__)
         raise
+    records.drop_grant(target, item.site)
     with _timer_lock:
         timer = _timers.pop(item.id, None)
     if timer is not None:

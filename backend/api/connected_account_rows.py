@@ -27,9 +27,9 @@ accounts_router = APIRouter()
 NOT_FOUND = "That account isn't connected."
 NOT_SIGNED_IN = "That {provider} account is already signed out."
 PERSON_ONLY_CONTROLS = "Only the signed-in person can sign out or remove a {provider} account; open Connected apps."
-PERSON_ONLY = "Only the signed-in person can widen where an account works; open Connected apps."
-INVALID_REACH = "Where it works needs a valid choice of places."
-EMPTY_REACH = "Where it works needs at least one place."
+PERSON_ONLY = "Only the signed-in person can widen this account's access; open Connected apps."
+INVALID_REACH = "Access needs a valid choice of places."
+EMPTY_REACH = "Access needs at least one place."
 CHANGE_FAILED = "Couldn't change this {provider} account. Try again."
 
 

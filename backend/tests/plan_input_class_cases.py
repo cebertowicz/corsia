@@ -915,6 +915,14 @@ _CASES = {
         "add", {"kind": "task", "title": "Run command", "acceptance_criteria": "Done",
                 "assignee": "user"},
     ),
+    ("boundary_fields.py", 'f"{name} must be non-blank text"'): _operation(
+        "add", {"kind": "task", "title": "Write it", "acceptance_criteria": "Done",
+                "deliverable": "   "},
+    ),
+    ("boundary_fields.py", 'f"{name} exceeds the {MAX_INTENT_BYTES}-byte limit"'): _operation(
+        "add", {"kind": "task", "title": "Write it", "acceptance_criteria": "Done",
+                "no_workflow_reason": "x" * 601},
+    ),
     ("boundary_fields.py", '"edit requires at least one changed field"'):
         _operation("edit", {"node_id": NODE, "expected_revision": REV}),
     ("boundary_fields.py", '"verification_result must be \'passed\' when supplied"'):
