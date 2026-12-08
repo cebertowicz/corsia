@@ -110,8 +110,45 @@ def governed_codex_model_catalog_path(
     return destination / filename
 
 
+def _superseded_model_cache(cache_account_id, captured: Path):
+    """The account's committed cache receipt when it superseded this launch's capture.
+
+    A background catalog refresh commits its receipt and republishes the cache file in the
+    same refresh, so a launch that captured the cache moments earlier holds a receipt that
+    legitimately fails validation while its sign-in stays healthy. Re-reading the account's
+    committed receipt once tells that apart from a cache that is genuinely unusable.
+
+    Returns the receipt paired with the file it names, and only when the account still
+    exists, its committed receipt names this very cache path - so a receipt belonging to
+    another account or another home can never be paired with these bytes - and that receipt
+    validates against the file now. ``None`` means the capture is not merely superseded and
+    the caller must fail closed.
+
+    Runs where the launch builds its environment: inside the launch's ``run_in_db`` job, on
+    a database-pool worker thread, so this thread's pooled read connection serves it.
+    """
+    if cache_account_id is None:
+        return None
+    from connections.account_evidence import discovery_record
+    from connections.model_cache_stage import validate_cache
+    from connections.vendor_accounts import AccountError, get_account
+
+    try:
+        account = get_account(cache_account_id)
+    except AccountError:
+        return None
+    receipt = discovery_record(account)['discovery'].get('cache_receipt')
+    if not isinstance(receipt, dict) or receipt.get('path') != str(captured):
+        return None
+    owner = receipt.get('account_id')
+    if owner is not None and owner != cache_account_id:
+        return None
+    return (receipt, captured) if validate_cache(receipt, captured) else None
+
+
 def _write_governed_model_catalog(*, source: Path, destination: Path,
                                   catalog_source: Path | None = None, cache_receipt=None,
+                                  cache_account_id=None,
                                   confined: bool = False) -> Path:
     """Copy discovered model truth while disabling provider-native agents.
 
@@ -135,9 +172,17 @@ def _write_governed_model_catalog(*, source: Path, destination: Path,
 
             recover_cache(cache_receipt, catalog_source)
         if not isinstance(cache_receipt, dict) or not validate_cache(cache_receipt, catalog_source):
-            from subagents.codex_runtime_errors import CodexModelCacheChanged
+            # The failed check says only that this capture is no longer what the account
+            # committed. The usual cause is benign: a background refresh committed a newer
+            # receipt and republished the file after the capture. Ask the account once for
+            # what it holds now, and launch on that pair instead of telling the person to
+            # sign in again. A receipt that cannot be read or validated fails closed here.
+            superseded = _superseded_model_cache(cache_account_id, catalog_source)
+            if superseded is None:
+                from subagents.codex_runtime_errors import CodexModelCacheChanged
 
-            raise CodexModelCacheChanged()
+                raise CodexModelCacheChanged()
+            cache_receipt, catalog_source = superseded
         candidates = [catalog_source]
     candidates.sort(key=lambda path: path.stat().st_mtime_ns, reverse=True)
     if not candidates:
@@ -198,6 +243,7 @@ def clean_codex_app_server_env(
     isolated_home: Path | None = None,
     govern_model_catalog: bool = False,
     projection_receipt=None, catalog_source: Path | None = None, cache_receipt=None,
+    cache_account_id=None,
     confined: bool = False,
 ) -> dict[str, str]:
     """Build an auth-only, config-isolated environment for app-server.
@@ -228,7 +274,8 @@ def clean_codex_app_server_env(
             source=source,
             destination=destination,
             confined=confined,
-            **({'catalog_source': catalog_source, 'cache_receipt': cache_receipt}
+            **({'catalog_source': catalog_source, 'cache_receipt': cache_receipt,
+                'cache_account_id': cache_account_id}
                if catalog_source is not None else {}),
         )
 
@@ -274,6 +321,7 @@ def build_session_env(session) -> dict[str, str]:
                 projection_receipt=getattr(session, 'vendor_account_receipt', None),
                 catalog_source=getattr(session, 'vendor_catalog_source', None),
                 cache_receipt=getattr(session, 'vendor_cache_receipt', None),
+                cache_account_id=getattr(session, 'vendor_account_id', None),
             )
         )
     raise RuntimeError('account_home_missing')

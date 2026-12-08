@@ -40,7 +40,7 @@ def recover_cache(cache_receipt, path):
     False means "not recoverable"; the caller then fails closed, so a real
     recovery failure is logged and only the log tells it apart from a cache
     that genuinely changed. A receipt written before staged receipts existed
-    has nothing to recover and stays quiet.
+    has nothing to recover, and the key it lacks is all it says, at debug.
     """
     from connections.model_cache_stage import ModelCacheStage
 
@@ -49,7 +49,9 @@ def recover_cache(cache_receipt, path):
         expected = cache_receipt['expected_identity']
         cache_id = cache_receipt['cache_id']
         account_id = cache_receipt['account_id']
-    except KeyError:
+    except KeyError as missing:
+        logger.debug('model cache receipt has no %s: nothing to recover',
+                     missing.args[0] if missing.args else missing)
         return False
     if (str(path) != cache_receipt['path'] or staged.parent != path.parent
             or not staged.name.startswith('.corsia-model-cache-')):
