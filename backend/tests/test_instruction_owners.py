@@ -108,6 +108,9 @@ def test_agent_file_allows_that_agent_or_the_person(workspace):
     standards = _with_db(lambda db: classify(
         workspace / ".threads" / agent / "shared" / "standards" / "ship.md", workspace=workspace, db=db))
     assert (standards.scope, standards.workflow_ref) == ("agent", "ship")
+    assert _with_db(lambda db: allowed_owners(standards, db=db, workflow_owner_id="wf-owner")) == {
+        "ui", agent, "wf-owner"}
+    assert _with_db(lambda db: allowed_owners(standards, db=db, workflow_owner_id=None)) == {"ui", agent}
 
 
 def test_standards_file_follows_its_workflow_owner_when_there_is_one(workspace):

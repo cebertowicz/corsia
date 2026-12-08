@@ -29,8 +29,8 @@ def _fresh_turns():
 HUMAN = PlanActor(None, "user-1", None, kind="user")
 
 
-def _standards(tmp_path, monkeypatch, text="Be careful.\n", *, register=True):
-    """A workspace standards file for the ``ship`` workflow, registered to the workspace's lead."""
+def _standards(tmp_path, monkeypatch, text="Be careful.\n", *, register=True, owner=None):
+    """A workspace standards file for the ``ship`` workflow, registered to ``owner`` (default: the lead)."""
     workspace = (tmp_path / "workspace").resolve()
     select_workspace(monkeypatch, workspace)
     monkeypatch.setattr(registry_service, "get_allowed_dirs_rw", lambda **_kwargs: [workspace])
@@ -43,7 +43,7 @@ def _standards(tmp_path, monkeypatch, text="Be careful.\n", *, register=True):
         path.parent.mkdir(parents=True)
         path.write_text(text)
         if register:
-            registry_service.register_write_strict(lead, str(path), db=db)
+            registry_service.register_write_strict(owner or lead, str(path), db=db)
             db.commit()
         return path
     finally:
@@ -127,6 +127,18 @@ async def test_a_file_registered_to_someone_else_is_not_attached(isolated_db, tm
     started = await run.update("start", {"node_id": draft, "expected_revision": run.revision(draft)})
     assert started["standards"]["not_attached"] and "files" not in started["standards"]
     assert _receipts() == []
+
+
+@pytest.mark.parametrize(("owner", "attached"), [("ui", True), ("another-agent", False)])
+async def test_the_persons_file_attaches_and_another_agents_does_not(isolated_db, tmp_path, monkeypatch, owner, attached):
+    run = Run(tmp_path, monkeypatch, {"ship": (SHIP_BODY, SHIP_STEPS)})
+    if owner != "ui":
+        mk_session(owner)
+    _standards(tmp_path, monkeypatch, owner=owner)
+    draft, *_ = await _steps(run)
+    started = await run.update("start", {"node_id": draft, "expected_revision": run.revision(draft)})
+    assert ("files" in started["standards"]) is attached
+    assert bool(started["standards"].get("not_attached")) is not attached
 
 
 async def test_a_workers_first_read_delivers_once(isolated_db, tmp_path, monkeypatch):

@@ -13,7 +13,7 @@ An allowed owner is the person, or:
   (the CORSIA agent for the workspace; for a project its conductor, or ``project:<id>`` whether
   or not a conductor is set);
 - a standards file whose workflow has an owner: that owner;
-- an agent's own file: that agent.
+- an agent's own file: that agent (and, for its own standards file, the workflow's owner).
 
 A file with no owner row gets the scope's lead (``project:<id>`` when a project has no
 conductor) or, in an agent's folder, the agent. Ordinary shared documents are none of these.
@@ -127,10 +127,11 @@ _UNREAD = object()
 def allowed_owners(file: InstructionFile, *, db, workflow_owner_id: object = _UNREAD) -> frozenset[str]:
     """Every principal the file may be owned by. Pass ``workflow_owner_id`` when the caller already read it."""
     allowed = {UI_PRINCIPAL}
-    if file.scope == "agent":
-        return frozenset({*allowed, file.scope_id})
     owner = workflow_owner(file, db=db) if workflow_owner_id is _UNREAD else workflow_owner_id
-    if file.workflow_ref is not None and isinstance(owner, str) and owner:
+    named = isinstance(owner, str) and bool(owner)
+    if file.scope == "agent":  # its own files are its own; its own standards also its workflow's owner's
+        return frozenset({*allowed, file.scope_id, *([owner] if file.workflow_ref is not None and named else [])})
+    if file.workflow_ref is not None and named:
         return frozenset({*allowed, owner})
     lead = scope_lead(file, db=db)
     if lead:
