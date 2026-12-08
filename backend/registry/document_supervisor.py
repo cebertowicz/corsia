@@ -161,7 +161,7 @@ STANDARDS_FILE_REFUSAL = (
     "what it says, suggest the edit with `doc_comment_create`."
 )
 UNCHOSEN_OWNER_REFUSAL = (
-    "`{path}` loads into every agent's instructions, so it needs an owner the person or {who} chose. "
+    "`{path}` is an instruction file agents load, so it needs an owner the person or {who} chose. "
     "{what} was refused. Ask {who} to take it on, or put the file outside `context/` and `shared/standards/`."
 )
 AGENT_FILE_REFUSAL = (

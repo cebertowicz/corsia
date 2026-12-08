@@ -112,8 +112,8 @@ def _project_document(scope, *, owner):
     """A project instruction document that is released (``owner`` None) or owned by ``project:project-alpha``."""
     from registry import models
 
-    path = scope["root"] / "shared" / "documents" / "instruction.md"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = scope["root"] / "context" / "instruction.md"
+    path.parent.mkdir()
     path.write_text("# Instruction\n", encoding="utf-8")
     artifact_id = _register(scope, path, scope["owner"])
     artifact = models.get_artifact(artifact_id, db=scope["db"])
@@ -193,8 +193,8 @@ async def test_project_conductor_registers_unowned_file_then_hands_it_to_person(
 
     scope = assignment_scope
     _one_person_account()
-    path = scope["root"] / "shared" / "documents" / "instruction.md"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = scope["root"] / "context" / "instruction.md"
+    path.parent.mkdir()
     path.write_text("# Instruction\n", encoding="utf-8")
     registered = json.loads(await ArtifactRegisterTool(workspace=scope["workspace"]).execute(
         path=str(path), _thread_id=scope["conductor"],

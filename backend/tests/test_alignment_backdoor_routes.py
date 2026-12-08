@@ -1,6 +1,6 @@
 """Three routes may not own an instruction or standards file that nobody chose an owner for.
 
-A file in a scope's `context/` or `shared/standards/` loads into every agent's instructions, so it needs
+A file in a scope's `context/` or `shared/standards/` is an instruction file agents load, so it needs
 an owner the person or the scope's lead chose. Hand-over to the person, creation naming an owner, and the
 conductor adopting an unowned file are each refused there, and unchanged for every other file.
 Real registry and ownership code on a fresh workspace; expected texts are written out in full.
@@ -22,14 +22,14 @@ from registry.shared_write_errors import DocumentOwnershipRefused, DurableWriteP
 from tests.event_routing_helpers import mk_session
 from tests.project_ref_helpers import project_ref, select_workspace, write_project_context
 
-HAND = "Handing it to the person without their accept"
+HAND = "Handing it to the person from an agent that may not own it"
 CREATE = "Creating it with an owner you named"
 ADOPT = "Taking over an unowned file by writing to it"
 
 
 def _text(path: str, who: str, what: str) -> str:
     return (
-        f"`{path}` loads into every agent's instructions, so it needs an owner the person or {who} chose. "
+        f"`{path}` is an instruction file agents load, so it needs an owner the person or {who} chose. "
         f"{what} was refused. Ask {who} to take it on, or put the file outside `context/` and `shared/standards/`."
     )
 
@@ -49,7 +49,7 @@ def world(isolated_db, tmp_path, monkeypatch):
         write_project_context(root, "alpha")
         for thread_id, title, project in (("lead", "Lead agent", None), ("cond", "Alpha conductor", "alpha"),
                                           ("plain", "Plain chat", None), ("plain-p", "Plain chat", "alpha"),
-                                          ("agent-a", "Agent A", None)):
+                                          ("agent-a", "Agent A", None), ("ship-owner", "Ship owner", None)):
             mk_session(thread_id, project_id=project)
             db.execute("UPDATE threads SET title=?, agent_enabled=? WHERE id=?",
                        (title, 0 if thread_id.startswith("plain") else 1, thread_id))
@@ -113,21 +113,53 @@ async def _hand_over(artifact: dict, actor: str) -> str:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("relative", "shown", "who", "_project", "lead"), REFUSED)
-async def test_handing_a_loading_file_to_the_person_is_refused(world, relative, shown, who, _project, lead):
-    path, artifact = _make(world, relative, lead)
-    out = await _hand_over(artifact, lead)
+@pytest.mark.parametrize(("relative", "shown", "who", "_project", "_lead"), REFUSED)
+async def test_an_agent_that_may_not_own_a_loading_file_cannot_hand_it_to_the_person(
+        world, relative, shown, who, _project, _lead):
+    path, artifact = _make(world, relative, "agent-a")
+    out = await _hand_over(artifact, "agent-a")
     assert out == f"Error: {_text(shown, who, HAND)}"
-    assert _owner(path) == lead
+    assert _owner(path) == "agent-a"
 
 
 @pytest.mark.asyncio
-async def test_a_workflow_owner_is_named_for_a_standards_file(world, monkeypatch):
+@pytest.mark.parametrize(("relative", "_shown", "_who", "_project", "lead"), REFUSED)
+async def test_the_lead_handing_over_a_file_it_owns_is_unchanged(world, relative, _shown, _who, _project, lead):
+    path, artifact = _make(world, relative, lead)
+    out = await _hand_over(artifact, lead)
+    assert "new_owner_thread_id" in json.loads(out)
+    assert _owner(path) == "ui"
+
+
+@pytest.mark.asyncio
+async def test_a_project_owned_instruction_file_still_gets_the_old_project_refusal(world):
+    from registry import models
+    from tools.artifact_person_handover import PROJECT_DOCUMENT_REFUSAL
+
+    path, artifact = _make(world, "projects/alpha/context/PROJECT.md", models.project_sentinel("alpha"))
+    assert await _hand_over(artifact, "cond") == f"Error: {PROJECT_DOCUMENT_REFUSAL}"
+    assert _owner(path) == models.project_sentinel("alpha")
+
+
+def _ship_owned_by(monkeypatch, owner):
     monkeypatch.setattr("registry.instruction_owners.workflow_owner",
-                        lambda file, db: "agent-a" if file.workflow_ref == "ship" else None)
+                        lambda file, db: owner if file.workflow_ref == "ship" else None)
+
+
+@pytest.mark.asyncio
+async def test_a_workflow_owner_may_hand_over_its_standards_file(world, monkeypatch):
+    _ship_owned_by(monkeypatch, "ship-owner")
+    path, artifact = _make(world, "shared/standards/ship.md", "ship-owner")
+    assert "new_owner_thread_id" in json.loads(await _hand_over(artifact, "ship-owner"))
+    assert _owner(path) == "ui"
+
+
+@pytest.mark.asyncio
+async def test_another_agent_holding_a_standards_file_is_refused_naming_the_workflow_owner(world, monkeypatch):
+    _ship_owned_by(monkeypatch, "ship-owner")
     path, artifact = _make(world, "shared/standards/ship.md", "agent-a")
     out = await _hand_over(artifact, "agent-a")
-    assert out == f"Error: {_text('shared/standards/ship.md', 'Agent A', HAND)}"
+    assert out == f"Error: {_text('shared/standards/ship.md', 'Ship owner', HAND)}"
     assert _owner(path) == "agent-a"
 
 

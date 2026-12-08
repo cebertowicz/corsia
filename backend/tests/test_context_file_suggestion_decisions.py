@@ -40,14 +40,11 @@ async def _suggest(thread_id, path, quote, replacement):
     return result["comment"]
 
 
-async def _hand_to_person(artifact_id, actor, monkeypatch):
+async def _hand_to_person(artifact_id, actor):
     from infra.database import get_db
     from registry import models
     from tools.artifact_ownership import ArtifactRehomeTool
 
-    # OPEN DECISION (backdoor-routes): the closed hand-over route refuses this flow for a loading file. This test
-    # covers what follows the hand-over, so it lifts the refusal until the owner of that flow decides.
-    monkeypatch.setattr("registry.instruction_owners.unchosen_owner_refusal", lambda *a, **k: None)
     db = get_db()
     try:
         artifact = models.get_artifact(artifact_id, db=db)
@@ -93,13 +90,22 @@ async def test_the_person_types_accepts_and_accepts_all_on_a_workspace_context_f
 
 @pytest.mark.asyncio
 async def test_an_agent_suggests_on_the_persons_context_file_and_its_accept_is_refused(
-    integration_client, context_file, _registrable_roots, monkeypatch,  # noqa: F811
+    integration_client, context_file, _registrable_roots,  # noqa: F811
 ):
     from tools.documents import DocCommentUpdateTool
 
     agent = _mk_thread(integration_client, _OWNER, title="Workspace agent")
     suggestion = await _suggest(agent, context_file, "stay short", "are brief")
-    await _hand_to_person(suggestion["artifact_id"], agent, monkeypatch)
+    from infra.conductor import WORKSPACE_SCOPE, set_scope_coordinator
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        assert set_scope_coordinator(WORKSPACE_SCOPE, agent, db=db)
+        db.commit()
+    finally:
+        db.close()
+    await _hand_to_person(suggestion["artifact_id"], agent)
 
     by_agent = await DocCommentUpdateTool().execute(
         comment_id=suggestion["id"], decision="accept", _thread_id=agent)
