@@ -1,4 +1,5 @@
 import { apiFetch } from '$lib/api/request';
+import { SAVE_OFFER_TEXT } from '$lib/browserSaveOfferText';
 import { write } from '$lib/stores/keys';
 
 /** A saved website login as `GET /api/saved-logins` lists it. The API never returns the password. */
@@ -19,6 +20,21 @@ export async function listSavedLogins(): Promise<SavedLogin[]> {
 	if (!res.ok) throw new SavedLoginsLoadError('saved logins');
 	const body = await res.json();
 	return (body.logins ?? []) as SavedLogin[];
+}
+
+export async function listNeverSites(): Promise<string[]> {
+	const response = await apiFetch('/api/saved-logins/never-sites');
+	if (!response.ok) throw new SavedLoginsLoadError('never sites');
+	const body = await response.json() as { sites?: unknown };
+	if (!Array.isArray(body.sites) || !body.sites.every((site) => typeof site === 'string')) throw new SavedLoginsLoadError('never sites');
+	return body.sites;
+}
+
+export async function removeNeverSite(site: string): Promise<void> {
+	const response = await apiFetch('/api/saved-logins/never-sites', {
+		method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ site }),
+	});
+	if (!response.ok) throw new Error(SAVE_OFFER_TEXT.neverRemoveFailed);
 }
 
 /** Removal is the person's alone and needs the CORSIA password, as a key's does. Throws `KeyWriteError`. */

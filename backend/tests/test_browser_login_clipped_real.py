@@ -221,9 +221,16 @@ def _report(timings: list[float]) -> dict:
     return figures
 
 
+@pytest.fixture
+def clipped_owner(isolated_db):
+    db = get_db()
+    db.execute("INSERT INTO threads (id,user_id,model,created_at,updated_at) VALUES (?,?,'m','t','t')", (THREAD, PERSON))
+    db.commit()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("agent_first", [False, True], ids=["person-alone", "after-agent-snapshot"])
-async def test_a_sign_in_with_a_clipped_password_field_is_offered_and_saved(clipped, monkeypatch, caplog, agent_first):
+async def test_a_sign_in_with_a_clipped_password_field_is_offered_and_saved(clipped, clipped_owner, monkeypatch, caplog, agent_first):
     caplog.set_level(logging.DEBUG)
     top, frame, posts = clipped
     timings: list[float] = []
@@ -244,7 +251,7 @@ async def test_a_sign_in_with_a_clipped_password_field_is_offered_and_saved(clip
         finally:
             browser_control.pane_disconnected(THREAD, "pane")
     assert saved_login_offers.pending_offer(KEY) == offer
-    login_id = await asyncio.to_thread(saved_login_offers.save_offer, KEY, saved_by="person")
+    login_id = await asyncio.to_thread(saved_login_offers.save_offer, KEY, saved_by=PERSON, selection={'everyone': False, 'projects': [], 'outside': True, 'agents': []})
     saved = await asyncio.to_thread(saved_logins.get_login, login_id)
     assert (saved.site, saved.username) == (_https(frame), ACCOUNT)
     assert posts == [{"user": [ACCOUNT], "pw": [MARKER]}]

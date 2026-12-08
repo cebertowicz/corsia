@@ -378,8 +378,10 @@
 		<canvas bind:this={canvas} tabindex="-1" aria-label="Shared browser" onfocus={() => { if (!touchFocus) keyTarget.focus({ preventScroll: true }); }} onpointerdown={sendMouse} onpointerup={sendMouse} onpointercancel={sendMouse} onpointermove={sendMouse} oncontextmenu={event => event.preventDefault()} onwheel={sendWheel} onkeydown={event => sendKey(event)} onkeyup={event => sendKey(event)}></canvas>
 		<BrowserPageStatus status={pageStatus} {streaming} {ended} onreconnect={connect} onretry={() => void go()} onundo={paneErrors.canUndoCut ? () => { socket?.send(JSON.stringify({ type: 'clipboard_undo' })); paneErrors.resetUndo(); } : undefined} />
 		{#if passwordNotice}<BrowserPasswordNotice top={keyboardOpen} />{/if}
-		<BrowserSaveOffer bind:this={saveOffer} {threadId} {passwordPage} onrestorefocus={() => canvas.focus()} />
 	</div>
+	<!-- The save offer is a dock under the canvas, as the approved frames draw it, and not an overlay over it: the
+	     canvas shrinks while it is up, and the pane re-fits the agent's viewport to that smaller canvas. -->
+	<BrowserSaveOffer bind:this={saveOffer} {threadId} {passwordPage} onrestorefocus={() => canvas.focus()} />
 </div>
 
 <style>

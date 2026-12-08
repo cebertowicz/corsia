@@ -16,8 +16,9 @@ browser has a new identity, so an offer from an earlier session is never shown.
 The person's routes (``api.saved_logins``) resolve the current key with
 :func:`session_key_for`; the capture passes the same string.
 
-No agent tool, event, websocket message, plan step or log names an offer, and
-no view carries the password. A test pins which modules may name
+No agent tool, event, websocket message or plan step names an offer. The only line this module logs is a failed
+read of a person's Never list, which carries the site and the exception's type name and never a value, an
+identity or the offer itself. A test pins which modules may name
 :func:`offer_login`, :func:`confirm_offer`, :func:`note_username` and
 ``password_matches``.
 Errors raised here carry fixed text and never a value.
@@ -25,15 +26,20 @@ Errors raised here carry fixed text and never a value.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 from dataclasses import dataclass, field, replace
 
+import infra.saved_login_never_sites as saved_login_never_sites  # mypy resolves a new submodule only this way
+from infra.database import get_db, write_transaction
 from infra.key_store_values import KeyStoreError
 from infra.own_sites import is_own_site
 from infra.saved_logins import (
     logins_for_site, normalized_site, password_matches, save_login, validated_password, validated_username,
 )
+
+log = logging.getLogger(__name__)
 
 _SESSION_REFUSAL = (
     "The shared browser this sign-in came from has closed, so it can’t be saved. "
@@ -41,6 +47,7 @@ _SESSION_REFUSAL = (
 )
 _OWN_SITE_REFUSAL = "CORSIA doesn’t save a login for CORSIA itself."
 NO_OFFER = "Saving isn’t available for this sign-in. Unless the login is already saved, it’s offered again the next time you sign in."
+_MISSING = object()
 
 
 @dataclass(frozen=True)
@@ -62,10 +69,17 @@ class _Offer:
     password: str = field(repr=False)
     update: bool
     confirmed: bool = False
+    person_id: str = ''
 
     def view(self) -> OfferView:
         """What the person may see of this offer."""
         return OfferView(self.site, self.site.removeprefix("https://"), self.username, self.update)
+
+
+@dataclass
+class _Claim:
+    person_id: str | None = None
+    site: str | None = None
 
 
 _lock = threading.Lock()
@@ -117,13 +131,39 @@ def offer_login(
     with this password; a different saved password makes an update offer.
     CORSIA's own address is refused. Reads the database, so call it off the event loop.
     """
-    key, claim = _key(session_key), object()
+    key, claim = _key(session_key), _Claim()
     with _lock:
         _offers.pop(key, None)
         noted = _usernames.get(key)
         _claims[key] = claim
     try:
+        clean_site = normalized_site(site)
+        try:
+            conn = db if db is not None else get_db()
+            owner = conn.execute('SELECT user_id FROM threads WHERE id=?', (key.rsplit(':', 1)[0],)).fetchone()
+            if owner is None:
+                return False
+            person_id = owner['user_id']
+        except sqlite3.Error as exc:
+            # An offer that cannot be bound to a person cannot be filtered to them, so this stays closed.
+            # Only the database's own failures are covered, so a programming error still surfaces.
+            # Never str(exc) or a traceback, as on the Never-list line below: the offer being made here holds
+            # the password, so the exception's own message could carry it into the log.
+            log.warning('Login owner lookup failed when offering %s: %s', clean_site, type(exc).__name__)
+            return False
+        with _lock:
+            claim.person_id, claim.site = person_id, clean_site
+        try:
+            if saved_login_never_sites.contains(conn, person_id, clean_site):
+                return False
+        except sqlite3.Error as exc:
+            # A failed read of the Never list falls open: asking someone who said Never again costs a tap,
+            # while a missing offer is a failure the person has to find. Never str(exc) or a traceback -
+            # the offer being made here holds the password.
+            log.warning('Never-list read failed when offering %s: %s', clean_site, type(exc).__name__)
         offer = _checked_offer(site, username, password, noted, db)
+        if offer is not None:
+            offer = replace(offer, person_id=person_id)
         with _lock:
             if offer is not None and _claims.get(key) is claim:
                 _offers[key] = offer
@@ -167,16 +207,26 @@ def confirm_offer(session_key: str) -> bool:
     return offer is not None
 
 
-def pending_offer(session_key: str | None) -> OfferView | None:
+def pending_offer(session_key: str | None, *, person_id: str | None = None) -> OfferView | None:
     """The session's confirmed offer as the person may see it, or None. Never the password."""
     if session_key is None:
         return None
     with _lock:
         offer = _offers.get(session_key)
-    return offer.view() if offer is not None and offer.confirmed else None
+    if offer is None or not offer.confirmed or (person_id is not None and offer.person_id != person_id):
+        return None
+    try:
+        if saved_login_never_sites.contains(get_db(), offer.person_id, offer.site):
+            return None
+    except sqlite3.Error as exc:
+        # A failed read of the Never list falls open here too, so the person still sees the offer they
+        # were shown before; only the site and the exception's type name are logged, never a value.
+        log.warning('Never-list read failed on read-back for %s: %s', offer.site, type(exc).__name__)
+    return offer.view()
 
 
-def save_offer(session_key: str | None, *, saved_by: str, db: sqlite3.Connection | None = None) -> str:
+def save_offer(session_key: str | None, *, saved_by: str, selection: object = _MISSING,
+               db: sqlite3.Connection | None = None) -> str:
     """Save the session's pending offer as the person ``saved_by``; return the login id.
 
     An unconfirmed offer is refused and kept. A confirmed one and the noted
@@ -185,18 +235,74 @@ def save_offer(session_key: str | None, *, saved_by: str, db: sqlite3.Connection
     now, the browser closing or a newer sign-in came meanwhile. The noted
     username is not put back; confirming already used it.
     """
-    claim = object()
     with _lock:
         offer = _offers.get(session_key) if session_key is not None else None
         if session_key is None or offer is None or not offer.confirmed:
             raise KeyStoreError(NO_OFFER)
+        claim = _Claim(offer.person_id, offer.site)
         del _offers[session_key]
         _usernames.pop(session_key, None)
         _claims[session_key] = claim
     try:
-        return save_login(
-            site=offer.site, username=offer.username, password=offer.password, saved_by=saved_by, db=db,
-        )
+        from infra import credential_scope
+
+        if offer.update:
+            if selection is not _MISSING:
+                raise ValueError('Invalid credential scope')
+        else:
+            credential_scope.selection_value(selection)
+        with write_transaction(db, scope='saved_login_offer_save') as conn:
+            thread_id = session_key.rsplit(':', 1)[0]
+            owner = conn.execute('SELECT user_id FROM threads WHERE id=?', (thread_id,)).fetchone()
+            if owner is None or owner['user_id'] != saved_by or offer.person_id != saved_by:
+                raise KeyStoreError(NO_OFFER)
+            existing = conn.execute('SELECT id FROM saved_logins WHERE site=? AND username=?',
+                                    (offer.site, offer.username)).fetchone()
+            if existing is None:
+                if not offer.update:
+                    credential_scope.validate_selection(conn, selection, saved_by, 'login', '')
+                chosen = ({'everyone': False, 'projects': [], 'outside': False, 'agents': []}
+                          if offer.update else selection)
+            login_id = save_login(
+                site=offer.site, username=offer.username, password=offer.password, saved_by=saved_by, db=conn,
+            )
+            if existing is None:
+                credential_scope.set_selection(conn, 'login', login_id, chosen, expected_revision=0)
+            return login_id
+    except BaseException:
+        with _lock:
+            if _claims.get(session_key) is claim and session_key not in _offers:
+                _offers[session_key] = offer
+        raise
+    finally:
+        with _lock:
+            if _claims.get(session_key) is claim:
+                del _claims[session_key]
+
+
+def never_offer(session_key: str | None, *, person_id: str, db: sqlite3.Connection | None = None) -> None:
+    """Suppress this confirmed offer's site for its owner and drop matching pending offers."""
+    with _lock:
+        offer = _offers.get(session_key) if session_key is not None else None
+        if session_key is None or offer is None or not offer.confirmed or offer.person_id != person_id:
+            raise KeyStoreError(NO_OFFER)
+        claim = _Claim(offer.person_id, offer.site)
+        del _offers[session_key]
+        _claims[session_key] = claim
+    try:
+        with write_transaction(db, scope='saved_login_never') as conn:
+            row = conn.execute('SELECT user_id FROM threads WHERE id=?',
+                               (session_key.rsplit(':', 1)[0],)).fetchone()
+            if row is None or row['user_id'] != person_id:
+                raise KeyStoreError(NO_OFFER)
+            saved_login_never_sites.add(conn, person_id, offer.site)
+        with _lock:
+            for key, pending in list(_offers.items()):
+                if pending.person_id == person_id and pending.site == offer.site:
+                    _offers.pop(key, None)
+            for key, current in list(_claims.items()):
+                if isinstance(current, _Claim) and current.person_id == person_id and current.site == offer.site:
+                    _claims.pop(key, None)
     except BaseException:
         with _lock:
             if _claims.get(session_key) is claim and session_key not in _offers:

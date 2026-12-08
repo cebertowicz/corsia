@@ -2,7 +2,9 @@
 	import { tick, untrack } from 'svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
-	import { declineOffer, fetchSaveOffer, saveOffer, type SaveOffer } from '$lib/api/savedLoginOffer';
+	import { declineOffer, fetchSaveOffer, neverOffer, saveOffer, type SaveOffer } from '$lib/api/savedLoginOffer';
+	import { scopeSummary, type CredentialSelection, type ScopeOptions } from '$lib/api/credentialScope';
+	import BrowserOfferAccess from './BrowserOfferAccess.svelte';
 	import { hostInDomain } from '$lib/browserAddress';
 	import { SAVE_OFFER_TEXT as text, shortenMiddle } from '$lib/browserSaveOfferText';
 	import { CONFIRMATION_HOLD_MS } from '$lib/confirmationHold';
@@ -53,6 +55,9 @@
 	// The server's sentence for a refusal that cannot succeed (a 404 or a 409): it takes the question's place, Save goes, and Close stays.
 	let refusal = $state<string | null>(null);
 	let saving = $state(false);
+	let selection = $state<CredentialSelection | null>(null);
+	let scopeOptions = $state<ScopeOptions | null>(null);
+	let confirmation = $state('');
 	let announcement = $state('');
 	let dock = $state<HTMLElement | undefined>();
 	let saveButton = $state<HTMLButtonElement | undefined>();
@@ -62,7 +67,7 @@
 	let askAgain = false;
 	let generation = 0;
 	// Counts the offers shown: a save answer for an offer that a newer one has replaced changes nothing on screen.
-	let shown = 0;
+	let shown = $state(0);
 	let timers: ReturnType<typeof setTimeout>[] = [];
 	let wasPasswordPage = false;
 
@@ -110,6 +115,8 @@
 		timers = [];
 		shown++;
 		offer = next;
+		selection = null;
+		scopeOptions = null;
 		username = next.username;
 		phase = 'asking';
 		heldHeight = null;
@@ -181,13 +188,13 @@
 	$effect(() => () => untrack(reset));
 
 	async function save() {
-		if (!offer || saving) return;
+		if (!offer || saving || (!offer.update && !selection)) return;
 		saving = true;
 		failure = null;
 		// Emptied while the save runs, so the same failure line twice in a row is still a change the live region reads out.
 		announcement = '';
 		const mine = generation, mineShown = shown;
-		const result = await saveOffer(threadId);
+		const result = await saveOffer(threadId, offer.update ? undefined : selection!);
 		if (mine !== generation || mineShown !== shown || !offer) return;
 		saving = false;
 		// Save was disabled while it ran, so focus may have dropped to the document. Focus moves only if it is still in the
@@ -210,7 +217,17 @@
 		if (focusWasHere) onrestorefocus();
 		holdHeight();
 		phase = 'saved';
-		announcement = offer.update ? text.updated : text.saved;
+		const names = { project_names: Object.fromEntries((scopeOptions?.projects ?? []).map((item) => [item.id, item.name])), agent_names: Object.fromEntries((scopeOptions?.agents ?? []).map((item) => [item.id, item.title])) };
+		// A summary word is not the place: the selection the server answered with decides the line. A login already
+		// saved by another path gets no scope row from this save, so the answer can carry no selection at all, and a
+		// deliberately empty choice is summarized in its own words. Either way there is no place to name, so the line
+		// says what happens instead.
+		const chosen = result.place;
+		const named = !!chosen && (chosen.everyone || chosen.outside || chosen.projects.length > 0 || chosen.agents.length > 0);
+		if (offer.update) confirmation = text.updated;
+		else if (!named) confirmation = text.askEachTime;
+		else confirmation = `Saved for ${scopeSummary({ selection: chosen, revision: 0 }, names)}`;
+		announcement = confirmation;
 		finishAfterHold();
 	}
 
@@ -262,6 +279,19 @@
 		return { duration, css: (t: number) => `opacity: ${t * from}` };
 	}
 
+	async function never() {
+		if (!offer || saving) return;
+		saving = true;
+		failure = null;
+		const mine = generation, mineShown = shown;
+		const done = await neverOffer(threadId);
+		if (mine !== generation || mineShown !== shown || !offer) return;
+		saving = false;
+		if (!done) { failure = text.neverSaveFailed; announcement = failure; return; }
+		if (!document.activeElement || document.activeElement === document.body) onrestorefocus();
+		close();
+	}
+
 	function notNow() {
 		if (!offer) return;
 		onrestorefocus();
@@ -289,6 +319,9 @@
 					{#if !refusal}
 						<p class="username probe" aria-hidden="true" bind:this={nameProbe}><span bind:this={nameProbeText}></span></p>
 						<p class="username" title={offer.username}><span aria-hidden="true">{username}</span><span class="sr-only">{offer.username}</span></p>
+						{#if !offer.update}
+							{#key shown}<BrowserOfferAccess {threadId} domain={offer.domain} onChange={(value, options) => { selection = value; scopeOptions = options; }} />{/key}
+						{/if}
 					{/if}
 					{#if failure}<p class="error" in:blockSlot out:blockSlot>{failure}</p>{/if}
 				</div>
@@ -296,20 +329,26 @@
 					{#if refusal}
 						<Button variant="ghost" bind:el={closeButton} onclick={notNow}>{text.close}</Button>
 					{:else}
-						<span class="save"><Button variant="primary" loading={saving} bind:el={saveButton} onclick={() => void save()}>{offer.update ? text.update : text.save}</Button></span>
+						<span class="save"><Button variant="primary" loading={saving} disabled={!offer.update && !selection} bind:el={saveButton} onclick={() => void save()}>{offer.update ? text.update : text.save}</Button></span>
 						<Button variant="ghost" onclick={notNow}>{text.notNow}</Button>
+						{#if !offer.update}<Button variant="ghost" disabled={saving} onclick={() => void never()}>{text.never}</Button>{/if}
 					{/if}
 				</div>
 			</div>
 		{:else}
-			<p class="done" aria-hidden="true">{offer.update ? text.updated : text.saved}</p>
+			<p class="done" aria-hidden="true">{confirmation}</p>
 		{/if}
 	</div>
 {/if}
 
 <style>
-	/* The docked card of the document review bar (.rb-dock): over the page's bottom edge, solid, top corners rounded, and the same hairline on its top and sides, so its edge shows on a white page. */
-	.save-offer { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; box-sizing: border-box; container-type: inline-size; display: flex; flex-direction: column; justify-content: center; border: 1px solid var(--border-subtle); border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--bg-secondary); box-shadow: var(--glass-elevation-1); animation: dock-in var(--dur-standard) var(--ease-entrance) backwards; transition: opacity var(--dur-standard) var(--ease-snap); }
+	/* The docked card of the document review bar (.rb-dock): solid, top corners rounded, and the same hairline on its
+	   top and sides, so its edge shows on a white page. It takes its own strip under the canvas rather than floating
+	   over it, which is what the approved frames draw; the canvas above it shrinks by this strip's height. The pane
+	   then re-fits the agent's page to that smaller canvas (the ResizeObserver at BrowserLeaf.svelte:322-329, the
+	   appearance message in browserPaneGeometry.ts:17-22), and the pointer mapping needs nothing for it: every event
+	   maps through the canvas's own rect, read fresh on that event (browserPaneGeometry.ts:4-14). */
+	.save-offer { flex: none; width: 100%; box-sizing: border-box; container-type: inline-size; display: flex; flex-direction: column; justify-content: center; border: 1px solid var(--border-subtle); border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--bg-secondary); box-shadow: var(--glass-elevation-1); animation: dock-in var(--dur-standard) var(--ease-entrance) backwards; transition: opacity var(--dur-standard) var(--ease-snap); }
 	.save-offer.fading { opacity: 0; }
 	@keyframes dock-in { from { opacity: 0; transform: translateY(var(--space-4)); } }
 	@keyframes dock-fade { from { opacity: 0; } }

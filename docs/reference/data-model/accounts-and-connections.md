@@ -346,6 +346,17 @@ Source: `backend/infra/key_store_schema.py`.
 
 Indexes: `idx_saved_login_fill_audit_login_created` (login_id, created_at).
 
+### `saved_login_never_sites`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `person_id` | TEXT | Yes | Yes | — | — |
+| `site` | TEXT | Yes | Yes | — | — |
+
+Indexes: `sqlite_autoindex_saved_login_never_sites_1` (person_id, site, unique).
+
 ### `saved_logins`
 
 Source: `backend/infra/key_store_schema.py`.

@@ -1,4 +1,5 @@
 import { apiFetch } from './request';
+import type { CredentialSelection, ScopeOptions } from './credentialScope';
 
 /** What the server holds for a sign-in the person just made in this pane. It never carries a password. */
 export interface SaveOffer {
@@ -8,11 +9,28 @@ export interface SaveOffer {
 	update: boolean;
 }
 
-const post = (path: string, threadId: string) => apiFetch(`/api/saved-logins/offer/${path}`, {
+const post = (path: string, threadId: string, selection?: CredentialSelection) => apiFetch(`/api/saved-logins/offer/${path}`, {
 	method: 'POST',
 	headers: { 'Content-Type': 'application/json' },
-	body: JSON.stringify({ thread_id: threadId }),
+	body: JSON.stringify(selection === undefined ? { thread_id: threadId } : { thread_id: threadId, selection }),
 });
+
+export interface OfferOptions {
+	agent: { id: string; title: string; project_id: string | null; active: boolean } | null;
+	selection: CredentialSelection;
+	options: ScopeOptions;
+}
+
+export async function loadOfferOptions(threadId: string): Promise<OfferOptions> {
+	const response = await apiFetch(`/api/saved-logins/offer/options?thread_id=${encodeURIComponent(threadId)}`);
+	if (!response.ok) throw new Error('Couldn’t load this choice. Try again.');
+	return await response.json() as OfferOptions;
+}
+
+export async function neverOffer(threadId: string): Promise<boolean> {
+	try { return (await post('never', threadId)).ok; }
+	catch { return false; }
+}
 
 /**
  * The pending offer for this thread, or null when there is none. The offer is optional, so a failed
@@ -44,12 +62,12 @@ export async function fetchSaveOffer(threadId: string): Promise<SaveOffer | null
  * has no message here, since its text is written for agents or the session, not for the pane, and the pane says its
  * own line. Every failure is also reported to the console.
  */
-export type SaveResult = { saved: true } | { saved: false; message: string | null };
+export type SaveResult = { saved: true; place: CredentialSelection | null } | { saved: false; message: string | null };
 
-export async function saveOffer(threadId: string): Promise<SaveResult> {
+export async function saveOffer(threadId: string, selection?: CredentialSelection): Promise<SaveResult> {
 	try {
-		const response = await post('save', threadId);
-		if (response.ok) return { saved: true };
+		const response = await post('save', threadId, selection);
+		if (response.ok) return { saved: true, place: ((await response.json()) as { place: CredentialSelection | null }).place };
 		console.error('[saved login offer] save rejected', threadId, response.status);
 		if (response.status !== 404 && response.status !== 409) return { saved: false, message: null };
 		return { saved: false, message: await serverText(response) };

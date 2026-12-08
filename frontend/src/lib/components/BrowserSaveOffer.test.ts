@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import BrowserLeaf from './BrowserLeaf.svelte';
@@ -46,6 +47,8 @@ class FakeSocket {
 }
 
 const OFFER = { site: 'https://example.com', domain: 'example.com', username: 'sam@example.com', update: false };
+const DEFAULT_SELECTION = { everyone: false, projects: [], outside: true, agents: [] };
+const OFFER_OPTIONS = { agent: { id: 'agent', title: 'Agent', project_id: null, active: true }, selection: DEFAULT_SELECTION, options: { projects: [], agents: [{ id: 'agent', title: 'Agent', project_id: null, active: true }], hidden_matched_agents: [] } };
 let host: HTMLDivElement;
 let component: ReturnType<typeof mount> | null = null;
 let offers: Array<typeof OFFER | null>;
@@ -53,7 +56,14 @@ let saveStatus: number;
 let saveBody: unknown;
 let calls: string[];
 
-const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); flushSync(); };
+const settle = async () => {
+	for (let i = 0; i < 5; i++) await Promise.resolve();
+	flushSync();
+	const save = button('Save');
+	if (save?.disabled && save.getAttribute('aria-busy') !== 'true') {
+		await vi.waitFor(() => { flushSync(); expect(save.disabled).toBe(false); });
+	}
+};
 const dock = () => host.querySelector<HTMLElement>('.save-offer');
 const liveText = () => [...host.querySelectorAll('[aria-live="polite"]')].map(node => node.textContent).join('|');
 const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('.save-offer button')].find(node => node.textContent?.trim() === name)!;
@@ -83,7 +93,7 @@ beforeEach(() => {
 	FakeSocket.instances = [];
 	offers = [OFFER];
 	saveStatus = 200;
-	saveBody = { saved: true };
+	saveBody = { saved: true, place: DEFAULT_SELECTION };
 	calls = [];
 	document.documentElement.style.setProperty('--dur-standard', '220ms');
 	document.documentElement.style.setProperty('--dur-tight', '120ms');
@@ -99,6 +109,7 @@ beforeEach(() => {
 	vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
 		calls.push(`${init?.method ?? 'GET'} ${input}${init?.body ? ` ${init.body}` : ''}`);
 		if (input.startsWith('/api/saved-logins/offer?')) return { ok: true, status: 200, json: async () => ({ offer: offers.length > 1 ? offers.shift() : offers[0] ?? null }) };
+		if (input.startsWith('/api/saved-logins/offer/options?')) return { ok: true, status: 200, json: async () => OFFER_OPTIONS };
 		if (input.endsWith('/save')) return { ok: saveStatus === 200, status: saveStatus, json: async () => saveBody };
 		return { ok: true, status: 200, json: async () => ({}) };
 	}));
@@ -117,7 +128,7 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-const gets = () => calls.filter(call => call.startsWith('GET /api/saved-logins/offer'));
+const gets = () => calls.filter(call => call.startsWith('GET /api/saved-logins/offer?'));
 
 describe('save-login offer: when it asks', () => {
 	it('never asks when no one typed, as when the agent signed in alone', async () => {
@@ -367,7 +378,7 @@ describe('save-login offer: Save, Not now and closing', () => {
 		await signIn(socket, canvas);
 		button('Save').click();
 		await settle();
-		expect(calls).toContain('POST /api/saved-logins/offer/save {"thread_id":"thread"}');
+		expect(calls).toContain(`POST /api/saved-logins/offer/save ${JSON.stringify({ thread_id: 'thread', selection: OFFER_OPTIONS.selection })}`);
 		expect(dock()!.textContent).toContain('Saved');
 		expect(liveText()).toContain('Saved');
 		await vi.advanceTimersByTimeAsync(CONFIRMATION_HOLD_MS);
@@ -448,7 +459,7 @@ describe('save-login offer: Save, Not now and closing', () => {
 		expect(document.activeElement).not.toBe(document.body);
 	});
 
-	it.each([['a save that works', 200, { saved: true }], ['a save that fails', 500, {}], ['a refused save', 409, { detail: 'Saving isn’t available for this sign-in. Unless the login is already saved, it’s offered again the next time you sign in.' }]])('leaves focus where the person moved it while the save ran: %s', async (_name, status, body) => {
+	it.each([['a save that works', 200, { saved: true, place: DEFAULT_SELECTION }], ['a save that fails', 500, {}], ['a refused save', 409, { detail: 'Saving isn’t available for this sign-in. Unless the login is already saved, it’s offered again the next time you sign in.' }]])('leaves focus where the person moved it while the save ran: %s', async (_name, status, body) => {
 		saveStatus = status;
 		saveBody = body;
 		const { socket, canvas } = render();
@@ -563,8 +574,9 @@ describe('save-login offer: Save, Not now and closing', () => {
 		vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => { if (input.endsWith('/save')) throw new Error('offline'); return base(input, init); }));
 		const { socket, canvas } = render();
 		await signIn(socket, canvas);
+		await vi.waitFor(() => { flushSync(); expect(button('Save').disabled).toBe(false); });
 		button('Save').click();
-		await settle();
+		await vi.waitFor(() => { flushSync(); expect(dock()!.querySelector('.error')).not.toBeNull(); });
 		expect(dock()!.querySelector('.error')!.textContent).toBe(PANE_LINE);
 	});
 
@@ -625,8 +637,10 @@ describe('save-login offer: Save, Not now and closing', () => {
 		const { socket, canvas } = render();
 		await signIn(socket, canvas);
 		expect(dock()!.textContent).toContain('sam@example.com');
+		expect(calls.filter(call => call.includes('/offer/options?'))).toHaveLength(1);
 		await signIn(socket, canvas);
 		expect(dock()!.textContent).toContain('alex@example.com');
+		expect(calls.filter(call => call.includes('/offer/options?'))).toHaveLength(2);
 		expect(dock()!.textContent).not.toContain('sam@example.com');
 		expect(liveText()).toContain('alex@example.com');
 	});
@@ -641,7 +655,7 @@ describe('save-login offer: Save, Not now and closing', () => {
 		button('Save').click();
 		await settle();
 		await signIn(socket, canvas);
-		release({ ok: true, status: 200, json: async () => ({ saved: true }) });
+		release({ ok: true, status: 200, json: async () => ({ saved: true, place: DEFAULT_SELECTION }) });
 		await settle();
 		expect(dock()!.textContent).toContain('alex@example.com');
 		expect(dock()!.textContent).not.toContain('Saved');
@@ -676,7 +690,7 @@ describe('save-login offer: Save, Not now and closing', () => {
 		await settle();
 		await signIn(socket, canvas);
 		expect(button('Save').disabled).toBe(true);
-		release({ ok: true, status: 200, json: async () => ({ saved: true }) });
+		release({ ok: true, status: 200, json: async () => ({ saved: true, place: DEFAULT_SELECTION }) });
 		await settle();
 		expect(dock()!.textContent).toContain('Saved');
 	});
@@ -708,7 +722,7 @@ describe('save-login offer: Save, Not now and closing', () => {
 		await settle();
 		socket.drop();
 		await settle();
-		release({ ok: true, status: 200, json: async () => ({ saved: true }) });
+		release({ ok: true, status: 200, json: async () => ({ saved: true, place: DEFAULT_SELECTION }) });
 		await settle();
 		expect(dock()).toBeNull();
 		expect(liveText()).not.toContain('Saved');
@@ -737,12 +751,15 @@ describe('save-login offer: Save, Not now and closing', () => {
 		expect(dock()).toBeNull();
 	});
 
-	it('lies over the bottom edge of the page, so the canvas keeps its size and a new target, density and theme go out as they are', async () => {
+	it('docks under the page and sends a new target, density and theme out as they are', async () => {
 		const { socket, canvas } = render();
 		const appearances = () => socket.sent.filter(message => message.type === 'appearance');
 		await signIn(socket, canvas);
-		expect(dock()!.parentElement!.classList.contains('browser-page')).toBe(true);
-		expect(dock()!.parentElement!.contains(canvas)).toBe(true);
+		// The dock is a strip of the pane's own column, below the page box rather than inside it, so the canvas
+		// shrinks while the offer is up. That is what the approved frames draw (design lines 21/68/161).
+		expect(dock()!.parentElement!.classList.contains('browser-leaf')).toBe(true);
+		expect(dock()!.closest('.browser-page')).toBeNull();
+		expect(dock()!.parentElement!.querySelector('.browser-page')!.contains(canvas)).toBe(true);
 		const before = appearances().length;
 		socket.receive({ type: 'browser_target_changed' });
 		expect(appearances()).toHaveLength(before + 1);
@@ -983,5 +1000,98 @@ describe('save-login offer: motion', () => {
 		expect(exit.options.duration).toBeCloseTo(84);
 		expect(exit.keyframes.every(frame => Object.keys(frame).every(key => key === 'opacity' || key === 'offset'))).toBe(true);
 		reducedMotion.value!.set(false);
+	});
+});
+
+describe('save-login offer: access and Never', () => {
+	const selection = { everyone: false, projects: ['p'], outside: false, agents: [] };
+	const options = { projects: [{ id: 'p', name: 'Project', status: 'active' }], agents: [{ id: 'a', title: 'Agent', project_id: 'p', project_status: 'active', active: 1 }], hidden_matched_agents: [] };
+
+	function mockOffer(neverStatus = 200) {
+		vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+			calls.push(`${init?.method ?? 'GET'} ${input}${init?.body ? ` ${init.body}` : ''}`);
+			if (input.startsWith('/api/saved-logins/offer?')) return { ok: true, status: 200, json: async () => ({ offer: OFFER }) };
+			if (input.includes('/offer/options?')) return { ok: true, status: 200, json: async () => ({ agent: { id: 'a', title: 'Agent', project_id: 'p', active: true }, selection, options }) };
+			if (input.endsWith('/never')) return { ok: neverStatus === 200, status: neverStatus, json: async () => ({}) };
+			if (input.endsWith('/save')) return { ok: true, status: 200, json: async () => ({ saved: true, place: selection }) };
+			return { ok: true, status: 200, json: async () => ({}) };
+		}));
+	}
+
+	it('keeps Save disabled until options load and selects the default', async () => {
+		let release!: (value: unknown) => void;
+		const optionsResponse = new Promise(resolve => { release = resolve; });
+		vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+			calls.push(`GET ${input}`);
+			if (input.startsWith('/api/saved-logins/offer?')) return { ok: true, status: 200, json: async () => ({ offer: OFFER }) };
+			if (input.includes('/offer/options?')) return optionsResponse;
+			return { ok: true, status: 200, json: async () => ({}) };
+		}));
+		const { socket, canvas } = render();
+		passwordPage(socket, true);
+		typeKey(canvas);
+		passwordPage(socket, false);
+		await vi.waitFor(() => expect(dock()?.textContent).toContain('Loading…'));
+		expect(button('Save').disabled).toBe(true);
+		release({ ok: true, status: 200, json: async () => ({ agent: { id: 'a', title: 'Agent', project_id: 'p', active: true }, selection, options }) });
+		await vi.waitFor(() => expect(button('Save').disabled).toBe(false));
+		expect(host.querySelector('[aria-label="Project"]')?.getAttribute('aria-pressed')).toBe('true');
+		expect(calls.filter(call => call.includes('/offer/options?'))).toHaveLength(1);
+	});
+
+	it('carries the chosen chip by its press state alone, the way the approved frames draw it', async () => {
+		// Frames 60-62/69 (2026-12-08): the chosen answer is a tinted pill and nothing else - no ring, no
+		// filled box - so the tint hangs off aria-pressed alone, which is also what a screen reader reads.
+		// jsdom does not apply a component's <style>, so the rule itself is read here, as elsewhere.
+		const css = readFileSync('src/lib/components/BrowserOfferAccess.svelte', 'utf8');
+		expect(css).toContain(".choices button[aria-pressed='true'] { background: var(--accent-wash); color: var(--accent-text); }");
+		expect(css).not.toContain('border-color: var(--accent)');
+		expect(css).toContain('min-height: var(--touch-target)');
+		mockOffer();
+		const { socket, canvas } = render();
+		await signIn(socket, canvas);
+		await vi.waitFor(() => expect(button('Save').disabled).toBe(false));
+		const chips = [...dock()!.querySelectorAll('.choices button')];
+		expect(chips.length).toBeGreaterThan(1);
+		expect(chips.filter(chip => chip.getAttribute('aria-pressed') === 'true')).toHaveLength(1);
+	});
+
+	it('sends the selected access and confirms the saved place', async () => {
+		mockOffer();
+		const { socket, canvas } = render();
+		await signIn(socket, canvas);
+		await vi.waitFor(() => expect(button('Save').disabled).toBe(false));
+		button('Save').click();
+		await vi.waitFor(() => expect(dock()?.textContent).toContain('Saved for Project'));
+		expect(calls).toContain(`POST /api/saved-logins/offer/save ${JSON.stringify({ thread_id: 'thread', selection })}`);
+	});
+
+	it.each([
+		['a login saved earlier by another path, which leaves no scope row', null],
+		['a choice the person left empty on purpose', { everyone: false, projects: [], outside: false, agents: [] }],
+	])('confirms an unnamed place from the returned selection, not from a summary word (%s)', async (_name, place) => {
+		// Summarizing the answer is not enough: a save that named no place would read "Saved for Not chosen" or
+		// "Saved for No one". What happens is that agents ask, and the line has to say that.
+		vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+			if (input.startsWith('/api/saved-logins/offer?')) return { ok: true, status: 200, json: async () => ({ offer: OFFER }) };
+			if (input.includes('/offer/options?')) return { ok: true, status: 200, json: async () => ({ agent: { id: 'a', title: 'Agent', project_id: 'p', active: true }, selection, options }) };
+			if (input.endsWith('/save')) return { ok: true, status: 200, json: async () => ({ saved: true, place }) };
+			return { ok: true, status: 200, json: async () => ({}) };
+		}));
+		const { socket, canvas } = render();
+		await signIn(socket, canvas);
+		await vi.waitFor(() => expect(button('Save').disabled).toBe(false));
+		button('Save').click();
+		await vi.waitFor(() => expect(dock()?.textContent).toContain('Saved. Agents ask you each time.'));
+		expect(dock()?.textContent).not.toContain('Saved for');
+	});
+
+	it.each([200, 500])('Never closes only on success (%i)', async (status) => {
+		mockOffer(status);
+		const { socket, canvas } = render();
+		await signIn(socket, canvas);
+		button('Never for this site').click();
+		await vi.waitFor(() => status === 200 ? expect(dock()).toBeNull() : expect(dock()?.textContent).toContain('Couldn’t save that choice. Try again.'));
+		expect(calls).toContain('POST /api/saved-logins/offer/never {"thread_id":"thread"}');
 	});
 });
