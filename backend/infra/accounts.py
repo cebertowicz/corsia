@@ -233,8 +233,25 @@ def _last_steps(staged: user_profile.StagedProfile | None, first_run_path: str, 
             setup_marker.record_created_file(user_profile.PROFILE_RELATIVE_PATH.as_posix(), staged.created_sha256)
         if staged:
             staged.publish()
+            own_profile(conn)
 
     return last_steps
+
+
+def own_profile(conn: sqlite3.Connection) -> None:
+    """Give an ownerless profile to the CORSIA agent, which writes it at first run and then hands it to the person.
+
+    A failed registration never refuses the account: it is logged and counted, its savepoint is rolled
+    back, and the startup owner pass tries again; until then the CORSIA agent is told the file is not loaded.
+    """
+    from infra import config
+    from registry.bootload import report_sync_failure
+    from registry.instruction_owners import ensure_owner
+
+    try:
+        ensure_owner(config.WORKSPACE / user_profile.PROFILE_RELATIVE_PATH, workspace=config.WORKSPACE, db=conn)
+    except Exception as error:  # noqa: BLE001 - reported below; the person's account must not fail on it
+        report_sync_failure("workspace", error, source="account_profile_owner")
 
 
 def create_first_account(

@@ -75,6 +75,19 @@ class TestContextBootloaderManagement:
             rows = settings.json()["workspace_context_files"]
             assert any(row["path"] == created_body["stored_path"] for row in rows)
 
+            from core.workspace_context_sources import workspace_context_source_entries
+            from infra import config
+            from registry.instruction_owners import recorded_owner
+
+            db = get_db()
+            try:  # the person made it in Settings: it is theirs, and it loads
+                assert recorded_owner(Path(created_body["stored_path"]), db=db) == "ui"
+                loaded = workspace_context_source_entries(config.WORKSPACE, db=db)
+            finally:
+                db.close()
+            assert [row.inclusion for row in loaded
+                    if row.metadata["path"] == created_body["stored_path"]] == ["included"]
+
             remaining = [
                 row["path"]
                 for row in rows

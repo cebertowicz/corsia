@@ -277,6 +277,18 @@ async def attach_bootloader_file(body: dict, user: dict = Depends(require_user))
     return {"ok": True, **result}
 
 
+def _own_created_file(target: BootloaderTarget, created: str, db) -> None:
+    """A workspace or agent instruction file the person creates here is theirs; a failure is reported, not hidden."""
+    from registry.instruction_owners import ensure_owner
+    from registry.shared_principals import UI_PRINCIPAL
+
+    path = Path(created) if Path(created).is_absolute() else target.root / created
+    try:
+        ensure_owner(path, workspace=config.WORKSPACE, db=db, owner=UI_PRINCIPAL)
+    except Exception as exc:
+        raise ValueError(f"File saved at {created} and added to context, but its owner was not recorded: {exc}") from exc
+
+
 @router.post("/file")
 async def create_and_attach_bootloader_file(body: dict, user: dict = Depends(require_user)):
     """Create a new bootloader file, then attach it to the requested layer."""
@@ -338,6 +350,8 @@ async def create_and_attach_bootloader_file(body: dict, user: dict = Depends(req
                 raise ValueError(
                     f"File saved at {created}, but context was not updated: {exc}"
                 ) from exc
+            if target.scope != "project":
+                _own_created_file(target, created, db)
             return {
                 "scope": target.scope,
                 "target_id": target.target_id,
