@@ -335,7 +335,7 @@ def _attach(
     checkpoint_generation_id: str | None = None,
 ) -> None:
     """Add the task's trials (and its step's standards) to ``facts`` if ``receives()``; a failure never fails the plan call."""
-    from core.step_standards import run_with_standards
+    from core.step_standards_attach import run_with_standards
 
     try:
         if not receives():

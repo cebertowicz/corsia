@@ -4,8 +4,9 @@ import sqlite3
 import pytest
 
 from core import step_standards as ss
+from core import step_standards_attach as sa
 from core.lesson_delivery import start_trials
-from core.step_standards import attach_at_call, attach_at_own_read
+from core.step_standards_attach import attach_at_call, attach_at_own_read
 from infra.schema import SCHEMA_SQL
 from tests.plan_writer_authorizer import raw_plan_seed
 
@@ -56,7 +57,7 @@ def _receipts(db):
 def test_no_files_changes_nothing(db, env):
     node = _node(db)
     facts: dict = {}
-    ss.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert facts == {} and _receipts(db) == []
 
 
@@ -64,7 +65,7 @@ def test_not_a_workflow_step_changes_nothing(db, env):
     _write(env)
     node = _node(db, ref=None)
     facts: dict = {}
-    ss.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert facts == {} and _receipts(db) == []
 
 
@@ -72,12 +73,12 @@ def test_delivers_whole_text_once_then_lists_revision(db, env):
     path = _write(env)
     node = _node(db)
     first: dict = {}
-    ss.deliver_alone(db, first, thread_id="doer", node_id=node)
+    sa.deliver_alone(db, first, thread_id="doer", node_id=node)
     [entry] = first["standards"]["files"]
     assert entry["text"] == "Be careful.\n" and entry["path"] == str(path)
     assert _receipts(db) == [("delivered", 0)]
     again: dict = {}
-    ss.deliver_alone(db, again, thread_id="doer", node_id=node)
+    sa.deliver_alone(db, again, thread_id="doer", node_id=node)
     [later] = again["standards"]["files"]
     assert "text" not in later and "revision_sent" in later and "changed_since" not in later
     assert _receipts(db) == [("delivered", 0)]
@@ -86,10 +87,10 @@ def test_delivers_whole_text_once_then_lists_revision(db, env):
 def test_changed_file_is_flagged_not_resent(db, env):
     path = _write(env)
     node = _node(db)
-    ss.deliver_alone(db, {}, thread_id="doer", node_id=node)
+    sa.deliver_alone(db, {}, thread_id="doer", node_id=node)
     path.write_text("Different.\n")
     facts: dict = {}
-    ss.attach_listing(db, facts, node_id=node)
+    sa.attach_listing(db, facts, node_id=node)
     [entry] = facts["standards"]["files"]
     assert "changed_since" in entry and "text" not in entry
 
@@ -99,7 +100,7 @@ def test_path_guard_delivers_nothing(db, env):
     (env / "context" / "PROJECT.md").write_text("secret")
     node = _node(db, ref="../../context/PROJECT")
     facts: dict = {}
-    ss.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert facts == {} and _receipts(db) == []
 
 
@@ -108,7 +109,7 @@ def test_unowned_file_is_not_attached_and_has_no_receipt(db, env, monkeypatch):
     monkeypatch.setattr(ss, "_owner_of", lambda _db, path: "someone-else")
     node = _node(db)
     facts: dict = {}
-    ss.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert "text" not in str(facts) and facts["standards"]["not_attached"]
     assert _receipts(db) == []
 
@@ -117,10 +118,10 @@ def test_unreadable_file_is_reported_and_receipted_named(db, env):
     _write(env).write_bytes(b"\xff\xfe\x00bad")
     node = _node(db)
     facts: dict = {}
-    ss.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert facts["standards"]["errors"]
     assert _receipts(db) == [("named", 1)]
-    ss.deliver_alone(db, {}, thread_id="doer", node_id=node)
+    sa.deliver_alone(db, {}, thread_id="doer", node_id=node)
     assert len(_receipts(db)) == 1
 
 
@@ -128,7 +129,7 @@ def test_oversized_file_is_named_not_cut(db, env):
     _write(env, "x " * 40000)
     node = _node(db)
     facts: dict = {}
-    ss.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert facts["standards"]["named"] and "files" not in facts["standards"]
     assert _receipts(db) == [("named", 0)]
 
@@ -142,7 +143,7 @@ def test_receipt_write_failure_is_reported_not_raised(db, env, monkeypatch):
 
     monkeypatch.setattr(ss, "_insert", boom)
     facts: dict = {}
-    ss.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert facts["receipt_error"] and facts["standards"]["files"][0]["text"]
     assert _receipts(db) == []
 
@@ -174,12 +175,12 @@ def test_start_trials_carries_receipts_in_the_draw_transaction(db, env, monkeypa
 def test_dropped_wake_writes_nothing(db, env):
     _write(env)
     node = _node(db)
-    assert "ship.md" in ss.wake_line(db, node)
+    assert "ship.md" in sa.wake_line(db, node)
     assert _receipts(db) == []
 
 
 def test_wake_line_none_without_files(db, env):
-    assert ss.wake_line(db, _node(db)) is None
+    assert sa.wake_line(db, _node(db)) is None
 
 
 def test_first_read_after_wake_delivers_then_lists(db, env, monkeypatch):

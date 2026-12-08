@@ -8,7 +8,7 @@ from functools import partial
 from typing import Any
 
 from core.plan_result_delivery import attach_at_worker_read, attach_plan_result
-from core.step_standards import attach_at_call, attach_at_own_read, attach_listing
+from core.step_standards_attach import attach_at_call, attach_at_own_read, attach_listing
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.state.context import running_call_ids

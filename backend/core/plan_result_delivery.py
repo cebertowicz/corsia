@@ -1,6 +1,6 @@
 """What a plan mutation's reply carries for the step it starts: its trials and its standards."""
 from core.lesson_delivery import attach_at_start, attach_at_worker_read
-from core.step_standards import attach_listing
+from core.step_standards_attach import attach_listing
 
 __all__ = ["attach_at_worker_read", "attach_plan_result"]
 
