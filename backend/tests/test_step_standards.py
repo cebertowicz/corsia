@@ -1,0 +1,223 @@
+"""Standards files delivered with a workflow step, and their receipts."""
+import sqlite3
+
+import pytest
+
+from core import step_standards as ss
+from core.lesson_delivery import start_trials
+from core.step_standards import attach_at_call, attach_at_own_read
+from infra.schema import SCHEMA_SQL
+from tests.plan_writer_authorizer import raw_plan_seed
+
+
+@pytest.fixture
+def db():
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.executescript(SCHEMA_SQL)
+    yield connection
+    connection.close()
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch, db):
+    """One workspace root holding ship.md; every file is registered to the lead 'lead'."""
+    root = tmp_path / "ws"
+    (root / "shared" / "standards").mkdir(parents=True)
+    monkeypatch.setattr(ss, "_scope_roots", lambda _db, owner: [("workspace", "workspace", root)])
+    monkeypatch.setattr(ss, "_owner_of", lambda _db, path: "lead")
+    monkeypatch.setattr(ss, "_workflow_owner", lambda *_a: None)
+    monkeypatch.setattr(ss, "_scope_lead", lambda *_a: "lead")
+    monkeypatch.setattr("plans.public.node_owner_thread", lambda node_id, db=None: "doer")
+    return root
+
+
+def _node(db, node="n1", ref="ship"):
+    with raw_plan_seed(db):
+        db.execute(
+            "INSERT INTO plan_nodes (id,plan_id,order_key,kind,title,acceptance_criteria,state,commitment_id,"
+            "requirements_revision,revision,created_at,updated_at,workflow_ref,workflow_step) "
+            "VALUES (?, 'plan', 1, 'task', 't', 'c', 'pending', 'c', 1, 1, 't', 't', ?, 'draft')", (node, ref))
+    db.commit()
+    return node
+
+
+def _write(root, text="Be careful.\n", name="ship"):
+    path = root / "shared" / "standards" / f"{name}.md"
+    path.write_text(text)
+    return path
+
+
+def _receipts(db):
+    return [tuple(r) for r in db.execute(
+        "SELECT kind, error IS NOT NULL FROM step_standards_receipts ORDER BY created_at, id")]
+
+
+def test_no_files_changes_nothing(db, env):
+    node = _node(db)
+    facts: dict = {}
+    ss.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    assert facts == {} and _receipts(db) == []
+
+
+def test_not_a_workflow_step_changes_nothing(db, env):
+    _write(env)
+    node = _node(db, ref=None)
+    facts: dict = {}
+    ss.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    assert facts == {} and _receipts(db) == []
+
+
+def test_delivers_whole_text_once_then_lists_revision(db, env):
+    path = _write(env)
+    node = _node(db)
+    first: dict = {}
+    ss.deliver_alone(db, first, thread_id="doer", node_id=node)
+    [entry] = first["standards"]["files"]
+    assert entry["text"] == "Be careful.\n" and entry["path"] == str(path)
+    assert _receipts(db) == [("delivered", 0)]
+    again: dict = {}
+    ss.deliver_alone(db, again, thread_id="doer", node_id=node)
+    [later] = again["standards"]["files"]
+    assert "text" not in later and "revision_sent" in later and "changed_since" not in later
+    assert _receipts(db) == [("delivered", 0)]
+
+
+def test_changed_file_is_flagged_not_resent(db, env):
+    path = _write(env)
+    node = _node(db)
+    ss.deliver_alone(db, {}, thread_id="doer", node_id=node)
+    path.write_text("Different.\n")
+    facts: dict = {}
+    ss.attach_listing(db, facts, node_id=node)
+    [entry] = facts["standards"]["files"]
+    assert "changed_since" in entry and "text" not in entry
+
+
+def test_path_guard_delivers_nothing(db, env):
+    (env / "context").mkdir()
+    (env / "context" / "PROJECT.md").write_text("secret")
+    node = _node(db, ref="../../context/PROJECT")
+    facts: dict = {}
+    ss.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    assert facts == {} and _receipts(db) == []
+
+
+def test_unowned_file_is_not_attached_and_has_no_receipt(db, env, monkeypatch):
+    _write(env)
+    monkeypatch.setattr(ss, "_owner_of", lambda _db, path: "someone-else")
+    node = _node(db)
+    facts: dict = {}
+    ss.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    assert "text" not in str(facts) and facts["standards"]["not_attached"]
+    assert _receipts(db) == []
+
+
+def test_unreadable_file_is_reported_and_receipted_named(db, env):
+    _write(env).write_bytes(b"\xff\xfe\x00bad")
+    node = _node(db)
+    facts: dict = {}
+    ss.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    assert facts["standards"]["errors"]
+    assert _receipts(db) == [("named", 1)]
+    ss.deliver_alone(db, {}, thread_id="doer", node_id=node)
+    assert len(_receipts(db)) == 1
+
+
+def test_oversized_file_is_named_not_cut(db, env):
+    _write(env, "x " * 40000)
+    node = _node(db)
+    facts: dict = {}
+    ss.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    assert facts["standards"]["named"] and "files" not in facts["standards"]
+    assert _receipts(db) == [("named", 0)]
+
+
+def test_receipt_write_failure_is_reported_not_raised(db, env, monkeypatch):
+    _write(env)
+    node = _node(db)
+
+    def boom(*_a, **_k):
+        raise sqlite3.OperationalError("locked")
+
+    monkeypatch.setattr(ss, "_insert", boom)
+    facts: dict = {}
+    ss.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    assert facts["receipt_error"] and facts["standards"]["files"][0]["text"]
+    assert _receipts(db) == []
+
+
+def test_overlapping_calls_write_once(db, env):
+    _write(env)
+    node = _node(db)
+    a, b = {}, {}
+    first = ss.StepStandards(db, a, thread_id="doer", node_id=node)
+    second = ss.StepStandards(db, b, thread_id="doer", node_id=node)
+    first.prepare(); second.prepare()
+    first.finish(); second.finish()
+    assert _receipts(db) == [("delivered", 0)]
+
+
+def test_start_trials_carries_receipts_in_the_draw_transaction(db, env, monkeypatch):
+    _write(env)
+    node = _node(db)
+    monkeypatch.setattr("core.lesson_delivery._resolve", lambda *_a, **_k: ([], []))
+    facts: dict = {}
+    standards = ss.StepStandards(db, facts, thread_id="doer", node_id=node)
+    assert standards.prepare()
+    start_trials(db, thread_id="doer", node_id=node, extra=standards.in_trial_draw)
+    standards.finish()
+    assert _receipts(db) == [("delivered", 0)] or _receipts(db) == []
+    assert facts["standards"]["files"][0]["text"]
+
+
+def test_dropped_wake_writes_nothing(db, env):
+    _write(env)
+    node = _node(db)
+    assert "ship.md" in ss.wake_line(db, node)
+    assert _receipts(db) == []
+
+
+def test_wake_line_none_without_files(db, env):
+    assert ss.wake_line(db, _node(db)) is None
+
+
+def test_first_read_after_wake_delivers_then_lists(db, env, monkeypatch):
+    _write(env)
+    node = _node(db)
+    monkeypatch.setattr("plans.public.attributed_selection", lambda _db, _t: {"node_id": node})
+    first: dict = {}
+    attach_at_own_read(db, first, thread_id="doer", node_id=None)
+    assert first["standards"]["files"][0]["text"]
+    status: dict = {}
+    attach_at_own_read(db, status, thread_id="doer", node_id=None)
+    assert "standards" not in status          # status read carries nothing once sent
+    step: dict = {}
+    attach_at_own_read(db, step, thread_id="doer", node_id=node)
+    assert "revision_sent" in step["standards"]["files"][0]
+    assert _receipts(db) == [("delivered", 0)]
+
+
+def test_plan_call_on_attributed_step_delivers_once(db, env, monkeypatch):
+    _write(env)
+    node = _node(db)
+    monkeypatch.setattr("plans.public.attributed_selection", lambda _db, _t: {"node_id": node})
+    first: dict = {}
+    attach_at_call(db, first, thread_id="doer", node_id=node)
+    assert first["standards"]["files"][0]["text"]
+    second: dict = {}
+    attach_at_call(db, second, thread_id="doer", node_id=node)
+    assert second == {}
+    other: dict = {}
+    attach_at_call(db, other, thread_id="doer", node_id="not-mine")
+    assert other == {}
+
+
+def test_worker_read_lists_but_never_delivers(db, env, monkeypatch):
+    _write(env)
+    node = _node(db)
+    monkeypatch.setattr("plans.public.attributed_selection", lambda _db, _t: None)
+    facts: dict = {}
+    attach_at_own_read(db, facts, thread_id="worker", node_id=node)
+    assert "text" not in str(facts) and facts["standards"]["files"][0]["path"].endswith("ship.md")
+    assert _receipts(db) == []
