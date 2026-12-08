@@ -16,7 +16,7 @@ limit here is the owner's decision, not an agent's.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 import time
 from pathlib import Path
 
@@ -36,7 +36,6 @@ from infra.worktree_reaper_checks import (
 from infra.worktree_reaper_orphans import orphan_skip_reason
 from infra.worktree_reaper_probe import ProcessProbe, ReaperGitError, generated_trees
 from infra.worktree_reaper_remove import quarantine_entries, remove_orphan, remove_worktree, sweep_quarantine
-from infra.worktree_reaper_salvage import SalvageError, salvage_worktree
 from infra.worktree_reaper_scan import Candidate, Orphan, scan_repo
 from infra.worktree_reaper_store import forget_pr_terminal, pr_terminal_heads, remember_pr_terminal
 
@@ -57,13 +56,6 @@ class Skip:
 
 
 @dataclass
-class Salvaged:
-    name: str
-    owner_thread: str | None
-    destination: str
-
-
-@dataclass
 class RepoReport:
     """Outcome of one reaper pass over one repository."""
 
@@ -71,8 +63,11 @@ class RepoReport:
     trigger: str
     scanned: int = 0
     removed: int = 0
-    salvaged: list[Salvaged] = field(default_factory=list)
-    discarded: list[str] = field(default_factory=list)  # gone owners' trees, nothing copied
+    discarded: list[str] = field(default_factory=list)  # purged owners' trees
+    # Trees removed with uncommitted work and no copy (the DIRTY verdict), named so
+    # the loss is visible, as for ``discarded``. Not the ``dirty`` skip reason,
+    # which keeps a tree.
+    removed_with_work: list[str] = field(default_factory=list)
     orphan_removed: int = 0
     quarantine_removed: int = 0
     quarantine_entries: list[str] = field(default_factory=list)
@@ -115,9 +110,8 @@ def emit_report(report: RepoReport) -> None:
         "trigger": report.trigger,
         "scanned": report.scanned,
         "removed": report.removed,
-        "salvaged": len(report.salvaged),
-        "salvaged_to": [asdict(item) for item in report.salvaged[:METRIC_ITEM_CAP]],
         "discarded": report.discarded[:METRIC_ITEM_CAP],
+        "removed_with_work": report.removed_with_work[:METRIC_ITEM_CAP],
         "remaining_count": report.remaining_count,
         "orphan_removed": report.orphan_removed,
         "quarantine_removed": report.quarantine_removed,
@@ -143,7 +137,6 @@ def _remove_candidate(
 ) -> bool:
     """Recheck and remove one candidate under the repo lock; False on repo_busy."""
     owner = candidate.owner_thread
-    copies: list[Path] = []
     try:
         with repo_lock(repo):
             verdict = recheck_before_removal(
@@ -151,39 +144,28 @@ def _remove_candidate(
                 short_threshold_seconds=SHORT_IDLE_THRESHOLD_SECONDS,
             )
             def clear(quarantined: Path) -> str | None:
-                if verdict is RemovalVerdict.DISCARD:  # the owner is purged; nothing is copied out
+                if verdict in (RemovalVerdict.DISCARD, RemovalVerdict.DIRTY):
                     return None
-                if verdict is not RemovalVerdict.SALVAGE:  # clean (None or CLEAN); re-run the check that cleared it
-                    return status_at(ctx, candidate, quarantined, merged)
-                copies.append(salvage_worktree(
-                    repo, quarantined, candidate.admin, candidate.name, ctx.now,
-                    candidate.path, ctx.generated,
-                ))
-                return None
+                return status_at(ctx, candidate, quarantined, merged)
 
             outcome = verdict if isinstance(verdict, str) else remove_worktree(
                 repo, candidate.path, candidate.name, clear)
     except RepoBusyError:
         report.skip(candidate.name, owner, "repo_busy", idle_days)
         return False
-    except SalvageError as exc:
-        report.skip(candidate.name, owner, "salvage_failed", idle_days, str(exc)[:240])
-        return True
     except (OSError, ReaperGitError) as exc:
         # The text is the point: a timeout and a refusal need different fixes.
         logger.warning("worktree_reaper: {} remove_error: {}", candidate.name, exc)
         report.skip(candidate.name, owner, "remove_error", idle_days, str(exc)[:240])
         return True
-    finally:
-        # A finished copy is reported even when removal then fails or waits.
-        for destination in copies:
-            logger.info("worktree_reaper: salvaged {} to {}", candidate.name, destination)
-            report.salvaged.append(Salvaged(candidate.name, owner, str(destination)))
     if outcome == "removed":
         report.removed += 1
         if verdict is RemovalVerdict.DISCARD:
             logger.info("worktree_reaper: discarded {} (owner {} gone)", candidate.name, owner)
             report.discarded.append(candidate.name)
+        elif verdict is RemovalVerdict.DIRTY:
+            logger.info("worktree_reaper: removed {} with its uncommitted work (owner {})", candidate.name, owner)
+            report.removed_with_work.append(candidate.name)
         forget_pr_terminal(candidate.path)
     else:
         reason = "quarantine_removal_pending" if outcome == "quarantine_pending" else outcome
@@ -215,39 +197,18 @@ def _reap_orphans(
         report.skip(orphan.name, None, "orphan_kept", idle_days, reason)
 
 
-@dataclass
-class _Queued:
-    """One candidate the checks cleared for removal, waiting its turn in this pass."""
-
-    candidate: Candidate
-    idle_days: float
-    expected_head: str | None
-    merged: bool
-
-
+# Report candidates skipped when the repository lock is busy.
 def _skip_unchecked(report: RepoReport, rest: list[Candidate], now: float, reason: str) -> None:
     for candidate in rest:
         report.skip(candidate.name, candidate.owner_thread, reason,
                     _idle_days(candidate.idle_since, now))
 
 
-def _skip_queued(report: RepoReport, rest: list[_Queued], reason: str) -> None:
-    for queued in rest:
-        report.skip(queued.candidate.name, queued.candidate.owner_thread, reason, queued.idle_days)
-
-
 def _walk_candidates(
     repo: Path, report: RepoReport, ctx: CheckContext, mode: str,
     pr_sha: str | None, deferred: dict[str, str], selected: list[Candidate],
-) -> tuple[list[_Queued], bool]:
-    """Judge and remove candidates in idle order, cheapest reclaim first.
-
-    Returns the salvage queue and whether the repository lock stopped the walk;
-    candidates this walk did not reach are reported here. The order decides only
-    the sequence of removals, never what may be removed: each removal still
-    rechecks under the lock.
-    """
-    queue: list[_Queued] = []
+) -> None:
+    """Judge and remove candidates in idle order, rechecking under the lock."""
     unchecked = list(selected)
     while unchecked:
         candidate = unchecked.pop(0)
@@ -270,30 +231,11 @@ def _walk_candidates(
         if isinstance(verdict, str):
             report.skip(candidate.name, candidate.owner_thread, verdict, idle_days)
             continue
-        if verdict is RemovalVerdict.SALVAGE:
-            queue.append(_Queued(candidate, idle_days, expected_head, merged))
-            continue
+        if verdict is RemovalVerdict.DIRTY:
+            # Re-read open PRs outside the lock for the pre-removal recheck.
+            ctx.open_pr_branches(fresh=True)
         if not _remove_candidate(repo, report, ctx, candidate, idle_days, expected_head, merged):
             _skip_unchecked(report, unchecked, ctx.now, "repo_busy")
-            return queue, True
-    return queue, False
-
-
-def _drain_salvage_queue(
-    repo: Path, report: RepoReport, ctx: CheckContext, queue: list[_Queued],
-) -> None:
-    """Remove the candidates that need a copy-out, after the cheap ones.
-
-    Their verdicts were computed in the walk, so the wait changes only the order.
-    """
-    for index, queued in enumerate(queue):
-        # Re-read open PRs here, not under the repo lock the recheck holds.
-        ctx.open_pr_branches(fresh=True)
-        if not _remove_candidate(
-            repo, report, ctx, queued.candidate, queued.idle_days,
-            queued.expected_head, queued.merged,
-        ):
-            _skip_queued(report, queue[index + 1:], "repo_busy")
             return
 
 
@@ -327,14 +269,9 @@ def reap(
     selected.sort(key=lambda item: item.idle_since)
     report.scanned = len(selected)
     deferred = pr_terminal_heads()
-    salvage_queue, halted = _walk_candidates(
-        repo, report, ctx, mode, pr_sha, deferred, selected)
-    if mode == "idle":  # after the cheap removals, before the slow copies
+    _walk_candidates(repo, report, ctx, mode, pr_sha, deferred, selected)
+    if mode == "idle":
         report.quarantine_removed = sweep_quarantine(repo)
-    if halted:  # the repository lock is held elsewhere; nothing else can be removed
-        _skip_queued(report, salvage_queue, "repo_busy")
-    else:
-        _drain_salvage_queue(repo, report, ctx, salvage_queue)
     if mode == "idle":
         _reap_orphans(repo, report, ctx, orphans)
     report.quarantine_entries = quarantine_entries(repo)
