@@ -101,6 +101,12 @@ _PINNED_BODIES = {
         conn.execute(STEP_STANDARDS_RECEIPTS_PATH_INDEX_SQL)
         conn.execute(STEP_STANDARDS_RECEIPTS_NODE_INDEX_SQL)
     ''',
+    218: '''
+    def step(conn):
+        for statement in STEP_SCRIPT_RUNS_SQL.split(";"):
+            if statement.strip():
+                conn.execute(statement)
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is

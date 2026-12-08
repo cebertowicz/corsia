@@ -70,6 +70,11 @@ class RunReport:
     github_locked: str | None = None
     # Why the run got none of the saved items its approval names; a rule run's explain shows it.
     withheld: str | None = None
+    verdict: dict[str, str] | None = None
+    step_cause: str | None = None
+    # Why the step's one verdict line said nothing (``findings_empty``); the run's cause when
+    # it is set, so the step's author hears the real reason instead of ``no_verdict``.
+    verdict_problem: str = ""
 
 
 #: A rule run whose rule the approval doesn't name, or whose rule changed since, runs without saved items.
@@ -104,7 +109,7 @@ def _script_name(schedule: Schedule) -> str:
     return (schedule.script_path or "script").rsplit("/", 1)[-1]
 
 
-def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str) -> RunReport:
+def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str, step_run: bool = False) -> RunReport:
     """Turn one finished run into a status, its readings and its signals. Pure."""
     if run.timed_out:
         return _failure(
@@ -122,7 +127,7 @@ def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str) -> RunRepor
             f"exited with code {run.returncode}: {_stderr_tail(run)}",
         )
     registered = {s.key: s for s in store.series_of(schedule)}
-    parsed = parse_output(run.stdout, registered)
+    parsed = parse_output(run.stdout, registered, step_run=step_run)
     readings, problems = parsed.readings, parsed.problems
     signals = _signals(schedule, registered, readings)
     status = store.worst_status([s.kind for s in signals] or ["ok"])
@@ -140,6 +145,8 @@ def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str) -> RunRepor
     return RunReport(
         status, readings, signals, error=error, events=parsed.events, measures=parsed.measures,
         measure_refusals=parsed.refused, measures_over_cap=parsed.over_cap, run_id=run_id,
+        verdict=parsed.verdict,
+        verdict_problem=parsed.verdict_problem,
     )
 
 
@@ -309,7 +316,7 @@ def items_unavailable_report(schedule: Schedule) -> RunReport:
 
 def emit_report(
     db: sqlite3.Connection, schedule: Schedule, report: RunReport, *, now: str,
-    rule_run: bool = False,
+    rule_run: bool = False, suppress_wakes: bool = False,
 ) -> bool:
     """Write a run's events, notes and wakes and settle it; True if the owner was woken.
 
@@ -325,7 +332,8 @@ def emit_report(
         status = "no_data"
     woken = False
     for signal in signals:
-        woken = _wake(db, schedule, signal, now) or woken
+        if not suppress_wakes:
+            woken = _wake(db, schedule, signal, now) or woken
     noted = _note_readings(db, schedule, report, registered, now)
     store.finish_run(
         schedule.id, ran_at=now, status=status, error=report.error,

@@ -23,11 +23,12 @@ log = logging.getLogger(__name__)
 
 
 def reject_review(node_id: str, *, feedback: str, expected_revision: int | None = None,
-                  actor_id: str | None = None, provenance: str = "plan_mutation", db=None) -> PlanNode:
+                  actor_id: str | None = None, provenance: str = "plan_mutation", db=None,
+                  version: str | None = None) -> PlanNode:
     """Reject a reviewed node once and return it; its revision is created beside it."""
     rejected, _revision, _replayed = reject_submission(
         node_id, feedback=feedback, expected_revision=expected_revision,
-        actor_id=actor_id, provenance=provenance, db=db,
+        actor_id=actor_id, provenance=provenance, db=db, version=version,
     )
     return rejected
 
@@ -53,6 +54,7 @@ def reject_submission(
     node_id: str, *, feedback: str, expected_revision: int | None = None,
     actor_id: str | None = None, provenance: str = "plan_mutation", db=None,
     review_done_by: str | None = None, reason: str | None = None, correction: bool = True,
+    version: str | None = None,
 ) -> tuple[PlanNode, PlanNode, bool]:
     """Send the reviewed submission back and create the one revision task it requires.
 
@@ -69,6 +71,8 @@ def reject_submission(
     ``review_done_by`` and ``reason`` are a review's own verdict (``plans.review_settle``;
     see ``_settle_returned``) and the close reason it gives. ``correction`` False records
     no correction fact, for work sent back without being judged wrong (it went stale).
+    ``version`` is what a re-attached reviewer reviews, carried on the revision's epoch;
+    ``dispatch_reject`` refuses a reject of a script-settled step that names none.
     """
     feedback = service._required_text(feedback, "review feedback")
     with service._connection(db) as connection, service._write(connection):
@@ -111,7 +115,7 @@ def reject_submission(
         )
         worker_step_id = _settle_returned(
             connection, revision, returned, worker=worker, title=str(node["title"]), feedback=feedback,
-            actor_id=actor_id, provenance=provenance, review_done_by=review_done_by,
+            actor_id=actor_id, provenance=provenance, review_done_by=review_done_by, version=version,
         )
         payload = {"source_node_id": node_id, "feedback": feedback}
         if worker_step_id is not None:
@@ -130,7 +134,7 @@ def reject_submission(
 
 def _settle_returned(
     connection, revision, returned, *, worker: str | None, title: str, feedback: str,
-    actor_id: str | None, provenance: str, review_done_by: str | None,
+    actor_id: str | None, provenance: str, review_done_by: str | None, version: str | None,
 ) -> str | None:
     """Settle the worker's returned steps and hand the revision on; the seeded worker step, if any.
 
@@ -139,7 +143,8 @@ def _settle_returned(
     for their own closure, but only the reviewed node is its correction fact.
     A failed review's own steps (``review_done_by``, the reviewer) were done:
     they are accepted as verified by it, and the revision stays unattached, the
-    author's to weigh before handing it back.
+    author's to weigh before handing it back - so a version is named only on the
+    branch that starts a review again.
     """
     for leaf in returned:
         if review_done_by is not None:
@@ -153,15 +158,21 @@ def _settle_returned(
         return None
     return _attach_revision_and_seed_worker(
         connection, revision, worker=worker, title=title, feedback=feedback,
-        actor_id=actor_id, provenance=provenance,
+        actor_id=actor_id, provenance=provenance, version=version,
     )
 
 
 def _attach_revision_and_seed_worker(
     connection, revision, *, worker: str | None, title: str, feedback: str,
-    actor_id: str | None, provenance: str,
+    actor_id: str | None, provenance: str, version: str | None,
 ) -> str | None:
-    """Attach a delegated revision and create its worker-owned revision step."""
+    """Attach a delegated revision and create its worker-owned revision step.
+
+    The reviewer restarts on the revision, so ``version`` - what its review is of -
+    rides the revision's epoch. That it is named when the rejected step's script
+    settles the review is the boundary's rule (``dispatch_reject``), applied before
+    this write begins, so a refusal leaves no revision behind.
+    """
     if worker is None:
         return None
     from plans import delegation, intent_creation
@@ -169,6 +180,7 @@ def _attach_revision_and_seed_worker(
 
     delegation.attach_spawned_thread(
         revision.id, worker, actor_id=actor_id, provenance=provenance, db=connection,
+        version=version,
     )
     worker_plan = service.ensure_plan("thread", worker, db=connection)
     worker_step = service.add_node(
@@ -320,11 +332,20 @@ def dispatch_reject(node_id: str, params: dict, common: dict, *, executor: str |
     without releasing, re-admitting or waking anything again. The result
     names the one linked revision task by identity, and how its handoff went.
     """
-    from plans import admission
+    from plans import admission, review_settle_script
 
     feedback = fields.text(params, "feedback")
+    version = fields.optional_text(params, "version")
+    node = service._node_row(common["db"], node_id)
+    if node["state"] == "review_requested" and node["spawned_thread_id"] is not None:
+        # This reject attaches a worker: the revision goes back to the reviewer it
+        # sends back, which reviews the same work. So the step its script settles
+        # names the version that script checks here, before anything is written - a
+        # refusal leaves no revision beside the submission. A replay's node is closed,
+        # and a node with no worker attaches nobody, so neither is asked for one.
+        version = review_settle_script.require_step_version(common["db"], node_id, version)
     _rejected, revision, replayed = reject_submission(
-        node_id, feedback=feedback, **fields.expected(params), **common,
+        node_id, feedback=feedback, **fields.expected(params), **common, version=version,
     )
     if replayed:
         result, handoff = admission.result(node_id, db=common["db"]), "replayed"

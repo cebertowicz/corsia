@@ -25,8 +25,7 @@ design agents, …) — an idle agent must not be archived out of the live roste
 never purges pinned threads. The tool-I/O + working/ trims are global, but tool payloads
 become disposable only once an installed checkpoint covers them.
 
-Runs on the nightly schedule; because every transition is guarded by the row's
-own state + timestamp and every effect is idempotent, re-running is safe.
+Runs nightly; guarded transitions and idempotent effects make re-running safe.
 """
 
 from __future__ import annotations
@@ -60,6 +59,7 @@ from core.thread_lifecycle_workers import (  # noqa: F401 - this module is the o
     reactivate_retired_worker,
 )
 from core.thread_lifecycle_paths import remove_tree as _remove_tree, thread_dir as _thread_dir
+from core.worker_run_lifecycle import end_worker as end_worker, stop_worker_turn as stop_worker_turn
 from core.thread_lifecycle_plans import (
     announce_lifecycle as _announce_lifecycle,
     wake_parent_of_ended_child as _wake_parent_of_ended_child,

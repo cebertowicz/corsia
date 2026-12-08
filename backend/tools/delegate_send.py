@@ -75,6 +75,13 @@ class DelegateSendTool(Tool):
                         "any input it blocked on you for still open."
                     ),
                 },
+                "version": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "Optional: the commit or revision the review should read; a "
+                        "review step that settles with a check script refuses a hand-over without it."
+                    ),
+                },
                 "target_scope_id": {
                     "type": ["string", "null"],
                     "description": (
@@ -135,6 +142,13 @@ class DelegateSendTool(Tool):
             ))
         except public.PlanInputError as exc:
             return f"Error: invalid request, fix and resend - {exc}"
+        version = kwargs.get("version")
+        if step is not None and not step.already_attached:
+            refused = await delegation.run_in_db(partial(
+                public.review_version_refusal, step.node_id, version,
+            ))
+            if refused is not None:
+                return f"Error: {refused}"
         text = with_task_line(message.strip(), step, from_thread_id)
         if await delegation.run_in_db(send_needs_hold, current, target):
             held = await delegation.run_in_db(partial(
@@ -158,7 +172,9 @@ async def deliver(
     The one tail both a direct send and an approved held reply run, so a held reply is delivered
     exactly as a send would have been.
     """
-    plan_task = await _prepare_plan_task(step, thread_id, from_thread_id, current, requested)
+    plan_task = await _prepare_plan_task(
+        step, thread_id, from_thread_id, current, requested, kwargs.get("version"),
+    )
     if isinstance(plan_task, str):
         return plan_task
     sent = await _send(thread_id, target, text, from_thread_id, current, kwargs)
@@ -191,7 +207,8 @@ async def _answer_needs(from_thread_id: str, thread_id: str, node_id: str, kwarg
     return {"needs_cleared": cleared}
 
 
-async def _prepare_plan_task(step, thread_id: str, from_thread_id: str, current, requested):
+async def _prepare_plan_task(step, thread_id: str, from_thread_id: str, current, requested,
+                             version: str | None = None):
     """Attach the named task before delivery, or describe an unattached send."""
     from plans import public
 
@@ -208,6 +225,7 @@ async def _prepare_plan_task(step, thread_id: str, from_thread_id: str, current,
                 thread_id,
                 current,
                 via="delegate_send",
+                version=version,
             ))
         except Exception as exc:
             if not isinstance(exc, (public.PlanError, PermissionError)):

@@ -60,6 +60,7 @@ def replace_spawned_thread(
     actor_id: str | None = None,
     provenance: str = "plan_mutation",
     db=None,
+    version: str | None = None,
 ) -> Replacement:
     """Move a step's attachment, ending the old worker's part; name who it cut off.
 
@@ -68,6 +69,12 @@ def replace_spawned_thread(
     one attached elsewhere, a cross-project thread) rolls the whole write back,
     so the old worker is never left closed with nobody attached. ``replaced``
     is the old worker; ``stranded`` its own workers whose steps this closed.
+
+    ``version`` rides the new epoch when it is named, and a step its settle script
+    settles cannot be replaced without it: the route that gets here
+    (``plans.boundary_delegation``) applies ``require_step_version`` first, because
+    a reviewer stood in mid-review has nothing to review without the version its
+    script checks the work against.
     """
     from plans import delegation, delegation_child_lifecycle, plan_events
 
@@ -95,6 +102,6 @@ def replace_spawned_thread(
             )
         attached = delegation.attach_spawned_thread(
             node_id, spawned_thread_id, actor_id=actor_id,
-            provenance=provenance, db=connection,
+            provenance=provenance, db=connection, version=version,
         )
     return Replacement(attached, replaced, stranded)

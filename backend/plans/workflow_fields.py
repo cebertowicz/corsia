@@ -333,9 +333,8 @@ def follow_up_step_fields(db, source, step: FollowUpStep) -> dict[str, Any]:
 
 
 def refuse_reviewer_self_close(db, node_id: str, operation: str, *, by_agent: bool = True) -> None:
-    """Require a fresh worker's harvested return before a reviewer step is marked done or accepted;
-    an agent never fails one, since only the reviewer's verdict does."""
-    from plans import delegation_harvest, fresh_reviewer
+    """Refuse an agent settling a reviewer step itself: only the reviewer's verdict or ``settle:`` script does."""
+    from plans import delegation_harvest, fresh_reviewer, review_settle_script
 
     if operation not in {"mark_done", "accept", "accept_with_follow_up", "fail"}:
         return
@@ -346,11 +345,12 @@ def refuse_reviewer_self_close(db, node_id: str, operation: str, *, by_agent: bo
         if by_agent:
             raise service.PlanError(fresh_reviewer.AUTHOR_FAIL)
         return
-    if operation != "mark_done" and delegation_harvest.harvest_review(db, node) is not None:
-        if by_agent:
-            fresh_reviewer.refuse_unfresh(db, node)
-        return
-    raise service.PlanError(REVIEWER_ROUTE)
+    harvested = delegation_harvest.harvest_review(db, node) is not None
+    scripted = by_agent and created.get("workflow_settle")  # its settle: script's report settles it
+    if scripted or not harvested or operation == "mark_done":
+        raise service.PlanError(review_settle_script.SCRIPT_SETTLES if scripted and harvested else REVIEWER_ROUTE)
+    if by_agent:
+        fresh_reviewer.refuse_unfresh(db, node)
 
 
 def person_gate(db, node_id: str) -> bool:

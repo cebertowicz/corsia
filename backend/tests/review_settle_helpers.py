@@ -23,6 +23,10 @@ def thread(db, thread_id: str, *, user="user-1", project="project-1", spawned_by
         "INSERT OR IGNORE INTO threads (id,user_id,project_id,spawned_by,model,created_at,updated_at)"
         " VALUES (?,?,?,?,?,'t','t')", (thread_id, user, project, spawned_by, model),
     )
+    # Committed on its own: a fixture row left in an open transaction makes the
+    # next plan write a nested frame nobody owns, and a write effect registered
+    # inside it (a settle script's wait-for-report job) has no commit to wait for.
+    db.commit()
 
 
 def run(db, steps=TWO):
@@ -36,9 +40,12 @@ def run(db, steps=TWO):
     return plan, phase.id, {entry["title"]: entry["id"] for entry in listed}
 
 
-def act(db, plan_id, operation, node_id, *, as_thread=AUTHOR, user=False, **params):
-    """One plan_update through the real boundary; its result, or the refusal text."""
-    actor = PlanActor(None, "user-1", None, kind="user") if user else PlanActor(as_thread, "user-1", "project-1")
+def act(db, plan_id, operation, node_id, *, as_thread=AUTHOR, user=False, project="project-1", **params):
+    """One plan_update through the real boundary; its result, or the refusal text.
+
+    ``project=None`` acts for a workspace thread, whose identity carries no project.
+    """
+    actor = PlanActor(None, "user-1", None, kind="user") if user else PlanActor(as_thread, "user-1", project)
     body = dict(params)
     if node_id is not None:
         body = {"node_id": node_id, "expected_revision": service._node_row(db, node_id)["revision"], **params}
@@ -50,13 +57,17 @@ def act(db, plan_id, operation, node_id, *, as_thread=AUTHOR, user=False, **para
         return str(error)
 
 
-def hand(db, step: str, worker: str) -> None:
-    """The author hands ``step`` to ``worker``, a thread it started."""
+def hand(db, step: str, worker: str, version: str | None = None) -> None:
+    """The author hands ``step`` to ``worker``, a thread it started.
+
+    ``version`` is what a review of the step is of: required by a step whose
+    settle is a script, ignored by every other step.
+    """
     thread(db, worker)
     if service._node_row(db, step)["state"] == "pending":
         service.transition_node(step, "active", db=db)
     if service._node_row(db, step)["spawned_thread_id"] != worker:
-        mutations.attach_spawned_thread(step, worker, db=db)
+        mutations.attach_spawned_thread(step, worker, db=db, version=version)
 
 
 def work(db, worker: str) -> tuple[str, str]:
@@ -67,22 +78,24 @@ def work(db, worker: str) -> tuple[str, str]:
     return child.id, node.id
 
 
-def submit(db, worker: str, *, verdict=None, evidence=FINDINGS):
+def submit(db, worker: str, *, verdict=None, evidence=FINDINGS, project="project-1"):
     """The worker submits its task through the real request_review dispatch; the result or refusal."""
     plan_id, node_id = work(db, worker)
     extra = {} if verdict is None else {"verdict": verdict}
-    return act(db, plan_id, "request_review", node_id, as_thread=worker, evidence=evidence, **extra), node_id
+    return act(
+        db, plan_id, "request_review", node_id, as_thread=worker, project=project, evidence=evidence, **extra,
+    ), node_id
 
 
 def harvest(db) -> list[str]:
     return delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[])
 
 
-def build_done(db, plan_id: str, build: str) -> None:
+def build_done(db, plan_id: str, build: str, *, project="project-1") -> None:
     hand(db, build, "builder")
-    submit(db, "builder")
+    submit(db, "builder", project=project)
     assert build in harvest(db)
-    assert act(db, plan_id, "accept", build, **ACCEPT)["node"]["state"] == "accepted"
+    assert act(db, plan_id, "accept", build, project=project, **ACCEPT)["node"]["state"] == "accepted"
 
 
 def wakes(db, kind: str, recipient: str = AUTHOR) -> list[str]:

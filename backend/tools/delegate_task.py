@@ -89,6 +89,13 @@ class DelegateTaskTool(Tool):
                         "'none' keeps your task and returns the result as a chat message."
                     ),
                 },
+                "version": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "Optional: the commit or revision the review should read; a "
+                        "review step that settles with a check script refuses a hand-over without it."
+                    ),
+                },
                 "confinement": {
                     "type": ["string", "null"], "enum": [*CONFINEMENTS, None],
                     "description": (
@@ -124,12 +131,19 @@ class DelegateTaskTool(Tool):
             ))
         except public.PlanInputError as exc:
             return f"Error: invalid request, fix and resend - {exc}"
+        version = kwargs.get("version")
+        if step is not None and not step.already_attached:
+            refused = await run_in_db(partial(public.review_version_refusal, step.node_id, version))
+            if refused is not None:
+                return f"Error: {refused}"
         started = await _spawn(
             parent_thread_id, parent, with_task_line(task.strip(), step, parent_thread_id), kwargs,
         )
         if isinstance(started, str):
             return started
-        started["plan_task"] = await _hand_over(step, started["thread_id"], parent, requested)
+        started["plan_task"] = await _hand_over(
+            step, started["thread_id"], parent, requested, version=version,
+        )
         # A persistent agent may carry a spawner and is not a worker; a row
         # missing a column answers None, so a running worker keeps its receipt.
         if thread_agent_identity(parent)[1]:
@@ -300,6 +314,7 @@ def _confinement_args(kwargs: dict[str, Any]) -> tuple[str, list[str]] | str:
 
 async def _hand_over(
     step, child_thread_id: str, parent: dict[str, Any], requested, *, via: str = "delegate_task",
+    version: str | None = None,
 ) -> dict:
     """Attach the worker to its task and say what happened.
 
@@ -317,7 +332,7 @@ async def _hand_over(
         return said()
     try:
         deferred = await run_in_db(partial(
-            public.hand_over_delegated_step, step, child_thread_id, parent, via=via,
+            public.hand_over_delegated_step, step, child_thread_id, parent, via=via, version=version,
         ))
     except Exception as exc:
         if not isinstance(exc, (public.PlanError, PermissionError)):

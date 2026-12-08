@@ -134,6 +134,7 @@ def _script_schedule(thread_id: str, scope_id: str, params: dict, project_id: st
         ),
         workflow=params.get("workflow"),
         authentication=authentication,
+        settle_name=params.get("settle_name"),
         now=datetime.now(timezone.utc).isoformat(),
         db=None,
     )
@@ -145,6 +146,8 @@ def _operate(thread_id, actor_row, operation: str, params: dict, reviewed=None):
         scope_id = actor_row["project_id"] or "__workspace__"
         if params.get("kind") == script_schedules.SCRIPT_KIND:
             return _script_schedule(thread_id, scope_id, params, actor_row["project_id"], reviewed)
+        if params.get("settle_name") is not None:
+            raise ValueError("settle_name is only for script schedules")
         for name in ("spec", "max_runs"):
             if params.get(name) is None:
                 raise ValueError(f"{name} is required for a clock or cadence schedule")
@@ -198,6 +201,14 @@ async def _execute(kwargs: dict[str, Any], operation: str) -> str:
     try:
         reviewed = None
         if operation == "schedule" and params.get("kind") == "script" and params.get("authenticated"):
+            if params.get("settle_name") is not None:
+                from infra.conductor import get_scope_coordinator
+
+                coordinator = await run_in_db(partial(
+                    get_scope_coordinator, actor_row["project_id"] or "__workspace__",
+                ))
+                if coordinator != thread_id:
+                    raise ValueError("Ask the scope coordinator to register the script with this settle name.")
             from automation.script_access import review_script
             reviewed = await review_script(thread_id, params)
         result = await run_in_db(
@@ -313,6 +324,10 @@ class AutomationScheduleTool(Tool):
                         "and max are your own bounds; a reading outside them wakes you; a series with no bounds never wakes you."
                     ),
                     "items": _SERIES_ITEM,
+                },
+                "settle_name": {
+                    "type": "string",
+                    "description": "Script kind: a scope coordinator can name a script for step settlement.",
                 },
                 "workflow": {
                     "type": "string",

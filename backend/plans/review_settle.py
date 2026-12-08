@@ -31,7 +31,8 @@ REVIEW_FAILED = "Sent back: review failed"
 #: Refusal R1: the reviewer of a review step submits without a verdict.
 VERDICT_REQUIRED = (
     "This step is a review you were handed: request_review needs verdict 'pass' or 'fail', "
-    "with your findings in evidence. The verdict settles the review; you change nothing yourself."
+    "with your findings in evidence. Your verdict is what the review returns; "
+    "you change nothing yourself."
 )
 #: Refusal R1 for mark_done and fail: the reviewer ends its work without a verdict.
 VERDICT_NOT_DONE = (
@@ -64,21 +65,33 @@ def _reviewer_step(db, parent_plan_id: str, worker: str):
     ).fetchone()
 
 
+def review_step(created: dict) -> bool:
+    """Whether a step with this creation payload has a reviewer's verdict at all.
+
+    Includes a step that names its own ``settle:`` script: its reviewer still
+    returns a verdict and findings, the script only decides what they settle.
+    This decides who may hand in a verdict;
+    settled_by_review decides whether that verdict settles anything.
+    """
+    return created.get("workflow_by") == "reviewer"
+
+
 def settled_by_review(created: dict) -> bool:
     """Whether a step with this creation payload is settled by its reviewer's own verdict."""
     return created.get("workflow_by") == "reviewer" and not created.get("workflow_settle")
 
 
 def _is_reviewer(db, node_id: str, thread_id: str | None) -> bool:
-    """Whether ``thread_id`` owns ``node_id``'s plan and is the worker on a review step of its
-    parent plan with no settle script."""
+    """Whether ``thread_id`` owns ``node_id``'s plan and is the worker on a review step of
+    its parent plan - including one its settle script settles, which still returns a verdict.
+    """
     if thread_id is None:
         return False
     plan = service._plan_row(db, service._node_row(db, node_id)["plan_id"])
     if plan["owner_kind"] != "thread" or plan["owner_id"] != thread_id or not plan["parent_plan_id"]:
         return False
     step = _reviewer_step(db, plan["parent_plan_id"], thread_id)
-    return step is not None and settled_by_review(json.loads(step["created_json"] or "{}"))
+    return step is not None and review_step(json.loads(step["created_json"] or "{}"))
 
 
 def check_verdict(db, node_id: str, thread_id: str | None, verdict, *, operation: str = "request_review") -> None:
@@ -87,7 +100,9 @@ def check_verdict(db, node_id: str, thread_id: str | None, verdict, *, operation
     The reviewer finishes its work only through request_review, so its own mark_done
     or fail is refused: a mark_done would return the review with no verdict, and a
     failed step is not among the returned steps whose verdicts settle it, so a pass
-    on another step would accept a review with a failed check.
+    on another step would accept a review with a failed check. This holds for a step
+    its settle script settles too: its reviewer returns a verdict like any other, and
+    the script decides what it settles (``review_step``, not ``settled_by_review``).
     """
     if operation in ("mark_done", "fail"):
         if _is_reviewer(db, node_id, thread_id):
@@ -97,10 +112,10 @@ def check_verdict(db, node_id: str, thread_id: str | None, verdict, *, operation
         return
     if verdict is not None and verdict not in VERDICTS:
         raise service.PlanInputError("verdict must be 'pass' or 'fail'")
-    reviewer = _is_reviewer(db, node_id, thread_id)
-    if reviewer and verdict is None:
-        raise service.PlanError(VERDICT_REQUIRED)
-    if not reviewer and verdict is not None:
+    if _is_reviewer(db, node_id, thread_id):
+        if verdict is None:
+            raise service.PlanError(VERDICT_REQUIRED)
+    elif verdict is not None:
         raise service.PlanError(VERDICT_ELSEWHERE)
 
 

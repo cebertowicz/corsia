@@ -316,6 +316,27 @@ Source: `backend/infra/presence_schema.py`.
 
 Indexes: `idx_presence_visits_thread` (thread_id, entered_at), `idx_presence_visits_user_time` (user_id, entered_at).
 
+### `step_script_runs`
+
+Source: `backend/infra/continuation_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `run_id` | TEXT | Yes | No | — | — |
+| `script_id` | TEXT | No | Yes | — | — |
+| `thread_id` | TEXT | No | Yes | — | — |
+| `scope_id` | TEXT | No | Yes | — | — |
+| `node_id` | TEXT | No | Yes | — | — |
+| `attempt_id` | TEXT | No | Yes | — | — |
+| `stdin` | BLOB | No | No | — | — |
+| `state` | TEXT | No | Yes | — | — |
+| `cause` | TEXT | No | No | — | — |
+| `created_at` | TEXT | No | Yes | — | — |
+| `started_at` | TEXT | No | No | — | — |
+| `ended_at` | TEXT | No | No | — | — |
+
+Indexes: `idx_step_script_runs_state_created` (state, created_at), `sqlite_autoindex_step_script_runs_1` (run_id, unique).
+
 ### `thread_presence`
 
 Source: `backend/infra/presence_schema.py`.

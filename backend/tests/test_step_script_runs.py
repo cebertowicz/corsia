@@ -1,0 +1,125 @@
+"""The step script queue runs and settles through the real database path."""
+
+import json
+import sqlite3
+
+import pytest
+
+import plans.public
+from automation import public, script_runner, step_script_runs
+from automation import script_schedules as store
+from automation.script_sandbox import ScriptRun, ScriptSandboxError
+from infra.database import write_transaction
+from infra.schema import SCHEMA_SQL
+
+NOW = "2026-01-01T12:00:00+00:00"
+
+
+@pytest.fixture
+def setup_run(tmp_path, monkeypatch):
+    db = sqlite3.connect(":memory:", isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.executescript(SCHEMA_SQL)
+    db.execute("INSERT INTO threads (id,user_id,created_at,updated_at) VALUES ('owner','user','t','t')")
+    monkeypatch.setattr("infra.conductor.get_scope_coordinator", lambda scope, db=None: "owner")
+    monkeypatch.setattr(public, "get_scope_coordinator", lambda scope, db=None: "owner")
+    monkeypatch.setattr(public, "_wake_sweep", lambda items: None)
+    calls = []
+    monkeypatch.setattr(plans.public, "settle_step_from_script", lambda conn, **kw: calls.append(kw), raising=False)
+    monkeypatch.setattr(plans.public, "thread_paused_since", lambda conn, sid: None)
+    monkeypatch.setattr(script_runner.REGISTRY, "ensure_loaded", lambda db: None)
+    script_runner._in_flight.clear()
+    script_runner._holds.clear()
+    path = tmp_path / "run.py"
+    path.write_text("pass")
+    schedule = store.create_script("owner", "__workspace__", script_path=path,
+        script_sha256=store.file_sha256(path), cadence_seconds=None, series=[], timeout_seconds=5,
+        now=NOW, db=db, settle_name="review")
+    with write_transaction(db, scope="test") as conn:
+        run_id = public.start_step_script(conn, settle_name="review", project_id=None,
+                                          node_id="node", attempt_id="attempt", stdin=b"input")
+    yield db, path, schedule, run_id, calls
+    db.close()
+
+
+def line(result="pass", findings="the totals are right", version="v1"):
+    return json.dumps({"verdict": {"result": result, "findings": findings, "version": version}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stdout,code,timeout,expected", [
+    (line(), 0, False, ("pass", "the totals are right", "v1", None, False)),
+    (line("fail", "problem"), 0, False, ("fail", "problem", "v1", None, False)),
+    (line("pass", ""), 0, False, (None, None, None, "findings_empty", False)),  # a verdict that says nothing
+    (line("pass", "") + "\n" + line(), 0, False, (None, None, None, "no_verdict", False)),  # two lines: which one?
+    ("", 0, False, (None, None, None, "no_verdict", False)),
+    (line() + "\n" + line(), 0, False, (None, None, None, "no_verdict", False)),
+    ('{"verdict": {"result": "pass"}}', 0, False, (None, None, None, "no_verdict", False)),
+    (line(), 1, False, (None, None, None, "crashed", False)),
+    ("", 0, True, (None, None, None, "timed_out", False)),
+])
+async def test_run_terminal_results(setup_run, monkeypatch, stdout, code, timeout, expected):
+    db, path, schedule, run_id, calls = setup_run
+    async def run(*args, **kwargs):
+        assert kwargs["run_id"] == run_id
+        assert kwargs["stdin"] == b"input"
+        assert "trace" not in kwargs and "rule_id" not in kwargs
+        return ScriptRun(code, stdout.encode(), b"", timeout)
+    monkeypatch.setattr(script_runner, "run_script", run)
+    async def db_call(owned, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+    monkeypatch.setattr(script_runner, "run_in_db_unless_owned", db_call)
+    async def admit(schedule, report, *args, **kwargs):
+        return report
+    monkeypatch.setattr(script_runner.script_event_lines, "admit_events", admit)
+    claims = step_script_runs.claim(NOW, 1, set(), db)
+    assert db.execute("SELECT stdin FROM step_script_runs").fetchone()[0] is None
+    assert len(claims) == 1
+    await script_runner.run_claimed(*claims[0][:1], NOW, db=db, step_run=claims[0][1])
+    assert len(calls) == 1
+    assert db.execute("SELECT COUNT(*) FROM messages WHERE role='system'").fetchone()[0] == 0
+    assert (calls[0]["verdict"], calls[0]["findings"], calls[0]["version"], calls[0]["cause"], calls[0]["package_wide"]) == expected
+    with write_transaction(db, scope="test") as conn:
+        assert not step_script_runs.end(conn, run_id, NOW, cause="stopped")
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_sweep_drives_step_run(setup_run, monkeypatch):
+    db, _, _, run_id, calls = setup_run
+    async def run(*args, **kwargs):
+        return ScriptRun(0, line().encode(), b"", False)
+    async def db_call(owned, fn, *args, **kwargs):
+        return fn(*args[:-1], db, **kwargs) if owned is None else fn(*args, **kwargs)
+    async def admit(schedule, report, *args, **kwargs):
+        return report
+    monkeypatch.setattr(script_runner, "run_script", run)
+    monkeypatch.setattr(script_runner, "run_in_db_unless_owned", db_call)
+    monkeypatch.setattr(script_runner.script_event_lines, "admit_events", admit)
+    assert await script_runner.drive(NOW, db=db) == 1
+    for task in list(script_runner._in_flight.values()):
+        await task
+    assert calls[0]["run_id"] == run_id
+    assert calls[0]["verdict"] == "pass"
+
+
+def test_missing_name_and_stale_coordinator(setup_run, monkeypatch):
+    db, _, _, _, _ = setup_run
+    with write_transaction(db, scope="test") as conn:
+        with pytest.raises(public.StepScriptUnavailable, match="settle_script_missing:missing"):
+            public.start_step_script(conn, settle_name="missing", project_id=None, node_id="n", attempt_id="a", stdin=b"")
+        monkeypatch.setattr(public, "get_scope_coordinator", lambda scope, db=None: "another")
+        with pytest.raises(public.StepScriptUnavailable, match="settle_script_missing:review"):
+            public.start_step_script(conn, settle_name="review", project_id=None, node_id="n", attempt_id="a", stdin=b"")
+
+
+def test_lost_and_paused(setup_run, monkeypatch):
+    db, _, _, run_id, calls = setup_run
+    monkeypatch.setattr(plans.public, "thread_paused_since", lambda conn, sid: NOW)
+    assert not step_script_runs.claim(NOW, 1, set(), db)
+    assert db.execute("SELECT state FROM step_script_runs").fetchone()[0] == "queued"
+    monkeypatch.setattr(plans.public, "thread_paused_since", lambda conn, sid: None)
+    assert step_script_runs.claim(NOW, 1, set(), db)
+    assert not step_script_runs.claim(NOW, 0, set(), db)
+    assert calls[0]["cause"] == "stopped"
+    assert calls[0]["run_id"] == run_id

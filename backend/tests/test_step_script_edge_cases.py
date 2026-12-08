@@ -1,0 +1,104 @@
+"""Admission, refusal and recovery for step script runs."""
+
+import pytest
+
+from automation import script_runner, step_script_runs
+from automation import script_schedules as store
+from automation.script_sandbox import ScriptRun, ScriptSandboxError
+from automation.script_readings import build_report
+from tools import automations
+
+from test_step_script_runs import NOW, setup_run  # noqa: F401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure,cause", [("changed", "script_changed"), ("refused", "script_refused")])
+async def test_start_failures(setup_run, monkeypatch, failure, cause):
+    db, path, schedule, run_id, calls = setup_run
+    if failure == "changed":
+        path.write_text("changed")
+    async def run(*args, **kwargs):
+        raise ScriptSandboxError("refused")
+    monkeypatch.setattr(script_runner, "run_script", run)
+    async def db_call(owned, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+    monkeypatch.setattr(script_runner, "run_in_db_unless_owned", db_call)
+    async def admit(schedule, report, *args, **kwargs):
+        return report
+    monkeypatch.setattr(script_runner.script_event_lines, "admit_events", admit)
+    claimed = step_script_runs.claim(NOW, 1, set(), db)
+    await script_runner.run_claimed(schedule, NOW, db=db, step_run=claimed[0][1])
+    assert calls == [dict(node_id="node", attempt_id="attempt", run_id=run_id, verdict=None,
+                          findings=None, version=None, cause=f"{cause}:{schedule.id}", package_wide=True)]
+
+
+def test_verdict_line_is_ignored_by_non_step_runs(setup_run):
+    _, _, schedule, _, _ = setup_run
+    run = ScriptRun(0, b'{"verdict":{"result":"pass","findings":"","version":"v"}}', b"", False)
+    report = build_report(schedule, run, run_id="run")
+    assert report.status == "ok"
+    assert len(report.measure_refusals) == 1
+    assert report.verdict is None
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_missing_schedule_and_script_claim(setup_run, missing):
+    db, _, schedule, run_id, calls = setup_run
+    if missing:
+        db.execute("DELETE FROM automation_schedules WHERE id = ?", (schedule.id,))
+    else:
+        db.execute("UPDATE automation_schedules SET state = 'cancelled' WHERE id = ?", (schedule.id,))
+    assert not step_script_runs.claim(NOW, 1, set(), db)
+    assert calls[0]["cause"] == f"script_refused:{schedule.id}"
+    assert calls[0]["package_wide"] is True
+
+
+def test_owner_gone_at_claim(setup_run):
+    db, _, schedule, run_id, calls = setup_run
+    db.execute("UPDATE threads SET lifecycle_state = 'purged' WHERE id = 'owner'")
+    assert not step_script_runs.claim(NOW, 1, set(), db)
+    assert calls == [dict(node_id="node", attempt_id="attempt", run_id=run_id, verdict=None,
+                          findings=None, version=None, cause=f"script_refused:{schedule.id}", package_wide=True)]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_leaves_run_for_recovery(setup_run, monkeypatch):
+    db, _, schedule, run_id, calls = setup_run
+    async def run(*args, **kwargs):
+        return ScriptRun(0, b"", b"", False, stopped_by_shutdown=True)
+    monkeypatch.setattr(script_runner, "run_script", run)
+    claimed = step_script_runs.claim(NOW, 1, set(), db)
+    await script_runner.run_claimed(schedule, NOW, db=db, step_run=claimed[0][1])
+    assert not calls
+    assert db.execute("SELECT state FROM step_script_runs").fetchone()[0] == "running"
+    step_script_runs.claim(NOW, 0, set(), db)
+    assert calls[0]["run_id"] == run_id
+    assert calls[0]["cause"] == "stopped"
+
+
+def test_only_one_run_per_script(setup_run):
+    db, _, schedule, run_id, _ = setup_run
+    db.execute("INSERT INTO step_script_runs "
+               "(run_id,script_id,thread_id,scope_id,node_id,attempt_id,stdin,state,created_at) "
+               "VALUES ('second',?,'owner','__workspace__','n','a',X'00','queued',?)", (schedule.id, NOW))
+    claims = step_script_runs.claim(NOW, 2, set(), db)
+    assert len(claims) == 1
+    states = dict(db.execute("SELECT run_id,state FROM step_script_runs").fetchall())
+    assert sorted(states.values()) == ["queued", "running"]
+
+
+def test_name_moves_and_other_caller_refused(setup_run, monkeypatch):
+    db, path, old, _, _ = setup_run
+    create = store.create_script
+    def using_db(*args, **kwargs):
+        kwargs["db"] = db
+        return create(*args, **kwargs)
+    monkeypatch.setattr(store, "create_script", using_db)
+    monkeypatch.setattr(store, "pin_script", lambda path, workspace: (path, "hash"))
+    params = {"script_path": str(path), "settle_name": "review"}
+    with pytest.raises(ValueError, match="Ask the scope coordinator"):
+        automations._script_schedule("other", "__workspace__", params)
+    result = automations._script_schedule("owner", "__workspace__", params)
+    old_payload = db.execute("SELECT payload_json FROM automation_schedules WHERE id=?", (old.id,)).fetchone()[0]
+    assert "settle_name" not in old_payload
+    assert result["schedule"]["payload"]["settle_name"] == "review"

@@ -26,7 +26,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from automation import script_blanking, script_event_lines, script_items, script_rule_runs, script_tree
+from automation import script_blanking, script_event_lines, script_items, script_rule_runs, script_tree, step_script_runs
 from automation import script_schedules as store
 from automation.schedules import Schedule, get
 from automation.script_readings import (
@@ -100,7 +100,12 @@ async def drive(now: str, *, db=None) -> int:
     )
     for schedule, rule_run in rule_claims:
         _start(rule_run.key, run_claimed(schedule, now, rule_run=rule_run), holds=schedule.id)
-    return len(claims) + len(rule_claims)
+    step_claims = await run_in_db_unless_owned(
+        db, step_script_runs.claim, now, SCRIPT_RUN_CAP - len(_in_flight), _live(), db,
+    )
+    for schedule, step_run in step_claims:
+        _start(step_run.key, run_claimed(schedule, now, step_run=step_run), holds=schedule.id)
+    return len(claims) + len(rule_claims) + len(step_claims)
 
 
 def claim_due(now: str, capacity: int, live_ids: set[str], db) -> list[Schedule]:
@@ -184,6 +189,7 @@ def finished_at() -> str:
 async def run_claimed(
     schedule: Schedule, started_at: str, *, db=None,
     rule_run: script_rule_runs.RuleRun | None = None,
+    step_run: step_script_runs.StepRun | None = None,
 ) -> None:
     """Run one claimed schedule, or one rule run of it, to a settled report. Never raises into the loop.
 
@@ -191,7 +197,8 @@ async def run_claimed(
     finish time, so ``last_run_at`` and the hourly note gate are real clocks.
     """
     try:
-        report = await _execute(schedule, rule_run)
+        report = (await _execute(schedule, rule_run, step_run=step_run) if step_run is not None
+                  else await _execute(schedule, rule_run))
     except asyncio.CancelledError:
         raise
     except _StoppedByShutdown:
@@ -211,7 +218,7 @@ async def run_claimed(
     )
     try:
         woken = await run_in_db_unless_owned(
-            db, settle, schedule, report, finished_at(), db, rule_run=rule_run,
+            db, settle, schedule, report, finished_at(), db, rule_run=rule_run, step_run=step_run,
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("script schedule {} could not record its run", schedule.id)
@@ -277,7 +284,8 @@ def _error_report(schedule: Schedule, message: str) -> RunReport:
     )
 
 
-async def _execute(schedule: Schedule, rule_run: script_rule_runs.RuleRun | None = None) -> RunReport:
+async def _execute(schedule: Schedule, rule_run: script_rule_runs.RuleRun | None = None, *,
+                   step_run: step_script_runs.StepRun | None = None) -> RunReport:
     path = Path(schedule.script_path or "")
     try:
         current = await asyncio.to_thread(store.file_sha256, path)
@@ -306,7 +314,7 @@ async def _execute(schedule: Schedule, rule_run: script_rule_runs.RuleRun | None
         except script_items.ItemsUnavailable:
             return items_unavailable_report(schedule)
     project = None if schedule.scope_id == WORKSPACE_SCOPE else schedule.scope_id
-    run_id = uuid.uuid4().hex
+    run_id = step_run.run_id if step_run is not None else uuid.uuid4().hex
     try:
         stdin, repository = (await run_off_db(script_rule_runs.execution_input, schedule, rule_run)
                              if rule_run else (None, None))
@@ -316,9 +324,11 @@ async def _execute(schedule: Schedule, rule_run: script_rule_runs.RuleRun | None
             **({"authenticated": True, "saved_items": items} if approved else {}),
             **({"stdin": stdin, "trace": rule_run.trace, "rule_id": rule_run.rule_id,
                 "github_repo": repository} if rule_run is not None else {}),
+            **({"stdin": step_run.stdin} if step_run is not None else {}),
         )
     except (ScriptSandboxError, ProcessOwnerError) as exc:
-        return await _blanked_error(schedule, f"could not start: {exc}", approved)
+        return dataclasses.replace(await _blanked_error(schedule, f"could not start: {exc}", approved),
+                                   step_cause=f"script_refused:{schedule.id}")
     if run.stopped_by_shutdown:
         raise _StoppedByShutdown
     if approved:
@@ -327,7 +337,8 @@ async def _execute(schedule: Schedule, rule_run: script_rule_runs.RuleRun | None
         except script_blanking.Unchecked:
             return _error_report(schedule, "its output was withheld: CORSIA couldn't check it for saved values")
         run = await asyncio.to_thread(_hidden, run, values)
-    return dataclasses.replace(build_report(schedule, run, run_id=run_id), github_locked=run.github_locked,
+    return dataclasses.replace(build_report(schedule, run, run_id=run_id, step_run=step_run is not None),
+                               github_locked=run.github_locked,
                                withheld=ITEMS_WITHHELD if items is not None and items.withheld else None)
 
 
@@ -354,12 +365,17 @@ async def _blanked_error(schedule: Schedule, message: str, approved: bool) -> Ru
 def settle(
     schedule: Schedule, report: RunReport, now: str, db, *,
     rule_run: script_rule_runs.RuleRun | None = None,
+    step_run: step_script_runs.StepRun | None = None,
 ) -> bool:
     """Record one finished run on its row, and a rule run on its decision; True if it woke the owner."""
     from events import rule_runs
 
     REGISTRY.ensure_loaded(db if db is not None else get_db())  # the first load reads outside the transaction
     with write_transaction(db, scope="script_runner_settle") as connection:
+        if step_run is not None and connection.execute(
+            "SELECT 1 FROM step_script_runs WHERE run_id = ? AND state != 'ended'", (step_run.run_id,),
+        ).fetchone() is None:
+            return False
         if rule_run is not None:
             # A breach is a reading the script ran and reported, not a failed run.
             failed = None if report.status in ("ok", "breach") else (report.error or report.status)
@@ -370,16 +386,34 @@ def settle(
         try:
             current = get(schedule.id, db=connection)
         except KeyError:
-            return False  # the owner was deleted while the run was in flight
-        if current.state == "cancelled":
+            current = None
+        woken = False
+        if current is not None and current.state == "cancelled":
             store.finish_run(schedule.id, ran_at=now, status="cancelled", db=connection)
-            return False
-        if report.status == "hash_mismatch":
-            store.stop_runs(
-                schedule.id, status="hash_mismatch",
-                error=report.error or "changed on disk", now=now, db=connection,
+        elif current is not None:
+            if report.status == "hash_mismatch":
+                store.stop_runs(
+                    schedule.id, status="hash_mismatch",
+                    error=report.error or "changed on disk", now=now, db=connection,
+                )
+            woken = emit_report(connection, current, report, now=now,
+                                rule_run=rule_run is not None or step_run is not None,
+                                suppress_wakes=step_run is not None)
+        if step_run is not None:
+            cause = report.step_cause
+            if cause is None and report.status == "hash_mismatch":
+                cause = f"script_changed:{schedule.id}"
+            elif cause is None and report.status == "timeout":
+                cause = "timed_out"
+            elif cause is None and report.status == "error":
+                cause = "crashed"
+            elif cause is None and report.verdict is None:
+                cause = report.verdict_problem or "no_verdict"
+            step_script_runs.end(
+                connection, step_run.run_id, now, verdict=report.verdict if cause is None else None,
+                cause=cause, package_wide=bool(cause and cause.startswith(("script_changed:", "script_refused:"))),
             )
-        return emit_report(connection, current, report, now=now, rule_run=rule_run is not None)
+        return woken
 
 
 async def _drive_owner(thread_id: str) -> None:

@@ -166,6 +166,7 @@ def create_script(
     db,
     workflow: str | None = None,
     authentication: dict[str, Any] | None = None,
+    settle_name: str | None = None,
 ) -> Schedule:
     """Register one script schedule, due at once, under the per-agent and instance caps.
 
@@ -182,10 +183,27 @@ def create_script(
     payload_data: dict[str, Any] = {"series": [vars(s) for s in series], "workflow": workflow}
     if authentication is not None:
         payload_data["authentication"] = authentication
+    if settle_name is not None:
+        import re
+
+        if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", settle_name) is None:
+            raise ValueError("settle_name must use 1–64 lowercase letters, digits, dots, underscores or hyphens")
+        payload_data["settle_name"] = settle_name
     payload = json.dumps(payload_data, sort_keys=True)
     state = "paused" if authentication and authentication["state"] == "pending" else "active"
     schedule_id = uuid.uuid4().hex
     with write_transaction(db, scope="automation_script_create") as connection:
+        if settle_name is not None:
+            from automation.public import coordinator_scope
+            from infra.conductor import get_scope_coordinator
+
+            if get_scope_coordinator(coordinator_scope(scope_id), db=connection) != thread_id:
+                raise ValueError("Ask the scope coordinator to register the script with this settle name.")
+            connection.execute(
+                "UPDATE automation_schedules SET payload_json = json_remove(payload_json, '$.settle_name') "
+                "WHERE kind = 'script' AND state IN ('active', 'paused') AND scope_id = ? "
+                "AND json_extract(payload_json, '$.settle_name') = ?", (scope_id, settle_name),
+            )
         _require_capacity(connection, thread_id)
         connection.execute(
             """INSERT INTO automation_schedules
