@@ -19,9 +19,12 @@ This is the single source of truth for the Codex spawn env; do not pass raw
 from __future__ import annotations
 
 import json
+import logging
 import os
 import uuid
 from pathlib import Path
+
+_log = logging.getLogger(__name__)
 
 _STRIP_PREFIXES = ("OPENAI_",)
 # Keys starting with CODEX_ and ending with _KEY (e.g. CODEX_API_KEY,
@@ -128,6 +131,7 @@ def _superseded_model_cache(cache_account_id, captured: Path) -> Path | None:
     a database-pool worker thread, so this thread's pooled read connection serves it.
     """
     if cache_account_id is None:
+        _log.info('model cache re-read refused: launch captured no account')
         return None
     from connections.account_evidence import discovery_record
     from connections.model_cache_stage import validate_cache
@@ -135,15 +139,31 @@ def _superseded_model_cache(cache_account_id, captured: Path) -> Path | None:
 
     try:
         account = get_account(cache_account_id)
-    except AccountError:
+    except AccountError as error:
+        _log.info('model cache re-read refused for account %s: account unreadable (%s)',
+                  cache_account_id, type(error).__name__)
         return None
     receipt = discovery_record(account)['discovery'].get('cache_receipt')
-    if not isinstance(receipt, dict) or receipt.get('path') != str(captured):
+    if not isinstance(receipt, dict):
+        _log.info('model cache re-read refused for account %s: no committed receipt',
+                  cache_account_id)
+        return None
+    if receipt.get('path') != str(captured):
+        _log.info('model cache re-read refused for account %s: committed receipt names '
+                  'another cache path', cache_account_id)
         return None
     owner = receipt.get('account_id')
     if owner is not None and owner != cache_account_id:
+        _log.info('model cache re-read refused for account %s: committed receipt belongs '
+                  'to another account', cache_account_id)
         return None
-    return captured if validate_cache(receipt, captured) else None
+    if not validate_cache(receipt, captured):
+        _log.info('model cache re-read refused for account %s: committed receipt does not '
+                  'match the cache file', cache_account_id)
+        return None
+    _log.info('model cache capture superseded for account %s: launching on the committed '
+              'receipt', cache_account_id)
+    return captured
 
 
 def _cache_pair_to_govern(catalog_source: Path, cache_receipt, cache_account_id):
