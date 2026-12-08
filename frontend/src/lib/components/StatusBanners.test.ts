@@ -10,6 +10,8 @@ import {
 	securityAlert,
 } from '$lib/stores/connection';
 import { token } from '$lib/stores/auth';
+import { toastTop } from '$lib/stores/toastTop';
+import { get } from 'svelte/store';
 import { resetUpdateStoreForTests, updateStatus } from '$lib/update/store';
 
 let host: HTMLElement;
@@ -91,13 +93,13 @@ describe('StatusBanners', () => {
 		});
 		component = mount(StatusBanners, { target: host });
 		flushSync();
-		expect(host.querySelector('.drain-banner')).toBeNull();
+		expect(host.querySelector('.notice.restart')).toBeNull();
 
 		updateStatus.update((status) => ({
 			...status!, operation: { operation_id: 'restart-1', kind: 'restart', status: 'in_flight', phase: 'draining' },
 		}));
 		flushSync();
-		expect(host.querySelector('.drain-banner')).not.toBeNull();
+		expect(host.querySelector('.notice.restart')).not.toBeNull();
 	});
 
 	it('refreshes the exact drain blocker while restart is pending', async () => {
@@ -158,7 +160,7 @@ describe('StatusBanners', () => {
 		);
 	});
 
-	it('renders the authoritative security audit report path', () => {
+	it('says to review the authoritative report, its path cut in the middle so the file name stays', () => {
 		const report =
 			'/Users/alice/Library/Application Support/CORSIA/state/security/audit-2026-07-22.md';
 		securityAlert.set({
@@ -171,32 +173,93 @@ describe('StatusBanners', () => {
 		component = mount(StatusBanners, { target: host });
 		flushSync();
 
-		expect(host.querySelector('.security-banner code')?.textContent).toBe(report);
+		const detail = host.querySelector('.notice.security .notice-detail');
+		expect(detail?.textContent?.trim().startsWith('Review')).toBe(true);
+		const path = detail?.querySelector('.notice-path .name');
+		// MiddleName keeps the file name as its fixed tail and carries the whole path for hover and screen readers.
+		expect(path?.classList.contains('fitted')).toBe(true);
+		expect(path?.getAttribute('title')).toBe(report);
+		expect(path?.querySelector('.name-read')?.textContent).toBe(report);
 		expect(host.textContent).not.toContain('workspace/security');
 	});
 
-	// Chat content scrolls under this strip, so a banner painted with a translucent token alone lets the lines
-	// behind it show through the text. jsdom cannot paint, so read the rule from the component's own style.
-	it.each(['drain-banner', 'security-banner', 'connection-banner'])(
-		'paints %s over an opaque surface',
-		(name) => {
-			const source = readFileSync(resolve(__dirname, 'StatusBanners.svelte'), 'utf8');
-			const rule = source.match(new RegExp(`\\.${name} \\{([^}]*)\\}`))?.[1] ?? '';
-			const background = rule.match(/background:\s*([^;]+);/)?.[1] ?? '';
-			const opaque = /^(#[0-9a-f]{6}|var\(--yellow\))$/i.test(background.trim())
-				|| background.includes('var(--bg-primary)');
-			expect(opaque, `${name} background: ${background}`).toBe(true);
-		},
-	);
+	// A notice is a compact capsule on the elevated surface, never a full-width tinted bar. jsdom cannot paint,
+	// so read the rule from the component's own style.
+	it('draws every notice as one capsule on the elevated surface', () => {
+		const source = readFileSync(resolve(__dirname, 'StatusBanners.svelte'), 'utf8');
+		const rule = source.match(/\.notice \{([^}]*)\}/)?.[1] ?? '';
+		expect(rule).toMatch(/background:\s*var\(--bg-elevated\);/);
+		expect(rule).toMatch(/border-radius:\s*var\(--radius-pill\);/);
+		expect(rule).toMatch(/width:\s*min\(var\(--notice-max-width\)/);
+	});
 
-	it('keeps every banner inside the strip that sits below the header', () => {
+	it('floats the notices over the column instead of taking room in its flow', () => {
+		const source = readFileSync(resolve(__dirname, 'StatusBanners.svelte'), 'utf8');
+		const rule = source.match(/\.status-notices \{([^}]*)\}/)?.[1] ?? '';
+		expect(rule).toMatch(/position:\s*absolute;/);
+		expect(rule).toContain('var(--header-bottom)');
+	});
+
+	it('stacks security above connection, each with its own role and action', () => {
 		connectionState.set('error');
 		securityAlert.set({ date: '2026-10-14', vulns: 1, errors: 0, report: 'report.md' });
 		component = mount(StatusBanners, { target: host });
 		flushSync();
 
-		const strip = host.querySelector('.status-banners');
-		expect(strip).not.toBeNull();
-		expect(strip!.querySelectorAll('.security-banner, .connection-banner')).toHaveLength(2);
+		const notices = [...host.querySelectorAll('.status-notices > .notice')];
+		expect(notices.map((n) => n.classList.contains('security') ? 'security' : 'connection')).toEqual(['security', 'connection']);
+		expect(notices[0].getAttribute('role')).toBe('alert');
+		expect(notices[1].getAttribute('role')).toBe('status');
+		expect(notices[1].getAttribute('aria-live')).toBe('polite');
+		expect(notices[0].querySelector('button')?.textContent).toBe('Dismiss');
+		expect(notices[1].querySelector('button')?.textContent).toBe('Retry');
+		expect(notices[1].textContent).toContain('Connection error');
+	});
+
+	it('announces only the restart state, never the countdown that changes every second', () => {
+		const drain = {
+			active: true, reason: 'update', activeProcesses: 0, activeTurns: 0,
+			hostAccessSupervisors: 0, ownedProcessGroups: 0, browserCommands: 0,
+			turnAdmissions: 0, countdown: 7 as number | null, blockingTurns: [],
+		};
+		drainStatus.set(drain);
+		component = mount(StatusBanners, { target: host });
+		flushSync();
+
+		const notice = host.querySelector('.notice.restart');
+		const live = notice?.querySelectorAll('[aria-live], [role="status"], [role="alert"]');
+		expect(notice?.getAttribute('role')).toBeNull();
+		expect(live?.length).toBe(1);
+		expect(live?.[0].textContent).toBe('Restarting');
+		expect(notice?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Restarting in 7s...');
+		expect(notice?.querySelector('button')).toBeNull();
+
+		drainStatus.set({ ...drain, countdown: 6 });
+		flushSync();
+		expect(live?.[0].textContent).toBe('Restarting');
+
+		drainStatus.set({ ...drain, countdown: null });
+		flushSync();
+		expect(notice?.querySelector('[role="status"]')?.textContent).toBe('Restart pending');
+		expect(notice?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Restart pending — draining...');
+	});
+
+	// The capsules enter with an 8px drop. Toasts must land under where the notice settles, so the toast slot is read
+	// from the strip's laid-out box, which a child's transform does not move.
+	it('puts the toast slot under the notices\' settled position, not their entrance offset', () => {
+		const strip = { bottom: 116, height: 60 };
+		const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+			if (this.classList.contains('status-notices')) return { ...strip, top: strip.bottom - strip.height } as DOMRect;
+			// A capsule mid-entrance: 8px above its laid-out place.
+			if (this.classList.contains('notice')) return { bottom: strip.bottom - 8, height: 44, top: strip.bottom - 52 } as DOMRect;
+			return { bottom: 0, height: 0, top: 0 } as DOMRect;
+		});
+		connectionState.set('error');
+		component = mount(StatusBanners, { target: host });
+		flushSync();
+
+		expect(host.querySelector('.status-notices .notice.connection')).not.toBeNull();
+		expect(get(toastTop)).toBe(116);
+		rect.mockRestore();
 	});
 });
