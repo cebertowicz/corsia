@@ -2,6 +2,9 @@ import { flushSync, mount, unmount } from 'svelte';
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const openExternalUrl = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('$lib/linkTargetResolver', () => ({ openExternalUrl }));
+
 import SettingsUpdate from './SettingsUpdate.svelte';
 import { token } from '$lib/stores/auth';
 import { toasts } from '$lib/stores/toast';
@@ -208,6 +211,33 @@ describe('SettingsUpdate', () => {
 		Array.from(offer.querySelectorAll<HTMLButtonElement>('button')).find((button) => button.textContent?.trim() === 'Show all 25')!.click();
 		flushSync();
 		expect(offer.querySelectorAll('li')).toHaveLength(4);
+	});
+
+	it('links the full list of changes under a release\'s highlights and opens it outside the app', () => {
+		const url = 'https://github.com/cebertowicz/corsia/blob/v1.1.0/CHANGELOG.md';
+		updateStatus.set(status({
+			available: true, target_version: '1.1.0',
+			changes: { kind: 'changelog', headline: null, items: ['Faster search', 'Calmer toasts'], more: 0, full_list_url: url },
+		}));
+		component = mount(SettingsUpdate, { target: host });
+		flushSync();
+
+		const offer = host.querySelector('.offer')!;
+		expect(offer.querySelectorAll('li')).toHaveLength(2);
+		const link = Array.from(offer.querySelectorAll<HTMLButtonElement>('button')).find((button) => button.textContent?.trim() === 'Full list of changes')!;
+		link.click();
+		expect(openExternalUrl).toHaveBeenCalledWith(url);
+	});
+
+	it('shows no full-list link when the notes carry none', () => {
+		updateStatus.set(status({
+			available: true, target_version: '1.1.0',
+			changes: { kind: 'changelog', headline: null, items: ['Faster search'], more: 0 },
+		}));
+		component = mount(SettingsUpdate, { target: host });
+		flushSync();
+
+		expect(host.querySelector('.offer')!.textContent).not.toContain('Full list of changes');
 	});
 
 	it('headlines a development build\'s commit titles as Recent changes without lane tags or PR numbers', () => {
