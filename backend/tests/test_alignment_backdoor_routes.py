@@ -328,6 +328,54 @@ def test_any_other_writer_still_adopts_any_other_unowned_file(world, relative, p
     assert _owner(path) == ("cond" if project else "lead")
 
 
+# --- a scope with no lead agent: the refusals name only the person ------------------------------
+
+NO_LEAD = [
+    ("context/RULES.md", "context/RULES.md", None, "this workspace"),
+    ("projects/alpha/context/PROJECT.md", "context/PROJECT.md", "alpha", "the Alpha project"),
+]
+
+
+def _no_lead(scope: str) -> None:
+    db = get_db()
+    try:
+        assert set_scope_coordinator(scope, None, db=db)
+        db.commit()
+    finally:
+        db.close()
+
+
+def _no_lead_text(path: str, what: str) -> str:
+    return (
+        f"`{path}` is an instruction file agents load, so it needs an owner the person chose. "
+        f"{what} was refused. Ask the person to take it on, or put the file outside `context/` and `shared/standards/`."
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("relative", "shown", "project", "scope"), NO_LEAD)
+async def test_with_no_lead_agent_every_refusal_names_only_the_person(world, relative, shown, project, scope):
+    from infra import config
+    from registry.instruction_owners import check_owner_change
+
+    _no_lead(project or WORKSPACE_SCOPE)
+    with pytest.raises(DurableWritePolicyError) as refused:
+        _create(world / relative, thread="agent-a", project=project)
+    assert str(refused.value) == _no_lead_text(shown, CREATE_OWN)
+    path, artifact = _make(world, relative, "agent-a")
+    assert await _hand_over(artifact, "agent-a") == f"Error: {_no_lead_text(shown, HAND)}"
+    db = get_db()
+    try:
+        check = check_owner_change(path, "ship-owner", workspace=config.WORKSPACE, db=db)
+    finally:
+        db.close()
+    assert check.refusal == (
+        f"`{shown}` is an instruction file every agent in {scope} loads, and {scope} has no lead agent, so only the "
+        "person may choose its owner. Ownership was not changed. To change what it says, suggest the edit with "
+        "`doc_comment_create`.")
+    assert "nobody" not in check.refusal and "nobody" not in str(refused.value)
+
+
 @pytest.mark.parametrize(("relative", "project", "_owner_thread"), OWN)
 def test_an_unowned_agents_own_file_goes_to_that_agent_not_the_conductor(world, relative, project, _owner_thread):
     path, _ = _make(world, relative)
