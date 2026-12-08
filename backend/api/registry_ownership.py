@@ -15,6 +15,7 @@ import asyncio
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from infra import config
 from infra.auth import authenticate, may_access_artifact, require_human_user
 from infra.database import write_transaction
 from infra.db_async import run_in_db
@@ -34,6 +35,7 @@ from registry.ownership_authority import (
     rehome_source_thread_id,
     thread_is_wakeable,
 )
+from registry.instruction_owners import owner_change_refusal
 
 router = APIRouter(prefix="/api")
 
@@ -111,6 +113,11 @@ async def rehome_artifact(token: str, body: RehomeBody):
                     "current_owner_thread_id": current_owner,
                     "requested_owner_thread_id": body.new_owner_thread_id,
                 }
+            refusal = owner_change_refusal(
+                (routing.get("identity") or {}).get("path"), body.new_owner_thread_id,
+                workspace=config.WORKSPACE, db=db)
+            if refusal:
+                return "refused", refusal
             return "ok", models.rehome_artifact(
                 integration=body.integration,
                 type=body.type,
@@ -130,6 +137,8 @@ async def rehome_artifact(token: str, body: RehomeBody):
         raise HTTPException(404, "Artifact or thread not found")
     if status == "forbidden":
         raise HTTPException(403, result or "Re-home authority denied")
+    if status == "refused":
+        raise HTTPException(409, result)
     assert result is not None
     service.notify_changed(result["artifact"])
     return result
@@ -208,7 +217,6 @@ NOT_FOUND_REFUSAL = "Couldn’t find this document. Reload the page to see where
 
 def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
     """Returns ``(refusal, None)`` or ``(None, (changed artifact, ownership view, events))``."""
-    from infra import config
     from registry.document_supervisor import is_multi_person, ownership
     from registry.shared_principals import artifact_owner
 
@@ -225,6 +233,9 @@ def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
         multi_person = is_multi_person(db)
         view = ownership(db, artifact, user_id=user["id"], workspace=config.WORKSPACE, multi_person=multi_person)
         refusal = _refusal_for(body, current, multi_person, {choice["id"] for choice in view["choices"]})
+        if refusal is None and body.owner not in (None, "user") and body.owner != current:
+            instruction = owner_change_refusal(artifact.get("path"), body.owner, workspace=config.WORKSPACE, db=db)
+            refusal = (409, instruction) if instruction else None
         if refusal:
             return refusal, None
         changed, events, _rehome = _apply_change(db, artifact, body, current, owner_user_id=user["id"])

@@ -233,3 +233,59 @@ def assign_missing_owners(workspace: str | Path, *, db) -> tuple[int, int]:
             failed += 1
             logger.exception("instruction file default owner failed for {}; retrying at the next start", path)
     return registered, failed
+
+
+def principal_label(principal: str | None, *, db) -> str:
+    """How a refusal or notice names an owner: an agent's title, the person, or a project."""
+    from registry import models
+
+    if principal is None:
+        return "nobody"
+    if principal == UI_PRINCIPAL:
+        return "the person"
+    if principal.startswith(models.project_sentinel("")):
+        return scope_label("project", principal.removeprefix(models.project_sentinel("")), db=db)
+    row = db.execute("SELECT title FROM threads WHERE id=?", (principal,)).fetchone()
+    return str(row["title"]) if row is not None and row["title"] else principal
+
+
+def scope_label(scope: str, scope_id: str, *, db) -> str:
+    """``this workspace``, or ``the <name> project``."""
+    if scope != "project":
+        return "this workspace"
+    row = db.execute("SELECT name FROM projects WHERE id=?", (scope_id,)).fetchone()
+    return f"the {row['name'] if row is not None else scope_id} project"
+
+
+def display_path(file: InstructionFile, *, workspace: str | Path, db) -> str:
+    """The file's path relative to the scope that holds it, as refusals and notices show it."""
+    from registry.shared_principals import document_project, scope_relative
+
+    root, _project = document_project(file.path, workspace=Path(workspace), db=db)
+    return scope_relative(file.path, root.resolve(strict=False))
+
+
+def owner_change_refusal(path: str | Path | None, new_owner: str | None, *, workspace: str | Path, db) -> str | None:
+    """The sentence that refuses giving an instruction or standards file to ``new_owner``, or None when allowed.
+
+    The ownership tool, the rehome API and the owner picker all ask this before changing an owner.
+    """
+    from registry.document_supervisor import AGENT_FILE_REFUSAL, INSTRUCTION_FILE_REFUSAL, STANDARDS_FILE_REFUSAL
+
+    if not path or new_owner is None:
+        return None
+    file = classify(path, workspace=workspace, db=db)
+    if file is None:
+        return None
+    named = workflow_owner(file, db=db)
+    if is_allowed_owner(new_owner, file, db=db, workflow_owner_id=named):
+        return None
+    shown = display_path(file, workspace=workspace, db=db)
+    if file.scope == "agent":
+        return AGENT_FILE_REFUSAL.format(path=shown, agent=principal_label(file.scope_id, db=db))
+    if file.workflow_ref is not None and named:
+        return STANDARDS_FILE_REFUSAL.format(
+            path=shown, workflow_ref=file.workflow_ref, workflow_owner=principal_label(named, db=db))
+    lead = scope_lead(file, db=db) or default_owner(file, db=db)
+    return INSTRUCTION_FILE_REFUSAL.format(
+        path=shown, scope=scope_label(file.scope, file.scope_id, db=db), lead=principal_label(lead, db=db))

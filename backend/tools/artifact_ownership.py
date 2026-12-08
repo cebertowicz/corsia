@@ -33,6 +33,15 @@ def _rehome_to_thread(db, integration, type_, external_id, new_owner_thread_id, 
     )
 
 
+def _instruction_refusal(routing: dict, new_owner: str, db) -> str | None:
+    """Why ``new_owner`` may not own this instruction or standards file, or None."""
+    from infra import config
+    from registry.instruction_owners import owner_change_refusal
+
+    identity = routing.get("identity") or {}
+    return owner_change_refusal(identity.get("path"), new_owner, workspace=config.WORKSPACE, db=db)
+
+
 class ArtifactRehomeTool(Tool):
     """Explicitly transfer artifact ownership."""
 
@@ -112,6 +121,9 @@ class ArtifactRehomeTool(Tool):
                             "current_owner_thread_id": current_owner,
                             "requested_owner_thread_id": new_owner_thread_id,
                         }
+                    refusal = _instruction_refusal(routing, new_owner_thread_id, db)
+                    if refusal:
+                        return "person_error", refusal
                     result = _rehome_to_thread(
                         db, integration, type_, external_id, new_owner_thread_id,
                         actor_thread_id, authority, reason, causal_event_id, kwargs.get("metadata"),
