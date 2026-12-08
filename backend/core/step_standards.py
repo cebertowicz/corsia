@@ -19,8 +19,9 @@ points are in ``core.step_standards_attach``):
 - Files are read, hashed and owner-checked before any write lock is taken, with no
   subprocess in it. A receipt is written only for a ``(node, path, sha256, kind)``
   not already recorded, re-read under the lock.
-- Whole files only, while they fit the budget left in the reply. A file that does
-  not fit is named by path and receipted ``named``. Nothing is cut.
+- Whole files only, while they fit the budget left in the reply (kept by ``_plan`` in
+  ``core.step_standards_reply``, which sizes the reply). A file that does not fit is
+  named by path and receipted ``named``. Nothing is cut.
 - Nothing here writes plan tables, and nothing about standards fails a plan call.
 """
 from __future__ import annotations

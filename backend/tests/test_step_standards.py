@@ -303,3 +303,67 @@ def test_worker_read_lists_but_never_delivers(db, env, monkeypatch):
     attach_at_own_read(db, facts, thread_id="worker", node_id=node)
     assert "text" not in str(facts) and facts["standards"]["files"][0]["path"].endswith("ship.md")
     assert _receipts(db) == []
+
+
+def _boom(*_a, **_k):
+    raise RuntimeError("forced")
+
+
+def test_failed_delivery_tells_the_doer_and_writes_no_receipt(db, env, monkeypatch):
+    from core.step_standards_reply import STANDARDS_ERROR
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr(ss, "resolve_files", _boom)
+    facts: dict = {}
+    sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    assert facts == {"standards_error": STANDARDS_ERROR} and _receipts(db) == []
+    assert str(env) not in STANDARDS_ERROR
+
+
+def test_failed_due_delivery_tells_the_doer(db, env, monkeypatch):
+    from core.step_standards_reply import STANDARDS_ERROR
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr(ss, "resolve_files", _boom)
+    facts: dict = {}
+    sa.deliver_alone(db, facts, thread_id="doer", node_id=node, only_due=True)
+    assert facts == {"standards_error": STANDARDS_ERROR} and _receipts(db) == []
+
+
+def test_failed_prepare_in_a_draw_tells_the_doer_and_the_draw_still_runs(db, env, monkeypatch):
+    from core.step_standards_reply import STANDARDS_ERROR
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr(ss, "resolve_files", _boom)
+    facts: dict = {}
+    result = sa.run_with_standards(db, facts, thread_id="doer", node_id=node, draw=lambda extra: ["drawn", extra])
+    assert result == ["drawn", None]
+    assert facts == {"standards_error": STANDARDS_ERROR}
+
+
+def test_failed_prepare_on_a_plain_task_says_nothing(db, env, monkeypatch):
+    _write(env)
+    node = _node_row(db, ref=None)
+    monkeypatch.setattr(ss, "resolve_files", _boom)
+    facts: dict = {}
+    result = sa.run_with_standards(db, facts, thread_id="doer", node_id=node, draw=lambda extra: "ok")
+    assert result == "ok" and facts == {}
+
+
+def test_failed_plan_call_attribution_tells_the_doer(db, env, monkeypatch):
+    from core.step_standards_reply import STANDARDS_ERROR
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr(sa, "may_owe", _boom)
+    facts: dict = {}
+    attach_at_call(db, facts, thread_id="doer", node_id=node)
+    assert facts == {"standards_error": STANDARDS_ERROR}
+
+
+def test_the_failure_notice_adds_nothing_when_its_own_probe_fails(db, env, monkeypatch):
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr(sa, "candidate_files", _boom)
+    facts: dict = {"keep": 1}
+    sa._tell_failed(db, facts, node)
+    assert facts == {"keep": 1}
