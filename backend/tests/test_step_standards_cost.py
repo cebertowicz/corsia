@@ -2,12 +2,14 @@
 
 Composition as in ``test_step_standards_composed``: the real plan tool, real selection, the file
 registered through the registry. A SQLite trace callback on the plan tool's pooled connection
-counts every statement each call runs. ``added`` is every statement the standards code runs inside
-that call: the plan tool's two entry points whole (so finding the doer's step is counted, not only
-the delivery), and the trial draw's standards wrapper less the draw itself. A call's total less
-``added`` is what it costs without this change. The numbers are the PR's scale budget and print
-with ``-s``.
+counts every statement the plan tool's own operation runs. ``added`` is every statement the
+standards code runs inside that operation: the plan tool's two entry points whole (so finding the
+doer's step is counted, not only the delivery), and the trial draw's standards wrapper less the
+draw itself. A call's total less ``added`` is what it costs without this change. The numbers are
+the PR's scale budget and print with ``-s``.
 """
+import threading
+
 import pytest
 
 from infra.database import get_db
@@ -57,13 +59,34 @@ class _Trace:
         self.added_text: list[str] = []      # the statements the two plan-tool entry points ran, in order
         self._selection_reads = 0
         real_get_db = plan_tools.get_db
+        operation = threading.local()
+
+        def record(statement: str) -> None:
+            # The callback stays on its pooled connection after the operation ends. The same tool call's
+            # other database jobs (the registry's thread load, the restart hold, the update reminder) run
+            # on whichever pool thread is free, so counting them would make a total depend on which
+            # threads earlier tests left alive and which of their connections were already traced.
+            if getattr(operation, "depth", 0):
+                self.statements.append(statement)
 
         def traced_get_db():
             db = real_get_db()
-            db.set_trace_callback(self.statements.append if self.tracing else None)
+            db.set_trace_callback(record if self.tracing else None)
             return db
 
+        def in_operation(real):
+            def run(*args, **kwargs):
+                operation.depth = getattr(operation, "depth", 0) + 1
+                try:
+                    return real(*args, **kwargs)
+                finally:
+                    operation.depth -= 1
+
+            return run
+
         monkeypatch.setattr(plan_tools, "get_db", traced_get_db)
+        for name in ("_current_operation", "_mutation_operation"):
+            monkeypatch.setattr(plan_tools, name, in_operation(getattr(plan_tools, name)))
         for name in ("attach_at_own_read", "attach_at_call"):
             monkeypatch.setattr(plan_tools, name, self._counted(getattr(plan_tools, name)))
         real_doing, real_with_standards = sa._doing, sa.run_with_standards

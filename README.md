@@ -1,6 +1,10 @@
 <h1 align="center">C.O.R.S.I.A.</h1>
 
-<h3 align="center">A team of AI agents that organizes itself, checks its own work, and measures what it delivers per hour of your attention.</h3>
+<h3 align="center">The AI platform designed to maximize your time.</h3>
+
+<p align="center">
+  Your agents aren't short on intelligence. They're short on context, and context engineering is a full-time job. CORSIA does that job for every agent you run, and measures the time they still take from you.
+</p>
 
 <p align="center">
   CORSIA is a free, open-source app that runs on your own computer. The agents run on the Claude or Codex subscription you already pay for, an API key, or a local model.
@@ -25,9 +29,13 @@
 
 ## The problem
 
-One AI agent is easy to run. A team of agents can take on far more of your work, but a team brings two jobs that grow with every agent you add: organizing the agents, and supervising their work. Without help, both land on you.
+Five minutes telling the AI what you want. The rest of the day babysitting it. It says done; you check; it isn't. It acts on last week's facts. You said no, and it did it again.
+
+Add more agents and two more jobs grow with every one: organizing them, and supervising their work. Without help, both land on you.
 
 ## What CORSIA does
+
+**Start with one agent, for any kind of work.** One agent on one piece of ongoing work is enough to begin: a household's paperwork, a client practice, a research project or a codebase. Add agents as the work grows.
 
 Each agent works toward a goal you can measure, such as how much of your time a kind of work takes, bugs that reach users, or new users who quit during setup.
 
@@ -55,9 +63,9 @@ Each agent works toward a goal you can measure, such as how much of your time a 
 
 Three things then work together:
 
-**The agents organize the team themselves.** Once you connect a model and describe your work, CORSIA, the assistant you talk to first, creates the projects and agents your work needs, writes their instructions and keeps them current, and connects your tools, such as email, calendar, files and GitHub. Setup explains which instruction files are yours to edit and which the agents maintain. Each agent keeps a written plan, so its work survives a closed chat, a restart or a switch to another model.
+**The agents set themselves up.** Once you connect a model and describe your work, CORSIA, the assistant you talk to first, creates the projects and agents your work needs, writes their instructions and keeps them current, and connects your tools, such as email, calendar, files and GitHub. Setup explains which instruction files are yours to edit and which the agents maintain. Each agent keeps a written plan, so its work survives a closed chat, a restart or a switch to another model.
 
-**Every piece of work has one accountable agent, and agents check each other.** Agents message each other and hand smaller tasks to helper agents, but one agent answers for each result. When two goals pull in different directions, such as shipping fast and shipping without bugs, separate agents hold each one and review each other's work.
+**Every result has one accountable agent, and agents check each other.** As you add agents, they message each other and hand smaller tasks to helper agents, but one agent answers for each result. When two goals pull in different directions, such as shipping fast and shipping without bugs, separate agents hold each one and review each other's work.
 
 ![On the desktop, the person asks three agents to review a landing page; all three type their edits into the page at the same time, each with its own caret and name, while their suggestions arrive in the margin; the person accepts them and the comments end resolved. On a phone, a website-launch plan shows its steps and one task's time, tokens and cost](docs/readme/story-review.gif)
 
@@ -67,9 +75,7 @@ Three things then work together:
 
 When you correct an agent, the lesson can be tried on some of its later tasks and compared with tasks done without it before it becomes part of the agent's permanent instructions. Agents can also install reviewed workflows and skills from a shared library.
 
-The three parts depend on each other. Agents that keep the team organized and their plans current give each result one accountable agent to measure; checks between agents with opposing goals make those numbers harder to game; and one ranked list keeps a growing team's work reviewable by you.
-
-**Start with one agent, for any kind of work.** One agent on one piece of ongoing work is enough to begin: a household's paperwork, a client practice, a research project or a codebase. Add agents as the work grows.
+The three parts depend on each other. Agents that set themselves up and keep their plans current give each result one accountable agent to measure; checks by separate agents make those numbers harder to game; and one ranked list keeps the work reviewable by you as you add agents.
 
 [How it works](docs/how-it-works/README.md) · [What it measures](docs/measurement.md) · [How lessons are tested](docs/how-it-works/learning.md) · [All documentation](docs/README.md)
 
@@ -91,7 +97,7 @@ Weeks run Monday to Sunday, Pacific time. The September 28 week counts Monday to
 
 Agents run on a Claude Code or Codex subscription, an API key billed by use, or a local model at no cost per use on a Mac with 32 GB of memory or more. Every model gets the same instructions, skills and tools. Changing an agent's model or account keeps its plan and documents, and when an account reaches its usage limit, the agent can move to another account you allow. CORSIA itself is free; model use is billed by whoever provides the model: your subscription's usage limits, your API bill, or nothing per use with a local model.
 
-A team of agents uses far more of a subscription than one agent does, so start with one. For scale: over one week in November 2026, the install that builds CORSIA averaged about 22 agents at work in any given hour and used about 4.5 billion tokens a day, with a 97% cache hit rate. Each hour of agent work used 20% fewer tokens than in the same week a month earlier, and 12% fewer uncached tokens.
+Several agents use far more of a subscription than one does, so start with one. For scale: over one week in November 2026, the install that builds CORSIA averaged about 22 agents at work in any given hour and used about 4.5 billion tokens a day, with a 97% cache hit rate. Each hour of agent work used 20% fewer tokens than in the same week a month earlier, and 12% fewer uncached tokens.
 
 Every AI tool says it saves time. Why believe this one? Don't. Check. For every agent, CORSIA records the minutes you spent in the app on each finished result, the share of results accepted without being sent back, and what they cost, week over week. If those numbers don't move, you'll see that too.
 

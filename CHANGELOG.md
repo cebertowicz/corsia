@@ -8,6 +8,8 @@ the earlier line instead of adding another.
 
 _Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
 
+- An agent you correct now triages the correction, finding the decision that went wrong, before it fixes the work. Before, its instructions and the correction note told it to fix the work first and look for the cause afterwards.
+
 ## v0.5.1 — Activity as your to-do list, plans in the order you set, steadier comments and a safer shared browser
 
 Released 2026-12-08.
