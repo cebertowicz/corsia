@@ -83,6 +83,14 @@ def gate_existing_document(
     if owner is None and adopts:
         if conductor_id is None:
             raise DurableWritePolicyError("Ownership enforcement requires a designated conductor.")
+        if not direct_user and acting_owner(thread_id, False, db=db) != conductor_id:
+            from infra import config
+            from registry.instruction_owners import unchosen_owner_refusal
+
+            refusal = unchosen_owner_refusal(
+                path, "Taking over an unowned file by writing to it", workspace=config.WORKSPACE, db=db)
+            if refusal:
+                raise DurableWritePolicyError(refusal)
         if not setup:
             raise SharedIdentitySetupRequired()
         artifact = service.register_write_strict(conductor_id, str(path), db=db)

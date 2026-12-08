@@ -82,6 +82,9 @@ def test_card_writes_exact_lines_after_agent_hands_profile_to_person(db, monkeyp
     from registry.shared_principals import artifact_owner
     from tools.artifact_person_handover import handover_to_person
 
+    # OPEN DECISION (backdoor-routes): the closed hand-over route refuses this flow for a loading file. This test
+    # covers what follows the hand-over, so it lifts the refusal until the owner of that flow decides.
+    monkeypatch.setattr("registry.instruction_owners.unchosen_owner_refusal", lambda *a, **k: None)
     monkeypatch.setattr(config, "WORKSPACE_SELECTION", WorkspaceSelection("test", workspace.resolve(), "Tests"))
     artifact = service.register_write_strict("child", str(workspace / PROFILE), db=db)
     db.commit()

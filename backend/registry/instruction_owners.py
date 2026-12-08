@@ -358,3 +358,24 @@ def check_owner_change(
             path=shown, scope=scope_label(file.scope, file.scope_id, db=db),
             lead=principal_label(owners[0] if owners else None, db=db))
     return OwnerChangeCheck(judged, refusal, owners)
+
+
+def unchosen_owner_refusal(
+    path: str | Path | None, what: str, *, workspace: str | Path, db, owner: str | None = None,
+) -> str | None:
+    """The sentence that refuses a route which would own a loading file with nobody having chosen it, or None.
+
+    ``what`` names the refused act. With ``owner``, only an owner the file may have is refused (an
+    owner it may not have is refused by :func:`check_owner_change`). An agent's own files are never refused.
+    """
+    from registry.document_supervisor import UNCHOSEN_OWNER_REFUSAL
+
+    file = classify(path, workspace=workspace, db=db) if path else None
+    if file is None or file.scope == "agent":
+        return None
+    owners = _agent_owners(file, workflow_owner(file, db=db), db=db)
+    if owner is not None and owner != UI_PRINCIPAL and owner not in owners:
+        return None
+    return UNCHOSEN_OWNER_REFUSAL.format(
+        path=display_path(file, workspace=workspace, db=db), what=what,
+        who=principal_label(owners[0] if owners else None, db=db))

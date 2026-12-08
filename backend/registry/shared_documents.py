@@ -91,6 +91,7 @@ def _dated_trigger(parts: tuple[str, ...]) -> str | None:
 
 def _creation_owner(
     *,
+    path: Path,
     thread_id: str,
     project_id: str | None,
     direct_user: bool,
@@ -114,7 +115,7 @@ def _creation_owner(
     if caller is None:
         raise ThreadUnavailableError("The current CORSIA thread is unavailable.")
     try:
-        return resolve_explicit_owner(
+        owner = resolve_explicit_owner(
             requested_owner,
             project_id=project_id,
             user_id=str(caller["user_id"]),
@@ -122,6 +123,14 @@ def _creation_owner(
         )
     except ValueError as exc:
         raise DurableWritePolicyError(str(exc)) from exc
+    from infra import config
+    from registry.instruction_owners import unchosen_owner_refusal
+
+    refusal = unchosen_owner_refusal(
+        path, "Creating it with an owner you named", workspace=config.WORKSPACE, db=db, owner=owner)
+    if refusal:
+        raise DurableWritePolicyError(refusal)
+    return owner
 
 
 def _refuse_priorities(candidate: Path, scope_root: Path, *, workspace: Path, db) -> None:
@@ -217,6 +226,7 @@ def _shared_location(
 
 def _creation_details(
     *,
+    path: Path,
     existed: bool,
     parts: tuple[str, ...],
     thread_id: str,
@@ -235,6 +245,7 @@ def _creation_details(
             "An `update_trigger` is required when creating a durable shared file."
         )
     owner = _creation_owner(
+        path=path,
         thread_id=thread_id,
         project_id=project_id,
         direct_user=direct_user,
@@ -284,7 +295,7 @@ def resolve_shared_target(
     if not existed and (not description or not description.strip()) and candidate.name != "INDEX.md":
         raise DurableWritePolicyError("A description is required when creating a durable shared file.")
     creation_owner, trigger = _creation_details(
-        existed=existed, parts=parts, thread_id=thread_id,
+        path=candidate, existed=existed, parts=parts, thread_id=thread_id,
         project_id=authoritative_project, direct_user=direct_user,
         requested_owner=owner, update_trigger=update_trigger, db=db,
     )

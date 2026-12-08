@@ -20,6 +20,12 @@ def handover_to_person(db, routing, actor_thread_id: str, *, reason: str, causal
         return "not_found", None
     if not artifact.get("path") or artifact.get("type") != "document":
         return "person_error", NO_PATH
+    from registry.instruction_owners import unchosen_owner_refusal
+
+    refusal = unchosen_owner_refusal(
+        artifact["path"], "Handing it to the person without their accept", workspace=config.WORKSPACE, db=db)
+    if refusal:
+        return "person_error", refusal
     current = artifact_owner(identity["id"], db=db)
     if current is None or current.startswith("project:"):
         # A project's own document, or an unowned one: refused in a project, and unowned outside one nobody hands over.
