@@ -56,10 +56,13 @@ ROWS = (
      PRESSURE_CONTEXT_WINDOW),
 )
 
-# The fixture binary's model/list answer (matrix_harness_fixture.request 'model/list'). The stub
-# publishes only its first slug, so a refreshed cache looks different from the boot-time one.
-MODEL_LIST = {"data": [
-    {"id": "fixture-codex", "model": "fixture-codex", "displayName": "Fixture Codex",
+# The slug the fixture binary's first model/list answer carries. The stub publishes exactly this
+# one, so a refreshed cache holds one slug where the boot-time fixture cache holds two.
+PUBLISHED_SLUG = "fixture-codex"
+
+# The fixture binary's model/list answer (matrix_harness_fixture.request 'model/list').
+MODEL_LIST: dict = {"data": [
+    {"id": PUBLISHED_SLUG, "model": PUBLISHED_SLUG, "displayName": "Fixture Codex",
      "hidden": False, "inputModalities": ["text"],
      "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}]},
     {"id": "fixture-codex-pressure", "model": "fixture-codex-pressure",
@@ -127,6 +130,9 @@ class _Session:
     vendor_account_bound = False
     fork_id = None
     vendor_operation_kind = None
+    # What the capture leaves behind for the pre-spawn check to read.
+    vendor_account_id: str | None = None
+    vendor_cache_receipt: dict | None = None
 
     def __init__(self, source_home: str, runtime_home: str) -> None:
         self.source_codex_home = source_home
@@ -153,8 +159,8 @@ def _stored_receipt(account_id: str) -> dict:
     return dict(discovery_record(get_account(account_id))["discovery"]["cache_receipt"])
 
 
-def _capture(session: _Session) -> None:
-    """The send's first DB hop.
+def _capture(session: _Session) -> dict:
+    """The send's first DB hop, returning the receipt it captured.
 
     Admission may still refuse the launch for its own reasons; the capture this test is about
     happens before any of them, so both are asserted here rather than let through silently.
@@ -163,9 +169,11 @@ def _capture(session: _Session) -> None:
         prepare_session_launch(session, "codex")
     except Exception as admission:
         assert session.vendor_cache_receipt is not None, f"capture never happened: {admission!r}"
-    assert getattr(session, 'vendor_account_id', None) is not None, (
+    assert session.vendor_account_id is not None, (
         "a launch that cannot name its account has nothing to re-read"
     )
+    assert session.vendor_cache_receipt is not None, "the capture left no receipt to check"
+    return dict(session.vendor_cache_receipt)
 
 
 def _install_stub_discovery(monkeypatch, gate: asyncio.Event | None) -> None:
@@ -185,7 +193,7 @@ def _install_stub_discovery(monkeypatch, gate: asyncio.Event | None) -> None:
         # Exactly what the L3 fixture binary leaves in its CODEX_HOME on model/list
         # (matrix_harness_fixture: the first slug only), so the bytes match a real run.
         fresh_cache.write_text(json.dumps(
-            {"models": [{"slug": MODEL_LIST["data"][0]["id"], "multi_agent_version": None}]},
+            {"models": [{"slug": PUBLISHED_SLUG, "multi_agent_version": None}]},
         ), encoding="utf-8")
 
         def cleanup() -> None:
@@ -226,8 +234,7 @@ async def test_a_refresh_publishing_mid_launch_launches_on_the_committed_receipt
     cache_path = Path((await run_in_db(_stored_receipt, account_id))["path"])
 
     session = await run_in_db(_launch_session, account_id)
-    await run_in_db(_capture, session)
-    captured = dict(session.vendor_cache_receipt)
+    captured = await run_in_db(_capture, session)
     gate.set()  # the writer's discovery round trip is what the send races
     harness_refresh.schedule_refresh_for_selections(["codex/fixture-codex"])
     check = harness_models._CHECK_TASKS.get("codex")
@@ -243,7 +250,7 @@ async def test_a_refresh_publishing_mid_launch_launches_on_the_committed_receipt
     assert env["CODEX_HOME"] == session.codex_home
     # The refreshed cache carries one slug where the boot-time fixture cache carries two, so this
     # also shows the launch governed the republished file the committed receipt names.
-    assert _governed_slugs(session) == ["fixture-codex"]
+    assert _governed_slugs(session) == [PUBLISHED_SLUG]
 
 
 @pytest.mark.real_harness_cli
@@ -271,8 +278,7 @@ async def test_the_boot_time_sweep_publishing_mid_launch_launches_too(tmp_path, 
     sweep = asyncio.create_task(harness_refresh.refresh_harness_catalogs(reason="startup"))
     await asyncio.sleep(0)
     session = await run_in_db(_launch_session, account_id)
-    await run_in_db(_capture, session)
-    captured = dict(session.vendor_cache_receipt)
+    captured = await run_in_db(_capture, session)
     gate.set()
     await sweep
 
@@ -281,7 +287,7 @@ async def test_the_boot_time_sweep_publishing_mid_launch_launches_too(tmp_path, 
     env = await run_in_db(build_session_env, session)
 
     assert env["CODEX_HOME"] == session.codex_home
-    assert _governed_slugs(session) == ["fixture-codex"]
+    assert _governed_slugs(session) == [PUBLISHED_SLUG]
 
 
 def _stage_bundle(target: Path, slug: str) -> StagedDiscovery:
