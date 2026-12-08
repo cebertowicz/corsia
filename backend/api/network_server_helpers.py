@@ -39,8 +39,8 @@ def _probe_refusal(url: str, status: int, key: str) -> str:
     """Why an oMLX probe was refused. A 401 or 403 means the server wants a key."""
     if status in (401, 403):
         if key:
-            return "The server didn’t accept that API key. Check the key and try again."
-        return "This server needs an API key. Enter it and try again."
+            return "Couldn’t sign in with that API key. Check the key and try again."
+        return "oMLX on that Mac needs an API key. Enter it and try again."
     return f"{url} returned HTTP {status}"
 
 

@@ -201,8 +201,8 @@
 		<Field label="Port" hint="leave empty for default ({defaultPort})">
 			<input placeholder={`${defaultPort}`} bind:value={remotePort} />
 		</Field>
-		<Field label="API key" hint="Stored on this computer only. Never shown again.">
-			<input type="password" placeholder="(leave empty when oMLX needs no key)" bind:value={remoteKey} />
+		<Field label="API key" labelFor="omlx-remote-key" hint="Stored on this computer only. Never shown again.">
+			<input id="omlx-remote-key" aria-describedby="omlx-remote-key-hint" type="password" placeholder="(leave empty when oMLX needs no key)" bind:value={remoteKey} />
 		</Field>
 		<Field label="Name">
 			<input placeholder="(optional — uses the address)" bind:value={remoteName} />

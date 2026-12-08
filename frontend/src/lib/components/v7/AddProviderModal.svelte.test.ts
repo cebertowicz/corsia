@@ -126,4 +126,13 @@ describe('AddProviderModal oMLX on another Mac key', () => {
 		await vi.waitFor(() => expect(document.body.textContent).toContain('returned HTTP 401'));
 		expect(document.body.querySelector<HTMLInputElement>('input[placeholder="100.64.1.5  ·  macbook-m4.local"]')!.value).toBe('macbook-m4.local');
 	});
+
+	it('names the key input and ties its hint to it', async () => {
+		await openRemote();
+		const input = document.body.querySelector<HTMLInputElement>('input[type="password"]')!;
+		const label = document.body.querySelector<HTMLLabelElement>(`label[for="${input.id}"]`);
+		expect(label?.textContent).toContain('API key');
+		const hint = document.getElementById(input.getAttribute('aria-describedby') ?? '');
+		expect(hint?.textContent).toContain('Stored on this computer only.');
+	});
 });

@@ -64,8 +64,8 @@ def test_omlx_manual_add_rejects_when_health_fails(monkeypatch):
 @pytest.mark.parametrize("status", [401, 403])
 @pytest.mark.parametrize("path", ["/health", "/v1/models"])
 @pytest.mark.parametrize("key, message", [
-    (None, "This server needs an API key. Enter it and try again."),
-    ("typed-key", "The server didn’t accept that API key. Check the key and try again."),
+    (None, "oMLX on that Mac needs an API key. Enter it and try again."),
+    ("typed-key", "Couldn’t sign in with that API key. Check the key and try again."),
 ])
 def test_omlx_manual_add_says_when_the_server_wants_a_key(monkeypatch, status, path, key, message):
     from fastapi import HTTPException
