@@ -44,7 +44,8 @@ def attach_listing(db: sqlite3.Connection, facts: dict, *, node_id: str) -> None
         fragment = listing(files, delivered)
         if fragment is not None:
             facts["standards"] = fragment
-    except Exception:  # noqa: BLE001 - standards never fail a plan read; log only: a listing delivers nothing owed, and its reader may not be the doer
+    except Exception:  # noqa: BLE001 - standards never fail a plan read
+        # Log only: a listing delivers nothing that is owed, and its reader may not be the doer.
         logger.exception("standards listing failed for step {}", node_id)
 
 
@@ -59,6 +60,8 @@ def deliver_alone(
         delivery = StepStandards(db, facts, thread_id=thread_id, node_id=node_id)
         if delivery.prepare():
             delivery.finish(only_due=only_due)
+            if "standards" in facts:  # an earlier attempt for this same reply failed; this one sent them
+                facts.pop("standards_error", None)
     except Exception:  # noqa: BLE001 - standards never fail a plan call; the doer is told they were not delivered
         logger.exception("standards delivery failed for step {}", node_id)
         _tell_failed(db, facts, node_id)

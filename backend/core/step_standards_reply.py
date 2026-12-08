@@ -33,7 +33,8 @@ CHANGED_SINCE = "current revision {revision}; read the file for the current text
 
 STANDARDS_ERROR = (
     "This step has standards files, but they could not be checked or sent here because of an internal error. "
-    "If you are doing this step, carry on and say in your result that its standards were not delivered."
+    "If you are doing this step, read it once more to get them. If this message comes back, carry on and say "
+    "in your result that its standards were not delivered."
 )
 
 # Display length only: it shortens the revision the agent sees (revision, revision_sent, changed_since);

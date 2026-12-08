@@ -367,3 +367,52 @@ def test_the_failure_notice_adds_nothing_when_its_own_probe_fails(db, env, monke
     facts: dict = {"keep": 1}
     sa._tell_failed(db, facts, node)
     assert facts == {"keep": 1}
+
+
+def test_failed_finish_in_a_draw_tells_the_doer_and_returns_the_draw(db, env, monkeypatch):
+    from core.step_standards_reply import STANDARDS_ERROR
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr(ss.StepStandards, "finish", _boom)
+    facts: dict = {}
+    result = sa.run_with_standards(db, facts, thread_id="doer", node_id=node, draw=lambda extra: "ok")
+    assert result == "ok" and facts == {"standards_error": STANDARDS_ERROR} and _receipts(db) == []
+
+
+def test_failed_own_read_attribution_tells_the_doer(db, env, monkeypatch):
+    from core.step_standards_reply import STANDARDS_ERROR
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr(sa, "may_owe", _boom)
+    by_id: dict = {}
+    attach_at_own_read(db, by_id, thread_id="doer", node_id=node)
+    assert by_id == {"standards_error": STANDARDS_ERROR}
+    status: dict = {"current_task": {"id": node}}
+    attach_at_own_read(db, status, thread_id="doer", node_id=None)
+    assert status["standards_error"] == STANDARDS_ERROR
+    no_task: dict = {"section": "later", "rows": []}
+    attach_at_own_read(db, no_task, thread_id="doer", node_id=None)
+    assert no_task == {"section": "later", "rows": []}             # no step is known, so nothing is said
+
+
+def test_a_later_delivery_in_the_same_reply_clears_the_failure_notice(db, env, monkeypatch):
+    """The start's delivery fails once; the plan call's own attempt on the same reply then sends the text."""
+    from core.step_standards_reply import STANDARDS_ERROR
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr("plans.public.attributed_selection", lambda _db, _t: {"node_id": node})
+    real, calls = ss.resolve_files, []
+
+    def fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("forced")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ss, "resolve_files", fails_once)
+    reply: dict = {}
+    sa.run_with_standards(db, reply, thread_id="doer", node_id=node, draw=lambda extra: None)
+    assert reply == {"standards_error": STANDARDS_ERROR}
+    attach_at_call(db, reply, thread_id="doer", node_id=node)
+    assert "standards_error" not in reply and reply["standards"]["files"][0]["text"]
+    assert _receipts(db) == [("delivered", 0)]
