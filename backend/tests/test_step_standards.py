@@ -114,6 +114,15 @@ def test_unowned_file_is_not_attached_and_has_no_receipt(db, env, monkeypatch):
     assert _receipts(db) == []
 
 
+def test_unowned_file_leaves_due_reads_alone(db, env, monkeypatch):
+    _write(env)
+    monkeypatch.setattr(ss, "_owner_of", lambda _db, path: "someone-else")
+    node = _node_row(db)
+    facts: dict = {}
+    sa.deliver_alone(db, facts, thread_id="doer", node_id=node, only_due=True)
+    assert facts == {} and _receipts(db) == []       # the owner check still runs, and still owes nothing
+
+
 def test_unreadable_file_is_reported_and_receipted_named(db, env):
     _write(env).write_bytes(b"\xff\xfe\x00bad")
     node = _node_row(db)
@@ -124,6 +133,11 @@ def test_unreadable_file_is_reported_and_receipted_named(db, env):
     again: dict = {}
     sa.deliver_alone(db, again, thread_id="doer", node_id=node)
     assert again == {} and len(_receipts(db)) == 1   # the receipted error is not repeated on later reads
+    _write(env)                                      # a later revision becomes readable again
+    fixed: dict = {}
+    sa.deliver_alone(db, fixed, thread_id="doer", node_id=node, only_due=True)
+    assert fixed["standards"]["files"][0]["text"] == "Be careful.\n"   # the cheap answer still owes it
+    assert _receipts(db) == [("named", 1), ("delivered", 0)]
 
 
 def test_oversized_file_is_named_not_cut(db, env):

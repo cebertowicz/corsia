@@ -11,7 +11,7 @@ from typing import Callable
 from loguru import logger
 
 from core.step_standards import (
-    RECEIPT_ERROR, StepStandards, _recorded, listing, resolve_files,
+    RECEIPT_ERROR, StepStandards, _recorded, listing, may_owe, resolve_files,
 )
 
 
@@ -34,8 +34,14 @@ def attach_listing(db: sqlite3.Connection, facts: dict, *, node_id: str) -> None
 def deliver_alone(
     db: sqlite3.Connection, facts: dict, *, thread_id: str, node_id: str, only_due: bool = False,
 ) -> None:
-    """Deliver at a point that draws no trials: the doer's first read or plan call after a wake."""
+    """Deliver at a point that draws no trials: the doer's first read or plan call after a wake.
+
+    ``only_due`` first asks the cheap question — receipts and each candidate's revision — so a step
+    that owes nothing never pays the owner scan, the reads or the reply sizing.
+    """
     try:
+        if only_due and not may_owe(db, node_id):
+            return
         delivery = StepStandards(db, facts, thread_id=thread_id, node_id=node_id)
         if delivery.prepare():
             delivery.finish(only_due=only_due)

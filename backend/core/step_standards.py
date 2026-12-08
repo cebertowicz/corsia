@@ -136,6 +136,25 @@ def _scope_lead(db: sqlite3.Connection, scope: str, scope_id: str, owner: str) -
     return owner if scope == "agent" else get_scope_coordinator(scope_id, db=db)
 
 
+def _workflow_ref(db: sqlite3.Connection, node_id: str) -> str | None:
+    """The step's workflow ref, or None for an unknown node, a plain task, or a ref outside the name pattern."""
+    node = db.execute("SELECT workflow_ref FROM plan_nodes WHERE id=?", (node_id,)).fetchone()
+    ref = None if node is None else node["workflow_ref"]
+    return str(ref) if ref and _SKILL_DIR_RE.fullmatch(str(ref)) else None
+
+
+def _candidate_paths(db: sqlite3.Connection, owner: str, ref: str) -> list[tuple[str, str, Path]]:
+    """The scope files that exist for a step's ref, widest scope first, each path once. Nothing is read."""
+    found: list[tuple[str, str, Path]] = []
+    seen: set[Path] = set()
+    for scope, scope_id, root in _scope_roots(db, owner):
+        path = _guarded_file(root, ref)
+        if path is not None and path not in seen:
+            seen.add(path)
+            found.append((scope, scope_id, path))
+    return found
+
+
 def resolve_files(db: sqlite3.Connection, node_id: str, *, read: bool = True) -> list[StandardsFile]:
     """The standards files for a step, widest scope first; empty for a task that is no workflow step.
 
@@ -144,23 +163,16 @@ def resolve_files(db: sqlite3.Connection, node_id: str, *, read: bool = True) ->
     """
     from plans import public
 
-    node = db.execute("SELECT workflow_ref FROM plan_nodes WHERE id=?", (node_id,)).fetchone()
-    ref = None if node is None else node["workflow_ref"]
-    if not ref or not _SKILL_DIR_RE.fullmatch(str(ref)):
+    ref = _workflow_ref(db, node_id)
+    if ref is None:
         return []
     owner = public.node_owner_thread(node_id, db=db)
     if owner is None:
         return []
-    found: list[tuple[str, str, Path]] = []
-    seen: set[Path] = set()
-    for scope, scope_id, root in _scope_roots(db, owner):
-        path = _guarded_file(root, str(ref))
-        if path is not None and path not in seen:
-            seen.add(path)
-            found.append((scope, scope_id, path))
+    found = _candidate_paths(db, owner, ref)
     if not found:
         return []
-    expected_owner = _workflow_owner(db, owner, str(ref))
+    expected_owner = _workflow_owner(db, owner, ref)
     files: list[StandardsFile] = []
     for scope, scope_id, path in found:
         expected = expected_owner or _scope_lead(db, scope, scope_id, owner)
@@ -202,6 +214,41 @@ def _recorded(db: sqlite3.Connection, node_id: str) -> tuple[set[_Key], dict[str
         if row["kind"] == "delivered" and row["sha256"]:
             delivered[row["path"]] = row["sha256"]
     return keys, delivered
+
+
+def may_owe(db: sqlite3.Connection, node_id: str) -> bool:
+    """Whether the step can still owe the doer text or news, answered before the full resolution.
+
+    The request path asks this cheap question first, from receipts and each candidate file's current
+    revision only: no owner scan, no workflow-owner or registry lookups, no reply sizing. It answers
+    False only where the full delivery would attach nothing, because every candidate's text is
+    already delivered or news of its exact revision is receipted. Anything it cannot prove owes —
+    including a file the owner check alone would refuse — still pays the full resolution.
+    """
+    from plans import public
+
+    ref = _workflow_ref(db, node_id)
+    if ref is None:
+        return False
+    owner = public.node_owner_thread(node_id, db=db)
+    if owner is None:
+        return False
+    keys, delivered = _recorded(db, node_id)
+    for _scope, _scope_id, path in _candidate_paths(db, owner, ref):
+        name = str(path)
+        if name in delivered:
+            continue
+        try:
+            data = path.read_bytes()
+            data.decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            sha = None  # unreadable: its error news carries no sha, exactly as _read receipts it
+        else:
+            sha = hashlib.sha256(data).hexdigest()
+        if (name, sha, "named") in keys:
+            continue  # news of this exact revision was sent and receipted
+        return True
+    return False
 
 
 def _entry(file: StandardsFile, **more: str) -> dict[str, str]:
