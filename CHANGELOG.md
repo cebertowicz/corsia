@@ -12,6 +12,17 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 
 Released 2026-12-08.
 
+### Highlights
+
+- After updating, sign each Claude Code and Codex account in again in CORSIA; chats on that account wait until you do.
+- Activity is your to-do list: everything waiting on you in one ranked list, each item opening beside it.
+- Plans run in the order you set: drag to reorder, and the agent is told.
+- Saved logins agents can use: Keys is now Credentials. Save a login once, set its Access, and agents fill it in on the shared browser.
+- Email drafts open as emails, with Send now and Don't send.
+- Comments stay on their text when it's edited, and text files keep a history you can restore.
+- Accounts that are failing never show as ready, and work is spread across your Claude Code and Codex accounts.
+- A safer shared browser and a shorter first run.
+
 ### Upgrading
 
 - After this update, every chat that runs on your existing Claude Code or Codex account waits until you sign that account in again in CORSIA, automations and reviewers included; if many agents share that account, they all wait until then. Each Claude Code and Codex account now has its own CORSIA sign-in, so signing in or out of `claude` or `codex` in a terminal no longer changes the account CORSIA uses.
