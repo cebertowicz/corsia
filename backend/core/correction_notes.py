@@ -64,7 +64,7 @@ TRIAGE_STEPS = (
 def _note(where: str, words: str, arrived_as: str) -> str:
     return (
         f'Correction recorded on your {where}: "{_quote(words)}"\n{TRIAGE_STEPS} '
-        f"If you already triaged it when the {arrived_as} arrived, do nothing more."
+        f"If you already triaged and fixed it when the {arrived_as} arrived, do nothing more."
     )
 
 

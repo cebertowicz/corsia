@@ -151,7 +151,7 @@ def test_the_note_text_quotes_the_person_and_names_when_they_sent_it(monkeypatch
         "set the tier, and for a Miss or Serious answer why it was missed, then watch or act. "
         "Record the triage with `continuity_edit` operation `triage`, and how it ended with operation `outcome`. "
         "The triage is working state, not part of your reply. "
-        "If you already triaged it when the message arrived, do nothing more."
+        "If you already triaged and fixed it when the message arrived, do nothing more."
     )
 
 

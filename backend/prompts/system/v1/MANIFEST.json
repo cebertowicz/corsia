@@ -388,10 +388,10 @@
       "sha256": "555c420af73ca25223f147bcd40a2e471fc96fa97216c04861881bea2bc2377e"
     },
     {
-      "bytes": 8933,
+      "bytes": 8943,
       "kind": "skill",
       "path": "skills/memory-placement/SKILL.md",
-      "sha256": "273df9cbcb3185e0047d0ee010824db2c1f37a90bd636c82c7a98c010b5f8a5a"
+      "sha256": "c3d9af8f6b33d59c95a087e41b241ad924594fafd99d8eafd1a55182ee746423"
     },
     {
       "bytes": 5914,
