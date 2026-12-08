@@ -209,7 +209,23 @@ def _recorded(db: sqlite3.Connection, node_id: str) -> tuple[set[_Key], dict[str
     return keys, delivered
 
 
-def may_owe(db: sqlite3.Connection, node_id: str) -> bool:
+def candidate_files(db: sqlite3.Connection, node_id: str) -> list[tuple[str, str, Path]]:
+    """The standards files that exist for a step, widest scope first; empty for a task that is no workflow step.
+
+    Names them only: nothing is read, hashed or owner-checked.
+    """
+    from plans import public
+
+    ref = _workflow_ref(db, node_id)
+    if ref is None:
+        return []
+    owner = public.node_owner_thread(node_id, db=db)
+    return [] if owner is None else _candidate_paths(db, owner, ref)
+
+
+def may_owe(
+    db: sqlite3.Connection, node_id: str, found: list[tuple[str, str, Path]] | None = None,
+) -> bool:
     """Whether the step can still owe the doer text or news, answered before the full resolution.
 
     The request path asks this cheap question first, from receipts and each candidate file's current
@@ -217,17 +233,14 @@ def may_owe(db: sqlite3.Connection, node_id: str) -> bool:
     False only where the full delivery would attach nothing, because every candidate's text is
     already delivered or news of its exact revision is receipted. Anything it cannot prove owes —
     including a file the owner check alone would refuse — still pays the full resolution.
+    ``found`` is the step's ``candidate_files`` when the caller already holds them.
     """
-    from plans import public
-
-    ref = _workflow_ref(db, node_id)
-    if ref is None:
-        return False
-    owner = public.node_owner_thread(node_id, db=db)
-    if owner is None:
+    if found is None:
+        found = candidate_files(db, node_id)
+    if not found:
         return False
     keys, delivered = _recorded(db, node_id)
-    for _scope, _scope_id, path in _candidate_paths(db, owner, ref):
+    for _scope, _scope_id, path in found:
         name = str(path)
         if name in delivered:
             continue

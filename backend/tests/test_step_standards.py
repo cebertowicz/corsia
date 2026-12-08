@@ -265,10 +265,13 @@ def test_first_read_after_wake_delivers_then_lists(db, env, monkeypatch):
     _write(env)
     node = _node_row(db)
     monkeypatch.setattr("plans.public.attributed_selection", lambda _db, _t: {"node_id": node})
-    first: dict = {}
+    section: dict = {"section": "later", "rows": []}
+    attach_at_own_read(db, section, thread_id="doer", node_id=None)
+    assert "standards" not in section and _receipts(db) == []   # a page that shows no current task sends nothing
+    first: dict = {"current_task": {"id": node}}                # the status page names the step the doer runs
     attach_at_own_read(db, first, thread_id="doer", node_id=None)
     assert first["standards"]["files"][0]["text"]
-    status: dict = {}
+    status: dict = {"current_task": {"id": node}}
     attach_at_own_read(db, status, thread_id="doer", node_id=None)
     assert "standards" not in status          # status read carries nothing once sent
     step: dict = {}
