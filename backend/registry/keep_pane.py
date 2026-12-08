@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import logging
+from pathlib import Path
 
 from registry.keep_areas import WorkAreas
 from registry.keep_facts import cached_states
@@ -64,7 +65,7 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
     if rollout is None:
         raise RuntimeError('cleanup rollout date is missing')
     row_times = _row_times(resolved_paths)
-    newest_rows = {}
+    newest_rows: dict[Path, float] = {}
     for resolved, state in states.items():
         if state is not None and resolved in row_times:
             entry = state['entry']
