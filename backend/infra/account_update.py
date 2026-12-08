@@ -8,7 +8,6 @@ from infra import setup_marker, user_profile
 from infra.settings import save_usage_sharing
 from infra.accounts import (
     AccountError,
-    own_profile,
     issue_token,
     normalize_username,
     require_password,
@@ -52,7 +51,7 @@ def update_account(
                 save_usage_sharing(usage_sharing, db=conn)
             if staged:
                 staged.publish()
-                own_profile(conn)
+                user_profile.own_profile(conn)
                 # A profile the unfinished-setup marker lists must keep matching its digest, or a relaunch
                 # would leave the abandoned setup's name behind; a marker that cannot be updated undoes it.
                 setup_marker.update_created_file(user_profile.PROFILE_RELATIVE_PATH.as_posix(), staged.sha256)

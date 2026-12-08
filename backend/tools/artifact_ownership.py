@@ -121,8 +121,7 @@ class ArtifactRehomeTool(Tool):
                             "current_owner_thread_id": current_owner,
                             "requested_owner_thread_id": new_owner_thread_id,
                         }
-                    refusal = _instruction_refusal(routing, new_owner_thread_id, db)
-                    if refusal:
+                    if refusal := _instruction_refusal(routing, new_owner_thread_id, db):
                         return "person_error", refusal
                     result = _rehome_to_thread(
                         db, integration, type_, external_id, new_owner_thread_id,
