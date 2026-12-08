@@ -54,7 +54,7 @@ def local_clock(created_at: str) -> str:
 # The one wording of what a correction note asks.
 TRIAGE_STEPS = (
     "Proposed tier: none yet; you set it.\n"
-    "Fix the work first. Then triage it with skill `memory-placement` section 4: "
+    "Triage it before you fix the work, with skill `memory-placement` section 4: "
     "set the tier, and for a Miss or Serious answer why it was missed, then watch or act. "
     "Record the triage with `continuity_edit` operation `triage`, and how it ended with operation `outcome`. "
     "The triage is working state, not part of your reply."
@@ -64,7 +64,7 @@ TRIAGE_STEPS = (
 def _note(where: str, words: str, arrived_as: str) -> str:
     return (
         f'Correction recorded on your {where}: "{_quote(words)}"\n{TRIAGE_STEPS} '
-        f"If you already fixed and triaged it when the {arrived_as} arrived, do nothing more."
+        f"If you already triaged and fixed it when the {arrived_as} arrived, do nothing more."
     )
 
 
