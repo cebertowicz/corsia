@@ -8,6 +8,8 @@ import {
 	saveEvidenceScreenshot,
 	TEST_TOKEN,
 } from '../support/corsia';
+import { openComments } from '../support/commentDrawer';
+import { openFilesButton } from '../support/documentBar';
 
 const MISSING_TOAST = "Couldn't find the linked workspace document";
 const WEB_LINK = 'https://example.invalid/guide/start';
@@ -102,7 +104,7 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 				const press = (target: ReturnType<typeof link>) => (touch ? target.tap() : target.click());
 				const goToIndex = async () => {
 					if (touch) {
-						await page.getByRole('button', { name: /Files \(2\)/ }).click();
+						await openFilesButton(page, 2).click();
 						await page.getByRole('dialog', { name: 'Open side panel items' }).getByRole('button', { name: 'INDEX.md', exact: true }).click();
 					} else {
 						await page.getByRole('tab', { name: 'INDEX.md' }).click();
@@ -146,15 +148,17 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 				await expect.poll(() => page.evaluate(() => (window as unknown as { __opened: unknown[][] }).__opened.length)).toBe(1);
 				expect(await page.evaluate(() => (window as unknown as { __opened: unknown[][] }).__opened[0][0])).toBe(WEB_LINK);
 
-				// A target that is not there tells the person, and the canvas stays as it was.
+				// A target that is not there opens its own tab, which says so with nothing over it; closing it returns.
 				await press(link(page, 'a page that is gone'));
-				const toast = page.getByRole('status').filter({ hasText: MISSING_TOAST });
-				await expect(toast).toBeVisible();
-				await shoot('missing-toast');
+				const reason = page.getByText('nope.md is unavailable.');
+				await expect(reason).toBeInViewport();
+				await expect(page.getByText('There’s no file at this link.')).toBeInViewport();
+				await expect(page.getByRole('status').filter({ hasText: MISSING_TOAST })).toHaveCount(0);
+				await shoot('missing-tab');
+				await page.getByRole('button', { name: 'Close tab', exact: true }).click();
+				await expect(content).toContainText('Read the decisions first');
 				if (!touch) await expect(page.getByRole('tab')).toHaveCount(1);
-				else await expect(page.getByRole('button', { name: /Files \(1\)/ })).toBeVisible();
-				await toast.getByRole('button').click();
-				await expect(toast).toHaveCount(0);
+				else await expect(openFilesButton(page, 1)).toBeVisible();
 
 				// Follow the link at the bottom of a scrolled document into a second tab.
 				// The editor draws only the lines near the viewport, so scroll first and let the link render.
@@ -169,7 +173,7 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 					await expect(page.getByRole('tab', { name: 'DECISIONS.md' })).toHaveAttribute('aria-selected', 'true');
 					await expect(page.getByRole('tab')).toHaveCount(2);
 				} else {
-					await expect(page.getByRole('button', { name: /Files \(2\)/ })).toBeVisible();
+					await expect(openFilesButton(page, 2)).toBeVisible();
 					await expect(page.locator('.shell-header')).toContainText('DECISIONS.md');
 				}
 				await shoot('second-tab');
@@ -186,7 +190,7 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 				await press(link(page, 'the decisions').first());
 				await expect(page.getByText('The decisions record body.')).toBeVisible();
 				if (!touch) await expect(page.getByRole('tab')).toHaveCount(2);
-				else await expect(page.getByRole('button', { name: /Files \(2\)/ })).toBeVisible();
+				else await expect(openFilesButton(page, 2)).toBeVisible();
 
 				// No click wrote to the document.
 				expect(fs.readFileSync(indexPath, 'utf8')).toBe(INDEX);
@@ -231,11 +235,11 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 				await loginByUrl(page);
 				if (touch) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 				await page.getByText(title).first().click();
-				await page.getByRole('button', { name: /^1 open thread\b/ }).click();
+				await openComments(page, /^1 comment\b/);
 				const drawer = page.locator('[data-doc-comments-drawer]');
 				await drawer.getByRole('link', { name: 'Open sibling' }).click();
 				await expect(page.getByText('The decisions record body.')).toBeVisible();
-				if (touch) await expect(page.getByRole('button', { name: /Files \(2\)/ })).toBeVisible();
+				if (touch) await expect(openFilesButton(page, 2)).toBeVisible();
 				else await expect(page.getByRole('tab')).toHaveCount(2);
 				await expect(page.getByRole('status').filter({ hasText: MISSING_TOAST })).toHaveCount(0);
 			} finally {

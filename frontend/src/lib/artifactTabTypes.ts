@@ -33,6 +33,16 @@ export interface ArtifactTab {
 	status: ArtifactTabStatus;
 	/** Where the viewer should go once this tab's comments load; consumed once. */
 	landOn?: DocumentLanding;
+	/** With `landOn`: the one thread to land on, in place of the first unread; consumed with it. */
+	landOnCommentId?: string;
+	/** A pressed link still resolving to a file: the tab shows its loading state until then (`artifactLinkTabs`). */
+	link?: ArtifactLink;
+}
+
+/** A link as pressed, before it names a file: its target and the scope it was pressed in. */
+export interface ArtifactLink {
+	href: string;
+	projectId: string | null;
 }
 
 export interface ThreadArtifactWorkspace {
@@ -48,6 +58,8 @@ export interface OpenArtifactInput {
 	title: string;
 	/** Set by the waiting-reply handoff, never by an ordinary document opener. */
 	landOn?: DocumentLanding;
+	/** With `landOn`: the thread a reply was made on, when the opener knows which one. */
+	landOnCommentId?: string;
 }
 
 export interface OpenSubagentInput {

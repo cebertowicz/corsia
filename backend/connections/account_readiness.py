@@ -10,7 +10,6 @@ from typing import TypedDict
 class AccountReadiness(TypedDict):
     ready: bool
     cause: str | None
-    is_default: bool | None
 
 
 def _targets(ids, *, db):
@@ -48,29 +47,32 @@ def _accounts(choices, *, db):
         return {}
     marks = ','.join('?' for _ in ids)
     rows = db.execute(
-        f"SELECT a.id,a.state,a.revision,a.is_default,a.source_home,a.discovery_json,c.provider, "
-        f"CASE WHEN json_type(a.identity_json,'$.default_comparison.auth_state') IS NOT NULL "
-        f"THEN json_object('auth_state',json_extract(a.identity_json,'$.default_comparison.auth_state'),"
-        f"'login_seq',json_extract(a.identity_json,'$.default_comparison.login_seq')) END AS comparison_json "
+        f"SELECT a.id,a.state,a.revision,a.source_home,a.discovery_json,c.provider "
         f"FROM vendor_accounts a JOIN connections c ON c.id=a.connection_id WHERE a.id IN ({marks})", ids).fetchall()
-    return {r['id']: {**dict(r), 'identity': {'default_comparison': json.loads(r['comparison_json'])
-                    if r['comparison_json'] else None},
-                    'discovery': json.loads(r['discovery_json']) if r['discovery_json'] else None}
+    return {r['id']: {**dict(r), 'discovery': json.loads(r['discovery_json']) if r['discovery_json'] else None}
             for r in rows}
 
 
 def _batch(ids, *, db) -> dict[str, AccountReadiness]:
-    from connections.account_policy import NOT_CONFIGURED, account_reason, turn_account
+    from connections.account_policy import account_reason, scoped_turn_account
+    from connections.account_rollover import NOT_PERMITTED
     from connections.vendor_accounts import AccountError
 
     targets = _targets(ids, db=db)
     choices = {}
     for thread_id, target in targets.items():
         try:
-            choices[thread_id] = turn_account(
-                target['harness'], thread_id=thread_id,
-                model=str(target['model'] or '').strip(), db=db,
-            )
+            # No ``model`` here on purpose: passing it lets a limit- or denial-driven move answer for
+            # an account other than the one this thread's held head will claim, which then reads as
+            # readiness for a head launch admission refuses. Readiness does not weigh usage limits
+            # (rollover moves a limited claim elsewhere), so only a project denial follows the move
+            # here; every other reason is what this head waits on, and the held-input notice names
+            # its recovery from this read.
+            args = dict(thread_id=thread_id, project=target['project_id'], account_id=None, db=db)
+            choice = scoped_turn_account(target['harness'], model=None, advisory=True, **args)
+            if choice[1] == NOT_PERMITTED:
+                choice = scoped_turn_account(target['harness'], model=str(target['model'] or '').strip(), **args)
+            choices[thread_id] = choice
         except AccountError:
             # A deleted selected account is absent evidence, not a readiness result.
             # Preserve the existing unread projection rather than letting this
@@ -83,14 +85,11 @@ def _batch(ids, *, db) -> dict[str, AccountReadiness]:
         account = accounts.get(identity)
         if identity is not None and account is None:
             continue  # Missing evidence never becomes ready.
-        if choice_reason == NOT_CONFIGURED:
-            choice_reason = None
         project_id = target['project_id']
         cause = choice_reason or (account_reason(
             account, provider=target['harness'], project_ids=[project_id] if project_id is not None else [],
             execution=True, model=str(target['model'] or '').strip(), db=db) if account is not None else None)
-        result[thread] = {'ready': cause is None, 'cause': cause,
-                          'is_default': None if cause == 'account_project_denied' else bool(account['is_default']) if account else None}
+        result[thread] = {'ready': cause is None, 'cause': cause}
     return result
 
 

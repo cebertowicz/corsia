@@ -20,6 +20,8 @@ from tests.registry_helpers import make_session
 from tools.conductor_api_policy import off_limits, registered_routes, route_class
 from tools.corsia_api import ApiCallError, CorsiaApiTool, _scope, call_application
 
+pytestmark = pytest.mark.usefixtures('signed_in_defaults')
+
 
 def _actors():
     db = get_db()
@@ -56,7 +58,7 @@ async def test_real_handlers_without_a_credential(isolated_db):
 
 
 BLOCKLIST_ROWS = {
-    "B1": 1, "B2": 1, "B3": 1, "B4": 3, "B5": 2, "B6": 1, "B8": 4,
+    "B1": 1, "B2": 1, "B3": 1, "B4": 3, "B5": 3, "B6": 1, "B8": 4,
     "B9": 1, "B10": 1, "B11": 11, "B12": 1, "B15": 1, "B16": 1,
 }
 
@@ -147,6 +149,8 @@ async def test_previously_refused_settings_read_succeeds(isolated_db):
     ("PUT", "/api/keys/web-search/value"), ("POST", "/api/keys/x/clear"),
     ("POST", "/api/keys/x/remove"),
     ("POST", "/api/plans/decisions/d/answer"), ("POST", "/api/comments/c/decision"),
+    ("POST", "/api/artifacts/a/suggestions/accept-all"),
+    ("POST", "/api/artifacts/a/suggestions/history"),
     ("PUT", "/api/conductor"),
     ("DELETE", "/api/settings/providers/openai"), ("DELETE", "/api/settings/network-servers/s"),
     ("POST", "/api/vendor-accounts/a/signin"), ("POST", "/api/vendor-accounts/a/signout"),
@@ -177,7 +181,8 @@ def test_every_blocklist_row_has_a_refused_representative():
     for method, path in [s for s in samples.values()] + [
         ("PUT", "/api/keys/k/value"), ("DELETE", "/api/settings/providers/p"),
         ("DELETE", "/api/settings/network-servers/s"), ("POST", "/api/plans/decisions/d/answer"),
-        ("POST", "/api/comments/c/decision"), ("PUT", "/api/conductor"),
+        ("POST", "/api/comments/c/decision"), ("POST", "/api/artifacts/a/suggestions/accept-all"),
+        ("PUT", "/api/conductor"),
         ("POST", "/api/vendor-accounts/a/signin"), ("POST", "/api/vendor-accounts/a/signout"),
         ("DELETE", "/api/vendor-accounts/a/signin"), ("DELETE", "/api/vendor-accounts/a"),
         ("POST", "/api/tools/x"), ("POST", "/api/webhooks/x"),
@@ -242,6 +247,7 @@ async def test_person_session_routes_refuse_the_conductor(isolated_db):
                 assert json.loads(result)["status"] in {401, 403}, (method, route.path, result)
     # Handlers that call require_human_user in their body, behind an open path.
     for method, path, body in (("PATCH", "/api/settings", {"live_bulletins": {"enabled": True}}),
+                               ("PATCH", "/api/settings", {"usage_sharing": True}),
                                ("POST", "/api/system/restart", None)):
         result = json.loads(await tool.execute(method, path, body=body, _thread_id=conductor))
         assert result["status"] == 403, (method, path, result)

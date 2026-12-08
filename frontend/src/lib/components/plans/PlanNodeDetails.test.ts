@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'svelte';
 import { createClassComponent } from 'svelte/legacy';
 import type { OperatorNode } from '$lib/api/plans';
@@ -43,6 +43,7 @@ afterEach(() => {
 	component?.$destroy();
 	component = null;
 	host?.remove();
+	vi.useRealTimers();
 });
 
 const held = 'Stalled: its input is held for its account';
@@ -51,7 +52,7 @@ describe('selected child account details', () => {
 	it.each([
 		['signed out', `${held} Its account is not ready: it is signed out. Sign in to the permitted account through the account controls.`],
 		['unread', `${held} Its account readiness could not be read. Inspect the held work before taking action.`],
-		['claim pending', `${held} Its account is ready; the input is waiting for its claim to resume.`],
+		['claim pending', `${held} Its account is signed in; the input is waiting for its claim to resume.`],
 	])('renders the full %s advisory reason when the execution reason is absent', (_state, reason) => {
 		const status = render(selectedChild(reason));
 		expect(status.querySelector('.word')?.textContent).toBe('Waiting');
@@ -70,6 +71,25 @@ describe('selected child account details', () => {
 		expect(status.textContent).not.toContain(' · ');
 	});
 
+	it('updates displayed open durations from the shared clock without another read', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-01-01T00:00:10Z'));
+		const base = operatorNode({});
+		const cost = { ...base.node_cost.rolled,
+			execution: { ...base.node_cost.rolled.execution, settled_seconds: 2,
+				open_starts: ['2026-01-01T00:00:00Z'],
+				turns: { ...base.node_cost.rolled.execution.turns, running: 1 } },
+			waiting: { settled_seconds: 1, open_starts: ['2026-01-01T00:00:00Z'] },
+		};
+		render({ ...base, node_cost: { own: cost, rolled: cost } });
+		expect(host.textContent).toContain('12s');
+		expect(host.textContent).toContain('11s');
+		vi.advanceTimersByTime(15_000);
+		flushSync();
+		expect(host.textContent).toContain('27s');
+		expect(host.textContent).toContain('26s');
+	});
+
 	it('renders a person step’s instructions with code copy and the steps it releases', () => {
 		render(operatorNode({
 			assignee: 'user',
@@ -83,5 +103,31 @@ describe('selected child account details', () => {
 		expect(host.querySelector('.waiting-on')?.textContent).toBe(
 			'Waiting on this: Publish the release, Notify the team',
 		);
+	});
+});
+
+describe('a Later member’s reason', () => {
+	const LONG = 'Waiting on the design review of the mapping rules, the security sign-off for the new bucket, '
+		+ 'and the pilot customer’s confirmation that the legacy encoding can be dropped.';
+
+	it('reads whole below the status for a member with no date', () => {
+		render(operatorNode({ later: true, later_reason: LONG }));
+		expect(host.querySelector('.later-reason')?.textContent).toBe(`Later: ${LONG}`);
+	});
+
+	it('reads whole for a dated member as well, whose row subline carries only its date', () => {
+		const due = new Date(Date.now() + 48 * 3_600_000).toISOString();
+		render(operatorNode({ later: true, scheduled_until: due, later_reason: LONG }));
+		expect(host.querySelector('.later-reason')?.textContent).toBe(`Later: ${LONG}`);
+	});
+
+	it('is not raised for work that is not Later', () => {
+		render(operatorNode({ later: false, later_reason: LONG }));
+		expect(host.querySelector('.later-reason')).toBeNull();
+	});
+
+	it('is left out when the agent gave no reason', () => {
+		render(operatorNode({ later: true, later_reason: null }));
+		expect(host.querySelector('.later-reason')).toBeNull();
 	});
 });

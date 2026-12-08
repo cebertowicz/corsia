@@ -286,14 +286,14 @@ def test_a_baseline_settling_after_first_use_never_changes_the_frozen_plan() -> 
 
 
 def test_changed_again_is_never_stored_so_a_version_back_in_use_is_still_judged(monkeypatch) -> None:
-    monkeypatch.setattr(evaluator, "VERDICT_WRITES_ENABLED", True)
     db = sqlite3.connect(":memory:")
     db.executescript(OUTCOME_EVENTS_SCHEMA_SQL)
     during_v1 = [runs("v1", 1, started=40, ended=30), runs("v2", 1, count=4, started=20, ended=15),
                  runs("v1", 1, count=3, started=12, ended=10)]
     early = next(e for e in compute(Snapshot(NOW.isoformat(), (history(*during_v1),))) if e.plan.version == "v2")
     assert early.verdict.word == "changed_early" and evaluator.write_verdicts(db, [early]) == 0
-    back = history(*during_v1, runs("v2", 1, count=20, started=9, ended=5))
+    # Clearly worse once back, so look 1 settles it (a no-gain version would wait for look 3).
+    back = history(*during_v1, runs("v2", 2, count=20, started=9, ended=5))
     assert back.successor("v2") is None
     later = next(e for e in compute(Snapshot(NOW.isoformat(), (back,), {early.plan.subject: early.plan}))
                  if e.plan.version == "v2")
@@ -412,14 +412,32 @@ def test_rule_3_cost_worse_with_no_gain_reverts() -> None:
     assert (result.word, result.reason, result.inputs["cost_worse"]) == ("revert", "cost_worse_no_gain", [COST])
 
 
-@pytest.mark.parametrize(("cost", "expected", "cheaper"), [
-    (0.5, ("keep", "no_worse"), True),
-    (1.0, ("revert", "no_gain_not_cheaper"), False),
-])
-def test_rule_3_no_worse_keeps_only_when_cheaper(cost, expected, cheaper) -> None:
-    result = verdict(history(_priced("v1", 1, 1.0, started=40, ended=30), _priced("v2", 1, cost)))
-    assert (result.word, result.reason) == expected
-    assert (result.inputs.get("cheaper") is True) is cheaper
+def test_rule_3_no_worse_and_cheaper_keeps_at_look_1() -> None:
+    result = verdict(history(_priced("v1", 1, 1.0, started=40, ended=30), _priced("v2", 1, 0.5)))
+    assert (result.word, result.reason, result.look) == ("keep", "no_worse", 1)
+    assert result.inputs["cheaper"] is True
+
+
+def test_rule_3_no_gain_not_cheaper_waits_for_look_3_before_reverting() -> None:
+    old = _priced("v1", 1, 1.0, count=80, started=60, ended=30)
+    first = verdict(history(old, _priced("v2", 1, 1.0, count=20)))
+    assert (first.word, first.reason, first.look) == ("collecting", "wait_for_look_2", 1)
+    assert (first.inputs["n"], first.inputs["minimum"]) == (20, 40)
+    second = verdict(history(old, _priced("v2", 1, 1.0, count=40)))
+    assert (second.word, second.reason, second.look) == ("collecting", "wait_for_look_3", 2)
+    assert (second.inputs["n"], second.inputs["minimum"]) == (40, 80)
+    final = verdict(history(old, _priced("v2", 1, 1.0, count=80)))
+    assert (final.word, final.reason, final.look) == ("revert", "no_gain_not_cheaper", 3)
+    assert "cheaper" not in final.inputs
+
+
+def test_a_replaced_version_waiting_for_a_later_look_is_changed_again_not_collecting() -> None:
+    old = _priced("v1", 1, 1.0, count=80, started=60, ended=30)
+    for count, look in ((20, 1), (40, 2)):
+        source = history(old, _priced("v2", 1, 1.0, count=count), _priced("v3", 1, 1.0, count=3, started=8, ended=5))
+        result = verdict(source, replaced_by="v3")
+        assert (result.word, result.reason, result.look) == ("changed_early", f"replaced_before_look_{look + 1}", look)
+        assert {key: result.inputs[key] for key in ("k", "next")} == {"k": count, "next": "v3"}
 
 
 def test_a_failed_run_in_each_arm_prices_in_and_a_clearly_cheaper_no_worse_version_is_kept() -> None:
@@ -436,11 +454,13 @@ def test_a_failed_run_in_each_arm_prices_in_and_a_clearly_cheaper_no_worse_versi
 def test_rule_3_unclear_spend_with_no_quality_gain_reverts() -> None:
     from core.workflow_verdict_rules import _rule
 
-    result = _rule([
+    calls = [
         MeasureCall(CORRECTIONS, "quality", "no_worse", difference=0.0, interval=(-0.01, 0.01), margin=0.02),
         MeasureCall(COST, "spend", "unclear"),
-    ], 1)
+    ]
 
+    assert _rule(calls, 1) is None and _rule(calls, 2) is None
+    result = _rule(calls, 3)
     assert result is not None and (result.word, result.reason) == ("revert", "no_gain_not_cheaper")
 
 
@@ -535,7 +555,6 @@ def test_replaced_before_look_1_is_changed_again_with_its_run_count() -> None:
 # --- frozen record and no flip (VR-3) ------------------------------------------------------------------------
 
 def test_reached_verdict_does_not_flip_on_new_data(monkeypatch) -> None:
-    monkeypatch.setattr(evaluator, "VERDICT_WRITES_ENABLED", True)
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     db.executescript(OUTCOME_EVENTS_SCHEMA_SQL)
@@ -572,10 +591,9 @@ def _accepting(wakes: list):
     return wake
 
 
-def test_switched_on_reached_verdict_wakes_its_owner_once(monkeypatch) -> None:
+def test_a_reached_verdict_wakes_its_owner_once(monkeypatch) -> None:
     from events import delivery
 
-    monkeypatch.setattr(evaluator, "VERDICT_WRITES_ENABLED", True)
     wakes: list = []
     monkeypatch.setattr(delivery, "enqueue_event_wake", _accepting(wakes))
     db = _wake_db(("owner", "active", None))
@@ -614,7 +632,6 @@ def test_a_refused_wake_keeps_every_verdict_and_reaches_the_owner_once_fixed(mon
             raise SendRejected(409, "model's cap can't fit a checkpoint")
         accept(thread_id, *args, **kwargs)
 
-    monkeypatch.setattr(evaluator, "VERDICT_WRITES_ENABLED", True)
     monkeypatch.setattr(delivery, "enqueue_event_wake", refuse)
     db = _wake_db(("capped", "active", None), ("owner", "active", None), ("purged", "purged", None),
                   ("archived", "archived", "user"))
@@ -720,12 +737,3 @@ def test_calibration_script_simulates_versions_that_changed_nothing_without_a_da
     assert capsys.readouterr().out.startswith("null trials 2: false calls ")
     assert script.main(["--null-trials", "2", "--fixed-baseline"]) == 0
     assert script.null_trial((7, 80, False)) == script.null_trial((7, 80, False))  # seeded, so splittable
-
-
-def test_writes_stay_off_by_default() -> None:
-    db = sqlite3.connect(":memory:")
-    db.executescript(OUTCOME_EVENTS_SCHEMA_SQL)
-    source = history(runs("v1", 1, started=40, ended=30), runs("v2", 2))
-    evaluation = compute(Snapshot(NOW.isoformat(), (source,)))[-1]
-    assert evaluator.VERDICT_WRITES_ENABLED is False and evaluator.write_verdicts(db, [evaluation]) == 0
-    assert db.execute("SELECT COUNT(*) FROM outcome_events").fetchone()[0] == 0

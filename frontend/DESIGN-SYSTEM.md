@@ -16,12 +16,17 @@ support, and the live token split in `app-tokens.css` + `app.css`.
 ## TL;DR
 
 - **The chat view is the reference screen (§0).** Each role (row, label,
-  status, action, card, accent) has one treatment taken from it; match it, and
-  never use a treatment §0.2 lists as out.
+  status, action, card, accent) has one treatment taken from it. New and
+  converted screens match it and never use a treatment §0.2 lists as out. On
+  a screen not yet converted, no §0.2 treatment appears in the area a change
+  touches, controls the change keeps there included; the rest of that screen
+  keeps its own look until its pass. No addition anywhere may use §0.2
+  items 7 and 9 (§0).
 - **Use the live primitives** in `frontend/src/lib/components/ui/`: `Button`,
   `Field`, `IconButton`, `Message`, `Modal`, `Section`, `Toggle`.
-  Don't roll your own. (`StatePill` still exists, but status is a dot or
-  coloured text, never a pill: §0.2.)
+  Don't roll your own. (`StatePill` still exists; on new and converted
+  screens, and in any area a change touches, status is a dot or coloured
+  text, never a pill: §0.2.)
 - **All design values are tokens** in `frontend/src/app-tokens.css` (imported
   by `app.css`). Never hardcode colors, spacing, type, blurs, radii, motion,
   press behavior, elevations, or scrim alphas.
@@ -43,8 +48,21 @@ support, and the live token split in `app-tokens.css` + `app.css`.
 ## 0. The reference screen: the chat view
 
 **Status:** approved look, 2026-10-15. Every other screen is brought into line
-with it, one screen at a time. Where an older section below disagrees, it
+with it, one screen at a time. Until a screen is, anything added to it matches
+that screen's own current look, element by element, and moves to §0 only when
+the whole screen does, with one limit: no §0.2 treatment appears anywhere in
+the area a change touches, including controls the change keeps there
+(2026-11-15). That area is the bar, row group, panel or dialog holding what
+the change adds or alters. Outside it the screen keeps its look until its
+pass. No addition on any screen may use §0.2 items 7 and 9, outside a changed
+area included. Where the screen already uses both looks for the
+same role (an error as coloured text in one place and a banner in another),
+the addition uses §0's. Where an older section below disagrees, it
 carries a **Superseded by §0** note at that point, and this section wins.
+
+**Converted screens:** the chat view. A screen counts as converted only once
+it is on this list; the PR that adds a new screen, or brings a whole screen
+into line, adds it here. Every screen not listed is unconverted.
 
 **What this section is.** For each role on the screen, it gives the treatment the approved chat view
 actually draws, with its tokens and the component that draws it. It describes
@@ -76,7 +94,7 @@ first needs it, from what that screen gets approved with.
 | Frosted card (where you act) | `--glass-thin`, 1px `--border`, `--radius-xl`, shadow `--glass-rim, --shadow-chip`. The composer adds `--glass-blur`. | `InputBar.css` composer; `AttentionDock.svelte` `.dock-bar` |
 | Buttons | The `Button` and `IconButton` primitives. A text action wherever one will do. A solid accent `Button` only for a surface's one committing action (for example, Answer). Icon buttons are `sm` 24px or `md` 32px. | `ui/Button.svelte`, `ui/IconButton.svelte` |
 | Composer chips | No fill and no border. Padding 4px 6px, `--radius-sm`. The model label is the accent colour, never grey. Effort is a caption in the accent. Context is `--text-secondary`, then amber, then red. | `InputBar.css` chip rules |
-| Text field | One shape for every free-text control: 1px `--border`, `--radius-lg`, transparent fill, `--text-input` font, `--space-7` tall, 44px (`--touch-target`) on a touch screen (a textarea grows to about six lines, then scrolls; the radius stays `--radius-lg` at every height, a capsule only at one line). Focus: `--accent` border and a 3px `--accent-wash` ring. Error: `--red-text` border. Disabled: 50% opacity. On a pane the field takes the composer chip's glass fill (`chip`); inside a card or sheet it has none (`nested`). | `ui/text-field.css`; `ui/Field.svelte` `variant`; `DecisionChip.svelte` (`.text-field` class) |
+| Text field | One shape for every free-text control, select and code box: 1px `--border`, `--radius-sm` (the buttons' corners, so a field and its Cancel and Save match), transparent fill, `--text-input` font, `--space-7` tall, 44px (`--touch-target`) on a touch screen (a textarea grows to about six lines, then scrolls; the radius stays `--radius-sm` at every height). Never a capsule. An inline rename inside a list row is the one exception: `--radius-2xs`, by the concentricity rule (§2.3). Focus: `--accent` border and a 3px `--accent-wash` ring. Error: `--red-text` border. Disabled: 50% opacity. On a pane the field takes the composer chip's glass fill (`chip`); inside a card or sheet it has none (`nested`). | `ui/text-field.css`; `ui/Field.svelte` `variant`; `DecisionChip.svelte` (`.text-field` class) |
 | Row menu | Opens on right-click, long-press or Shift+F10 through the shared row menu. A row never draws a `⋯` button. | `ui/rowMenu.svelte.ts` `createRowMenu` (used by `ArtifactRow.svelte`, `plans/taskMenu.svelte.ts`); `Sidebar.svelte` |
 | Project mark | A `--project-mark-size` (9px) dot in the project's colour with the `--project-mark-ring` (8% `--text-primary`) ring, and no text. An avatar's ink comes from `inkOn`. | `Pane.svelte`; `SettingsRow.svelte`, `SettingsGroup.svelte`; `ui/Avatar.svelte` with `utils/contrast.ts` `inkOn` |
 | Artifact tab | A `--radius-pill` chip, `--text-footnote`, medium weight, `--text-tertiary`. Hover `--bg-hover`; active `--bg-active` with `--text-primary`. No border. | `ArtifactTabStrip.svelte` |
@@ -86,7 +104,17 @@ first needs it, from what that screen gets approved with.
 ### 0.2 Treatments that are out
 
 These are the old treatments the chat view removed. Review refuses them on
-any screen:
+new and converted screens, and on an unconverted screen anywhere in the area
+a change touches, controls the change keeps there included. Outside a changed
+area, an unconverted screen keeps them until its pass. No addition on any
+screen may use items 7 and 9.
+
+CI's design-token ratchet (`scripts/design_token_ratchet.py`) detects only
+part of this, and only stops a file's count from rising: borders of 2px or
+more and `box-shadow` values that aren't tokens (item 7), and buttons
+whose label is an ellipsis or whose `aria-label` or `title` says "more
+actions" or "more options" (item 9). Every other item, and any
+instance the scan can't see, is caught in review:
 
 1. A box around content (a border, tint or shadow) that isn't a pane, an input or a frosted card.
 2. A tinted alert banner.
@@ -218,8 +246,8 @@ project scope every role is derived from the project's colour
 | Token | Value | Use |
 |---|---|---|
 | `--radius` | `12px` | Modals, major containers, drawers |
-| `--radius-sm` | `8px` | Buttons, inputs (when not stripped), code-block wrappers, cards |
-| `--radius-xs` | `6px` | IconButton, StatePill, Message banner, Field input |
+| `--radius-sm` | `8px` | Buttons, every text field, select and code box (§0.1 Text field), code-block wrappers, cards |
+| `--radius-xs` | `6px` | IconButton, StatePill, Message banner |
 | `--radius-2xs` | `4px` | Micro chips, badges, kbd hints |
 | `--radius-lg` | `16px` | Large cards (pairs with `--lg-card-radius: 14px`) |
 | `--radius-xl` | `24px` | Floating input chip |
@@ -552,7 +580,8 @@ unchanged. Markdown content uses `--text-callout` and scales down inside
 
 **Superseded by §0:** a section label is sentence case, `--text-footnote`,
 `--fw-semibold`, `--text-tertiary` (§0.1). The uppercase caps below are the
-old treatment, kept until each screen's pass removes them; don't add new ones.
+old treatment, kept until each screen's pass removes them; don't use them on a
+new or converted screen.
 
 **Section caps** (PROJECTS, PINNED, CONVERSATIONS, etc. — used by
 `Section.svelte` and ad-hoc sidebar headers):
@@ -657,18 +686,19 @@ Two compensating patterns:
    it; in that standalone mode `100vh` is the full screen height while
    the layout viewport is shorter, so the shell sizes to `100dvh` under
    `@media (display-mode: standalone)` (`app.css`, `HomeShell.svelte`).
-2. **3-stop linear gradient on glass headers** (ChatHeader, AppShellBar
-   on mobile):
+2. **Even frosted bar on the phone header** (`Header.svelte`
+   `.shell-header::before` at `max-width: 768px`): `--glass-blur` with one
+   flat tint and no gradient or mask:
    ```css
-   background-image: linear-gradient(
-     180deg,
-     color-mix(in srgb, var(--bg-primary) 45%, transparent) 0%,
-     color-mix(in srgb, var(--bg-primary) 25%, transparent) 50%,
-     transparent 100%
-   );
+   background-image: none;
+   background-color: color-mix(in srgb, var(--header-top-base) 72%, transparent);
+   mask-image: none;
    ```
-   Replaces the inset rim on mobile (which read as a hairline seam between
-   iOS status bar and our chrome).
+   No mask: WebKit masks the blurred backdrop too, so a fading mask shows
+   the unblurred content through the lower header and ends in a hard line.
+   Under `prefers-reduced-transparency` the bar is solid
+   `--header-top-base`. Replaces the inset rim on mobile (which read as a
+   hairline seam between iOS status bar and our chrome).
 
 **Safe-area insets:** `--safe-bottom: env(safe-area-inset-bottom, 0px)`
 and `--safe-top: env(safe-area-inset-top, 0px)`. Use these for any
@@ -886,7 +916,7 @@ trailing col. Mobile (≤720px) collapses to single column.
 
 **Native control styling** (provided via `:global()` selectors): in the
 `default` variant, inputs/selects/textareas get `--bg-tertiary` bg,
-`--border` border, `--radius-xs` (6px), 32px height, 12.5px font. Focus ring
+`--border` border, `--radius-sm` (8px, the Text field corners of §0.1), 32px height, 12.5px font. Focus ring
 is 3px `--accent-wash` box-shadow.
 
 **Variants.** `chip` and `nested` draw the Text field role of §0.1 from
@@ -912,8 +942,8 @@ match the visual contract.
 ### 3.5 StatePill
 
 **Superseded by §0:** show a status as a dot or coloured text (§0.1 Status);
-a filled pill holding a status is out (§0.2 item 4). Don't add new StatePill
-uses; existing ones go in each screen's pass.
+a filled pill holding a status is out (§0.2 item 4). Don't add StatePill to a
+new or converted screen; existing ones go in each screen's pass.
 
 `ui/StatePill.svelte`. Small uppercase pill that visualizes a state.
 
@@ -954,7 +984,7 @@ interface Props {
 ```
 
 Title styling: 9.5px / 700 / 0.12em / uppercase / `--text-tertiary`.
-**Superseded by §0:** new and revised titles use the §0.1 Section label.
+**Superseded by §0:** titles on new and converted screens use the §0.1 Section label.
 Body uses `display: contents` (no wrapper div).
 
 Use this for a logical grouping inside a modal body or panel. **Not** for
@@ -964,7 +994,7 @@ different aesthetic; see §5.2.
 ### 3.7 Message
 
 **Superseded by §0:** a tinted banner is out (§0.2 items 1 and 2). New and
-revised screens state a result as coloured text in the §0.1 Status colours,
+converted screens state a result as coloured text in the §0.1 Status colours,
 with no fill or border. The banner below is the existing primitive, kept until
 each screen's pass replaces it.
 
@@ -1015,9 +1045,17 @@ pattern and record why the primitive was not part of that slice.
 
 ### 4.1 SegmentedControl
 
-For three-way choices that should read as one control, not three buttons.
-Used today inline in `InputBar.svelte` (effort levels: Auto / Off / Low /
-Med / High / Max).
+For a choice of two or three options that should read as one control, not
+separate buttons. Used today as the `.segmented` class in `app.css`
+(Settings › Theme, Sort models in `AddLocalModelSheet.svelte`).
+
+**When it fits, and what to use when it doesn't.** A segmented control
+takes 2 or 3 options, each label a word or a short number, and every label
+stays on one line at 393px. With four or more options, a set that can grow
+(an asked-for value added to the list), or any label that would wrap at
+393px, use a select inside `Field` (§3.4; the Text field role in §0.1): one
+line at every width, 44px on touch, the native picker on a phone, the
+current value shown. A wrapped label inside a segment is never the fix.
 
 ```ts
 interface Props<T extends string> {
@@ -1086,8 +1124,8 @@ border-bottom.
 
 ### 4.5 Badge
 
-**Superseded by §0** for counts and statuses (§0.2 item 4): never put either
-in a badge.
+**Superseded by §0** for counts and statuses (§0.2 item 4): on a new or
+converted screen, never put either in a badge.
 
 Smaller / less-formal than StatePill — a colored pill that semantically
 labels (e.g., "local", "tailscale", "active") rather than visualizing a
@@ -1127,6 +1165,8 @@ today — see §8.3).
 
 ## 5. Surface composition rules
 
+- What the person is looking at never moves, closes or swaps without their action. New data may fill an empty pane, change a count or add a quiet line, but the open item, the scroll position and the row in view stay where they are. One exception: a chat already scrolled to its newest message stays pinned to the bottom as messages arrive.
+
 ### 5.1 App shell — Tauri vibrancy contract
 
 The app's outer shell coordinates four moving parts:
@@ -1141,7 +1181,7 @@ The app's outer shell coordinates four moving parts:
 
 **On mobile / PWA:** body pins to `--bg-primary` (no vibrancy behind);
 sidebar still uses thick glass but blurs `--bg-secondary` rather than the
-desktop. Mobile glass headers add a 3-stop gradient (§2.13).
+desktop. The phone header is an even frosted bar with a flat tint (§2.13).
 
 **`AppShellBar`** is a slim chrome strip used on non-chat views (Settings,
 Project) — same drag region + traffic-light inset as ChatHeader, but
@@ -1167,7 +1207,7 @@ the `Section` primitive (different aesthetic — see §3.6 note).
 `ChatHeader` and `AppShellBar` use `--glass-thin` + `--glass-blur` +
 `--glass-rim`. Height = `var(--header-height)` (60 desktop / 64 mobile; 44 Tauri shell — set via `[data-shell="tauri"]`).
 
-**Mobile:** rim suppressed, replaced by 3-stop gradient (§2.13).
+**Mobile:** rim suppressed; the bar is an even frosted bar with a flat tint (§2.13).
 
 **Tauri shell:** `:global(html[data-shell="tauri"]) .header.shell-inset`
 adds `padding-left: 88px` when sidebar collapsed (clears traffic lights).
@@ -1259,8 +1299,8 @@ Use `--safe-bottom` and `--safe-top`. Examples:
 - ChatHeader `height: calc(var(--header-height) + env(safe-area-inset-top))`.
 - InputBar bottom padding includes `var(--safe-bottom)`.
 
-### 6.3 Mobile glass gradient
-Replaces inset rim on mobile glass headers. See §2.13 for the recipe.
+### 6.3 Mobile glass header
+An even frosted bar replaces the inset rim on the phone header. See §2.13 for the recipe.
 
 ### 6.4 Swipe gestures
 Sidebar session rows: rubber-band 0.35×, dominance 1.4×, haptic blip on

@@ -23,8 +23,9 @@ from typing import Any
 
 from infra.db_fts import _init_messages_fts
 from infra.input_admission import accept_thread_input
-from plans import service
+from plans import close_next_bounds, service
 from plans.boundary import PlanActor, mutate
+from prompts import plan_tools
 from tests.plan_ask_helpers import with_actionable_user_ask
 from tests.plan_execution_helpers import add_task
 
@@ -37,7 +38,13 @@ CLOSING_OPERATIONS = (
 NEXT_BLOCK_CAP = 2048
 #: Serialized-byte caps; a helper may count the JSON quotes or not, so the
 #: assertions allow the two quote bytes on top of each cap.
-TITLE_CAP, WAIT_CAP, REASON_CAP = 96, 72, 96
+TITLE_CAP, WAIT_CAP = close_next_bounds.TITLE_MAX_BYTES, close_next_bounds.WAIT_MAX_BYTES
+#: The longest refusal reason: a slot-held action naming a holder whose title
+#: is the largest the title cut leaves whole (``TITLE_MAX_BYTES``'s own case:
+#: at the input limit with one escaped ellipsis, as ``trim_title`` produces).
+REASON_CAP = close_next_bounds.json_bytes(
+    plan_tools.slot_held_reason("x" * (service.MAX_NODE_TITLE - 1) + "…", "pending"),
+) - 2
 QUOTES = 2
 #: The truncation marker appended after a cut label (title, wait, reason).
 MARKER = "\u2026"
@@ -120,7 +127,6 @@ def plan_update(db, plan_id, operation, params, *, actor=OWNER, mutation_id=None
         db.execute("UPDATE messages SET active_turn_id=? WHERE id=?", (turn_id, message_id))
         params = {
             **params, "intent": intent,
-            "intent_words": [{"quote": intent, "role": "authority"}],
         }
         actor = replace(actor, turn_id=turn_id)
     params = with_actionable_user_ask(db, plan_id, operation, params, actor)

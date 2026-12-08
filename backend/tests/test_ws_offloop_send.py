@@ -181,18 +181,23 @@ async def test_offloop_sends_from_one_thread_arrive_in_issue_order(
     ws_registry,
 ) -> None:
     """One worker's sends are ordered: ``call_soon_threadsafe`` is FIFO."""
-    socket = _FakeSocket()
+    frames = [{"type": "thread_changed", "seq": n} for n in range(8)]
+    all_delivered = asyncio.Event()
+
+    class _OrderedSocket(_FakeSocket):
+        async def send_json(self, message: dict) -> None:
+            await super().send_json(message)
+            if len(self.sent) == len(frames):
+                all_delivered.set()
+
+    socket = _OrderedSocket()
     ws_registry._ws_user_clients["user-1"] = [socket]
     app_loop.capture(asyncio.get_running_loop())
-    frames = [{"type": "thread_changed", "seq": n} for n in range(8)]
     try:
         await asyncio.to_thread(
             lambda: [ws_registry.broadcast_to_user("user-1", f) for f in frames]
         )
-        while len(socket.sent) < len(frames):
-            await _delivered(
-                socket, "only part of the worker thread's sends reached the loop"
-            )
+        await asyncio.wait_for(all_delivered.wait(), timeout=_DELIVERY_TIMEOUT)
     finally:
         app_loop.clear()
 

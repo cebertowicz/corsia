@@ -41,12 +41,12 @@ from ws.stop_control import (
     resolve_active_turn_id as _resolve_active_turn_id,
 )
 from ws.subagent_control import (
-    cc_attachment_block as _cc_attachment_block_impl,
     handle_subagent_stop as _handle_subagent_stop_impl,
 )
 
 from ws.subagent_ingress import dispatch_subagent_feed as _handle_subagent_feed
 from ws.document_control import FRAME_TYPES, schedule_frame, disconnect as disconnect_documents
+from ws import comment_turn
 
 _MISSING_TURN_ID = object()
 
@@ -63,6 +63,14 @@ async def _receive_frames(
             msg_type = data.get("type")
             if msg_type in FRAME_TYPES:
                 schedule_frame(ws, user, data)
+                continue
+            if msg_type == comment_turn.FRAME_TYPE:
+                schedule_frame(ws, user, data, comment_turn.handle_frame)
+                continue
+            if msg_type == "ping":
+                # A returning page asks whether its socket still carries frames:
+                # answer with the heartbeat's own frame, behind anything queued.
+                await state.send_to_client(ws, {"type": "ping"})
                 continue
             if msg_type == "stop":
                 expected_turn_id = (
@@ -136,7 +144,11 @@ async def websocket_endpoint(ws: WebSocket) -> None:
         processor_task.cancel()
         heartbeat_task.cancel()
         _cleanup_ws(user_id, ws)
-        await disconnect_documents(ws)
+        try:
+            await disconnect_documents(ws)
+        finally:
+            # After the socket's scheduled frames are joined, so none takes a turn back.
+            comment_turn.disconnect(ws)
 
 
 async def _authenticate(ws: WebSocket) -> dict | None:
@@ -309,7 +321,6 @@ async def _handle_cc_main_message(
         requested_model_id=requested_model_id,
         target=target,
         send_thread_input_fn=send_thread_input,
-        cc_attachment_block_fn=_cc_attachment_block,
     )
 
 
@@ -374,10 +385,6 @@ async def _owned_thread(user: dict, thread_id: str):
 async def _owns_thread(user: dict, thread_id: str) -> bool:
     """True if the user owns the session (incl. delegated child sessions)."""
     return await _owned_thread(user, thread_id) is not None
-
-
-def _cc_attachment_block(attachments: list, user_id: str) -> str:
-    return _cc_attachment_block_impl(attachments, user_id)
 
 
 async def _handle_subagent_stop(

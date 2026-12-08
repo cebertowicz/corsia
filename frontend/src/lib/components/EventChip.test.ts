@@ -158,6 +158,22 @@ describe('EventChip', () => {
 		expect(chip.querySelector('.ev-summary')?.textContent).toBe('Context saved');
 	});
 
+	it('shows an unpaired retry without a label', () => {
+		const summary = 'The agent tried once more.';
+		const chip = renderChip({
+			...RESTART_WAKE_MSG,
+			id: 'unanswered-wake-1',
+			content: '[EVENT: system.turn.unanswered_input]',
+			metadata: {
+				...RESTART_WAKE_MSG.metadata,
+				event_type: 'system.turn.unanswered_input',
+				summary,
+			},
+		});
+		expect(chip.querySelector('.ev-label')).toBeNull();
+		expect(chip.querySelector('.ev-summary')?.textContent).toBe(summary);
+	});
+
 	it('renders no link when url is null', () => {
 		const chip = renderChip(CHECK_CHIP_MSG);
 		expect(chip.tagName).toBe('DIV');
@@ -213,7 +229,7 @@ describe('EventChip', () => {
 		await vi.waitFor(() => {
 			expect(fetchMock).toHaveBeenCalledWith(
 				'/api/threads/thread-restart-wake/messages/restart-wake-1/cancel?token=ui-token',
-				{ method: 'POST' },
+				{ method: 'POST', headers: { Authorization: 'Bearer ui-token' } },
 			);
 		});
 		await vi.waitFor(() => {
@@ -262,7 +278,7 @@ describe('EventChip', () => {
 				expect.stringContaining(
 					'/api/threads/thread-restart-wake/messages/restart-wake-1/retry',
 				),
-				{ method: 'POST' },
+				{ method: 'POST', headers: { Authorization: 'Bearer ui-token' } },
 			);
 		});
 		// The response carries the projection, so the released row is adopted.

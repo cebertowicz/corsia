@@ -36,7 +36,7 @@ def _broker(monkeypatch, respond):
         calls.append(args)
         return respond(args)
 
-    monkeypatch.setattr(channel, "default_broker", lambda: GithubReadBroker(inner))
+    monkeypatch.setattr(channel, "default_broker", lambda: GithubReadBroker(inner, budget))
     return calls
 
 
@@ -130,13 +130,13 @@ async def test_nothing_a_script_sends_widens_the_bound_repository(monkeypatch):
     ({"repo": "o"}, None), ({"repo": ""}, None), ({"repo": 5}, None), ({"repo": ["o/r"]}, None),
     (None, None), ("o/r", None),
 ])
-@pytest.mark.parametrize("origin", ["connector", "platform"])
-def test_the_bound_repository_is_a_recorded_events_repo_fact(facts, repo, origin):
+@pytest.mark.parametrize("origin", ["connector", "platform", "emitter"])
+def test_the_bound_repository_is_a_stored_events_repo_fact(facts, repo, origin):
     assert channel.bound_repository({"type": "x.y", "origin": origin, "facts": facts}) == repo
 
 
-@pytest.mark.parametrize("origin", ["emitter", "agent", None, "Connector"])
-def test_an_event_a_script_or_agent_wrote_binds_no_repository(origin):
+@pytest.mark.parametrize("origin", ["agent", None, "Connector"])
+def test_an_event_an_agent_wrote_binds_no_repository(origin):
     event = {"type": "qa.forged", "facts": {"repo": "other/private"},
              **({"origin": origin} if origin is not None else {})}
     assert channel.bound_repository(event) is None
@@ -236,15 +236,19 @@ async def test_the_client_reports_why_the_channel_failed(tmp_path):
 
 @pytest.mark.asyncio
 async def test_run_stages_the_documented_command_and_removes_it(monkeypatch, tmp_path):
-    from automation import script_sandbox
+    from automation import script_clients, script_sandbox
 
     monkeypatch.setattr(script_sandbox, "corsia_temp_root_for_bind", lambda _: tmp_path)
+
+    monkeypatch.setattr(script_clients, "corsia_temp_root_for_bind", lambda _: tmp_path)
     _broker(monkeypatch, lambda args: subprocess.CompletedProcess(args, 0, "body", ""))
     script = tmp_path / "run.sh"
     script.write_text('corsia github read "repos/o/r/pulls/7?page=2"\n')
     staged = []
 
-    async def execute(_thread, _project, script, _run, _timeout, stdin, _trace, socket_path, client_dir):
+    async def execute(_thread, _project, script, _run, _timeout, stdin, _trace,
+                      _socket_dir, _tool_socket, _config_dir, client_dir, _view, *, github_read_socket):
+        socket_path = github_read_socket
         staged.append(client_dir)
         process = await asyncio.create_subprocess_exec(
             "bash", "-c", script_sandbox.script_command(script, stdin, client_dir=client_dir),
@@ -268,14 +272,14 @@ async def test_run_stages_the_documented_command_and_removes_it(monkeypatch, tmp
         assert (process.returncode, stdout, stderr) == (0, b"event emit example", b"")
 
     monkeypatch.setattr(script_sandbox, "_run_with_channel", execute)
-    await script_sandbox._run(THREAD, None, script, "run", 10, None, (), None, "o/r")
+    await script_sandbox._run(THREAD, None, script, "run", 10, None, (), None, "o/r", False)
     assert not staged[0].exists()
 
 
 @pytest.fixture
 def spawned(monkeypatch, tmp_path):
     """``run_script`` up to the spawn, recording each channel opened and each command and env spawned."""
-    from automation import script_sandbox
+    from automation import script_clients, script_sandbox
     from host_access.processes import ForegroundProcessResult
 
     record = {"channels": [], "commands": [], "envs": [], "spawn": None}
@@ -308,7 +312,8 @@ def spawned(monkeypatch, tmp_path):
     monkeypatch.setattr(script_sandbox, "execution_envelope_for_consumed_action", lambda *_a, **_k: None)
     monkeypatch.setattr(script_sandbox, "prepare_execution_envelope", prepare)
     monkeypatch.setattr(script_sandbox, "corsia_temp_root_for_bind", lambda _thread: tmp_path)
-    monkeypatch.setattr(script_sandbox, "github_channel", github_channel)
+    monkeypatch.setattr(script_clients, "corsia_temp_root_for_bind", lambda _thread: tmp_path)
+    monkeypatch.setattr(script_clients, "github_channel", github_channel)
     monkeypatch.setattr(script_sandbox.PROCESS_OWNER, "spawn", spawn)
     record["script"] = tmp_path / "s.sh"
     return record
@@ -337,16 +342,52 @@ def test_a_failure_after_the_channel_is_up_keeps_its_own_cause(spawned):
 
 
 def test_a_channel_that_cannot_open_says_why(spawned, monkeypatch):
-    from automation import script_sandbox
+    from automation import script_clients, script_sandbox
 
     @asynccontextmanager
     async def broken(*_args, **_kwargs):
         raise OSError("socket path too long")
         yield  # pragma: no cover
 
-    monkeypatch.setattr(script_sandbox, "github_channel", broken)
+    monkeypatch.setattr(script_clients, "github_channel", broken)
     with pytest.raises(script_sandbox.ScriptSandboxError,
                        match="script GitHub channel unavailable: OSError: socket path too long"):
         asyncio.run(script_sandbox.run_script(THREAD, None, spawned["script"], run_id="r",
                                               timeout_seconds=5, github_repo="o/r"))
     assert spawned["envs"] == []
+
+
+def _fake_gh(folder, says):
+    folder.mkdir(parents=True)
+    gh = folder / "gh"
+    gh.write_text(f"#!/bin/sh\necho {says} \"$@\"\n")
+    gh.chmod(0o755)
+    return gh
+
+
+def _run_client(path, **env):
+    env = {**os.environ, "PATH": path, **env}
+    env.pop("CORSIA_SCRIPT_GITHUB_SOCKET", None)
+    return subprocess.run([sys.executable, str(CLI), "github", "pr", "list"], env=env,
+                          capture_output=True, text=True, timeout=30)
+
+
+def test_the_client_runs_the_first_gh_it_can_open(tmp_path):
+    """A gh the run's sandbox won't open (macOS ~/.local/bin) is passed over for the next one."""
+    refused = tmp_path / "refused"
+    tool_bin = tmp_path / "tools"
+    _fake_gh(refused, "refused").chmod(0o111)  # executable by mode, but this process can't open it
+    _fake_gh(tool_bin, "tools")
+    done = _run_client(f"{refused}{os.pathsep}{tool_bin}{os.pathsep}/usr/bin:/bin")
+    assert done.stdout == "tools pr list\n"
+    missing = _run_client(str(refused))  # a host gh in /usr/bin (CI runners have one) would be found
+    assert (missing.returncode, missing.stdout) == (127, "")
+    assert "install gh in a system folder" in missing.stderr
+
+
+def test_a_gh_in_local_bin_that_opens_is_used(tmp_path):
+    """Where the sandbox lets a run read ~/.local/bin (Linux), a gh there still runs."""
+    local_bin = tmp_path / "home" / ".local" / "bin"
+    _fake_gh(local_bin, "local-bin")
+    done = _run_client(f"{local_bin}{os.pathsep}/usr/bin:/bin", HOME=str(tmp_path / "home"))
+    assert done.stdout == "local-bin pr list\n"

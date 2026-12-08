@@ -1,5 +1,8 @@
 import type { Thread } from '$lib/stores/threads';
 import type { View } from '$lib/homePaneConfig';
+import { TRANSCRIPT_MOVED } from '$lib/sheetClearance';
+import { coarsePointer } from '$lib/selectionButtonPlace';
+import { isEditableTarget } from '$lib/editableTarget';
 
 interface ChatViewportRef {
 	captureBottomOffset: () => void;
@@ -22,17 +25,6 @@ interface HomeLifecycleOptions {
 	chatPanel: () => ChatViewportRef | undefined;
 	on: (event: string, cb: (data: any) => void) => () => void;
 	connect: () => void;
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-	const element = target as HTMLElement | null;
-	if (!element) return false;
-	if (element.tagName === 'TEXTAREA') return true;
-	if (element.tagName === 'INPUT') {
-		const type = (element as HTMLInputElement).type;
-		return type !== 'file' && type !== 'submit' && type !== 'button';
-	}
-	return element.isContentEditable === true;
 }
 
 function registerConnectionRefresh(options: HomeLifecycleOptions): () => void {
@@ -93,18 +85,29 @@ export function registerHomeLifecycle(options: HomeLifecycleOptions) {
 	};
 
 	let blurTimer: ReturnType<typeof setTimeout> | undefined;
+	// Puts the transcript back against its bottom edge after the keyboard moved it. With a comment sheet open the sheet keeps the passage
+	// above itself and a restore would drop it back under the sheet, so the sheet is told to place it again instead. Only a comment sheet
+	// (`data-keeps-text`) does that; with another kind of drawer open or none the transcript goes back to its bottom edge.
+	const restoreTranscript = () => {
+		if (document.querySelector('[data-keeps-text]')) document.dispatchEvent(new Event(TRANSCRIPT_MOVED));
+		else options.chatPanel()?.restoreBottomOffset();
+	};
+	// The keyboard-toolbar adjustments only make sense where a soft keyboard can open: a touch-primary device.
 	const onFocusIn = (e: FocusEvent) => {
-		if (!isEditableTarget(e.target)) return;
+		if (!isEditableTarget(e.target) || !coarsePointer()) return;
 		if (blurTimer !== undefined) clearTimeout(blurTimer);
 		blurTimer = undefined;
 		document.documentElement.style.setProperty('--kb-toolbar-inset', '60px');
 		document.documentElement.style.setProperty('--floater-bottom-pad', '4px');
-		document.documentElement.style.setProperty('--messages-pad-top', 'calc(var(--safe-top) + 12px)');
+		// The transcript gives up its header clearance only for its own keyboard; an editor in a sheet over it
+		// (a chat comment) keeps the passage it is about below the header.
+		if ((e.target as HTMLElement).closest('[data-adaptive-drawer]')) document.documentElement.style.removeProperty('--messages-pad-top');
+		else document.documentElement.style.setProperty('--messages-pad-top', 'calc(var(--safe-top) + 12px)');
 		updateCanvasShift();
 		options.chatPanel()?.captureBottomOffset();
 		requestAnimationFrame(() => requestAnimationFrame(() => {
 			updateCanvasShift();
-			options.chatPanel()?.restoreBottomOffset();
+			restoreTranscript();
 		}));
 	};
 
@@ -115,12 +118,10 @@ export function registerHomeLifecycle(options: HomeLifecycleOptions) {
 		document.documentElement.style.removeProperty('--messages-pad-top');
 		document.documentElement.style.setProperty('--empty-parallax-offset', '0px');
 		options.chatPanel()?.captureBottomOffset();
-		requestAnimationFrame(() => requestAnimationFrame(() => {
-			options.chatPanel()?.restoreBottomOffset();
-		}));
+		requestAnimationFrame(() => requestAnimationFrame(restoreTranscript));
 	};
 	const onFocusOut = (e: FocusEvent) => {
-		if (!isEditableTarget(e.target)) return;
+		if (!isEditableTarget(e.target) || !coarsePointer()) return;
 		if (blurTimer !== undefined) clearTimeout(blurTimer);
 		// Keep the current gesture stable through its synthesized click.
 		blurTimer = setTimeout(clearKeyboardInset, 0);

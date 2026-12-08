@@ -8,21 +8,75 @@ from events.connectors.github_pr_quiet_watch import pr_quiet_watch_loop
 from events.connectors.mail_poller import mail_poll_loop
 from infra import state
 from infra.cpu_sampler import apply_cpu_profiler, stop_cpu_sampler
-from infra.otel_logs.lifecycle import start_corsia_logs, stop_corsia_logs
+from infra.otel_logs.lifecycle import stop_corsia_logs
 from jobs.nightly import nightly_job_loop
 from library.producer import library_refresh_loop
 from subagents.cc_idle_retirement import idle_retirement_loop
 from thread.idle_checkpoint import rearm_idle_checkpoints
 
 
-# sqlite3 releases the GIL for each fetched row, so contended fetches otherwise
-# wait a full Python thread-switch interval at every handoff.
-SQLITE_FETCH_SWITCH_INTERVAL_SECONDS = 0.0001
+# sqlite3 releases the GIL around every prepare and every fetched row, so a
+# database read on a busy server waits about one switch interval per handoff
+# for each thread competing for the GIL. At 0.1 ms, a Measurement read that
+# takes 1.3 s on a quiet server took 19 s with four busy Python threads; at
+# 0.02 ms it took 4-5 s, and four CPU-bound threads lost about 8% throughput.
+SQLITE_FETCH_SWITCH_INTERVAL_SECONDS = 0.00002
 
 
 def configure_sqlite_fetch_switch_interval() -> None:
     """Reduce GIL handoff latency before database workers begin running."""
     sys.setswitchinterval(SQLITE_FETCH_SWITCH_INTERVAL_SECONDS)
+
+
+def log_darwin_resource_policy(logger) -> None:
+    """Observe the process and startup thread without changing their policies."""
+    if sys.platform != "darwin":
+        return
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        get_io = libc.getiopolicy_np
+        get_io.argtypes = [ctypes.c_int, ctypes.c_int]
+        get_io.restype = ctypes.c_int
+        policies = []
+        for scope in (0, 1):  # disk; process and startup thread
+            value = get_io(0, scope)
+            if value < 0:
+                raise OSError(ctypes.get_errno(), f"getiopolicy_np scope {scope} failed")
+            policies.append(value)
+        process, thread = policies
+        role, count, default = ctypes.c_int(), ctypes.c_uint(1), ctypes.c_int(0)
+        get_task = libc.task_policy_get
+        get_task.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+                             ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_int)]
+        get_task.restype = ctypes.c_int
+        task = ctypes.c_uint.in_dll(libc, "mach_task_self_").value
+        result = get_task(task, 1, ctypes.byref(role), ctypes.byref(count), ctypes.byref(default))
+        if result != 0 or count.value != 1:
+            raise RuntimeError(f"task_policy_get failed: {result}, count={count.value}")
+        qos_fields = []
+        for flavor, label in ((8, "base"), (9, "override")):
+            values, qos_count, qos_default = (ctypes.c_int * 2)(), ctypes.c_uint(2), ctypes.c_int(0)
+            result = get_task(task, flavor, values, ctypes.byref(qos_count), ctypes.byref(qos_default))
+            if result != 0 or qos_count.value != 2:
+                raise RuntimeError(f"task_policy_get flavor {flavor} failed: {result}, count={qos_count.value}")
+            for index, (kind, prefix) in enumerate((("latency", 0xFF0000), ("throughput", 0xFE0000))):
+                raw = values[index] & 0xFFFFFFFF
+                names = {0: "UNSPECIFIED", **{prefix | (tier + 1): f"TIER_{tier}" for tier in range(6)}}
+                qos_fields.append(f"task_{label}_{kind}=0x{raw:x}({names.get(raw, 'UNKNOWN')})")
+            qos_fields.append(f"task_{label}_default={qos_default.value}")
+        io_names = {0: "DEFAULT", 1: "IMPORTANT", 2: "PASSIVE", 3: "THROTTLE", 4: "UTILITY", 5: "STANDARD"}
+        roles = {-1: "RENICED", 0: "UNSPECIFIED", 1: "FOREGROUND_APPLICATION", 2: "BACKGROUND_APPLICATION",
+                 3: "CONTROL_APPLICATION", 4: "GRAPHICS_SERVER", 5: "THROTTLE_APPLICATION",
+                 6: "NONUI_APPLICATION", 7: "DEFAULT_APPLICATION", 8: "DARWINBG_APPLICATION",
+                 9: "USER_INIT_APPLICATION"}
+        logger.info("startup resource policy: io_policy_process={}({}) io_policy_thread={}({}) "
+                    "task_role={}({}) task_role_default={} {}", process, io_names.get(process, "UNKNOWN"),
+                    thread, io_names.get(thread, "UNKNOWN"), role.value, roles.get(role.value, "UNKNOWN"),
+                    default.value, " ".join(qos_fields))
+    except Exception as exc:
+        logger.warning("startup resource policy unavailable: {}: {}", type(exc).__name__, exc)
 
 
 #: Every background loop this module starts, as (shutdown label, ``state``
@@ -36,6 +90,8 @@ RUNTIME_LOOP_TASKS: tuple[tuple[str, str], ...] = (
     ("presence sweep", "_presence_sweep_task"),
     ("cc idle retirement", "_cc_idle_retirement_task"),
     ("github notifications", "_github_notifications_task"),
+    ("github head checks re-arm", "_head_checks_rearm_task"),
+    ("github agents notifications", "_github_notifications_agents_task"),
     ("mail poller", "_mail_poller_task"),
     ("library refresh", "_library_refresh_task"),
     ("pr quiet watch", "_pr_quiet_watch_task"),
@@ -77,10 +133,10 @@ async def resume_local_setup() -> None:
 
 
 async def _startup_harness_discovery() -> list[dict]:
-    """Re-ask Claude/Codex for their catalogs and sign-in once at backend startup."""
-    from connections.startup import startup_harness_discovery
+    """Re-ask Claude/Codex for every signed-in account's catalog once at backend startup."""
+    from connections.startup import reask_harness_catalogs
 
-    return await startup_harness_discovery()
+    return await reask_harness_catalogs()
 
 
 async def _cleanup_terminal_lease_processes(lease: dict) -> None:
@@ -90,6 +146,7 @@ async def _cleanup_terminal_lease_processes(lease: dict) -> None:
     await PROCESS_OWNER.terminate_lease(
         str(lease["id"]),
         reason=f"lease_{lease['state']}",
+        shutdown=lease.get("terminal_reason") == "backend_shutdown",
     )
 
 
@@ -166,6 +223,45 @@ def _start_current_corrections_classifier() -> None:
         classifier_download.start(on_failure=report_classifier_download_failure)
 
 
+def _schedule_pinned_harness_install() -> None:
+    """Install CORSIA's Claude Code and Codex copies off the startup path; nothing waits on the download.
+
+    Disposable test runs fetch nothing.
+    """
+    import os
+
+    import infra.app_loop as app_loop
+    from connections.pinned_harness import install_used_harnesses
+
+    if os.environ.get("CORSIA_TEST_MODE") == "1":
+        return
+    app_loop.submit(install_used_harnesses())
+
+
+def _schedule_comment_search_fill() -> None:
+    """Index chat comments stored before their search index existed, off the startup path, in short batches."""
+    import infra.app_loop as app_loop
+    from infra.comment_search_fill import run_fill
+
+    app_loop.submit(run_fill())
+
+
+def _schedule_pane_census() -> None:
+    """TEMPORARY with ``registry/pane_census.py``: log the file-list row counts on the bulk read lane.
+
+    Scheduled after restart recovery and the workspace passes, so the counts see what those passes
+    left, and nothing on the startup path waits on the scan.
+    """
+    import infra.app_loop as app_loop
+    from infra.db_async import run_bulk
+    from registry.pane_census import log_census
+
+    async def census() -> None:
+        await run_bulk(log_census)
+
+    app_loop.submit(census())
+
+
 def _schedule_current_corrections_classifier() -> None:
     """Reconcile off the startup path: verifying the installed asset hashes its files, and nothing waits on the result."""
     import infra.app_loop as app_loop
@@ -176,11 +272,22 @@ def _schedule_current_corrections_classifier() -> None:
     app_loop.submit(reconcile())
 
 
+def _configure_helper_pool() -> None:
+    """Open the helper pool for this lifespan and choose, once, which callers may use it."""
+    from infra.agent_pool import activate as activate_agent_pool
+    from infra.agent_pool_route import configure as configure_agent_pool_route
+    from infra.search_pool_route import configure as configure_search_pool_route
+
+    activate_agent_pool()
+    configure_search_pool_route()
+    configure_agent_pool_route()
+
+
 async def _start_runtime_services() -> None:
-    # The database is initialized by now; diagnostics and capture start before
-    # the services below so their startup lines reach the conductor log store.
+    _configure_helper_pool()
+    # The database is initialized by now; capture already started in the
+    # lifespan, before the first database write.
     await asyncio.to_thread(_apply_saved_cpu_profiler)
-    await asyncio.to_thread(start_corsia_logs)
     await _start_github_ownership_refresh()
     try:
         from llm.network_discovery import health_sweep_loop
@@ -214,6 +321,9 @@ async def _start_runtime_services() -> None:
     set_corrections_waker(startup_scan)
     recover_interrupted_install()
     _schedule_current_corrections_classifier()
+    _schedule_pinned_harness_install()
+    _schedule_comment_search_fill()
+    _schedule_pane_census()
     startup_scan()
     from automation.plan_liveness import plan_liveness_sweep_loop
 
@@ -223,6 +333,10 @@ async def _start_runtime_services() -> None:
     state._presence_sweep_task = asyncio.create_task(presence_sweep_loop())
     state._cc_idle_retirement_task = asyncio.create_task(idle_retirement_loop())
     state._github_notifications_task = asyncio.create_task(notifications_poll_loop())
+    state._github_notifications_agents_task = asyncio.create_task(notifications_poll_loop(agents=True))
+    from events.connectors.github_head_checks import rearm_pending_heads
+
+    state._head_checks_rearm_task = asyncio.create_task(rearm_pending_heads())
     # TODO(99e36462316848ccb9dbe2e8299ed066): wire repo-activity polling after lifecycle approval.
     state._mail_poller_task = asyncio.create_task(mail_poll_loop())
     state._library_refresh_task = asyncio.create_task(library_refresh_loop())

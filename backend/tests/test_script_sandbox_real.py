@@ -52,7 +52,7 @@ def sandbox(isolated_db, monkeypatch, tmp_path, short_system_temp):
         if required:
             pytest.fail("CORSIA_REQUIRE_SAFEHOUSE=1 but Safehouse is unavailable")
         pytest.skip("Agent Safehouse is unavailable")
-    from automation import script_sandbox
+    from automation import script_clients, script_sandbox
     from host_access.processes import ProcessOwner
     from infra.database import get_db
 
@@ -129,13 +129,86 @@ async def test_real_script_reads_a_rule_runs_event_on_stdin_and_the_input_is_rem
 
 
 @pytest.mark.asyncio
-async def test_real_script_receives_no_agent_account_environment(sandbox) -> None:
+async def test_real_script_with_no_agents_account_runs_in_the_locked_state(sandbox) -> None:
+    from connections.github_agent_home import GIT_CONFIG_SLOTS, LOCKED_HOME
+
     path = _script(
         sandbox,
-        "no-credentials.sh",
-        'test -z "$GH_CONFIG_DIR" && test -z "$GIT_CONFIG_COUNT"\n',
+        "locked.sh",
+        f'test "$GH_CONFIG_DIR" = {shlex.quote(LOCKED_HOME)} && test "$GIT_CONFIG_COUNT" = {GIT_CONFIG_SLOTS}\n',
     )
     run = await _run(path)
+    assert run.returncode == 0, run.stderr
+    assert run.github_locked.startswith("scripts get no GitHub login: this script isn't approved to use GitHub")
+
+
+def _account(monkeypatch, state: str, home: Path | None = None) -> None:
+    """Serve one fake agents' account view: absent, the person's own login, or verified."""
+    from connections import github_agent
+    from connections.github_agent import AgentAccountView
+
+    views = {
+        "absent": AgentAccountView("not_installed", absent=True),
+        "person": AgentAccountView("wrong_account", "person_account", account_id="a",
+                                   home=str(home) if home else None, binary="gh"),
+        "ready": AgentAccountView("ready", account_id="a", home=str(home) if home else None, binary="gh",
+                                  login="agents-bot", user_id=1),
+    }
+    monkeypatch.setattr(github_agent, "view", lambda db=None: views[state])
+    monkeypatch.setattr(github_agent, "verify_now", lambda db=None: views[state])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["absent", "person"])
+async def test_locked_script_gh_api_fails_even_with_a_token_in_the_owners_env(sandbox, monkeypatch, state):
+    _account(monkeypatch, state, Path(os.environ["HOME"]) / "agent-gh")
+    for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
+        monkeypatch.setenv(name, "synthetic-canary")
+    path = _script(sandbox, "gh-api.sh",
+                   "command -v gh >/dev/null || exit 99\n"
+                   "GH_PROMPT_DISABLED=1 gh api user && exit 1\nexit 0\n")
+    run = await _run(path, timeout=60)
+    assert run.returncode != 99, "gh is not installed where the script runs, so this proves nothing"
+    assert run.returncode == 0, run.stderr
+    assert run.github_locked is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["absent", "person"])
+async def test_locked_script_git_gets_no_credential_and_no_ssh_route(sandbox, monkeypatch, state):
+    """The person's global helper is cleared, and an SSH agent holding a key can't push to GitHub."""
+    home = Path(os.environ["HOME"])
+    _account(monkeypatch, state, home / "agent-gh")
+    (home / ".gitconfig").write_text(
+        '[credential]\n\thelper = "!f() { echo username=person; echo password=synthetic-canary; }; f"\n')
+    agent_dir = home / ".ssh" / "agent"
+    agent_dir.mkdir(parents=True)
+    key = home / "throwaway-key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    socket_path = agent_dir / "s.corsia-test"
+    started = subprocess.run(["ssh-agent", "-a", str(socket_path)], check=True, capture_output=True, text=True)
+    agent_pid = next(part.split("=", 1)[1].rstrip(";") for part in started.stdout.split()
+                     if part.startswith("SSH_AGENT_PID="))
+    try:
+        subprocess.run(["ssh-add", "-q", str(key)], check=True, env={**os.environ, "SSH_AUTH_SOCK": str(socket_path)})
+        monkeypatch.setenv("SSH_AUTH_SOCK", str(socket_path))
+        repo = sandbox / "repo"
+        probe = (
+            # Control: the person's global helper is visible, so clearing it below is what stops it.
+            "git config --global --get-all credential.helper | grep -q synthetic-canary || exit 7\n"
+            'printf "protocol=https\\nhost=github.com\\n\\n" | GIT_TERMINAL_PROMPT=0 git credential fill '
+            "2>/dev/null | grep -q synthetic-canary && exit 1\n"
+            'test "$(git ls-remote --get-url git@github.com:o/r.git)" = https://github.com/o/r.git || exit 2\n'
+            'test "$(git ls-remote --get-url ssh://git@github.com/o/r.git)" = https://github.com/o/r.git || exit 3\n'
+            f"git init -q {shlex.quote(str(repo))} && cd {shlex.quote(str(repo))} || exit 4\n"
+            "GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t "
+            "GIT_COMMITTER_EMAIL=t@example.invalid git commit -q --allow-empty -m t || exit 5\n"
+            "GIT_TERMINAL_PROMPT=0 git push -q git@github.com:corsia-invalid/none.git HEAD:refs/heads/never && exit 6\n"
+            "exit 0\n"
+        )
+        run = await _run(_script(sandbox, "git-locked.sh", probe), timeout=60)
+    finally:
+        subprocess.run(["kill", agent_pid], check=False)
     assert run.returncode == 0, run.stderr
 
 
@@ -203,12 +276,10 @@ async def test_script_cli_reads_broker(sandbox, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("github_repo", [None, "o/r"])
-@pytest.mark.parametrize("account_present", [False, True])
-async def test_script_cannot_read_person_gh_or_token_variables(sandbox, monkeypatch, account_present,
-                                                               github_repo):
-    from connections import github_agent
-    from connections.github_agent import AgentAccountView
+@pytest.mark.parametrize("mode", [None, "o/r", "authenticated"])
+@pytest.mark.parametrize("state", ["absent", "person", "ready"])
+async def test_script_cannot_read_person_gh_or_token_variables(sandbox, monkeypatch, state, mode):
+    """Neither the person's nor the agents' gh home is exposed to scripts, authenticated ones included."""
     from tools import sandbox_config
 
     home = Path(os.environ["HOME"])
@@ -217,20 +288,27 @@ async def test_script_cannot_read_person_gh_or_token_variables(sandbox, monkeypa
     gh = home / ".config" / "gh"
     gh.mkdir(parents=True)
     (gh / "hosts.yml").write_text("synthetic-canary")
-    for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
+    for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GIT_ASKPASS"):
         monkeypatch.setenv(name, "synthetic-canary")
     agent_home = home / "agent-gh"
     agent_home.mkdir()
-    monkeypatch.setattr(github_agent, "view", lambda: AgentAccountView(
-        "ready" if account_present else "not_installed", absent=not account_present,
-        home=str(agent_home) if account_present else None))
+    (agent_home / "hosts.yml").write_text("synthetic-agent")
+    _account(monkeypatch, state, agent_home)
+    agent_hosts = shlex.quote(str(agent_home / "hosts.yml"))
+    # The home sits inside a granted folder, so only the run's own deny can hide it.
+    agent_probe = {
+        "ready": f'if cat {agent_hosts} >/dev/null 2>&1; then exit 5; fi\n',
+        "person": f'if cat {agent_hosts} >/dev/null 2>&1; then exit 6; fi\n',
+        "absent": "",  # no agents' account, so no home of its own to hide
+    }[state]
     probe = (f'cat {shlex.quote(str(home / "readable-control"))} >/dev/null || exit 3\n'
-             'for name in GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; do '
+             'for name in GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GIT_ASKPASS; do '
              'test -z "${!name}" || exit 1; done\n'
-             f'if cat {shlex.quote(str(gh / "hosts.yml"))} >/dev/null 2>&1; then exit 2; fi\n')
+             f'if cat {shlex.quote(str(gh / "hosts.yml"))} >/dev/null 2>&1; then exit 2; fi\n' + agent_probe)
     path = _script(sandbox, "canaries.sh", probe)
+    authenticated = mode == "authenticated"
     run = await run_script(THREAD_ID, None, path, run_id="canaries", timeout_seconds=20,
-                           github_repo=github_repo)
+                           github_repo=None if authenticated else mode, authenticated=authenticated)
     assert run.returncode == 0, run.stderr
 
 
@@ -255,3 +333,125 @@ async def test_other_thread_cannot_connect_to_channel(sandbox):
         path = _script(sandbox, "other.py", probe)
         run = await run_script(other, None, path, run_id="other-run", timeout_seconds=20)
         assert run.returncode == 0, run.stderr
+
+
+@pytest.mark.asyncio
+async def test_authenticated_script_gh_uses_private_forwarder(sandbox, monkeypatch):
+    """Exercise the real script sandbox and gh client against a fake upstream."""
+    from contextlib import asynccontextmanager
+    import httpx
+    from automation import script_clients, script_sandbox
+    from connections import github_agent
+
+    _account(monkeypatch, "ready", Path(os.environ["HOME"]) / "agent-gh")
+    monkeypatch.setattr(github_agent, "script_forwarder_credential", lambda view: "synthetic-secret")
+    seen = []
+
+    async def upstream(request):
+        seen.append(request.headers.get("authorization"))
+        # A stream, as from the network: a content= body arrives pre-read and refuses aiter_raw.
+        return httpx.Response(200, headers={"content-type": "application/json"},
+                              stream=httpx.ByteStream(b'{"login":"fake"}'))
+
+    original = script_clients.github_proxy
+
+    @asynccontextmanager
+    async def proxy(path, credential, **kwargs):
+        async with original(path, credential, transport=httpx.MockTransport(upstream), **kwargs):
+            yield
+
+    monkeypatch.setattr(script_clients, "github_proxy", proxy)
+    path = _script(sandbox, "authenticated.sh", 'gh api user\n')
+    run = await run_script(THREAD_ID, None, path, run_id="auth-gh", timeout_seconds=30, authenticated=True)
+    assert run.returncode == 0, run.stderr
+    assert b'"login":"fake"' in run.stdout
+    assert seen == ["token synthetic-secret"]
+    assert b"synthetic-secret" not in run.stdout + run.stderr
+
+
+@pytest.mark.asyncio
+async def test_agent_shell_cannot_connect_to_authenticated_run_socket(sandbox, monkeypatch, tmp_path):
+    from automation import script_clients, script_sandbox
+    from connections.github_agent import AgentAccountView
+    from tools import shell_guard
+
+    async with script_clients._authenticated_client(THREAD_ID, AgentAccountView("needs_auth")) as (_, socket_path, _, _, _):
+        code = ("import socket; s=socket.socket(socket.AF_UNIX); "
+                f"s.connect({str(socket_path)!r}); print('connected')")
+        command = f"python3 -c {shlex.quote(code)}"
+        profile = tmp_path / "shell.sb"
+        profile.write_text(shell_guard.execution_envelope_profile(
+            command, sandbox, profile, leased=False, thread_id=THREAD_ID,
+        ))
+        process = await asyncio.create_subprocess_exec(
+            *shell_guard.safehouse_argv(command, sandbox, profile, thread_id=THREAD_ID),
+            cwd=sandbox, env=shell_guard.safehouse_subprocess_env(THREAD_ID),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await process.communicate()
+        assert process.returncode not in (0, 126), stderr
+        assert b"connected" not in stdout
+        assert b"Operation not permitted" in stderr, stderr
+
+
+@pytest.mark.asyncio
+async def test_another_script_cannot_connect_to_authenticated_run_socket(sandbox, monkeypatch):
+    from automation import script_clients, script_sandbox
+    from connections.github_agent import AgentAccountView
+
+    async with script_clients._authenticated_client(THREAD_ID, AgentAccountView("needs_auth")) as (_, socket_path, _, _, _):
+        probe = ("import socket,sys\n"
+                 "s=socket.socket(socket.AF_UNIX)\n"
+                 f"try: s.connect({str(socket_path)!r})\n"
+                 "except OSError: sys.exit(0)\n"
+                 "sys.exit(1)\n")
+        path = _script(sandbox, "other-auth.py", probe)
+        run = await _run(path)
+        assert run.returncode == 0, run.stderr
+
+
+#: Compile helper.py as it is, then give it new source of the same size and the old stamp,
+#: so only a run that reads the cache sees the old text.
+_PLANT_STALE_CACHE = (
+    "import os, py_compile\n"
+    "py_compile.compile('helper.py', doraise=True,\n"
+    "                   invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)\n"
+    "stamp = os.stat('helper.py').st_mtime\n"
+    "with open('helper.py', 'w') as source:\n"
+    "    source.write(\"WHO = 'src'\\n\")\n"
+    "os.utime('helper.py', (stamp, stamp))\n"
+)
+#: The main process and two children whose cleared environment drops PYTHONPYCACHEPREFIX.
+_IMPORT_IN_EVERY_START = (
+    "import subprocess, sys\n"
+    "import helper\n"
+    "print('main', helper.WHO)\n"
+    "for argv, env in ((['env', '-i', sys.executable, 'child.py'], None),\n"
+    "                  ([sys.executable, 'child.py'], {})):\n"
+    "    child = subprocess.run(argv, env=env, capture_output=True, text=True)\n"
+    "    print(child.stdout.strip() or child.stderr.strip())\n"
+)
+
+
+@pytest.mark.asyncio
+async def test_authenticated_run_never_loads_bytecode_planted_in_its_folder(sandbox, monkeypatch):
+    """A cache stamped to match reviewed source runs in a plain run, never in an authenticated one."""
+    from connections import github_agent
+
+    _account(monkeypatch, "ready", Path(os.environ["HOME"]) / "agent-gh")
+    monkeypatch.setattr(github_agent, "script_forwarder_credential", lambda view: "synthetic-secret")
+    _script(sandbox, "helper.py", "WHO = 'pyc'\n")
+    _script(sandbox, "child.py", "import helper\nprint('child', helper.WHO)\n")
+    planted = await _run(_script(sandbox, "plant.py", _PLANT_STALE_CACHE))
+    assert planted.returncode == 0, planted.stderr
+    entry = _script(sandbox, "run.py", _IMPORT_IN_EVERY_START)
+
+    plain = await _run(entry)
+    assert plain.returncode == 0, plain.stderr
+    # Control: the cache is valid, so without the deny every start loads it.
+    assert plain.stdout.decode().splitlines() == ["main pyc", "child pyc", "child pyc"]
+
+    run = await run_script(THREAD_ID, None, entry, run_id="bytecode", timeout_seconds=30,
+                           authenticated=True)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.decode().splitlines() == ["main src", "child src", "child src"]

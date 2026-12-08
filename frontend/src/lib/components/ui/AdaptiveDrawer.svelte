@@ -10,15 +10,16 @@
 	import { prefersReducedMotion } from '$lib/stores/viewport';
 	import { sheetFly } from '$lib/sheetMotion';
 	import { createSheetDrag } from '$lib/sheetDrag.svelte';
+	import { liftSheetCap, sheetCapped } from '$lib/sheetClearance';
+	import { coverUnderNav } from '$lib/stores/phoneNav.svelte';
 
 	let {
 		ariaLabel,
 		heading = null,
 		headingMeta = null,
 		contextLabel = null,
-		leading,
-		doneLabel = 'Done',
-		onClose,
+		leading, actions,
+		doneLabel = 'Done', onClose,
 		children,
 		initialFocusSelector = '[data-drawer-autofocus]',
 		fill = false,
@@ -34,8 +35,11 @@
 		onClosed = () => {},
 		covered = false,
 		panel = $bindable(null),
+		keepsText = false,
 	}: {
 		ariaLabel: string;
+		/** A comment sheet that keeps the text it was opened from above itself; the keyboard handler leaves the page's own scroll to it. */
+		keepsText?: boolean;
 		/**
 		 * Optional chrome-level title. Omit it when the drawer's content already
 		 * carries its own titled header, so the two never say the same thing twice.
@@ -47,6 +51,8 @@
 		contextLabel?: string | null;
 		/** An action at the leading edge; with one, the title centres between it and Done. */
 		leading?: Snippet;
+		/** Word buttons at the leading edge, apart from Close. */
+		actions?: Snippet;
 		/** Visible text of the dismiss control; it is also its accessible name. */
 		doneLabel?: string;
 		onClose: () => void;
@@ -90,12 +96,14 @@
 		if (!within) { box = null; return; }
 		return trackColumnBox(within, (next) => { box = next; });
 	});
+	// A half sheet, or one held below its height to leave its text room above it, grows when pulled up: the one drag path for both.
 	const drag = createSheetDrag({
-		detent: () => detent,
-		height: () => panel?.clientHeight ?? 480,
-		onExpand: () => onDetent?.('full'),
+		expandable: () => detent === 'half' || sheetCapped(panel),
+		panel: () => panel,
+		onExpand: () => { if (detent === 'half') onDetent?.('full'); else if (panel) liftSheetCap(panel); },
 		onDismiss: () => onClose(),
 	});
+	const underNav = coverUnderNav(() => open, () => panel);
 
 	// Reduced motion crossfades over --dur-tight instead of sliding: the sheet is never cut in or out.
 	// The token is read once on mount, never inside the derivation.
@@ -119,6 +127,8 @@
 
 	$effect(() => {
 		if (!open || !panel) return;
+		// A caller that keeps the drawer mounted reopens it after a drag dismissal; it opens at rest, not where it was let go.
+		drag.reset();
 		const removeBackLayer = pushBackLayer(() => {
 			onClose();
 			return true;
@@ -136,9 +146,8 @@
 </script>
 
 <!--
-	The backdrop is portaled to `document.body` so no ancestor can clip it, lift
-	or sink it, or decide its stacking by a `:has()` rule. Mounted inside the chat
-	band it was painted only over the chat column in a WebKit webview, leaving the
+	The backdrop is portaled to `document.body` so no ancestor can clip it, lift or sink it, or decide its stacking by a
+	`:has()` rule. Mounted inside the chat band it was painted only over the chat column in a WebKit webview, leaving the
 	rail, the open document and the right pane uncovered.
 -->
 {#if open}
@@ -150,14 +159,15 @@
 	class:within={!!box}
 	class:half={detent === 'half'}
 	class:nonmodal={!modal || detent === 'half'}
-	class:covered
-	inert={covered}
+	class:covered={covered || underNav.covers}
+	inert={covered || underNav.covers}
 	style:--drawer-top="{box?.top ?? 0}px"
 	style:--drawer-right="{box?.right ?? 0}px"
 	style:--drawer-bottom="{box?.bottom ?? 0}px"
 	style:--drawer-left="{box?.left ?? 0}px"
 	style:--drawer-h="{box?.height ?? 0}px"
 	data-adaptive-drawer
+	data-keeps-text={keepsText || undefined}
 	onpointerdown={onBackdropDown}
 	onclick={onBackdrop}
 		in:fade|global={fadeParams}
@@ -172,26 +182,25 @@
 			class:opaque
 			class:half={detent === 'half'}
 			style:--drawer-drag-y="{drag.y}px"
+			style:--drawer-pull="{drag.pull}px"
 			role="dialog"
 			aria-modal={modal && detent !== 'half' ? 'true' : 'false'}
 			aria-label={ariaLabel}
 			tabindex="-1"
 			use:focusTrap={{ onEscape: onClose, autoFocus: false }}
 			use:settleHeight={{ enabled: open && !drag.dragging, reduced: $prefersReducedMotion }}
+			onpointerdown={drag.press}
+			onpointermove={drag.move}
+			onpointerup={drag.finish}
+			onpointercancel={drag.finish}
 		>
+			<!-- The grabber is a handle; a headless sheet's content may mark its own head row `data-drawer-handle` too. -->
 			<div class="drawer-chrome">
-				<div
-					class="drawer-drag-region"
-					aria-hidden="true"
-					onpointerdown={drag.start}
-					onpointermove={drag.move}
-					onpointerup={drag.finish}
-					onpointercancel={drag.finish}
-				>
+				<div class="drawer-drag-region" aria-hidden="true" data-drawer-handle>
 					<span class="drawer-grabber"></span>
 				</div>
-				{#if !headless}<div class="drawer-head" class:centered={!!leading}>
-					{#if leading}<span class="drawer-lead">{@render leading()}</span>{/if}
+				{#if !headless}<div class="drawer-head" class:centered={!!leading} class:has-actions={!!actions}>
+					{#if leading}<span class="drawer-lead">{@render leading()}</span>{/if}{#if actions}<span class="drawer-actions">{@render actions()}</span>{/if}
 					{#if heading}<h2>{heading}{#if headingMeta}{' '}<span class="drawer-head-meta">{headingMeta}</span>{/if}</h2>{:else if contextLabel}<span class="drawer-context" title={contextLabel}>{contextLabel}</span>{:else}<span class="drawer-head-spacer"></span>{/if}
 					<button class="drawer-done" type="button" onclick={onClose}>{doneLabel}</button>
 				</div>{/if}
@@ -221,7 +230,6 @@
 		transition: background-color var(--dur-standard) var(--ease-entrance);
 	}
 	.drawer-backdrop.within { inset: var(--drawer-top) var(--drawer-right) var(--drawer-bottom) var(--drawer-left); background: color-mix(in srgb, var(--glass-scrim) 88%, transparent); }
-	.drawer-backdrop.half { background-color: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
 	.drawer-backdrop.nonmodal { background: none; backdrop-filter: none; -webkit-backdrop-filter: none; pointer-events: none; }
 	.drawer-backdrop.nonmodal .drawer-motion { pointer-events: auto; }
 	.drawer-backdrop.covered { visibility: hidden; }
@@ -233,7 +241,7 @@
 		height: var(--doc-visual-viewport-height, 100dvh);
 	}
 	.follow-keyboard .drawer-panel {
-		max-height: min(82dvh, calc(var(--doc-visual-viewport-height, 100dvh) - max(16px, var(--safe-top))));
+		max-height: min(82dvh, calc(var(--doc-visual-viewport-height, 100dvh) - max(16px, var(--safe-top))), calc(var(--drawer-text-cap) + var(--drawer-pull)));
 	}
 	.drawer-motion {
 		width: 100%;
@@ -243,8 +251,12 @@
 	}
 	.drawer-panel {
 		--drawer-drag-y: 0px;
+		/* How far the grabber is pulled up while the sheet can grow: the sheet grows with it, up to its full height. */
+		--drawer-pull: 0px;
+		/* The room a phone sheet leaves for the text it was opened from; capSheetAboveText sets it inline on the panel. */
+		--drawer-text-cap: 100dvh;
 		width: 100%;
-		max-height: min(82dvh, calc(100dvh - max(16px, var(--safe-top))));
+		max-height: min(82dvh, calc(100dvh - max(16px, var(--safe-top))), calc(var(--drawer-text-cap) + var(--drawer-pull)));
 		display: flex;
 		flex-direction: column;
 		overflow: hidden;
@@ -261,12 +273,10 @@
 		-webkit-backdrop-filter: var(--glass-blur);
 		box-shadow: 0 -18px 64px rgba(0, 0, 0, 0.32), var(--glass-rim);
 	}
-	.drawer-panel.dragging {
-		transition: none;
-	}
+	.drawer-panel.dragging { transition: none; }
 	.drawer-panel.opaque { background: var(--bg-secondary); backdrop-filter: none; -webkit-backdrop-filter: none; }
-	.drawer-panel.half { max-height: min(46dvh, calc(100dvh - max(16px, var(--safe-top)))); }
-	.within .drawer-panel.half { max-height: calc(var(--drawer-h) * 0.46); }
+	.drawer-panel.half { max-height: min(calc(46dvh + var(--drawer-pull)), 82dvh, calc(100dvh - max(16px, var(--safe-top)))); }
+	.within .drawer-panel.half { max-height: min(calc(var(--drawer-h) * 0.46 + var(--drawer-pull) + var(--drawer-half-extra, 0px)), calc(var(--drawer-h) * 0.82)); }
 	.drawer-panel:focus {
 		outline: none;
 	}
@@ -288,8 +298,8 @@
 		place-items: start center;
 		padding-bottom: 8px;
 		cursor: grab;
-		touch-action: none;
 	}
+	.drawer-panel :global([data-drawer-handle]) { touch-action: none; }
 	.drawer-panel.half .drawer-drag-region { padding-bottom: var(--space-3); }
 	.drawer-drag-region:active {
 		cursor: grabbing;
@@ -331,7 +341,12 @@
 		white-space: nowrap;
 	}
 	.drawer-lead { justify-self: start; }
+	/* 44px between neighbouring targets and before Close (the head's 8px gap is part of it). */
+	.drawer-actions { display: inline-flex; align-items: center; gap: var(--touch-target); margin-right: calc(var(--space-7) - var(--space-1)); }
 	.drawer-head.centered .drawer-done { justify-self: end; }
+	/* The word control shares the content edge and leaves 44px between targets. */
+	.drawer-head.has-actions { padding-right: calc(var(--space-3) - var(--space-1) / 2); }
+	.drawer-head.has-actions .drawer-done { padding-inline: calc(var(--space-1) / 2); }
 	/* Holds Done at the trailing edge when the content owns the title. */
 	.drawer-head-spacer, .drawer-context { flex: 1; min-width: 0; }
 	.drawer-context { overflow: hidden; color: var(--text-tertiary); font-size: var(--text-caption); text-overflow: ellipsis; white-space: nowrap; }
@@ -356,9 +371,10 @@
 		overscroll-behavior: contain;
 		scrollbar-gutter: stable;
 		padding: 0 var(--space-4) max(var(--space-4), env(safe-area-inset-bottom, 0px));
+		scroll-padding-bottom: max(var(--space-4), env(safe-area-inset-bottom, 0px));
 	}
-	.drawer-body.flush-bottom { padding-bottom: 0; }
-	.drawer-body.fill { display: flex; flex-direction: column; overflow: hidden; }
+	.drawer-body.flush-bottom { padding-bottom: 0; scroll-padding-bottom: 0; }
+	.drawer-body.fill { display: flex; flex-direction: column; overflow: auto; }
 	@media (max-width: 620px) {
 		/* Touch minimum for the only dismiss control in the chrome. */
 		.drawer-done { min-height: 44px; }

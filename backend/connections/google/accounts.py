@@ -21,7 +21,7 @@ from connections.google.client import (
 )
 
 NONE_AVAILABLE = (
-    "No Google account is available here. If one should be, ask the person to change Where it works "
+    "No Google account is available here. If one should be, ask the person to change its Access "
     "on its row in Connected apps."
 )
 CHOOSE = (
@@ -61,9 +61,9 @@ def usable(account: dict, db: sqlite3.Connection) -> dict:
     if state == STATUS_CONNECTED:
         return account
     if state == STATUS_NEEDS_SIGN_IN:
-        raise GoogleError(f"{account['address']}: {sign_in_recovery(str(account['id']), db=db)}")
+        raise GoogleError(f"{account['address']}: {sign_in_recovery(str(account['id']), db=db)}", person_fixes=True)
     if state == "signed_out":
-        raise GoogleError(SIGNED_OUT.format(address=account["address"]))
+        raise GoogleError(SIGNED_OUT.format(address=account["address"]), person_fixes=True)
     raise GoogleError(UNAVAILABLE.format(address=account["address"]))
 
 

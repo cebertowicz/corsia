@@ -1,5 +1,13 @@
 # Runtime helpers for local services.
 
+lifecycle_log_prefix() {
+    if [ "${_CORSIA_LIFECYCLE_ENVELOPE_ACTIVE:-false}" = true ]; then
+        printf '%s ' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    fi
+}
+
+lifecycle_say() { printf '%s%s\n' "$(lifecycle_log_prefix)" "$1"; }
+
 # Compare literal paths first, then their physical directories when they exist.
 same_directory() {
     local left="$1" right="$2" left_real right_real
@@ -64,7 +72,10 @@ else:
     return 0
 }
 
-is_backend_running() { curl -sf --max-time 3 "http://127.0.0.1:$BACKEND_PORT/api/health" > /dev/null 2>&1; }
+# The health check before update, restart and stop drains gets the window
+# decided for this fix, shorter than the 60-second drain cap.
+DRAIN_HEALTH_WINDOW_SECONDS=30
+is_backend_running() { curl -sf --max-time "${1:-3}" "http://127.0.0.1:$BACKEND_PORT/api/health" > /dev/null 2>&1; }
 
 # A healthy backend must publish readiness within one minute of its last visible
 # progress. Before the port binds, progress is the service's own startup-progress
@@ -161,7 +172,7 @@ wait_for_backend_health() {
                 if [ "$shown_phase" != upgrading ]; then
                     [ "$line_open" -eq 0 ] || echo
                     line_open=0
-                    echo "  CORSIA is upgrading its data; this can take several minutes on a large database…"
+                    lifecycle_say "  CORSIA is upgrading its data; this can take several minutes on a large database…"
                     shown_phase=upgrading
                 fi
                 ;;
@@ -174,7 +185,7 @@ wait_for_backend_health() {
             fi
             line_open=1
         elif [ "$elapsed" -eq 0 ] || [ "$elapsed" -eq 30 ]; then
-            echo "  Starting CORSIA…"
+            lifecycle_say "  Starting CORSIA…"
         fi
         if [ "$elapsed" -ge "$ceiling" ]; then
             why=ceiling
@@ -197,7 +208,7 @@ wait_for_backend_health() {
             fi
             ;;
     esac
-    echo "     Run 'corsia logs' to see why (log: ${BACKEND_LOG:-the backend log})."
+    lifecycle_say "     Run 'corsia logs' to see why (log: ${BACKEND_LOG:-the backend log})."
     return 1
 }
 
@@ -493,7 +504,7 @@ drain_and_wait() {
     fi
 
     export CORSIA_RESTART_OPERATION_ID="$operation_id"
-    echo "  Drain started..."
+    lifecycle_say "  Drain started..."
     local started_at waited
     started_at="$(runtime_epoch_seconds)"
     while :; do
@@ -634,9 +645,9 @@ if payload.get("ok") is not True or payload.get("operation_id") != expected:
         fi
         # The /ready endpoint, not a projected phase, owns quiescence.
         if [ -n "$blocker" ]; then
-            printf '  Waiting... %s (%ss)\n' "$blocker" "$waited"
+            lifecycle_say "  Waiting... $blocker (${waited}s)"
         else
-            echo "  Waiting... $active blocking work item$([ "$active" = "1" ] || printf 's') (${waited}s)"
+            lifecycle_say "  Waiting... $active blocking work item$([ "$active" = "1" ] || printf 's') (${waited}s)"
         fi
         sleep 2
     done
@@ -755,8 +766,10 @@ start_backend() {
         sleep 1
         port_wait=$((port_wait + 1))
     done
-    echo "  Starting CORSIA backend on :$BACKEND_PORT..."
+    lifecycle_say "  Starting CORSIA backend on :$BACKEND_PORT..."
+    mkdir -p "$(dirname "$BACKEND_LOG")" || return 1
     cd "$BACKEND_DIR"
+    [ ! -L "$BACKEND_LOG" ] || rm -f "$BACKEND_LOG" || return 1
     env -u CORSIA_RESTART_BACKEND_PORT -u CORSIA_RESTART_OPERATION_ID \
         -u CORSIA_TEST_MODE -u CORSIA_ALLOW_HOME_WORKSPACE_IN_CI \
         CORSIA_DEVICES_DISABLE=1 BACKEND_PORT="$BACKEND_PORT" \
@@ -833,11 +846,11 @@ print("\t".join((backend_sha, state(backend.get("dirty")),
         topology="legacy process PID ${pid:-unknown}"
     fi
     ok "Health: ok"
-    echo "  Serving on :$BACKEND_PORT"
-    echo "  Checkout: $checkout"
-    echo "  Revision: ${revision:0:12} (backend + frontend)"
-    echo "  Dirty state: backend $backend_dirty, frontend $frontend_dirty, checkout $checkout_dirty"
-    echo "  Process: $topology"
+    lifecycle_say "  Serving on :$BACKEND_PORT"
+    lifecycle_say "  Checkout: $checkout"
+    lifecycle_say "  Revision: ${revision:0:12} (backend + frontend)"
+    lifecycle_say "  Dirty state: backend $backend_dirty, frontend $frontend_dirty, checkout $checkout_dirty"
+    lifecycle_say "  Process: $topology"
 }
 
 start_server() {
@@ -858,7 +871,7 @@ start_server() {
 stop_direct_backend() {
     local drain_attempted=false
     require_port_served_by_this_checkout || return 1
-    if [ "$FORCE" = "false" ] && is_backend_running; then
+    if [ "$FORCE" = "false" ] && is_backend_running "$DRAIN_HEALTH_WINDOW_SECONDS"; then
         # Same guarantee as the managed stop: the drain is bounded courtesy,
         # the stop is the promise, and the hold is kept across the gap.
         drain_attempted=true
@@ -916,7 +929,7 @@ bounce_server() {
         require_port_served_by_this_checkout || return 1
         # Refuse a bad setup while the old backend is still serving.
         resolve_bind_host > /dev/null || return 1
-        if [ "$FORCE" = "false" ] && is_backend_running; then
+        if [ "$FORCE" = "false" ] && is_backend_running "$DRAIN_HEALTH_WINDOW_SECONDS"; then
             drain_attempted=true
             DRAIN_FAILURE_ACTION=hold drain_and_wait "restart" \
                 || warn "Drain did not complete; restarting anyway"
@@ -1098,37 +1111,7 @@ prepare_redeploy_locked() {
     echo "  Pull + dependency check + build OK"
 }
 
-# Run one release operation under the checkout's existing Update mutex.
-run_with_update_mutex() {
-    local checkout="$1" refusal="$2" owner="$3" git_dir result
-    if ! git -C "$checkout" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
-        fail "$refusal: $checkout is not a git checkout"
-        return 1
-    fi
-    git_dir="$(git -C "$checkout" rev-parse --absolute-git-dir 2>/dev/null || true)"
-    if [ -z "$git_dir" ] || [ ! -d "$git_dir" ]; then
-        fail "$refusal: could not resolve the serving checkout Git directory"
-        return 1
-    fi
-
-    exec 8> "$git_dir/corsia-update.lock" || {
-        fail "$refusal: could not open the Update mutex"
-        return 1
-    }
-    if ! acquire_fd_mutex 8; then
-        exec 8>&-
-        fail "$refusal: another Update is already preparing this checkout"
-        return 1
-    fi
-    if "$owner" "$checkout" "$git_dir"; then
-        result=0
-    else
-        result=$?
-    fi
-    exec 8>&-
-    return "$result"
-}
-
+# The checkout Update mutex wrapper is shared with the installer.
 # Serialize pull/build preparation. A completed frontend build also carries a
 # durable `.prepared` marker until restart_prepared activates or discards it.
 prepare_redeploy() {
@@ -1380,7 +1363,7 @@ restart_prepared() {
         require_port_served_by_this_checkout || return 1
     fi
     if [ "$FORCE" = "false" ]; then
-        if ! is_backend_running; then
+        if ! is_backend_running "$DRAIN_HEALTH_WINDOW_SECONDS"; then
             reason="Safe update refused: the current backend is not healthy, so drain ownership cannot be proven. The prepared build was retained at $stage; recover the running service, or explicitly use --force if interruption is intended."
             fail "$reason"
             return 1
@@ -1459,7 +1442,7 @@ handoff_redeploy_restart() {
         fail "Redeploy prepared successfully, but the updated lifecycle script is not executable: $script"
         return 1
     fi
-    echo "  Handing off to the updated lifecycle..."
+    lifecycle_say "  Handing off to the updated lifecycle..."
     if [ "${_CORSIA_LIFECYCLE_ENVELOPE_ACTIVE:-}" = true ]; then
         if [ "$FORCE" = "true" ]; then
             source "$script" restart-prepared --force

@@ -3,11 +3,12 @@
 Every tool should return enough to decide the next read or action, not the
 whole plan. This is that read for Plans: an overview (plan identity, revision,
 state, progress, the current task or that there is none, the next step or the
-wait), then two independently capped sections -- **Current**, the open leaf
-work attention-first; **Recent**, the newest settled outcomes -- with truthful
-omission counts and cursors bound to one snapshot. Every listed row keeps its
-exact identity and a direct detail read; a cut row says so. Whole-plan output
-is an explicit opt-in elsewhere (``plan_read(mode='full')``).
+wait), then three independently capped sections -- **Current**, the open leaf
+work attention-first; **Recent**, the newest settled outcomes; **Later**, the
+pile below the cut in plan order -- with truthful omission counts and cursors
+bound to one snapshot. Every listed row keeps its exact identity and a direct
+detail read; a cut row says so. Whole-plan output is an explicit opt-in
+elsewhere (``plan_read(mode='full')``).
 
 The facts come from the one canonical projection the operator UI reads
 (``rollup`` + ``operator_node_state`` + ``operator_nodes``); this module only
@@ -27,27 +28,32 @@ stale, never wrong.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from plans import node_history, operator_node_state, service, status_facts, wait_causes
-from plans.close_next_bounds import bounded, json_bytes
+from plans import (
+    later_review, node_history, operator_node_state, service, status_facts, status_later, wait_causes,
+)
+from plans.close_next_bounds import bounded, json_bytes, title as _title
 from plans.errors import PlanError
 from plans.status_facts import facts as _facts, full_facts as _full_facts
 from plans.status_cursor import STALE, decode as _decode, encode as _encode, token as _token
 from plans.status_time import ages as _ages, clock_at as _clock_at, parse as _parse
 
-#: Engineering budgets: at most 4 Current and 2 Recent rows per page, each
-#: section under its own serialized-byte cap, pagination included.
+#: Engineering budgets: at most 4 Current and 2 Recent rows per page,
+#: pagination included. A section's bytes need no cap of their own: each row is
+#: bounded by its fields' cuts (title, reason, path) and fixed-size facts, so a
+#: page is at most its row count times that row.
 CURRENT_ROWS = 4
 RECENT_ROWS = 2
-CURRENT_BYTES = 3584
-RECENT_BYTES = 1536
-TITLE_MAX_BYTES = 96
+#: The pile below the cut gets its own page: a review, not a queue to work
+#: through, so it lists as many rows as its weekly wake.
+LATER_ROWS = later_review.WAKE_ROWS
 REASON_MAX_BYTES = 72
 PATH_MAX_BYTES = 72
 RECENT_DAYS = status_facts.RECENT_DAYS
-SECTIONS = ("current", "recent")
+SECTIONS = ("current", "recent", "later")
 
 _TERMINAL = service._TERMINAL_STATES
 #: Attention-first: what a person must act on, then what is blocked, then what
@@ -77,8 +83,12 @@ def read(
     position = _decode(cursor, plan_id=str(plan_row["id"]), section=section)
     clock = position["a"] if position is not None else (clock or service._now())
     facts = _facts(db, plan_row, actor, clock)
+    from plans.withheld_projection import dependencies
+
+    dependencies(facts, recipient=actor.thread_id if actor.kind == "thread" else None,
+                 plan_owner=plan_row["owner_id"] if plan_row["owner_kind"] == "thread" else None, db=db)
     if section is not None:
-        return _page(facts, section, position)
+        return _page(facts, section, position, db)
     return {
         **_overview(db, plan_row, facts),
         "current": _page(facts, "current", None),
@@ -106,14 +116,18 @@ def node_detail(db, plan_row, node_id: str, *, actor, clock: str | None = None) 
     if durable is not None and durable["archived_at"] is not None:
         return node_history.retired_detail(db, durable, clock=clock)
     facts = _facts(db, plan_row, actor, clock, detail_id=node_id)
+    from plans.withheld_projection import dependencies
+
+    dependencies(facts, recipient=actor.thread_id if actor.kind == "thread" else None,
+                 plan_owner=plan_row["owner_id"] if plan_row["owner_kind"] == "thread" else None, db=db)
     node = next((n for n in facts["nodes"] if n["id"] == node_id), None)
     if durable is None or node is None:
         raise PlanError(f"node {node_id!r} is not in this plan; read plan_read() for its rows")
-    from plans import intent_words
+    from plans import intent_creation
 
     return {
         **dict(durable),
-        **intent_words.detail(db, durable),
+        **intent_creation.detail(db, durable),
         **node,
         "ages": _ages(node, clock),
         "execution_time": node["node_cost"]["own"]["execution"],
@@ -161,7 +175,7 @@ def _delegated_worker(node: dict) -> dict[str, str] | None:
 
 
 def _row(node: dict, facts: dict) -> dict[str, Any]:
-    title = bounded(str(node["title"]), TITLE_MAX_BYTES)
+    title = _title(str(node["title"]))
     reason = _reason(node)
     reason_text = bounded(str(reason), REASON_MAX_BYTES) if reason else None
     path = facts["path"](node["id"])
@@ -194,18 +208,18 @@ def _row(node: dict, facts: dict) -> dict[str, Any]:
     return row
 
 
-def _minimal(row: dict) -> dict:
-    """The smallest truthful row: identity, state and the read that gets the rest."""
-    return {
-        key: row[key] for key in ("id", "title", "state", "revision", "detail_read")
-    } | {"truncated": True}
-
-
 def _members(facts: dict, section: str) -> list[dict]:
     if section == "current":
         open_leaves = [n for n in facts["leaves"] if n["state"] not in _TERMINAL]
         next_ids = set(facts["next_ids"])
         return sorted(open_leaves, key=lambda n: (_rank(n, next_ids), n["id"]))
+    if section == "later":
+        # Plan order, the order the wake lists and the pane groups: below the
+        # cut is a pile to re-cut, not work to rank for the next Turn.
+        return [
+            node for node in facts["nodes"]
+            if node["kind"] == "task" and node["state"] not in _TERMINAL and node["later"]
+        ]
     cutoff = (_clock_at(facts) - timedelta(days=RECENT_DAYS)).isoformat()
     settled = [
         n for n in facts["leaves"]
@@ -215,12 +229,12 @@ def _members(facts: dict, section: str) -> list[dict]:
 
 
 def cut_rows(
-    rows: list[dict], max_rows: int, max_bytes: int, minimal=_minimal,
+    rows: list[dict], max_rows: int, max_bytes: int, minimal: Callable[[dict], dict],
 ) -> list[dict]:
     """Keep rows while both caps hold; the first row is always kept, minimal if it must be.
 
-    ``minimal`` shapes that first row when it alone exceeds the byte cap, so
-    other row kinds (the checkpoint artifact snapshot) share this one rule.
+    ``minimal`` shapes that first row when it alone exceeds the byte cap. The
+    checkpoint artifact snapshot uses this; a status section needs no byte cap.
     """
     kept: list[dict] = []
     spent = 0
@@ -238,7 +252,12 @@ def cut_rows(
     return kept
 
 
-def _page(facts: dict, section: str, position: dict | None) -> dict[str, Any]:
+#: Each section's rows per page: the pile below the cut is a review rather than
+#: a queue, so its page lists as many rows as the weekly wake about the same pile.
+_ROWS = {"current": CURRENT_ROWS, "recent": RECENT_ROWS, "later": LATER_ROWS}
+
+
+def _page(facts: dict, section: str, position: dict | None, db=None) -> dict[str, Any]:
     members = _members(facts, section)
     token = _token(facts["plan"]["id"], members)
     offset = 0
@@ -246,10 +265,15 @@ def _page(facts: dict, section: str, position: dict | None) -> dict[str, Any]:
         if position["t"] != token or position["o"] >= len(members):
             raise PlanError(STALE)
         offset = position["o"]
-    max_rows, max_bytes = (
-        (CURRENT_ROWS, CURRENT_BYTES) if section == "current" else (RECENT_ROWS, RECENT_BYTES)
+    max_rows = _ROWS[section]
+    later = section == "later"
+    # The window is cut before its rows are built, so a pile of a thousand rows
+    # costs one page of reads: a Later row's reason and date are keyed reads.
+    window = members[offset:offset + max_rows]
+    rows = (
+        status_later.rows(db, window, reason_bytes=REASON_MAX_BYTES)
+        if later else [_row(node, facts) for node in window]
     )
-    rows = cut_rows([_row(node, facts) for node in members[offset:]], max_rows, max_bytes)
     omitted = len(members) - offset - len(rows)
     page: dict[str, Any] = {
         "section": section, "rows": rows, "omitted_count": omitted,
@@ -292,11 +316,20 @@ def _overview(db, plan_row, facts: dict) -> dict[str, Any]:
             break
     open_rows = [_condition(n) for n in facts["leaves"] if n["state"] not in _TERMINAL]
     progress = facts["progress"]
+    # The cut, counted here so the status line and the pane's Later group answer
+    # from one pass: above the cut is what may still be offered to the executor,
+    # below it is work its owner set aside with no date.
+    open_tasks = [
+        node for node in facts["nodes"]
+        if node["kind"] == "task" and node["state"] not in _TERMINAL
+    ]
+    in_later = sum(1 for node in open_tasks if node.get("later"))
     overview = {
         "plan": {"id": plan["id"], "revision": plan["revision"], "state": plan["state"]},
         "progress": {
             "done": progress.get("done"), "total": progress.get("total"),
             "liveness": progress.get("liveness"),
+            "above_cut": len(open_tasks) - in_later, "later": in_later,
         },
         "severity": _severity(open_rows, facts),
         "current_task": current,
@@ -313,7 +346,7 @@ def _overview(db, plan_row, facts: dict) -> dict[str, Any]:
 def _brief(node: dict, facts: dict) -> dict[str, Any]:
     reason = _reason(node)
     brief = {
-        "id": node["id"], "title": bounded(str(node["title"]), TITLE_MAX_BYTES),
+        "id": node["id"], "title": _title(str(node["title"])),
         "state": node["state"], "revision": node["revision"],
         "condition": _condition(node),
         "reason": bounded(str(reason), REASON_MAX_BYTES) if reason else None,

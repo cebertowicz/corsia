@@ -3,6 +3,7 @@
 	import { backOut } from 'svelte/easing';
 	import { onMount, tick } from 'svelte';
 	import type { Snippet } from 'svelte';
+	import { focusStillOurs } from '$lib/actions/focusTrap';
 	import { portal } from '$lib/actions/portal';
 	import { updateScreenVisible } from '$lib/update/screenStore';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
@@ -43,7 +44,8 @@
 
 	function onKeydown(e: KeyboardEvent) {
 		if ($updateScreenVisible) return;
-		if (closeOnEscape && e.key === 'Escape') onClose();
+		// The dialog is the top layer: the page's own Escape (pane, navigation) skips a prevented one.
+		if (closeOnEscape && e.key === 'Escape') { e.preventDefault(); onClose(); }
 		if (e.key !== 'Tab') return;
 
 		const focusable = focusableElements();
@@ -97,16 +99,7 @@
 
 		return () => {
 			mounted = false;
-			const activeElement = document.activeElement;
-			if (
-				previousFocus?.isConnected
-				&& (
-					activeElement === document.body
-					|| element.contains(activeElement)
-				)
-			) {
-				previousFocus.focus();
-			}
+			if (previousFocus?.isConnected && focusStillOurs(element, document.activeElement)) previousFocus.focus();
 		};
 	});
 </script>

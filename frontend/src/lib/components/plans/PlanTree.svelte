@@ -1,11 +1,13 @@
 <script lang="ts">
-	import type { OperatorArtifactLink, OperatorNode, UserActionHandler } from '$lib/api/plans';
+	import type { OperatorNode } from '$lib/api/plans';
+	import type { PlanTreeProps } from './planTreeProps';
 	import { buildPlanTreeView, childPlanView, indexPlanNodes } from './planTreeFilter';
-	import { isVisibleFinished, levelOf } from './planTreeFold';
-	import { buildFoldLevels, foldRemaining, type FoldedWork } from './planFoldLevels';
+	import { isVisibleFinished, levelOf, LATER_PAGE } from './planTreeFold';
+	import { createPlanTreeReorder } from './planTreeReorder.svelte';
+	import { buildFoldLevels, foldRemaining } from './planFoldLevels';
 	import { createFoldHistory } from './foldHistory.svelte';
 	import { formatMoment, minuteClock } from '$lib/time';
-	import { createFoldWave, createPaneHold, type PaneView } from './foldMotion.svelte';
+	import { createFoldWave, createPaneHold } from './foldMotion.svelte';
 	import { createFocusKeeper } from './focusKeeper.svelte';
 	import { indentVar } from './planIndent';
 	import { createPlanTreeLayout } from './planTreeLayout.svelte';
@@ -19,15 +21,16 @@
 	import PlanRowActions from './PlanRowActions.svelte';
 	import type { ScheduledView } from './planDisplay';
 	import { carriedByParent, rolledLive } from './planLiveStep';
-	import { personStepInstructionsDocument } from './nodeDetailsText';
+	import { doTarget, openStep } from '$lib/personStepChip';
 	import PlanRowDetails from './PlanRowDetails.svelte';
 	import PlanTaskMenuHost from './PlanTaskMenuHost.svelte';
+	import PlanReorderFeedback from './PlanReorderFeedback.svelte';
 	import { createTaskMenu } from './taskMenu.svelte';
 	import { createRowDisclosure } from './rowDisclosure.svelte';
 	import { createPlanTreeReveal } from './planTreeReveal.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 	import PlanTree from './PlanTree.svelte';
-	import { EMPTY_CHILD_STATE, type ChildRowState } from './childExpansion.svelte';
+	import { EMPTY_CHILD_STATE } from './childExpansion.svelte';
 	/** A child plan renders whole: its depth continues its parent's, with no drill boundary. */
 	const CHILD_MAX_DEPTH = Number.MAX_SAFE_INTEGER;
 
@@ -51,36 +54,11 @@
 		onUserAction,
 		paneView = null,
 		folded = null,
-	}: {
-		nodes: OperatorNode[];
-		/** Scopes DOM ids, flip keys and fold levels when a child plan nests in this tree. */
-		planId?: string;
-		/** The depth this tree's roots render at: a nested child plan's parent row + 1. */
-		depthOffset?: number;
-		currentNodeIds?: string[];
-		nextNodeIds?: string[];
-		maxDepth?: number;
-		/** Drill-down owns a deliberately expanded focused subtree; overview does not. */
-		expandBranchesByDefault?: boolean;
-		isChildExpanded?: (nodeId: string) => boolean;
-		childRowState?: (nodeId: string) => ChildRowState;
-		onToggleChild?: (nodeId: string) => void;
-		onRetryChild?: (nodeId: string) => void;
-		onDrill?: (nodeId: string) => void;
-		onOpenChild?: (nodeId: string, threadId: string, title: string, stepId?: string) => void;
-		onOpenArtifact?: (artifact: OperatorArtifactLink, nodeTitle: string) => void;
-		onOpenLegacyDiscussion?: (artifactId: string, title: string) => void;
-		userActionBusy?: boolean;
-		onUserAction?: UserActionHandler;
-		/** What the user has seen of this plan in the pane; only the pane's own tree passes it. */
-		paneView?: PaneView | null;
-		/** The server's folds for this plan and where its older finished rows are read from; none: nothing is folded. */
-		folded?: FoldedWork | null;
-	} = $props();
+	}: PlanTreeProps = $props();
 
 	// Right-click, Shift+F10 or a long-press opens the row's actions, when it has any.
 	const taskMenu = createTaskMenu(
-		(node) => !userActionBusy && !!onUserAction && node.user_actions.length > 0,
+		(node) => !userActionBusy && !!onUserAction && hasMenu(node),
 	);
 
 	// Which tasks are quietly scheduled depends on the clock, so the tree re-arranges on its minute tick.
@@ -95,7 +73,7 @@
 	const foldView = $derived(buildFoldLevels({ nodes: shownNodes, held: hold.held, work: folded, history: history.level, maxDepth }));
 	// A row the history route fetched carries no details; opening it reads the node (`PlanHistoryDetails`).
 	const historyIds = $derived(new Set(foldView.extra.map((row) => row.id)));
-	const treeNodes = $derived(foldView.extra.length > 0 ? [...shownNodes, ...foldView.extra] : shownNodes);
+	const treeNodes = $derived.by(() => reorder.orderedNodes(shownNodes, foldView.extra));
 	const index = $derived(indexPlanNodes(treeNodes, { maxDepth, currentNodeIds, deepFolded: foldView.deep, now: now.getTime() }));
 
 	const { isBranchExpanded, toggleBranch, openBranches, detailsExpanded, toggleDetails } = createRowDisclosure(
@@ -116,7 +94,7 @@
 	// hides finished work; there is no separate plan-wide toggle.
 	const view = $derived(buildPlanTreeView({
 		nodes: treeNodes, index, maxDepth, isBranchExpanded, levels: foldView.levels, revealed: reveal.revealed,
-		now: now.getTime(), isScheduledOpen: reveal.isScheduledOpen,
+		now: now.getTime(), isScheduledOpen: reveal.isScheduledOpen, laterShown: reveal.laterShown,
 	}));
 	const { visibleNodes, items, branchParents } = $derived(view);
 	const boundaryParents = $derived(index.boundaryParents);
@@ -169,28 +147,41 @@
 		const nested = isChildExpanded(nodeId) ? childTrees[nodeId]?.carriedThreads() ?? [] : [];
 		return [...(below.get(nodeId) ?? []), ...nested];
 	}
+	const reorder = createPlanTreeReorder({
+		nodes: () => nodes, now: () => now.getTime(), openBlocked: () => index.openBlocked,
+		element: () => treeElement, apply: (node, position) => onUserAction?.(node, 'reorder', undefined, position),
+		enabled: () => !!onUserAction && !userActionBusy,
+		focusRow: (id) => rowControls.focusRow(id), menu: taskMenu,
+	});
+	const { hasMenu, eligible: canMove, availability: moveAvailability, moveRow, rowHandlers } = reorder;
+	const drag = $derived(reorder.drag);
 	createFocusKeeper(() => treeElement, () => items);
 	createFoldWave({
 		nodes: () => shownNodes,
-		items: () => items,
-		element: () => treeElement,
+		items: () => items, element: () => treeElement,
 		isFinished: (node) => isVisibleFinished(node, index.openBlocked),
+		isHidden: (node) => node.later === true && !(reveal.isScheduledOpen(levelOf(node, index.byId)) ?? false),
 		keyOf: (node) => ({ id: `${scope}${node.id}`, level: `${scope}${levelOf(node, index.byId)}` }),
 	});
-
 </script>
 
 <!-- A row's ask opens while it is open: raised, or deferred by a pause or a put-off. -->
-{#snippet row(node: OperatorNode, nest: number, view?: ScheduledView)}
+{#snippet row(node: OperatorNode, nest: number, view?: ScheduledView, rank?: { n: number })}
 		{@const ask = node.artifacts.find((artifact) => artifact.role === 'attention' && (artifact.attention_state === 'raised' || artifact.attention_state === 'deferred'))}
-		{@const instructions = personStepInstructionsDocument(node)}
+		{@const step = doTarget(node)}
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 		<div
 			class="tree-row" role="listitem"
 			in:blockSlot|global={{ off: !userDisclosure }} out:blockSlot|global={{ off: !userDisclosure }}
 			class:details-open={detailsExpanded(node.id)}
-			class:has-menu={!!onUserAction && node.user_actions.length > 0}
-			{...taskMenu.rowHandlers(node)}
+			class:has-menu={!!onUserAction && hasMenu(node)}
+			{...rowHandlers(node)}
+			data-node-id={node.id}
+			class:dragging={drag?.id === node.id} class:drag-lifted={drag?.liftedIds.includes(node.id)}
+			class:drag-live={!!drag}
+			class:can-drag={!!onUserAction && canMove(node) && !userActionBusy}
+			onclickcapture={(event) => { if (reorder.consumeClick()) { event.preventDefault(); event.stopPropagation(); } }}
+			style:transform={drag?.offsets[node.id] ? `translateY(${drag.offsets[node.id]}px)` : undefined}
 			id={rowControls.rowId(node.id)}
 			data-flip-key={`${scope}${node.id}`}
 			style={depthStyle(depthOffset + node.depth + nest)}
@@ -199,20 +190,20 @@
 			aria-current={currentNodeIds.includes(node.id) ? 'step' : undefined}
 		>
 			<!-- The row body is the details disclosure (a person step with an instructions
-			     document opens it instead): status, title and subline are one control. A branch's
+			     document or a shared browser opens that instead): status, title and subline are one control. A branch's
 			     done/total count and chevron are its separate expand control, a sibling. -->
 			<button
 				class="row-body"
 				type="button"
-				aria-expanded={instructions ? undefined : detailsExpanded(node.id)}
-				aria-controls={instructions ? undefined : rowControls.detailsId(node.id)}
-				aria-haspopup={onUserAction && node.user_actions.length > 0 ? 'menu' : undefined}
-				title={instructions ? 'Open instructions' : `${detailsExpanded(node.id) ? 'Hide' : 'Show'} details`}
-				onclick={() => instructions ? onOpenArtifact(instructions, node.title) : reveal.byRequest(() => toggleDetails(node.id))}
+				aria-expanded={step.kind === 'details' ? detailsExpanded(node.id) : undefined}
+				aria-controls={step.kind === 'details' ? rowControls.detailsId(node.id) : undefined}
+				aria-haspopup={onUserAction && hasMenu(node) ? 'menu' : undefined}
+				title={step.kind === 'document' ? 'Open instructions' : step.kind === 'browser' ? 'Open browser' : `${detailsExpanded(node.id) ? 'Hide' : 'Show'} details`}
+				onclick={(event) => { if (reorder.consumeClick()) { event.preventDefault(); return; } step.kind === 'document' ? onOpenArtifact(step.artifact, node.title) : openStep(null, step, node.title) || reveal.byRequest(() => toggleDetails(node.id)); }}
 			>
 				<PlanRowFace
 					{node} isNext={nextNodeIds.includes(node.id)} showProgress={!branchParents.has(node.id)} detailsOpen={detailsExpanded(node.id)}
-					scheduledView={view} threads={live.threads.get(node.id)} moves={live.moving.has(node.id)} owners={live.owners} carriedBelow={carriedUnder(node.id)}
+					scheduledView={view} {rank} threads={live.threads.get(node.id)} moves={live.moving.has(node.id)} owners={live.owners} carriedBelow={carriedUnder(node.id)}
 				/>
 			</button>
 			<PlanRowActions
@@ -282,6 +273,7 @@
 		{/if}
 {/snippet}
 
+<PlanReorderFeedback error={reorder.error} announcement={reorder.announcement} dismiss={reorder.dismissError} />
 <div class="plan-tree" role="list" aria-label="Plan steps" bind:this={treeElement}>
 	<!-- Every item carries an out transition: Svelte 5 destroys a keyed batch only when all its removed items have one, so a bare Scheduled or fold row would keep a closed group's rows on screen. -->
 	{#each items as item (item.key)}
@@ -310,22 +302,25 @@
 		{:else if item.kind === 'scheduled'}
 			<!-- A level's quietly scheduled tasks, gathered after its open rows: opened all at once. -->
 			<div
-				class="tree-row scheduled-row" role="listitem" in:blockSlot|global={{ off: !userDisclosure }} out:blockSlot|global={{ off: !userDisclosure }} data-flip-key={`${scope}${item.key}`}
+				class="tree-row scheduled-row" role="listitem" in:blockSlot|global={{ off: !userDisclosure }} out:blockSlot|global={{ off: !userDisclosure }} data-flip-key={`${scope}${item.key}`} data-fold-level={`${scope}${item.level}:later`}
 				style={depthStyle(depthOffset + item.depth)} data-depth={depthOffset + item.depth}
 				aria-level={depthOffset + item.depth + 1}
 			>
 				<span class="row-body"><PlanGroupFace /></span>
 				<PlanLevelToggle
-					single shown={item.open ? item.members.length : 0} total={item.members.length} noun="scheduled tasks"
+					single shown={item.open ? Math.min(item.members.length, reveal.laterShown(item.level)) : 0} total={item.members.length} page={LATER_PAGE} noun="later tasks"
 					controls={item.members.map((member) => rowControls.rowId(member.id)).join(' ')}
 					onShow={() => reveal.openScheduled(item.level)}
 					onCollapse={() => reveal.collapseScheduled(item.level)}
 				/>
 			</div>
+		{:else if item.kind === 'later-page'}
+			<div class="tree-row" role="listitem" in:blockSlot|global={{ off: !userDisclosure }} out:blockSlot|global={{ off: !userDisclosure }} style={depthStyle(depthOffset + item.depth + 1)}><PlanLevelToggle shown={item.shown} total={item.total} page={LATER_PAGE} noun="later tasks" onShow={() => reveal.pageLater(item.level)} onCollapse={() => reveal.collapseScheduled(item.level)} />
+			</div>
 		{:else if item.kind === 'cluster'}
 			<!-- Tasks sharing one moment: one time line, their rows listed beneath it. -->
 			<div class="cluster" role="listitem" style={depthStyle(depthOffset + item.depth + 1)}>
-				<div class="time-line">{item.members.length}<span class="sr-only">{' tasks'}</span> at {formatMoment(new Date(item.at), now, { clock: true, plain: true })}</div>
+				<div class="time-line" in:blockSlot|global={{ off: !userDisclosure }} out:blockSlot|global={{ off: !userDisclosure }}>{item.members.length}<span class="sr-only">{' tasks'}</span> at {formatMoment(new Date(item.at), now, { clock: true, plain: true })}</div>
 				<div role="list">
 					{#each item.members as member (member.id)}
 						{@render row(member, 1, 'reason')}
@@ -333,18 +328,22 @@
 				</div>
 			</div>
 		{:else}
-			{@render row(item.node, item.nest ?? 0, item.view)}
+			{@render row(item.node, item.nest ?? 0, item.view, item.rank)}
 		{/if}
 	{/each}
 </div>
 
-<PlanTaskMenuHost menu={taskMenu} {onUserAction} />
+<PlanTaskMenuHost menu={taskMenu} {onUserAction} onMove={moveRow} {moveAvailability} />
 
 <style>
 	/* Relative, so a fold wave's ghosts lay over the rows they left. */
 	/* The reserve tracks the same <=620px breakpoint as the 44px chevron and chips: desktop furniture is measured at 110px plus a two-digit count margin; touch keeps its 148px reserve. */
 	.plan-tree { --plan-indent-reserve: 122px; position: relative; display: flex; flex-direction: column; }
 	@media (max-width: 620px) { .plan-tree { --plan-indent-reserve: 148px; } }
+	.tree-row.can-drag { touch-action: pan-y; }
+	.tree-row.dragging { position: relative; z-index: 3; background: var(--bg-primary); box-shadow: var(--shadow-chip); }
+	/* Rows ease aside only while a drag is live. On drop the offsets clear in the same render as the DOM reorder, so the swap must be instant: a transition there slides the dropped row in from a slot past its place. */
+	.tree-row.drag-live:not(.drag-lifted) { transition: transform 160ms ease; }
 	.tree-row, .drill-row {
 		--plan-row-line-height: calc(var(--text-subhead) * var(--lh-normal));
 		--plan-row-action-height: 28px;
@@ -378,6 +377,7 @@
 	}
 	@media (hover: hover) {
 		button.row-body:hover { background: var(--bg-hover); }
+		.tree-row.drag-live button.row-body:hover { background: transparent; } /* A lifted row is one surface; rows easing aside take no hover. */
 	}
 	button.row-body:focus-visible, .drill-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	/* The one line above tasks that share a moment, at their left edge. */

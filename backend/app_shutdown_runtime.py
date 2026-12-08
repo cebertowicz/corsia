@@ -3,6 +3,14 @@
 from __future__ import annotations
 
 
+async def shutdown_agent_pool(logger, pending_cancel, run_cleanup_owner):
+    """Reap the pool's children before storage and timing are torn down."""
+    from infra.agent_pool import shutdown
+
+    failure, cancelled = await run_cleanup_owner("agent pool", shutdown(), logger)
+    return failure, pending_cancel or cancelled
+
+
 async def shutdown_fork_owners():
     """Join shared forks, then their checkpoint-specific wake owner."""
     from core.checkpoint_runtime import shutdown_checkpoint_wakes
@@ -22,3 +30,20 @@ async def shutdown_devices(logger, pending_cancel, run_cleanup_owner):
         "devices listener", devices_runtime.disable(), logger,
     )
     return failure, pending_cancel or cancelled
+
+
+async def shutdown_otlp_listener(logger, pending_cancel, run_cleanup_owner):
+    """Stop the loopback measure receiver so no outside tool writes during teardown."""
+    from infra.otlp_listener import listener as otlp_listener
+
+    failure, cancelled = await run_cleanup_owner(
+        "otlp listener", otlp_listener.stop(), logger,
+    )
+    return failure, pending_cancel or cancelled
+
+
+async def shutdown_listeners(logger, pending_cancel, run_cleanup_owner):
+    """Stop Devices, then the measure receiver; each owner keeps its own failure."""
+    devices_failure, pending_cancel = await shutdown_devices(logger, pending_cancel, run_cleanup_owner)
+    otlp_failure, pending_cancel = await shutdown_otlp_listener(logger, pending_cancel, run_cleanup_owner)
+    return (devices_failure, otlp_failure), pending_cancel

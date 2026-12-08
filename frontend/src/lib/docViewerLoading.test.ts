@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { writable } from 'svelte/store';
+import { get, writable } from 'svelte/store';
 import { DocOpenError } from '$lib/docOpenRefusal';
-import { clearDraft, seedDraft } from '$lib/stores/docSaveQueue';
+import { clearDraft, seedDraft, setDraftText } from '$lib/stores/docSaveQueue';
+import { commentDraft, commentDraftScope } from '$lib/stores/commentDraft';
 import { liveDocumentBindings, openLiveDocument } from '$lib/stores/liveDocuments';
-import { loadViewerContent, openFromDraft } from './docViewerLoading';
+import { leavePreviousTarget, loadViewerContent, openFromDraft, viewerContent } from './docViewerLoading';
 
 const api = vi.hoisted(() => ({ fetchContent: vi.fn(), fetchRevision: vi.fn(), writeContent: vi.fn() }));
 vi.mock('$lib/api/docs', () => api);
@@ -41,6 +42,14 @@ describe('a live open refused before the file snapshot arrives', () => {
 	});
 });
 
+describe('a document opened over HTTP', () => {
+	it('offers History only when the server says the file has recorded versions', () => {
+		const response = { text: 't', size: 1, mtime: 0, revision: 'r', writable: true, artifact: null, freshness: null };
+		expect(viewerContent({ ...response, history: true }, null).history).toBe(true);
+		expect(viewerContent(response, null).history).toBe(false);
+	});
+});
+
 describe('a tab whose document relocated before its draft followed', () => {
 	it('loads the tab path, taking only the artifact identity from the draft', async () => {
 		const relocated = { ...target, path: '/archive/doc.md' };
@@ -60,17 +69,20 @@ describe('a tab whose document relocated before its draft followed', () => {
 
 describe('a live reopen that replayed a device copy', () => {
 	const fileText = '# Doc\nfirst';
-	const openWith = async (liveText: string, unwritten: boolean) => {
-		const flush = vi.fn().mockResolvedValue({});
-		const live = { text: { toString: () => liveText }, artifactId: 'artifact', writable: true, flush,
-			durability: { clean: true, unwritten }, connection: 'connected' };
-		api.fetchContent.mockResolvedValue({ text: fileText, writable: true, freshness: null, revision: 'r1', artifact: { id: 'artifact' } });
+	const openWith = async (liveText: string, unwritten: boolean, history?: boolean, onReady = vi.fn()) => {
+		// Like the session's own flush, a landed flush marks every local transaction written.
+		const written = vi.fn(() => { durability.unwritten = false; });
+		const durability = { clean: true, unwritten, written, get saved() { return this.clean && !this.unwritten; },
+			snapshot: () => ({ localGeneration: 3, ackGeneration: 1 }) };
+		const flush = vi.fn(async () => { durability.written(); return {}; });
+		const live = { text: { toString: () => liveText }, artifactId: 'artifact', writable: true, flush, durability, connection: 'connected' };
+		api.fetchContent.mockResolvedValue({ text: fileText, writable: true, freshness: null, revision: 'r1', artifact: { id: 'artifact' }, history });
 		vi.mocked(openLiveDocument).mockResolvedValue(live as never);
 		liveDocumentBindings.set({ [target.instanceId]: live } as never);
 		seedDraft(target, liveText);
-		await loadViewerContent({ target, isCurrent: () => true, onReady: vi.fn(), onSnapshot: vi.fn(), onUnavailable: vi.fn() });
+		await loadViewerContent({ target, isCurrent: () => true, onReady, onSnapshot: vi.fn(), onUnavailable: vi.fn() });
 		await new Promise(resolve => setTimeout(resolve, 0));
-		return flush;
+		return Object.assign(flush, { written });
 	};
 	afterEach(() => { liveDocumentBindings.set({}); });
 
@@ -79,12 +91,50 @@ describe('a live reopen that replayed a device copy', () => {
 		expect(flush).toHaveBeenCalledOnce();
 	});
 
-	it('writes nothing when the replay added nothing to the file text', async () => {
-		expect(await openWith(fileText, true)).not.toHaveBeenCalled();
+	it('writes nothing when the replay added nothing to the file text, and owes no flush on close', async () => {
+		const flush = await openWith(fileText, true);
+		expect(flush).not.toHaveBeenCalled();
+		expect(flush.written).toHaveBeenCalledExactlyOnceWith(3);
+	});
+
+	it('offers History on a live open only when the server says the file is recorded', async () => {
+		const recorded = vi.fn();
+		await openWith(fileText, false, true, recorded);
+		expect(recorded).toHaveBeenCalledWith(expect.objectContaining({ history: true }));
+		const unrecorded = vi.fn();
+		await openWith(fileText, false, undefined, unrecorded);
+		expect(unrecorded).toHaveBeenCalledWith(expect.objectContaining({ history: false }));
 	});
 
 	it('writes nothing on a plain reopen with no local transactions to write', async () => {
-		expect(await openWith('# Doc\nfirst\nremote edit', false)).not.toHaveBeenCalled();
+		const flush = await openWith('# Doc\nfirst\nremote edit', false);
+		expect(flush).not.toHaveBeenCalled();
+		expect(flush.written).not.toHaveBeenCalled();
+	});
+});
+
+describe('switching the viewer to another tab', () => {
+	const next = { ...target, instanceId: 'next', path: '/documents/next.md' };
+	afterEach(() => { clearDraft(next); commentDraft.set(null); });
+
+	it('saves the previous tab’s typing and drops its comment draft, and returns the tab now shown', async () => {
+		api.writeContent.mockResolvedValue({ ok: true, sha256: 'saved', revision: 'saved' });
+		seedDraft(target, '# Saved', 'r1');
+		setDraftText(target, '# Typed');
+		commentDraft.set({ from: 0, to: 1, text: '#', top: 0, scope: commentDraftScope(target) });
+		expect(leavePreviousTarget(target, next)).toBe(next);
+		expect(get(commentDraft)).toBeNull();
+		await vi.waitFor(() => expect(api.writeContent).toHaveBeenCalledTimes(1));
+		expect(api.writeContent.mock.calls[0]).toContain('# Typed');
+	});
+
+	it('touches nothing when the same tab is shown again or none was shown', () => {
+		const draft = { from: 0, to: 1, text: '#', top: 0, scope: commentDraftScope(target) };
+		commentDraft.set(draft);
+		expect(leavePreviousTarget(target, target)).toBe(target);
+		expect(leavePreviousTarget(null, next)).toBe(next);
+		expect(get(commentDraft)).toBe(draft);
+		expect(api.writeContent).not.toHaveBeenCalled();
 	});
 });
 

@@ -13,7 +13,8 @@ from uuid import uuid4
 
 from doceditor.live_failure_record import SetupFailure
 
-from doceditor.document_save import validate_live_write, write_atomic_plain
+from doceditor.document_save import validate_live_write
+from doceditor.live_text_write import write_live_text
 from doceditor import live_events
 from doceditor.live_damage import DamageSave
 from doceditor.live_document import LiveDocument, file_hash
@@ -51,6 +52,8 @@ class LiveEntry:
     artifact_id: str = ""
     policy: SharedLivePolicy | None = None
     lifetime: DocumentLifetime | None = None
+    email_draft_id: str | None = None
+    damage: DamageSave | None = None
 
 
 class LiveDocuments:
@@ -230,11 +233,11 @@ class LiveDocuments:
                 self._release_opening(state_path)
                 raise
             policy = SharedLivePolicy(live, owner=self)
-            def replace_file(text, prior_hash):
-                write_atomic_plain(path, text, prior_hash)
+            def replace_file(text, prior_hash, operation):
+                write_live_text(path, text, prior_hash, operation)
                 return file_hash(text.encode("utf-8"))
-            async def writer(text, prior_hash):
-                live.on_disk = (await asyncio.to_thread(replace_file, text, prior_hash), text)
+            async def writer(text, prior_hash, operation=None):
+                live.on_disk = (await asyncio.to_thread(replace_file, text, prior_hash, operation), text)
             async def validate_actor(text, caller):
                 await asyncio.to_thread(validate_live_write, path, text, caller)
             lane = DocumentLane(live, validate_actor=validate_actor, write=writer,
@@ -253,7 +256,8 @@ class LiveDocuments:
             self.documents[artifact_id] = entry
             self._release_opening(state_path)
             # Every store object this document's work reads reports damage to one save owner.
-            live.store.observe_refusal = publisher.store.observe_refusal = DamageSave(entry).observe
+            entry.damage = DamageSave(entry)
+            live.store.observe_refusal = publisher.store.observe_refusal = entry.damage.observe
             publisher.notify()
             live_events.emit("live_opened", artifact_id=artifact_id, store_id=live.store.store_id)
             return entry
@@ -316,17 +320,25 @@ class LiveDocuments:
                 log.error("Document close left uncommitted updates unacknowledged for client resend: %s", error)
             finally:
                 if can_evict():
-                    try:
-                        await entry.lane.close()
-                        await self._compact(entry.live, force=True)
-                    finally:
-                        # Compaction can itself classify damage and stop this owner.
-                        if entry.publisher.closed:
-                            await entry.publisher.close()
-                        self.documents.pop(artifact_id, None)
-                        self._drop_drained_publisher(entry.live.store.path, entry.publisher)
-                        entry.publisher.store.observe_refusal = lambda error: None
-                        entry.live.close()
+                    await self.release(artifact_id, entry)
+
+    async def release(self, artifact_id: str, entry: LiveEntry) -> None:
+        """Close one entry's lane, squash its journal and drop it; the caller holds its path's lock."""
+        try:
+            await entry.lane.close()
+            await self._compact(entry.live, force=True)
+        finally:
+            # Compaction can itself classify damage and stop this owner. Its finding is
+            # queued from the store's thread, and an executor result can resume this
+            # coroutine before the loop runs that callback, so settle it here first.
+            if entry.damage is not None:
+                entry.damage.settle()
+            if entry.publisher.closed:
+                await entry.publisher.close()
+            self.documents.pop(artifact_id, None)
+            self._drop_drained_publisher(entry.live.store.path, entry.publisher)
+            entry.publisher.store.observe_refusal = lambda error: None
+            entry.live.close()
 
     async def close(self) -> None:
         """Finish owned tasks and stop publication retries on application shutdown."""

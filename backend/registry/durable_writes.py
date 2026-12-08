@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from difflib import SequenceMatcher
 import hashlib
 import logging
 from pathlib import Path
@@ -10,6 +9,7 @@ import re
 from uuid import uuid4
 
 from core.workspace_layout import resolve_project_root, resolve_thread_working_root
+from doceditor import comment_snapshots
 from infra.database import TransactionOwnershipError, get_db, write_transaction
 from registry.shared_category_index import (
     _index_lists_file,
@@ -18,17 +18,21 @@ from registry.shared_category_index import (
 from registry.shared_document_events import record_post_write_events
 from registry.identity_metadata import sha256_file as _sha256_file
 from registry import durable_write_intents as intents
+from registry.durable_write_inputs import source_claim, validate_publication_input
+from registry.durable_write_preconditions import _publish_stage, checked_file_mode, restore_if_owned
+from registry.durable_write_recovery import recover_intents, recovery_shared_target, remove_created_parent
 from registry import models, registration_writer, service, write_preparation
-from registry.shared_principals import WriteAuthority, artifact_owner
+from registry.shared_principals import WriteAuthority
+from registry.promote_recovery_notice import INTERRUPTED, announce_undone_promote, recovery_path
+from registry.shared_file_scan import similar_files
 from registry.shared_target import SharedTarget
-from registry.document_ownership import document_write_authority
+from registry.promoted_path import mark_carried, settle_promoted_source, write_authority_unless_promoted
+from registry.promotion_source import promotion_source
 from registry.shared_documents import _scope_root, resolve_shared_target as _shared_target
-from registry.shared_write_errors import DurableWritePolicyError
+from registry.shared_write_errors import DurableWritePolicyError, SuccessorHoldsComments
 from tools.filesystem_effects import (
-    bound_file_mode,
     claim_bound_file,
     copy_bound_file,
-    replace_bound_file,
     restore_claimed_file,
     stage_bound_bytes,
     stage_bound_file,
@@ -39,9 +43,7 @@ from tools.filesystem_effects import (
 _INTENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 logger = logging.getLogger(__name__)
 
-
 # Shared target policy is implemented in registry.shared_documents.
-
 
 def _remove_if_present(path: Path | None) -> None:
     if path is None:
@@ -54,19 +56,7 @@ def _remove_if_present(path: Path | None) -> None:
         return
 
 
-def _remove_created_parent(path: Path) -> None:
-    """Remove an unpublished category directory, failing on foreign contents."""
-    try:
-        path.rmdir()
-    except FileNotFoundError:
-        return
-    except OSError as exc:
-        raise RuntimeError(
-            f"Unpublished shared category contains unexpected files: {path}"
-        ) from exc
-
-
-def _restore_target(target: Path, backup: Path | None) -> None:
+def _restore_target(target: Path, backup: Path | None, content_hash: str) -> None:
     if backup is None:
         _remove_if_present(target)
         return
@@ -75,7 +65,7 @@ def _restore_target(target: Path, backup: Path | None) -> None:
             f"{backup.name.removesuffix('.backup')}.stage"
         )
         copy_bound_file(backup, rollback_stage)
-        replace_bound_file(rollback_stage, target)
+        restore_if_owned(rollback_stage, target, content_hash)
 
 
 def _finish_undo(
@@ -95,9 +85,11 @@ def _finish_undo(
                 raise RuntimeError(
                     f"Durable write intent {intent_id} no longer owns its target."
                 )
-            _restore_target(target, None)
+            _restore_target(target, None, content_hash)
     elif backup.exists():
-        _restore_target(target, backup)
+        # Recovery may resume after the restore itself but before the intent advanced.
+        if not target.is_file() or _sha256_file(target) != _sha256_file(backup):
+            _restore_target(target, backup, content_hash)
     else:
         raise RuntimeError(
             f"Durable write intent {intent_id} lost its rollback backup."
@@ -105,7 +97,7 @@ def _finish_undo(
 
     recovered_source = _recover_unpublished_claim(claim, source, intent_id)
     if created_parent:
-        _remove_created_parent(target.parent)
+        remove_created_parent(target.parent)
     return recovered_source
 
 
@@ -115,52 +107,6 @@ def _cleanup_undo(stage: Path, backup: Path | None) -> None:
     _remove_if_present(backup)
 
 
-def _bounded_shared_files(shared_root: Path, *, limit: int = 2000):
-    pending = [shared_root]
-    visited = 0
-    while pending and visited < limit:
-        current = pending.pop()
-        try:
-            children = sorted(
-                current.iterdir(),
-                key=lambda path: path.name.casefold(),
-            )
-        except OSError:
-            continue
-        directories: list[Path] = []
-        for candidate in children:
-            visited += 1
-            if visited > limit:
-                break
-            try:
-                if candidate.is_symlink():
-                    continue
-                if candidate.is_dir():
-                    directories.append(candidate)
-                elif candidate.is_file():
-                    yield candidate
-            except OSError:
-                continue
-        pending.extend(reversed(directories))
-
-
-def _similar_files(target: Path, shared_root: Path) -> list[str]:
-    scored: list[tuple[float, str]] = []
-    target_stem = target.stem.casefold()
-    for candidate in _bounded_shared_files(shared_root):
-        if (
-            candidate == target
-            or candidate.name == "INDEX.md"
-            or candidate.name.startswith(".")
-        ):
-            continue
-        score = SequenceMatcher(None, target_stem, candidate.stem.casefold()).ratio()
-        if score >= 0.45:
-            scored.append((score, str(candidate)))
-    scored.sort(key=lambda item: (-item[0], item[1].casefold()))
-    return [path for _score, path in scored[:5]]
-
-
 def _intent_identity(target: Path, *, db) -> tuple[str, str]:
     identity = service.prepare_file_identity(str(target), db=db)
     if identity is None:
@@ -168,12 +114,6 @@ def _intent_identity(target: Path, *, db) -> tuple[str, str]:
             f"Shared target is outside registrable roots: {target}"
         )
     return identity.artifact_type, identity.external_id
-
-
-def _source_claim(source: Path | None, intent_id: str) -> Path | None:
-    if source is None:
-        return None
-    return source.parent / f".corsia-write-{intent_id}.source"
 
 
 def _recover_unpublished_claim(
@@ -190,7 +130,7 @@ def _recover_unpublished_claim(
         return None
     if restored:
         return source
-    collision = source.with_name(f"{source.name}.promotion-recovery-{intent_id}")
+    collision = recovery_path(source, intent_id)
     if restore_claimed_file(claim, collision):
         return collision
     return claim
@@ -207,6 +147,7 @@ def _register_applied(
     before: bytes | None,
     db,
     origin: registration_writer.RegistrationOrigin | None = None,
+    suppress_feedback: bool = False,
 ) -> dict:
     """Register the applied bytes, metadata, and owner events atomically."""
     registration_owner = shared.actor_principal or thread_id
@@ -219,6 +160,7 @@ def _register_applied(
         service.prepare_file_identity(str(source), db=db)
         if source is not None and not source.exists() else None
     )
+    prepared, left = mark_carried(prepared, source_identity, db=db)
     metadata = {"last_written_sha256": content_hash}
     if shared.update_trigger:
         metadata["update_trigger"] = shared.update_trigger
@@ -233,12 +175,8 @@ def _register_applied(
         )
         if artifact["external_id"] != external_id:
             raise RuntimeError("Durable write identity changed during registration.")
-        source_artifact = (
-            service.find_file_identity(source_identity, db=db)
-            if source_identity is not None else None
-        )
-        if source_artifact is not None:
-            models.retire(source_artifact["id"], tombstone=True, db=db)
+        settle_promoted_source(source_identity, left, artifact, db=db)
+        # Anchor adoption happens before the file is replaced.
         record_post_write_events(
             shared,
             artifact,
@@ -246,6 +184,7 @@ def _register_applied(
             after=shared.path.read_bytes(),
             actor_thread_id=thread_id,
             db=db,
+            suppress_feedback=suppress_feedback,
         )
     return artifact
 
@@ -343,7 +282,7 @@ def _validated_intent_paths(
             raise RuntimeError(
                 f"Durable write intent {row['id']} has an invalid created parent."
             )
-    return target, stage, backup, source, _source_claim(source, intent_id)
+    return target, stage, backup, source, source_claim(source, intent_id)
 
 
 def _register_in_category_index(
@@ -403,7 +342,7 @@ def _complete_publication(
                 intent_id,
                 index_error,
             )
-    similar = _similar_files(shared.path, shared.category_root.parent)
+    similar = similar_files(shared.path, shared.category_root.parent)
     if notify:
         service.notify_changed(artifact)
     result_index: dict[str, str] = (
@@ -435,18 +374,15 @@ def _publish_bytes(
     operation: str,
     direct_user: bool = False,
     source: Path | None = None, origin: registration_writer.RegistrationOrigin | None = None,
-    notify: bool = True,
+    notify: bool = True, expected_sha256: str | None = None, suppress_feedback: bool = False,
 ) -> dict:
-    if (source is None) == (content is None):
-        raise ValueError(
-            "A durable publication requires bytes or one promotion source."
-        )
+    validate_publication_input(source, content)
     artifact_type, external_id = _intent_identity(shared.path, db=db)
     intent_id = str(uuid4())
-    claim = _source_claim(source, intent_id)
+    claim = source_claim(source, intent_id)
     content_hash = hashlib.sha256(content).hexdigest() if content is not None else ""
     stage = shared.path.parent / f".corsia-write-{intent_id}.stage"
-    before = shared.path.read_bytes() if shared.path.exists() else None
+    before = comment_snapshots.adopt_existing(shared.path, artifact_id=shared.authority.artifact_id if shared.authority else None)
     backup = (
         shared.path.parent / f".corsia-write-{intent_id}.backup"
         if shared.path.exists()
@@ -484,20 +420,14 @@ def _publish_bytes(
             intents.record_source_hash(db, intent_id, content_hash)
         else:
             assert content is not None
-            target_mode = bound_file_mode(shared.path) if backup is not None else 0o600
+            target_mode = checked_file_mode(shared.path, expected_sha256) if backup is not None else 0o600
             stage_bound_bytes(
                 shared.path,
                 content,
                 leaf=stage.name,
                 mode=target_mode,
             )
-        if backup is not None:
-            copy_bound_file(shared.path, backup)
-            replace_bound_file(stage, shared.path)
-        elif not restore_claimed_file(stage, shared.path):
-            raise FileExistsError(
-                f"Publication destination already exists: {shared.path}"
-            )
+        _publish_stage(shared.path, stage, backup, expected_sha256)
         file_applied = True
         intents.mark_applied(db, intent_id)
         artifact = _register_applied(
@@ -510,6 +440,7 @@ def _publish_bytes(
             before=before,
             db=db,
             origin=origin,
+            suppress_feedback=suppress_feedback,
         )
     except Exception as exc:
         if file_applied:
@@ -530,7 +461,7 @@ def _publish_bytes(
             _remove_if_present(stage)
             _remove_if_present(backup)
             if parent_created:
-                _remove_created_parent(shared.category_root)
+                remove_created_parent(shared.category_root)
         if claim is None or not claim.exists():
             intents.delete(db, intent_id)
         if recovered_source not in (None, source):
@@ -569,6 +500,8 @@ def write_text(
     direct_user: bool = False,
     origin: registration_writer.RegistrationOrigin | None = None,
     notify: bool = True,
+    expected_sha256: str | None = None,
+    suppress_feedback: bool = False,
 ) -> dict | WriteAuthority | None:
     """Publish governed shared text; for any other write, return the ownership decision to report.
 
@@ -595,7 +528,7 @@ def write_text(
             update_trigger=update_trigger,
         )
         if shared is None:
-            return document_write_authority(
+            return write_authority_unless_promoted(
                 target, workspace=workspace, thread_id=thread_id, direct_user=direct_user, db=db,
             )
         return _publish_bytes(
@@ -605,7 +538,7 @@ def write_text(
             description=description,
             db=db,
             operation="write", direct_user=direct_user,
-            origin=origin, notify=notify,
+            origin=origin, notify=notify, expected_sha256=expected_sha256, suppress_feedback=suppress_feedback,
         )
     finally:
         db.close()
@@ -625,36 +558,13 @@ def promote_file(
     notify: bool = True,
 ) -> dict:
     """Move one exact working-tray file into an approved shared category."""
-    if not isinstance(category, str) or not category or Path(category).name != category:
-        raise DurableWritePolicyError(
-            "Promotion requires one approved shared category name."
-        )
     db = get_db()
     if db.in_transaction:
         raise TransactionOwnershipError("durable promotion requires a clean connection")
     try:
-        scope_root, _authoritative_project = _scope_root(
-            workspace=workspace,
-            thread_id=thread_id,
-            project_id=project_id,
-            direct_user=False,
-            db=db,
+        scope_root, source_path = promotion_source(
+            source, category, thread_id=thread_id, project_id=project_id, workspace=workspace, db=db,
         )
-        working_root = resolve_thread_working_root(scope_root, thread_id).resolve(
-            strict=False
-        )
-        source_input = source.expanduser()
-        if not source_input.is_absolute():
-            source_input = workspace / source_input
-        source_path = source_input.resolve(strict=False)
-        if not source_path.is_file() or source_path.is_symlink():
-            raise DurableWritePolicyError(
-                f"Promotion source is not a regular file: {source}"
-            )
-        if source_path == working_root or not source_path.is_relative_to(working_root):
-            raise DurableWritePolicyError(
-                "Only a file under the exact owning thread working root can be promoted."
-            )
         target = scope_root / "shared" / category / source_path.name
         if target.exists():
             raise DurableWritePolicyError(
@@ -688,32 +598,7 @@ def promote_file(
         db.close()
 
 
-def _recovery_shared_target(target: Path, row: dict, *, workspace: Path, db) -> SharedTarget:
-    """Rebuild the policy decision already persisted in an interrupted intent."""
-    actor = str(row["actor_thread_id"])
-    scope_id = "workspace"
-    for project in db.execute("SELECT id FROM projects").fetchall():
-        project_root = resolve_project_root(workspace, project["id"], db=db)
-        if project_root is not None and target.is_relative_to(
-            project_root.resolve(strict=False)
-        ):
-            scope_id = str(project["id"])
-            break
-    category_root = target.parent
-    artifact = service.find_file_identity(str(target), db=db)
-    owner = artifact_owner(str(artifact["id"]), db=db) if artifact is not None else None
-    return SharedTarget(
-        target,
-        category_root,
-        category_root / "INDEX.md",
-        bool(row["created_parent"]),
-        scope_id,
-        actor_principal=str(owner or actor),
-        owner_thread_id=str(owner) if owner else None,
-    )
-
-
-def _recover_one_intent(row: dict, *, workspace: Path, db) -> None:
+def _recover_one_intent(row: dict, *, workspace: Path, db, why: str = INTERRUPTED) -> None:
     target, stage, backup, source, claim = _validated_intent_paths(
         row, workspace=workspace, db=db,
     )
@@ -734,6 +619,8 @@ def _recover_one_intent(row: dict, *, workspace: Path, db) -> None:
             )
         if recovered_source not in (None, source):
             logger.warning("Recovered promotion source collision at %s.", recovered_source)
+        if row["operation"] == "promote":
+            announce_undone_promote(db, row, why=why, source=source, target=target)
         _cleanup_undo(stage, backup)
         intents.delete(db, row["id"])
         return
@@ -746,27 +633,37 @@ def _recover_one_intent(row: dict, *, workspace: Path, db) -> None:
             )
         if recovered_source not in (None, source):
             logger.warning("Recovered promotion source collision at %s.", recovered_source)
+            announce_undone_promote(db, row, why=why, source=source, target=target)
         _remove_if_present(stage)
         _remove_if_present(backup)
         if row["created_parent"]:
-            _remove_created_parent(target.parent)
+            remove_created_parent(target.parent)
         intents.delete(db, row["id"])
         return
     if not applied:
         raise RuntimeError(
             f"Durable write intent {row['id']} does not match its target bytes."
         )
-    shared = _recovery_shared_target(target, row, workspace=workspace, db=db)
-    artifact = _register_applied(
-        shared,
-        source,
-        thread_id=row["actor_thread_id"],
-        description=row["description"],
-        external_id=row["external_id"],
-        content_hash=row["content_sha256"],
-        before=backup.read_bytes() if backup and backup.exists() else None,
-        db=db,
-    )
+    shared = recovery_shared_target(target, row, workspace=workspace, db=db)
+    try:
+        artifact = _register_applied(
+            shared,
+            source,
+            thread_id=row["actor_thread_id"],
+            description=row["description"],
+            external_id=row["external_id"],
+            content_hash=row["content_sha256"],
+            before=backup.read_bytes() if backup and backup.exists() else None,
+            db=db,
+        )
+    except SuccessorHoldsComments as exc:
+        # A promote onto a document that holds comment state fails identically every time it is
+        # retried, so letting it raise here would stop startup on every boot. Announce the undo and
+        # finish it now, through the same path an intent takes after the live write refused.
+        intents.mark_undoing(db, row["id"], 1)
+        _recover_one_intent({**row, "undoing": 1}, workspace=workspace, db=db, why=str(exc))
+        logger.warning("Rolled back durable promotion %s: %s", row["id"], exc)
+        return
     try:
         _remove_if_present(stage)
         _remove_if_present(backup)
@@ -790,10 +687,6 @@ def recover_write_intents(*, workspace: Path | None = None) -> None:
         raise TransactionOwnershipError("durable recovery requires a clean connection")
     try:
         workspace_root = (workspace or config.WORKSPACE).resolve(strict=False)
-        rows = db.execute(
-            "SELECT * FROM durable_write_intents ORDER BY created_at,id"
-        ).fetchall()
-        for raw in rows:
-            _recover_one_intent(dict(raw), workspace=workspace_root, db=db)
+        recover_intents(db, workspace_root, _recover_one_intent)
     finally:
         db.close()

@@ -4,7 +4,9 @@ The client link resolver and these card paths share decoding and normalization
 vectors in ``testdata/link-target-vectors.json``. Their allowed roots differ: the
 client opens workspace links, while cards can also refer to scoped files.
 Relative card paths use the explicit workspace origin when supplied, otherwise
-the inherited first-scoped-root fallback.
+the inherited first-scoped-root fallback. A relative path with no file there is
+tried once more from ``fallback_origin`` (a project thread's workspace root), so
+a path written from either root names the same file; the scope check is unchanged.
 """
 
 from __future__ import annotations
@@ -22,9 +24,14 @@ _FENCE = re.compile(r"^(```|~~~).*?^\1", re.MULTILINE | re.DOTALL)
 _MARKDOWN_LINK = re.compile(r"\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 # File paths in prose or inline code; URLs are masked before this scan.
 _BARE_PATH = re.compile(r"(?<![\w/.:~%-])((?:/|(?:\.{1,2}/))?(?:[\w@%+=,.~-]+/)*[\w@%+=,~-][\w@%+=,.~-]*\.[A-Za-z0-9]{1,8})(?![\w/])")
-_URL = re.compile(r"[a-z][a-z\d+.-]*://[^\s<>()]+", re.IGNORECASE)
+# A URL: a scheme from its first letter, "://", and the token after it. Each attempt starts
+# only where a run of scheme characters starts, so a long run is read once, not once per
+# character; the run's leading digits and signs stay visible to the bare-path scan.
+_URL = re.compile(r"(?<![a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*://[^\s<>()]+)", re.IGNORECASE)
 _BAD_ESCAPE = re.compile(r"%(?![0-9a-fA-F]{2})")
 _SCHEME = re.compile(r"^[a-z][a-z\d+.-]*:", re.IGNORECASE)
+# ``file.md:12`` or ``file.md:12:3``, a place in a file as agents cite it, names that file.
+_LINE_SUFFIX = re.compile(r"^(.+\.[A-Za-z0-9]{1,8}):\d+(?::\d+)?$")
 
 
 def link_target_path(href: str) -> str | None:
@@ -33,7 +40,7 @@ def link_target_path(href: str) -> str | None:
     if not without_query or _BAD_ESCAPE.search(without_query):
         return None
     try:
-        return unquote(without_query, errors="strict")
+        return _LINE_SUFFIX.sub(r"\1", unquote(without_query, errors="strict"))
     except UnicodeDecodeError:
         return None
 
@@ -66,17 +73,30 @@ def workspace_path(href: str, roots: Sequence[str], origin: str | None = None) -
     return normalize_path(origin or roots[0], target)
 
 
+def _names_file(target: str) -> bool:
+    """No scheme, or a dotted one that is really a file cited at a line (``a.md:12``)."""
+    scheme = _SCHEME.match(target)
+    if not scheme:
+        return True
+    path = re.split(r"[?#]", target, maxsplit=1)[0]
+    return "." in scheme.group() and bool(_LINE_SUFFIX.match(path))
+
+
+def _mask_urls(body: str) -> str:
+    """Blank every URL out of ``body``, keeping every other character where it was."""
+    return _URL.sub(lambda m: m.group(1) + " " * len(m.group(2)), body)
+
+
 def targets(text: str) -> list[str]:
     """Link targets and bare paths outside fenced code, in the order text names them."""
     body = _FENCE.sub("", text or "")
     found: list[tuple[int, str]] = [(m.start(), m.group(1)) for m in _MARKDOWN_LINK.finditer(body)]
-    bare_body = _MARKDOWN_LINK.sub(lambda m: " " * len(m.group()), body)
-    bare_body = _URL.sub(lambda m: " " * len(m.group()), bare_body)
+    bare_body = _mask_urls(_MARKDOWN_LINK.sub(lambda m: " " * len(m.group()), body))
     found += [(m.start(), m.group(1)) for m in _BARE_PATH.finditer(bare_body)]
     ordered: list[str] = []
     seen: set[str] = set()
     for _pos, target in sorted(found):
-        if not _SCHEME.match(target) and target not in seen:
+        if _names_file(target) and target not in seen:
             seen.add(target)
             ordered.append(target)
     return ordered
@@ -85,8 +105,12 @@ def targets(text: str) -> list[str]:
 def reference_cards(
     db, text: str, bases: Sequence[Path], user_id: str, *, covered: Mapping[str, Collection[str]] | None = None,
     lookup_memo: dict[str, FileLookup] | None = None, origin: Path | None = None,
+    fallback_origin: Path | None = None,
 ) -> list[dict]:
     """Cards for accessible files ``text`` names.
+
+    A relative path resolves from ``origin`` first; only when no file is there is it
+    tried from ``fallback_origin``, so a path present under both names the origin's file.
 
     ``covered`` maps an artifact id to the holds whose ask card covers it: the card is
     kept and marked ``covered_by_ask``, so the client shows it only when none of those
@@ -97,15 +121,24 @@ def reference_cards(
     cards: list[dict] = []
     seen_paths: set[str] = set()
     seen_ids: set[str] = set()
+    origins = [str(origin) if origin else None]
+    if fallback_origin is not None and fallback_origin != origin:
+        origins.append(str(fallback_origin))
     for target in targets(text):
-        path = workspace_path(target, roots, str(origin) if origin else None)
-        if path is None:
-            continue
-        found = lookups.get(path)
-        if found is None:
-            found = lookup_file(path, list(bases), db=db)
-            lookups[path] = found
-        if not found.allowed or not found.is_file or found.path is None:
+        found: FileLookup | None = None
+        tried: set[str] = set()
+        for start in origins:
+            path = workspace_path(target, roots, start)
+            if path is None or path in tried:
+                continue
+            tried.add(path)
+            found = lookups.get(path)
+            if found is None:
+                found = lookup_file(path, list(bases), db=db)
+                lookups[path] = found
+            if found.is_file:
+                break
+        if found is None or not found.allowed or not found.is_file or found.path is None:
             continue
         canonical = str(found.path)
         artifact_id = str(found.artifact["id"]) if found.artifact else None

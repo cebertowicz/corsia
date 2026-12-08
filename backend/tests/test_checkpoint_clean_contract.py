@@ -212,6 +212,7 @@ async def test_new_installed_generation_adopts_from_boundary_snapshot(
         active_checkpoint=None,
         installed_checkpoint=record,
         eager_checkpoint_id=record.id,
+        boundary_kind="native",
     )
 
     continuation = await checkpoint_resume.maintain_before_provider_call(boundary)
@@ -227,7 +228,7 @@ async def test_same_installed_generation_does_not_adopt_twice() -> None:
     from core.fork_fit import BoundaryDecision
     from core.turn_core import TurnIdentity
 
-    record = SimpleNamespace(id="checkpoint-current", status="installed")
+    record = SimpleNamespace(id="checkpoint-current", status="installed", adopted_input_tokens=None)
 
     async def reject_render(_record):
         raise AssertionError("an already adopted checkpoint must not render again")
@@ -246,7 +247,9 @@ async def test_same_installed_generation_does_not_adopt_twice() -> None:
         active_checkpoint=None,
         installed_checkpoint=record,
         eager_checkpoint_id=record.id,
+        boundary_kind="native",
         recovery_input_tokens=None,
+        fixed_input_tokens=0,
     )
 
     continuation = await checkpoint_resume.maintain_before_provider_call(boundary)

@@ -1,16 +1,18 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { EditorState } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import { Decoration, EditorView, WidgetType } from '@codemirror/view';
 import { markdown } from '@codemirror/lang-markdown';
 import { forceParsing } from '@codemirror/language';
 import { GFM } from '@lezer/markdown';
 import { cursorCharLeft, cursorCharRight, deleteCharBackward, deleteCharForward } from '@codemirror/commands';
 import { commentMarks, setCommentRanges } from './comment-marks';
+import { PORTRAIT_IMAGE } from './markdown-image-portrait';
 import { commentRail } from './comment-rail';
 import { markdownLivePreview } from './markdown-live';
 import { installLinkTargetResolver } from '$lib/linkTargetResolver';
+import { placeTop } from '$lib/documentReadingPlace';
 import {
-	FAILED_IMAGE, imageContext, imageOpener, imageRequestAt, MISSING_IMAGE, NOT_AN_IMAGE, refreshMarkdownImages, resolveImagePath, UNAVAILABLE_IMAGE,
+	drawImage, FAILED_IMAGE, imageContext, imageOpener, imageRequestAt, MISSING_IMAGE, NOT_AN_IMAGE, refreshMarkdownImages, resolveImagePath, UNAVAILABLE_IMAGE,
 	type ImageContext, type OpenImageRequest,
 } from './markdown-image';
 
@@ -118,6 +120,7 @@ describe('markdown images in the live preview', () => {
 		const view = mount(DOC, 0);
 		const at = DOC.indexOf(IMAGE);
 		view.dispatch({ changes: { from: at, insert: 'typed ' } });
+		if (!forceParsing(view, view.state.doc.length, 1_000)) throw new Error('markdown parser did not finish');
 		expect(view.contentDOM.textContent).not.toContain('![Mock screen]');
 		view.dispatch({ effects: setCommentRanges.of([{ from: at + 6, to: at + 6 + IMAGE.length, id: 'c1', focused: true }]), selection: { anchor: at + 6 } });
 		expect(view.contentDOM.textContent).not.toContain('![Mock screen]');
@@ -203,7 +206,8 @@ describe('markdown images in the live preview', () => {
 			expect(down.defaultPrevented).toBe(true);
 			expect(open).toHaveBeenCalledTimes(1);
 			const request: OpenImageRequest = open.mock.calls[0][0];
-			expect(request).toMatchObject({ alt: 'Mock screen', from: at, to: at + IMAGE.length, scrollTop: 0, top: 0 });
+			// Its place is its line's, read the way the document's place is read, so Back holds that line.
+			expect(request).toMatchObject({ alt: 'Mock screen', from: at, to: at + IMAGE.length, scrollTop: 0, top: placeTop(view, at) });
 			expect(imagePath(Object.assign(new Image(), { src: request.src }))).toBe('/ws/notes/shots/a.png');
 			expect(view.state.selection.main.empty).toBe(true);
 			expect(view.dom.querySelector('.cm-md-image-selected')).toBeNull();
@@ -276,17 +280,39 @@ describe('markdown images in the live preview', () => {
 			view.dom.querySelector('.cm-md-image img')!.dispatchEvent(new Event('error'));
 			expect(await imageRequestAt(document.body, { from: at, to: at + IMAGE.length })).toBeNull();
 		});
+
+		it('never takes an image inside an open cell editor, whose positions are the cell\'s, not the document\'s', async () => {
+			// The open cell draws its image with the cell editor's positions (0 onward); the document's text there is a heading.
+			class CellEditor extends WidgetType {
+				toDOM() {
+					const cell = Object.assign(document.createElement('span'), { className: 'cm-md-cell-editor' });
+					const wrap = Object.assign(document.createElement('span'), { className: 'cm-md-image' });
+					Object.assign(wrap.dataset, { from: '0', to: String(IMAGE.length), src: 'cell.png', alt: 'In a cell' });
+					const img = document.createElement('img');
+					Object.defineProperty(img, 'complete', { value: true });
+					Object.defineProperty(img, 'naturalWidth', { value: 640 });
+					wrap.append(img);
+					cell.append(wrap);
+					return cell;
+				}
+			}
+			const doc = '# Plan\n\ncell line\n\nA paragraph that runs past the cell\'s image positions.\n';
+			const at = doc.indexOf('cell');
+			views.push(new EditorView({
+				state: EditorState.create({ doc, extensions: [EditorView.decorations.of(Decoration.set([Decoration.replace({ widget: new CellEditor() }).range(at, at + 9)]))] }),
+				parent: document.body,
+			}));
+			expect(await imageRequestAt(document.body, { from: 0, to: 6 })).toBeNull();
+		});
 	});
 
-	it('keeps the margin marker of a comment anchored on an image, and the comment still opens from it', async () => {
-		const opened = vi.fn();
+	it('keeps the position entry of a comment anchored on an image', async () => {
 		const view = mount(DOC, 0);
 		const at = DOC.indexOf(IMAGE);
-		view.dispatch({ effects: setCommentRanges.of([{ from: at, to: at + IMAGE.length, id: 'c1', onMarkerFocus: opened }]) });
-		await vi.waitFor(() => expect(view.dom.querySelector('.cm-comment-rail button')).not.toBeNull());
-		view.dom.querySelector<HTMLButtonElement>('.cm-comment-rail button')!.click();
-		expect(opened).toHaveBeenCalled();
-		expect(opened.mock.calls[0][0]).toEqual(['c1']);
+		view.dispatch({ effects: setCommentRanges.of([{ from: at, to: at + IMAGE.length, id: 'c1' }]) });
+		await vi.waitFor(() => expect(view.dom.querySelector('.cm-comment-rail .cm-comment-line')).not.toBeNull());
+		expect((view.dom.querySelector('.cm-comment-rail .cm-comment-line') as HTMLElement).dataset.commentIds).toBe('c1');
+		expect(view.dom.querySelector('.cm-comment-rail button')).toBeNull();
 	});
 
 	it('never draws or fetches a web or data URL, and shows it as a link', () => {
@@ -376,6 +402,57 @@ describe('markdown images in the live preview', () => {
 	});
 });
 
+describe('a portrait image in the live preview', () => {
+	const loaded = (selector: string, view: EditorView, size?: { width: number; height: number }) => {
+		const img = view.dom.querySelector<HTMLImageElement>(selector)!;
+		if (size) {
+			Object.defineProperty(img, 'naturalWidth', { value: size.width, configurable: true });
+			Object.defineProperty(img, 'naturalHeight', { value: size.height, configurable: true });
+		}
+		img.dispatchEvent(new Event('load'));
+		return img.closest<HTMLElement>('.cm-md-image, .cm-md-cell-image')!;
+	};
+
+	it('is marked once it has loaded taller than wide, and a landscape, square or unloaded one is not', () => {
+		expect(loaded('.cm-md-image img', mount(DOC), { width: 1032, height: 2237 }).classList.contains(PORTRAIT_IMAGE)).toBe(true);
+		expect(loaded('.cm-md-image img', mount(DOC), { width: 3780, height: 2625 }).classList.contains(PORTRAIT_IMAGE)).toBe(false);
+		expect(loaded('.cm-md-image img', mount(DOC), { width: 500, height: 500 }).classList.contains(PORTRAIT_IMAGE)).toBe(false);
+		// Before the image loads (no natural size yet), and when it loads at no size, it renders as it always did.
+		expect(mount(DOC).dom.querySelector('.cm-md-image')!.classList.contains(PORTRAIT_IMAGE)).toBe(false);
+		expect(loaded('.cm-md-image img', mount(DOC), { width: 0, height: 0 }).classList.contains(PORTRAIT_IMAGE)).toBe(false);
+	});
+
+	it('follows the image when its file is replaced and loads again, and keeps the mark when the widget is reused', () => {
+		const view = mount(DOC);
+		const wrap = loaded('.cm-md-image img', view, { width: 786, height: 1704 });
+		expect(wrap.classList.contains(PORTRAIT_IMAGE)).toBe(true);
+		view.dispatch({ selection: { anchor: 0 } });
+		expect(view.dom.querySelector('.cm-md-image')).toBe(wrap);
+		expect(wrap.classList.contains(PORTRAIT_IMAGE)).toBe(true);
+		expect(loaded('.cm-md-image img', view, { width: 1600, height: 1000 }).classList.contains(PORTRAIT_IMAGE)).toBe(false);
+	});
+
+	it('is never marked in an open table cell’s editor, so the same image is not a different size open and drawn', () => {
+		const cellEditor = document.createElement('div');
+		cellEditor.className = 'cm-md-cell-editor';
+		const wrap = document.createElement('div');
+		wrap.className = 'cm-md-image';
+		cellEditor.append(wrap);
+		document.body.append(cellEditor);
+		const img = drawImage(wrap, 'A phone', '/api/files/content?path=/ws/a.png').querySelector('img')!;
+		Object.defineProperty(img, 'naturalWidth', { value: 786 });
+		Object.defineProperty(img, 'naturalHeight', { value: 1704 });
+		img.dispatchEvent(new Event('load'));
+		expect(wrap.classList.contains(PORTRAIT_IMAGE)).toBe(false);
+		cellEditor.remove();
+	});
+
+	it('is never marked in a table cell', () => {
+		const view = mount('| Phone |\n| - |\n| ![A phone](img/a.png) |\n', 0);
+		expect(loaded('.cm-md-table td img', view, { width: 786, height: 1704 }).classList.contains(PORTRAIT_IMAGE)).toBe(false);
+	});
+});
+
 describe('images in a rendered table', () => {
 	const TABLE_DOC = ['# Shots', '', '| Phone | Desktop |', '| - | - |', '| ![A phone](img/a.png) | ![A desktop](/ws/other/b.png) |', ''].join('\n');
 	const cells = (view: EditorView) => [...view.dom.querySelectorAll<HTMLImageElement>('.cm-md-table td img')];
@@ -416,14 +493,15 @@ describe('links in a rendered table', () => {
 		const showError = vi.fn();
 		const deps = {
 			activeThreadId: () => 't1', projectId: () => 'p1',
-			fetchTree: vi.fn().mockResolvedValue([{ id: 'ws', label: 'Workspace', kind: 'workspace' as const, path: '/ws', nodes: [], capped: false }]),
-			fetchRevision, openArtifact, showError, openExternal: vi.fn(), isTauri: () => true, origin: () => 'http://corsia.test',
+			fetchRoots: vi.fn().mockResolvedValue([{ id: 'ws', label: 'Workspace', kind: 'workspace' as const, path: '/ws' }]),
+			fetchRevision, openArtifact, showError, openLoading: vi.fn(() => 'loading-1'), failLoading: vi.fn(),
+			openExternal: vi.fn(), isTauri: () => true, origin: () => 'http://corsia.test',
 			openSettings: vi.fn(), openThread: vi.fn(),
 		};
 		const cleanup = installLinkTargetResolver(document, () => deps);
 		try {
 			mount(LINK_DOC, 0).dom.querySelector<HTMLAnchorElement>('.cm-md-table a')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
-			await vi.waitFor(() => expect(openArtifact).toHaveBeenCalledWith('t1', { artifactId: null, path: '/ws/onboarding/steps.md', title: 'steps.md' }));
+			await vi.waitFor(() => expect(openArtifact).toHaveBeenCalledWith('t1', { artifactId: null, path: '/ws/onboarding/steps.md', title: 'steps.md' }, 'loading-1'));
 			expect(fetchRevision).toHaveBeenCalledWith('/ws/onboarding/steps.md', 'p1');
 			expect(showError).not.toHaveBeenCalled();
 		} finally {

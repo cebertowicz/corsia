@@ -22,7 +22,7 @@ export type HeldLine = {
 	allLimited?: true;
 };
 
-/** What the account sentences read: the vendor's accounts (labels) and the scope's rollover order, as the picker has them. */
+/** What the account sentences read: the vendor's accounts (labels) and the scope's rollover setting, as the picker has them. */
 export interface HeldLineAccounts {
 	accounts: VendorAccount[];
 	policy?: PickerPolicy;
@@ -69,16 +69,17 @@ function accountLine(model: Model, now: Date, context: HeldLineAccounts | undefi
 		};
 	}
 	if (!context || !model.connection) return null;
-	const rows = pickerAccounts(model.connection, [model], context.accounts, context.policy, model.id);
+	const rows = pickerAccounts(model.connection, [model], context.accounts, model.id);
 	const limited = rows.find((row) => row.account.id === bound.account_id);
 	const ready = new Set(entries.filter((entry) => !entry.selected && entry.status === 'ready').map((entry) => entry.account_id));
 	const next = rows.find((row) => ready.has(row.account.id));
 	if (!limited || !next) return null;
-	return {
-		text: `${limited.account.label.text} is at its limit · ${backTail(resetOf(bound), 'back', now)}`,
-		planLimit: false,
-		action: { accountId: next.account.id, label: `Continue on ${next.account.label.text}` },
-	};
+	const text = `${limited.account.label.text} is at its limit · ${backTail(resetOf(bound), 'back', now)}`;
+	// Rollover on: the move is the backend's, once the ready account's usage reads allowed (the thread then
+	// rolls and this line clears), so the line keeps the picker's way out rather than asking for the move.
+	// Until the policy is read, rollover may be on, so the move is not offered either.
+	if (!context.policy || context.policy.rollover) return { text, planLimit: false };
+	return { text, planLimit: false, action: { accountId: next.account.id, label: `Continue on ${next.account.label.text}` } };
 }
 
 /**

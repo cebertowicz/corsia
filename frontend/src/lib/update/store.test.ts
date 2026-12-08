@@ -6,8 +6,8 @@ import { settingsNavigation } from '$lib/stores/settingsNavigation';
 import {
 	loadUpdateStatus,
 	resetUpdateStoreForTests,
-	saveUpdateSchedule,
 	startUpdate,
+	updateConfirmed,
 	updateFailureVerdict,
 	updateInFlight,
 	updateOperation,
@@ -17,6 +17,7 @@ import {
 	updateToastSuppressed,
 	updateUnreachable,
 } from './store';
+import { saveUpdateSchedule } from './schedule';
 
 const running = (phase: 'holding' | 'steering' | 'draining' | 'ready' | 'restarting' | 'resuming' | 'verifying') => ({
 	branch: 'dev', current_sha: 'a', remote_sha: 'b', commits_behind: 1, available: true,
@@ -134,7 +135,7 @@ describe('update store', () => {
 		await startUpdate();
 
 		expect(get(updateFailureVerdict)?.kind).toBe('refused');
-		expect(pinned()).toEqual([expect.objectContaining({ type: 'error', message: "Update didn't start" })]);
+		expect(pinned()).toEqual([expect.objectContaining({ type: 'error', message: "Couldn’t start the update" })]);
 	});
 
 	it('does not adopt an operation that was already in flight before the click', async () => {
@@ -148,7 +149,7 @@ describe('update store', () => {
 
 		expect(get(updateOperation)?.operation_id).toBe('update-1');
 		expect(get(updateFailureVerdict)?.kind).toBe('refused');
-		expect(pinned()).toEqual([expect.objectContaining({ type: 'error', message: "Update didn't start" })]);
+		expect(pinned()).toEqual([expect.objectContaining({ type: 'error', message: "Couldn’t start the update" })]);
 	});
 
 	it('refreshes a completed update into the restarted server status', async () => {
@@ -302,6 +303,33 @@ describe('update store', () => {
 		expect(versionReads(fetchMock)).toBe(0);
 	});
 
+	it('checks the versions itself for an update it followed, though another device showed the outcome', async () => {
+		const state: { status: unknown; versions?: unknown } = { status: running('restarting') };
+		const { fetchMock, seen } = backend(state);
+		vi.stubGlobal('fetch', fetchMock);
+		await loadUpdateStatus();
+		state.status = completed({ outcome_seen_at: '2026-10-13T22:05:00Z' });
+		await loadUpdateStatus();
+		await vi.advanceTimersByTimeAsync(10);
+		expect(get(updateConfirmed)).toEqual({ operationId: 'update-1', version: '2026.10.13' });
+		expect(pinned()).toEqual([]);
+		expect(seen).toEqual([]);
+		const reads = versionReads(fetchMock);
+		await loadUpdateStatus();
+		await vi.advanceTimersByTimeAsync(10);
+		expect(versionReads(fetchMock)).toBe(reads);
+
+		resetUpdateStoreForTests();
+		state.status = running('restarting');
+		state.versions = otherVersions;
+		await loadUpdateStatus();
+		state.status = completed({ outcome_seen_at: '2026-10-13T22:05:00Z' });
+		await loadUpdateStatus();
+		await vi.advanceTimersByTimeAsync(12_000);
+		expect(get(updateConfirmed)).toBeNull();
+		expect(get(updateFailureVerdict)?.kind).toBe('version_mismatch');
+	});
+
 	it('judges the running versions of an unseen completed update once per page', async () => {
 		const { fetchMock, seen } = backend({ status: completed(), versions: otherVersions });
 		vi.stubGlobal('fetch', fetchMock);
@@ -378,7 +406,7 @@ describe('update store', () => {
 		await startUpdate();
 		expect(fetchMock.mock.calls.some(([url]) => String(url) === '/api/system/update-operations/update-0/outcome-seen')).toBe(true);
 		expect(get(updateFailureVerdict)).toEqual({ kind: 'refused', message: 'A restart is already in flight.' });
-		expect(pinned()[0]).toMatchObject({ message: "Update didn't start", type: 'error', action: { label: 'Details' } });
+		expect(pinned()[0]).toMatchObject({ message: "Couldn’t start the update", type: 'error', action: { label: 'Details' } });
 	});
 
 	it('leaves the failed operation this request recorded to its own toast instead of a verdict', async () => {

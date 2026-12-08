@@ -39,6 +39,7 @@ from events.rule_outcomes import (  # noqa: F401 - re-exported: callers read the
     WOKE, Delivery, Entry, Outcome, Rule, RuleEvent, RulePlan,
 )
 from events.rule_runs import OWNER_GONE, queue
+from infra.delegation_scope import scope_label
 from infra.queries import thread_gone_for_good, thread_is_temporary, thread_unavailable_reason
 from registry.retirement_predicate import identity_ended
 
@@ -47,20 +48,20 @@ WAKE = "wake"
 DIGEST = "digest"
 REGISTERED_OWNER = "registered_owner"
 THREAD_PREFIX = "thread:"
-PROJECT_PREFIX = "project:"
 OPERATORS = ("eq", "not_eq", "in", "prefix", "present")
 NAMING = ("eq", "in")  # the operators whose values name what an event must be
 MAX_TESTS = 4
+# No reading yet: needs the lengths of rule notes written so far.
 NOTE_LIMIT = 500
 
 # Reasons a guard gives.
 PAUSED = "paused"
 NEVER_WAKES = "this recipient never wakes for this artifact"
 OTHER_OWNER = "the registered owner is another agent"
-OUT_OF_PROJECT = "recipient outside the rule's project"
-LOOKUP_FAILED = "repository lookup failed"
+OUT_OF_SCOPE = "recipient outside the rule's scope"
+LOOKUP_FAILED = "could not read which projects may see this event"
 UNAVAILABLE = "recipient unavailable"
-WRITER_LEFT = "its writer left the rule's project; rule turned off"
+WRITER_LEFT = "its writer left the rule's scope; rule turned off"
 CREATOR_GONE = "creator gone"
 CREATOR_UNAVAILABLE = "creator unavailable"
 OWN_EMIT = "sent by this chat"
@@ -83,62 +84,63 @@ def from_row(row: Mapping[str, Any]) -> Rule:
         action=row["action"], to=row["to"], mode=row["mode"], note=row["note"],
         created_by=row["created_by"], enabled=bool(row["enabled"]), script_id=row["script_id"],
         workflow_id=row["workflow_id"], request_identity_fact=row["request_identity_fact"],
+        worker_profile=row["worker_profile"],
     )
 
 
 def lookup(
     db: sqlite3.Connection, connector: str, event_type: str, thread: str | None,
-    projects: Iterable[str] = (),
+    scopes: Iterable[str] = (),
 ) -> list[Rule]:
-    """The enabled rules for one declared type in ``thread``'s project (rules resolve
-    in the artifact owner's scope), or, with no thread, in each of ``projects``: the
-    one indexed read every event pays."""
-    rows = rule_reads.enabled_rules(db, connector, event_type, PROJECT_PREFIX, thread,
-                                    [project_scope(project) for project in projects])
+    """The enabled rules in the artifact owner's scope, or, with no thread, in
+    each of ``scopes``: the one indexed read every event pays."""
+    rows = rule_reads.enabled_rules(db, connector, event_type, thread, list(scopes))
     return [from_row(row) for row in rows]
 
 
 def reaches_unowned(rule: Rule, event: RuleEvent) -> bool:
     """Whether ``rule`` fires on an event routing gave no thread: one CORSIA produced for a
     requester (a worker's result) reaches only that requester's rules to itself; any other
-    reaches only :func:`self_on_repository`'s."""
+    reaches only :func:`reaches_unrouted`'s."""
     if event.requester is None:
-        return self_on_repository(rule)
+        return reaches_unrouted(rule)
     return (rule.created_by == event.requester and rule.action != DROP
             and thread_target(rule.to) == rule.created_by)
 
 
-def self_on_repository(rule: Rule) -> bool:
-    """An event with no owner and nothing routed reaches only a writer's rule to
-    itself (a delivery or its own script) that names the event's repository: create
-    checked that the writer's project tracks that repository, and no one else is reached."""
+def reaches_unrouted(rule: Rule) -> bool:
+    """An event with no owner and nothing routed, looked up in its connector's unrouted
+    scope, reaches only a writer's rule to itself (a delivery or its own script). Where
+    the connector declares a repository fact the rule must name it: create checked that
+    the writer's project tracks that repository. No one else is reached, and the
+    caller's target filter still applies (mail: the account's reach)."""
     if rule.action == DROP or thread_target(rule.to) != rule.created_by:
         return False
     fact = repository_fact(rule.connector)
-    return fact is not None and any(
+    return fact is None or any(
         test["field"] == fact and test["op"] in NAMING for test in rule.match)
 
 
 def lookup_failed(db: sqlite3.Connection, event: RuleEvent) -> list[Outcome]:
     """Fail closed, as ``create`` does: no self-rule fires on an event routing gave no
-    thread when the projects tracking its repository can't be read; each that matched
-    is dead-lettered with the reason."""
-    repository = event.facts.get(repository_fact(event.connector) or "")
-    logger.warning("event rules: repository lookup failed for {} {} on {}; no self-rule fired",
-                   event.connector, event.event_type, repository)
+    thread when its connector's unrouted scope can't be read. Where the connector
+    declares a repository fact, each matching rule names a repository its writer's
+    project tracks, so it is dead-lettered with the reason; with none, nothing narrows
+    the rules to writers who may see the event, so none is recorded against it."""
+    logger.warning("event rules: unrouted scope lookup failed for {} {}; no self-rule fired",
+                   event.connector, event.event_type)
+    if repository_fact(event.connector) is None:
+        return []
     return [
         Outcome(rule.id, rule.created_by, DEAD_LETTERED, reason=LOOKUP_FAILED)
         for rule in map(from_row, rule_reads.self_rules(db, event.connector, event.event_type))
-        if matches(rule, event.facts) and self_on_repository(rule)
+        if matches(rule, event.facts) and reaches_unrouted(rule)
     ]
 
 
 def thread_target(to: str) -> str | None:
     return to.removeprefix(THREAD_PREFIX) if to.startswith(THREAD_PREFIX) else None
 
-
-def project_scope(project_id: str) -> str:
-    return PROJECT_PREFIX + project_id
 
 
 def routed(
@@ -190,7 +192,7 @@ def _settle_unreachable(
             plan.settled.append(Outcome(rule.id, rule.created_by, DEAD_LETTERED, reason=CREATOR_GONE))
         elif thread_unavailable_reason(writer):
             plan.settled.append(Outcome(rule.id, rule.created_by, HELD, reason=CREATOR_UNAVAILABLE))
-        elif writer is not None and writer["project_id"] != rule.scope.removeprefix(PROJECT_PREFIX):
+        elif writer is not None and scope_label(writer["project_id"]) != rule.scope:
             turn_off(db, rule.id, rule.scope, _iso(_now()))
             plan.settled.append(Outcome(rule.id, rule.created_by, DEAD_LETTERED,
                                         reason=WRITER_LEFT))
@@ -198,8 +200,8 @@ def _settle_unreachable(
             reason = ("no registered owner" if thread is None
                       else UNAVAILABLE if rule.action == DELIVER else OWNER_GONE)
             plan.settled.append(Outcome(rule.id, thread, DEAD_LETTERED, reason=reason))
-        elif row is not None and row["project_id"] != rule.scope.removeprefix(PROJECT_PREFIX):
-            plan.settled.append(Outcome(rule.id, thread, HELD, reason=OUT_OF_PROJECT))
+        elif row is not None and scope_label(row["project_id"]) != rule.scope:
+            plan.settled.append(Outcome(rule.id, thread, HELD, reason=OUT_OF_SCOPE))
         else:
             current.append(rule)
     return current
@@ -270,7 +272,7 @@ def evaluate(
     by_thread, state, anchor = routed(targets, skipped)
     scope = anchor or event.requester
     rules = [rule for rule in lookup(db, event.connector, event.event_type, scope,
-                                     () if scope else event.repository_projects)
+                                     () if scope else event.unrouted_scopes)
              if matches(rule, event.facts) and (anchor or reaches_unowned(rule, event))]
     if not rules:
         return None

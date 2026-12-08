@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from host_access import browser_cdp, browser_control, browser_dom_write, browser_pane, browser_pane_state
+from host_access import browser_cdp, browser_control, browser_dom_frames, browser_dom_write, browser_pane, browser_pane_state
 from host_access.browser_cli import CommandResult
 from host_access.browser_session_state import BrowserRuntime, BrowserSessionError, BrowserSessionRecord
 from host_access.browser_sessions import BrowserSessionOwner
@@ -20,6 +20,16 @@ def _no_presence_state():
         registry.clear()
 
 
+@pytest.fixture(autouse=True)
+def _no_frame_listing(monkeypatch):
+    # These page fakes contain no frames and do not implement flattened CDP sessions.
+    async def empty_walk(page):
+        page.attached = []
+        return browser_dom_frames.FrameWalk([], 0)
+
+    monkeypatch.setattr(browser_dom_write, "walk_frames", empty_walk)
+
+
 def _owner(monkeypatch, password_page):
     owner = BrowserSessionOwner(namespace="corsia-presence-test")
     runtime = BrowserRuntime(BrowserSessionRecord("thread-1", "test-session"))
@@ -30,12 +40,13 @@ def _owner(monkeypatch, password_page):
     async def page_access(_thread_id, _probe, _args, **_kwargs):
         if password_page["shown"]:
             raise BrowserSessionError(browser_control.PASSWORD_PAGE)
+        return browser_control.PageAccess(None, False)
 
     monkeypatch.setattr(browser_runtime.browser_cli, "check_local_mode", lambda _args: None)
     monkeypatch.setattr(owner, "_pin_native", lambda: asyncio.sleep(0))
     monkeypatch.setattr(owner, "_admit", lambda *_args, **_kwargs: asyncio.sleep(0, result=runtime))
     monkeypatch.setattr(owner, "_run_admitted", run_admitted)
-    monkeypatch.setattr(browser_control, "require_page_access", page_access)
+    monkeypatch.setattr(browser_control, "check_page_access", page_access)
     monkeypatch.setattr(browser_cdp, "page_endpoint", lambda _run: asyncio.sleep(0, result="ws://page.test/devtools/page/1"))
     return owner
 
@@ -84,7 +95,7 @@ async def test_ref_click_is_refused_before_input_when_person_has_control(monkeyp
         input_calls.append(args)
         return "ok"
 
-    monkeypatch.setattr(browser_control, "require_page_access", refuse_person_step)
+    monkeypatch.setattr(browser_control, "check_page_access", refuse_person_step)
     monkeypatch.setattr(owner, "_run_admitted", native_input)
     monkeypatch.setattr(browser_dom_write, "shared_action", shared_input)
     with pytest.raises(BrowserSessionError, match=browser_control.PERSON_STEP):
@@ -274,3 +285,205 @@ async def test_a_scrolled_page_hit_tests_the_target_in_document_pixels(monkeypat
     monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
     assert await browser_dom_write.shared_action(_run, "ws://page.test", ("click", "@e2")) == "ok"
     assert cdp.hit_tests == [(5 + 120, 1905 + 75)]
+
+
+def _scrolling_run(tops, commands):
+    """agent-browser on a smooth-scrolling page: each box read after scrollintoview sees the next top."""
+    reads = iter(tops)
+
+    async def run(args, timeout):
+        commands.append(tuple(args))
+        if tuple(args[:2]) == ("get", "box"):
+            top = next(reads, tops[-1])
+            return CommandResult(0, json.dumps({"data": {"x": 20, "y": top, "width": 200, "height": 30}}), "")
+        return await _run(args, timeout)
+    return run
+
+
+@pytest.mark.asyncio
+async def test_a_target_scrolled_into_view_is_hit_tested_where_the_scroll_stops(monkeypatch):
+    """scrollintoview returns while a smooth scroll still moves; a mid-scroll box hit-tests the wrong spot."""
+    cdp = FakeCdp(labelled=False)
+    monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
+    monkeypatch.setattr(browser_dom_write, "_SETTLE_INTERVAL", 0)
+    commands = []
+    # Out of view, then not yet moving, then mid-scroll, then stopped where node 7's box model is.
+    run = _scrolling_run([900, 900, 420, 180, 60, 60], commands)
+    assert await browser_dom_write.shared_action(run, "ws://page.test", ("click", "@e2")) == "ok"
+    assert ("scrollintoview", "@e2") in commands
+    assert cdp.hit_tests[-1] == (120, 75)
+
+
+@pytest.mark.asyncio
+async def test_a_page_still_moving_with_the_target_in_view_is_hit_tested_once_it_stops(monkeypatch):
+    cdp = FakeCdp(labelled=False)
+    monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
+    monkeypatch.setattr(browser_dom_write, "_SETTLE_INTERVAL", 0)
+    commands = []
+    run = _scrolling_run([300, 140, 60, 60], commands)
+    assert await browser_dom_write.shared_action(run, "ws://page.test", ("click", "@e2")) == "ok"
+    assert ("scrollintoview", "@e2") not in commands
+    assert cdp.hit_tests == [(120, 315), (120, 155), (120, 75)]
+
+
+@pytest.mark.asyncio
+async def test_a_target_that_never_stops_moving_is_read_a_bounded_number_of_times(monkeypatch):
+    cdp = FakeCdp(labelled=False)
+    monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
+    monkeypatch.setattr(browser_dom_write, "_SETTLE_INTERVAL", 0)
+    commands = []
+    run = _scrolling_run(list(range(500, 0, -7)), commands)
+    with pytest.raises(browser_dom_write.DomWriteRefused, match="the page kept moving") as refused:
+        await browser_dom_write.shared_action(run, "ws://page.test", ("click", "@e2"))
+    assert refused.value.reason == "moving"
+    assert commands.count(("get", "box", "@e2")) == browser_dom_write._SETTLE_READS + 1
+
+
+@pytest.mark.asyncio
+async def test_a_hit_on_a_target_that_never_stops_moving_is_not_written(monkeypatch):
+    """A hit test that found the target mid-move doesn't count once the reads run out."""
+    cdp = FakeCdp(labelled=False)
+    monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
+    monkeypatch.setattr(browser_dom_write, "_SETTLE_INTERVAL", 0)
+
+    async def always_the_target(_cdp, _selector, _box):
+        return 7
+
+    monkeypatch.setattr(browser_dom_write, "_hit", always_the_target)
+    run = _scrolling_run(list(range(500, 0, -7)), [])
+    with pytest.raises(browser_dom_write.DomWriteRefused) as refused:
+        await browser_dom_write.shared_action(run, "ws://page.test", ("click", "@e2"))
+    assert refused.value.reason == "moving"
+    assert "Runtime.callFunctionOn" not in cdp.calls
+
+
+@pytest.mark.asyncio
+async def test_a_target_that_passed_through_view_is_refused_as_moving_not_never_in_view(monkeypatch):
+    cdp = FakeCdp(labelled=False)
+    monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
+    monkeypatch.setattr(browser_dom_write, "_SETTLE_INTERVAL", 0)
+    run = _scrolling_run([900, 500, 300, 100, -200, -500], [])
+    with pytest.raises(browser_dom_write.DomWriteRefused, match="the page kept moving") as refused:
+        await browser_dom_write.shared_action(run, "ws://page.test", ("click", "@e2"))
+    assert refused.value.reason == "moving"
+
+
+@pytest.mark.asyncio
+async def test_a_box_with_one_zero_side_at_a_real_position_is_hit_tested(monkeypatch):
+    """A zero-height link wrapping floated children is a real element, not a stale ref."""
+    cdp = FakeCdp(labelled=False)
+    monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
+    hits = []
+
+    async def the_target(_cdp, _selector, box):
+        hits.append(box)
+        return 7
+
+    async def run(args, timeout):
+        if tuple(args[:2]) == ("get", "box"):
+            return CommandResult(0, json.dumps({"data": {"x": 20, "y": 60, "width": 200, "height": 0}}), "")
+        return await _run(args, timeout)
+
+    monkeypatch.setattr(browser_dom_write, "_hit", the_target)
+    assert await browser_dom_write.shared_action(run, "ws://page.test", ("click", "@e2")) == "ok"
+    assert hits == [{"x": 20, "y": 60, "width": 200, "height": 0}]
+
+
+@pytest.mark.asyncio
+async def test_a_target_scrolling_cannot_bring_into_view_is_refused_as_never_in_view(monkeypatch):
+    """A copy of a link parked off the page (a hidden mobile menu) never reaches the viewport."""
+    cdp = FakeCdp(labelled=False)
+    monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
+    monkeypatch.setattr(browser_dom_write, "_SETTLE_INTERVAL", 0)
+    commands = []
+    run = _scrolling_run([-9959], commands)
+    with pytest.raises(browser_dom_write.DomWriteRefused, match="it never came into view") as refused:
+        await browser_dom_write.shared_action(run, "ws://page.test", ("click", "@e2"))
+    assert refused.value.reason == "off_screen"
+    assert ("scrollintoview", "@e2") in commands and cdp.hit_tests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("selector", "reason", "text"), [
+    ("@e2", "stale_ref", "the page may have changed since your snapshot, so take a new snapshot and use its refs"),
+    ("#hidden", "no_box", "the element has no box on the page. Nothing was sent"),
+])
+async def test_an_all_zero_box_is_refused_without_a_hit_test(monkeypatch, selector, reason, text):
+    """agent-browser gives an all-zero box for a hidden element and for a ref whose node the page re-rendered."""
+    cdp = FakeCdp(labelled=False)
+    monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
+    commands = []
+
+    async def run(args, timeout):
+        commands.append(tuple(args))
+        if tuple(args[:2]) == ("get", "box"):
+            return CommandResult(0, json.dumps({"data": {"x": 0, "y": 0, "width": 0, "height": 0}}), "")
+        return await _run(args, timeout)
+
+    with pytest.raises(browser_dom_write.DomWriteRefused) as refused:
+        await browser_dom_write.shared_action(run, "ws://page.test", ("click", selector))
+    assert refused.value.reason == reason and text in str(refused.value)
+    assert cdp.hit_tests == [] and commands == [("get", "box", selector)]
+
+
+class CoveringCdp(FakeCdp):
+    """A page whose element at the hit point is a dialog."""
+
+    async def call(self, method, **params):
+        if method == "DOM.describeNode":
+            self.calls.append(method)
+            return {"node": {"backendNodeId": 9, "nodeName": "DIALOG"}}
+        return await super().call(method, **params)
+
+
+def _recording_run(commands):
+    async def run(args, timeout):
+        commands.append(tuple(args))
+        return await _run(args, timeout)
+    return run
+
+
+@pytest.mark.asyncio
+async def test_a_target_in_view_under_a_banner_is_scrolled_clear_once_and_written(monkeypatch):
+    """A sticky header covers a target that is in view; a person scrolls it clear before clicking."""
+    cdp = FakeCdp(labelled=False)
+    monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
+    hits = iter([None, 7])
+
+    async def covered_then_clear(_cdp, _selector, _box):
+        return next(hits)
+
+    monkeypatch.setattr(browser_dom_write, "_hit", covered_then_clear)
+    commands = []
+    assert await browser_dom_write.shared_action(_recording_run(commands), "ws://page.test", ("click", "@e2")) == "ok"
+    assert commands.count(("scrollintoview", "@e2")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_target_still_covered_after_scrolling_is_refused_naming_only_the_covers_tag(monkeypatch):
+    cdp = CoveringCdp(labelled=False)
+    monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
+
+    async def covered(_cdp, _selector, _box):
+        return None
+
+    monkeypatch.setattr(browser_dom_write, "_hit", covered)
+    commands = []
+    with pytest.raises(browser_dom_write.DomWriteRefused, match=r"another element covers it \(a <dialog>\)") as refused:
+        await browser_dom_write.shared_action(_recording_run(commands), "ws://page.test", ("click", "@e2"))
+    assert refused.value.reason == "covered"
+    assert commands.count(("scrollintoview", "@e2")) == 1 and "Runtime.callFunctionOn" not in cdp.calls
+
+
+@pytest.mark.asyncio
+async def test_a_covered_read_target_does_not_scroll_the_persons_page(monkeypatch):
+    cdp = FakeCdp(labelled=False)
+    monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
+
+    async def covered(_cdp, _selector, _box):
+        return None
+
+    monkeypatch.setattr(browser_dom_write, "_hit", covered)
+    commands = []
+    assert await browser_dom_write.target_node(_recording_run(commands), "ws://page.test", "@e2") is None
+    assert ("scrollintoview", "@e2") not in commands

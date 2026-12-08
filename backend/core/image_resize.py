@@ -56,6 +56,7 @@ _ORIENTATION_TAG = 0x0112
 _REORIENTING = frozenset({2, 3, 4, 5, 6, 7, 8})
 
 _heif_state: str | None = None
+_heif_lock = threading.Lock()
 
 
 class ImageAdaptationError(ValueError):
@@ -86,17 +87,18 @@ def heif_supported() -> bool:
     name instead of refusing every photo.
     """
     global _heif_state
-    if _heif_state is None:
-        try:
-            import pillow_heif
+    with _heif_lock:
+        if _heif_state is None:
+            try:
+                import pillow_heif
 
-            pillow_heif.register_heif_opener()
-        except ImportError:
-            _heif_state = "missing"
-            logger.info("pillow-heif is not installed; HEIC/HEIF input unavailable")
-        else:
-            _heif_state = "ready"
-    return _heif_state == "ready"
+                pillow_heif.register_heif_opener()
+            except ImportError:
+                _heif_state = "missing"
+                logger.info("pillow-heif is not installed; HEIC/HEIF input unavailable")
+            else:
+                _heif_state = "ready"
+        return _heif_state == "ready"
 
 
 def _carries_alpha(img: Image.Image) -> bool:
@@ -364,6 +366,8 @@ def _encode_image(
             img.save(buf, format="JPEG", quality=quality)
             return buf.getvalue(), "image/jpeg"
 
+        if img.mode == "I":
+            img = img.convert("I;16")
         save_kwargs: dict = {}
         if img.mode == "RGBA":
             save_kwargs["optimize"] = True

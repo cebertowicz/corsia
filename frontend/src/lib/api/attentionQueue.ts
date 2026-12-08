@@ -1,3 +1,4 @@
+import { apiFetch } from './request';
 /**
  * The one user-global attention queue.
  *
@@ -9,7 +10,7 @@
  * the payload that draws it — never because its type asserted someone would.
  */
 
-export type AttentionRenderer = 'decision' | 'external-review';
+export type AttentionRenderer = 'decision' | 'external-review' | 'held-reply';
 
 export interface DecisionOption {
 	id: string;
@@ -51,6 +52,21 @@ export interface DecisionDetail {
 	source: AttentionSource;
 }
 
+/** A message held for the person's approval: the exact text, and who and what it would go to. */
+export interface HeldReplyDetail {
+	id: string;
+	thread_id: string;
+	title: string;
+	text: string;
+	recipient: string;
+	provider: string;
+	/** Why the last Approve once did not send, when it did not. */
+	error: string | null;
+	error_ref?: string | null;
+	raised_at: string | null;
+	source: AttentionSource;
+}
+
 export interface ExternalReviewDetail {
 	review_key: string;
 	title: string;
@@ -87,6 +103,7 @@ export interface AttentionDestination {
 export interface CommentReplyDetail {
 	title: string;
 	unread_count: number;
+	new_comment_count?: number;
 	newest_at: string;
 	destination: AttentionDestination;
 	source: { thread_id: string };
@@ -99,7 +116,7 @@ export interface CommentReplyItem {
 export interface AttentionQueueItem {
 	external_id: string;
 	renderer: AttentionRenderer;
-	detail: DecisionDetail | ExternalReviewDetail;
+	detail: DecisionDetail | ExternalReviewDetail | HeldReplyDetail;
 }
 
 export interface AttentionQueue {
@@ -109,8 +126,6 @@ export interface AttentionQueue {
 	count: number;
 	/** The same order, capped; `items[0]` is `current`. */
 	items: AttentionQueueItem[];
-	/** Passive replies are separate from the capped Needs-you queue. */
-	reply_items?: CommentReplyItem[];
 }
 
 /** The backend supplies the item list; it is not reconstructed client-side. */
@@ -118,7 +133,6 @@ interface AttentionQueueResponse {
 	current?: AttentionQueueItem | null;
 	count?: number;
 	items: AttentionQueueItem[];
-	reply_items?: CommentReplyItem[];
 }
 
 /** The reserved answer id for free-form text (PRD-PLANS E4: never strand). */
@@ -147,10 +161,8 @@ export type AnswerOutcome =
 	| { status: 'unauthorized' }
 	| { status: 'error' };
 
-export async function fetchAttentionQueue(bearer: string): Promise<AttentionQueue> {
-	const res = await fetch('/api/attention/queue', {
-		headers: { Authorization: `Bearer ${bearer}` },
-	});
+export async function fetchAttentionQueue(): Promise<AttentionQueue> {
+	const res = await apiFetch('/api/attention/queue');
 	if (!res.ok) throw new Error(`HTTP ${res.status}`);
 	const data = (await res.json()) as AttentionQueueResponse;
 	const current = data.current ?? null;
@@ -158,7 +170,6 @@ export async function fetchAttentionQueue(bearer: string): Promise<AttentionQueu
 		current,
 		count: data.count ?? 0,
 		items: data.items,
-		reply_items: data.reply_items,
 	};
 }
 
@@ -191,7 +202,6 @@ function closedMessage(res: Response): Promise<string> {
  * and its note whenever it is non-blank: there the note is additive.
  */
 export async function answerDecision(
-	bearer: string,
 	decisionId: string,
 	answer: {
 		optionId?: string;
@@ -203,10 +213,9 @@ export async function answerDecision(
 ): Promise<AnswerOutcome> {
 	let res: Response;
 	try {
-		res = await fetch(`/api/plans/decisions/${encodeURIComponent(decisionId)}/answer`, {
+		res = await apiFetch(`/api/plans/decisions/${encodeURIComponent(decisionId)}/answer`, {
 			method: 'POST',
 			headers: {
-				Authorization: `Bearer ${bearer}`,
 				'Content-Type': 'application/json',
 			},
 			body: JSON.stringify(

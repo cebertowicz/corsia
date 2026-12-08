@@ -1,8 +1,16 @@
+import { fromStore } from 'svelte/store';
 import { canvasHeader } from '$lib/stores/canvasHeader';
 import type { Thread } from '$lib/stores/threads';
 import type { ContextAttachTarget } from '$lib/stores/contextAttach';
 import type { View } from '$lib/homePaneConfig';
 import type { SettingsDrill } from '$lib/stores/settingsNavigation';
+import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
+
+/**
+ * On a phone, the Activity item open on screen: back to the list, and Next. Read here, not passed in, so the effect
+ * that calls syncCanvasHeader re-runs when it changes.
+ */
+const phoneItem = fromStore(activityPhoneItem);
 
 export interface CompactArtifactHeader {
 	title: string;
@@ -45,7 +53,19 @@ export function syncCanvasHeader(input: CanvasHeaderInput) {
 		return;
 	}
 	if (input.activeView === 'activity') {
-		canvasHeader.set({ title: input.uiScopeName ?? 'Workspace' });
+		const item = phoneItem.current;
+		if (item?.artifact) {
+			setCompactHeader({ ...item.artifact, onBack: item.onBack }, item.backLabel);
+			return;
+		}
+		canvasHeader.set(item
+			? {
+				title: '',
+				backLabel: item.backLabel,
+				links: true,
+				onBack: item.onBack,
+			}
+			: { title: 'Activity' });
 		return;
 	}
 	if (input.activeView === 'settings') {
@@ -70,21 +90,20 @@ export function syncCanvasHeader(input: CanvasHeaderInput) {
 	// step 2), not "back to the thread that spawned this one". The subagent
 	// header returns as soon as chat is the active surface again.
 	if (input.activeView === 'chat' && input.compactArtifact) {
-		const { title, tabCount, anyChanged, onBack, onTabs } = input.compactArtifact;
-		canvasHeader.set({
-			title,
-			backLabel: 'Chat',
-			onBack,
-			actions: [{
-				id: 'artifact-tabs',
-				label: `Files (${tabCount})`,
-				title: anyChanged ? 'Show open files — one has changed' : 'Show open files',
-				onClick: onTabs,
-				active: anyChanged,
-				primary: true,
-			}],
-		});
+		setCompactHeader(input.compactArtifact, 'Chat');
 		return;
 	}
 	canvasHeader.set(null);
+}
+
+/** The name and controls shared by a compact document in chat and Activity. */
+function setCompactHeader({ title, tabCount, anyChanged, onBack, onTabs }: CompactArtifactHeader, backLabel: string) {
+	canvasHeader.set({
+		title, backLabel, onBack,
+		titleAction: {
+			label: `Open files, ${tabCount}`,
+			title: anyChanged ? 'Show open files — one has changed' : 'Show open files',
+			onClick: onTabs, changed: anyChanged,
+		},
+	});
 }

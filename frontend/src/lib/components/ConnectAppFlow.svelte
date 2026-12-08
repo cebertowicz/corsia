@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { keepTyped } from '$lib/actions/keepTyped';
 	import { tick } from 'svelte';
 	import { loadProjects, projects } from '$lib/stores/projects';
 	import { Button, Modal } from '$lib/components/ui';
@@ -171,16 +172,16 @@
 				<h2 class="step-heading" id="connect-app-setup">Set it up</h2>
 				{#if kind === 'local'}
 					<label class="field"><span>What it runs</span><small>Paste what the app's setup instructions say to run</small><input bind:this={setupInput} aria-label="What it runs" value={command} oninput={(event) => command = event.currentTarget.value} placeholder="npx -y @example/app" /></label>
-					<label class="field"><span>Name</span><small>What you'll see in CORSIA</small><input aria-label="Name" value={name} oninput={(event) => name = event.currentTarget.value} /></label>
+					<label class="field"><span>Name</span><small>What you'll see in CORSIA</small><input use:keepTyped={{ prose: false }} aria-label="Name" value={name} oninput={(event) => name = event.currentTarget.value} /></label>
 					<p class="notice">It can do anything you can do on the computer it runs on, except open CORSIA’s own files and saved keys. Connect only apps you trust.</p>
 				{:else}
 					<label class="field"><span>Web address</span><small>Paste the address from the app's setup instructions</small><input bind:this={setupInput} aria-label="Web address" value={address} oninput={(event) => suggestName(event.currentTarget.value)} placeholder="https://mcp.example.com" /></label>
-					<label class="field"><span>Name</span><small>What you'll see in CORSIA</small><input aria-label="Name" value={name} oninput={(event) => name = event.currentTarget.value} /></label>
+					<label class="field"><span>Name</span><small>What you'll see in CORSIA</small><input use:keepTyped={{ prose: false }} aria-label="Name" value={name} oninput={(event) => name = event.currentTarget.value} /></label>
 				{/if}
 			</section>
 		{:else if step === 'where'}
 			<section aria-labelledby="connect-app-where">
-				<h2 class="step-heading" id="connect-app-where">Where it works</h2>
+				<h2 class="step-heading" id="connect-app-where">Access</h2>
 				<div class="choices">
 					<label class="choice"><input type="radio" name="reach" checked={mode === 'all'} onchange={useAllProjects} /><span><strong>All projects</strong><small>Includes new projects and Outside projects</small></span></label>
 					<label class="choice"><input type="radio" name="reach" checked={mode === 'selected'} onchange={useIndividualProjects} /><span><strong>Select individually</strong></span></label>

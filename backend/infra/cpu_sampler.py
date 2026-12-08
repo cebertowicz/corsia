@@ -6,6 +6,9 @@ acquiring application locks. It runs only when the ``cpu_profiler`` feature flag
 is saved on or CORSIA_CPU_SAMPLER=1 is set, because its sampling thread is not
 free and has crashed older interpreters. ``apply_cpu_profiler`` is the single
 entry point that makes the running process match the flag.
+
+Every read of another thread's frame lives inside ``_capture_signatures``, which keeps only strings:
+a frame from ``sys._current_frames()`` is memory the sampled thread can free the moment it resumes.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from types import FrameType
 
@@ -28,11 +32,16 @@ ENABLE_ENV = "CORSIA_CPU_SAMPLER"
 DEFAULT_INTERVAL_SECONDS = 0.1
 SUMMARY_SECONDS = 60.0
 STOP_TIMEOUT_SECONDS = 1.0
-MAX_SUMMARY_CHARS = 8_192
+# Every record stays under log_read's 1,500-character per-record cap so no reader cuts it.
+MAX_SUMMARY_CHARS = 1_400
 SUMMARY_ENTRY_COUNT = 15
 THREAD_ENTRY_CHARS = 100
-STACK_ENTRY_CHARS = 320
+# Each stack is its own record, bounded by the same cap.
+STACK_ENTRY_CHARS = 1_400
 _BACKEND_PREFIX = f"{Path(__file__).resolve().parents[1]}{os.sep}"
+# Decorator plumbing between a reader and its caller: three frames per memoized call that
+# name no work, and would otherwise push the caller out of the six frames a signature keeps.
+_PASS_THROUGH_FILES = frozenset({"connections/fact_memo.py"})
 _STDLIB_PREFIX = f"{Path(os.__file__).resolve().parent}{os.sep}"
 _lifecycle_lock = threading.Lock()
 _sampler: CpuSampler | None = None
@@ -69,12 +78,18 @@ def _is_idle_frame(frame: FrameType) -> bool:
 
 
 def _signature(frame: FrameType, thread_group: str) -> str:
-    """Return six innermost frames without locals, arguments, or values."""
+    """Return six innermost frames without locals, arguments, or values.
+
+    Pass-through decorator frames are left out so the six name the work and its callers;
+    one stays when it is the innermost, because then the decorator itself is the work.
+    """
     frames: list[str] = []
     current: FrameType | None = frame
     while current is not None and len(frames) < 6:
         code = current.f_code
-        frames.append(f"{_short_path(code.co_filename)}:{code.co_name}:{current.f_lineno}")
+        path = _short_path(code.co_filename)
+        if current is frame or path not in _PASS_THROUGH_FILES:
+            frames.append(f"{path}:{code.co_name}:{current.f_lineno}")
         current = current.f_back
     sample = "idle" if _is_idle_frame(frame) else "active"
     return f"thread_group={thread_group} sample={sample} stack={' <- '.join(frames)}"
@@ -89,6 +104,15 @@ def _ellipsize(value: str, limit: int) -> str:
     if len(value) <= limit:
         return value
     return f"{value[: limit - 3]}..."
+
+
+def _callable_name(fn: Callable) -> str:
+    while isinstance(fn, partial):
+        fn = fn.func
+    target = getattr(fn, "__func__", fn)
+    if not hasattr(target, "__qualname__"):
+        target = type(target)
+    return f"{target.__module__}.{target.__qualname__}"
 
 
 class CpuSampler:
@@ -123,6 +147,29 @@ class CpuSampler:
         self._sampler_cpu_seconds = 0.0
         self._max_tick_lag_seconds = 0.0
         self._window_started_at = self._clock()
+        self._job_lock = threading.Lock()
+        self._job_cpu: dict[tuple[str, str], tuple[int, int, int]] = {}
+
+    def record_job_cpu(self, lane: str, name: str, elapsed_ns: int) -> None:
+        with self._job_lock:
+            count, total, maximum = self._job_cpu.get((lane, name), (0, 0, 0))
+            self._job_cpu[(lane, name)] = (count + 1, total + elapsed_ns, max(maximum, elapsed_ns))
+
+    def _emit_jobs(self) -> None:
+        with self._job_lock:
+            jobs, self._job_cpu = self._job_cpu, {}
+        if not jobs:
+            return
+        entries = sorted(jobs.items(), key=lambda item: item[1][1], reverse=True)
+        prefix = "cpu sampler jobs: top=["
+        parts: list[str] = []
+        for (lane, name), (count, total, maximum) in entries:
+            item = f"{lane}:{name} count={count} cpu={total / 1e9:.6f}s max={maximum / 1e9:.6f}s"
+            candidate = prefix + "; ".join([*parts, item]) + "]"
+            if len(candidate) > MAX_SUMMARY_CHARS:
+                break
+            parts.append(item)
+        self._logger.warning("%s", prefix + "; ".join(parts) + "]")
 
     def start(self) -> None:
         """Start once, or reuse the active sampler thread."""
@@ -142,6 +189,34 @@ class CpuSampler:
         """Whether the sampler daemon is currently live."""
         return self._thread is not None and self._thread.is_alive()
 
+    def _capture_signatures(self, groups: Mapping[int, str]) -> dict[int, str]:
+        """Read every wanted thread's stack in one pass, returning strings and keeping no frame.
+
+        A frame from ``sys._current_frames()`` points at memory the *sampled* thread owns:
+        CPython 3.11 builds it into that thread's datastack chunk (``_PyThread_CurrentFrames``)
+        and frees the chunk when the thread returns (``_PyThreadState_PopFrame``, pystate.c).
+        Only the copy the clear path makes into the frame object keeps that safe
+        (``take_ownership``, frame.c); its invariants are ``assert`` only, so a release build
+        compiles them out, and CPython has deallocated a frame after its ``f_frame`` was freed
+        (GH-106092). So foreign frames, and the ``f_back`` chain reading them materializes, are
+        touched here and nowhere else.
+        """
+        if not groups:
+            return {}
+        frames = self._current_frames()
+        try:
+            return {
+                ident: _signature(frame, groups[ident])
+                for ident, frame in frames.items()
+                if ident in groups
+            }
+        finally:
+            frames.clear()
+
+    def _add_cpu_seconds(self, thread_label: str, signature: str, delta: float) -> None:
+        self._thread_cpu_seconds[thread_label] = self._thread_cpu_seconds.get(thread_label, 0.0) + delta
+        self._stack_cpu_seconds[signature] = self._stack_cpu_seconds.get(signature, 0.0) + delta
+
     def sample_once(self) -> int:
         """Attribute one native-thread CPU-delta snapshot and return entries added."""
         try:
@@ -155,7 +230,10 @@ class CpuSampler:
             for thread in self._threads()
             if thread.native_id is not None and thread.ident is not None
         }
-        frames = self._current_frames()
+        # Account for everything that needs no frame first: once _capture_signatures returns,
+        # no frame belonging to another thread is referenced anywhere below.
+        groups: dict[int, str] = {}
+        pending: list[tuple[int, float]] = []
         added = 0
         for native_id, cpu_seconds in current_cpu_seconds.items():
             previous = self._previous_cpu_seconds.get(native_id)
@@ -165,26 +243,22 @@ class CpuSampler:
             if delta <= 0:
                 continue
             self._process_cpu_seconds += delta
-            python_thread = python_threads.get(native_id)
             if native_id == self._thread_native_id:
                 self._sampler_cpu_seconds += delta
+            python_thread = python_threads.get(native_id)
             if python_thread is None:
-                thread_label = "unmapped-native-N"
-                signature = _unmapped_signature("python-unmapped")
-            else:
-                ident, thread_group = python_thread
-                thread_label = thread_group
-                frame = frames.get(ident)
-                signature = (
-                    _signature(frame, thread_group)
-                    if frame is not None
-                    else _unmapped_signature("python-frame-unavailable")
-                )
-            self._thread_cpu_seconds[thread_label] = self._thread_cpu_seconds.get(thread_label, 0.0) + delta
-            self._stack_cpu_seconds[signature] = self._stack_cpu_seconds.get(signature, 0.0) + delta
-            added += 1
+                self._add_cpu_seconds("unmapped-native-N", _unmapped_signature("python-unmapped"), delta)
+                added += 1
+                continue
+            ident, thread_group = python_thread
+            groups[ident] = thread_group
+            pending.append((ident, delta))
+        signatures = self._capture_signatures(groups)
+        unavailable = _unmapped_signature("python-frame-unavailable")
+        for ident, delta in pending:
+            self._add_cpu_seconds(groups[ident], signatures.get(ident, unavailable), delta)
         self._previous_cpu_seconds = current_cpu_seconds
-        return added
+        return added + len(pending)
 
     def emit_summary(self, window_seconds: float | None = None) -> None:
         """Log and reset one bounded CPU-attribution window."""
@@ -200,10 +274,6 @@ class CpuSampler:
             self._stack_cpu_seconds.items(), key=lambda item: item[1], reverse=True
         )[:SUMMARY_ENTRY_COUNT]
         top_stack_seconds = sum(seconds for _, seconds in top_stack_items)
-        top_stacks = "; ".join(
-            f"{seconds:.6f}s {_ellipsize(signature, STACK_ENTRY_CHARS)}"
-            for signature, seconds in top_stack_items
-        ) or "none"
         other_stack_seconds = max(0.0, self._process_cpu_seconds - top_stack_seconds)
         message = (
             "cpu sampler: "
@@ -211,14 +281,23 @@ class CpuSampler:
             f"window_seconds={window_seconds:.3f} "
             f"sampler_cpu_seconds={self._sampler_cpu_seconds:.6f} "
             f"max_tick_lag_seconds={self._max_tick_lag_seconds:.6f} "
-            f"top_threads=[{top_threads}] "
-            f"top_stacks=[{top_stacks}; other={other_stack_seconds:.6f}s]"
+            f"top_stacks={len(top_stack_items)} other={other_stack_seconds:.6f}s "
+            # Last, so a cut drops only the lowest-ranked threads.
+            f"top_threads=[{top_threads}]"
         )
         # WARNING, not INFO: the served process leaves the stdlib root logger at
         # WARNING (uvicorn configures only its own loggers), and both the stderr
         # fallback and the OTel capture handler accept WARNING and above, so an
         # INFO summary is dropped before it reaches any sink.
         self._logger.warning("%s", _ellipsize(message, MAX_SUMMARY_CHARS))
+        self._emit_jobs()
+        # One record per stack: log readers cap each record's message, so stacks
+        # packed into the summary line were cut after the first few.
+        for rank, (signature, seconds) in enumerate(top_stack_items, start=1):
+            self._logger.warning(
+                "cpu sampler stack: rank=%d seconds=%.6f %s",
+                rank, seconds, _ellipsize(signature, STACK_ENTRY_CHARS),
+            )
         self._thread_cpu_seconds = {}
         self._stack_cpu_seconds = {}
         self._process_cpu_seconds = 0.0

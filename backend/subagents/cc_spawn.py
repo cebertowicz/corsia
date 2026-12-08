@@ -33,6 +33,7 @@ from subagents.cc_runtime_markers import (
 from subagents.cc_runtime_quiescence import cleanup_ephemeral_live
 from subagents.cc_runtime_state import Broadcast, _LIVE
 from subagents.cc_spawn_prepare import CCSpawnRequest, PreparedCCSpawn, prepare_spawn
+from subagents.cc_git_snapshot import prepare_session_git_snapshot
 from subagents.cc_stream import CCStreamSession
 
 log = logging.getLogger("subagents.cc_runtime")
@@ -96,8 +97,7 @@ async def _start_process(prepared: PreparedCCSpawn) -> None:
     _validate_working_dir(prepared.working_dir, request.project_id)
     from subagents.harness_tool_bridge import configure_cc_tool_bridge
 
-    confined = request.confinement != CONFINEMENT_NONE
-    mcp_config = None if confined else configure_cc_tool_bridge(
+    mcp_config = configure_cc_tool_bridge(
         live,
         thread_id=prepared.child_id,
         working_dir=prepared.working_dir,
@@ -118,16 +118,17 @@ async def _start_process(prepared: PreparedCCSpawn) -> None:
         mcp_config=mcp_config,
         permission_mode=permission_mode_for(request.confinement),
         confinement=request.confinement,
-        add_dirs=request.add_dirs,
         working_dir=prepared.working_dir,
         claude_dir=prepared.resolved_claude_dir,
         model=prepared.cc_alias,
         effort=request.effort,
+        extra_args=["--max-turns", str(request.max_turns)] if request.max_turns else None,
         on_event=on_event,
         on_exit=on_exit,
         corsia_thread_id=prepared.child_id,
     )
     live.session = session
+    await prepare_session_git_snapshot(session, prepared.working_dir)
     _previous_id, session_row = await run_in_db(
         persist_cc_session,
         prepared.child_id,
@@ -211,13 +212,14 @@ async def spawn(
     broadcast: Broadcast | None = None,
     account_id: str | None = None,
     confinement: str = CONFINEMENT_NONE,
-    add_dirs: tuple[str, ...] = (),
+    read_dirs: tuple[str, ...] = (),
     rule_start: RuleStart | None = None,
+    max_turns: int | None = None,
     db=None,
 ) -> str:
     """Spawn one Claude Code subagent child thread.
 
-    An ``untrusted`` confinement runs it read-only over ``add_dirs`` from its own
+    An ``untrusted`` confinement runs it read-only over ``read_dirs`` from its own
     empty working directory; the caller has already checked those reads.
     ``rule_start(child_id)`` records a rule-started worker before its first turn can run.
     """
@@ -227,7 +229,7 @@ async def spawn(
     request = CCSpawnRequest(
         parent_thread_id, task, binary, target, working_dir, effort, title,
         project_id, claude_dir, broadcast, account_id,
-        confinement=confinement, add_dirs=add_dirs,
+        confinement=confinement, read_dirs=read_dirs, max_turns=max_turns,
     )
     prepared = await prepare_spawn(request, get_db())
     try:

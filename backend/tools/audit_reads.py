@@ -21,23 +21,66 @@ class AuditReadTool(Tool):
     def description(self) -> str:
         return (
             "Read one current, bounded CORSIA audit metric without a host lease. "
-            "checkpoint_health counts checkpoints and recovered failures in a "
-            "UTC window. lease_reviews groups each lease's state at read time "
+            "checkpoint_health counts checkpoints in a UTC window, for the caller's "
+            "project. One row per (trigger, status, mode). mode is warm (built from "
+            "the thread's cached prompt) or cold. n is how many. On failed rows, "
+            "recovered counts failures followed by a later install on the same "
+            "thread, and unrecovered those with none. On installed rows, zero_entry "
+            "counts installs whose saved-entries list is empty, and limit_refusal "
+            "counts installs whose installed text is a provider usage-limit refusal "
+            "(expected 0; a keyword match, so a short text that mentions quota or billing also counts). An empty window returns no rows. lease_reviews groups each lease's state at read time "
             "by safe category, selecting leases created in the UTC window; "
             "it does not count verdicts issued during that window. "
+            "seat_usage returns, per vendor account, call count and token sums, "
+            "plus one row per harness with a null account for unattributed "
+            "claude-code/ and codex/ usage; it covers this user's usage across "
+            "all projects. Its token sums cover only calls Measurement can price; "
+            "excluded_calls counts the rest. "
+            "agent_hours returns, per vendor account (per provider, the model name up "
+            "to its first '/', when a call has no account) and for all together, "
+            "agent-hours, agents, calls and token sums. Unlike seat_usage, it covers "
+            "every model and its token sums include calls Measurement cannot price, "
+            "so the two can differ for one window. "
+            "An agent-hour is one agent in one clock hour with at least one "
+            "model call, so one call counts the whole hour. agent_day_levels groups "
+            "agent-days by kind of agent, by this project, another project or none, "
+            "and by hours active that day. Both cover this user's agents in and "
+            "outside projects. "
+            "plan_activity counts this user's plan activity across projects: agent-days, "
+            "tasks created, conductor adds, stale open tasks, owed verdicts, plan_update calls and "
+            "decisions raised to the person, and the size (never the text) of what agents "
+            "wrote into plan reasons, feedback, evidence, intents and person steps; its "
+            "row carries the definition of each field. "
+            "limit_stops returns, per subscription account on this install, each usage "
+            "window (window_key and window_kind, such as five_hour or seven_day) with any "
+            "reading recorded before the UTC window's end: stops (times it "
+            "reached 100%), hours_at_limit (hours at 100%, until the next reading or its "
+            "reset) and observations (readings inside the window; 0 means no new reading). "
+            "Accounts and windows with no recorded readings are absent. "
+            "set_aside counts events on this install that were set aside instead of "
+            "waking an agent, one row per internal_event and reason with its total and "
+            "its count per UTC day (days with none are absent). A kind named by an agent "
+            "or person, such as a declared event type, is counted under internal_event "
+            "'declared', never by its name. An event set aside before this reading existed "
+            "is named only when its stored row proves CORSIA's code chose the name; the "
+            "rest count under 'declared' too, so an older 'declared' total can include "
+            "built-in kinds. "
+            "GitHub deliveries set aside on restart replay are counted under 'webhook.github'. "
             "stored_message_pressure returns the top "
-            "ten stored-message sizes as a proxy for unfolded backlog. Its "
+            "ten stored-message sizes as a proxy for backlog not yet in a checkpoint. Its "
             "rank_limit field is 10; matching threads beyond it are omitted. "
             "Each pressure row labels whether a current installed checkpoint "
             "exists. It does not "
             "estimate the exact rendered provider tail. The backend includes "
-            "only this thread's user and project, with no raw messages, error "
-            "text, or SQL. checkpoint_health and lease_reviews require since "
-            "and until as UTC ISO 8601 timestamps no more than seven days apart. "
+            "only this thread's user and project (seat_usage, plan_activity, agent_hours and agent_day_levels: user; limit_stops: the install's accounts; set_aside: the install), with no raw messages, error "
+            "text, or SQL. Every metric except stored_message_pressure requires since "
+            "and until as UTC ISO 8601 timestamps no more than seven days apart; "
+            "agent_hours takes whole hours and agent_day_levels takes 00:00:00Z. "
             "For stored_message_pressure, omit both for the full current scope "
             "or supply both to rank threads whose updated_at is in that window. "
-            "On a pressure timeout, supply or narrow its activity window; "
-            "for other metrics, narrow the required window once. "
+            "On a timeout: for stored_message_pressure, supply or narrow its activity "
+            "window; for agent_hours and agent_day_levels, narrow the window or call "
+            "again in a few minutes; for other metrics, narrow the window once. "
             "A scope denial is final for this identity."
         )
 
@@ -53,7 +96,7 @@ class AuditReadTool(Tool):
                     "type": "string",
                     "description": (
                         "UTC ISO 8601 inclusive start: checkpoint started_at, "
-                        "lease created_at, or thread updated_at by metric."
+                        "lease created_at, llm_usage created_at, or thread updated_at by metric."
                     ),
                 },
                 "until": {
@@ -67,6 +110,13 @@ class AuditReadTool(Tool):
         thread_id = kwargs.pop("_thread_id", None)
         kwargs.pop("_thread_project_id", None)
         kwargs.pop("_host_access_turn_identity", None)
+        # Imported here, as other tools import the api layer, so loading the tool does not load it.
+        from api import usage_rollup
+        from api.audit_agent_hours import read_agent_hours
+
+        if kwargs.get("metric") in ("agent_hours", "agent_day_levels"):
+            usage_rollup.schedule_refresh()
+
         try:
             result = await run_in_db(
                 lambda: read_audit_metric(
@@ -75,6 +125,7 @@ class AuditReadTool(Tool):
                     kwargs["metric"],
                     since=kwargs.get("since"),
                     until=kwargs.get("until"),
+                    agent_hours_reader=read_agent_hours,
                 )
             )
         except AuditReadError as exc:

@@ -8,6 +8,7 @@
 	import BrowserLeaf from './BrowserLeaf.svelte';
 	import ArtifactTabStrip from './ArtifactTabStrip.svelte';
 	import DeliveryConfirmation from './attention/DeliveryConfirmation.svelte';
+	import LinkTabLoadState from './LinkTabLoadState.svelte';
 	import type { DocViewerTarget } from '$lib/docViewerTarget';
 	import { targetForTab } from '$lib/artifactViewerTarget';
 	import type { ImageViewportPlace, TabLoadSignal } from '$lib/artifactTabs';
@@ -15,7 +16,8 @@
 	import { pushBackLayer } from '$lib/historyBackLayer';
 	import type { DocumentImageRequest } from '$lib/docViewerImages';
 	import { widenForImageViewer } from '$lib/imageViewerPane';
-	import { restoreDocumentPlace, type RestoreDocumentPlaceOptions, type TextDocumentPlace } from '$lib/documentImagePlace';
+	import { focusWidgetAt } from '$lib/cm/widget-open';
+	import { documentRestorer, type TextDocumentPlace } from '$lib/documentImagePlace';
 	import { uiScope } from '$lib/stores/uiScope';
 	import { docSaveDrafts } from '$lib/stores/docSaveQueue';
 	import { requestArtifactTabClose } from '$lib/artifactTabClose';
@@ -30,20 +32,16 @@
 	import {
 		abandonArtifactOpen, beginArtifactOpen, failArtifactOpen, markArtifactRendered,
 	} from '$lib/openTimingRuntime';
+	import type { ArtifactLeafProps } from '$lib/artifactLeafProps';
 
-	let { threadId, mode, escapeCloses = false, onEscapeClose, onOpenLightbox = () => {} }: {
-		threadId: string | null;
-		mode: 'rail' | 'expanded' | 'compact';
-		/** Compact only: Escape hands the canvas back to chat. */
-		escapeCloses?: boolean;
-		onEscapeClose?: () => void;
-		onOpenLightbox?: (url: string) => void;
-	} = $props();
+	let {
+		threadId, targetThreadId = null, notice, protectReplyLanding = false, collapsible = true, mode, escapeCloses = false, onEscapeClose, onOpenLightbox = () => {},
+	}: ArtifactLeafProps = $props();
 
 	const workspace = $derived(threadId ? ($threadWorkspaces[threadId] ?? emptyWorkspace()) : emptyWorkspace());
 	const activeTab = $derived(getActiveTab(workspace));
 
-	const viewerTarget = (t: ArtifactTab) => targetForTab(t, $uiScope?.id ?? null, threadId);
+	const viewerTarget = (t: ArtifactTab) => targetForTab(t, $uiScope?.id ?? null, targetThreadId ?? threadId);
 
 	// Every tab opens in the document viewer. A file the backend says is an image
 	// is switched to the image viewer for as long as this leaf is mounted; nothing
@@ -53,8 +51,10 @@
 	const imageKey = (instanceId: string) => `${threadId}\u0000${instanceId}`;
 	const imageTabIds = $derived(new Set(workspace.tabs.filter((t) => imageTabs.includes(imageKey(t.instanceId))).map((t) => t.instanceId)));
 	const showable = $derived<DocViewerTarget | null>(
-		activeTab?.kind === 'document' && threadId && activeTab.status !== 'unavailable' ? viewerTarget(activeTab) : null
+		activeTab?.kind === 'document' && !activeTab.link && threadId && activeTab.status !== 'unavailable' ? viewerTarget(activeTab) : null
 	);
+	// A pressed link still resolving to a file shows the document's loading state, then its failure if it fails.
+	const linkTab = $derived(activeTab?.kind === 'document' && activeTab.link && activeTab.status !== 'unavailable' ? activeTab : null);
 	const showsImage = $derived(showable !== null && !!activeTab && imageTabs.includes(imageKey(activeTab.instanceId)));
 	const target = $derived(showsImage ? null : showable);
 	const imageTarget = $derived(showsImage ? showable : null);
@@ -67,15 +67,7 @@
 	let leafBodyEl = $state<HTMLElement | undefined>(undefined);
 	/** The tab whose place is being put back; a document not on screen yet stays covered until it is in place. */
 	let restoringDocument = $state<{ instanceId: string; covered: boolean } | null>(null);
-	let documentRestore: AbortController | null = null;
-	function restoreDocument(place: Parameters<typeof restoreDocumentPlace>[1], options: RestoreDocumentPlaceOptions = {}) {
-		documentRestore?.abort();
-		const controller = new AbortController();
-		documentRestore = controller;
-		void restoreDocumentPlace(leafBodyEl, place, { ...options, signal: controller.signal }).finally(() => {
-			if (documentRestore === controller) documentRestore = null;
-		});
-	}
+	const documentRestore = documentRestorer(() => leafBodyEl);
 	// An image of the open document shown larger. Its tab's view state is the one record of it and its camera, so a
 	// tab switch keeps it with its tab. The document stays mounted beneath it, so closing it returns to the same live
 	// document; its comments are taken from that document each time it shows, never kept with the image.
@@ -96,17 +88,18 @@
 		easeCanvas = true;
 		restoringDocument = null;
 		clearTabDocumentImage(threadId, target.instanceId);
-		if (restore) restoreDocument(image);
+		// Back leaves a keyboard reader on the cell image or diagram they opened.
+		if (restore) documentRestore.restore(image, {}, () => { if (leafBodyEl) focusWidgetAt(leafBodyEl, image); });
 	}
 	// Collapsing the pane to its rail closes the image; a tab switch, or leaving for chat, keeps it with its tab.
 	$effect(() => {
 		const tid = threadId, instanceId = activeTab?.instanceId;
 		if (mode === 'rail' && tid && instanceId) untrack(() => clearTabDocumentImage(tid, instanceId));
 	});
-	$effect(() => () => documentRestore?.abort());
+	$effect(() => () => documentRestore.abort());
 	$effect(() => {
 		if (restoringDocument === null || restoringDocument.instanceId === activeTab?.instanceId) return;
-		documentRestore?.abort();
+		documentRestore.abort();
 		restoringDocument = null;
 	});
 	$effect(() => {
@@ -193,12 +186,12 @@
 				: null;
 			if (place) {
 				restoringDocument = { instanceId: signal.instanceId, covered: !signal.shown };
-				restoreDocument(place, {
-					mode: 'tab-return',
-					onPlaced: () => {
-						if (restoringDocument?.instanceId === signal.instanceId && activeTab?.instanceId === signal.instanceId) restoringDocument = null;
-					},
-				});
+				const uncover = () => {
+					if (restoringDocument?.instanceId === signal.instanceId && activeTab?.instanceId === signal.instanceId) restoringDocument = null;
+				};
+				// Placement uncovers the document when it lays the place, and also when it returns early or throws, so a
+				// cover never outlives the restore that put it there.
+				documentRestore.restore(place, { mode: 'tab-return', onPlaced: uncover }, uncover);
 			}
 		} else if (signal.status === 'error' || signal.status === 'unavailable') {
 			failArtifactOpen(signal.instanceId);
@@ -261,11 +254,12 @@
 					{imageTabIds}
 					onSelect={selectTab}
 					onClose={requestCloseTab}
-					onCollapse={collapse}
+					onCollapse={collapsible ? collapse : undefined}
 				/>
 			</div>
 		{/if}
-		<div class="leaf-body" class:document-canvas={!!target} class:image-canvas={!!imageTarget} class:browser-canvas={activeTab?.kind === 'browser'} bind:this={leafBodyEl}>
+		{#if notice}{@render notice()}{/if}
+		<div class="leaf-body" class:document-canvas={!!target || !!linkTab} class:image-canvas={!!imageTarget} class:browser-canvas={activeTab?.kind === 'browser'} bind:this={leafBodyEl}>
 			{#if activeTab?.kind === 'browser' && activeTab.threadId}
 				<BrowserLeaf threadId={activeTab.threadId} />
 				{:else if activeTab?.kind === 'subagent' && activeTab.threadId}
@@ -274,11 +268,13 @@
 					<LegacyPlanDiscussionLeaf artifactId={activeTab.artifactId} title={activeTab.title} />
 			{:else if activeTab?.status === 'unavailable'}
 				<div class="gone" role="status">
-					<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" /></svg>
+					<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{#if activeTab.link}<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" />{:else}<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />{/if}</svg>
 					<p>{activeTab.title} is unavailable.</p>
-					<span>It isn’t in this chat’s files.</span>
+					<span>{activeTab.link ? 'There’s no file at this link.' : 'It isn’t in this chat’s files.'}</span>
 					<button type="button" onclick={() => requestCloseTab(activeTab.instanceId)}>Close tab</button>
 				</div>
+			{:else if linkTab?.link && threadId}
+				<LinkTabLoadState {threadId} instanceId={linkTab.instanceId} link={linkTab.link} title={linkTab.title} failed={linkTab.status === 'error'} />
 			{:else if imageTarget}
 				<ImageViewer
 					bind:this={imageViewer}
@@ -294,7 +290,8 @@
 				<div class="doc-host" class:covered={documentCovered} inert={documentCovered}>
 					<DocViewer
 						bind:this={viewer}
-						{target}
+						{target} tabThreadId={threadId}
+						{protectReplyLanding}
 						{escapeCloses}
 						onClose={() => onEscapeClose?.()}
 						{onSignal}
@@ -303,7 +300,7 @@
 						onOpenImage={openImage}
 						onDocumentPlace={recordDocumentPlace}
 						covered={imageOpen}
-						readStampSuppressed={documentCovered}
+						offScreen={documentCovered}
 						onLanded={() => { if (threadId && activeTab) consumeTabLanding(threadId, activeTab.instanceId); }}
 					/>
 				</div>
@@ -312,9 +309,9 @@
 					<ArtifactDocumentImageOverlay
 						image={shownImage}
 						comments={imageComments}
-						{target}
+						{target} tabThreadId={threadId}
 						place={shownImage.camera ?? null}
-						onBack={() => closeImage()} onReplyStep={(excludeId) => viewer?.stepToUnreadReply(() => closeImage(false), excludeId)}
+						onBack={() => closeImage()} onReplyJump={(id) => viewer?.jumpToUnread(id, () => closeImage(false))}
 						onPlace={(camera) => recordDocumentImageCamera(target.instanceId, camera)}
 					/>
 				{/if}
@@ -375,14 +372,15 @@
 	.leaf-body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 20px 20px; }
 	/* In compact the document header's own 44px row meets the app bar directly, so no band sits above the ask line (RSR-5). */
 	.leaf-body.document-canvas, .leaf-body.image-canvas { overflow: hidden; container: doc-canvas / inline-size; padding-top: 0; }
-	.leaf-body.document-canvas { position: relative; }
+	/* The canvas's padding is named so the review card docked to the canvas's edges can reach past it. */
+	.leaf-body.document-canvas { position: relative; --canvas-pad-inline: 20px; --canvas-pad-bottom: 20px; padding-inline: var(--canvas-pad-inline); padding-bottom: var(--canvas-pad-bottom); }
 	/* The document keeps its place in the layout under the image viewer; only its drawing and input are withdrawn. */
 	.doc-host { display: contents; }
 	.doc-host.covered { visibility: hidden; }
 	.leaf-body.image-canvas, .leaf-body.browser-canvas { overflow: hidden; display: flex; flex-direction: column; }
 	.leaf-body.browser-canvas { padding: 0; }
 	/* The same condition as --doc-phone-inset (DocViewer.css): its text inset sits inside this, so a phone keeps a 12px page gutter outside it. */
-	@media (any-pointer: coarse) and (max-width: 600px) { .leaf-body.document-canvas { padding-inline: 12px; } }
+	@media (any-pointer: coarse) and (max-width: 600px) { .leaf-body.document-canvas { --canvas-pad-inline: 12px; } }
 
 	.gone {
 		display: flex; flex-direction: column; align-items: flex-start; gap: 6px;

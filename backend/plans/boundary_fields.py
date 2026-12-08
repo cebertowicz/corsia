@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+import plans.bulk_fields as bulk_fields
 import plans.service as service
+from plans import later_fields
+from plans.intent_creation import MAX_INTENT_BYTES
 from plans.size_fields import require_task_size, validate_size
 
 #: Re-exported so this module's raise sites read against one taxonomy. The class
@@ -32,14 +35,21 @@ _CREATE = {
     "difficulty",
     "size",
     "intent",
-    "intent_words",
     "checkpoint_exception",
     "assignee",
     "spawn_kind",
     "watchdog_budget_seconds",
     "depends_on_node_id",
     "instructions_artifact_id",
+    "later",
+    # What the agent said about how the work runs and what it hands over: kept on the
+    # node_created event only (``stated_fields``); the tool layer decides when they're required.
+    "no_workflow_reason",
+    "deliverable",
 }
+
+#: Creation fields kept only on the node_created event, with intent's byte bound.
+STATED_FIELDS = ("no_workflow_reason", "deliverable")
 
 #: Operations that end their executor's work on a task.
 CLOSING_OPERATIONS = frozenset({
@@ -52,10 +62,8 @@ PARK_OPERATIONS = frozenset({"pause_node", "block_node", "arm_watch"})
 #: to start next, and only their results carry ``next``: what now holds that
 #: executor's slot and its other open tasks.
 NEXT_OPERATIONS = CLOSING_OPERATIONS | PARK_OPERATIONS
-#: Operations only the authenticated user applies, over HTTP. The agent tool
-#: schema never lists them: only the user pauses or resumes (pause contract
-#: rule 1). An agent schedules a task instead (``plans.scheduled_wait``).
-HUMAN_OPERATIONS = frozenset({"resume", "pause", "pause_node"})
+#: Only the person pauses individual tasks. Coordinators may pause another plan.
+HUMAN_OPERATIONS = frozenset({"pause_node"})
 _NEXT = {"next_node_id"}
 
 OPERATION_FIELDS = {
@@ -64,16 +72,9 @@ OPERATION_FIELDS = {
     "resume": {"expected_revision"},
     "insert": _CREATE | {"before_node_id"},
     "edit": {
-        "node_id",
-        "title",
-        "description",
-        "acceptance_criteria",
-        "intent",
-        "intent_words",
-        "watchdog_budget_seconds",
-        "difficulty_rerated",
-        "size",
-        "expected_revision",
+        "node_id", "node_ids", "parent_id", "title", "description",
+        "acceptance_criteria", "intent", "watchdog_budget_seconds",
+        "difficulty_rerated", "size", "later", "reason", "expected_revision",
     },
     "split": {
         "node_id",
@@ -82,7 +83,6 @@ OPERATION_FIELDS = {
         "description",
         "size",
         "intent",
-        "intent_words",
         "expected_revision",
     },
     "reorder": {"node_id", "order_key", "expected_revision"},
@@ -97,11 +97,10 @@ OPERATION_FIELDS = {
         "acceptance_criteria",
         "size",
         "intent",
-        "intent_words",
         "expected_revision",
     },
     "archive_node": {"node_id", "node_ids", "expected_revision"} | _NEXT,
-    "close_node": {"node_id", "reason", "expected_revision"} | _NEXT,
+    "close_node": {"node_id", "node_ids", "reason", "expected_revision"} | _NEXT,
     # The user supplies no evidence: user_settle records their one-tap verdict.
     # The agent schema makes evidence required (tools.plan_schemas).
     "mark_done": {"node_id", "evidence", "verification_result", "expected_revision"} | _NEXT,
@@ -115,7 +114,7 @@ OPERATION_FIELDS = {
     } | _NEXT,
     "resolve_blocker": {"node_id", "hold_id", "expected_revision"},
     "request_review": {
-        "node_id", "evidence", "artifact_ids", "expected_revision",
+        "node_id", "evidence", "artifact_ids", "verdict", "expected_revision",
     } | _NEXT,
     "reject": {"node_id", "feedback", "expected_revision"},
     "fail": {"node_id", "evidence", "expected_revision"} | _NEXT,
@@ -138,14 +137,13 @@ OPERATION_FIELDS = {
         "acceptance_criteria",
         "size",
         "intent",
-        "intent_words",
         "verification_result",
         "evidence",
         "expected_revision",
     } | _NEXT,
     "add_correction": {
         "node_id", "title", "acceptance_criteria", "affected_nodes",
-        "intent", "intent_words", "expected_revision",
+        "intent", "expected_revision",
     },
     "arm_watch": {
         "node_id",
@@ -164,7 +162,9 @@ OPERATION_REQUIRED_FIELDS = {
     "pause": {"expected_revision"},
     "resume": {"expected_revision"},
     "insert": {"title", "acceptance_criteria"},
-    "edit": {"node_id", "expected_revision"},
+    # Two valid bodies, which one required set cannot express: one node with its
+    # revision, or ``node_ids`` alone (``plans.bulk_fields`` enforces both bodies).
+    "edit": set(),
     "split": {"node_id", "title", "acceptance_criteria", "size", "expected_revision"},
     "reorder": {"node_id", "order_key", "expected_revision"},
     "add_dependency": {"node_id", "depends_on_node_id", "expected_revision"},
@@ -173,10 +173,9 @@ OPERATION_REQUIRED_FIELDS = {
         "node_id", "title", "acceptance_criteria", "size", "expected_revision",
     },
     # Two valid bodies, which one required set cannot express: one node with
-    # its revision, or ``node_ids`` alone. ``_validate_archive_target`` is the
-    # enforcement and ``plan_operation_docs`` publishes the choice.
+    # its revision, or ``node_ids`` alone. ``bulk_fields`` validates the latter.
     "archive_node": set(),
-    "close_node": {"node_id", "reason", "expected_revision"},
+    "close_node": set(),
     "mark_done": {"node_id", "expected_revision"},
     "activate": {"node_id", "expected_revision"},
     "start": {"node_id", "expected_revision"},
@@ -212,23 +211,10 @@ OPERATION_REQUIRED_FIELDS = {
 }
 
 
-#: How many nodes one bulk archive may retire. A cleanup pass is bounded so a
-#: single call cannot walk an unbounded plan inside one transaction.
-MAX_ARCHIVE_NODES = 200
-
 _ARCHIVE_TARGET = (
     "archive_node requires node_id with its expected_revision, or node_ids to "
     "retire many nodes in one call"
 )
-_ARCHIVE_BULK_ALONE = (
-    "archive_node with node_ids takes no node_id, expected_revision or "
-    "next_node_id: a bulk archive has no single node those describe"
-)
-_ARCHIVE_IDS = (
-    f"node_ids must be a list of 1 to {MAX_ARCHIVE_NODES} plan node ids"
-)
-
-
 def validate_operation_params(operation: str, params: dict) -> None:
     """Reject cross-operation fields and require revision evidence."""
 
@@ -245,39 +231,21 @@ def validate_operation_params(operation: str, params: dict) -> None:
         value = params["next_node_id"]
         if not isinstance(value, str) or not value.strip():
             raise PlanInputError("next_node_id must be a node id")
+    if operation == "edit" and "reason" in params and "later" not in params:
+        # A reason explains a Later row; with no flip it would explain nothing.
+        raise PlanInputError(later_fields.REASON_WITHOUT_LATER)
     if operation in {"add", "insert"}:
         return
-    if operation == "archive_node":
-        _validate_archive_target(params)
+    if operation == "archive_node" and not bulk_fields.is_bulk(params) and "node_id" not in params:
+        raise PlanInputError(_ARCHIVE_TARGET)
+    if bulk_fields.is_bulk(params) and operation in bulk_fields.BULK_OPERATIONS:
+        # The many-node body: no single node here has a revision to name.
+        bulk_fields.validate_bulk(params, operation)
         return
     _require_revision(params)
 
 
-def _validate_archive_target(params: dict) -> None:
-    """Require exactly one archive shape: one node with evidence, or many ids.
-
-    A bulk archive takes no position on any node's state -- archive never does
-    -- so there is no single revision it could carry, and asking for one per id
-    would make the cheap cleanup this exists for the expensive one it replaces.
-    """
-    # Presence, not value, picks the shape: dispatch routes on the key, so a
-    # null `node_ids` must be refused here rather than reach the bulk writer.
-    if "node_ids" not in params:
-        if "node_id" not in params:
-            raise PlanInputError(_ARCHIVE_TARGET)
-        _require_revision(params)
-        return
-    if {"node_id", "expected_revision", "next_node_id"} & set(params):
-        raise PlanInputError(_ARCHIVE_BULK_ALONE)
-    ids = params["node_ids"]
-    if (
-        not isinstance(ids, list)
-        or not 1 <= len(ids) <= MAX_ARCHIVE_NODES
-        or any(not isinstance(value, str) or not value.strip() for value in ids)
-    ):
-        raise PlanInputError(_ARCHIVE_IDS)
-
-
+# Single-node operations require the caller's revision evidence.
 def _require_revision(params: dict) -> None:
     """Require the node revision every single-node write is computed against."""
     if "expected_revision" not in params:
@@ -307,14 +275,17 @@ def _user_step_description(params: dict[str, Any]) -> None:
 
 def node_fields(
     params: dict[str, Any], *, workflow_version: str | None = None,
-    include_before: bool = True, intent_required: bool = True,
+    include_before: bool = True, intent_required: bool = True, run: bool = False,
 ) -> dict[str, Any]:
     """Read common creation fields and reject absent durable intent.
+
+    A task needs a size, and so does a workflow run's phase (``run``): a run is sized once, there.
 
     ``workflow_version`` is resolved by the server from the named workflow
     skill, never read from caller params.
     """
     _user_step_description(params)
+    stated = stated_fields(params)
     kind = params.get("kind", "task")
     missing_size = kind == "task" and params.get("size") is None
     missing_intent = kind == "task" and intent_required and params.get("intent") is None
@@ -322,7 +293,8 @@ def node_fields(
         raise PlanInputError("task creation requires size and intent")
     if missing_intent:
         raise PlanInputError("task creation requires intent")
-    size = require_task_size(params.get("size")) if kind == "task" else validate_size(params.get("size"))
+    size = require_task_size(params.get("size")) if kind == "task" or run else validate_size(params.get("size"))
+    later = later_fields.creation_flag(kind, params.get("later"))
     return {
         "kind": kind,
         "title": text(params, "title"),
@@ -335,14 +307,30 @@ def node_fields(
         "difficulty": params.get("difficulty"),
         "size": size,
         "intent": params.get("intent"),
-        "intent_words": params.get("intent_words"),
         "checkpoint_exception": bool(params.get("checkpoint_exception", False)),
         "assignee": params.get("assignee"),
         "spawn_kind": params.get("spawn_kind"),
         "watchdog_budget_seconds": params.get("watchdog_budget_seconds"),
+        "later": later,
         **({"before_node_id": params["before_node_id"]}
            if include_before and "before_node_id" in params else {}),
+        **({"stated": stated} if stated else {}),
     }
+
+
+def stated_fields(params: dict[str, Any]) -> dict[str, str]:
+    """The creation fields kept only on the node_created event, each a non-blank string."""
+    stated: dict[str, str] = {}
+    for name in STATED_FIELDS:
+        if params.get(name) is None:
+            continue
+        value = params[name]
+        if not isinstance(value, str) or not value.strip():
+            raise PlanInputError(f"{name} must be non-blank text")
+        if len(value.strip().encode()) > MAX_INTENT_BYTES:
+            raise PlanInputError(f"{name} exceeds the {MAX_INTENT_BYTES}-byte limit")
+        stated[name] = value.strip()
+    return stated
 
 
 def edit_fields(params: dict[str, Any]) -> dict[str, Any]:
@@ -350,12 +338,16 @@ def edit_fields(params: dict[str, Any]) -> dict[str, Any]:
     fields: dict[str, Any] = {
         key: params[key]
         for key in (
-            "title", "description", "acceptance_criteria", "intent", "intent_words", "watchdog_budget_seconds",
+            "title", "description", "acceptance_criteria", "intent", "watchdog_budget_seconds",
         )
         if key in params
     }
+    if "parent_id" in params:
+        fields["parent_id"] = bulk_fields.reparent_target(params)
     if "size" in params:
         fields["size"] = validate_size(params["size"])
+    if "later" in params:
+        fields.update(later_fields.edit_fields(params, text))
     if "difficulty_rerated" in params:
         from plans.workflow_fields import rerating
 

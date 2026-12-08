@@ -5,7 +5,32 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from infra.chat_comment_answers import UNREAD_FROM, UNREAD_WHERE, parse_answers, visible_answer_content
+from infra.chat_comment_answers import UNREAD_FROM, UNREAD_WHERE, parse_answers, saved_answer_fields
+from infra.delivery_retry import DELIVERY_COLUMNS, newest_attempt_delivery
+
+
+# The blanks the 189 -> 190 data step trims in SQL (char(32,9,10,13,11,12)); str.strip() alone also drops
+# Unicode spaces SQL keeps, and the two would then disagree about a row.
+_BLANKS = ' \t\n\r\x0b\x0c'
+
+
+def comment_only(content: str | None, metadata: dict | None) -> bool:
+    """A user input that carries chat comments and nothing else: no text, no attachments.
+
+    Its comments are its whole content, so chat draws nothing for it; it lives in
+    its comment thread only. This is the one rule: place_comments stores its answer
+    for reads (an empty `chat_visible_content`), the live broadcast asks it of each
+    row, and the 189 -> 190 data step reads it in SQL, pinned to this function by
+    tests/test_migration_189_to_190_comment_only_inputs.py: comments are a non-empty
+    array, attachments are absent, null or an empty array (any other value counts as
+    attachments), and the text holds only those six blanks.
+    """
+    metadata = metadata if isinstance(metadata, dict) else {}
+    reply_context = metadata.get('reply_context')
+    comments = reply_context.get('comments') if isinstance(reply_context, dict) else None
+    attachments = metadata.get('attachments')
+    no_attachments = attachments is None or (isinstance(attachments, list) and not attachments)
+    return isinstance(comments, list) and bool(comments) and no_attachments and not (content or '').strip(_BLANKS)
 
 
 def place_comments(db: sqlite3.Connection, thread_id: str, user_message_id: str,
@@ -13,7 +38,8 @@ def place_comments(db: sqlite3.Connection, thread_id: str, user_message_id: str,
     """Place validated comments in the transaction that stores the input.
 
     A retry replaces its original's comments that have no answer and no reply;
-    any other keeps its thread beside the retry's.
+    any other keeps its thread beside the retry's. A comment-only input also
+    records that it draws nothing in chat (an empty `chat_visible_content`).
     """
     retried_from = (metadata or {}).get('retried_from_message_id')
     if retried_from:
@@ -34,6 +60,35 @@ def place_comments(db: sqlite3.Connection, thread_id: str, user_message_id: str,
             (thread_id, user_message_id, comment['cid'], created_at,
              comment.get('root_user_message_id'), comment.get('root_cid'), thread_id, comment['seq']),
         )
+    if comments and (metadata or {}).get('sender_kind') != 'agent':
+        db.execute("UPDATE message_update_state SET seen_at=?,seen_reason='comment' "
+                   "WHERE seen_at IS NULL AND message_id IN "
+                   "(SELECT target_message_id FROM chat_comments WHERE user_message_id=?)",
+                   (created_at, user_message_id))
+    stored = db.execute("SELECT content FROM messages WHERE id=?", (user_message_id,)).fetchone() if comments else None
+    if stored is not None and comment_only(stored[0], metadata):
+        db.execute(
+            "INSERT OR REPLACE INTO chat_visible_content(message_id,thread_id,content) VALUES (?,?,'')",
+            (user_message_id, thread_id),
+        )
+
+
+def _merge_agent_answer(agent_answers: dict, thread: dict, key: tuple, sender: str, cid: str,
+                        answer_id: str, answered_at: str, text: str, unread: int) -> None:
+    """Add this cid's sections to the thread's one answer from this agent message."""
+    sections = [section['text'] for section in parse_answers(text, answer_id).get(cid, [])]
+    if not sections:
+        return
+    answer = agent_answers.get((key, answer_id))
+    if answer is None:
+        agent_answers[(key, answer_id)] = answer = {
+            'author_kind': 'agent', 'user_message_id': sender, 'cid': cid,
+            'assistant_message_id': answer_id, 'sections': [],
+            'created_at': answered_at, 'unread': False,
+        }
+        thread['answers'].append(answer)
+    answer['sections'] += [section for section in sections if section not in answer['sections']]
+    answer['unread'] = answer['unread'] or bool(unread)
 
 
 def attach_comments(db: sqlite3.Connection, thread_id: str, user_id: str, messages: list[dict]) -> None:
@@ -53,33 +108,27 @@ def attach_comments(db: sqlite3.Connection, thread_id: str, user_id: str, messag
         "ORDER BY c.created_at,c.user_message_id,c.cid,answer.answered_at",
         (user_id, user_id, thread_id, json.dumps(list(by_id))),
     ).fetchall()
-    answer_rows = db.execute(
-        "SELECT a.assistant_message_id,a.cid,answer.content FROM chat_comment_answers a "
-        "JOIN messages answer ON answer.id=a.assistant_message_id AND answer.thread_id=a.thread_id "
-        "JOIN chat_comments c ON c.user_message_id=a.user_message_id AND c.cid=a.cid AND c.thread_id=a.thread_id "
-        "JOIN messages sender ON sender.id=a.user_message_id AND sender.thread_id=a.thread_id "
-        "JOIN messages target ON target.id=c.target_message_id AND target.thread_id=a.thread_id "
-        "WHERE a.thread_id=? AND a.assistant_message_id IN (SELECT value FROM json_each(?))",
-        (thread_id, json.dumps(list(by_id))),
-    ).fetchall()
-    answer_content = {}
-    for answer_id, cid, content in answer_rows:
-        by_id[answer_id].setdefault('chat_answer_cids', []).append(cid)
-        answer_content[answer_id] = content
-    for answer_id, content in answer_content.items():
-        message = by_id[answer_id]
-        message['chat_visible_content'] = visible_answer_content(content, message['chat_answer_cids'])
+    for message_id, fields in saved_answer_fields(db, thread_id, list(by_id)).items():
+        by_id[message_id].update(fields)
     sender_ids = list({row[1] for row in rows})
     if not sender_ids:
         return
     senders = db.execute(
-        "SELECT id,metadata FROM messages WHERE thread_id=? AND id IN (SELECT value FROM json_each(?))",
+        f"SELECT id,metadata,{','.join(DELIVERY_COLUMNS)} FROM messages "
+        "WHERE thread_id=? AND id IN (SELECT value FROM json_each(?))",
         (thread_id, json.dumps(sender_ids)),
     ).fetchall()
     comments = {}
-    for sender_id, metadata in senders:
+    # A comment is its input: it shows the delivery of that input's newest Retry copy, so a failure stays in
+    # its thread with Retry until a copy is delivered, including where the copy got a thread of its own.
+    # It carries the delivery columns chat reads off a row, all from that one row, so its thread shows what
+    # chat would show for it.
+    for sender_id, metadata, *columns in senders:
+        delivery = dict(zip(DELIVERY_COLUMNS, columns))
+        if delivery['delivery_state'] in ('failed', 'ambiguous'):
+            delivery = newest_attempt_delivery(db, thread_id, sender_id, delivery)
         for comment in json.loads(metadata or '{}').get('reply_context', {}).get('comments', []):
-            comments[(sender_id, comment['cid'])] = comment
+            comments[(sender_id, comment['cid'])] = {**comment, **delivery}
     threads = {}
     for target, sender, cid, created, _, _, _, root_sender, _, _ in rows:
         comment = comments.get((sender, cid))
@@ -87,6 +136,8 @@ def attach_comments(db: sqlite3.Connection, thread_id: str, user_id: str, messag
             threads[(sender, cid)] = {**comment, 'user_message_id': sender, 'created_at': created, 'answers': []}
             by_id[target].setdefault('chat_comments', []).append(threads[(sender, cid)])
     replies_added = set()
+    # One agent message gives a thread one answer, however many of the thread's cids its tags name.
+    agent_answers: dict[tuple, dict] = {}
     for target, sender, cid, created, answer_id, answered_at, text, root_sender, root_cid, unread in rows:
         comment = comments.get((sender, cid))
         key = (root_sender, root_cid) if root_sender else (sender, cid)
@@ -96,17 +147,13 @@ def attach_comments(db: sqlite3.Connection, thread_id: str, user_id: str, messag
             threads[key]['answers'].append({
                 'author_kind': 'user', 'user_message_id': sender, 'cid': cid,
                 'text': comment['note'], 'created_at': created, 'unread': False,
+                **{column: comment[column] for column in DELIVERY_COLUMNS},
             })
             replies_added.add((sender, cid))
         if answer_id and text is not None:
-            sections = parse_answers(text, answer_id).get(cid, [])
-            if sections:
-                threads[key]['answers'].append({
-                    'author_kind': 'agent', 'user_message_id': sender, 'cid': cid,
-                    'assistant_message_id': answer_id,
-                    'text': '\n\n'.join(section['text'] for section in sections),
-                    'created_at': answered_at, 'unread': bool(unread),
-                })
+            _merge_agent_answer(agent_answers, threads[key], key, sender, cid, answer_id, answered_at, text, unread)
+    for answer in agent_answers.values():
+        answer['text'] = '\n\n'.join(answer.pop('sections'))
     for thread in threads.values():
         thread['answers'].sort(key=lambda answer: answer['created_at'])
     for message in by_id.values():

@@ -9,6 +9,8 @@ import { threadSettingsOpen } from '$lib/stores/threadSettings';
 import { measurementScope } from '$lib/stores/measurement';
 import { projects } from '$lib/stores/projects';
 import { measurementOrigin } from '$lib/stores/measurementNavigation';
+import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
+import { syncCanvasHeader } from '$lib/homeCanvasHeader';
 import Header from './Header.svelte';
 import headerSource from './Header.svelte?raw';
 
@@ -276,11 +278,55 @@ describe('Header title on the Measurement page', () => {
 
 describe('Header title overflow', () => {
 	it('lets a long scope title shrink and ellipsize before it displaces fixed controls', () => {
-		const start = headerSource.indexOf('.h-scope {');
+		// The base rule (a document's name is drawn by HeaderDocTitle, which cuts it in the middle).
+		const start = headerSource.indexOf('\t.h-scope {');
 		const rule = headerSource.slice(start, headerSource.indexOf('}', start));
 		expect(rule).toContain('min-width: 0;');
 		expect(rule).toContain('max-width: 24rem;');
 		expect(rule).toContain('text-overflow: ellipsis;');
+	});
+});
+
+describe('Header for an open Activity item on a phone', () => {
+	const rule = (css: string, selector: string) => {
+		const start = css.indexOf(`${selector} {`);
+		return start < 0 ? '' : css.slice(start, css.indexOf('}', start));
+	};
+	const phone = headerSource.slice(headerSource.indexOf('@media (max-width: 768px)'));
+
+	function openItem() {
+		activityPhoneItem.set({ backLabel: 'Notifications', onBack: () => {} });
+		syncCanvasHeader({
+			threadSettingsOpen: false, compactArtifact: null, contextAttachTarget: null, activeView: 'activity',
+			uiScopeName: null, activeThreadId: null, conductorThreadId: null, threads: [],
+			closeThreadSettings: () => {}, closeSettings: () => {}, closeDocuments: () => {},
+		});
+		render('activity');
+	}
+
+	afterEach(() => activityPhoneItem.set(null));
+
+	it('reads ‹ Notifications, with its label kept at phone width', () => {
+		openItem();
+		const header = host.querySelector('.shell-header')!;
+		expect(header.classList.contains('links')).toBe(true);
+		expect(host.querySelector('.h-back .h-back-label')?.textContent).toBe('Notifications');
+		// The phone rule hides every Back label; the Activity item's header brings its label back.
+		expect(rule(phone, '.h-back-label')).toContain('display: none;');
+		expect(rule(phone, '.links .h-back-label')).toContain('display: inline;');
+	});
+
+	it('draws Back in the link colour, with no Next beside it', () => {
+		openItem();
+		expect(host.querySelector('.shell-header')!.classList.contains('links')).toBe(true);
+		expect(host.querySelector('.h-act')).toBeNull();
+		expect(rule(headerSource, '.links .h-back, .links .h-act:not(:disabled)')).toContain('color: var(--accent-text);');
+	});
+
+	it('leaves other back headers as they were', () => {
+		canvasHeader.set({ title: 'Settings', backLabel: 'Chat settings', onBack: () => {} });
+		render('chat');
+		expect(host.querySelector('.shell-header')!.classList.contains('links')).toBe(false);
 	});
 });
 
@@ -291,20 +337,37 @@ describe('Header glass layers', () => {
 	};
 	const phone = headerSource.slice(headerSource.indexOf('@media (max-width: 768px)'));
 
-	it('keeps the phone header blur on the masked layer so it fades out at the bottom', () => {
-		// An unmasked blur layer ends in a hard line across the transcript.
-		expect(rule(phone, '.shell-header::before')).not.toMatch(/backdrop-filter: none;/);
+	it('keeps the full blur, in both spellings, on the phone header layer', () => {
+		const phoneLayer = rule(phone, '.shell-header::before');
+		expect(phoneLayer).not.toMatch(/backdrop-filter: none;/);
 		const base = rule(headerSource, '.shell-header::before');
+		expect(base).toMatch(/\n\t\tbackdrop-filter: var\(--glass-blur\);/);
 		expect(base).toMatch(/-webkit-backdrop-filter: var\(--glass-blur\);/);
-		expect(base).toMatch(/mask-image: linear-gradient/);
 	});
 
-	it('keeps the phone glass opaque behind the header row', () => {
-		// The transcript shows through wherever the mask is below 1, so it stays opaque down to
-		// the bottom of the row's glyphs, 9px below the row centre, and only then fades.
-		expect(rule(phone, '.shell-header')).toContain('padding-top: var(--header-pad-top);');
-		expect(rule(phone, '.shell-header::before')).toContain(
-			'mask-image: linear-gradient(180deg, rgba(0,0,0,1) calc(50% + var(--header-pad-top) / 2 + 9px), transparent 100%);',
-		);
+	it('draws the phone header as an even frosted bar with no fade', () => {
+		// WebKit masks the blurred backdrop too: a fading mask shows the unblurred transcript
+		// through the lower header and ends in a hard line, so the phone layer has no mask and
+		// one flat tint over the whole box.
+		const phoneLayer = rule(phone, '.shell-header::before');
+		expect(phoneLayer).toContain('-webkit-mask-image: none;');
+		expect(phoneLayer).toMatch(/\n\t\t\tmask-image: none;/);
+		expect(phoneLayer).toContain('background-image: none;');
+		expect(phoneLayer).toContain('background-color: color-mix(in srgb, var(--header-top-base) 72%, transparent);');
+		expect(phoneLayer).not.toMatch(/gradient/);
+	});
+
+	it('sizes the phone header and positions the row using the safe-area inset', () => {
+		const phoneHeader = rule(phone, '.shell-header');
+		expect(phoneHeader).toContain('height: var(--header-bottom);');
+		expect(phoneHeader).toContain('padding-top: max(8px, calc(var(--safe-top) - 28px));');
+	});
+
+	it('makes the phone header solid when transparency is reduced', () => {
+		// Reduced transparency turns --glass-blur off, so a part-transparent tint would show the
+		// transcript sharp through the bar.
+		const at = headerSource.indexOf('@media (max-width: 768px) and (prefers-reduced-transparency: reduce)');
+		expect(at).toBeGreaterThan(-1);
+		expect(rule(headerSource.slice(at), '.shell-header::before')).toContain('background-color: var(--header-top-base);');
 	});
 });

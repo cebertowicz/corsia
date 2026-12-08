@@ -12,7 +12,7 @@ from datetime import datetime
 
 from infra.packed_rows import fetch_all
 from plans import (
-    closure, commitment_cost, node_cost, node_cost_scoped, node_states, review_evidence,
+    closure, commitment_cost, later_fields, node_cost, node_cost_scoped, node_states, review_evidence,
 )
 from plans.commitment_cost import FAILED_RELEASES
 
@@ -36,6 +36,7 @@ def executor_labels(ids: set[str], *, db) -> dict[str, str]:
 
 def project_costs(
     node_plans, *, db, now: datetime, wanted: bool = True, detail_ids: frozenset[str] | None = None,
+    stable: bool = False,
 ) -> tuple[dict, dict, dict]:
     """Return commitment totals, per-plan node costs and initiative totals on one clock.
 
@@ -47,7 +48,7 @@ def project_costs(
     names; every other node's rolled, commitment and initiative figures are None.
     """
     if wanted and detail_ids is not None:
-        return _scoped_costs(node_plans, db=db, now=now, detail_ids=detail_ids)
+        return _scoped_costs(node_plans, db=db, now=now, detail_ids=detail_ids, stable=stable)
     if not wanted:
         nodes: dict[str, dict] = defaultdict(dict)
         for node, plan in node_plans:
@@ -59,13 +60,13 @@ def project_costs(
     commitment_ids = {str(node["commitment_id"]) for node, _plan in node_plans}
     # One priced ledger read serves both: the node read passes the commitments' dollars on.
     node_costs, initiatives, ledger = node_cost.project_with_commitments(
-        {str(plan["id"]) for _node, plan in node_plans}, commitment_ids, db=db, now=now,
+        {str(plan["id"]) for _node, plan in node_plans}, commitment_ids, db=db, now=now, stable=stable,
     )
-    costs = commitment_cost.project_many(commitment_ids, db=db, now=now, ledger=ledger)
+    costs = commitment_cost.project_many(commitment_ids, db=db, now=now, ledger=ledger, stable=stable)
     return costs, node_costs, initiatives
 
 
-def _scoped_costs(node_plans, *, db, now: datetime, detail_ids: frozenset[str]) -> tuple[dict, dict, dict]:
+def _scoped_costs(node_plans, *, db, now: datetime, detail_ids: frozenset[str], stable: bool = False) -> tuple[dict, dict, dict]:
     listed = [str(node["id"]) for node, _plan in node_plans]
     roots = [
         str(node["id"]) for node, _plan in node_plans
@@ -73,13 +74,13 @@ def _scoped_costs(node_plans, *, db, now: datetime, detail_ids: frozenset[str]) 
     ]
     wanted = [node_id for node_id in listed if node_id in detail_ids]
     # One priced ledger read serves every node the figures sum and the commitments listed nodes root.
-    own, rolled, scoped, ledger = node_cost_scoped.project(listed, wanted, roots, db=db, now=now)
+    own, rolled, scoped, ledger = node_cost_scoped.project(listed, wanted, roots, db=db, now=now, stable=stable)
     nodes: dict[str, dict] = defaultdict(dict)
     for node, plan in node_plans:
         node_id = str(node["id"])
         nodes[str(plan["id"])][node_id] = {"own": own[node_id], "rolled": rolled.get(node_id)}
     commitments = (
-        commitment_cost.project_many(roots, db=db, now=now, ledger=ledger)
+        commitment_cost.project_many(roots, db=db, now=now, ledger=ledger, stable=stable)
         if roots else {}
     )
     initiatives: dict[str, dict | None] = {str(node["id"]): None for node, _plan in node_plans}
@@ -88,7 +89,7 @@ def _scoped_costs(node_plans, *, db, now: datetime, detail_ids: frozenset[str]) 
 
 
 #: What ``detail`` returns for a reader that shows none of it (no executor labels).
-NO_DETAIL: tuple = (None, {}, {}, {}, {}, {})
+NO_DETAIL: tuple = (None, {}, {}, {}, {}, {}, {})
 
 
 def scope(
@@ -114,7 +115,7 @@ def id_chunks(ids: list[str] | None) -> list[list[str] | None]:
 def detail(
     projected, node_plans, executor_by_node, *, limit: int, db, scoped: bool = False,
 ) -> tuple:
-    """Executor labels, attempt history and counts, review evidence, last changes, settled reasons.
+    """Executor labels, attempt history and counts, review evidence, last changes, settled reasons, Later reasons.
 
     ``scoped`` reads each fact for the projected nodes alone, not for every node of their
     plans: the projection is then the open work of a plan and the cost follows it. A
@@ -136,6 +137,7 @@ def detail(
         labels, history, counts,
         review_evidence.latest_by_node(plan_ids, db=db, node_ids=node_ids), changed,
         closure.settled_reasons(db, [node for node, _plan in node_plans], labels=labels),
+        later_fields.latest_reasons(db, [str(node["id"]) for node, _plan in node_plans if node.get("later")]),
     )
 
 
@@ -332,14 +334,14 @@ def folded_changes(db, container_ids: list[str]) -> dict[str, str]:
     found: dict[str, str] = {}
     for container_id in container_ids:
         row = db.execute(
-            "SELECT own_last_changed,folded_at,child_in_work FROM plan_nodes "
+            "SELECT own_last_changed,folded_at,child_in_work,sub_open,kind,workflow_step FROM plan_nodes "
             f"WHERE parent_id=? AND {node_states.unarchived_sql('plan_nodes')} AND folded=1 "
             "ORDER BY own_last_changed DESC LIMIT 1",
             (container_id,),
         ).fetchone()
         if row is not None:
             stamp = str(row["own_last_changed"])
-            if row["child_in_work"] > 0 and row["folded_at"]:
+            if node_states.stored_parent(row) and row["folded_at"]:
                 stamp = max(stamp, str(row["folded_at"]))
             found[container_id] = stamp
     return found

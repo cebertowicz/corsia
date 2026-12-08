@@ -7,6 +7,8 @@ from datetime import datetime
 
 import pytest
 
+from tests.vendor_account_fixtures import signed_in_default
+
 RESET = "2026-10-14T08:08:00+00:00"
 OUT = "claude-code/opus"
 REQUESTER = "claude-code/sonnet"
@@ -54,7 +56,7 @@ class _Outage:
         self.accounts: dict[str, str] = {}
         monkeypatch.setattr(reviewer_account, "resolve_scope_reviewer_account", self._resolve)
 
-    def _resolve(self, target, project_id, *, db):
+    def _resolve(self, target, project_id, *, db, thread_id=None):
         from reviewer.failures import CCUnavailableError
 
         self.calls.append(target.catalog_id)
@@ -69,6 +71,7 @@ class _Outage:
 
 @pytest.fixture
 def outage(isolated_db, monkeypatch) -> _Outage:
+    signed_in_default("claude-code")
     _insert_thread("root")
     return _Outage(monkeypatch)
 
@@ -167,16 +170,23 @@ async def test_a_model_the_catalog_marks_unavailable_counts_as_cannot_run(outage
 
 
 @pytest.mark.asyncio
-async def test_with_no_chosen_reviewer_the_requesters_own_outage_is_an_ordinary_failure(outage):
-    from host_access.errors import HostAccessSupervisorError, ReviewerUnavailableError
+async def test_own_reviewer_outage_preserves_cause_and_reset(outage):
+    from host_access.errors import ReviewerUnavailableError
+    from host_access.reviewer_unavailable import application_guidance
 
     _configure(fallback=True, reviewer=None)
     outage.models[REQUESTER] = ("usage_limited", RESET)
 
-    with pytest.raises(HostAccessSupervisorError) as refused:
+    with pytest.raises(ReviewerUnavailableError) as refused:
         await _resolve()
 
-    assert not isinstance(refused.value, ReviewerUnavailableError)
+    error = refused.value
+    assert error.named is False
+    assert (error.outage.reason, error.outage.resets_at) == ("usage_limited", RESET)
+    guidance = application_guidance(error)
+    assert "chosen in Settings" not in guidance
+    assert "fallback" not in guidance
+    assert _until() in guidance
 
 
 @pytest.mark.asyncio
@@ -416,6 +426,29 @@ async def _tool_call() -> dict:
 
 
 @pytest.mark.asyncio
+async def test_own_reviewer_signed_out_returns_cause_and_guidance(outage, monkeypatch):
+    _configure(fallback=True, reviewer=None)
+    outage.models[REQUESTER] = ("account_signed_out", None)
+    calls = _verdict_capture(monkeypatch)
+
+    result = await _tool_call()
+
+    assert calls == []
+    assert result["state"] == "blocked"
+    assert result["reason"] == "reviewer_unavailable"
+    assert result["guidance"] == (
+        f"The requesting agent's own model ({_display_name(REQUESTER)}) reviews "
+        "host access because no reviewer is selected in Settings, but it can't "
+        "run right now (account signed out). Your application was not reviewed. "
+        "Tell the person once that they can choose a reviewer model in Settings "
+        "> System > Host Access Review. Set the task aside until the reviewer "
+        "is back, and continue other work."
+    )
+    assert "chosen in Settings" not in result["guidance"]
+    assert "fallback" not in result["guidance"]
+
+
+@pytest.mark.asyncio
 async def test_fallback_off_tells_the_agent_why_and_what_to_do(outage, monkeypatch):
     _configure(fallback=False)
     outage.models[OUT] = ("usage_limited", RESET)
@@ -629,6 +662,7 @@ def cloud_off(isolated_db, monkeypatch) -> _Outage:
 
     Both reviewer candidates start as cloud models, and one local model is ready.
     """
+    signed_in_default("claude-code")
     _project(CLOUD_OFF, cloud_models_off=True)
     _local_model()
     _insert_thread("root", project=CLOUD_OFF)
@@ -638,6 +672,7 @@ def cloud_off(isolated_db, monkeypatch) -> _Outage:
 @pytest.fixture
 def ordinary(isolated_db, monkeypatch) -> _Outage:
     """The same reviewer in a project with no locality policy in force."""
+    signed_in_default("claude-code")
     _project(ORDINARY)
     _insert_thread("root", project=ORDINARY)
     return _Outage(monkeypatch)
@@ -670,6 +705,23 @@ async def test_a_refused_cloud_reviewer_is_never_invoked(cloud_off, monkeypatch)
 
     assert result["reason"] == "reviewer_unavailable"
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_own_reviewer_locality_refusal_names_only_local_fix(cloud_off, monkeypatch):
+    _configure(fallback=False, reviewer=None)
+    calls = _verdict_capture(monkeypatch)
+
+    result = await _tool_call()
+
+    assert calls == []
+    assert result["reason"] == "reviewer_unavailable"
+    assert result["guidance"].endswith(
+        "Tell the person once to choose a local reviewer model in "
+        "Settings > System > Host Access Review."
+    )
+    assert "fallback" not in result["guidance"]
+    assert "chosen in Settings" not in result["guidance"]
 
 
 @pytest.mark.asyncio

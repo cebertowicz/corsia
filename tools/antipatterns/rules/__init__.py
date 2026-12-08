@@ -14,12 +14,14 @@ from __future__ import annotations
 from ._base import Rule
 from . import (
     direct_commit_outside_write_transaction,
+    file_io_in_write_transaction,
     fallback_chain_masks_error,
     hardcoded_model_name,
     hardcoded_path_or_id,
     missing_public_docstring,
     mock_where_real_needed,
     periodic_server_reread,
+    raw_api_request,
     silent_error_swallow,
     untracked_todo,
 )
@@ -27,6 +29,7 @@ from . import (
 
 ALL_RULES: list[Rule] = [
     direct_commit_outside_write_transaction.RULE,
+    file_io_in_write_transaction.RULE,
     silent_error_swallow.RULE,
     hardcoded_path_or_id.RULE,
     hardcoded_model_name.RULE,
@@ -35,6 +38,7 @@ ALL_RULES: list[Rule] = [
     mock_where_real_needed.RULE,
     untracked_todo.RULE,
     periodic_server_reread.RULE,
+    raw_api_request.RULE,
 ]
 
 

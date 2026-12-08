@@ -6,7 +6,7 @@ registered, ``project_repo_register`` attaches an existing checkout so
 settings for every repository.
 
 The procedure itself is not reimplemented here. This is a thin, deliberately
-narrower front door onto ``api.project_repos.register_source_repo`` — the same
+narrower front door onto ``api.project_repo_add_entry.register_source_repo_async`` — the same
 compensated flow Project settings uses — with two agent-specific restrictions:
 
 * the target must already be a Git repository, so the tool cannot pull an
@@ -15,11 +15,17 @@ compensated flow Project settings uses — with two agent-specific restrictions:
 * pin/protection are not agent-settable, so registering can never switch a
   branch in the user's real checkout. The policy defaults (pin to the current
   branch, protect the base checkout) come from the shared procedure, and
-  changing them stays a Project-settings decision.
+  changing them stays a Project-settings decision; and
+* the repository's own Git config must stay inside the registration allowlist,
+  because the backend runs Git in a registered checkout outside the agent
+  sandbox. Adding a repository whose config is wider stays a Project-settings
+  action for the user.
 """
 
 from __future__ import annotations
 
+import asyncio
+import os
 from pathlib import Path
 from typing import Any
 
@@ -61,11 +67,10 @@ class ProjectRepoRegisterTool(Tool):
     async def execute(self, **kwargs: Any) -> str:
         from fastapi import HTTPException
 
-        from api.project_repos import RepoAdd, register_source_repo
-        from core.registered_repos import format_registered_repo_policy
+        from api.project_repo_add_entry import register_source_repo_async
+        from api.project_repos import RepoAdd
         from infra.db_async import run_in_db
-        from infra.product_events import emit_product_event
-        from infra.project_repo_policy import RepoPolicy
+        from infra.repo_config_allowlist import repo_config_refusal
 
         thread_id = kwargs.get("_thread_id")
         project_id = kwargs.get("_thread_project_id")
@@ -97,39 +102,62 @@ class ProjectRepoRegisterTool(Tool):
                 "Project settings to add a non-repository folder."
             )
 
-        body = RepoAdd(mode="link", path=str(target), name=name)
+        from tools.project_fence import fence_for_thread
+
+        # A repo inside another project's fence would otherwise turn shared and open once registered here.
+        if refusal := (await run_in_db(lambda: fence_for_thread(thread_id))).refusal(target):
+            return f"Error: {refusal}"
+
+        # A repository's own Git config can name a program the backend would then
+        # run, so an agent may only attach a checkout inside the allowlist, and
+        # before any Git command runs in it. Project settings stays unchecked.
+        if refusal := await asyncio.to_thread(repo_config_refusal, target):
+            return f"Error: {refusal}"
+
+        # The path as written, made absolute, so a link entry already in the project's
+        # source/ is recognised as that entry. The procedure resolves it again and
+        # registers it only if it is still the folder checked above.
+        written = os.path.normpath(Path(raw_path).expanduser().absolute())
+        body = RepoAdd(mode="link", path=written, name=name)
         try:
-            repo = await run_in_db(
-                lambda: register_source_repo(project_id, body)
-            )
+            repo = await register_source_repo_async(project_id, body, checked=target)
         except HTTPException as exc:
             return f"Error: {exc.detail}"
         except (ValueError, OSError, RuntimeError) as exc:
             return f"Error: {exc}"
 
-        policy = RepoPolicy(
-            project_id=project_id,
-            repo_name=str(repo["name"]),
-            path=Path(str(repo["path"])),
-            pinned_branch=repo.get("pinned_branch"),
-            protect_base_checkout=bool(repo.get("protect_base_checkout")),
-        )
-        emit_product_event(
-            "project_repo",
-            "registered",
-            thread_id=thread_id,
-            properties={
-                "project_id": project_id,
-                "repo_name": policy.repo_name,
-                "repo_path": str(policy.path),
-                "pinned_branch": policy.pinned_branch,
-                "protect_base_checkout": policy.protect_base_checkout,
-            },
-        )
-        return (
-            f"Registered repository '{policy.repo_name}'\n"
-            f"- {format_registered_repo_policy(policy.repo_name, policy)}"
-        )
+        return _registered_reply(project_id, repo, thread_id)
+
+
+def _registered_reply(project_id: str, repo: dict[str, Any], thread_id: str) -> str:
+    """Report one finished registration and record it as a product event."""
+    from core.registered_repos import format_registered_repo_policy
+    from infra.product_events import emit_product_event
+    from infra.project_repo_policy import RepoPolicy
+
+    policy = RepoPolicy(
+        project_id=project_id,
+        repo_name=str(repo["name"]),
+        path=Path(str(repo["path"])),
+        pinned_branch=repo.get("pinned_branch"),
+        protect_base_checkout=bool(repo.get("protect_base_checkout")),
+    )
+    emit_product_event(
+        "project_repo",
+        "registered",
+        thread_id=thread_id,
+        properties={
+            "project_id": project_id,
+            "repo_name": policy.repo_name,
+            "repo_path": str(policy.path),
+            "pinned_branch": policy.pinned_branch,
+            "protect_base_checkout": policy.protect_base_checkout,
+        },
+    )
+    return (
+        f"Registered repository '{policy.repo_name}'\n"
+        f"- {format_registered_repo_policy(policy.repo_name, policy)}"
+    )
 
 
 __all__ = ["ProjectRepoRegisterTool"]

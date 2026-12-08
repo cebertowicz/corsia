@@ -6,6 +6,9 @@ import { token } from '$lib/stores/auth';
 import { signInStateLine } from '$lib/appSignIn';
 import type { ConnectedApp } from '$lib/api/connectedApps';
 
+const openUrl = vi.hoisted(() => vi.fn(async (_href: string) => undefined));
+vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl }));
+
 const reach = { mode: 'all' as const, project_ids: [], outside_projects: true };
 const linear = (patch: Partial<ConnectedApp> = {}): ConnectedApp => ({
 	id: 'linear', name: 'Linear', state: 'needs_sign_in', revision: 1, reach, sign_in: { status: 'idle', signed_in: false }, ...patch,
@@ -23,6 +26,8 @@ afterEach(() => {
 	if (component) unmount(component);
 	component = null;
 	host.remove();
+	delete document.documentElement.dataset.shell;
+	openUrl.mockReset();
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	token.set(null);
@@ -64,7 +69,7 @@ describe('AppSignInPanel', () => {
 		expect(open).toHaveBeenCalledWith('', '_blank');
 		await vi.waitFor(() => expect(page.location.href).toBe(LINK));
 		expect(page.opener).toBeNull();
-		expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/mcp/servers/linear/sign-in'), { method: 'POST' });
+		expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/mcp/servers/linear/sign-in'), { method: 'POST', headers: { Authorization: 'Bearer test-token' } });
 		expect(onChange).toHaveBeenCalledWith({ sign_in: expect.objectContaining({ status: 'pending' }) });
 		expect(host.textContent).not.toContain(LINK);
 	});
@@ -75,13 +80,40 @@ describe('AppSignInPanel', () => {
 		const writeText = vi.fn(async () => {});
 		vi.stubGlobal('navigator', { clipboard: { writeText } });
 		const view = $state({ app: linear() });
-		component = mount(AppSignInPanel, { target: host, props: { get app() { return view.app; }, signInHere: true, onChange: (patch: Partial<ConnectedApp>) => { view.app = { ...view.app, ...patch }; }, onRefresh: vi.fn(), onSignedOut: vi.fn() } });
+		component = mount(AppSignInPanel, { target: host, props: { get app() { return view.app; }, signInHere: true, confirmOut: false, onConfirmOut: vi.fn(), onChange: (patch: Partial<ConnectedApp>) => { view.app = { ...view.app, ...patch }; }, onRefresh: vi.fn(), onSignedOut: vi.fn() } });
 		button('Sign in')!.click();
 		await vi.waitFor(() => expect(host.textContent).toContain("Your browser didn't open."));
 		expect(host.textContent).not.toContain(LINK);
 		button('Copy sign-in link')!.click();
 		await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(LINK));
 		await vi.waitFor(() => expect(button('Copied')).toBeTruthy());
+	});
+
+	it('hands the link to the default browser in the desktop app, which has no tabs', async () => {
+		document.documentElement.dataset.shell = 'tauri';
+		const open = vi.fn(() => null);
+		vi.stubGlobal('open', open);
+		vi.stubGlobal('fetch', vi.fn(async () => reply({ authorization_url: LINK, expires_at: 't', reopened: false })));
+		const view = $state({ app: linear() });
+		component = mount(AppSignInPanel, { target: host, props: { get app() { return view.app; }, signInHere: true, confirmOut: false, onConfirmOut: vi.fn(), onChange: (patch: Partial<ConnectedApp>) => { view.app = { ...view.app, ...patch }; }, onRefresh: vi.fn(), onSignedOut: vi.fn() } });
+		button('Sign in')!.click();
+		await vi.waitFor(() => expect(openUrl).toHaveBeenCalledWith(LINK));
+		await vi.waitFor(() => expect(button('Open the page again')).toBeTruthy());
+		expect(open).not.toHaveBeenCalled();
+		expect(host.textContent).not.toContain("Your browser didn't open.");
+		button('Open the page again')!.click();
+		await vi.waitFor(() => expect(openUrl).toHaveBeenCalledTimes(2));
+	});
+
+	it('offers the link to copy when the desktop app cannot reach the default browser', async () => {
+		document.documentElement.dataset.shell = 'tauri';
+		openUrl.mockRejectedValue(new Error('no handler'));
+		vi.stubGlobal('fetch', vi.fn(async () => reply({ authorization_url: LINK, expires_at: 't', reopened: false })));
+		const view = $state({ app: linear() });
+		component = mount(AppSignInPanel, { target: host, props: { get app() { return view.app; }, signInHere: true, confirmOut: false, onConfirmOut: vi.fn(), onChange: (patch: Partial<ConnectedApp>) => { view.app = { ...view.app, ...patch }; }, onRefresh: vi.fn(), onSignedOut: vi.fn() } });
+		button('Sign in')!.click();
+		await vi.waitFor(() => expect(host.textContent).toContain("Your browser didn't open."));
+		expect(button('Copy sign-in link')).toBeTruthy();
 	});
 
 	it('shows the waiting words with Open the page again and Cancel, and cancel calls the route', async () => {
@@ -92,7 +124,7 @@ describe('AppSignInPanel', () => {
 		expect(button('Open the page again')!.classList.contains('ghost')).toBe(true);
 		expect(button('Cancel')!.classList.contains('ghost')).toBe(true);
 		button('Cancel')!.click();
-		await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/sign-in'), { method: 'DELETE' }));
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/sign-in'), { method: 'DELETE', headers: { Authorization: 'Bearer test-token' } }));
 		await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith({ sign_in: expect.objectContaining({ status: 'idle' }) }));
 	});
 
@@ -143,7 +175,7 @@ describe('AppSignInPanel', () => {
 		const { onChange } = mountPanel(linear({ sign_in: { status: 'failed', signed_in: false, failure_class: 'address_mismatch' } }));
 		expect(button('Retry')).toBeUndefined();
 		button('Sign in')!.click();
-		await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/mcp/servers/linear/sign-in'), { method: 'POST' }));
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/mcp/servers/linear/sign-in'), { method: 'POST', headers: { Authorization: 'Bearer test-token' } }));
 		await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith({ sign_in: expect.objectContaining({ status: 'pending', failure_class: undefined }) }));
 	});
 
@@ -168,7 +200,7 @@ describe('AppSignInPanel', () => {
 		expect(host.textContent).toContain('You can sign in again any time.');
 		expect(fetch).not.toHaveBeenCalled();
 		button('Sign out')!.click();
-		await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/mcp/servers/linear/sign-out'), { method: 'POST' }));
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/mcp/servers/linear/sign-out'), { method: 'POST', headers: { Authorization: 'Bearer test-token' } }));
 		await vi.waitFor(() => expect(onSignedOut).toHaveBeenCalled());
 		expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ state: 'needs_sign_in' }));
 		await vi.waitFor(() => expect(host.textContent).toContain("Linear may still list CORSIA as allowed."));
@@ -257,7 +289,7 @@ describe('ConnectedAppsSettings with sign-in', () => {
 		(host.querySelector('button.face.open') as HTMLButtonElement).click();
 		flushSync();
 		const labels = [...host.querySelectorAll('.actions button')].map((b) => b.textContent?.trim());
-		expect(labels).toEqual(['Where it works…', 'Reconnect', 'Sign out', 'Remove']);
+		expect(labels).toEqual(['Access…', 'Reconnect', 'Sign out', 'Remove']);
 		button('Sign out')!.click();
 		flushSync();
 		expect(host.textContent).toContain('Sign out of Linear?');

@@ -10,9 +10,12 @@ from typing import Any, Callable
 from loguru import logger
 
 from core.installed_context import INSTALLED_SOURCES
-from core.reply_context import REPLY_CONTEXT_KEY
 from core.viewing_context import VIEWING_DOCUMENT_KEY, VIEWING_DOCUMENT_TARGET_KEY
+from infra.chat_comment_answers import message_answer_fields
+from infra.chat_comment_index import comment_only
 from infra.database import get_db
+from infra.message_update_schema import not_replaced_sql
+from infra.message_update_state import projection_fields
 from infra.db_async import run_in_db
 from infra.turn_errors import apply_error_next_steps, last_turn_error_id
 
@@ -30,8 +33,6 @@ _PRIVATE_METADATA_KEYS = (
     VIEWING_DOCUMENT_KEY,
     VIEWING_DOCUMENT_TARGET_KEY,
     INSTALLED_SOURCES,
-    # The sender's own context for the agent; no client reads it back.
-    REPLY_CONTEXT_KEY,
 )
 
 
@@ -51,6 +52,7 @@ class InputBroadcastRow:
     active_turn_id: str | None = None
     write_outcome: str | None = None
     delivery_intent: str | None = None
+    answer_fields: dict | None = None
 
 
 def read_input_broadcast_row(
@@ -72,7 +74,8 @@ def read_input_broadcast_row(
             "SELECT id,thread_id,role,content,metadata,created_at,delivery_state,delivery_error,"
             "delivery_revision,seq,active_turn_id,write_outcome,delivery_intent FROM messages WHERE id=? "
             "AND (role IN ('user','system') "
-            "OR (role='assistant' AND json_extract(metadata,'$.for_user')=1))",
+            "OR (role='assistant' AND json_extract(metadata,'$.for_user')=1)) "
+            f"AND {not_replaced_sql()}",
             (message_id,),
         ).fetchone()
         if row is None:
@@ -88,7 +91,7 @@ def read_input_broadcast_row(
             if not isinstance(metadata, dict):
                 metadata = {}
         apply_error_next_steps(
-            connection, str(row["thread_id"]), [{"id": str(row["id"]), "metadata": metadata}],
+            connection, str(row["thread_id"]), [{"id": str(row["id"]), "created_at": row["created_at"], "metadata": metadata}],
         )
         return InputBroadcastRow(
             str(row["id"]),
@@ -103,6 +106,9 @@ def read_input_broadcast_row(
             active_turn_id=row["active_turn_id"],
             write_outcome=row["write_outcome"],
             delivery_intent=row["delivery_intent"],
+            # An update can answer chat comments mid-turn; the page must not wait for the turn's end to place them.
+            answer_fields={**message_answer_fields(str(row["thread_id"]), str(row["id"]), connection),
+                           **projection_fields(connection, str(row["id"]))} if row["role"] == "assistant" else None,
         )
     finally:
         if owns_connection:
@@ -120,6 +126,11 @@ def project_input_message(row: InputBroadcastRow) -> dict:
     if isinstance(metadata, dict):
         for key in _PRIVATE_METADATA_KEYS:
             metadata.pop(key, None)
+        if row.role == "system":
+            from infra.focus_rows import is_usage_limit_notice
+
+            if is_usage_limit_notice(metadata, row.content):
+                metadata["chat_drawn"] = False
     return {
         "id": row.message_id,
         "role": row.role,
@@ -132,6 +143,7 @@ def project_input_message(row: InputBroadcastRow) -> dict:
         "seq": row.seq,
         "active_turn_id": row.active_turn_id,
         "write_outcome": row.write_outcome,
+        **(row.answer_fields or {}),
     }
 
 
@@ -171,6 +183,26 @@ def broadcast_input_row(
     )
 
 
+async def broadcast_replacement(thread_id: str, message_id: str, removed_ids) -> None:
+    """Publish one atomic remove-and-add frame from the committed canonical projection."""
+    from infra import state
+
+    row = await run_in_db(read_input_broadcast_row, message_id)
+    if row is not None:
+        state.broadcast_to_thread(thread_id, {"type": "messages_replaced", "thread_id": thread_id,
+            "removed_message_ids": list(removed_ids), "message": project_input_message(row)})
+
+
+def input_rows_payload(thread_id: str, rows: tuple[InputBroadcastRow, ...]) -> dict:
+    """The one frame shape for saved rows: a singleton or one ordered multi-row event."""
+    messages = [project_input_message(row) for row in rows]
+    return {
+        "type": "message_added" if len(messages) == 1 else "messages_added",
+        "thread_id": thread_id,
+        **({"message": messages[0]} if len(messages) == 1 else {"messages": messages}),
+    }
+
+
 def broadcast_input_rows(
     thread_id: str,
     rows: tuple[InputBroadcastRow, ...],
@@ -178,26 +210,41 @@ def broadcast_input_rows(
     exclude_ws: Any | None = None,
     broadcast: Callable[[str, dict], None] | None = None,
 ) -> None:
-    """Publish one singleton or one atomically ordered multi-row event."""
-    if not rows:
-        return
-    messages = [project_input_message(row) for row in rows]
-    payload = {
-        "type": "message_added" if len(messages) == 1 else "messages_added",
-        "thread_id": thread_id,
-        **({"message": messages[0]} if len(messages) == 1 else {"messages": messages}),
-    }
-    if broadcast is not None:
-        if exclude_ws is not None:
-            raise ValueError("custom input broadcast cannot exclude one socket")
-        broadcast(thread_id, payload)
-        return
+    """Publish the drawn rows as one singleton or one ordered multi-row event.
+
+    A comment-only user input is not a chat row: it lives in its comment thread,
+    so chat clients get a `chat_comments_changed` notice naming the commented
+    rows (by seq) instead of the row itself. A batch holding both goes out as
+    two frames: the drawn rows' event, then the notice.
+    """
+    if broadcast is not None and exclude_ws is not None:
+        raise ValueError("custom input broadcast cannot exclude one socket")
+    hidden = [row.role == "user" and comment_only(row.content, row.metadata) for row in rows]
+    drawn = tuple(row for row, comment in zip(rows, hidden) if not comment)
+    comments = [row for row, comment in zip(rows, hidden) if comment]
+    payloads = [input_rows_payload(thread_id, drawn)] if drawn else []
+    if comments:
+        payloads.append(chat_comments_changed_payload(thread_id, comments))
     import infra.state as state
 
-    if exclude_ws is None:
-        state.broadcast_to_thread(thread_id, payload)
-    else:
-        state.broadcast_to_thread(thread_id, payload, exclude_ws=exclude_ws)
+    for payload in payloads:
+        if broadcast is not None:
+            broadcast(thread_id, payload)
+        elif exclude_ws is None:
+            state.broadcast_to_thread(thread_id, payload)
+        else:
+            state.broadcast_to_thread(thread_id, payload, exclude_ws=exclude_ws)
+
+
+def chat_comments_changed_payload(thread_id: str, rows: list[InputBroadcastRow]) -> dict:
+    """Tell chat clients which commented rows to re-read, without the input row."""
+    seqs = sorted({
+        comment["seq"]
+        for row in rows
+        for comment in (row.metadata or {})["reply_context"]["comments"]
+        if isinstance(comment, dict) and isinstance(comment.get("seq"), int)
+    })
+    return {"type": "chat_comments_changed", "thread_id": thread_id, "target_seqs": seqs}
 
 
 def _read_input_broadcast_rows(
@@ -266,10 +313,25 @@ async def broadcast_newest_error(thread_id: str) -> None:
 async def broadcast_claimed_batch(batch) -> None:
     """Publish every row in one claimed FIFO batch through the canonical shape.
 
-    Recovered rows were stamped before this batch's inputs, so they go first
-    to keep the published rows in seq order.
+    Error rows this claim moved past were written before this batch's inputs,
+    so they go first to keep the published rows in seq order.
     """
     await broadcast_message_rows(
         batch.thread_id,
-        (*batch.recovered_message_ids, *(item.message_id for item in batch.items)),
+        (*batch.error_message_ids, *(item.message_id for item in batch.items)),
     )
+
+
+async def announce_successor_turn(batch) -> None:
+    """Announce a successor Turn at its claim, not only once its harness accepts it.
+
+    A Turn claimed with no sender showing it as working (a predecessor's
+    terminal, a restart drain, a lifted hold, a spawn) would read as idle while
+    its harness starts. Sent once, at the
+    claim: the batch's later re-publishes (after a Stop or an error) must never
+    announce a Turn that has already ended.
+    """
+    from core.turn_activity import turn_activity_frame
+    import infra.state as state
+
+    state.broadcast_to_thread(batch.thread_id, await turn_activity_frame(batch.thread_id, batch.identity))

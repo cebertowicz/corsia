@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from core.measurement_scope import Grain
+from core.machinery_cost import METRICS as MACHINERY_METRICS
 
 
 @dataclass(frozen=True)
@@ -39,16 +40,50 @@ REGISTRY: dict[str, MetricDefinition] = {
     # the asks term is the one asks_per_outcome counts. No typed series exists: no correction carries a type yet.
     "corrections_per_outcome": MetricDefinition("corrections", "ratio", 20),
     "asks_plus_corrections_per_outcome": MetricDefinition("corrections", "ratio", 20),
+    # Coverage of the person's corrections by triage, recomputed on every read, so a late triage raises an old period; the
+    # period in progress is served, flagged partial.
+    "corrections_detected": MetricDefinition("corrections", "count", 0),
+    "corrections_triaged_pct": MetricDefinition("corrections", "ratio", 20),
+    "corrections_untriaged_idle_pct": MetricDefinition("corrections", "ratio", 20, companion="idle_untriaged_threads"),
+    "idle_untriaged_threads": MetricDefinition("corrections", "count", 0),
     "took_recommendation_pct": MetricDefinition("decisions", "ratio", 10, companion="answered_other_pct"),
     "answered_other_pct": MetricDefinition("decisions", "ratio", 10, companion="took_recommendation_pct"),
     "answered_neither_pct": MetricDefinition("decisions", "ratio", 10),
     "fresh_tokens_per_outcome": MetricDefinition("tokens", "fresh_tokens_per_outcome", 20),
     # A plain total, so one call in the period is enough to state it; the in-progress period is served too, flagged partial.
     "fresh_tokens": MetricDefinition("tokens", "fresh_tokens", 1),
+    # The share of the page's accepted tasks that ran under a workflow, as a fraction like
+    # ``took_recommendation_pct``. Its one rule lives in ``api.measurement_workflow_share``, which the
+    # Workflows section's coverage headline sums over its window, so the two can never disagree.
+    "under_workflow_pct": MetricDefinition("workflows", "ratio", 20),
     "limit_hits": MetricDefinition("limits", "count", 0),
+    # The share of updates shown the check notice that their agent replaced after it, while unseen, and
+    # how long after the notice those came; the rule lives in ``api.measurement_updates``. The share keeps
+    # the floor every per-period share here uses. The delays have none: each is served with the count it
+    # stands on, so a reader sees how few replacements a spread rests on.
+    "updates_replaced_after_notice_pct": MetricDefinition("updates", "ratio", 20),
+    "update_replace_delay_median_seconds": MetricDefinition("updates", "seconds", 0),
+    "update_replace_delay_p90_seconds": MetricDefinition("updates", "seconds", 0),
     "dollar_trend": MetricDefinition("unavailable", "usd", 0, available=False),
+    **{name: MetricDefinition("machinery", "fresh_tokens_per_outcome" if name.endswith("_tokens_per_outcome") else "ratio", 20,
+                              proxy=name.endswith(("_token_pct", "_tokens_per_outcome")) or name in {"skill_read_returned_pct", "machinery_returned_pct"})
+       for name in MACHINERY_METRICS},
 }
 
+
+
+def data_start(item: MetricDefinition, source_start: str | None, start_day: str | None) -> str | None:
+    """Return the first period this id's own instrument can describe, which is where its chart begins.
+
+    A size rate divides sized work by presence time, so it starts at the later of its own start and
+    the first recorded presence; a presence-backed id starts at that presence; every other id at its
+    own start. ``start_day`` is the viewer-local day of that presence, or None when none is recorded.
+    """
+    if item.family == "size":
+        return max((start for start in (source_start, start_day) if start), default=None)
+    if item.presence_backed:
+        return start_day or source_start
+    return source_start
 
 
 def period_measured(metric: str, period: str, first_presence_period: str | None = None,

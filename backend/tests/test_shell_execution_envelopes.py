@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 
@@ -14,6 +16,56 @@ from core.turn_core import TurnIdentity
 
 
 _SHELL_TURN = TurnIdentity("shell-envelope-turn", 1)
+
+#: The deny that closes the sysctl route to another process's argv. The filter
+#: takes a name, not a target, so it refuses every pid.
+_PROCARGS_DENY_RULES = (
+    '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+)
+
+#: Runs one KERN_PROCARGS2 read per target inside the envelope and reports a
+#: status only: an errno, or a byte count plus whether our own marker token is
+#: one of the argv entries. It never prints argv or environment contents.
+_PROCARGS_PROBE = r'''
+import ctypes, ctypes.util, subprocess, sys, time
+
+MARKER = "corsia-procargs-probe-marker"
+libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+
+
+def read(pid):
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    size = ctypes.c_size_t(0)
+    if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
+        return "errno", ctypes.get_errno()
+    buffer = ctypes.create_string_buffer(size.value)
+    if libc.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) != 0:
+        return "errno", ctypes.get_errno()
+    entries = buffer.raw[: size.value].split(b"\x00")
+    return "bytes", size.value, MARKER.encode() in entries
+
+
+echoed = subprocess.run(["/bin/echo", "up"], capture_output=True, text=True)
+print("ECHO", echoed.returncode, echoed.stdout.strip(), flush=True)
+print("OUTSIDE", *read(int(sys.argv[1])), flush=True)
+
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", MARKER])
+try:
+    time.sleep(0.5)
+    print("SAME", *read(child.pid), flush=True)
+    try:
+        import psutil
+    except ImportError:
+        print("PSUTIL absent", flush=True)
+    else:
+        try:
+            print("PSUTIL ok", MARKER in psutil.Process(child.pid).cmdline(), flush=True)
+        except OSError as error:
+            print("PSUTIL", type(error).__name__, flush=True)
+finally:
+    child.kill()
+    child.wait()
+'''
 
 
 @pytest.fixture
@@ -160,8 +212,10 @@ def test_safehouse_argv_is_direct_and_ignores_workdir_config(
         "--env-pass=CORSIA_THREAD_ID,CORSIA_PROCESS_OWNER_MARKER,"
         "CORSIA_TOOL_INVOCATION_ID,AGENT_BROWSER_ARGS,"
         "npm_config_cache,PIP_CACHE_DIR,UV_CACHE_DIR,CORSIA_EVENT_TRACE,"
-        "CORSIA_SCRIPT_GITHUB_SOCKET,GH_CONFIG_DIR,GIT_CONFIG_COUNT,"
-        + ",".join(f"GIT_CONFIG_KEY_{i},GIT_CONFIG_VALUE_{i}" for i in range(7)) in argv
+        "CORSIA_SCRIPT_GITHUB_SOCKET,CORSIA_SCRIPT_TOOL_SOCKET,"
+        "CORSIA_SCRIPT_SEND_SOCKET,CORSIA_SCRIPT_GIVEN_SOCKET,GH_PROMPT_DISABLED,"
+        "GH_CONFIG_DIR,GIT_CONFIG_COUNT,"
+        + ",".join(f"GIT_CONFIG_KEY_{i},GIT_CONFIG_VALUE_{i}" for i in range(8)) in argv
     )
     assert not any(part == "--env" or part.startswith("--env=") for part in argv)
     assert argv[argv.index("--") + 1 :] == [
@@ -297,7 +351,7 @@ def test_leased_execution_profile_contains_only_permanent_invariant_denials(
     )
     assert keys_deny in leased
     assert browser_profile_deny in leased
-    assert f'(subpath "{state_root_text}")' not in leased
+    assert f'(deny file-read* file-write* (subpath "{state_root_text}"))' in leased
     # The rest of ~/.corsia stays reachable under a lease; only the token folder closes.
     assert f'(subpath "{(Path.home() / ".corsia").resolve(strict=False)}")' not in leased
     assert (
@@ -307,6 +361,11 @@ def test_leased_execution_profile_contains_only_permanent_invariant_denials(
     assert str(Path("/tmp/corsia-restart").resolve(strict=False)) not in leased
     assert "(deny process-info*)" in leased
     assert "(allow process-info* (target same-sandbox))" in leased
+    # The same invariant has a second route: sysctl kern.procargs2 answers the
+    # kernel's argv plus environment for any pid. Both profiles deny the prefix.
+    for procargs_deny in _PROCARGS_DENY_RULES:
+        assert procargs_deny in protected
+        assert procargs_deny in leased
     assert '(regex #"^/dev/(r?disk|rdisk)' not in leased
     assert "(deny signal)" in leased
     # Browser listener and daemon boundaries remain closed in both profiles.
@@ -333,7 +392,7 @@ def test_leased_execution_profile_contains_only_permanent_invariant_denials(
         if line.strip().startswith("(deny ")
     }
     from tools.host_path_policy import current_protected_host_path_policy
-    from tools.workspace_git_paths import workspace_git_paths, workspace_git_rules
+    from tools.workspace_git_paths import workspace_git_history_rules
     policy = current_protected_host_path_policy()
     workspace = policy.workspace
     # Folders above each credential root stay in place under a lease.
@@ -348,7 +407,7 @@ def test_leased_execution_profile_contains_only_permanent_invariant_denials(
     token_folder_deny = f'(deny file-read* file-write* (subpath "{token_folder}"))'
     assert f'(deny file-write* (literal "{token_folder.parent}"))' in credential_pins
     expected_denied_lines = {
-        *workspace_git_rules(workspace_git_paths(workspace)),
+        *workspace_git_history_rules(workspace),
         f'(deny file-write* (literal "{profile.resolve(strict=False)}"))',
         (
             f"(deny file-write* process-exec "
@@ -357,8 +416,10 @@ def test_leased_execution_profile_contains_only_permanent_invariant_denials(
         "(deny process-info*)",
         "(deny signal)",
         "(deny mach-priv-task-port)",
+        *_PROCARGS_DENY_RULES,
         keys_deny,
         browser_profile_deny,
+        f'(deny file-read* file-write* (subpath "{state_root_text}"))',
         token_folder_deny,
         *credential_pins,
         *(line for line in browser_rules.splitlines() if line.startswith("(deny ")),
@@ -832,7 +893,7 @@ def test_leased_safehouse_effectively_allows_direct_private_key_use(
 
 
 @pytest.mark.integration
-def test_leased_safehouse_denies_the_key_store_but_reads_sibling_state(
+def test_leased_safehouse_denies_key_store_and_sibling_state(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -868,8 +929,14 @@ def test_leased_safehouse_denies_the_key_store_but_reads_sibling_state(
         )
 
     sibling = run(state_root / "sibling.txt")
-    assert sibling.returncode == 0, sibling.stderr
-    assert sibling.stdout == "diagnostic\n"
+    assert sibling.returncode != 0
+    assert "diagnostic" not in sibling.stdout
+    write = subprocess.run(
+        shell_guard.safehouse_argv(f"printf changed > {shlex.quote(str(state_root / 'sibling.txt'))}", cwd, profile, leased=True),
+        capture_output=True, text=True, env=shell_guard.safehouse_subprocess_env("thread-1"), timeout=20,
+    )
+    assert write.returncode != 0
+    assert (state_root / "sibling.txt").read_text(encoding="utf-8") == "diagnostic\n"
     denied = run(state_root / "keys" / "x")
     assert denied.returncode != 0
     assert "stored-secret" not in denied.stdout
@@ -919,7 +986,7 @@ def test_leased_envelope_omits_protected_base_and_git_identity_policy(
     )
 
     base_deny = f'(deny file-write* (subpath "{repo.resolve()}"))'
-    worktree_allow = f'(allow file-read* file-write* (subpath "{worktree.resolve()}"))'
+    worktree_allow = f'(allow file-read* file-write* (subpath "{repo.resolve() / ".worktrees"}"))'
     head_deny = f'(deny file-write* (literal "{git_dir.resolve() / "HEAD"}"))'
     assert "(allow default)" in profile
     assert base_deny not in profile
@@ -1114,6 +1181,121 @@ def test_generated_execution_envelope_compiles_with_safehouse(
     assert '(iokit-user-client-class "RootDomainUserClient")' in result.stdout
 
 
+@pytest.mark.parametrize("leased", [False, True])
+@pytest.mark.integration
+def test_safehouse_denies_procargs_of_a_process_outside_the_sandbox(
+    leased,
+    short_system_temp,
+    monkeypatch,
+) -> None:
+    """kern.procargs2 answers nothing about a pid outside the envelope (L3, macOS).
+
+    ``process-info*`` does not mediate that sysctl, so the profile denies the
+    name prefix. The same run proves an ordinary command still works and prints
+    what the read costs inside the sandbox: a ``sysctl-read`` filter takes a
+    name, not a target, so it refuses every pid and the caller's own children
+    go with them. CORSIA's own process binding reads arguments from the
+    backend, outside this envelope, so it is not affected.
+    """
+    from infra import config
+    from tools import sandbox_config, shell_guard
+
+    if os.environ.get("CORSIA_THREAD_ID"):
+        _safehouse_integration_unavailable("agent shells cannot nest Safehouse")
+    if shell_guard.shutil.which("safehouse") is None:
+        _safehouse_integration_unavailable("Agent Safehouse is unavailable")
+    workspace = (short_system_temp / "workspace").resolve()
+    home = (short_system_temp / "home").resolve()
+    state_root = (short_system_temp / "state").resolve()
+    workspace.mkdir()
+    (state_root / "keys").mkdir(parents=True)
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(config, "WORKSPACE", workspace)
+    monkeypatch.setattr(config, "STATE_ROOT", state_root)
+    monkeypatch.setattr(sandbox_config, "_STATIC_ALLOWED_RW", [workspace])
+    # The probe and the interpreter it starts need read access to this
+    # interpreter's own folders; the sysctl deny is appended after them.
+    monkeypatch.setattr(
+        shell_guard,
+        "get_allowed_dirs_ro",
+        lambda policies=None: [Path(sys.prefix), Path(sys.base_prefix)],
+    )
+    probe = workspace / "procargs_probe.py"
+    probe.write_text(_PROCARGS_PROBE, encoding="utf-8")
+    profile = workspace / "procargs.sb"
+
+    def run(command: str) -> subprocess.CompletedProcess[str]:
+        profile.write_text(
+            shell_guard.execution_envelope_profile(
+                command, workspace, profile, leased=leased,
+            ),
+            encoding="utf-8",
+        )
+        return subprocess.run(
+            shell_guard.safehouse_argv(command, workspace, profile, leased=leased),
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+            env=shell_guard.safehouse_subprocess_env(None),
+            timeout=60,
+        )
+
+    interpreter = shlex.quote(sys.executable)
+    # Control with no envelope at all: the same probe, on the same pid, does
+    # read it. Without this, a denial could be an inert probe or a pid whose
+    # arguments no read answers for.
+    plain = subprocess.run(
+        [sys.executable, str(probe), str(os.getpid())],
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    plain_states = {
+        line.split(" ", 1)[0]: line.split(" ", 1)[1]
+        for line in plain.stdout.splitlines()
+        if " " in line
+    }
+    assert plain_states.get("ECHO") == "0 up", (plain.stdout, plain.stderr)
+    assert plain_states.get("OUTSIDE", "").startswith("bytes"), (
+        f"the probe cannot read its target outside any sandbox: {plain_states}"
+    )
+
+    up_code = shlex.quote('print("up")')
+    control = run(f"{interpreter} -c {up_code}")
+    if control.returncode != 0 or control.stdout.strip() != "up":
+        _safehouse_integration_unavailable(
+            "this interpreter could not run inside the envelope: "
+            f"returncode={control.returncode} stderr={control.stderr.strip()[:300]}"
+        )
+
+    # The pytest process is outside the sandbox: safehouse starts the sandbox
+    # around the command, so its parent is the first process inside it.
+    result = run(f"{interpreter} {shlex.quote(str(probe))} {os.getpid()}")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    states = {
+        line.split(" ", 1)[0]: line.split(" ", 1)[1]
+        for line in result.stdout.splitlines()
+        if " " in line
+    }
+    assert states.get("ECHO") == "0 up", f"an ordinary command stopped working: {states}"
+
+    outside = states.get("OUTSIDE", "unread").split()
+    assert outside[0] == "errno", (
+        "kern.procargs2 still answered a pid outside the sandbox: "
+        f"{states.get('OUTSIDE')}"
+    )
+    assert int(outside[1]) in (errno.EPERM, errno.EINVAL), states
+
+    same = states.get("SAME", "unread")
+    read_with_psutil = states.get("PSUTIL", "unread")
+    # No assertion on those two: a sysctl filter has no same-sandbox target, so
+    # this rule costs the caller's own children too. The run records what it
+    # cost, in statuses only, and an ordinary command proves the profile runs.
+    print(f"procargs cost inside the envelope: SAME={same} PSUTIL={read_with_psutil}")
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -1172,6 +1354,106 @@ def test_small_semantic_guard_blocks_protected_mode_terminal_classes(command) ->
     ],
 )
 def test_small_semantic_guard_does_not_recreate_a_cli_matrix(command) -> None:
+    from tools import shell_guard
+
+    assert shell_guard.check_command_safety(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "corsia restart",
+        "cd x && corsia dev up",
+        "FOO=1 corsia stop",
+        "env corsia reload",
+        "bash -c 'corsia restart'",
+        'sh -c "cd x; corsia service restart"',
+        "eval corsia restart",
+        "launchctl kickstart -k gui/501/ai.corsia.server",
+        "systemctl --user restart corsia",
+        "timeout 5 corsia restart",
+        "find . -exec corsia restart \\;",
+        "ssh host corsia restart",
+        "ssh -p 22 host 'cd x; corsia restart'",
+        "watch corsia restart",
+        "watch -n 5 'corsia restart'",
+        "alias r='corsia restart'",
+        "dash -c 'corsia restart'",
+        "su -c 'corsia restart' root",
+        "su root --command='corsia stop'",
+        "busybox sh -c 'corsia restart'",
+        "env -S 'corsia restart'",
+        "echo $(corsia restart)",
+        'echo "`corsia restart`"',
+        "(corsia restart)",
+        "case x in a) corsia restart;; esac",
+        "echo corsia restart | bash",
+        "python3 -c \"import os; os.system('corsia restart')\"",
+        "perl -e 'system(\"corsia restart\")'",
+        "osascript -e 'do shell script \"corsia restart\"'",
+        "tmux send-keys 'corsia restart' Enter",
+        "flock /tmp/l -c 'corsia restart'",
+        "xargs -I{} sh -c '{}' <<< 'corsia restart'",
+        "CMD='corsia restart'; bash -c \"$CMD\"",
+        "export CMD='corsia restart'; eval \"$CMD\"",
+        "bash -c \"$(printf 'corsia restart')\"",
+        "bash -c $(printf 'corsia restart')",
+        "alias r=\"$(printf 'corsia restart')\"",
+        "awk 'BEGIN{system(\"corsia restart\")}'",
+        "tcsh -c 'corsia restart'",
+        "trap 'corsia restart' EXIT",
+        "git -c alias.x='!corsia restart' x",
+        "echo corsia restart",
+        "echo 'unbalanced; corsia restart",
+        "make -C x 'corsia restart'",
+        # Text handed to anything but a text program is not cleared.
+        "$SHELL -c 'corsia restart'",
+        "${SHELL} -c 'corsia restart'",
+        "X=bash; $X -c 'corsia restart'",
+        "source <(echo 'corsia restart')",
+        ". <(printf 'corsia restart')",
+        "echo 'corsia restart' > /tmp/x.sh; source /tmp/x.sh",
+        "printf 'corsia restart' | $SHELL",
+        "echo 'corsia restart' >> ~/.zshrc",
+        "echo 'corsia restart' > 1",
+        "git config alias.x '!corsia restart'",
+        "git config --global alias.x '!corsia restart' && git x",
+        "git -c core.hooksPath=/tmp/h commit -m 'corsia restart'",
+        "printf -v x 'corsia restart'; $x",
+        "alias echo=sh; echo 'corsia restart'",
+        "FOO=1 echo 'corsia restart'",
+        "/tmp/echo 'corsia restart'",
+        "rg --pre sh 'corsia restart' .",
+        'corsia "restart"',
+    ],
+)
+def test_control_plane_guard_refuses_operation_words_anywhere(command) -> None:
+    from tools import shell_guard
+    from tools.shell_control_plane import runs_control_plane_operation
+
+    # su is refused first as privilege escalation; the check still sees it.
+    assert runs_control_plane_operation(command)
+    assert shell_guard.check_command_safety(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'echo "corsia restart finished"',
+        "grep -rn 'corsia restart' docs/",
+        "git commit -m 'note: corsia stop is not needed'",
+        "git commit -m 'corsia restart fix'",
+        "echo 'corsia restart' 2>/dev/null",
+        "echo 'corsia restart done' >&2",
+        "grep -rn 'corsia restart' docs/ | grep -v x",
+        "corsia status",
+        "corsia logs restart",
+        "launchctl list | grep corsia",
+        "systemctl --user status corsia",
+        "rg 'launchctl kickstart .*corsia' .",
+    ],
+)
+def test_control_plane_guard_allows_text_that_mentions_an_operation(command) -> None:
     from tools import shell_guard
 
     assert shell_guard.check_command_safety(command) is None
@@ -1295,8 +1577,8 @@ async def test_bash_uses_direct_safehouse_argv_and_backend_selected_envelope(
     )
     monkeypatch.setattr(
         processes.ProcessOwner,
-        "_runtime_marker_processes",
-        lambda _self, _runtime: (),
+        "_owned_marker_processes",
+        lambda _self, _marker, **_kwargs: (),
     )
     monkeypatch.setattr(shell.asyncio, "create_subprocess_shell", legacy_spawn)
 
@@ -1349,6 +1631,7 @@ async def test_background_bash_transfers_profile_lifetime_to_process_owner(
     tmp_path,
 ) -> None:
     from infra.project_repo_policy import RepoPolicy
+    from host_access.processes import BackgroundProcessResult
     from tools import host_access_gate, shell
 
     captured: dict[str, object] = {}
@@ -1394,7 +1677,7 @@ async def test_background_bash_transfers_profile_lifetime_to_process_owner(
             captured["profile"] = profile_path.read_text(encoding="utf-8")
 
         captured["reader"] = asyncio.create_task(delayed_profile_read())
-        return shell.BackgroundProcessResult(handle="background-handle")
+        return BackgroundProcessResult(handle="background-handle")
 
     monkeypatch.setattr(
         host_access_gate,

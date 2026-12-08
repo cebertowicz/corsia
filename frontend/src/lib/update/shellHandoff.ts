@@ -8,7 +8,7 @@
  */
 
 import type { UpdateFailureCode } from './model';
-import type { BandMode, ProgressSnapshot, StepId } from './screenProgress';
+import type { ProgressSnapshot, StepId } from './screenProgress';
 
 export const HANDOFF_KEY = 'corsia-update';
 /** The longest fragment either page reads; anything longer is ignored. */
@@ -25,6 +25,9 @@ export interface ScreenHandoff {
 	fromVersion: string | null;
 	toVersion: string | null;
 	usualSeconds: number | null;
+	/** Earliest point at which the last observed drain cap can have expired. */
+	drainDeadline?: number | null;
+	paused?: { safe: number; total: number } | null;
 	downAt: number | null;
 	seqChangedAt: number | null;
 	lastSeq: number | null;
@@ -35,7 +38,6 @@ export interface ScreenHandoff {
 }
 
 const STEPS: readonly StepId[] = ['waiting', 'restarting', 'backing_up', 'upgrading', 'checking_data', 'starting', 'verifying'];
-const MODES: readonly BandMode[] = ['migration', 'plain'];
 const CODES: readonly UpdateFailureCode[] = [
 	'disk_space', 'fetch_failed', 'build_failed', 'launch_failed', 'rolled_back', 'version_unverified', 'wrong_version_running',
 	'drain_cancelled', 'drain_failed', 'update_timed_out', 'prepare_failed', 'index_locked', 'checkout_detached', 'checkout_dirty',
@@ -61,12 +63,24 @@ export function safeReturnRoute(value: unknown): string | null {
 	}
 }
 
+/** A snapshot from another version may lack the phase; it then restarts from the current value instead of failing. */
+function parsePhase(raw: unknown): ProgressSnapshot['phase'] | undefined {
+	if (raw === undefined || raw === null) return null;
+	if (!isRecord(raw)) return undefined;
+	const { from, to, expected, elapsed } = raw;
+	if (!percent(from) || !percent(to) || to < from || typeof expected !== 'number' || !(expected > 0) || !Number.isFinite(expected)) return undefined;
+	if (typeof elapsed !== 'number' || !Number.isFinite(elapsed) || elapsed < 0) return undefined;
+	return { from, to, expected, elapsed };
+}
+
 function parseModel(raw: unknown, now: number): ProgressSnapshot | null {
 	if (!isRecord(raw)) return null;
-	const { value, step, mode, lifted, visitedMigration, lastAt } = raw;
+	const { value, step, lifted, visitedMigration, lastAt } = raw;
 	if (!percent(value) || !percent(lifted) || typeof visitedMigration !== 'boolean' || !clock(lastAt, now)) return null;
-	if (!STEPS.includes(step as StepId) || !MODES.includes(mode as BandMode)) return null;
-	return { value, step: step as StepId, mode: mode as BandMode, lifted, visitedMigration, lastAt };
+	if (!STEPS.includes(step as StepId)) return null;
+	const phase = parsePhase(raw.phase);
+	if (phase === undefined) return null;
+	return { value, step: step as StepId, lifted, visitedMigration, lastAt, phase };
 }
 
 function parseFailure(raw: unknown): ScreenHandoff['failure'] | undefined {
@@ -83,14 +97,17 @@ export function parseHandoff(raw: unknown, now = Date.now()): ScreenHandoff | nu
 	const failure = parseFailure(raw.failure);
 	const route = safeReturnRoute(raw.route);
 	const { operationId, fromVersion, toVersion, usualSeconds, downAt, seqChangedAt, lastSeq, lastPid, theme } = raw;
+	const drainDeadline = raw.drainDeadline ?? null;
+	const paused = raw.paused ?? null;
+	if (paused !== null && (!isRecord(paused) || !whole(paused.safe) || !whole(paused.total) || paused.total === 0 || paused.safe > paused.total)) return null;
 	if (!model || failure === undefined || route === null) return null;
 	if (typeof operationId !== 'string' || !/^[\w-]{1,128}$/.test(operationId)) return null;
 	if (!version(fromVersion) || !version(toVersion)) return null;
 	if (usualSeconds !== null && !(typeof usualSeconds === 'number' && Number.isFinite(usualSeconds) && usualSeconds > 0 && usualSeconds <= 86_400)) return null;
-	if (!clock(downAt, now) || !clock(seqChangedAt, now)) return null;
+	if (!clock(downAt, now) || !clock(seqChangedAt, now) || !clock(drainDeadline, now)) return null;
 	if ((lastSeq !== null && !whole(lastSeq)) || (lastPid !== null && !whole(lastPid))) return null;
 	if (theme !== 'light' && theme !== 'dark') return null;
-	return { v: 1, operationId, model, fromVersion, toVersion, usualSeconds, downAt, seqChangedAt, lastSeq, lastPid, failure, theme, route };
+	return { v: 1, operationId, model, fromVersion, toVersion, usualSeconds, drainDeadline, ...(raw.paused === undefined ? {} : { paused: paused as ScreenHandoff['paused'] }), downAt, seqChangedAt, lastSeq, lastPid, failure, theme, route };
 }
 
 export function encodeHandoff(handoff: ScreenHandoff): string {

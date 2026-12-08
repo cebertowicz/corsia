@@ -47,8 +47,8 @@ def test_library_tool_is_deferred_memory_and_registered(tmp_path):
     assert TOOL_CATALOG["skill_library"].category == "memory"
     assert tool_pack("skill_library") == "memory"
     assert tool.parameters["properties"]["action"]["enum"] == ["search", "install", "update", "remove", "fetch_pack"]
-    assert "local_edits_token" in tool.parameters["properties"]
-    assert "local_edits_token" in tool.parameters["properties"]["discard_local_edits"]["description"]
+    assert "local_edits_digest" in tool.parameters["properties"]
+    assert "local_edits_digest" in tool.parameters["properties"]["discard_local_edits"]["description"]
 
 
 def test_search_reports_age_state_and_the_no_match_recovery(monkeypatch):
@@ -156,7 +156,7 @@ def test_install_repairs_registration_for_an_existing_local_library_copy(monkeyp
     result = skill_library._install("pdf", "owner", None, db)
 
     assert result["error"] == "already_installed"
-    assert repaired == [("owner", "pdf", None, db)]
+    assert repaired == [("owner", "pdf", None, db, "thread")]
 
 
 @pytest.mark.parametrize("held_as", ["pdf", "PDF"])
@@ -218,30 +218,22 @@ def test_completed_skill_library_action_emits_a_privacy_safe_outcome(isolated_db
     assert emitted == [(("skill_library", "search"), {"thread_id": "thread", "properties": {"outcome": "empty"}})]
 
 
-@pytest.mark.parametrize(("action", "query", "name"), [
-    ("search", "pdf", None), ("install", None, "pdf"), ("update", None, "pdf"),
-])
-def test_community_library_actions_stop_before_loading_the_index(
-    isolated_db, monkeypatch, community_workspace, action, query, name,
-):
+def test_community_refusal_is_recorded_as_the_action_outcome(isolated_db, monkeypatch, community_workspace):
     from infra.user_profile import PROFILE_RELATIVE_PATH, USE_COMMUNITY_LABEL
+    from library import items
     from tools import skill_library
 
     profile = community_workspace / PROFILE_RELATIVE_PATH
     profile.write_text(f"{USE_COMMUNITY_LABEL} No\n", encoding="utf-8")
     emitted = []
-    monkeypatch.setattr(skill_library, "_index", lambda: pytest.fail("loaded library index"))
-    monkeypatch.setattr(
-        skill_library, "_emit_action", lambda *args: emitted.append(args),
-    )
+    monkeypatch.setattr(skill_library, "_index", lambda: SimpleNamespace(items=(_item(),), index_age="just now", refreshed=False))
+    monkeypatch.setattr(items, "fetch_bundle", lambda _item: pytest.fail("fetched an item the person said no to"))
+    monkeypatch.setattr(skill_library, "_emit_action", lambda *args: emitted.append(args))
 
-    result = skill_library._execute(action, "thread", {}, query, name, False)
+    result = skill_library._execute("install", "thread", {}, None, "pdf", False)
 
-    assert result == {
-        "error": "community_off",
-        "message": "The person hasn't agreed to use the community's improvements (the 'Use community improvements' line in their profile), so the library is off and nothing was searched, installed or updated. Continue without it, and write your own skill with skill skill-creator if you need one. Only the person changes this answer; don't ask them for it just for this task. remove still works on a copy you already hold.",
-    }
-    assert emitted == [(action, "thread", result)]
+    assert result["error"] == "community_off"
+    assert emitted == [("install", "thread", result)]
 
 
 def test_invalid_library_action_precedes_community_consent(isolated_db, monkeypatch, community_workspace):
@@ -265,7 +257,7 @@ def test_removing_a_library_copy_does_not_require_community_consent(isolated_db,
     profile.write_text(f"{USE_COMMUNITY_LABEL} No\n", encoding="utf-8")
     removed = []
     monkeypatch.setattr(skill_library, "_persistent_owner", lambda *_args: "owner")
-    monkeypatch.setattr(skill_library, "_remove", lambda *args: removed.append(args) or {"outcome": "removed"})
+    monkeypatch.setattr(skill_library, "_remove", lambda *args, **_kwargs: removed.append(args) or {"outcome": "removed"})
     monkeypatch.setattr(skill_library, "_emit_action", lambda *_args: None)
 
     assert skill_library._execute("remove", "thread", {}, None, "pdf", False) == {"outcome": "removed"}
@@ -290,11 +282,11 @@ def test_discard_token_is_bound_to_the_exact_local_files(tmp_path):
     folder = tmp_path / "pdf"
     folder.mkdir()
     (folder / "SKILL.md").write_bytes(b"first")
-    token = skill_library._local_edits_token("owner", "pdf", folder)
+    token = skill_library._local_edits_digest("owner", "pdf", folder)
 
-    assert skill_library._discard_confirmation("owner", "pdf", folder, ["SKILL.md"], token) == {}
+    assert skill_library._discard_confirmation("owner", "pdf", folder, ["SKILL.md"], True, token) == {}
     (folder / "SKILL.md").write_bytes(b"changed")
-    assert skill_library._discard_confirmation("owner", "pdf", folder, ["SKILL.md"], token)["error"] == "discard_confirmation_required"
+    assert skill_library._discard_confirmation("owner", "pdf", folder, ["SKILL.md"], True, token)["error"] == "discard_confirmation_required"
 
 
 def test_update_results_name_files_dropped_upstream():
@@ -347,3 +339,35 @@ def test_refusals_name_the_missing_argument_and_exact_search_recovery():
 
     assert skill_library._error("query_required", "search requires query")["error"] == "query_required"
     assert skill_library._error("not_in_library", "search first; names are exact")["message"] == "search first; names are exact"
+
+
+def test_local_edits_refusal_calls_files_changed_only_when_it_knows(tmp_path):
+    from tools import skill_library
+
+    folder = tmp_path / "pdf"
+    folder.mkdir()
+    (folder / "SKILL.md").write_bytes(b"first")
+    exact = skill_library._local_edits_refusal("owner", "pdf", folder, ["notes.md"], True)
+    assert exact["message"].startswith("your changed files: notes.md;")
+    assert exact["changed_files"] == ["notes.md"]
+    unknown = skill_library._local_edits_refusal("owner", "pdf", folder, ["SKILL.md", "notes.md"], False)
+    assert "your changed files" not in unknown["message"]
+    assert unknown["message"].startswith("this copy was edited, but CORSIA can't tell which file; its files: SKILL.md, notes.md;")
+    assert unknown["changed_files"] == []
+    assert len(unknown["local_edits_digest"]) == 64
+
+
+def test_discard_confirmation_names_the_files_it_would_lose(tmp_path):
+    from tools import skill_library
+
+    folder = tmp_path / "pdf"
+    folder.mkdir()
+    (folder / "SKILL.md").write_bytes(b"edited")
+    exact = skill_library._discard_confirmation("owner", "pdf", folder, ["notes.md"], True, "stale")
+    assert exact["message"].startswith("your changed files: notes.md;")
+    assert exact["changed_files"] == ["notes.md"]
+    unknown = skill_library._discard_confirmation("owner", "pdf", folder, ["SKILL.md", "notes.md"], False, "stale")
+    assert unknown["error"] == "discard_confirmation_required"
+    assert unknown["message"].startswith("this copy was edited, but CORSIA can't tell which file; its files: SKILL.md, notes.md;")
+    assert unknown["changed_files"] == []
+    assert len(unknown["local_edits_digest"]) == 64

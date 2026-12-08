@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import core.thread_lifecycle as lifecycle
+import core.thread_lifecycle_paths as lifecycle_paths
 import core.thread_lifecycle_trims as lifecycle_trims
 from core.thread_lifecycle import (
     LifecycleConfig,
@@ -30,8 +31,10 @@ from infra.chat_comment_schema import CHAT_COMMENT_SCHEMA_SQL
 from infra.checkpoint_schema import CHECKPOINT_SCHEMA_SQL
 from infra.continuity_schema import CONTINUITY_SCHEMA_SQL
 from infra.continuity_staging import STAGING_SCHEMA_SQL
+from infra.held_replies_schema import HELD_REPLIES_SCHEMA_SQL
 from infra.presence_schema import PRESENCE_SCHEMA_SQL
 from infra.thread_updates_schema import THREAD_UPDATES_SCHEMA_SQL
+from infra.message_update_schema import MESSAGE_UPDATE_SCHEMA_SQL
 
 NOW = datetime(2026, 7, 1, 12, 0, 0, tzinfo=timezone.utc)
 CFG = LifecycleConfig(
@@ -65,6 +68,8 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
             pinned INTEGER DEFAULT 0,
             agent_enabled INTEGER DEFAULT 0,
             spawned_by TEXT,
+            confinement TEXT,
+            confined_read_dirs TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             history_epoch INTEGER NOT NULL DEFAULT 0,
@@ -176,6 +181,8 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
     conn.executescript(CHAT_COMMENT_SCHEMA_SQL)
     conn.executescript(PRESENCE_SCHEMA_SQL)
     conn.executescript(THREAD_UPDATES_SCHEMA_SQL)
+    conn.executescript(MESSAGE_UPDATE_SCHEMA_SQL)
+    conn.executescript(HELD_REPLIES_SCHEMA_SQL)
     # Archive/purge now carries a plan-decision consequence too, so the
     # fixture loads those real schemas rather than a hand-copied subset.
     conn.executescript(ARTIFACT_IDENTITY_SCHEMA_SQL)
@@ -478,11 +485,39 @@ def test_user_archive_is_synchronous_and_sweep_keeps_working(tmp_path):
     assert (root / "working" / "x.txt").read_text() == "tmp"
 
 
+def test_purge_removes_only_empty_worker_start_dirs(tmp_path, monkeypatch):
+    from automation import worker_inputs
+    from infra.thread_confinement import record
+
+    db = _db()
+    _add_session(db, "owner", agent_enabled=1)
+    _add_session(db, "child", state="archived", archived_reason="user",
+                 archived_at=NOW - timedelta(days=181), spawned_by="owner")
+    empty = tmp_path / "workers" / "1"
+    full = tmp_path / "workers" / "2"
+    missing = tmp_path / "workers" / "3"
+    outside = tmp_path / "staging" / "4"
+    for path in (empty, full, outside):
+        path.mkdir(parents=True)
+    (full / "data").write_text("keep")
+    monkeypatch.setattr(worker_inputs, "owner_root", lambda *_: tmp_path)
+    record(db, "child", "untrusted", tuple(map(str, (empty, full, missing, outside))))
+    db.commit()
+
+    report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
+    assert report.purged == ["child"]
+    assert not empty.exists()
+    assert (full / "data").read_text() == "keep"
+    assert outside.is_dir()
+
+
 def test_archived_to_purged_removes_dir_and_history(tmp_path):
     db = _db()
     _add_session(db, "s1", state="archived", archived_reason="dormancy",
                  archived_at=NOW - timedelta(days=181),
                  last_activity=NOW - timedelta(days=250))
+    db.execute("INSERT INTO held_replies (id,user_id,sender_thread_id,recipient_thread_id,text,via,created_at) "
+               "VALUES ('hold-1','user','s1','other','private reply','tool','t')")
     db.execute(
         "INSERT INTO messages (id, thread_id, role, content, created_at) VALUES (?,?,?,?,?)",
         ("m-old", "s1", "assistant", "history", _iso(NOW - timedelta(days=250))),
@@ -495,6 +530,7 @@ def test_archived_to_purged_removes_dir_and_history(tmp_path):
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
     assert report.purged == ["s1"]
+    assert db.execute("SELECT count(*) FROM held_replies WHERE sender_thread_id='s1'").fetchone()[0] == 0
     assert not root.exists()
     assert db.execute(
         "SELECT lifecycle_state FROM threads WHERE id='s1'"
@@ -537,8 +573,8 @@ def test_failed_physical_purge_stays_purged_and_same_sweep_finishes_cleanup(tmp_
     )
     db.commit()
     root = _thread_root(tmp_path, "s1")
-    real_rmtree = lifecycle.shutil.rmtree
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", lambda *args, **kwargs: None)
+    real_rmtree = lifecycle_paths.shutil.rmtree
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", lambda *args, **kwargs: None)
 
     first = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
@@ -559,7 +595,7 @@ def test_failed_physical_purge_stays_purged_and_same_sweep_finishes_cleanup(tmp_
         set_user_archive_state(db, "s1", archived=False, now=NOW)
     db.rollback()
 
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", real_rmtree)
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", real_rmtree)
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
     assert report.purged == []  # Cleanup is not a second lifecycle transition.
@@ -585,13 +621,13 @@ def test_one_undeletable_purged_tree_does_not_stop_the_sweep(tmp_path, monkeypat
         )
     db.commit()
     stuck, freed = _thread_root(tmp_path, "s1"), _thread_root(tmp_path, "s2")
-    real_rmtree = lifecycle.shutil.rmtree
+    real_rmtree = lifecycle_paths.shutil.rmtree
 
     def rmtree(path, *args, **kwargs):
         if Path(path) != stuck:
             real_rmtree(path, *args, **kwargs)
 
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", rmtree)
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", rmtree)
 
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
@@ -663,7 +699,7 @@ def test_archive_never_attempts_physical_cleanup(
     def reject_cleanup(*args, **kwargs):
         raise AssertionError("archive must not remove files")
 
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", reject_cleanup)
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", reject_cleanup)
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
 
     row = db.execute(
@@ -720,7 +756,7 @@ def test_archive_preserves_owned_and_shared_files_and_identities(
     def reject_cleanup(*args, **kwargs):
         raise AssertionError("archive must not remove files")
 
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", reject_cleanup)
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", reject_cleanup)
     report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
     assert report.archived == ["s1"]
 
@@ -1429,7 +1465,7 @@ def test_tool_payload_coverage_check_seeks_checkpoints_before_boundary():
         for row in db.execute(
             "EXPLAIN QUERY PLAN SELECT 1 FROM messages AS m WHERE m.id = ? AND "
             f"{lifecycle_trims._TRIMMABLE_TOOL_PAYLOAD}",
-            ("t1", _iso(NOW), 1, "x"),
+            ("t1", _iso(NOW)),
         )
     ]
     checkpoint = next(i for i, step in enumerate(plan) if step.startswith("SEARCH p "))

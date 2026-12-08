@@ -67,6 +67,7 @@ import os
 import re
 import shutil
 import sqlite3
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -74,6 +75,7 @@ from pathlib import Path
 
 import infra.startup_progress as startup_progress
 from infra.checkpoint_schema import CHECKPOINT_ENTRY_SEARCH_SCHEMA_SQL
+from infra.sqlite_clone import CloneUnsupported, clone_database
 from infra.database import write_transaction
 from infra.checkpoint_entry_index import backfill_checkpoint_entry_search
 from infra.db_fts import _init_checkpoint_entry_search_fts
@@ -223,6 +225,57 @@ from infra.migration_162_to_163_coordination_titles import migrate_162_to_163
 from infra.migration_163_to_164_chat_comment_roots import migrate_163_to_164
 from infra.migration_164_to_165_version_attr import migrate_164_to_165
 from infra.migration_165_to_166_retried_comments import migrate_165_to_166
+from infra.migration_166_to_167_uniform_signin import migrate_166_to_167
+from infra.migration_167_to_168_measure_keys import migrate_167_to_168
+from infra.migration_168_to_169_checkpoint_adopted_tokens import migrate_168_to_169
+from infra.migration_169_to_170_trial_crossover import migrate_169_to_170
+from infra.migration_170_to_171_worker_profile import migrate_170_to_171
+from infra.migration_171_to_172_message_drafts import migrate_171_to_172
+from infra.migration_172_to_173_workflow_ref_index import migrate_172_to_173
+from infra.migration_173_to_174_held_replies import migrate_173_to_174
+from infra.migration_174_to_175_reviewer_gate_pending import migrate_174_to_175
+from infra.migration_175_to_176_drop_plan_quotes import migrate_175_to_176
+from infra.migration_176_to_177_unread_comments import migrate_176_to_177
+from infra.migration_177_to_178_clock_utc import migrate_177_to_178
+from infra.migration_178_to_179_comment_recipients import migrate_178_to_179
+from infra.migration_179_to_180_comment_replies_index import migrate_179_to_180
+from infra.migration_180_to_181_comment_writer_line import migrate_180_to_181
+from infra.migration_181_to_182_comment_tagged_user import migrate_181_to_182
+from infra.migration_182_to_183_local_only_cut import migrate_182_to_183
+from infra.migration_183_to_184_comment_acks import migrate_183_to_184
+from infra.migration_184_to_185_plan_later import migrate_184_to_185
+from infra.migration_185_to_186_scoped_history_indexes import migrate_185_to_186
+from infra.migration_186_to_187_chat_visible_content import migrate_186_to_187
+from infra.migration_187_to_188_email_draft_lookup import migrate_187_to_188
+from infra.migration_188_to_189_measurement_event_indexes import migrate_188_to_189
+from infra.migration_189_to_190_comment_only_inputs import migrate_189_to_190
+from infra.migration_190_to_191_drop_reviewer_gate_tables import migrate_190_to_191
+from infra.migration_191_to_192_chat_drawn import migrate_191_to_192
+from infra.migration_192_to_193_workspace_rules import migrate_192_to_193
+from infra.migration_193_to_194_llm_usage_turn_index import migrate_193_to_194
+from infra.migration_194_to_195_update_replacements import migrate_194_to_195
+from infra.migration_195_to_196_later_review_arm import migrate_195_to_196
+from infra.migration_196_to_197_closing_text_answers import migrate_196_to_197
+from infra.migration_197_to_198_browser_chip_domain import migrate_197_to_198
+from infra.migration_198_to_199_restart_dead_letter_codes import migrate_198_to_199
+from infra.migration_199_to_200_comments_off_retired_identities import migrate_199_to_200
+from infra.migration_200_to_201_update_notice_at import migrate_200_to_201
+from infra.migration_201_to_202_node_usage_groups import migrate_201_to_202
+from infra.migration_202_to_203_feedback_recipients import migrate_202_to_203
+from infra.migration_203_to_204_comment_search import migrate_203_to_204
+from infra.migration_204_to_205_saved_logins import migrate_204_to_205
+from infra.migration_205_to_206_activity_ranking import migrate_205_to_206
+from infra.migration_206_to_207_suggestion_history import migrate_206_to_207
+from infra.migration_207_to_208_comment_source_snapshots import migrate_207_to_208
+from infra.migration_208_to_209_saved_login_fill_audit import migrate_208_to_209
+from infra.migration_209_to_210_later_reviewed_at import migrate_209_to_210
+from infra.migration_210_to_211_queue_read_indexes import migrate_210_to_211
+from infra.migration_211_to_212_activity_draft_ack import migrate_211_to_212
+from infra.migration_212_to_213_saved_item_fill_audit import migrate_212_to_213
+from infra.migration_213_to_214_script_item_audit import migrate_213_to_214
+from infra.migration_214_to_215_host_command_items import migrate_214_to_215
+from infra.migration_215_to_216_artifact_external_index import migrate_215_to_216
+from infra.migration_216_to_217_credential_scopes import migrate_216_to_217
 from infra.migration_mcp_secrets import FROM_VERSION as MCP_SECRETS_FROM_VERSION
 from infra.migration_mcp_secrets import migrate_mcp_secrets
 
@@ -291,8 +344,7 @@ _MIGRATION_LOCK_WAIT_MS = 30 * 60 * 1000
 MigrationStep = Callable[[sqlite3.Connection], None]
 
 
-class MigrationError(RuntimeError):
-    """A migration refused or failed; the database is unchanged."""
+from infra.migration_plan import MigrationError, plan_steps
 
 
 class BackupRoomError(MigrationError):
@@ -322,6 +374,24 @@ class MigrationResult:
 #: These are squashed into one clean schema before release, so a released
 #: build never inherits the ladder.
 MIGRATIONS: dict[int, MigrationStep] = {}
+
+ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216})
+"""From-versions proven to only create tables or indexes, add nullable columns
+without references, or create triggers, and never branch on data.
+
+A trigger writes no row when it is created; one may only refuse a later change
+(214 refuses a change to ``host_access_leases.saved_items``), so it cannot add a
+foreign-key violation either.
+
+A table a step creates may declare a foreign key into an existing one: it is
+created empty, and the additive path checks foreign keys for newly created
+tables only, so it cannot add a violation.
+
+The additive-step authorizer proof checks each marked step. An unmarked step
+always takes the full foreign-key validation path. Every step from 208 up is in
+this set or in ``FULL_CHECK_STEPS`` (``tests/test_additive_migration_proof.py``),
+which the guard test there enforces, so a new step's author has to choose.
+"""
 
 
 # The checkpoints table as schema 7 defines it. Deliberately a copy of
@@ -877,6 +947,57 @@ MIGRATIONS[162] = migrate_162_to_163
 MIGRATIONS[163] = migrate_163_to_164
 MIGRATIONS[164] = migrate_164_to_165
 MIGRATIONS[165] = migrate_165_to_166
+MIGRATIONS[166] = migrate_166_to_167
+MIGRATIONS[167] = migrate_167_to_168
+MIGRATIONS[168] = migrate_168_to_169
+MIGRATIONS[169] = migrate_169_to_170
+MIGRATIONS[170] = migrate_170_to_171
+MIGRATIONS[171] = migrate_171_to_172
+MIGRATIONS[172] = migrate_172_to_173
+MIGRATIONS[173] = migrate_173_to_174
+MIGRATIONS[174] = migrate_174_to_175
+MIGRATIONS[175] = migrate_175_to_176
+MIGRATIONS[176] = migrate_176_to_177
+MIGRATIONS[177] = migrate_177_to_178
+MIGRATIONS[178] = migrate_178_to_179
+MIGRATIONS[179] = migrate_179_to_180
+MIGRATIONS[180] = migrate_180_to_181
+MIGRATIONS[181] = migrate_181_to_182
+MIGRATIONS[182] = migrate_182_to_183
+MIGRATIONS[183] = migrate_183_to_184
+MIGRATIONS[184] = migrate_184_to_185
+MIGRATIONS[185] = migrate_185_to_186
+MIGRATIONS[186] = migrate_186_to_187
+MIGRATIONS[187] = migrate_187_to_188
+MIGRATIONS[188] = migrate_188_to_189
+MIGRATIONS[189] = migrate_189_to_190
+MIGRATIONS[190] = migrate_190_to_191
+MIGRATIONS[191] = migrate_191_to_192
+MIGRATIONS[192] = migrate_192_to_193
+MIGRATIONS[193] = migrate_193_to_194
+MIGRATIONS[194] = migrate_194_to_195
+MIGRATIONS[195] = migrate_195_to_196
+MIGRATIONS[196] = migrate_196_to_197
+MIGRATIONS[197] = migrate_197_to_198
+MIGRATIONS[198] = migrate_198_to_199
+MIGRATIONS[199] = migrate_199_to_200
+MIGRATIONS[200] = migrate_200_to_201
+MIGRATIONS[201] = migrate_201_to_202
+MIGRATIONS[202] = migrate_202_to_203
+MIGRATIONS[203] = migrate_203_to_204
+MIGRATIONS[204] = migrate_204_to_205
+MIGRATIONS[205] = migrate_205_to_206
+MIGRATIONS[206] = migrate_206_to_207
+MIGRATIONS[207] = migrate_207_to_208
+MIGRATIONS[208] = migrate_208_to_209
+MIGRATIONS[209] = migrate_209_to_210
+MIGRATIONS[210] = migrate_210_to_211
+MIGRATIONS[211] = migrate_211_to_212
+MIGRATIONS[212] = migrate_212_to_213
+MIGRATIONS[213] = migrate_213_to_214
+MIGRATIONS[214] = migrate_214_to_215
+MIGRATIONS[215] = migrate_215_to_216
+MIGRATIONS[216] = migrate_216_to_217
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:
@@ -1034,16 +1155,35 @@ def _write_backup(conn: sqlite3.Connection, from_version: int) -> Path | None:
     connection, and a separate reader cannot see the caller's uncommitted
     changes, so it captures exactly the pre-migration state.
 
+    A clone or WAL fold that the file system or SQLite refuses is logged and falls
+    back to the page copy. A clone that does not hold the locked state stops the
+    migration: it means the clone's consistency reasoning is wrong.
     Returns the backup path, or None for an in-memory database with no file.
     """
     source = _connection_database_path(conn)
     if source is None:
         return None
-    _ensure_backup_room(source, from_version)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     target = source.with_name(f"{source.name}.pre-migration-v{from_version}-{stamp}.bak")
     if target.exists():
         raise MigrationError(f"backup path already exists, refusing to overwrite: {target}")
+    # A copy-on-write clone takes milliseconds where the page copy below takes about a minute on a
+    # 25 GB database, all of it inside this write hold before the app can start. It writes at most
+    # the WAL's pages, so it needs that plus the reserve, not room for a full copy; and it runs
+    # before the copy's room check, which credits a backup's whole size as space its deletion
+    # frees and would prune clones that free almost nothing.
+    wal_bytes = _database_bytes(source) - source.stat().st_size
+    if shutil.disk_usage(source.parent).free >= wal_bytes + _BACKUP_FREE_FLOOR_BYTES:
+        try:
+            clone_database(source, target, expected_user_version=from_version)
+        except CloneUnsupported as unsupported:
+            log.info("Pre-migration backup copies pages: %s", unsupported)
+        except (OSError, sqlite3.Error):
+            log.warning("Pre-migration backup clone failed for %s; copying pages", source, exc_info=True)
+        else:
+            startup_progress.backup_step(0, 0, 1)
+            return target
+    _ensure_backup_room(source, from_version)
     # The copy holds whatever the database holds, credentials included before
     # the key-store migrations move them, so only the owner may read it.
     os.close(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
@@ -1070,24 +1210,7 @@ def _write_backup(conn: sqlite3.Connection, from_version: int) -> Path | None:
 
 def _plan(from_version: int, to_version: int) -> list[int]:
     """Return the ordered from-versions to apply, or raise if unreachable."""
-    if from_version > to_version:
-        raise MigrationError(
-            f"database schema version {from_version} is newer than this build's"
-            f" {to_version}; a newer CORSIA wrote it, so this build must not"
-            " downgrade it. Deploy the newer build instead."
-        )
-    steps: list[int] = []
-    version = from_version
-    while version < to_version:
-        if version not in MIGRATIONS:
-            raise MigrationError(
-                f"no migration registered from schema version {version};"
-                f" cannot reach {to_version} from {from_version}."
-                " The database was not modified."
-            )
-        steps.append(version)
-        version += 1
-    return steps
+    return plan_steps(from_version, to_version, MIGRATIONS)
 
 
 def _schema_snapshot(
@@ -1127,20 +1250,97 @@ def _changed_tables(
     )
 
 
-def _validate(conn: sqlite3.Connection, changed_tables: list[str]) -> None:
+ForeignKeyViolation = tuple[str, int | None, str, int]
+
+
+def _foreign_key_violations(conn: sqlite3.Connection) -> Counter[ForeignKeyViolation]:
+    """Every row whose foreign key points at a missing parent row, counted.
+
+    Counted, not a set: a WITHOUT ROWID table reports rowid NULL, so two
+    orphans in it share one key and only the count tells a new one apart.
+    """
+    return Counter(
+        (row[0], row[1], row[2], row[3])
+        for row in conn.execute("PRAGMA foreign_key_check")
+    )
+
+
+def _backup_foreign_key_violations(
+    backup_path: Path, tables: set[str],
+) -> Counter[ForeignKeyViolation]:
+    """Read old violations only for tables with violations after migration."""
+    # Both backup writers close a self-contained snapshot before returning it.
+    # Immutable avoids creating WAL/SHM files beside that snapshot on read.
+    uri = backup_path.resolve().as_uri() + "?mode=ro&immutable=1"
+    backup = sqlite3.connect(uri, uri=True)
+    try:
+        old_tables = {
+            row[0] for row in backup.execute("SELECT name FROM sqlite_schema WHERE type='table'")
+        }
+        violations: Counter[ForeignKeyViolation] = Counter()
+        for table in sorted(tables & old_tables):
+            quoted_table = table.replace('"', '""')
+            violations.update(
+                (row[0], row[1], row[2], row[3])
+                for row in backup.execute(f'PRAGMA foreign_key_check("{quoted_table}")')
+            )
+        return violations
+    finally:
+        backup.close()
+
+
+def _validate(
+    conn: sqlite3.Connection,
+    changed_tables: list[str],
+    violations_before: Counter[ForeignKeyViolation] | None,
+    backup_path: Path | None,
+    additive_new_tables: list[str] | None,
+) -> None:
     """Check the migrated database inside the transaction, before commit.
 
-    Foreign keys are checked across the whole database; page structure and
-    row-to-index agreement only for tables the migration created or rebuilt.
-    Data-only steps rely on SQLite maintaining their indexes.
+    Foreign keys: only violations the migration introduced fail it. An orphan
+    row that was already there before the first step is not this migration's
+    doing, and failing on it would roll back every later update with no way
+    forward. Declared additive steps cannot change existing rows or foreign-key
+    definitions, so only newly created tables need an FK check. Every other
+    file-backed migration checks the whole database, including data-only deletes,
+    then compares violating tables against the backup. In-memory databases have
+    no backup, so use their pre-step full check. Renames or renumbering can make
+    an old orphan look new, which fails safe.
+
+    Page structure and row-to-index agreement are checked only for tables the
+    migration created or rebuilt. Data-only steps rely on SQLite maintaining
+    their indexes.
 
     No whole-database ``quick_check``: its b-tree walk is one VM operation, so
     on a 25 GB database it ran 61 s without a progress callback, past the
     desktop's 60 s startup stall, while checking pages no step touched.
     """
-    broken = conn.execute("PRAGMA foreign_key_check").fetchall()
+    if additive_new_tables is None:
+        violations_after = _foreign_key_violations(conn)
+        if violations_before is None:
+            violations_before = (
+                _backup_foreign_key_violations(backup_path, {row[0] for row in violations_after})
+                if violations_after and backup_path is not None else Counter()
+            )
+    else:
+        violations_after = Counter()
+        for table in additive_new_tables:
+            quoted_table = table.replace('"', '""')
+            violations_after.update(
+                (row[0], row[1], row[2], row[3])
+                for row in conn.execute(f'PRAGMA foreign_key_check("{quoted_table}")')
+            )
+        violations_before = Counter()
+    # Counter subtraction keeps only keys whose count rose.
+    broken = sorted((violations_after - violations_before).elements(), key=repr)
     if broken:
         raise MigrationError(f"foreign_key_check failed after migration: {broken[:5]}")
+    if violations_before:
+        log.warning(
+            "Migration kept %d foreign key violations that predate it, e.g. %s",
+            violations_before.total(), sorted(violations_before, key=repr)[:5],
+        )
     for table in changed_tables:
         quoted_table = table.replace('"', '""')
         integrity = conn.execute(
@@ -1216,13 +1416,28 @@ def migrate_to_current(conn: sqlite3.Connection, target_version: int) -> Migrati
                 # opened before startup began publishing.
                 startup_progress.watch(conn)
                 before_schema = _schema_snapshot(conn)
+                violations_before = _foreign_key_violations(conn) if backup_path is None else None
                 for done, version in enumerate(steps, start=1):
                     with sanctioned_plan_write():
                         MIGRATIONS[version](conn)
                     startup_progress.mark("migrating", done=done, total=len(steps))
                 conn.execute(f"PRAGMA user_version={target_version}")
                 startup_progress.mark("validating")
-                _validate(conn, _changed_tables(before_schema, _schema_snapshot(conn)))
+                after_schema = _schema_snapshot(conn)
+                additive_new_tables = None
+                if backup_path is not None and all(version in ADDITIVE_STEPS for version in steps):
+                    old_tables = {name for kind, name, _, _, _ in before_schema if kind == "table"}
+                    additive_new_tables = sorted(
+                        name for kind, name, _, _, _ in after_schema
+                        if kind == "table" and name not in old_tables
+                    )
+                _validate(
+                    conn,
+                    _changed_tables(before_schema, after_schema),
+                    violations_before,
+                    backup_path,
+                    additive_new_tables,
+                )
             except BaseException as error:
                 # Only claim a backup that exists. The failure can now come from
                 # the room check *before* any copy is made, and an in-memory

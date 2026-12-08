@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shlex
 from dataclasses import dataclass
+from pathlib import Path
 
 from infra.guidance_messages import SAVE_UNSYNCED
 
@@ -23,6 +24,17 @@ class SaveResult:
     errors: tuple[str, ...] = ()
 
 
+@dataclass
+class KnownHead:
+    """What one read under the lock already holds: the Git directory, the commit to build on, its tree and
+    the file modes in it, so a document record asks Git for none of them again; a commit moves it on."""
+
+    git_dir: Path
+    head: str | None
+    tree: str | None
+    modes: dict[str, str]
+
+
 @dataclass(frozen=True)
 class _Commit:
     """A landed commit and the paths whose real-index sync failed after it, with that fault."""
@@ -30,8 +42,14 @@ class _Commit:
     sha: str
     unsynced: tuple[str, ...] = ()
     fault: str = ""
+    changed: bool = True
+    repaired: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
 
     def unsynced_line(self) -> list[str]:
         command = shlex.join(["git", "reset", "-q", "--", *self.unsynced])
         paths = ", ".join(self.unsynced)
-        return [SAVE_UNSYNCED.format(sha=self.sha[:7], paths=paths, error=self.fault, command=command)] if self.unsynced else []
+        lines = [SAVE_UNSYNCED.format(sha=self.sha[:7], paths=paths, error=self.fault, command=command)] if self.unsynced else []
+        if self.repaired:
+            lines.append(f"Repaired guidance index: {', '.join(self.repaired)}.")
+        return [*lines, *self.notes]

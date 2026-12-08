@@ -5,17 +5,19 @@ from __future__ import annotations
 import logging
 from typing import TypeAlias
 
-from core.stop_causes import PlanLimitStop, frame_cause
+from core.plan_turn_end import settlement_with_turn_end
+from core.stop_causes import ClaudeLoginRaceEnd, CorsiaFaultEnd, PlanLimitStop, frame_cause, is_corsia_fault
 from core.turn_core import (
     TerminalSettlement,
     TurnIdentity,
     TurnTerminalResult,
     drive_turn_settlement,
 )
+from infra.plan_limit_continue import rerun_queued
 from infra.queries import insert_message
-from subagents.cc_event_context import commit_cc_terminal
+from subagents.cc_event_context import commit_cc_terminal, release_owned_turn
 from subagents.cc_runtime_errors import surface_exit_error
-from subagents.turn_account_error import claude_turn_signed_out
+from subagents.turn_account_error import claude_login_verdict, login_answered, login_race_answered, sign_out_on_verdict
 from subagents.cc_event_context_usage import consume_and_attach_terminal_context_usage
 from subagents.cc_event_tool_settlement import settle_missing_tool_results
 from subagents.cc_runtime_helpers import _default_broadcast
@@ -36,6 +38,7 @@ from subagents.completed_tool_terminal import (
 log = logging.getLogger("subagents.cc_runtime")
 
 TerminalClaim: TypeAlias = TurnTerminalResult | TerminalSettlement
+_UNCHECKED = object()
 
 
 class _CommittedTerminalFailure(Exception):
@@ -65,21 +68,12 @@ async def claim_terminal(
         assert db is None, "deferred CC terminal requires its own transaction"
     settlement = await commit_cc_terminal(identity.turn_id, outcome, error, db=db)
     if settlement.result is TurnTerminalResult.APPLIED:
-        _release_owned_turn(live, identity)
+        release_owned_turn(live, identity)
     if db is not None:
         return settlement.result
     if defer_drive:
         return settlement
     return await drive_turn_settlement(settlement)
-
-
-def _release_owned_turn(live: _Live, identity: TurnIdentity) -> None:
-    """Release one completed CC generation before its successor is driven."""
-    if live.corsia_turn != identity:
-        return
-    live.turn_active = False
-    live.interrupt_requested = False
-    live.apply_now_interrupt_turn = None
 
 
 def remember_process_exit(
@@ -99,14 +93,13 @@ def remember_process_exit(
     return True
 
 
-
 async def _settle_process_exit(
     child_thread_id: str, live: _Live, identity: TurnIdentity,
     pending: PendingProcessExit, detail: str, broadcast: Broadcast, db,
-    *, replaying: bool, defer_drive: bool = False,
+    *, verdict, replaying: bool, defer_drive: bool = False,
 ) -> tuple[TerminalClaim, bool, bool]:
     async with live.event_lock:
-        if live.corsia_turn != identity:
+        if live.corsia_turn != identity or live.pending_process_exit != pending:
             return TurnTerminalResult.CONFLICTING_TERMINAL, False, False
         await persist_completed_terminal_results(
             identity.turn_id, pending.stderr, db=db,
@@ -115,10 +108,13 @@ async def _settle_process_exit(
             live=live, child_id=child_thread_id,
             identity=identity, bcast=broadcast, db=db,
         )
-        terminal = await claim_terminal(
-            live, "error", retained_error(pending.stderr, detail), db=db, identity=identity,
-            defer_drive=defer_drive,
-        )
+        error = retained_error(pending.stderr, detail)
+        stopped = live.checkpoint_wait_scope.stop_requested
+        if verdict is not _UNCHECKED and not stopped and login_race_answered(detail, verdict):
+            error = ClaudeLoginRaceEnd(str(error))
+        elif not stopped and is_corsia_fault(pending.stderr):  # ours: the one re-run answers (#1853)
+            error = CorsiaFaultEnd(str(error))
+        terminal = await claim_terminal(live, "error", error, db=db, identity=identity, defer_drive=defer_drive)
         result = terminal.result if isinstance(terminal, TerminalSettlement) else terminal
         resolved = result in {
             TurnTerminalResult.APPLIED,
@@ -145,15 +141,17 @@ async def _publish_process_exit(
     detail: str,
     broadcast: Broadcast,
     db,
+    verdict=_UNCHECKED,
 ) -> None:
-    added_account = not live.tool_boundary_marker_id and await claude_turn_signed_out(
-        identity.turn_id, detail, db=db, include_account=True,
-    )
-    marker_id = live.tool_boundary_marker_id or surface_exit_error(
-        child_thread_id, code, detail, broadcast, db, None,
-        insert_message_fn=insert_message, logger=log, added_signed_out=bool(added_account),
-        added_account=added_account,
-    )
+    if verdict is _UNCHECKED:
+        verdict = None if live.tool_boundary_marker_id else await claude_login_verdict(identity.turn_id, detail, db=db)
+    account = await sign_out_on_verdict(verdict, db=db, include_account=True)
+    held = rerun_queued(identity.turn_id, db=db)  # the re-run answers; its notice waits on that run
+    marker_id = live.tool_boundary_marker_id or (None if held else surface_exit_error(
+        child_thread_id, code, detail, broadcast, db, identity,
+        insert_message_fn=insert_message, logger=log,
+        account=account, login_answered=login_answered(verdict),
+    ))
     payload = {
         "type": "turn_complete", "thread_id": child_thread_id,
         **identity.frame_fields(),
@@ -199,25 +197,36 @@ async def finish_process_exit(
     pending = live.pending_process_exit
     assert pending is not None
     barrier = live.turn_terminal
+    verdict = _UNCHECKED
+    if not live.checkpoint_wait_scope.stop_requested:
+        # Stop can arrive during this unlocked check and perform its own post-terminal check.
+        verdict = None if live.tool_boundary_marker_id else await claude_login_verdict(identity.turn_id, detail, db=db)
     terminal, resolved, complete = await _settle_process_exit(
         child_thread_id, live, identity, pending, detail, broadcast, db,
-        replaying=replaying,
-        defer_drive=defer_drive,
+        verdict=verdict, replaying=replaying, defer_drive=defer_drive or db is None,
     )
     if complete and resolved:
         try:
-            await _publish_process_exit(
-                child_thread_id, live, identity, pending.code, detail,
-                broadcast, db,
-            )
+            try:
+                await _publish_process_exit(
+                    child_thread_id, live, identity, pending.code, detail,
+                    broadcast, db, verdict,
+                )
+            finally:
+                terminal = await settlement_with_turn_end(
+                    terminal, child_thread_id, identity, str(retained_error(pending.stderr, detail)), db,
+                )
         except BaseException as error:
-            if defer_drive:
-                assert isinstance(terminal, TerminalSettlement)
-                raise _CommittedTerminalFailure(terminal, error) from error
+            if isinstance(terminal, TerminalSettlement):
+                if defer_drive:
+                    raise _CommittedTerminalFailure(terminal, error) from error
+                await drive_turn_settlement(terminal)
             raise
         finally:
             if barrier is not None:
                 barrier.set()
+    if isinstance(terminal, TerminalSettlement) and not defer_drive:
+        return await drive_turn_settlement(terminal)
     return terminal
 
 
@@ -286,7 +295,7 @@ async def handle_process_exit(
     if not needs_terminal:
         # The callback entered while the handle looked idle. Revalidate after
         # quiescence, and never retire through an active transition fence: its
-        # acceptance/Stop owner must finish or replace the bound handle.
+        # owner finishes or replaces the handle (cc_fence_exit for the feed).
         async with live.event_lock:
             transition_lock = _LIVE.existing_lock(child_thread_id)
             if (
@@ -294,12 +303,10 @@ async def handle_process_exit(
                 or live.corsia_turn != identity
                 or live.turn_active
                 or live.pending_process_exit is not None
-                or (
-                    identity is not None
-                    and transition_lock is not None
-                    and transition_lock.locked()
-                )
             ):
+                return False
+            if identity is not None and transition_lock is not None and transition_lock.locked():
+                live.exit_deferred_session = live.session
                 return False
             return await _retire_idle_exit(
                 child_thread_id, live, broadcast, db,

@@ -14,6 +14,7 @@ from typing import ClassVar
 from host_access import browser_pane_state
 from host_access.browser_domain import registrable_domain
 from infra import state
+from plans.public import MAX_NODE_TITLE, nodes_created_with
 
 PASSWORD_STEP_DESCRIPTION = (
     "Enter your password in the shared browser. The agent can't see this page and carries on once you're past it.")
@@ -37,6 +38,8 @@ class BrowserStep:
     reprobe: asyncio.Task | None = field(default=None, repr=False)
     last_input: float | None = None
     input_seen: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    # The agent's own probe of the step's page target, re-probed while no pane can (browser_step_lifecycle).
+    page: browser_pane_state.PageProbe | None = field(default=None, repr=False, kw_only=True)
 
     provenance: ClassVar[str]
     event_prefix: ClassVar[str]
@@ -48,6 +51,18 @@ class BrowserStep:
 
     def title(self) -> str:
         raise NotImplementedError
+
+    def _titled(self, wording: str) -> str:
+        """``wording`` and the page's domain in parentheses, never over the plan's title cap.
+
+        The wording is fixed; a domain too long for the room left is clipped from its start (an ellipsis in front), so the
+        registrable end that names the site survives and the title is exactly the cap; the plan row is always written.
+        """
+        domain = self.domain()
+        room = MAX_NODE_TITLE - len(wording) - len(" ()")
+        if len(domain) > room:
+            domain = f"…{domain[-(room - 1):]}"
+        return f"{wording} ({domain})"
 
     def description(self) -> str:
         raise NotImplementedError
@@ -63,9 +78,11 @@ class PasswordStep(BrowserStep):
     provenance = "browser.password_guard"
     event_prefix = "password_step"
     settlement_evidence = "Password field no longer on the page"
+    # The visible password fields the step was opened for; a done answer keeps them (browser_step_lifecycle R14).
+    nodes: frozenset[int] = field(default=frozenset(), kw_only=True)
 
     def title(self) -> str:
-        return f"Enter your password in the shared browser ({self.domain()})"
+        return self._titled("Enter your password in the shared browser")
 
     def description(self) -> str:
         return PASSWORD_STEP_DESCRIPTION
@@ -88,13 +105,35 @@ class PersonStep(BrowserStep):
     settlement_evidence = "The shared browser moved on to a new page."
 
     def title(self) -> str:
-        return f"Your turn in the shared browser ({self.domain()})"
+        return self._titled("Your turn in the shared browser")
 
     def description(self) -> str:
         return (
             "The agent can't see this page and carries on once you're past it."
             f"\n\n{self.instruction}"
         )
+
+
+# The creation provenance that marks a plan node as one of these steps; it never changes after the node is made.
+PROVENANCES = (PasswordStep.provenance, PersonStep.provenance)
+
+
+def browser_threads(db, owners: dict[str, str]) -> dict[str, str]:
+    """The thread whose shared browser each of these person steps is in, for those a shared browser opened.
+
+    ``owners`` maps a step's node id to the thread whose plan holds it: a step lives in the plan of the
+    thread whose browser opened it, so that owner is the browser's thread. Every surface that offers the
+    browser for a step reads it here.
+    """
+    return {node_id: owners[node_id] for node_id in nodes_created_with(list(owners), PROVENANCES, db=db)}
+
+
+# Each thread's open step. browser_step_lifecycle alone writes it; others read it here, so none imports the lifecycle.
+open_steps: dict[str, BrowserStep] = {}
+
+
+def password_step(thread_id: str) -> PasswordStep | None:
+    return step if isinstance(step := open_steps.get(thread_id), PasswordStep) else None
 
 
 def publish_password_page(thread_id: str, visible: bool) -> None:

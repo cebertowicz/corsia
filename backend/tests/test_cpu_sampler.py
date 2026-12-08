@@ -8,10 +8,12 @@ import queue
 import sys
 import threading
 import time
+import weakref
 
 import app_startup_runtime
 import pytest
 from infra import cpu_sampler, thread_cpu
+from tools import log_read
 
 
 def _busy_worker(started: threading.Event, release: threading.Event) -> None:
@@ -105,15 +107,18 @@ def test_summary_reports_cpu_deltas_threads_stacks_sampler_and_tick_lag(caplog) 
 
     sampler.emit_summary(window_seconds=60)
 
-    message = caplog.records[-1].getMessage()
-    assert message == (
+    summary, stack = (record.getMessage() for record in caplog.records[-2:])
+    assert summary == (
         "cpu sampler: process_cpu_seconds=1.250000 window_seconds=60.000 "
         "sampler_cpu_seconds=0.050000 max_tick_lag_seconds=0.012000 "
-        "top_threads=[1.200000s worker] "
-        "top_stacks=[1.200000s thread_group=worker sample=active "
-        "stack=backend/x.py:work:1; other=0.050000s]"
+        "top_stacks=1 other=0.050000s "
+        "top_threads=[1.200000s worker]"
     )
-    assert len(message) <= cpu_sampler.MAX_SUMMARY_CHARS
+    assert stack == (
+        "cpu sampler stack: rank=1 seconds=1.200000 "
+        "thread_group=worker sample=active stack=backend/x.py:work:1"
+    )
+    assert len(summary) <= cpu_sampler.MAX_SUMMARY_CHARS
     assert not sampler._thread_cpu_seconds
     assert not sampler._stack_cpu_seconds
 
@@ -137,6 +142,113 @@ def test_unmapped_native_thread_is_attributed_without_a_python_frame() -> None:
     assert sampler._stack_cpu_seconds[
         "thread_group=unmapped-native-N sample=unmapped stack=python-unmapped"
     ] == pytest.approx(0.4)
+
+
+class _FakeFrame:
+    """Stand-in for one sampled frame.
+
+    Instance attributes, not the per-call class the other tests build: a weakref to a
+    frame made here tracks exactly who still holds it, which is what the capture tests
+    assert. ``back`` is the caller the ``f_back`` walk reaches.
+    """
+
+    def __init__(self, name: str, back: "_FakeFrame | None" = None) -> None:
+        self.f_code = type("Code", (), {"co_filename": f"{cpu_sampler._BACKEND_PREFIX}work.py", "co_name": name})()
+        self.f_lineno = 7
+        self.f_back = back
+
+
+def test_sample_once_captures_each_stack_once_and_keeps_no_frame_reference(monkeypatch) -> None:
+    current = threading.current_thread()
+    capture_ticks: list[int] = []
+    frames_alive_at_accounting: list[bool] = []
+    refs_from_last_capture: list = []
+
+    def current_frames():
+        capture_ticks.append(len(capture_ticks))
+        frame = _FakeFrame("inner", _FakeFrame("outer"))
+        refs_from_last_capture.clear()
+        refs_from_last_capture.extend([weakref.ref(frame), weakref.ref(frame.f_back)])
+        return {current.ident: frame}
+
+    snapshots = iter(
+        (
+            {current.native_id: 1.0},
+            {current.native_id: 1.4},
+            {current.native_id: 2.1},
+        )
+    )
+    sampler = cpu_sampler.CpuSampler(
+        thread_cpu_reader=lambda: next(snapshots),
+        threads=lambda: [current],
+        current_frames=current_frames,
+    )
+    account_cpu_seconds = sampler._add_cpu_seconds
+
+    def account_after_check(thread_label: str, signature: str, delta: float) -> None:
+        # Every frame the capture read, including the caller its f_back walk reached, must be
+        # unreferenced by the time this thread's CPU is attributed.
+        frames_alive_at_accounting.append(any(ref() is not None for ref in refs_from_last_capture))
+        account_cpu_seconds(thread_label, signature, delta)
+
+    monkeypatch.setattr(sampler, "_add_cpu_seconds", account_after_check)
+
+    # The first snapshot only baselines CPU, so it must not look at any thread's frame.
+    assert sampler.sample_once() == 0
+    assert capture_ticks == []
+    assert sampler.sample_once() == 1
+    assert sampler.sample_once() == 1
+
+    assert capture_ticks == [0, 1]
+    assert frames_alive_at_accounting == [False, False]
+    assert list(sampler._stack_cpu_seconds) == [
+        "thread_group=MainThread sample=active stack=work.py:inner:7 <- work.py:outer:7"
+    ]
+    assert sampler._thread_cpu_seconds["MainThread"] == pytest.approx(1.1)
+
+
+def test_sample_once_reports_a_mapped_thread_without_a_frame_as_unavailable() -> None:
+    current = threading.current_thread()
+    snapshots = iter(({current.native_id: 1.0}, {current.native_id: 1.25}))
+    sampler = cpu_sampler.CpuSampler(
+        thread_cpu_reader=lambda: next(snapshots),
+        threads=lambda: [current],
+        current_frames=lambda: {},
+    )
+
+    assert sampler.sample_once() == 0
+    assert sampler.sample_once() == 1
+
+    assert sampler._thread_cpu_seconds["MainThread"] == pytest.approx(0.25)
+    assert sampler._stack_cpu_seconds[
+        "thread_group=unmapped-native-N sample=unmapped stack=python-frame-unavailable"
+    ] == pytest.approx(0.25)
+
+
+def test_sample_once_attributes_mapped_and_unmapped_threads_in_one_tick() -> None:
+    current = threading.current_thread()
+    snapshots = iter(
+        (
+            {current.native_id: 1.0, 999: 5.0},
+            {current.native_id: 1.3, 999: 5.6},
+        )
+    )
+    sampler = cpu_sampler.CpuSampler(
+        thread_cpu_reader=lambda: next(snapshots),
+        threads=lambda: [current],
+        current_frames=lambda: {current.ident: _FakeFrame("inner")},
+    )
+
+    assert sampler.sample_once() == 0
+    assert sampler.sample_once() == 2
+
+    assert sampler._thread_cpu_seconds["MainThread"] == pytest.approx(0.3)
+    assert sampler._thread_cpu_seconds["unmapped-native-N"] == pytest.approx(0.6)
+    assert sampler._process_cpu_seconds == pytest.approx(0.9)
+    assert set(sampler._stack_cpu_seconds) == {
+        "thread_group=MainThread sample=active stack=work.py:inner:7",
+        "thread_group=unmapped-native-N sample=unmapped stack=python-unmapped",
+    }
 
 
 def test_thread_groups_and_idle_samples_are_stable_and_visible() -> None:
@@ -188,6 +300,77 @@ def test_stack_signature_keeps_six_innermost_frames() -> None:
     )
 
 
+def _chain(*frames: tuple[str, str]):
+    """Build a fake innermost frame from (backend-relative path, function) pairs, innermost first."""
+    frame = None
+    for line, (path, name) in reversed(list(enumerate(frames))):
+        frame = type(
+            "Frame",
+            (),
+            {
+                "f_code": type(
+                    "Code", (), {"co_filename": f"{cpu_sampler._BACKEND_PREFIX}{path}", "co_name": name}
+                )(),
+                "f_lineno": line,
+                "f_back": frame,
+            },
+        )()
+    return frame
+
+
+def test_stack_signature_skips_memo_plumbing_to_reach_the_caller() -> None:
+    frame = _chain(
+        ("connections/vendor_accounts.py", "list_accounts"),
+        ("connections/fact_memo.py", "<lambda>"),
+        ("connections/fact_memo.py", "memoized"),
+        ("connections/fact_memo.py", "wrapper"),
+        ("llm/harness_catalog.py", "<listcomp>"),
+        ("llm/harness_catalog.py", "account_rows"),
+        ("llm/resolution.py", "_target_row"),
+        ("infra/input_writes.py", "write_input"),
+    )
+
+    assert cpu_sampler._signature(frame, "db_N") == (
+        "thread_group=db_N sample=active stack=connections/vendor_accounts.py:list_accounts:0 <- "
+        "llm/harness_catalog.py:<listcomp>:4 <- llm/harness_catalog.py:account_rows:5 <- "
+        "llm/resolution.py:_target_row:6 <- infra/input_writes.py:write_input:7"
+    )
+
+
+def test_stack_signature_names_the_caller_of_a_real_memoized_reader() -> None:
+    from connections import fact_memo
+
+    captured: list[str] = []
+
+    @fact_memo.memoized_reader
+    def read_rows(db, kind: str) -> int:
+        captured.append(cpu_sampler._signature(sys._getframe(), "db_N"))
+        return 0
+
+    def caller_of_the_reader() -> None:
+        with fact_memo.fact_reads():
+            read_rows(object(), "rows")
+
+    caller_of_the_reader()
+
+    stack = captured[0].split("stack=", 1)[1].split(" <- ")
+    assert [entry.split(":")[1] for entry in stack[:2]] == ["read_rows", "caller_of_the_reader"]
+    assert not any(entry.startswith("connections/fact_memo.py:") for entry in stack)
+
+
+def test_stack_signature_keeps_memo_work_when_it_is_innermost() -> None:
+    frame = _chain(
+        ("connections/fact_memo.py", "arguments_of"),
+        ("connections/fact_memo.py", "wrapper"),
+        ("llm/harness_catalog.py", "account_rows"),
+    )
+
+    assert cpu_sampler._signature(frame, "db_N") == (
+        "thread_group=db_N sample=active stack=connections/fact_memo.py:arguments_of:0 <- "
+        "llm/harness_catalog.py:account_rows:2"
+    )
+
+
 def test_summary_building_stays_cheap_with_sixty_thread_groups(caplog) -> None:
     caplog.set_level(logging.WARNING, logger="infra.cpu_sampler")
     sampler = cpu_sampler.CpuSampler()
@@ -205,7 +388,36 @@ def test_summary_building_stays_cheap_with_sixty_thread_groups(caplog) -> None:
     sampler.emit_summary(window_seconds=60)
 
     assert time.process_time() - started < 0.1
-    assert len(caplog.records[-1].getMessage()) <= cpu_sampler.MAX_SUMMARY_CHARS
+    messages = [record.getMessage() for record in caplog.records]
+    stacks = [message for message in messages if message.startswith("cpu sampler stack:")]
+    assert len(stacks) == cpu_sampler.SUMMARY_ENTRY_COUNT
+    assert [message.split()[3] for message in stacks] == [
+        f"rank={rank}" for rank in range(1, cpu_sampler.SUMMARY_ENTRY_COUNT + 1)
+    ]
+    assert all(len(message) <= log_read.MESSAGE_MAX_CHARS for message in messages)
+
+
+def test_every_record_fits_log_read_cap_with_oversized_labels_and_stacks(caplog) -> None:
+    caplog.set_level(logging.WARNING, logger="infra.cpu_sampler")
+    sampler = cpu_sampler.CpuSampler()
+    sampler._process_cpu_seconds = 6.0
+    sampler._thread_cpu_seconds = {f"{index:02d}-" + "t" * 500: 0.1 for index in range(60)}
+    sampler._stack_cpu_seconds = {
+        f"thread_group=db_N sample=active stack={index:02d} " + "s" * 5_000: 0.1
+        for index in range(60)
+    }
+
+    sampler.emit_summary(window_seconds=60)
+
+    messages = [record.getMessage() for record in caplog.records]
+    summary = messages[0]
+    stacks = [message for message in messages if message.startswith("cpu sampler stack:")]
+    assert len(stacks) == cpu_sampler.SUMMARY_ENTRY_COUNT
+    # The reader cuts any record longer than its cap; none may reach it.
+    assert all(len(message) <= log_read.MESSAGE_MAX_CHARS for message in messages)
+    assert all(stack.endswith("...") for stack in stacks)
+    # The window totals survive; only the lowest-ranked threads are dropped.
+    assert "top_stacks=15 other=4.500000s top_threads=[" in summary
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc format")

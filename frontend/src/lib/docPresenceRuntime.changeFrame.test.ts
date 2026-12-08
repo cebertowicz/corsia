@@ -23,7 +23,7 @@ let history: string[][] = [];
 
 const serverComment = (id: string): ServerComment => ({
 	id, artifact_id: ART, parent_id: null, author: 'agent-a', author_kind: 'agent', body: 'A comment.',
-	anchor_text: 'x', from_off: 1, to_off: 4, review: 0, resolved: 0, acked: 0, orphaned: false,
+	anchor_text: 'x', from_off: 1, to_off: 4, review: 0, resolved: 0, orphaned: false,
 	created_at: '2026-10-08T20:00:00Z', updated_at: '2026-10-08T20:00:00Z', replies: [],
 } as ServerComment);
 
@@ -122,7 +122,11 @@ describe('the hold started by a comment change frame', () => {
 		expect(shown()).toEqual(['c1']);
 	});
 
-	it('releases the comment after five seconds when no activity frame comes', async () => {
+	it.each([
+		['comment', null],
+		['suggestion', 'a longer replacement'],
+	])('releases the %s after five seconds when no activity frame comes', async (_kind, replacement) => {
+		wire.rows = [{ ...serverComment('c1'), replacement } as ServerComment];
 		reloadOnChange();
 		cleanups.push(startDocPresence());
 		attach();

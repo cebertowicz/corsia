@@ -54,8 +54,9 @@ def _scene(thread_id: str, *, criteria: str | None = None) -> dict:
             plan.id, kind="task", title="Task A",
             acceptance_criteria=criteria or "Task A is verified", db=db,
         )
-        queued = add_task(db, plan.id, "Queued work")
+        # Task B ranks above the queued work, so naming it follows plan order.
         task_b = add_task(db, plan.id, "Task B")
+        queued = add_task(db, plan.id, "Queued work")
         blocked = add_task(db, plan.id, "Blocked work")
         service.add_dependency(blocked.id, task_b.id, db=db)
         admission.activate(
@@ -67,7 +68,8 @@ def _scene(thread_id: str, *, criteria: str | None = None) -> dict:
         ids = {task_a.id: "<A>", queued.id: "<Q>", task_b.id: "<B>", blocked.id: "<D>"}
         return {
             "thread_id": thread_id, "identity": identity, "plan_id": plan.id,
-            "a": task_a.id, "b": task_b.id, "labels": {**ids, thread_id: "<thread>"},
+            "a": task_a.id, "b": task_b.id, "queued": queued.id,
+            "labels": {**ids, thread_id: "<thread>"},
             "params": close_params(db, "request_review", task_a.id),
         }
     finally:
@@ -185,6 +187,14 @@ async def test_a_codex_close_without_next_node_id_is_actionable_from_field_names
     isolated_db, monkeypatch,
 ):
     scene = _scene(mk_session("codex-schema-without-next"))
+    # The app's pick never passes ready work above, so the queued work ranks first here.
+    db = get_db()
+    try:
+        service.reorder_node(scene["queued"], 0, db=db)
+        db.commit()
+        scene["params"] = close_params(db, "request_review", scene["a"])
+    finally:
+        db.close()
 
     text, raw = await _codex(scene, _close_arguments(scene, named=False), monkeypatch)
 

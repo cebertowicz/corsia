@@ -27,7 +27,7 @@ on:
 # built dev commit's copy of this file, since a scheduled run uses main's copy, which
 # equals the stable tag just cut.
 env:
-  NEXT_RELEASE_VERSION: '0.4.2'
+  NEXT_RELEASE_VERSION: '0.4.3'
   DEV_UPDATER_ENDPOINT: https://github.com/cebertowicz/corsia/releases/download/dev-channel/latest.json
 
 jobs:
@@ -179,6 +179,7 @@ jobs:
           release_version="${RELEASE_TAG#v}"
           desktop/scripts/test-stamp-release-version.sh
           desktop/scripts/test-stamp-bundle-version.sh
+          desktop/scripts/test-list-macho.sh
           desktop/scripts/stamp-release-version.sh "$RELEASE_TAG"
           if [ "$CHANNEL" = dev ]; then
             desktop/scripts/test-stamp-updater-endpoint.sh "$DEV_UPDATER_ENDPOINT"

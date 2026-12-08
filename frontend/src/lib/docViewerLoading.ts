@@ -1,8 +1,11 @@
 import { fetchContent, fetchRevision, type DocContent } from '$lib/api/docs';
 import type { DocumentFreshness } from '$lib/docFreshness';
+import type { DocOwnership } from '$lib/api/docOwnership';
+import type { EmailDraftInfo } from '$lib/emailDraft';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 import { DocOpenError, docOpenRefusal, liveUnavailable, SNAPSHOT_REFUSAL_MESSAGE, type DocOpenRefusal, type LiveUnavailable } from '$lib/docOpenRefusal';
 import { withDraftArtifactId, enrichDraftTarget, existingDraft, flushDraft, type DocSaveDraft } from '$lib/stores/docSaveQueue';
+import { commentDraftScope, dropCommentDraft } from '$lib/stores/commentDraft';
 import { openLiveDocument } from '$lib/stores/liveDocuments';
 import type { LiveDocumentSession } from '$lib/stores/liveDocumentSession';
 import type { TabLoadSignal } from '$lib/artifactTabs';
@@ -12,15 +15,21 @@ export interface ViewerContent {
 	artifactId: string | null;
 	writable: boolean;
 	freshness: DocumentFreshness | null;
+	ownership?: DocOwnership | null;
 	revision: string | null;
 	live: LiveDocumentSession | null;
 	/** Why a live open answered non-live, when the server said. */
 	liveUnavailable?: LiveUnavailable | null;
+	/** The file has recorded versions to show in History. */
+	history?: boolean;
+	/** Set when the file's draft record makes it an email draft; absent when the load had no content response to read. */
+	emailDraft?: EmailDraftInfo | null;
 }
 /** The viewer's form of an HTTP content response, which never carries a live session. */
 export function viewerContent(response: DocContent, fallbackArtifactId: string | null): ViewerContent {
 	return { text: response.text, artifactId: response.artifact?.id ?? fallbackArtifactId, writable: response.writable !== false,
-		freshness: response.freshness, revision: response.revision ?? null, live: null, liveUnavailable: liveUnavailable(response) };
+		freshness: response.freshness, ownership: response.ownership, revision: response.revision ?? null, live: null, liveUnavailable: liveUnavailable(response),
+		history: response.history === true, emailDraft: response.email_draft ?? null };
 }
 interface LoadOptions {
 	target: DocViewerTarget;
@@ -58,6 +67,17 @@ export interface DraftOpen {
 	/** Saved text, read-only while the loader confirms it against the live document. */
 	confirming: boolean;
 	signal: Omit<TabLoadSignal, 'instanceId'>;
+}
+
+/** Leaves the tab shown before `next`, returning `next` as the tab now shown. */
+export function leavePreviousTarget(previous: DocViewerTarget | null, next: DocViewerTarget): DocViewerTarget {
+	// Switching stays immediate: flush the previous target's draft in
+	// the background rather than awaiting it here.
+	if (previous && previous.instanceId !== next.instanceId) {
+		void flushDraft(previous);
+		dropCommentDraft(commentDraftScope(previous));
+	}
+	return next;
 }
 
 /** A tab whose draft holds its text shows that text at once; one without waits for the loader. */
@@ -108,17 +128,26 @@ async function load(options: LoadOptions): Promise<void> {
 	});
 	if (!isCurrent()) return;
 	options.onSnapshot(existingDraft(target)?.editText ?? response.text);
-	const live = await openLiveDocument(effective);
+	const live = await openLiveDocument(effective, response.artifact?.id);
 	if (!isCurrent()) return;
 	if (live && typeof live !== 'string') {
 		options.onReady({ text: live.text.toString(), artifactId: live.artifactId, writable: live.writable,
-			freshness: response.freshness, revision: null, live });
+			freshness: response.freshness, ownership: response.ownership, revision: null, live, history: response.history === true, emailDraft: response.email_draft ?? null });
 		// A device copy replayed on reopen changes the document without an edit, so no autosave ever asks for the
-		// file write: request it only when that replay left the file behind the live text.
-		if (live.writable && live.durability.unwritten && live.text.toString() !== response.text) void flushDraft(effective);
+		// file write: request it only when that replay left the file behind the live text. A replay that matches the
+		// file is already written, so closing the tab owes no flush for it.
+		if (live.writable && live.durability.unwritten) {
+			if (live.text.toString() !== response.text) void flushDraft(effective);
+			else live.durability.written(live.durability.snapshot().localGeneration);
+		}
 		return;
 	}
 	// Non-live: the HTTP or the socket answer may say why; either way the legacy route edits it.
 	const content = viewerContent(response, effective.artifactId);
 	options.onReady({ ...content, liveUnavailable: content.liveUnavailable ?? live });
+}
+
+/** Every signal carries the tab instance that started the load, so a result that lands after the user switched tabs updates the tab that asked for it, not whichever tab is active when it settles. */
+export function loadSignal(onSignal: ((signal: TabLoadSignal) => void) | undefined, target: DocViewerTarget) {
+	return (signal: Omit<TabLoadSignal, 'instanceId'>) => onSignal?.({ ...signal, instanceId: target.instanceId });
 }

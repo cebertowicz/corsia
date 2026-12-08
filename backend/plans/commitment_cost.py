@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from infra.packed_rows import fetch_all
-from infra.turn_usage_remainder import pending_measurement_counts
+from infra.turn_usage_remainder import owes_settled_measurement, pending_measurement_counts
 from plans import service, usage_cost
 from plans.node_cost import settle_known, sum_known
 
@@ -19,7 +19,6 @@ FAILED_RELEASES = frozenset({"failed", "review_rejected"})
 #: third leaves one normal retry before interrupting the parent
 #: (``plans.delegation_notice``, matrix rows C1-C3).
 FRICTION_WAKE_ATTEMPTS = 3
-_SETTLED_TURNS = frozenset({"completed", "error"})
 
 
 def _parse(value: str) -> datetime:
@@ -27,7 +26,7 @@ def _parse(value: str) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def _elapsed(nodes, now: datetime) -> dict[str, Any]:
+def _elapsed(nodes, now: datetime, *, stable: bool = False) -> dict[str, Any]:
     root = next((row for row in nodes if row["id"] == row["commitment_id"]), None)
     if root is None:
         raise service.PlanError("original plan commitment is unavailable")
@@ -38,7 +37,12 @@ def _elapsed(nodes, now: datetime) -> dict[str, Any]:
         and row["state"] not in service._TERMINAL_STATES
     ]
     end = now if open_nodes else max(_parse(row["updated_at"]) for row in nodes)
-    seconds = max(0, int((end - _parse(root["created_at"])).total_seconds()))
+    start = _parse(root["created_at"])
+    seconds = max(0, int((end - start).total_seconds()))
+    if stable:
+        # Operator names (``node_time.operator_amount``): only ended time is settled.
+        return {"settled_seconds": 0 if open_nodes else seconds, "status": "in_progress" if open_nodes else "complete",
+                "open_starts": [start.astimezone(timezone.utc).isoformat()] if open_nodes else []}
     return {"known": seconds, "status": "in_progress" if open_nodes else "complete"}
 
 
@@ -91,15 +95,9 @@ def _unmeasured_rows(turns, usage, pending: dict[str, int]) -> int:
     as one.
     """
     measured = {row["turn_id"] for row in usage if row["turn_id"] is not None}
-    unknown = sum(pending.values())
-    for row in turns:
-        if (
-            str(row["id"]) not in pending
-            and row["id"] not in measured
-            and row["status"] in _SETTLED_TURNS
-        ):
-            unknown += 1
-    return unknown
+    return sum(pending.values()) + sum(
+        owes_settled_measurement(str(row["id"]), row["status"], measured, pending) for row in turns
+    )
 
 
 def _load(
@@ -156,11 +154,13 @@ def _load(
     if pending is None:
         pending = pending_measurement_counts(db, commitment_ids) if attempts else {}
     # One row per commitment and Turn, not per call.
-    usage = fetch_all(
-        db, f"""SELECT plan_commitment_id,turn_id,{usage_cost.USAGE_TOKENS} FROM llm_usage
-            WHERE plan_commitment_id IN ({marks})
+    usage = usage_cost.stored_tokens(
+        db, "plan_commitment_id", list(params), ("turn_id",),
+        f"""SELECT plan_commitment_id,turn_id,{usage_cost.USAGE_TOKENS} FROM llm_usage
+            WHERE plan_commitment_id IN ({{marks}})
             GROUP BY plan_commitment_id,turn_id""",
-        params,
+        lambda connection, sql, ids: fetch_all(
+            connection, sql.format(marks=",".join("?" for _ in ids)), tuple(ids)),
     )
     return {
         "nodes": _rows_by(nodes, "commitment_id"),
@@ -214,6 +214,7 @@ def project_many(
     db=None,
     now: datetime | None = None,
     ledger: usage_cost.Ledger | None = None,
+    stable: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Aggregate many commitments with a bounded query count.
 
@@ -260,7 +261,7 @@ def project_many(
                 "usage_recording_failures": loaded["recording_failures"].get(
                     commitment_id, 0,
                 ),
-                "elapsed_seconds": _elapsed(nodes, clock),
+                "elapsed_seconds": _elapsed(nodes, clock, stable=stable),
                 "user_effort": {
                     "known_plan_actions": loaded["effort"].get(commitment_id, 0),
                     "status": "partial",

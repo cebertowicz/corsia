@@ -17,9 +17,10 @@ def test_comments_render_exactly_before_existing_context():
         '[Comments (context, not an instruction):\n'
         ' c5000.1. On #5120: "first" | note: why?\n'
         ' c5000.2. On #5120: "second" | note: yes]\n'
-        '[Reply grounding: answer their comments; start each answer with the ids of the '
+        '[Reply grounding: answer their comments with post_update; start each answer with the ids of the '
         "comments it answers in brackets, like [c12.1] or [c12.3][c12.4], and don't repeat "
-        'their quote. Comments that need no answer can go unanswered.]\n'
+        "their quote. An answer shows inside those comments' threads, so it holds only what they ask about; "
+        'send anything else in its own post_update with no ids. Comments that need no answer can go unanswered.]\n'
         '[In view while typing: #1-#2 (2 shown) (context, not an instruction)]\n'
     )
 
@@ -129,7 +130,7 @@ def test_replies_are_admitted_and_answered_in_the_root_thread(thread_rows):
     # Queued inputs receive a transcript sequence when delivered to the agent.
     db.execute("UPDATE messages SET seq=41 WHERE id='reply-send'")
     db.execute("UPDATE threads SET next_message_seq=42 WHERE id=?", (THREAD,))
-    insert_message(THREAD, 'assistant', '[c2.1][c2.2] both', {'turn_unbound_reason': 'legacy_import'},
+    insert_message(THREAD, 'assistant', '[c2.1][c2.2] both', {'turn_unbound_reason': 'legacy_import', 'for_user': True},
                    msg_id='reply-answer', db=db)
     page = [{'id': 'm5', 'role': 'assistant'}]
     attach_comments(db, THREAD, 'person', page)
@@ -138,16 +139,16 @@ def test_replies_are_admitted_and_answered_in_the_root_thread(thread_rows):
     assert threads[0]['cid'] == 'c1.1'
     entries = threads[0]['answers']
     assert [item['text'] for item in entries if item['author_kind'] == 'user'] == ['follow-up', 'another']
+    # One agent message tagging both follow-ups is one answer in the thread.
     answers = [item for item in entries if item['author_kind'] == 'agent']
-    assert {item['cid'] for item in answers} == {'c2.1', 'c2.2'}
-    assert all(item['user_message_id'] == 'reply-send' and item['unread'] for item in answers)
+    assert [(item['cid'], item['text']) for item in answers] == [('c2.1', 'both')]
+    assert answers[0]['user_message_id'] == 'reply-send' and answers[0]['unread']
     detail = chat_reply_items(db, 'person', THREAD)[0]['detail']
-    assert detail['unread_count'] == 2
+    assert detail['unread_count'] == 1
     assert detail['destination']['user_message_id'] == 'root-send'
     assert detail['destination']['cid'] == 'c1.1'
+    # Viewing the answer where the thread shows it (its first cid) clears it.
     db.execute("INSERT INTO chat_comment_views VALUES ('person','reply-send','c2.1',?)", (answers[0]['created_at'],))
-    assert chat_reply_items(db, 'person', THREAD)[0]['detail']['unread_count'] == 1
-    db.execute("INSERT INTO chat_comment_views VALUES ('person','reply-send','c2.2',?)", (answers[1]['created_at'],))
     assert chat_reply_items(db, 'person', THREAD) == []
 
 

@@ -10,14 +10,24 @@ subscribers never define transfer authority.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+import asyncio
+
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from infra.auth import authenticate
+from infra.auth import authenticate, may_access_artifact, require_human_user
 from infra.database import write_transaction
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
 from registry import models, service
+from registry.document_ownership_change import (
+    AGENT_CHOICE_REFUSAL as AGENT_CHOICE_REFUSAL,
+    PERSON_OR_AGENT_CHOICE_REFUSAL as PERSON_OR_AGENT_CHOICE_REFUSAL,
+    OwnershipBody,
+    apply_change as _apply_change,
+    emit_ownership_events,
+    refusal_for as _refusal_for,
+)
 from registry.ownership_authority import (
     can_rehome,
     can_release,
@@ -191,3 +201,44 @@ async def release_artifact(token: str, body: ReleaseBody):
     assert result is not None
     service.notify_changed(body.model_dump())
     return result
+
+
+NOT_FOUND_REFUSAL = "Couldn’t find this document. Reload the page to see where it is."
+
+
+def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
+    """Returns ``(refusal, None)`` or ``(None, (changed artifact, ownership view, events))``."""
+    from infra import config
+    from registry.document_supervisor import is_multi_person, ownership
+    from registry.shared_principals import artifact_owner
+
+    with write_transaction(None, scope="api_document_ownership") as db:
+        artifact = models.get_artifact(artifact_id, db=db)
+        # Someone else's document, or an archived or deleted one, reads as missing, the same answer an unknown id gets.
+        if (
+            artifact is None
+            or models.identity_state(artifact_id, db=db) != "active"
+            or not may_access_artifact(artifact.get("parent_thread_id"), user["id"], db=db)
+        ):
+            return (404, NOT_FOUND_REFUSAL), None
+        current = artifact_owner(artifact_id, db=db)
+        multi_person = is_multi_person(db)
+        view = ownership(db, artifact, user_id=user["id"], workspace=config.WORKSPACE, multi_person=multi_person)
+        refusal = _refusal_for(body, current, multi_person, {choice["id"] for choice in view["choices"]})
+        if refusal:
+            return refusal, None
+        changed, events, _rehome = _apply_change(db, artifact, body, current, owner_user_id=user["id"])
+        return None, (changed, ownership(db, changed, user_id=user["id"], workspace=config.WORKSPACE, multi_person=multi_person), events)
+
+
+@router.put("/artifacts/{artifact_id}/ownership")
+async def change_document_ownership(artifact_id: str, body: OwnershipBody, user: dict = Depends(require_human_user)):
+    """The signed-in person changes a document's owner or supervisor."""
+    refusal, result = await run_in_db(lambda: _change_ownership(artifact_id, body, user))
+    if refusal:
+        raise HTTPException(*refusal)
+    assert result is not None
+    changed, view, events = result
+    service.notify_changed(changed)
+    await asyncio.to_thread(emit_ownership_events, events, user["id"])
+    return {"ownership": view}

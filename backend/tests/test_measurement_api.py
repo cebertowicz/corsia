@@ -734,6 +734,18 @@ async def test_validation_rejects_unknown_ids_and_grains(isolated_db):
     assert unknown.value.status_code == invalid_grain.value.status_code == 400
 
 
+def test_a_refused_series_id_is_named_with_where_to_find_the_ids():
+    from api.measurement_series_selection import requested_series
+
+    with pytest.raises(HTTPException) as refused:
+        requested_series("outcomes,not_a_series,dollar_trend")
+    assert refused.value.status_code == 400
+    assert refused.value.detail == ("unknown or unavailable series id: not_a_series, dollar_trend; "
+                                    "GET /api/measurement/series/index lists the available ids")
+    with pytest.raises(HTTPException) as empty:
+        requested_series(",")
+    assert empty.value.detail.startswith("unknown or unavailable series id: none given; ")
+
 @pytest.mark.asyncio
 async def test_fresh_asks_series_starts_at_first_outcome_without_recording_user_hold(isolated_db):
     """A live read starts the ratio at its first accepted outcome and creates no hold boundary."""
@@ -1261,7 +1273,7 @@ async def test_days_serve_the_outcome_count_so_far_today_flagged_partial_and_nev
 
 
 @pytest.mark.asyncio
-async def test_a_token_total_is_comparable_in_every_period_a_per_outcome_rate_is_not(isolated_db):
+async def test_a_token_total_is_comparable_in_every_period_a_per_outcome_rate_is_not(isolated_db, measurement_clock):
     """The comparability break belongs to the per-outcome unit; a plain token total spans it."""
     from api.measurement import measurement_series
     from infra.database import get_db
@@ -1317,7 +1329,7 @@ async def test_the_token_total_starts_at_its_first_recorded_period(isolated_db):
 
 
 @pytest.mark.asyncio
-async def test_first_try_misses_only_a_rejection_or_a_failed_or_changed_attempt(isolated_db):
+async def test_first_try_misses_only_a_rejection_or_a_failed_or_changed_attempt(isolated_db, measurement_clock):
     """A re-selection is not a second try.
 
     The served figure counted ``attempt_ordinal > 1``, so a node re-selected after its
@@ -1410,7 +1422,7 @@ async def test_first_try_misses_a_revision_of_a_sent_back_task(isolated_db):
 
 
 @pytest.mark.asyncio
-async def test_no_series_serves_a_period_before_its_instrument_existed(isolated_db):
+async def test_no_series_serves_a_period_before_its_instrument_existed(isolated_db, monkeypatch):
     """A period the product could not observe is not served at all: each series starts at its first observed period.
 
     It is never drawn as zero, and no leading row stands for earlier time (weeks grain here; the Days grain has its own test).
@@ -1425,6 +1437,9 @@ async def test_no_series_serves_a_period_before_its_instrument_existed(isolated_
     from api.measurement import measurement_series
     from infra.database import get_db
 
+    # The weeks range is the last 12 periods before now, so the seeded dates only fall inside
+    # it on a fixed clock. 2026-10-08 puts 08-17, 08-24 and 09-21 all inside that range.
+    _pin_series_now(monkeypatch, 2026, 10, 8, 12, 0)
     before, after = "2026-08-24", "2026-09-21"
     db = get_db()
     try:
@@ -1597,3 +1612,265 @@ async def test_a_period_mixing_pick_one_and_pick_any_sums_to_the_answered_count(
     assert row["answered"] == 7
     assert (row["recommendation"], row["other"], row["neither"]) == (2, 2, 3)
     assert row["recommendation"] + row["other"] + row["neither"] == row["answered"]
+
+
+# ---------------------------------------------------------------------------
+# The workflow share: the page's own accepted tasks, split by whether a run ran them.
+# ---------------------------------------------------------------------------
+
+_WORKFLOW = "month-end-close"  # a workflow reference, as ``plans.workflow_fields`` records one
+
+
+def _seed_share_tasks(db, plan_id: str, day: str, *, under: int, outside: int) -> None:
+    """Accepted tasks settled on one local day: ``under`` of them under a run, ``outside`` under none.
+
+    The run is the phase that carries the workflow, with its steps beneath it, as the plan tables
+    hold a run; the plain tasks are accepted tasks with no run above them.
+    """
+    run_id = f"run-{plan_id}-{day}"
+    settled = f"{day}T12:00:00Z"
+    with raw_plan_seed(db):
+        db.execute(
+            "INSERT INTO plan_nodes (id,plan_id,parent_id,order_key,kind,title,acceptance_criteria,state,size,"
+            "workflow_ref,workflow_version,commitment_id,requirements_revision,revision,created_at,updated_at) "
+            "VALUES (?, ?, NULL, 1, 'phase', 'Run recorded', 'Run recorded', 'accepted', 'M', ?, 'v1', ?, 1, 1, 't', 't')",
+            (run_id, plan_id, _WORKFLOW, run_id),
+        )
+        for index in range(under):
+            node_id = f"{run_id}-step-{index}"
+            db.execute(
+                "INSERT INTO plan_nodes (id,plan_id,parent_id,order_key,kind,title,acceptance_criteria,state,"
+                "workflow_ref,workflow_version,commitment_id,requirements_revision,revision,created_at,updated_at) "
+                "VALUES (?, ?, ?, ?, 'task', 'Measured task', 'done', 'accepted', ?, 'v1', ?, 1, 1, 't', 't')",
+                (node_id, plan_id, run_id, index, _WORKFLOW, node_id),
+            )
+            db.execute(
+                "INSERT INTO plan_node_events (id,node_id,provenance,event,prior_state,new_state,created_at) "
+                "VALUES (?, ?, 'test', 'accepted', 'active', 'accepted', ?)", (f"event-{node_id}", node_id, settled))
+    for index in range(outside):
+        _seed_task(db, plan_id, f"{run_id}-plain-{index}", settled=settled)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grain_name,expected", [
+    ("weeks", {"2026-09-14": (20, 14 / 20), "2026-09-21": (24, 18 / 24)}),
+    ("days", {"2026-09-16": (20, 14 / 20), "2026-09-21": (24, 18 / 24)}),
+])
+async def test_the_workflow_share_is_one_figure_per_completed_period(isolated_db, measurement_clock, grain_name,
+                                                                     expected):
+    """Every accepted task counts, and the figure is the share that ran under a run.
+
+    The task set is the page's own, so a period's denominator is what ``outcomes`` serves for it, and the
+    periods are the page's own: the Wednesday seeded on 09-16 is counted in the week that starts 09-14.
+    The period still in progress is not served, because no per-outcome rate shows a partial period.
+    """
+    from api.measurement import measurement_series
+    from core.measurement_scope import resolve_grain
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        _seed_thread(db, "root")
+        _seed_plan(db, "plan-root", "root")
+        _seed_share_tasks(db, "plan-root", "2026-09-16", under=14, outside=6)
+        _seed_share_tasks(db, "plan-root", "2026-09-21", under=18, outside=6)
+        _seed_task(db, "plan-root", "in-progress", settled="2026-09-29T09:00:00Z")
+        db.commit()
+    finally:
+        db.close()
+
+    body = await measurement_series("under_workflow_pct", project="all", agent="none", grain=grain_name,
+                                    timezone_name="UTC", user=USER)
+    rows = {row["period"]: row for row in body["rows"] if row["series"] == "under_workflow_pct"}
+    assert sorted(period for period, row in rows.items() if row["n"]) == sorted(expected)
+    for period, (outcomes, share) in expected.items():
+        assert (rows[period]["n"], rows[period]["value"]) == (outcomes, pytest.approx(share)), period
+    grain = resolve_grain(grain_name, "UTC")
+    assert grain.current not in rows, "the period in progress is served as a row"
+    assert not any(row["partial"] for row in rows.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grain_name", ["weeks", "days"])
+async def test_the_workflow_share_counts_the_same_tasks_as_the_outcome_series(isolated_db, measurement_clock, grain_name):
+    """One task set: the share's denominator is the outcome count for the same period, always."""
+    from api.measurement import measurement_series
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        _seed_thread(db, "root")
+        _seed_plan(db, "plan-root", "root")
+        _seed_share_tasks(db, "plan-root", "2026-09-16", under=14, outside=6)
+        _seed_share_tasks(db, "plan-root", "2026-09-21", under=3, outside=4)
+        _seed_task(db, "plan-root", "in-progress", settled="2026-09-29T09:00:00Z")
+        db.commit()
+    finally:
+        db.close()
+
+    body = await measurement_series("outcomes,under_workflow_pct", project="all", agent="none", grain=grain_name,
+                                    timezone_name="UTC", user=USER)
+    outcomes = {row["period"]: row for row in body["rows"]
+                if row["series"] == "outcomes" and not row["partial"]}
+    share = {row["period"]: row for row in body["rows"]
+             if row["series"] == "under_workflow_pct" and not row["partial"]}
+    assert share.keys() == outcomes.keys()
+    assert all(share[period]["n"] == outcomes[period]["value"] for period in outcomes)
+
+
+@pytest.mark.asyncio
+async def test_the_workflow_share_withholds_a_thin_period_and_keeps_its_raw_value(isolated_db, measurement_clock):
+    """A period with too few accepted tasks to carry a share keeps the counts and serves no value."""
+    from api.measurement import measurement_series
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        _seed_thread(db, "root")
+        _seed_plan(db, "plan-root", "root")
+        _seed_share_tasks(db, "plan-root", "2026-09-21", under=3, outside=2)
+        db.commit()
+    finally:
+        db.close()
+
+    body = await measurement_series("under_workflow_pct", project="all", agent="none", grain="days",
+                                    timezone_name="UTC", user=USER)
+    assert body["minimum_n"]["under_workflow_pct"] == 20
+    row = next(row for row in body["rows"] if row["period"] == "2026-09-21")
+    assert (row["n"], row["value"], row["raw_value"]) == (5, None, pytest.approx(3 / 5))
+
+
+@pytest.mark.asyncio
+async def test_a_period_before_any_workflow_run_serves_a_measured_zero_share(isolated_db, measurement_clock):
+    """The share starts at the first accepted task, not the first run.
+
+    A task accepted before any workflow existed could not have run under one, so a period that holds
+    enough tasks and no run is a share of zero, never an unmeasured period. Moving the start to the
+    first run would hide the movement from zero that the series exists to show.
+    """
+    from api.measurement import measurement_series
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        _seed_thread(db, "root")
+        _seed_plan(db, "plan-root", "root")
+        for index in range(20):
+            _seed_task(db, "plan-root", f"before-any-run-{index}", settled="2026-09-16T12:00:00Z")
+        _seed_share_tasks(db, "plan-root", "2026-09-21", under=18, outside=6)
+        db.commit()
+    finally:
+        db.close()
+
+    body = await measurement_series("under_workflow_pct", project="all", agent="none", grain="days",
+                                    timezone_name="UTC", user=USER)
+    rows = {row["period"]: row for row in body["rows"] if row["series"] == "under_workflow_pct"}
+    assert (rows["2026-09-16"]["n"], rows["2026-09-16"]["value"]) == (20, 0.0)
+    assert (rows["2026-09-21"]["n"], rows["2026-09-21"]["value"]) == (24, pytest.approx(18 / 24))
+
+
+@pytest.mark.asyncio
+async def test_a_selected_agent_sees_only_its_own_tasks_in_the_workflow_share(isolated_db, measurement_clock):
+    """An agent scope shares its denominator with every other panel: only its own tasks count."""
+    from api.measurement import measurement_series
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        for agent_id in ("alpha", "beta"):
+            _seed_thread(db, agent_id, agent=True)
+            _seed_plan(db, f"plan-{agent_id}", agent_id)
+        _seed_share_tasks(db, "plan-alpha", "2026-09-21", under=16, outside=4)
+        _seed_share_tasks(db, "plan-beta", "2026-09-21", under=12, outside=20)
+        db.commit()
+    finally:
+        db.close()
+
+    async def figure(agent: str) -> tuple[int, float]:
+        body = await measurement_series("under_workflow_pct", project="all", agent=agent, grain="weeks",
+                                        timezone_name="UTC", user=USER)
+        row = next(row for row in body["rows"] if row["period"] == "2026-09-21")
+        return (row["n"], row["value"])
+
+    assert await figure("beta") == (32, pytest.approx(12 / 32))
+    assert await figure("none") == (52, pytest.approx(28 / 52))
+
+
+@pytest.mark.asyncio
+async def test_the_workflow_share_series_reads_no_priced_run_history(isolated_db, measurement_clock, monkeypatch):
+    """The share is a count of tasks, so it is served without the run history the Workflows route reads.
+
+    Both priced reads are replaced with failures, and a real run is seeded so that history would be
+    read had this series gone through that route.
+    """
+    from api.measurement import measurement_series
+    from core import workflow_verdict_read
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        _seed_thread(db, "root")
+        _seed_plan(db, "plan-root", "root")
+        _seed_share_tasks(db, "plan-root", "2026-09-21", under=3, outside=2)
+        db.commit()
+    finally:
+        db.close()
+
+    monkeypatch.setattr(workflow_verdict_read, "read_snapshot",
+                        lambda *args, **kwargs: pytest.fail("the share reads run history"))
+    monkeypatch.setattr(workflow_verdict_read, "price_snapshot",
+                        lambda *args, **kwargs: pytest.fail("the share prices a run"))
+    body = await measurement_series("under_workflow_pct", project="all", agent="none", grain="weeks",
+                                    timezone_name="UTC", user=USER)
+    row = next(row for row in body["rows"] if row["period"] == "2026-09-21")
+    assert (row["n"], row["raw_value"]) == (5, pytest.approx(3 / 5))
+
+
+@pytest.mark.asyncio
+async def test_the_workflow_share_series_adds_two_statements_at_most(isolated_db, measurement_clock, monkeypatch):
+    """Reading the share costs the two statements behind it, and nothing else.
+
+    The counting approach is the one the Measurement tests already use (``set_trace_callback``), put on
+    the connection this route opens; a third statement would mean the scope or the task set was read twice.
+    ``fetch_all``'s ``SELECT * FROM (...) LIMIT 0`` shape probes are left out of the count: a probe only
+    prepares a read for its column names and reads no rows, so it cannot read the scope or the task set again.
+    """
+    from api import measurement
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        _seed_thread(db, "root")
+        _seed_plan(db, "plan-root", "root")
+        _seed_share_tasks(db, "plan-root", "2026-09-21", under=2, outside=1)
+        db.commit()
+    finally:
+        db.close()
+
+    seen: list[str] = []
+    real_get_db = measurement.get_db
+
+    def record(statement: str) -> None:
+        if not (statement.startswith("SELECT * FROM (") and statement.endswith(") LIMIT 0")):
+            seen.append(statement)
+
+    def traced_get_db():
+        connection = real_get_db()
+        connection.set_trace_callback(record)
+        return connection
+
+    monkeypatch.setattr(measurement, "get_db", traced_get_db)
+    counts: dict[str, int] = {}
+    settles: dict[str, int] = {}
+    for ids in ("outcomes", "under_workflow_pct", "outcomes,under_workflow_pct"):
+        seen.clear()
+        body = await measurement.measurement_series(ids, project="all", agent="none", grain="weeks",
+                                                    timezone_name="UTC", user=USER)
+        counts[ids] = len(seen)
+        settles[ids] = sum("settle AS" in statement for statement in seen)
+        assert body["rows"], ids
+
+    assert counts["outcomes,under_workflow_pct"] - counts["outcomes"] <= 2
+    # The share reads the accepted tasks the request already settled; it never settles the scope again.
+    assert settles["outcomes"] >= 1
+    assert settles["under_workflow_pct"] == settles["outcomes,under_workflow_pct"] == settles["outcomes"]

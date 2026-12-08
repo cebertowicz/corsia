@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 
 from connections.account_policy import (
-    PROJECT_POLICY_MISSING, AccountAdmissionError, account_reason, missing_project_reason, thread_scope,
+    NOT_CONFIGURED, PROJECT_POLICY_MISSING, AccountAdmissionError, account_reason, missing_project_reason,
+    thread_scope,
 )
 from connections.vendor_accounts import get_account
 from infra.time import utc_now_iso
@@ -12,7 +13,7 @@ from infra.time import utc_now_iso
 ACCOUNT_HOLD_REASONS = (
     "account_project_denied", "account_removed", "account_signed_out", "account_runtime_pending",
     "account_model_not_discovered", "account_login_unverified", "account_home_mismatch",
-    "codex_auth_projection_changed", "codex_auth_source_missing", PROJECT_POLICY_MISSING,
+    "codex_auth_projection_changed", "codex_auth_source_missing", PROJECT_POLICY_MISSING, NOT_CONFIGURED,
 )
 
 _UNREAD_HOLD = object()
@@ -77,11 +78,16 @@ def refresh_thread_holds(thread_id: str, *, wake: bool = True, db) -> None:
 def affected_thread_ids(account_id: str, *, db) -> list[str]:
     """Current subjects resolved through the one account-selection owner.
 
-    One read names every candidate with its project and its binding row; the owner
-    then answers from those facts, so the walk reads nothing per thread.
-    """
-    from connections.account_policy import _scoped_turn_account
+    One read names every candidate with its project and its binding row, and the owner answers from
+    those facts. A candidate whose next turn moved off the account it is bound to is then also
+    judged by that account's hold reason, which costs one account read and one policy read per such
+    candidate: both answer from the scoped read memo the caller already opened, and only an account
+    still signed in reaches the readiness evaluator's home check.
 
+    Given the binding row it already read, the owner's answer for a candidate depends only on its
+    project, its model and that binding, so each distinct combination is judged once and the
+    answer applies to every candidate that shares it.
+    """
     account = get_account(account_id, db=db)
     provider = account['provider']
     rows = db.execute("""SELECT t.id,t.model,t.project_id,b.account_id AS bound,b.pending_account_id AS pending
@@ -93,14 +99,40 @@ def affected_thread_ids(account_id: str, *, db) -> list[str]:
                OR EXISTS (SELECT 1 FROM messages m WHERE m.thread_id=t.id
                           AND m.input_order IS NOT NULL AND m.delivery_state='queued'
                           AND m.active_turn_id IS NULL))""", (provider, provider)).fetchall()
+    judged: dict[tuple, bool] = {}
     affected = []
     for row in rows:
-        binding = None if row['bound'] is None else {'account_id': row['bound'], 'pending_account_id': row['pending']}
-        selected, _ = _scoped_turn_account(provider, thread_id=str(row['id']), project=row['project_id'],
-                                           account_id=None, model=str(row['model']), db=db, binding=binding)
-        if selected == account_id:
+        key = (row['project_id'], str(row['model']), row['bound'], row['pending'])
+        if key not in judged:
+            judged[key] = _is_subject(account_id, provider, *key, db=db)
+        if judged[key]:
             affected.append(str(row['id']))
     return affected
+
+
+def _is_subject(account_id: str, provider: str, project, model: str, bound, pending, *, db) -> bool:
+    """Whether a candidate with this project, model and binding is a subject of ``account_id``'s change.
+
+    The canonical selection reads nothing of the thread beyond these once its binding is given.
+    """
+    from connections.account_policy import scoped_turn_account
+
+    binding = None if bound is None else {'account_id': bound, 'pending_account_id': pending}
+    selected, _ = scoped_turn_account(provider, thread_id=None, project=project,
+                                       account_id=None, model=model, db=db, binding=binding)
+    if selected == account_id:
+        return True
+    if project != '' and bound is not None and str(bound) == account_id:
+        # The claim moves off its own account only for a project denial or a usage limit, so any
+        # other reason keeps this thread on the account being changed: it is a subject of the
+        # change even though the next turn runs elsewhere. A literal empty project is left to
+        # the canonical selection, which already answers it as a missing project, not a subject.
+        from connections.account_rollover import NOT_PERMITTED
+
+        reason = _binding_hold({'account_id': account_id, 'provider': provider}, missing=None,
+                               project=project, model=model, provider=provider, db=db)
+        return reason not in (None, NOT_PERMITTED)
+    return False
 
 
 def workspace_policy_thread_ids(provider: str, *, db) -> list[str]:

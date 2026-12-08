@@ -9,6 +9,7 @@
 		type ConnectedAppsRow, isOnlyCorsia, needsManualAccountStep,
 	} from '$lib/api/connectedApps';
 	import { anyFirstSignIn, appAccount, hasSignInToShow, needsSignInAttention, SIGN_IN_LEDE } from '$lib/appSignIn';
+	import { pendingExternalPage } from '$lib/pendingExternalPage';
 	import AppSignInPanel from './AppSignInPanel.svelte';
 	import ConfirmDialog from './ConfirmDialog.svelte';
 	import SettingsRow from './SettingsRow.svelte';
@@ -21,6 +22,7 @@
 	import { on } from '$lib/ws/events';
 	import { mailHostStateLine } from '$lib/api/mailHostAccounts';
 	import { accountName } from '$lib/accountAddress';
+	import { placeLine as formatPlaceLine } from '$lib/placeLine';
 	const accountAnchor = (id: string) => `connected-account-${id}`;
 	const isAccount = (row: ConnectedAppsRow): row is ConnectedAccount => row.kind === 'account';
 	const accountNeedsSignIn = (account: ConnectedAccount) => account.state === 'needs_sign_in' || account.state === 'signed_out';
@@ -63,6 +65,7 @@
 	const microsoftCause = (account: ConnectedAccount, cause: string) => isMicrosoft(account) && account.cause === cause;
 	function accountStateLine(account: ConnectedAccount): string {
 		if (account.provider === 'mailhost') return mailHostStateLine(account);
+		if (account.provider === 'messages') return account.state === 'connected' ? 'On' : 'Off';
 		if (microsoftCause(account, 'admin_approval_required')) return 'Needs admin approval';
 		if (microsoftCause(account, 'registration_misconfigured')) return 'Microsoft app needs fixing';
 		if (microsoftCause(account, 'provider_unavailable')) return 'Sign-in didn’t finish';
@@ -73,6 +76,7 @@
 		}
 	}
 	function tone(row: ConnectedAppsRow): 'quiet' | 'failed' | 'attention' {
+		if (isAccount(row) && row.provider === 'messages') return 'quiet';
 		if (isAccount(row) && row.provider === 'mailhost') { const problem = row.mailhost?.problem ?? null; return problem === null || problem === 'checking' ? 'quiet' : problem === 'waiting' ? 'attention' : 'failed'; }
 		if (isAccount(row)) return microsoftCause(row, 'provider_unavailable') || microsoftCause(row, 'registration_misconfigured') ? 'failed' : row.state === 'connected' || row.state === 'signed_out' ? 'quiet' : 'attention';
 		if (row.state === 'failed' || (row.sign_in?.status === 'failed' && !row.sign_in.signed_in)) return 'failed';
@@ -82,14 +86,12 @@
 		return app.state === 'awaiting_approval' && app.reach.mode === 'selected' && app.reach.project_ids.length === 0 && !app.reach.outside_projects;
 	}
 	function placeLine(row: ConnectedAppsRow): string {
-		if (row.reach.mode === 'all') return 'All projects';
-		if (isAccount(row) && isOnlyCorsia(row.reach)) return 'Only CORSIA';
 		const names = [
 			...$projects.filter((project) => row.reach.project_ids.includes(project.id)).map((project) => project.name),
 			...(row.reach.outside_projects ? ['Outside projects'] : []),
 		];
-		if (names.length === 0) return 'Choose where it works';
-		return names.length > 2 ? `${names.slice(0, 2).join(', ')}, ${names.length - 2} more` : names.join(', ');
+		const unknown = row.reach.project_ids.filter((id) => !$projects.some((project) => project.id === id)).length;
+		return formatPlaceLine({ all: row.reach.mode === 'all', onlyCorsia: isAccount(row) && isOnlyCorsia(row.reach), names, unknown });
 	}
 	function replace(next: ConnectedAppsRow): void { rows = rows.map((row) => row.id === next.id ? next : row); }
 	/** Lay an answer over the row it is about: a short answer (Reconnect returns only the state) never wipes the rest of the row. */
@@ -137,11 +139,13 @@
 	}
 	async function startSignIn(account: ConnectedAccount): Promise<void> {
 		actionId = account.id; errorId = account.id; actionError = '';
-		const page = signInHere ? window.open('', '_blank') : null;
+		// Messages has no page to open; Enable only checks access and answers with no link.
+		const page = signInHere && account.provider !== 'messages' ? pendingExternalPage() : null;
 		try {
 			const started = await startAccountSignIn(account);
-			if (page) { page.opener = null; page.location.href = started.url; }
-			else window.location.assign(started.url);
+			if (!started.url) { page?.close(); await refresh(); }
+			else if (page?.desktop) { if (!await page.open(started.url)) actionError = "Couldn't open your browser. Try again."; }
+			else if (!(page && await page.open(started.url))) window.location.assign(started.url);
 		} catch (cause) {
 			page?.close();
 			actionError = cause instanceof Error ? cause.message : "Couldn't start the sign-in. Try again.";
@@ -183,17 +187,17 @@
 		catch (cause) { actionError = cause instanceof Error ? cause.message : `Couldn't change this ${account.provider_display_name} account. Try again.`; }
 		finally { confirmingRemove = null; actionId = null; }
 	}
-	function capabilityLabels(account: ConnectedAccount): string { return account.capabilities.map((capability) => ({ mail: 'Email', calendar: 'Calendar', files: 'Files' }[capability])).join(', '); }
+	function capabilityLabels(account: ConnectedAccount): string { return account.capabilities.map((capability) => ({ mail: 'Email', calendar: 'Calendar', files: 'Files', messages: 'Texts' }[capability])).join(', '); }
 
 	function clearLinkedFocus(): void { linkedRowId = null; }
 	/** Retry and Edit server's Save close the row and its pressed button with it: focus goes to that row's header. */
 	const closeRow = (id: string): void => { openId = null; void refresh(); void tick().then(() => [...document.querySelectorAll<HTMLElement>('[data-connected-account-id]')].find((item) => item.dataset.connectedAccountId === id)?.querySelector<HTMLElement>('.face.open')?.focus()); };
 
-	/** The button a chat link lands on: an account's Sign in or Where it works…, an app waiting on approval's Approve or Choose where it works…. */
+	/** The button a chat link lands on: an account's Sign in or Access…, an app waiting on approval's Approve or Choose access…. */
 	function linkLabel(row: ConnectedAppsRow): string | null {
-		if (isAccount(row)) return accountNeedsSignIn(row) ? 'Sign in' : 'Where it works…';
+		if (isAccount(row)) return accountNeedsSignIn(row) ? 'Sign in' : 'Access…';
 		if (row.state !== 'awaiting_approval') return null;
-		return needsPlace(row) ? 'Choose where it works…' : 'Approve';
+		return needsPlace(row) ? 'Choose access…' : 'Approve';
 	}
 	$effect(() => {
 		const id = $settingsNavigation.connectedAppId;
@@ -254,15 +258,15 @@
 									{#if errorId === row.id && actionError && actionId === null}<p class="error" role="alert">{actionError}</p>{/if}
 									<MailHostDetail account={row} {offline} onSetKey={() => requestAppKey({ name: row.provider_display_name, key_refs: row.mailhost?.key_refs }, true)} onWhere={() => { whereApprove = false; whereRow = row; }} onRemove={() => confirmingRemove = row} onChanged={() => closeRow(row.id)} />
 									{:else}
-									{#if errorId === row.id && actionError && actionId === null}<p class="error" role="alert">{actionError}</p>{/if}
+									{#if errorId === row.id && actionError && actionId === null}{#if row.provider === 'messages' && actionError.includes('\n')}{@const lines = actionError.split('\n')}<p class="error" role="alert">{lines[0]}</p>{#each lines.slice(1) as line}<p class="impact">{line}</p>{/each}{:else}<p class="error" role="alert">{actionError}</p>{/if}{/if}
 									<p class="capabilities"><span class="capability-label">Reaches</span><span>{capabilityLabels(row)}</span></p>
-									{#if microsoftCause(row, 'admin_approval_required')}<p class="impact">Your organization needs to approve CORSIA before it can connect this account. Send this to your IT admin, then press Sign in.</p>{:else if microsoftCause(row, 'consent_cancelled')}<p class="impact">Sign-in was cancelled. Press Sign in to try again.</p>{:else if microsoftCause(row, 'refresh_token_invalid')}<p class="impact">Microsoft signed you out, so agents can’t use this account until you sign in again.</p>{:else if microsoftCause(row, 'provider_unavailable')}<p class="impact">Microsoft had a problem with sign-in. Press Retry.</p>{:else if microsoftCause(row, 'registration_misconfigured')}<p class="impact">Your Microsoft app for CORSIA isn’t set up correctly. Ask CORSIA in chat to fix it, then press Sign in.</p>{:else if row.state === 'needs_sign_in'}<p class="impact">{row.provider_display_name} signed you out, so agents can’t use this account until you sign in again.</p>{/if}
+									{#if microsoftCause(row, 'admin_approval_required')}<p class="impact">Your organization needs to approve CORSIA before it can connect this account. Send this to your IT admin, then press Sign in.</p>{:else if microsoftCause(row, 'consent_cancelled')}<p class="impact">Sign-in was cancelled. Press Sign in to try again.</p>{:else if microsoftCause(row, 'refresh_token_invalid')}<p class="impact">Microsoft signed you out, so agents can’t use this account until you sign in again.</p>{:else if microsoftCause(row, 'provider_unavailable')}<p class="impact">Microsoft had a problem with sign-in. Press Retry.</p>{:else if microsoftCause(row, 'registration_misconfigured')}<p class="impact">Your Microsoft app for CORSIA isn’t set up correctly. Ask CORSIA in chat to fix it, then press Sign in.</p>{:else if row.provider === 'messages' && row.state !== 'connected'}<p class="impact">Lets agents with access read your texts and send texts you approve.</p>{:else if row.state === 'needs_sign_in'}<p class="impact">{row.provider_display_name} signed you out, so agents can’t use this account until you sign in again.</p>{/if}
 									{#if manualStep?.id === row.id}<AccountManualNotice account={manualStep} />{/if}
 									{#if offline}<p class="offline-action-note" role="status">Actions are unavailable while offline.</p>{/if}
 									<div class="actions account-actions">
-										{#if microsoftCause(row, 'admin_approval_required')}<span class="row-action"><Button variant="primary" size="sm" disabled={offline || !adminApprovalMessage(row)} onclick={() => void copyAdminMessage(row)}>Copy message for IT</Button></span><span class="row-action" class:deep-link-focus={linkedRowId === row.id && !offline} data-chat-link-focus={linkedRowId === row.id && !offline || undefined} onfocusout={clearLinkedFocus}><Button variant="ghost" size="sm" disabled={offline} loading={actionId === row.id} onclick={() => { clearLinkedFocus(); void startSignIn(row); }}>Sign in</Button></span>{:else if accountNeedsSignIn(row)}<span class="row-action" class:deep-link-focus={linkedRowId === row.id && !offline} data-chat-link-focus={linkedRowId === row.id && !offline || undefined} onfocusout={clearLinkedFocus}><Button variant={microsoftCause(row, 'registration_misconfigured') ? 'ghost' : 'primary'} size="sm" disabled={offline} loading={actionId === row.id} onclick={() => { clearLinkedFocus(); void startSignIn(row); }}>{microsoftCause(row, 'provider_unavailable') ? 'Retry' : 'Sign in'}</Button></span>{/if}
-										<span class="row-action" class:deep-link-focus={linkedRowId === row.id && !accountNeedsSignIn(row) && !offline} data-chat-link-focus={linkedRowId === row.id && !accountNeedsSignIn(row) && !offline || undefined} onfocusout={clearLinkedFocus}><Button variant="ghost" size="sm" disabled={offline} onclick={() => { clearLinkedFocus(); whereApprove = false; whereRow = row; }}>Where it works…</Button></span>
-										{#if row.state === 'connected'}<span class="row-action"><Button variant="ghost" size="sm" disabled={offline} onclick={() => confirmingOut = row}>Sign out</Button></span>{/if}
+										{#if microsoftCause(row, 'admin_approval_required')}<span class="row-action"><Button variant="primary" size="sm" disabled={offline || !adminApprovalMessage(row)} onclick={() => void copyAdminMessage(row)}>Copy message for IT</Button></span><span class="row-action" class:deep-link-focus={linkedRowId === row.id && !offline} data-chat-link-focus={linkedRowId === row.id && !offline || undefined} onfocusout={clearLinkedFocus}><Button variant="ghost" size="sm" disabled={offline} loading={actionId === row.id} onclick={() => { clearLinkedFocus(); void startSignIn(row); }}>Sign in</Button></span>{:else if accountNeedsSignIn(row)}<span class="row-action" class:deep-link-focus={linkedRowId === row.id && !offline} data-chat-link-focus={linkedRowId === row.id && !offline || undefined} onfocusout={clearLinkedFocus}><Button variant={microsoftCause(row, 'registration_misconfigured') ? 'ghost' : 'primary'} size="sm" disabled={offline} loading={actionId === row.id} onclick={() => { clearLinkedFocus(); void startSignIn(row); }}>{microsoftCause(row, 'provider_unavailable') ? 'Retry' : row.provider === 'messages' ? 'Enable' : 'Sign in'}</Button></span>{/if}
+										<span class="row-action" class:deep-link-focus={linkedRowId === row.id && !accountNeedsSignIn(row) && !offline} data-chat-link-focus={linkedRowId === row.id && !accountNeedsSignIn(row) && !offline || undefined} onfocusout={clearLinkedFocus}><Button variant="ghost" size="sm" disabled={offline} onclick={() => { clearLinkedFocus(); whereApprove = false; whereRow = row; }}>Access…</Button></span>
+										{#if row.state === 'connected'}<span class="row-action"><Button variant="ghost" size="sm" disabled={offline} onclick={() => confirmingOut = row}>{row.provider === 'messages' ? 'Turn off' : 'Sign out'}</Button></span>{/if}
 										<span class="danger-text row-action"><Button variant="ghost" size="sm" disabled={offline} loading={actionId === row.id} onclick={() => confirmingRemove = row}>Remove</Button></span>
 									</div>
 									{#if copiedAdminMessageId === row.id}<p class="copied" role="status">Message copied</p>{/if}
@@ -274,7 +278,7 @@
 						<div class="item" data-connected-app-id={row.id}>
 							<SettingsRow name={row.name} subTone={tone(row)} stackActions>
 								{#snippet sub()}{@render appSecondLine(row)}{#if row.notice}<span class="line">{row.notice}</span>{/if}{/snippet}
-								{#snippet actions()}<span class="row-action" class:deep-link-focus={linkedRowId === row.id} data-chat-link-focus={linkedRowId === row.id || undefined} onfocusout={clearLinkedFocus}>{#if needsPlace(row)}<Button variant="primary" size="sm" onclick={() => { clearLinkedFocus(); whereApprove = true; whereRow = row; }}>Choose where it works…</Button>{:else}<Button variant="primary" size="sm" loading={isBusy(row.id, 'approve')} disabled={isBusy(row.id, 'decline')} onclick={() => { clearLinkedFocus(); void runApp(row, 'approve'); }}>Approve</Button>{/if}</span><Button variant="ghost" size="sm" loading={isBusy(row.id, 'decline')} disabled={isBusy(row.id, 'approve')} onclick={() => runApp(row, 'decline')}>Decline</Button>{/snippet}
+								{#snippet actions()}<span class="row-action" class:deep-link-focus={linkedRowId === row.id} data-chat-link-focus={linkedRowId === row.id || undefined} onfocusout={clearLinkedFocus}>{#if needsPlace(row)}<Button variant="primary" size="sm" onclick={() => { clearLinkedFocus(); whereApprove = true; whereRow = row; }}>Choose access…</Button>{:else}<Button variant="primary" size="sm" loading={isBusy(row.id, 'approve')} disabled={isBusy(row.id, 'decline')} onclick={() => { clearLinkedFocus(); void runApp(row, 'approve'); }}>Approve</Button>{/if}</span><Button variant="ghost" size="sm" loading={isBusy(row.id, 'decline')} disabled={isBusy(row.id, 'approve')} onclick={() => runApp(row, 'decline')}>Decline</Button>{/snippet}
 							</SettingsRow>
 							{#if errorId === row.id && actionError && !rowBusy(row.id)}<p class="error" role="alert">{actionError}</p>{/if}
 							{#if hasSignInToShow(row)}<div class="details"><AppSignInPanel app={row} {signInHere} confirmOut={confirmingAppOut === row.id} onConfirmOut={(on) => confirmingAppOut = on ? row.id : null} onChange={(patch) => replaceApp({ ...row, ...patch })} onRefresh={refresh} onSignedOut={() => signedOut = new Set(signedOut).add(row.id)} /></div>{/if}
@@ -289,7 +293,7 @@
 									{:else if !isOpenApp(row) && row.state === 'token_rejected'}<Button variant="ghost" size="sm" onclick={() => requestAppKey(row)}>Replace key</Button>{/if}
 								{/snippet}
 							</SettingsRow>
-							{#if isOpenApp(row)}<div class="details">{#if errorId === row.id && actionError && !rowBusy(row.id)}<p class="error" role="alert">{actionError}</p>{/if}<AppSignInPanel app={row} {signInHere} confirmOut={confirmingAppOut === row.id} onConfirmOut={(on) => confirmingAppOut = on ? row.id : null} onChange={(patch) => replaceApp({ ...row, ...patch })} onRefresh={refresh} onSignedOut={() => signedOut = new Set(signedOut).add(row.id)} autoStart={signInAfterApprove === row.id} onAutoStarted={() => signInAfterApprove = null} />{#if row.state === 'needs_token'}<p class="key-detail">{row.name} needs a key before agents can use it: a code {row.name} gives you so other apps can use your account ({row.name} may call it a token or an API key). Create one in your {row.name} settings, then press Set key.</p>{:else if row.state === 'token_rejected'}<p class="key-detail">{row.name} didn't accept its key. Create a new one in your {row.name} settings, then press Replace key.</p>{:else if row.state === 'failed' && row.failure_class === 'runtime_download_failed'}<p class="key-detail">{runtimeDownloadFailureBody}</p>{/if}<div class="actions">{#if row.state === 'expired'}<Button variant="ghost" size="sm" loading={isBusy(row.id, 'decline')} onclick={() => runApp(row, 'decline')}>Dismiss</Button>{:else}{#if row.state === 'needs_token'}<Button variant="ghost" size="sm" onclick={() => requestAppKey(row)}>Set key</Button>{:else if row.state === 'token_rejected'}<Button variant="ghost" size="sm" onclick={() => requestAppKey(row)}>Replace key</Button>{/if}<Button variant="ghost" size="sm" onclick={() => { whereApprove = false; whereRow = row; }}>Where it works…</Button>{#if row.state !== 'needs_token' && row.state !== 'token_rejected' && row.state !== 'needs_sign_in'}<Button variant="ghost" size="sm" loading={isBusy(row.id, 'reconnect')} disabled={isBusy(row.id, 'remove')} onclick={() => runApp(row, 'reconnect')}>Reconnect</Button>{/if}{#if row.sign_in?.signed_in && confirmingAppOut !== row.id}<Button variant="ghost" size="sm" onclick={() => confirmingAppOut = row.id}>Sign out</Button>{/if}<span class="danger-text"><Button variant="ghost" size="sm" loading={isBusy(row.id, 'remove')} onclick={() => runApp(row, 'remove')}>Remove</Button></span>{/if}</div></div>{/if}
+							{#if isOpenApp(row)}<div class="details">{#if errorId === row.id && actionError && !rowBusy(row.id)}<p class="error" role="alert">{actionError}</p>{/if}<AppSignInPanel app={row} {signInHere} confirmOut={confirmingAppOut === row.id} onConfirmOut={(on) => confirmingAppOut = on ? row.id : null} onChange={(patch) => replaceApp({ ...row, ...patch })} onRefresh={refresh} onSignedOut={() => signedOut = new Set(signedOut).add(row.id)} autoStart={signInAfterApprove === row.id} onAutoStarted={() => signInAfterApprove = null} />{#if row.state === 'needs_token'}<p class="key-detail">{row.name} needs a key before agents can use it: a code {row.name} gives you so other apps can use your account ({row.name} may call it a token or an API key). Create one in your {row.name} settings, then press Set key.</p>{:else if row.state === 'token_rejected'}<p class="key-detail">{row.name} didn't accept its key. Create a new one in your {row.name} settings, then press Replace key.</p>{:else if row.state === 'failed' && row.failure_class === 'runtime_download_failed'}<p class="key-detail">{runtimeDownloadFailureBody}</p>{/if}<div class="actions">{#if row.state === 'expired'}<Button variant="ghost" size="sm" loading={isBusy(row.id, 'decline')} onclick={() => runApp(row, 'decline')}>Dismiss</Button>{:else}{#if row.state === 'needs_token'}<Button variant="ghost" size="sm" onclick={() => requestAppKey(row)}>Set key</Button>{:else if row.state === 'token_rejected'}<Button variant="ghost" size="sm" onclick={() => requestAppKey(row)}>Replace key</Button>{/if}<Button variant="ghost" size="sm" onclick={() => { whereApprove = false; whereRow = row; }}>Access…</Button>{#if row.state !== 'needs_token' && row.state !== 'token_rejected' && row.state !== 'needs_sign_in'}<Button variant="ghost" size="sm" loading={isBusy(row.id, 'reconnect')} disabled={isBusy(row.id, 'remove')} onclick={() => runApp(row, 'reconnect')}>Reconnect</Button>{/if}{#if row.sign_in?.signed_in && confirmingAppOut !== row.id}<Button variant="ghost" size="sm" onclick={() => confirmingAppOut = row.id}>Sign out</Button>{/if}<span class="danger-text"><Button variant="ghost" size="sm" loading={isBusy(row.id, 'remove')} onclick={() => runApp(row, 'remove')}>Remove</Button></span>{/if}</div></div>{/if}
 						</div>
 					{/if}
 				{/each}
@@ -300,8 +304,8 @@
 {#if removedManualStep}<AccountManualNotice account={removedManualStep} removed onDismiss={() => removedManualStep = null} />{/if}
 {#if whereRow}<WhereItWorks app={whereRow} approve={whereApprove} onClose={() => whereRow = null} onSaved={(row) => { if (whereApprove && !isAccount(row)) approved(row); else replace(row); whereRow = null; }} />{/if}
 {#if connectAppOpen}<ConnectAppFlow onClose={() => connectAppOpen = false} onConnected={(app) => { rows = [...rows, { ...app, kind: 'hosted_app' }]; }} onSignIn={(app) => { openId = app.id; signInAfterApprove = app.id; }} />{/if}
-{#if confirmingOut}<ConfirmDialog open title={`Sign out of ${accountName(confirmingOut)}?`} description="Agents will no longer be able to use this account, including in chats already running. You can sign in again any time." confirmLabel="Sign out" onConfirm={() => signOut(confirmingOut!)} onCancel={() => confirmingOut = null} />{/if}
-{#if confirmingRemove}<ConfirmDialog open title={`Remove ${accountName(confirmingRemove)}?`} description={confirmingRemove.provider === 'mailhost' ? `Agents lose access to it. The app password still works until you delete it in your ${confirmingRemove.provider_display_name} account settings.` : confirmingRemove.provider === 'microsoft' ? 'Agents will no longer be able to use this account. CORSIA deletes its sign-in from this computer. Microsoft may still list CORSIA as allowed; remove it on Microsoft’s page.' : confirmingRemove.provider === 'google' ? 'Agents will no longer be able to use this account, including in chats already running. This signs CORSIA out and revokes CORSIA’s access to this Google account.' : ''} confirmLabel="Remove" destructive onConfirm={() => remove(confirmingRemove!)} onCancel={() => confirmingRemove = null} />{/if}
+{#if confirmingOut}<ConfirmDialog open title={confirmingOut.provider === 'messages' ? 'Turn off Messages on this computer?' : `Sign out of ${accountName(confirmingOut)}?`} description={confirmingOut.provider === 'messages' ? 'Agents will no longer read or send your texts, including in chats already running. You can enable it again any time.' : 'Agents will no longer be able to use this account, including in chats already running. You can sign in again any time.'} confirmLabel={confirmingOut.provider === 'messages' ? 'Turn off' : 'Sign out'} onConfirm={() => signOut(confirmingOut!)} onCancel={() => confirmingOut = null} />{/if}
+{#if confirmingRemove}<ConfirmDialog open title={`Remove ${accountName(confirmingRemove)}?`} description={confirmingRemove.provider === 'messages' ? 'Agents will no longer read or send your texts. Nothing in Messages on this computer is deleted.' : confirmingRemove.provider === 'mailhost' ? `Agents lose access to it. The app password still works until you delete it in your ${confirmingRemove.provider_display_name} account settings.` : confirmingRemove.provider === 'microsoft' ? 'Agents will no longer be able to use this account. CORSIA deletes its sign-in from this computer. Microsoft may still list CORSIA as allowed; remove it on Microsoft’s page.' : confirmingRemove.provider === 'google' ? 'Agents will no longer be able to use this account, including in chats already running. This signs CORSIA out and revokes CORSIA’s access to this Google account.' : ''} confirmLabel="Remove" destructive onConfirm={() => remove(confirmingRemove!)} onCancel={() => confirmingRemove = null} />{/if}
 
 <style>
 	.connected-apps { width: 100%; scroll-margin-top: var(--space-5); }

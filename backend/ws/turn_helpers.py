@@ -9,7 +9,6 @@ from fastapi import WebSocket, WebSocketDisconnect
 from loguru import logger
 
 from infra import state
-from infra.config import DOCUMENT_MIME_TYPES
 from infra.state.ws import CROSS_TAB_EVENTS
 from infra.time import utc_now
 from core.turn_core import (
@@ -88,46 +87,21 @@ async def settle_preadmitted_failure(
             await request.settle_delivery_terminal(outcome, detail)
     except BaseException as receipt_error:
         terminal_failure = receipt_error
+    hook = None
+    if outcome == "error" and request.settle_delivery_terminal is not None:
+        from infra.failed_child_admission import record_failed_child
+
+        def hook(db, thread_id, turn_id):
+            return record_failed_child(db, thread_id, detail, turn_id=turn_id)
     try:
-        await settle_owned_turn_terminal(identity.turn_id, outcome, detail, release=release)
+        await settle_owned_turn_terminal(identity.turn_id, outcome, detail, release=release,
+                                         admission_failure_hook=hook)
     except BaseException as settlement_error:
         terminal_failure = terminal_failure or settlement_error
     if terminal_failure is not None:
         resolve_future(request.provider_acceptance, False)
         reject_future(request.start_ack, error)
         raise terminal_failure from error
-
-
-def build_agent_content(content: str, attachments: list[dict]) -> tuple[str, list[str]]:
-    """Build attachment notes; validated image bytes travel separately."""
-    if not attachments:
-        return content, []
-
-    image_paths: list[str] = []
-    attachment_notes: list[str] = []
-
-    for att in attachments:
-        mime = att.get("mime_type")
-        fname = att.get("filename", "file")
-        mime = mime if isinstance(mime, str) else ""
-
-        if mime.startswith("image/"):
-            attachment_notes.append(f"[Image attached: {fname}]")
-        elif mime in DOCUMENT_MIME_TYPES:
-            attachment_notes.append(f"[Document attached: {fname}]")
-        else:
-            attachment_notes.append(f"[File attached: {fname}]")
-
-    if attachment_notes:
-        agent_content = (
-            (content + "\n\n" + "\n".join(attachment_notes))
-            if content
-            else "\n".join(attachment_notes)
-        )
-    else:
-        agent_content = content
-
-    return agent_content, image_paths
 
 
 def make_deferred_send() -> tuple[

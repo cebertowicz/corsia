@@ -12,6 +12,8 @@ from core.continuity_accounting import ContinuityAccounting
 
 from external_harness_usage_helpers import persist_turn
 
+pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
+
 
 class _Registry:
     def __init__(self, live) -> None:
@@ -1323,6 +1325,7 @@ async def test_cc_stopped_continuation_never_builds_replacement_process(
         working_dir="/tmp",
         resume_session_id="provider-session",
         cc_session_id="provider-session",
+        prior_invocation=None,
         reconstruction=SimpleNamespace(
             snapshot_id="snapshot-stopped-continuation",
             snapshot=SimpleNamespace(to_dict=lambda: {}),

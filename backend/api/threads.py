@@ -14,9 +14,11 @@ from infra.time import utc_now_iso
 from fastapi import APIRouter, HTTPException
 
 from infra.auth import authenticate
+from infra.chat_comment_answers import strip_answer_tags
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_read
 from infra.packed_rows import fetch_all
+from infra.sidebar_preview import LAST_MESSAGE_PREVIEW
 from infra.product_events import emit_product_event
 from infra.conductor import get_all_coordination_ids
 from infra.corsia_agent import get_corsia_agent
@@ -30,6 +32,34 @@ from infra.queries import (
 )
 
 router = APIRouter(prefix="/api", tags=["threads"])
+
+#: Thread columns the chat list does not carry: turn, model-switch, compaction, confinement and
+#: local-only engine state that no caller of this route reads. An unread column still costs its
+#: name once per listed thread. The frontend keeps each row as its `Thread`
+#: (frontend/src/lib/stores/threads.ts), which declares none of these; thread detail and the
+#: routes that own each value (model switch, local-only, roster) still serve them. Any other
+#: `threads` column reaches the list unless it is named here.
+_LIST_INTERNAL_COLUMNS = (
+    "agent_roster_updated_at",
+    "confinement",
+    "confined_read_dirs",
+    "execution_epoch",
+    "history_epoch",
+    "last_auto_retry_at",
+    "last_context_change_seq",
+    "local_only_cut_seq",
+    "next_input_order",
+    "next_message_seq",
+    "pending_compaction_detail",
+    "pending_compaction_trigger",
+    "pending_execution_epoch",
+    "switch_actor_id",
+    "switch_actor_kind",
+    "switch_after_input_order",
+    "switch_checkpoint_choice",
+    "switch_reason",
+    "switch_requested_at",
+)
 
 
 @router.get("/threads")
@@ -54,11 +84,9 @@ async def list_threads(token: str, archived: int = 0):
         reader = Reader.from_user(user)
         visible, identity = hidden_clause(reader, "s")
         sql = f"""SELECT s.*,
-               CASE WHEN {visible} THEN
-                 (SELECT substr(m.content, 1, 100) FROM messages m WHERE m.thread_id = s.id ORDER BY m.created_at DESC LIMIT 1)
-               END as last_message
+               CASE WHEN {visible} THEN {LAST_MESSAGE_PREVIEW} END as last_message
                FROM threads s WHERE s.user_id = ?
-               AND {thread_available_sql('s', include_user_archived=bool(archived))}
+               AND {thread_available_sql('s', include_explicit_archives=bool(archived))}
                AND s.spawned_by IS NULL"""
         params: list = [*identity, user["id"]]
         if conductor_ids:
@@ -73,6 +101,9 @@ async def list_threads(token: str, archived: int = 0):
             coordination = []
             for row in rows:
                 item = project_thread(reader, row)
+                for column in _LIST_INTERNAL_COLUMNS:
+                    item.pop(column, None)
+                item['last_message'] = strip_answer_tags(item['last_message'])
                 item['archived'] = 1 if thread_is_explicitly_archived(row) else 0
                 if row['id'] in conductor_ids:
                     item['coordination'] = 'corsia' if row['id'] == agent_id else 'conductor'

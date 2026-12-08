@@ -24,3 +24,11 @@ class DocumentOwnershipRefused(DurableWritePolicyError):
     Final on every path: unlike workspace organization, a host-action review
     never waives it.
     """
+
+
+class PromotedPathRefused(DurableWritePolicyError):
+    """The path names a file a promote moved; a write there would recreate it beside the document."""
+
+
+class SuccessorHoldsComments(DurableWritePolicyError):
+    """A promote's successor identity already holds comment state, so nothing may move onto it."""

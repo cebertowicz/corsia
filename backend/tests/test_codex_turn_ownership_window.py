@@ -26,6 +26,8 @@ from codex_runtime_fixtures import (
     _reset_runtime,
 )
 
+pytestmark = pytest.mark.usefixtures('signed_in_defaults')
+
 
 class _OwnerProbe:
     """What an external observer of the runtime handles sees, sampled often.
@@ -273,6 +275,7 @@ async def test_codex_turn_is_owned_until_its_terminal_commits(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", _ROUTES_WITH_TOOL_DEBT)
+@pytest.mark.usefixtures("held_wake_drives")
 async def test_tool_debt_settlement_happens_inside_the_ownership_window(
     isolated_db, monkeypatch, owner_probe, route,
 ) -> None:

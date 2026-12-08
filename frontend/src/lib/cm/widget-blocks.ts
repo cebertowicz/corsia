@@ -2,7 +2,6 @@ import type { EditorView } from '@codemirror/view';
 import type { EditorState, Text } from '@codemirror/state';
 import type { SyntaxNode, SyntaxNodeRef } from '@lezer/common';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
-import type { CellSpan } from './widget-cells';
 
 export const TABLE = '.cm-md-table';
 export const DIAGRAM = '.cm-md-mermaid';
@@ -22,6 +21,16 @@ export const blockSource = (doc: Text, node: { from: number; to: number }) =>
 export function isMermaidFence(node: SyntaxNodeRef, doc: Text): boolean {
 	const info = node.node.getChild('CodeInfo');
 	return !!info && doc.sliceString(info.from, info.to).trim().toLowerCase() === 'mermaid';
+}
+
+/** The body the renderer and diagram comments use, without container prefixes or fence indentation. */
+export function mermaidSource(node: SyntaxNodeRef, doc: Text): string {
+	const prefix = doc.sliceString(doc.lineAt(node.from).from, node.from);
+	const afterQuotes = prefix.replace(/^(?: {0,3}> ?)+/, '');
+	const indent = /^ *$/.test(afterQuotes) ? afterQuotes.length : 0;
+	let content = node.node.getChildren('CodeText').map((part) => doc.sliceString(part.from, part.to)).join('');
+	if (node.node.getChildren('CodeMark').length === 1 && content.endsWith('\n')) content = content.slice(0, -1);
+	return content.split('\n').map((line) => line.replace(new RegExp(`^ {0,${indent}}`), '')).join('\n');
 }
 
 /**
@@ -96,7 +105,7 @@ export function blockRange(view: EditorView, el: HTMLElement): { from: number; t
 	return null;
 }
 
-export const cellElement = (table: HTMLElement, cell: CellSpan) => table.querySelector('table')?.rows[cell.row]?.cells[cell.col] ?? null;
+export const cellElement = (table: HTMLElement, cell: { row: number; col: number }) => table.querySelector('table')?.rows[cell.row]?.cells[cell.col] ?? null;
 
 /** The rendered table row a source position sits on, for the margin rail: its box and its place in the table. */
 export function tableRowAt(view: EditorView, el: Element, pos: number): { rect: DOMRect; index: number } | null {
@@ -113,12 +122,39 @@ export function tableRowAt(view: EditorView, el: Element, pos: number): { rect: 
 	return tr ? { rect: tr.getBoundingClientRect(), index } : null;
 }
 
+/**
+ * The drawn row of a rendered table at screen height `y` (the first whose bottom is below it, else the last), with the start of
+ * the source line it is drawn from: the inverse of `tableRowAt`. The delimiter line is not drawn, so body row `i` is line `i + 1`.
+ */
+export function tableRowAtHeight(view: EditorView, el: Element, y: number): { pos: number; rect: DOMRect } | null {
+	if (!(el instanceof HTMLElement) || !el.matches(TABLE)) return null;
+	const block = blockRange(view, el), rows = el.querySelector('table')?.rows;
+	if (!block || !rows?.length) return null;
+	let index = 0;
+	while (index < rows.length - 1 && rows[index].getBoundingClientRect().bottom <= y) index++;
+	const lines = view.state.sliceDoc(block.from, block.to).split('\n');
+	const line = Math.min(index === 0 ? 0 : index + 1, lines.length - 1);
+	let pos = block.from;
+	for (let i = 0; i < line; i++) pos += lines[i].length + 1;
+	return { pos, rect: rows[index].getBoundingClientRect() };
+}
+
+/** The drawn table whose source holds a position, or null when the position is in no table or its table is not drawn. */
+export function drawnTableAt(view: EditorView, pos: number): HTMLElement | null {
+	for (const el of view.contentDOM.querySelectorAll<HTMLElement>(TABLE)) {
+		const block = blockRange(view, el);
+		if (block && pos >= block.from && pos <= block.to) return el;
+	}
+	return null;
+}
+
 /** The box a position inside a rendered table (its row) or diagram (the whole diagram) is drawn at, when that block is on screen. */
 export function widgetBoxAt(view: EditorView, pos: number): DOMRect | null {
-	for (const el of view.contentDOM.querySelectorAll<HTMLElement>(`${TABLE}, ${DIAGRAM}`)) {
+	const table = drawnTableAt(view, pos);
+	if (table) return tableRowAt(view, table, pos)?.rect ?? null;
+	for (const el of view.contentDOM.querySelectorAll<HTMLElement>(DIAGRAM)) {
 		const block = blockRange(view, el);
-		if (!block || pos < block.from || pos > block.to) continue;
-		return el.matches(TABLE) ? tableRowAt(view, el, pos)?.rect ?? null : el.getBoundingClientRect();
+		if (block && pos >= block.from && pos <= block.to) return el.getBoundingClientRect();
 	}
 	return null;
 }

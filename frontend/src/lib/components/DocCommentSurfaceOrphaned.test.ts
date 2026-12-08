@@ -20,6 +20,10 @@ import { canvasCommentHighlights, canvasCommentRange, commentsInDocumentOrder } 
 import { commentLoads, docComments, flushPositions, loadComments, remapComments, type DocComment } from '$lib/stores/docComments';
 import { suggestionRefusals } from '$lib/stores/suggestionRefusals';
 import { SuggestionRefused } from '$lib/api/commentSuggestions';
+import { keptCommentDrafts } from '$lib/stores/keptCommentDrafts.svelte';
+
+// Replies being typed outlive a surface, as on a page; each test is a fresh page.
+afterEach(() => keptCommentDrafts.reset());
 
 const ARTIFACT = 'artifact-1';
 const START = 'The quick brown fox.';
@@ -49,12 +53,13 @@ async function serverAnswers(...rows: ReturnType<typeof serverRow>[]) {
 	await loadComments(ARTIFACT);
 	flushSync();
 }
-function openCard() {
+// `narrow` is the single-thread sheet; a wide canvas (`false`) is the margin column.
+function openCard(narrow = true) {
 	host = document.createElement('div'); document.body.appendChild(host);
 	component = mount(DocCommentSurface, {
 		target: host,
 		props: Object.defineProperties({
-			state: { kind: 'thread', id: 'comment-1' }, anchor: document.createElement('button'), narrow: false,
+			state: { kind: 'thread', id: 'comment-1' }, anchor: document.createElement('button'), narrow,
 			comments: [] as DocComment[], focusedId: null, draft: null, onClose: vi.fn(), restoreFocus: vi.fn(), onFocus: vi.fn(), onSubmit: vi.fn(),
 			onReply: vi.fn(), onResolve: vi.fn(), onAgree: vi.fn(), target, artifactId: ARTIFACT,
 		}, Object.getOwnPropertyDescriptors({
@@ -68,11 +73,12 @@ function openCard() {
 function edit(from: number, to: number, insert: string) {
 	const before = get(screenText);
 	const change = ChangeSet.of({ from, to, insert }, before.length);
-	remapComments(ARTIFACT, (position) => change.mapPos(position));
+	remapComments(ARTIFACT, change);
 	screenText.set(before.slice(0, from) + insert + before.slice(to));
 	flushSync();
 }
-const group = () => document.body.querySelector('h3')?.textContent;
+// The single-thread sheet draws no section heading (the card says it itself), so the section is read off the card's own note.
+const group = () => document.body.querySelector('.ct-orphan') ? 'Text changed' : 'Open comments';
 const accept = () => document.body.querySelector<HTMLButtonElement>('.ct-suggestion-accept')!;
 const alert = () => document.body.querySelector('[role="alert"]')?.textContent ?? null;
 const expectAttached = () => {
@@ -83,7 +89,7 @@ const expectAttached = () => {
 const expectOrphaned = () => {
 	expect(group()).toBe('Text changed');
 	expect(accept().disabled).toBe(true);
-	expect(document.body.querySelector('.ct-orphan')?.textContent).toBe('The text this suggestion replaces has changed.');
+	expect(document.body.querySelector('.ct-orphan')?.textContent).toBe("The text this suggestion replaces isn't in the document.");
 };
 async function refuseAccept() {
 	mocks.flushDraft.mockResolvedValue(true);
@@ -109,6 +115,19 @@ afterEach(() => {
 });
 
 describe('a suggestion card and the text it replaces', () => {
+	it('on a wide canvas keeps the card in the margin column, with its note, when it loses its text, and has no list for it', async () => {
+		await serverAnswers(serverRow(false));
+		openCard(false);
+		expect(document.body.querySelector('[data-margin-card="comment-1"]')).not.toBeNull();
+		expect(document.body.querySelector('[data-margin-card="comment-1"] .ct-orphan')).toBeNull();
+		edit(6, 7, 'a');
+		expect(document.body.querySelector('[data-margin-card="comment-1"]')).not.toBeNull();
+		expect(document.body.querySelector('[data-margin-card="comment-1"] .ct-orphan')?.textContent).toBe("The text this suggestion replaces isn't in the document.");
+		expect(document.body.querySelector('.aside-button, .margin-aside, .orphans-button')).toBeNull();
+		edit(6, 7, 'i');
+		expect(document.body.querySelector('[data-margin-card="comment-1"] .ct-orphan')).toBeNull();
+	});
+
 	it('keeps a comment on unsaved typing attached through a load that says the saved file lacks it', async () => {
 		// The user types a sentence and comments on it before the draft saves; the saved file has neither yet.
 		edit(START.length, START.length, ' Very new.');
@@ -126,6 +145,18 @@ describe('a suggestion card and the text it replaces', () => {
 		const card = listed().find((comment) => comment.id === 'typed')!;
 		expect(canvasCommentHighlights(listed(), get(screenText), null, undefined).some((mark) => mark.id === 'typed')).toBe(true);
 		expect(canvasCommentRange(card, get(screenText))).toEqual({ from: 26, to: 29 });
+	});
+
+	it('disables accepting a missing document without claiming the quote is gone', async () => {
+		await serverAnswers(serverRow(false));
+		openCard();
+		mocks.flushDraft.mockResolvedValue(true);
+		mocks.decideSuggestion.mockRejectedValue(new SuggestionRefused('This document is deleted, so nothing changed.', 404, 'no_such_file'));
+		accept().click();
+		await vi.waitFor(() => expect(alert()).toBe('This document is deleted, so nothing changed.'));
+		expect(accept().disabled).toBe(true);
+		expect(document.body.querySelector<HTMLButtonElement>('.ct-suggestion-actions .ct-link')!.disabled).toBe(false);
+		expect(document.body.querySelector('.ct-orphan')).toBeNull();
 	});
 
 	it('turns orphaned after a refused accept on a stale screen, with the reason and no reload', async () => {
@@ -188,8 +219,8 @@ describe('a suggestion card and the text it replaces', () => {
 	});
 
 	it.each([
-		{ failure: 'the save before it', setup: () => mocks.flushDraft.mockResolvedValue(false), message: "Couldn't save the document before accepting this suggestion" },
-		{ failure: 'no answer from the server', setup: () => mocks.decideSuggestion.mockRejectedValue(new TypeError('Failed to fetch')), message: 'Failed to fetch' },
+		{ failure: 'the save before it', setup: () => mocks.flushDraft.mockResolvedValue(false), message: 'Couldn’t save the document before accepting. Try again.' },
+		{ failure: 'no answer from the server', setup: () => mocks.decideSuggestion.mockRejectedValue(new TypeError('Failed to fetch')), message: 'Couldn’t accept this suggestion. Try again.' },
 		{ failure: 'a refusal that is not about the text', setup: () => mocks.decideSuggestion.mockRejectedValue(new SuggestionRefused('Only the owner can decide', 400)), message: 'Only the owner can decide' },
 	])('leaves a card attached after an accept that failed on $failure, and keeps the reason', async ({ setup, message }) => {
 		await serverAnswers(serverRow(false));
@@ -214,11 +245,11 @@ describe('a suggestion card and the text it replaces', () => {
 		expectOrphaned();
 		mocks.decideSuggestion.mockRejectedValue(new Error('Network down'));
 		document.body.querySelector<HTMLButtonElement>('.ct-suggestion-actions .ct-link')!.click();
-		await vi.waitFor(() => expect(alert()).toBe('Network down'));
+		await vi.waitFor(() => expect(alert()).toBe('Couldn’t reject this suggestion. Try again.'));
 		// A failed reject says nothing about the text, so restoring the words does not answer it.
 		edit(6, 7, 'i');
 		expectAttached();
-		expect(alert()).toBe('Network down');
+		expect(alert()).toBe('Couldn’t reject this suggestion. Try again.');
 	});
 });
 
@@ -229,6 +260,8 @@ describe('what the user sees for each way a suggestion card is attached or orpha
 	const ATTACHED = { section: 'Open comments', accept: true, highlighted: true, jump: { from: 4, to: 9 }, order: ['comment-1', 'located'] };
 	const SHIFTED = { ...ATTACHED, jump: { from: 8, to: 13 } };
 	const ORPHANED = { section: 'Text changed', accept: false, highlighted: false, jump: null, order: ['located', 'comment-1'] };
+	// The quote is nowhere in the document: the card keeps a margin marker at the line it was on, a point rather than a passage, so there is still nothing to jump to.
+	const LOST = { ...ORPHANED, highlighted: true };
 	// A comment further down whose text never changes, to sort against.
 	const located = serverRow(false, { id: 'located', anchor_text: 'fox', from_off: 16, to_off: 19, replacement: null });
 	async function load(orphaned: boolean) {
@@ -245,7 +278,7 @@ describe('what the user sees for each way a suggestion card is attached or orpha
 	const failedReject = async () => {
 		mocks.decideSuggestion.mockRejectedValue(new Error('Network down'));
 		document.body.querySelector<HTMLButtonElement>('.ct-suggestion-actions .ct-link')!.click();
-		await vi.waitFor(() => expect(alert()).toBe('Network down'));
+		await vi.waitFor(() => expect(alert()).toBe('Couldn’t reject this suggestion. Try again.'));
 	};
 	const typeAndSave = async () => {
 		editAfter();
@@ -258,11 +291,11 @@ describe('what the user sees for each way a suggestion card is attached or orpha
 	it.each([
 		{ row: 'attached', server: false, drive: () => {}, sees: ATTACHED, alert: null },
 		{ row: 'server-orphaned, quote still on screen', server: true, drive: () => {}, sees: ATTACHED, alert: null },
-		{ row: 'screen-orphaned, server placed it', server: false, drive: breakQuote, sees: ORPHANED, alert: null },
-		{ row: 'orphaned by both', server: false, drive: async () => { breakQuote(); await load(true); }, sees: ORPHANED, alert: null },
+		{ row: 'screen-orphaned, server placed it', server: false, drive: breakQuote, sees: LOST, alert: null },
+		{ row: 'orphaned by both', server: false, drive: async () => { breakQuote(); await load(true); }, sees: LOST, alert: null },
 		{ row: 'server-orphaned, then an edit before the quote', server: true, drive: editBefore, sees: SHIFTED, alert: null },
 		{ row: 'server-orphaned, then an edit after the quote', server: true, drive: editAfter, sees: ATTACHED, alert: null },
-		{ row: 'server-orphaned, then an edit that breaks the quote', server: true, drive: breakQuote, sees: ORPHANED, alert: null },
+		{ row: 'server-orphaned, then an edit that breaks the quote', server: true, drive: breakQuote, sees: LOST, alert: null },
 		{ row: 'server-orphaned, then the quote broken and restored exactly', server: true, drive: breakAndRestore, sees: ATTACHED, alert: null },
 		{ row: 'server-orphaned, then a programmatic sync', server: true, drive: programmaticSync, sees: ATTACHED, alert: null },
 		{ row: 'unsaved typing, then a load that reports it orphaned', server: false, drive: async () => { editAfter(); await load(true); }, sees: ATTACHED, alert: null },
@@ -272,11 +305,11 @@ describe('what the user sees for each way a suggestion card is attached or orpha
 		{ row: 'refused accept, then a load that fails', server: false, drive: refusedThen(() => anotherLoad('fails')), sees: ORPHANED, alert: STALE },
 		{ row: 'refused accept, then an edit before the quote', server: false, drive: refusedThen(editBefore), sees: ORPHANED, alert: STALE },
 		{ row: 'refused accept, then an edit after the quote', server: false, drive: refusedThen(editAfter), sees: ORPHANED, alert: STALE },
-		{ row: 'refused accept, then an edit that breaks the quote', server: false, drive: refusedThen(breakQuote), sees: ORPHANED, alert: STALE },
+		{ row: 'refused accept, then an edit that breaks the quote', server: false, drive: refusedThen(breakQuote), sees: LOST, alert: STALE },
 		{ row: 'refused accept, then the quote broken and restored exactly', server: false, drive: refusedThen(breakAndRestore), sees: ORPHANED, alert: STALE },
 		{ row: 'refused accept, then typing and a save', server: false, drive: refusedThen(typeAndSave), sees: ORPHANED, alert: STALE },
-		{ row: 'refused accept, then a failed reject (its error shows over the refusal)', server: false, drive: refusedThen(failedReject), sees: ORPHANED, alert: 'Network down' },
-		{ row: 'server-orphaned, then a failed reject', server: true, drive: failedReject, sees: ATTACHED, alert: 'Network down' },
+		{ row: 'refused accept, then a failed reject (its error shows over the refusal)', server: false, drive: refusedThen(failedReject), sees: ORPHANED, alert: 'Couldn’t reject this suggestion. Try again.' },
+		{ row: 'server-orphaned, then a failed reject', server: true, drive: failedReject, sees: ATTACHED, alert: 'Couldn’t reject this suggestion. Try again.' },
 	])('$row', async ({ server, drive, sees, alert: expected }) => {
 		await load(server);
 		openCard();
@@ -288,8 +321,7 @@ describe('what the user sees for each way a suggestion card is attached or orpha
 		const card = listed().find((comment) => comment.id === 'comment-1')!;
 		expect(canvasCommentHighlights(listed(), get(screenText), null, undefined).some((mark) => mark.id === 'comment-1')).toBe(sees.highlighted);
 		expect(canvasCommentRange(card, get(screenText))).toEqual(sees.jump);
-		// The drawer lists every card in document order.
-		surface.set({ kind: 'list' }); flushSync();
-		expect([...host.querySelectorAll('[data-comment-id]')].map((item) => item.getAttribute('data-comment-id'))).toEqual(sees.order);
+		// The margin places its cards in this order.
+		expect(listed().map((item) => item.id)).toEqual(sees.order);
 	});
 });

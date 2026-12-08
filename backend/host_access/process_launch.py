@@ -42,6 +42,25 @@ class SpawnSpec:
     cleanup_paths: tuple[Path, ...]
 
 
+def check_spawn_request(
+    *,
+    thread_id: str,
+    turn_id: str,
+    timeout_seconds: float,
+    background: bool,
+    long_running: bool,
+    description: str | None,
+    error_type: type[Exception],
+) -> None:
+    """Refuse a launch with no exact owner, no positive timeout, or an undescribed long run."""
+    if not thread_id or not turn_id:
+        raise error_type("owned process requires exact session and turn")
+    if timeout_seconds <= 0:
+        raise error_type("owned process timeout is invalid")
+    if long_running and (not background or not (description or "").strip()):
+        raise error_type("a long-running process is background and described")
+
+
 def prepare_spawn(
     argv: Sequence[str],
     *,
@@ -51,7 +70,7 @@ def prepare_spawn(
     error_type: type[Exception],
 ) -> SpawnSpec:
     """Validate and freeze the filesystem-bound part of one process launch."""
-    if not argv or not all(isinstance(part, str) and part for part in argv):
+    if not argv or not argv[0] or not all(isinstance(part, str) for part in argv):
         raise error_type("owned process argv is invalid")
     owned_cleanup_paths = tuple(
         dict.fromkeys(

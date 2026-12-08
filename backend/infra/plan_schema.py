@@ -11,7 +11,6 @@ from infra.plan_aggregates_schema import (
     PLAN_AGGREGATE_COLUMNS, TOUCH_INDEXES_SQL, column_ddl,
 )
 from infra.plan_events_schema import PLAN_EVENTS_SCHEMA_SQL
-from infra.plan_intent_schema import PLAN_INTENT_SCHEMA_SQL
 from infra.plan_markdown_import_schema import PLAN_MARKDOWN_IMPORT_SCHEMA_SQL
 from infra.plan_pane_views_schema import PLAN_PANE_VIEWS_SCHEMA_SQL
 from infra.plan_status_schema import PLAN_STATUS_DIRTY_SCHEMA_SQL
@@ -42,6 +41,17 @@ HOLD_UPDATE_GUARD_SQL = """
     END;
 """
 
+#: The open tasks assigned to the person, by plan: Activity's queue finds the plans that
+#: hold one (``plans.activity_rows``) on every poll. Without this index that read steps
+#: through every node of every plan the person's threads own. It holds only open person
+#: tasks, so it stays as small as the person's to-do list.
+USER_OPEN_TASK_INDEX_SQL = """
+    CREATE INDEX IF NOT EXISTS idx_plan_nodes_user_open
+        ON plan_nodes(plan_id)
+        WHERE assignee='user' AND kind='task' AND state IN ('pending','active')
+          AND archived_at IS NULL;
+"""
+
 STRUCTURED_PLAN_SCHEMA_SQL = f"""
     CREATE TABLE IF NOT EXISTS plans (
         id TEXT PRIMARY KEY,
@@ -55,6 +65,14 @@ STRUCTURED_PLAN_SCHEMA_SQL = f"""
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         archived_at TEXT{column_ddl(PLAN_AGGREGATE_COLUMNS)},
+        -- When this plan's next weekly review of its Later pile is due (ISO
+        -- time), or null when none is armed. Written and read by
+        -- plans.later_review; also armed once by migration 195->196.
+        later_review_at TEXT,
+        -- When the last review wake for this plan's Later pile was sent (ISO
+        -- time), or null when the pile has never been reviewed. Written and
+        -- read by plans.later_review; added by migration 209->210.
+        later_reviewed_at TEXT,
         UNIQUE(owner_kind, owner_id)
     );
     CREATE INDEX IF NOT EXISTS idx_plans_parent ON plans(parent_plan_id);
@@ -82,6 +100,10 @@ STRUCTURED_PLAN_SCHEMA_SQL = f"""
             CHECK (length(trim(acceptance_criteria)) > 0),
         checkpoint_exception INTEGER NOT NULL DEFAULT 0
             CHECK (checkpoint_exception IN (0, 1)),
+        -- The cut line: 1 means below it, so auto-selection skips the row and
+        -- nothing about it wakes its owner. Ranking, never lifecycle: `state`
+        -- keeps its seven values and every state matrix is unchanged.
+        later INTEGER NOT NULL DEFAULT 0 CHECK (later IN (0, 1)),
         state TEXT NOT NULL DEFAULT 'pending'
             CHECK (state IN (
                 'pending', 'active', 'review_requested', 'accepted',
@@ -107,6 +129,8 @@ STRUCTURED_PLAN_SCHEMA_SQL = f"""
         ON plan_nodes(plan_id, parent_id, order_key);
     CREATE INDEX IF NOT EXISTS idx_plan_nodes_follow_up
         ON plan_nodes(follow_up_of);
+    CREATE INDEX IF NOT EXISTS idx_plan_nodes_workflow_ref
+        ON plan_nodes(workflow_ref) WHERE workflow_ref IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_plan_nodes_commitment
         ON plan_nodes(commitment_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_plan_nodes_intent_node ON plan_nodes(intent_node_id);
@@ -114,8 +138,7 @@ STRUCTURED_PLAN_SCHEMA_SQL = f"""
     CREATE INDEX IF NOT EXISTS idx_plan_nodes_spawned_thread ON plan_nodes(spawned_thread_id);
     CREATE INDEX IF NOT EXISTS idx_plan_nodes_executor_thread ON plan_nodes(executor_thread_id);
     {NODE_AGGREGATE_INDEXES_SQL}
-
-    {PLAN_INTENT_SCHEMA_SQL}
+    {USER_OPEN_TASK_INDEX_SQL}
 
     CREATE TABLE IF NOT EXISTS plan_node_dependencies (
         node_id TEXT NOT NULL REFERENCES plan_nodes(id) ON DELETE CASCADE,

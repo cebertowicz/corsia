@@ -25,7 +25,8 @@ class RuleRefused(ValueError):
 
 def check_script(db: sqlite3.Connection, writer: str, script_id: Any, extra: Mapping[str, Any]) -> str:
     """The script a ``run_script`` rule may run: one of its writer's own active script
-    schedules. ``extra`` are the fields that belong to other actions, all refused."""
+    schedules, or one waiting for the person's approval, which runs nothing until then.
+    ``extra`` are the fields that belong to other actions, all refused."""
     given = sorted(name for name, value in extra.items() if value is not None)
     if given:
         raise RuleRefused(f"A run_script rule takes no {' or '.join(given)}: it runs your script, "
@@ -33,12 +34,12 @@ def check_script(db: sqlite3.Connection, writer: str, script_id: Any, extra: Map
     if not isinstance(script_id, str) or not script_id:
         raise RuleRefused("run_script needs script_id, the id automation_list shows for one of your "
                           "script schedules.")
-    row = db.execute("SELECT thread_id, state FROM automation_schedules WHERE id=? AND kind='script'",
-                     (script_id,)).fetchone()
+    row = db.execute("SELECT thread_id, state, json_extract(payload_json, '$.authentication.state') AS approval "
+                     "FROM automation_schedules WHERE id=? AND kind='script'", (script_id,)).fetchone()
     if row is None or row["thread_id"] != writer:
         raise RuleRefused(f"{script_id} isn't one of your script schedules; automation_list shows "
                           "yours, and automation_schedule registers one.")
-    if row["state"] != "active":
+    if row["state"] != "active" and not (row["state"] == "paused" and row["approval"] == "pending"):
         raise RuleRefused(f"Your script schedule {script_id} is {row['state']}; register the script "
                           "again with automation_schedule and use the new id.")
     return script_id
@@ -62,11 +63,12 @@ def reachable_workflows(db: sqlite3.Connection, thread_id: str, project_id: str 
 
 def check_worker(
     workflows: Mapping[str, SkillRow], workflow_id: Any, identity_fact: Any,
-    decl: EventTypeDecl, extra: Mapping[str, Any],
+    decl: EventTypeDecl, extra: Mapping[str, Any], worker_profile: Any = None,
 ) -> tuple[str, str]:
     """The workflow a ``start_worker`` rule runs and the fact naming one request: a
     workflow its writer can read that declares a result, and a fact the event declares.
-    ``extra`` are the fields that belong to other actions, all refused."""
+    ``extra`` are the fields that belong to other actions, all refused. A ``worker_profile``
+    must be one the workflow defines."""
     given = sorted(name for name, value in extra.items() if value is not None)
     if given:
         raise RuleRefused(f"A start_worker rule takes no {' or '.join(given)}: the worker is yours, "
@@ -82,6 +84,15 @@ def check_worker(
     if "result" not in (skill.corsia or {}).get("workflow", {}):
         raise RuleRefused(f"Workflow {workflow_id} declares no result; add corsia.workflow.result, "
                           "the schema of the worker's final answer, to its corsia.yaml.")
+    if worker_profile is not None:
+        if not isinstance(worker_profile, str) or not worker_profile:
+            raise RuleRefused("worker_profile is the name of a profile the workflow's worker block defines.")
+        from core.workflow_worker import InvalidWorker, UnknownProfile, worker_settings
+
+        try:
+            worker_settings(skill.corsia, worker_profile)
+        except (UnknownProfile, InvalidWorker) as exc:
+            raise RuleRefused(f"{workflow_id}: {exc}") from exc
     facts = (*decl.identity_facts, *decl.filterable_fields)
     if identity_fact not in facts:
         raise RuleRefused(f"request_identity_fact names the {decl.event_type} fact that tells one "

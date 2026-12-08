@@ -32,7 +32,12 @@
   --space-6: 24px;
   --space-7: 32px;
   --touch-target: 44px;
+  /* The fine steps the recipient line's padding and underline offset sit on, between --space-1 and --space-3. */
+  --space-px-2: 2px;
+  --space-px-3: 3px;
   --space-8: 48px;
+  /* The comment margin column: one width for every surface that shows threads beside text (a document's column, a wide chat's). */
+  --margin-column: 308px;
 
   --ease-snap: cubic-bezier(0.2, 0, 0, 1);
   --ease-material: cubic-bezier(0.4, 0, 0.2, 1);
@@ -111,8 +116,12 @@
   --artifact-tile-size: 36px;
   --plan-state-icon-size: 18px;
   --header-height: 60px;
+  --scrollbar-size: 6px;
   --list-row-min-height: 38px;
   --button-pad-x-sm: 10px;
+  --button-pad-x-md: 13px;
+  /* From a medium Button's outer edge to its text: its padding plus its 1px border. A control that must start its word on a line above pulls back by this. */
+  --button-text-inset-md: calc(var(--button-pad-x-md) + 1px);
   /* Inset between a segmented radiogroup's track and its options (Settings Theme, Add model Sort). */
   --segment-inset: 2px;
   /* Shared notice geometry preserves the established toast treatment without raw component values. */

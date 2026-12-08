@@ -3,14 +3,18 @@ import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ReviewBar from './ReviewBar.svelte';
+import CommentTaskDismiss from './comments/CommentTaskDismiss.svelte';
 import ReviewBarHarness from '$lib/__tests__/fixtures/ReviewBarHarness.svelte';
-import { DRAFT_OPEN, SEND_FAILED } from '$lib/reviewBarState.svelte';
+import { createReviewBarState, DRAFT_OPEN, SEND_FAILED } from '$lib/reviewBarState.svelte';
 import { ReviewRefusal, type ReviewBarRead } from '$lib/api/reviewBar';
 import { submittedAnswers } from '$lib/stores/cardAnswers';
 import { token } from '$lib/stores/auth';
+import { ACTIVITY_EMAIL_REVIEW } from '$lib/activityEmailReview';
 
 const api = vi.hoisted(() => ({ fetchReviewBar: vi.fn(), answerReview: vi.fn() }));
 const planApi = vi.hoisted(() => ({ mutateUserTask: vi.fn() }));
+const docsApi = vi.hoisted(() => ({ dismissCommentAttention: vi.fn() }));
+vi.mock('$lib/api/docs', async (importOriginal) => ({ ...(await importOriginal<object>()), ...docsApi }));
 const ws = vi.hoisted(() => ({ on: vi.fn((_event: string, _handler: () => void) => () => {}) }));
 vi.mock('$lib/api/reviewBar', async (importOriginal) => ({ ...(await importOriginal<object>()), ...api }));
 vi.mock('$lib/api/plans', async (importOriginal) => ({ ...(await importOriginal<object>()), ...planApi }));
@@ -51,15 +55,49 @@ afterEach(() => {
 });
 
 describe('ReviewBar', () => {
-	it('labels the primary action by the round feedback, not by a click', async () => {
+	it('uses the existing note flow and returns focus to the Activity email action on cancel', async () => {
+		api.fetchReviewBar.mockResolvedValue(read(0));
+		const focusRequest = vi.fn();
+		component = mount(ReviewBar, { target: host, context: new Map([[ACTIVITY_EMAIL_REVIEW, { focusRequest }]]), props: { artifactId: 'doc-1', emailReview: true } });
+		await vi.waitFor(() => expect(host.querySelector('.review-bar')).toBeTruthy());
+		expect(button('Approve')).toBeUndefined(); expect(button('Send back')).toBeUndefined();
+		await (component as unknown as { requestChanges: () => Promise<void> }).requestChanges();
+		await vi.waitFor(() => expect(host.querySelector('textarea')).toBe(document.activeElement));
+		button('Cancel')!.click();
+		await vi.waitFor(() => expect(focusRequest).toHaveBeenCalledTimes(1));
+	});
+	it('offers the two answers, Approve and Send back, regardless of feedback', async () => {
 		api.fetchReviewBar.mockResolvedValue(read(0));
 		await render();
 		expect(button('Approve')).toBeTruthy();
+		expect(button('Send back')).toBeTruthy();
 		expect(button('Approve with changes')).toBeUndefined();
 		unmount(component!); component = null; host.innerHTML = '';
 		api.fetchReviewBar.mockResolvedValue(read(2));
 		await render();
-		expect(button('Approve with changes')).toBeTruthy();
+		expect([...host.querySelectorAll('.rb-actions button')].map((b) => b.textContent?.trim())).toEqual(['Send back', 'Approve']);
+	});
+
+	it.each([[1, 'Your 1 comment goes to Docs agent'], [2, 'Your 2 comments go to Docs agent']])(
+		'says where %i comment(s) go on Approve, with the verb agreeing',
+		async (comments, text) => {
+			api.fetchReviewBar.mockResolvedValue(read(comments));
+			await render();
+			expect(button('Approve')!.title).toBe(text);
+		},
+	);
+
+	it.each(['Send back'])('returns focus to %s when its note is dismissed', async (label) => {
+		api.fetchReviewBar.mockResolvedValue(read(0));
+		await render();
+		button(label)!.click();
+		await vi.waitFor(() => expect(host.querySelector('textarea')).toBe(document.activeElement));
+		host.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await vi.waitFor(() => expect(document.activeElement).toBe(button(label)));
+		button(label)!.click();
+		await vi.waitFor(() => expect(host.querySelector('textarea')).toBe(document.activeElement));
+		button('Cancel')!.click();
+		await vi.waitFor(() => expect(document.activeElement).toBe(button(label)));
 	});
 
 	it('keeps a long ask compact and reveals both askers only when expanded', async () => {
@@ -103,7 +141,72 @@ describe('ReviewBar', () => {
 		expect(button('Done')).toBeTruthy();
 		expect(button('Won’t do')).toBeTruthy();
 		expect(button('Approve')).toBeUndefined();
-		expect(button('Request changes')).toBeUndefined();
+		expect(button('Send back')).toBeUndefined();
+	});
+
+	it('a document\'s comment task says what waits and offers only Dismiss all, which re-reads the bar', async () => {
+		const step = {
+			node_id: 'task-1', node_title: 'Launch plan.md', node_revision: 1, plan_id: 'plan-1',
+			owner_thread_id: 'agent-1', owner_name: 'Docs agent',
+			comment_attention: { artifact_id: 'doc-1', comments: 2, suggestions: 1, system_task: true },
+		};
+		docsApi.dismissCommentAttention.mockReset().mockResolvedValue(undefined);
+		api.fetchReviewBar.mockResolvedValueOnce({ ...read(0), ask_raised: false, person_step: step })
+			.mockResolvedValue({ ...read(0), ask_raised: false });
+		const bar = createReviewBarState();
+		bar.setTarget('doc-1');
+		await bar.load();
+		component = mount(CommentTaskDismiss, { target: host, props: { bar } });
+		flushSync();
+		expect(host.textContent).toContain('2 comments, 1 suggestion to review');
+		expect(button('Dismiss all')).toBeTruthy();
+		expect(button('Done')).toBeUndefined();
+		expect(button('Won’t do')).toBeUndefined();
+		button('Dismiss all')!.click();
+		await vi.waitFor(() => expect(docsApi.dismissCommentAttention).toHaveBeenCalledWith('doc-1'));
+		await vi.waitFor(() => expect(api.fetchReviewBar).toHaveBeenCalledTimes(2));
+		expect(planApi.mutateUserTask).not.toHaveBeenCalled();
+	});
+
+	it('keeps the dismissal busy, reports failure and allows retry', async () => {
+		const step = { node_id: 'task-1', node_title: 'Launch plan.md', node_revision: 1, plan_id: 'plan-1', owner_thread_id: 'agent-1', owner_name: 'Docs agent', comment_attention: { artifact_id: 'doc-1', comments: 2, suggestions: 0, system_task: true } };
+		api.fetchReviewBar.mockResolvedValue({ ...read(0), ask_raised: false, person_step: step });
+		let reject!: (error: Error) => void;
+		docsApi.dismissCommentAttention.mockReset().mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; })).mockResolvedValueOnce(undefined);
+		const bar = createReviewBarState();
+		bar.setTarget('doc-1');
+		await bar.load();
+		component = mount(CommentTaskDismiss, { target: host, props: { bar } });
+		flushSync();
+		expect(host.textContent).toContain('2 comments to review');
+		const action = button('Dismiss all')!;
+		action.click();
+		flushSync();
+		expect(action.disabled).toBe(true);
+		reject(new Error('offline'));
+		await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t dismiss comments. Try again.'));
+		expect(action.disabled).toBe(false);
+		action.click();
+		await vi.waitFor(() => expect(docsApi.dismissCommentAttention).toHaveBeenCalledTimes(2));
+		await vi.waitFor(() => expect(host.textContent).not.toContain('Couldn’t dismiss comments. Try again.'));
+	});
+
+	it('re-reads the bar when a comment on this document changes, and not for another document', async () => {
+		vi.useFakeTimers();
+		try {
+			api.fetchReviewBar.mockResolvedValue(read(0));
+			await render();
+			const handler = ws.on.mock.calls.find(([event]) => event === 'doc_comment_changed')![1] as (message: unknown) => void;
+			const before = api.fetchReviewBar.mock.calls.length;
+			handler({ artifact_id: 'other-doc' });
+			await vi.advanceTimersByTimeAsync(200);
+			expect(api.fetchReviewBar.mock.calls.length).toBe(before);
+			handler({ artifact_id: 'doc-1' });
+			await vi.advanceTimersByTimeAsync(200);
+			expect(api.fetchReviewBar.mock.calls.length).toBe(before + 1);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('settles the person step through its existing Done action without waiting on comments', async () => {
@@ -120,7 +223,7 @@ describe('ReviewBar', () => {
 		await render(true, onAnswered);
 		button('Done')!.click();
 		await vi.waitFor(() => expect(planApi.mutateUserTask).toHaveBeenCalledWith(
-			'user-token', 'plan-1', 'mark_done', 'step-1', 3, 'mark_done:step-1:3',
+			'plan-1', 'mark_done', 'step-1', 3, 'mark_done:step-1:3',
 		));
 		await vi.waitFor(() => expect(host.querySelector('.rb-receipt')?.textContent).toContain('Done'));
 		expect(onAnswered).toHaveBeenCalledOnce();
@@ -172,12 +275,12 @@ describe('ReviewBar', () => {
 		api.fetchReviewBar.mockResolvedValue(read(0));
 		api.answerReview.mockRejectedValue(new Error('500'));
 		await render();
-		button('Request changes')!.click();
+		button('Send back')!.click();
 		flushSync();
 		const input = host.querySelector<HTMLTextAreaElement>('textarea')!;
 		input.value = 'Tighten the rollout'; input.dispatchEvent(new Event('input', { bubbles: true }));
 		flushSync();
-		button('Request changes')!.click();
+		button('Send back')!.click();
 		await vi.waitFor(() => expect(host.textContent).toContain(SEND_FAILED));
 		expect(host.querySelector('.review-bar.receipt')).toBeNull();
 		expect(host.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('Tighten the rollout');
@@ -188,12 +291,12 @@ describe('ReviewBar', () => {
 		let fail!: (error: Error) => void;
 		api.answerReview.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
 		await render();
-		button('Request changes')!.click();
+		button('Send back')!.click();
 		flushSync();
 		const input = host.querySelector<HTMLTextAreaElement>('textarea')!;
 		input.value = 'Tighten the rollout'; input.dispatchEvent(new Event('input', { bubbles: true }));
 		flushSync();
-		button('Request changes')!.click();
+		button('Send back')!.click();
 		flushSync();
 
 		// Mid-send: the same input is still mounted, the bar is still the note layout, and only the sender spins.
@@ -201,7 +304,7 @@ describe('ReviewBar', () => {
 		expect(host.querySelector('.review-bar.noting')).toBeTruthy();
 		expect(button('Approve')).toBeUndefined();
 		expect(host.querySelectorAll('.spinner')).toHaveLength(1);
-		expect(button('Request changes')!.querySelector('.spinner')).toBeTruthy();
+		expect(button('Send back')!.querySelector('.spinner')).toBeTruthy();
 		expect(button('Cancel')!.disabled).toBe(true);
 		input.focus();
 
@@ -220,8 +323,8 @@ describe('ReviewBar', () => {
 		button('Approve')!.click();
 		flushSync();
 		expect(button('Approve')!.querySelector('.spinner')).toBeTruthy();
-		expect(button('Request changes')!.disabled).toBe(true);
-		expect(button('Request changes')!.querySelector('.spinner')).toBeNull();
+		expect(button('Send back')!.disabled).toBe(true);
+		expect(button('Send back')!.querySelector('.spinner')).toBeNull();
 		fail(new Error('500'));
 		await vi.waitFor(() => expect(host.textContent).toContain(SEND_FAILED));
 		await vi.waitFor(() => expect(document.activeElement).toBe(button('Approve')));
@@ -245,10 +348,10 @@ describe('ReviewBar', () => {
 		expect(get(submittedAnswers)).toEqual({});
 	});
 
-	it('reconciles the submitted verdict and feedback with the server response after success', async () => {
+	it('reconciles feedback while retaining the chosen verdict after success', async () => {
 		api.fetchReviewBar.mockResolvedValue(read(0));
 		api.answerReview.mockResolvedValue({
-			verdict: 'approved_with_changes', note: null,
+			verdict: 'approved', note: null,
 			feedback_counts: { comments: 1, suggestions: 2, edits: 3 },
 		});
 		await render();
@@ -256,7 +359,7 @@ describe('ReviewBar', () => {
 		button('Approve')!.click();
 
 		await vi.waitFor(() => expect(get(submittedAnswers)).toEqual({
-			h1: { state: 'approved_with_changes', feedback: { comments: 1, suggestions: 2, edits: 3 } },
+			h1: { state: 'approved', feedback: { comments: 1, suggestions: 2, edits: 3 } },
 		}));
 	});
 
@@ -264,9 +367,9 @@ describe('ReviewBar', () => {
 		api.fetchReviewBar.mockResolvedValue(read(0));
 		await render();
 
-		button('Request changes')!.click();
+		button('Send back')!.click();
 		flushSync();
-		button('Request changes')!.click();
+		button('Send back')!.click();
 		flushSync();
 
 		expect(api.answerReview).not.toHaveBeenCalled();
@@ -274,7 +377,7 @@ describe('ReviewBar', () => {
 	});
 
 	it('reconciles the original hold with the server response when the ReviewBar switches artifacts before a successful send resolves', async () => {
-		const response = { verdict: 'approved_with_changes' as const, note: null, feedback_counts: { comments: 1, suggestions: 2, edits: 3 } };
+		const response = { verdict: 'approved' as const, note: null, feedback_counts: { comments: 1, suggestions: 2, edits: 3 } };
 		api.fetchReviewBar.mockResolvedValueOnce(read(0)).mockResolvedValueOnce({ ...read(0), hold_ids: ['h2'] });
 		let succeed!: (value: typeof response) => void;
 		api.answerReview.mockReturnValue(new Promise<typeof response>((resolve) => { succeed = resolve; }));
@@ -289,7 +392,7 @@ describe('ReviewBar', () => {
 		await vi.waitFor(() => expect(api.fetchReviewBar).toHaveBeenCalledTimes(2));
 		succeed(response);
 
-		await vi.waitFor(() => expect(get(submittedAnswers)).toEqual({ h1: { state: 'approved_with_changes', feedback: { comments: 1, suggestions: 2, edits: 3 } } }));
+		await vi.waitFor(() => expect(get(submittedAnswers)).toEqual({ h1: { state: 'approved', feedback: { comments: 1, suggestions: 2, edits: 3 } } }));
 	});
 
 	it('clears the original hold overlay when the ReviewBar switches artifacts before a failed send resolves', async () => {
@@ -335,33 +438,33 @@ describe('ReviewBar', () => {
 		const receipt = host.querySelector<HTMLElement>('.rb-receipt')!;
 		await vi.waitFor(() => expect(document.activeElement).toBe(receipt));
 		expect(receipt.closest('[role="status"]') ?? receipt.getAttribute('role')).toBeTruthy();
-		expect(host.textContent).toContain('You approved this');
+		expect(host.textContent).toContain('Approved');
 		expect(receipt.textContent).not.toMatch(/sent \d/);
 	});
 
-	it('lists delivered feedback kinds in canonical order with singular and plural wording', async () => {
+	it('counts only comments in the approval receipt', async () => {
 		api.fetchReviewBar.mockResolvedValue(read(0));
 		api.answerReview.mockResolvedValue({ verdict: 'approved', note: null, feedback_counts: counts(2, 1, 3) });
 		await render();
 		button('Approve')!.click();
-		await vi.waitFor(() => expect(host.querySelector('.rb-receipt')?.textContent).toContain('sent 2 comments, 1 suggestion, 3 edits'));
+		await vi.waitFor(() => expect(host.querySelector('.rb-receipt')?.textContent).toContain('2 comments sent'));
 		unmount(component!); component = null; host.innerHTML = '';
 		api.fetchReviewBar.mockResolvedValue(read(0));
 		api.answerReview.mockResolvedValue({ verdict: 'approved', note: null, feedback_counts: counts(0, 0, 1) });
 		await render();
 		button('Approve')!.click();
-		await vi.waitFor(() => expect(host.querySelector('.rb-receipt')?.textContent).toContain('sent 1 edit'));
+		await vi.waitFor(() => expect(host.querySelector('.rb-receipt')?.textContent).toContain('Approved'));
 		expect(host.querySelector('.rb-receipt')?.textContent).not.toContain('comments');
 	});
 
-	it('R3: an open comment draft blocks Approve with changes and Request changes', async () => {
+	it('R3: an open comment draft blocks an Approve that sends comments, and Send back', async () => {
 		api.fetchReviewBar.mockResolvedValue(read(2));
 		await render(true);
-		button('Approve with changes')!.click();
+		button('Approve')!.click();
 		flushSync();
 		expect(host.textContent).toContain(DRAFT_OPEN);
 		expect(api.answerReview).not.toHaveBeenCalled();
-		button('Request changes')!.click();
+		button('Send back')!.click();
 		flushSync();
 		expect(host.querySelector('textarea')).toBeNull();
 	});
@@ -389,11 +492,51 @@ describe('ReviewBar', () => {
 		const onAnswered = vi.fn();
 		await render(false, onAnswered);
 		api.answerReview.mockRejectedValueOnce(new Error('500'));
-		button('Approve with changes')!.click();
+		button('Approve')!.click();
 		await vi.waitFor(() => expect(host.textContent).toContain(SEND_FAILED));
 		expect(onAnswered).not.toHaveBeenCalled();
-		api.answerReview.mockResolvedValueOnce({ verdict: 'approved_with_changes', note: null, feedback_counts: counts(2) });
-		button('Approve with changes')!.click();
+		api.answerReview.mockResolvedValueOnce({ verdict: 'approved', note: null, feedback_counts: counts(2) });
+		button('Approve')!.click();
 		await vi.waitFor(() => expect(onAnswered).toHaveBeenCalledTimes(1));
+	});
+});
+
+describe('ReviewBar docked to the document canvas', () => {
+	async function renderDocked(props: Record<string, unknown> = {}) {
+		component = mount(ReviewBar, { target: host, props: { artifactId: 'doc-1', docked: true, ...props } });
+		await vi.waitFor(() => expect(host.querySelector('.rb-dock')).toBeTruthy());
+		flushSync();
+	}
+
+	it('rests on the question alone above both answers, and opens to the asker and the full question', async () => {
+		api.fetchReviewBar.mockResolvedValue({ ...read(0), other_askers: ['Research'], other_asks: [{ name: 'Research', reason: 'Check the evidence links.' }] });
+		await renderDocked();
+		const card = host.querySelector<HTMLElement>('.rb-dock')!;
+		expect(card.hasAttribute('data-ask-card')).toBe(true);
+		const question = card.querySelector<HTMLButtonElement>('.rb-dock-ask')!;
+		expect(question.getAttribute('aria-expanded')).toBe('false');
+		expect(card.querySelector('.rb-dock-q')?.textContent).toBe('Is the rollout plan right?');
+		expect(card.classList.contains('open')).toBe(false);
+		expect([...card.querySelectorAll('.rb-actions button')].map((b) => b.textContent?.trim())).toEqual(['Send back', 'Approve']);
+		expect(card.querySelector('.rb-others')).toBeNull();
+		question.click(); flushSync();
+		expect(question.getAttribute('aria-expanded')).toBe('true');
+		expect(card.classList.contains('open')).toBe(true);
+		expect(card.querySelector('.rb-dock-who')?.textContent).toContain('Docs agent');
+		expect(card.querySelector('.rb-others')?.textContent).toContain('Research: Check the evidence links.');
+	});
+
+	it('steps aside under a comment sheet without leaving the page, and keeps no room for it there', async () => {
+		api.fetchReviewBar.mockResolvedValue(read(0));
+		await renderDocked({ suppressed: true });
+		expect(host.querySelector('.rb-dock')?.classList.contains('suppressed')).toBe(true);
+	});
+
+	it('shows the receipt in the card once answered', async () => {
+		api.fetchReviewBar.mockResolvedValue(read(0));
+		api.answerReview.mockResolvedValue({ verdict: 'approved', note: null, feedback_counts: counts(0) });
+		await renderDocked();
+		button('Approve')!.click();
+		await vi.waitFor(() => expect(host.querySelector('.rb-dock.receipt .rb-receipt')?.textContent).toContain('Approved'));
 	});
 });

@@ -15,7 +15,7 @@ from host_access import (
 )
 from host_access.browser_session_io import BrowserSessionIO
 from host_access.browser_session_state import (
-    BrowserRuntime, BrowserSessionCleanupError as BrowserSessionCleanupError,
+    COMMAND_TIMEOUT, BrowserRuntime, BrowserSessionCleanupError as BrowserSessionCleanupError,
     BrowserSessionError as BrowserSessionError, BrowserSessionRecord,
     BrowserSetupError as BrowserSetupError,
 )
@@ -53,9 +53,10 @@ class BrowserSessionOwner(BrowserSessionIO):
         self._user_agent: str | None = None
         self._native_lock = asyncio.Lock()
         self._owner_lock = asyncio.Lock()
+        self._grant_cleanup_lock = asyncio.Lock()
         self._sessions: dict[str, BrowserRuntime] = {}
         self._closed_leases: set[str] = set()
-        self._restart_notices: set[str] = set()
+        self._restart_notices: dict[str, str] = {}
         self._shutting_down = False
         self._active_commands = self._queued_actions = 0
 
@@ -68,7 +69,7 @@ class BrowserSessionOwner(BrowserSessionIO):
         return self._active_commands + self._queued_actions
 
     async def run(self, thread_id: str, args: Sequence[str], *,
-                  lease_id: str | None = None, timeout: float = 30.0,
+                  lease_id: str | None = None, timeout: float = COMMAND_TIMEOUT,
                   show_window: bool | None = None, session: SessionAdmission = "any",
                   pane: bool = False, navigation_url: str | None = None, notice: bool = True) -> str:
         """Run one command through the shared-browser path; `pane` marks the person's own command."""
@@ -143,6 +144,9 @@ class BrowserSessionOwner(BrowserSessionIO):
                                 isinstance(exc, BrowserSessionCleanupError) and runtime.record.terminal_state != "running"):
                 raise  # Admission rejection has no new session effects.
             if launching and await self._close_one(runtime) is None:
+                from host_access.browser_grant_cleanup import PendingClearError
+                if isinstance(exc, PendingClearError):
+                    raise BrowserSessionError("browser session unavailable") from exc
                 logger.warning("managed browser startup failed: %s: %s", type(exc).__name__, browser_orphan.startup_message(exc))
                 detail = "; saved sign-in could not be restored" if isinstance(exc, launch.CopyRestoreError) else ""
                 raise BrowserSessionError(str(exc) if isinstance(exc, browser_orphan.BrowserProfileInUse) else f"managed browser startup failed; its processes were closed{detail}") from exc
@@ -171,7 +175,8 @@ class BrowserSessionOwner(BrowserSessionIO):
                 notice = browser_session_commands.restart_notice(self._restart_notices, thread_id, notice)
                 runtime = BrowserRuntime(BrowserSessionRecord(
                     thread_id, secrets.token_urlsafe(12), lease_id, bool(show_window),
-                    profile=shared, copy_of=copy_of, profile_notice=notice, shared=bool(show_window)))
+                    profile=shared, copy_of=copy_of, site_profile=profile, profile_notice=notice,
+                    shared=bool(show_window)))
                 self._sessions[thread_id] = runtime
             elif session == "new":
                 raise BrowserSessionError("the browser is already open; take over in the pane to navigate it")
@@ -244,19 +249,26 @@ class BrowserSessionOwner(BrowserSessionIO):
         runtime = self._sessions.get(thread_id)
         return runtime.record.session if runtime is not None and runtime.record.terminal_state == "running" else None
 
-    async def close_thread(self, thread_id: str) -> str:
-        """Guard agent close, then use the shared producer teardown."""
-        from host_access.browser_session_commands import close_thread
-        return await close_thread(self, thread_id)
+    def site_profile(self, thread_id: str) -> str | None:
+        """The saved profile this thread's running browser was admitted with; read from memory, no lookup."""
+        runtime = self._sessions.get(thread_id)
+        return runtime.record.site_profile if runtime is not None and runtime.record.terminal_state == "running" else None
 
-    async def _close_runtime(self, runtime: BrowserRuntime) -> None:
+    async def close_thread(self, thread_id: str, *, agent_close: bool = False) -> str:
+        """Only agent_close ends an open person step; other callers leave it in place."""
+        from host_access.browser_session_commands import close_thread
+        return await close_thread(self, thread_id, agent_close=agent_close)
+
+    async def _close_runtime(self, runtime: BrowserRuntime, *, agent_close: bool = False,
+                             shutdown: bool = False) -> None:
         async with runtime.command_lock:
             if runtime.record.terminal_state == "closed":
                 return
             runtime.record = replace(runtime.record, terminal_state="resetting")
             try:
                 await launch.keep_copy_signins(self, runtime)
-                await browser_session_commands.end_session(runtime.record.thread_id, runtime.record.session)
+                await browser_session_commands.end_session(runtime.record.thread_id, runtime.record.session,
+                                                           agent_close=agent_close, shutdown=shutdown)
                 if runtime.attempt is not None:
                     runtime.attempt = runtime.attempt.settled()
                     if runtime.attempt.completion == "unknown":
@@ -296,7 +308,7 @@ class BrowserSessionOwner(BrowserSessionIO):
         pending = draining or any(task is not None and not task.done() for task in (settlement, close))
         runtime.record = replace(runtime.record, terminal_state="resetting" if pending else "death_unverified")
         if not pending:
-            self._restart_notices.add(runtime.record.thread_id)
+            self._restart_notices[runtime.record.thread_id] = browser_session_commands.SESSION_RESTARTED
         if not pending and runtime.report is None:
             try:
                 if runtime.report_task is None or runtime.report_task.done() and (runtime.report_task.cancelled() or runtime.report_task.exception() is not None):
@@ -358,21 +370,21 @@ class BrowserSessionOwner(BrowserSessionIO):
                 if isinstance(exc, asyncio.CancelledError):
                     raise
 
-    async def _close_one(self, runtime: BrowserRuntime) -> BaseException | None:
+    async def _close_one(self, runtime: BrowserRuntime, *, shutdown: bool = False) -> BaseException | None:
         try:
-            await self._close_runtime(runtime)
+            await self._close_runtime(runtime, shutdown=shutdown)
         except BaseException as exc:
             return exc
         return None
 
-    async def terminate_lease(self, lease_id: str) -> None:
+    async def terminate_lease(self, lease_id: str, *, shutdown: bool = False) -> None:
         """Fence a lease and close its sessions through the same producer protocol."""
         if not isinstance(lease_id, str) or not lease_id:
             raise BrowserSessionError("browser lease identity is invalid")
         async with self._owner_lock:
             self._closed_leases.add(lease_id)
             runtimes = tuple(runtime for runtime in self._sessions.values() if runtime.record.lease_id == lease_id)
-        failures = await asyncio.gather(*(self._close_one(runtime) for runtime in runtimes))
+        failures = await asyncio.gather(*(self._close_one(runtime, shutdown=shutdown) for runtime in runtimes))
         browser_session_commands.raise_cleanup_failures(failures)
 
     async def shutdown(self) -> None:
@@ -380,7 +392,7 @@ class BrowserSessionOwner(BrowserSessionIO):
         async with self._owner_lock:
             self._shutting_down = True
             runtimes = tuple(self._sessions.values())
-        failures = await asyncio.gather(*(self._close_one(runtime) for runtime in runtimes))
+        failures = await asyncio.gather(*(self._close_one(runtime, shutdown=True) for runtime in runtimes))
         browser_session_commands.raise_cleanup_failures(failures)
         if self._lifetime_lock is not None:
             from host_access.browser_owner_lock import release

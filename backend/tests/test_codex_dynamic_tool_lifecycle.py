@@ -28,6 +28,8 @@ from core.turn_core import (
 from shared_send_fixtures import _insert_session
 from subagents import codex_runtime, codex_runtime_events, codex_runtime_state
 
+pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
+
 
 _TEST_HANG_TIMEOUT_S = 30
 
@@ -1171,12 +1173,24 @@ async def test_natural_terminal_settles_missing_tool_result_before_removing_live
     monkeypatch.setattr(
         plan_liveness_terminal, "on_thread_turn_complete", lambda *_a, **_kw: None,
     )
+    # A failed Turn that took in the person's input queues one wake; capture its
+    # drive here instead of letting it start a real Codex Turn on this thread.
+    driven: list[str] = []
+
+    async def capture_drive(threads):
+        driven.extend(threads)
+
+    monkeypatch.setattr("plans.notifications.drive_threads", capture_drive)
 
     on_event = codex_runtime._make_on_event(
         live, thread_id,
         lambda _sid, payload: broadcasts.append(payload),
     )
     await _deliver_terminal(on_event, live, dict(terminal_event))
+    from subagents.codex_runtime_state import drain_detached_drives
+
+    await drain_detached_drives()  # the terminal drives its woken threads detached
+    assert driven == ([thread_id] if expected_status == "error" else [])
 
     db = get_db()
     try:

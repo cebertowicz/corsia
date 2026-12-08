@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { canvasHeader } from '$lib/stores/canvasHeader';
 import { syncCanvasHeader } from '$lib/homeCanvasHeader';
+import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
 
 type Input = Parameters<typeof syncCanvasHeader>[0];
 
@@ -23,7 +24,10 @@ function makeInput(overrides: Partial<Input> = {}): Input {
 	};
 }
 
-beforeEach(() => canvasHeader.set(null));
+beforeEach(() => {
+	canvasHeader.set(null);
+	activityPhoneItem.set(null);
+});
 
 function compact(overrides: Record<string, unknown> = {}) {
 	return {
@@ -37,7 +41,7 @@ function compact(overrides: Record<string, unknown> = {}) {
 }
 
 describe('syncCanvasHeader — compact artifact', () => {
-	it('takes over with Back to chat, the tab title, and a tab-count action', () => {
+	it('takes over with Back to chat and the tab title, which opens the open-files list', () => {
 		const onBack = vi.fn();
 		const onTabs = vi.fn();
 		syncCanvasHeader(makeInput({
@@ -48,19 +52,36 @@ describe('syncCanvasHeader — compact artifact', () => {
 		const h = get(canvasHeader);
 		expect(h?.title).toBe('Design.md');
 		expect(h?.backLabel).toBe('Chat');
-		expect(h?.actions?.[0]).toMatchObject({ id: 'artifact-tabs', label: 'Files (2)', title: 'Show open files', active: false });
+		expect(h?.actions).toBeUndefined();
+		expect(h?.titleAction).toMatchObject({ label: 'Open files, 2', title: 'Show open files', changed: false });
 		h?.onBack?.();
 		expect(onBack).toHaveBeenCalledOnce();
-		h?.actions?.[0].onClick();
+		h?.titleAction?.onClick();
 		expect(onTabs).toHaveBeenCalledOnce();
 	});
 
-	it('marks the tabs action when any tab has changed', () => {
+	it('uses the same document header in Activity, with Back returning to the list', () => {
+		const onBack = vi.fn();
+		const onTabs = vi.fn();
+		const document = compact({ onBack, onTabs });
+		syncCanvasHeader(makeInput({ activeView: 'chat', compactArtifact: document }));
+		const chat = get(canvasHeader)!;
+		activityPhoneItem.set({ backLabel: 'Your tasks', onBack, artifact: document });
+		syncCanvasHeader(makeInput({ activeView: 'activity' }));
+		const activity = get(canvasHeader)!;
+		expect(activity).toEqual({ ...chat, backLabel: 'Your tasks' });
+		activity.onBack?.();
+		activity.titleAction?.onClick();
+		expect(onBack).toHaveBeenCalledOnce();
+		expect(onTabs).toHaveBeenCalledOnce();
+	});
+
+	it('marks the title action when any tab has changed', () => {
 		syncCanvasHeader(makeInput({
 			compactArtifact: compact({ anyChanged: true }),
 			activeView: 'chat',
 		}));
-		expect(get(canvasHeader)?.actions?.[0]).toMatchObject({ active: true });
+		expect(get(canvasHeader)?.titleAction).toMatchObject({ changed: true });
 	});
 
 	it('yields to true modal takeovers', () => {
@@ -89,11 +110,24 @@ describe('syncCanvasHeader — no doc', () => {
 		expect(get(canvasHeader)).toBeNull();
 	});
 
-	it('uses a non-navigating scope header for Activity instead of a conductor label', () => {
+	it('names Activity in a non-navigating header, whatever the scope', () => {
 		syncCanvasHeader(makeInput({ activeView: 'activity', uiScopeName: 'CORSIA' }));
 		const h = get(canvasHeader);
-		expect(h?.title).toBe('CORSIA');
+		expect(h?.title).toBe('Activity');
 		expect(h?.onBack).toBeUndefined();
+		expect(h?.actions).toBeUndefined();
+	});
+
+	it('gives a phone Activity item its way back to the list, and no Next', () => {
+		const onBack = vi.fn();
+		activityPhoneItem.set({ backLabel: 'Notifications', onBack });
+		syncCanvasHeader(makeInput({ activeView: 'activity' }));
+		const h = get(canvasHeader);
+		expect(h?.backLabel).toBe('Notifications');
+		expect(h?.links).toBe(true);
+		h?.onBack?.();
+		expect(onBack).toHaveBeenCalledOnce();
+		expect(h?.actions).toBeUndefined();
 	});
 
 	it('returns Documents header in documents view', () => {

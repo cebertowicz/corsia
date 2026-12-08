@@ -1,8 +1,8 @@
 import fs from 'node:fs';
-import { replyField, showAllThreads } from '../support/commentDrawer';
+import { inResolved, openResolved, replyField, resolvedList, showAllThreads, expectCommentsShown, openComments as openCommentsPill } from '../support/commentDrawer';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import { saveEvidenceScreenshot } from '../support/corsia';
+import { saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
 import { expectContrast, GRAPHIC, TEXT } from '../support/contrast';
 import { openSuggestionDocument, setEvidenceViewport } from '../support/docSuggestions';
 
@@ -17,8 +17,8 @@ async function openSuggestionFlow(page: Page, request: APIRequestContext) {
 	const [loose, fine, stale] = seeded.ids;
 	await expect(seeded.editor).toContainText('The first line is loose.');
 	const openComments = async () => {
-		await page.getByRole('button', { name: /^3 open threads\b/ }).click();
-		await expect(seeded.drawer).toBeVisible();
+		await openCommentsPill(page, /^3 comments\b/);
+		await expectCommentsShown(seeded.drawer);
 		await showAllThreads(seeded.drawer);
 	};
 	return { ...seeded, fine, loose, openComments, stale, text };
@@ -28,10 +28,10 @@ test('@flow:document-suggestions an agent\'s suggestions are refused when stale,
 	test.setTimeout(90_000);
 	await setEvidenceViewport(page, testInfo);
 	const { artifactId, accept, docPath, drawer, editor, fine, loose, openComments, params, reject, reviewerId, reviewerTitle, row, stale, storedText, text } = await openSuggestionFlow(page, request);
-	const refusedNote = 'The text this suggestion replaces has changed.';
+	const refusedNote = "The text doesn't match this suggestion.";
 	await openComments();
 	for (const id of [loose, fine, stale]) await expect(accept(id)).toBeEnabled();
-	await expect(drawer.getByRole('button', { name: `Accept all from ${reviewerTitle}`, exact: true })).toBeEnabled();
+	await expect(drawer.getByRole('button', { name: 'Accept suggestions', exact: true })).toBeEnabled();
 
 	// The file changes on disk underneath the open canvas, the way another program edits it. The open
 	// document is live, so it neither refuses an HTTP save nor raises a banner: it takes the outside text
@@ -51,12 +51,12 @@ test('@flow:document-suggestions an agent\'s suggestions are refused when stale,
 	await expect(row(stale)).toContainText(refusedNote);
 	await expect(accept(stale)).toBeDisabled();
 	await expect(reject(stale)).toBeEnabled();
-	await expect(row(stale).getByRole('button', { name: 'Show comment: text unavailable', exact: true })).toBeVisible();
+	await expect(row(stale).getByRole('button', { name: 'Go to text: will change', exact: true })).toBeVisible();
 	await expect(page.locator('.cm-suggestion-del').filter({ hasText: 'will change' })).toHaveCount(0);
 	// The refused accept reaches the live document, which takes the file's text in: the screen now shows
-	// it, and the refused card stays orphaned against it.
+	// it, and the refused card stays at its changed text with Accept disabled.
 	await expect(editor).toContainText('The third line has moved on.');
-	await expect(page.locator('.comment-status:has(.unplaced-dot)')).toBeVisible();
+	await expect(row(stale)).toContainText(refusedNote);
 	await expect(page.getByText('Updated elsewhere since you opened it.')).toHaveCount(0);
 	// The refused card's message is readable in both themes.
 	await row(stale).getByRole('alert').scrollIntoViewIfNeeded();
@@ -82,25 +82,36 @@ test('@flow:document-suggestions an agent\'s suggestions are refused when stale,
 	}).toEqual([expect.objectContaining({ body: 'Why tighter?' })]);
 
 	await accept(loose).click();
-	const accepted = row(loose).getByRole('region', { name: /^accepted suggestion by / });
-	await expect(accepted).toBeVisible();
-	await expect(editor).toContainText('The first line is tight.');
-	await expect(accepted.locator('.ct-check')).toHaveCount(1);
-	// The decided card keeps the discussion.
-	await accepted.getByRole('button', { name: /Accepted by/ }).click();
-	await expect(accepted).toContainText('Why tighter?');
+	// A decided suggestion with replies stays open until its conversation is resolved.
+	const conversation = row(loose).getByRole('region', { name: 'Suggestion accepted' });
+	await expect(conversation).toContainText('Why tighter?');
+	await expect(conversation.getByPlaceholder('Reply…')).toBeVisible();
+	await conversation.getByRole('button', { name: 'Resolve', exact: true }).click();
+	// Decided cards leave the open list for the Resolved list.
+	const decided = (id: string) => resolvedList(page).locator(`[data-comment-id="${id}"]`);
+	const accepted = decided(loose).getByRole('region', { name: /^accepted suggestion by / });
+	await inResolved(drawer, async () => {
+		await expect(accepted).toBeVisible();
+		await expect(editor).toContainText('The first line is tight.');
+		await expect(accepted.locator('.ct-check')).toHaveCount(1);
+		// The decided card keeps the discussion.
+		await accepted.getByRole('button', { name: /Accepted by/ }).click();
+		await expect(accepted).toContainText('Why tighter?');
+	});
 
 	await reject(fine).click();
-	const rejected = row(fine).getByRole('region', { name: /^rejected suggestion by / });
-	await expect(rejected.getByRole('button', { name: /Rejected by/ })).toBeVisible();
-	await expect(rejected.locator('.ct-cross')).toHaveCount(1);
-	await expect(rejected.locator('.ct-check')).toHaveCount(0);
-	await expect(editor).toContainText('The second line is fine.');
-	// The decided cards' text and the rejected card's cross are readable in both themes.
-	await rejected.locator('.ct-cross').scrollIntoViewIfNeeded();
-	await expectContrast(page, testInfo, 'document-suggestions-decided', {
-		rejectedText: { target: rejected.locator('.ct-res-text'), min: TEXT }, cross: { target: rejected.locator('.ct-cross'), min: GRAPHIC },
-		acceptedText: { target: accepted.locator('.ct-res-text'), min: TEXT },
+	const rejected = decided(fine).getByRole('region', { name: /^rejected suggestion by / });
+	await inResolved(drawer, async () => {
+		await expect(rejected.getByRole('button', { name: /Rejected by/ })).toBeVisible();
+		await expect(rejected.locator('.ct-cross')).toHaveCount(1);
+		await expect(rejected.locator('.ct-check')).toHaveCount(0);
+		await expect(editor).toContainText('The second line is fine.');
+		// The decided cards' text and the rejected card's cross are readable in both themes.
+		await rejected.locator('.ct-cross').scrollIntoViewIfNeeded();
+		await expectContrast(page, testInfo, 'document-suggestions-decided', {
+			rejectedText: { target: rejected.locator('.ct-res-text'), min: TEXT }, cross: { target: rejected.locator('.ct-cross'), min: GRAPHIC },
+			acceptedText: { target: accepted.locator('.ct-res-text'), min: TEXT },
+		});
 	});
 
 	// A resolved comment's row shares the decided row's text style.
@@ -109,9 +120,13 @@ test('@flow:document-suggestions an agent\'s suggestions are refused when stale,
 	});
 	expect(noted.ok(), await noted.text()).toBeTruthy();
 	const note = (await noted.json()).comment.id as string;
+	// A new comment stays in the open list until the reader has seen it, resolved or not; the reader has seen this one.
+	const seen = await request.post(`/api/artifacts/${artifactId}/comments/${note}/viewed`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` }, data: { seen_reply_id: note } });
+	expect(seen.ok(), await seen.text()).toBeTruthy();
 	const resolvedNote = await request.patch(`/api/comments/${note}`, { params, data: { resolved: true } });
 	expect(resolvedNote.ok(), await resolvedNote.text()).toBeTruthy();
-	const resolvedText = row(note).locator('.ct-res-text');
+	await openResolved(drawer);
+	const resolvedText = decided(note).locator('.ct-res-text');
 	await expect(resolvedText).toHaveText('Resolved · 1 message');
 	await resolvedText.scrollIntoViewIfNeeded();
 	await expectContrast(page, testInfo, 'document-suggestions-resolved', { resolvedText: { target: resolvedText, min: TEXT } });
@@ -189,7 +204,7 @@ test('@flow:document-suggestions @surface:doc-line-start commented lines start w
 test('@flow:document-suggestions keyboard reaches Accept then Reject with a visible focus ring, and Enter decides', async ({ page, request }, testInfo) => {
 	test.setTimeout(90_000);
 	await setEvidenceViewport(page, testInfo);
-	const { accept, openComments, reject, row, loose } = await openSuggestionFlow(page, request);
+	const { accept, drawer, openComments, reject, row, loose } = await openSuggestionFlow(page, request);
 	await openComments();
 	// Tab in from whatever control precedes Accept, so focus arrives the way a keyboard user's does.
 	const tabIntoAccept = async () => {
@@ -227,7 +242,7 @@ test('@flow:document-suggestions keyboard reaches Accept then Reject with a visi
 	await page.keyboard.press('Shift+Tab');
 	await expect(accept(loose)).toBeFocused();
 	await page.keyboard.press('Enter');
-	await expect(row(loose).getByRole('region', { name: /^accepted suggestion by / })).toBeVisible();
+	await inResolved(drawer, () => expect(resolvedList(page).locator(`[data-comment-id="${loose}"]`).getByRole('region', { name: /^accepted suggestion by / })).toBeVisible());
 });
 
 test('@flow:document-suggestions accept-all stays singular while its real request is busy', async ({ page, request }, testInfo) => {
@@ -235,7 +250,7 @@ test('@flow:document-suggestions accept-all stays singular while its real reques
 	await setEvidenceViewport(page, testInfo);
 	const { accept, drawer, loose, openComments, reviewerTitle, row } = await openSuggestionFlow(page, request);
 	await openComments();
-	const acceptAll = drawer.getByRole('button', { name: new RegExp(`^(Accept all from ${reviewerTitle}|Accepting…)$`) });
+	const acceptAll = drawer.getByRole('button', { name: /^(Accept suggestions|Accepting…)$/ });
 	const delayed = await delayDecision(page, loose);
 	await acceptAll.click();
 	await delayed.arrived;
@@ -244,14 +259,14 @@ test('@flow:document-suggestions accept-all stays singular while its real reques
 	await expect(drawer.locator('.suggestion-status button')).toBeDisabled();
 	await expectContrast(page, testInfo, 'document-suggestions-accept-all-busy', { accepting: { target: acceptAll, min: TEXT } });
 	delayed.release();
-	await expect(row(loose).getByRole('region', { name: /^accepted suggestion by / })).toBeVisible();
+	await inResolved(drawer, () => expect(resolvedList(page).locator(`[data-comment-id="${loose}"]`).getByRole('region', { name: /^accepted suggestion by / })).toBeVisible());
 	await expect(accept(loose)).toHaveCount(0);
 });
 
 test('@flow:document-suggestions suppresses duplicate card decisions and scopes pending labels', async ({ page, request }, testInfo) => {
 	test.setTimeout(90_000);
 	await setEvidenceViewport(page, testInfo);
-	const { accept, fine, loose, openComments, reject, row } = await openSuggestionFlow(page, request);
+	const { accept, drawer, fine, loose, openComments, reject, row } = await openSuggestionFlow(page, request);
 	await openComments();
 	let looseDecisionRequests = 0;
 	let fineDecisionRequests = 0;
@@ -260,7 +275,7 @@ test('@flow:document-suggestions suppresses duplicate card decisions and scopes 
 		if (outgoing.url().includes(`/api/comments/${fine}/decision`)) fineDecisionRequests += 1;
 	});
 	const delayedAccept = await delayDecision(page, loose);
-	const accepting = row(loose).getByRole('button', { name: /^(Accept|Accepting…)$/ });
+	const accepting = row(loose).getByRole('button', { name: /^(Accept|Accepting)(:|$)/ });
 	await accept(loose).dblclick();
 	await delayedAccept.arrived;
 	await expect(accepting).toHaveText('Accepting…');
@@ -270,10 +285,24 @@ test('@flow:document-suggestions suppresses duplicate card decisions and scopes 
 	expect(looseDecisionRequests).toBe(1);
 	await expectContrast(page, testInfo, 'document-suggestions-accept-pending', { accepting: { target: accepting, min: TEXT } });
 	delayedAccept.release();
-	await expect(row(loose).getByRole('region', { name: /^accepted suggestion by / })).toBeVisible();
+	await inResolved(drawer, () => expect(resolvedList(page).locator(`[data-comment-id="${loose}"]`).getByRole('region', { name: /^accepted suggestion by / })).toBeVisible());
 	expect(looseDecisionRequests).toBe(1);
 	const delayedReject = await delayDecision(page, fine);
-	const rejecting = row(fine).getByRole('button', { name: /^(Reject|Rejecting…)$/ });
+	const rejecting = row(fine).getByRole('button', { name: /^(Reject|Rejecting)(:|$)/ });
+	// Closing Resolved resizes the sheet; wait for the card and its hit target to settle.
+	await expect.poll(() => row(fine).evaluate(async (card) => {
+		const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+		await frame();
+		const first = card.getBoundingClientRect();
+		await frame();
+		const second = card.getBoundingClientRect();
+		return first.x === second.x && first.y === second.y && first.width === second.width && first.height === second.height;
+	})).toBe(true);
+	await expect.poll(() => rejecting.evaluate((button) => {
+		const rect = button.getBoundingClientRect();
+		const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+		return hit === button || button.contains(hit);
+	})).toBe(true);
 	await reject(fine).dblclick();
 	await delayedReject.arrived;
 	await expect(rejecting).toHaveText('Rejecting…');
@@ -282,7 +311,7 @@ test('@flow:document-suggestions suppresses duplicate card decisions and scopes 
 	expect(fineDecisionRequests).toBe(1);
 	await expectContrast(page, testInfo, 'document-suggestions-reject-pending', { rejecting: { target: rejecting, min: TEXT } });
 	delayedReject.release();
-	await expect(row(fine).getByRole('region', { name: /^rejected suggestion by / })).toBeVisible();
+	await inResolved(drawer, () => expect(resolvedList(page).locator(`[data-comment-id="${fine}"]`).getByRole('region', { name: /^rejected suggestion by / })).toBeVisible());
 	expect(fineDecisionRequests).toBe(1);
 });
 
@@ -298,23 +327,58 @@ test('@flow:document-suggestions recovers from inline decision and accept-all fa
 	await expect(first.row(first.loose).getByRole('region', { name: /^accepted suggestion by / })).toHaveCount(0);
 	await expectContrast(page, testInfo, 'document-suggestions-accept-failure', { failure: { target: first.row(first.loose).getByRole('alert'), min: TEXT } });
 	await first.accept(first.loose).click();
-	await expect(first.row(first.loose).getByRole('region', { name: /^accepted suggestion by / })).toBeVisible();
+	await inResolved(first.drawer, () => expect(resolvedList(page).locator(`[data-comment-id="${first.loose}"]`).getByRole('region', { name: /^accepted suggestion by / })).toBeVisible());
 	await expect(first.row(first.loose).getByRole('alert')).toHaveCount(0);
 	await failOneDecision(page, first.fine, 'reject');
 	await first.reject(first.fine).click();
 	await expect(first.row(first.fine).getByRole('alert')).toHaveText('Synthetic reject failure');
 	await expect(first.reject(first.fine)).toBeEnabled();
 	await first.reject(first.fine).click();
-	await expect(first.row(first.fine).getByRole('region', { name: /^rejected suggestion by / })).toBeVisible();
+	await inResolved(first.drawer, () => expect(resolvedList(page).locator(`[data-comment-id="${first.fine}"]`).getByRole('region', { name: /^rejected suggestion by / })).toBeVisible());
 	const second = await openSuggestionFlow(page, request);
 	await second.openComments();
-	const acceptAll = second.drawer.getByRole('button', { name: `Accept all from ${second.reviewerTitle}`, exact: true });
+	const acceptAll = second.drawer.getByRole('button', { name: 'Accept suggestions', exact: true });
 	await failOneDecision(page, second.loose, 'accept');
 	await acceptAll.click();
 	await expect(second.drawer.getByRole('alert')).toHaveText('Synthetic accept failure');
-	await expect(acceptAll).toHaveText(`Accept all from ${second.reviewerTitle}`);
+	await expect(acceptAll).toHaveText('Accept suggestions');
 	await expect(second.drawer.getByText(/skipped$/)).toHaveCount(0);
 	await expectContrast(page, testInfo, 'document-suggestions-accept-all-failure', { failure: { target: second.drawer.getByRole('alert'), min: TEXT } });
 	await acceptAll.click();
-	await expect(second.row(second.loose).getByRole('region', { name: /^accepted suggestion by / })).toBeVisible();
+	await inResolved(second.drawer, () => expect(resolvedList(page).locator(`[data-comment-id="${second.loose}"]`).getByRole('region', { name: /^accepted suggestion by / })).toBeVisible());
+});
+
+test('@flow:document-suggestions a document opens after the text a decided suggestion was on is cut', async ({ page, request }, testInfo) => {
+	await setEvidenceViewport(page, testInfo);
+	const pageErrors: string[] = [];
+	page.on('pageerror', (error) => pageErrors.push(error.message));
+	const text = '# Decided\n\nThe first line stays.\n\nThe last line will go.\n';
+	const shorter = '# Decided\n\nThe first line stays.\n';
+	const params = { token: TEST_TOKEN };
+	// The suggestion on the last line is rejected, then the owner cuts that line, so the offsets its decision
+	// kept now reach past the end of the file. The open suggestion on the first line still has its place.
+	const { drawer, editor, ids: [open, decided], row } = await openSuggestionDocument(page, request, text, [
+		{ quote: 'stays', replacement: 'remains', body: 'Say remains.' },
+		{ quote: 'will go', replacement: 'goes', body: 'Shorter.' },
+	], {
+		beforeOpen: async ({ docPath, ids, ownerId }) => {
+			const rejected = await request.post(`/api/comments/${ids[1]}/decision`, { params, data: { decision: 'reject' } });
+			expect(rejected.ok(), await rejected.text()).toBeTruthy();
+			const cut = await request.put('/api/files/content', { params, data: { path: docPath, text: shorter, thread_id: ownerId } });
+			expect(cut.ok(), await cut.text()).toBeTruthy();
+		},
+	});
+	await expect(editor).toContainText('The first line stays.');
+	await expect(editor).not.toContainText('The last line');
+	await expect(page.getByText(/^Couldn't open /)).toHaveCount(0);
+	await expect(page.locator('.cm-suggestion-del').filter({ hasText: 'stays' })).toHaveCount(1);
+	// The decided suggestion is closed, so it is neither counted open nor reported as a comment without a place.
+	const pill = page.getByRole('button', { name: /^1 comment\b/ });
+	await expect(pill).not.toHaveAccessibleName(/couldn't be placed/);
+	await pill.click();
+	await expectCommentsShown(drawer);
+	await showAllThreads(drawer);
+	await expect(row(open)).toBeVisible();
+	await inResolved(drawer, () => expect(resolvedList(page).locator(`[data-comment-id="${decided}"]`).getByRole('region', { name: /^rejected suggestion by / })).toBeVisible());
+	expect(pageErrors).toEqual([]);
 });

@@ -17,11 +17,11 @@ afterEach(async () => {
 	host.remove();
 });
 
-function show(lease: HostAccessLease, stale = false) {
+function show(lease: HostAccessLease) {
 	component = mount(HostAccessPendingRequestDrawer, { target: host, props: {
-		lease, stale, deciding: false, rejectDisabled: stale,
-		approveDisabled: stale || !approvalReady(lease),
-		onApprove: vi.fn(), onReject: vi.fn(), onRetry: vi.fn(),
+		lease, deciding: false, rejectDisabled: false,
+		approveDisabled: !approvalReady(lease),
+		onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
 	} });
 	flushSync();
 }
@@ -56,14 +56,14 @@ it('says what host access is before the request details', () => {
 	expect(explainer.nextElementSibling).toBe(host.querySelector('.purpose'));
 });
 
-it('keeps a long requesting-thread title available through the drawer heading', () => {
+it('shows a long requesting-thread title in full at the top of the body', () => {
 	const lease = externalLease();
 	lease.root_thread_title = 'External-agent lease mobile-chromium-desktop-1791378425112';
 	show(lease);
 
-	const heading = host.querySelector('.decision-head h2')!;
+	const heading = host.querySelector('.decision-body > .lease-heading .lease-owner')!;
 	expect(heading.textContent).toBe(lease.root_thread_title);
-	expect(heading.getAttribute('title')).toBe(lease.root_thread_title);
+	expect(host.querySelector('.decision-head')).toBeNull();
 });
 
 it('escapes launch text instead of rendering HTML', () => {
@@ -108,12 +108,15 @@ it('blocks an incomplete launch and shows plain missing-command copy outside cod
 	external.command = '';
 	expect(approvalReady(lease)).toBe(false);
 	show(lease);
-	expect(button('Approve')).toBeUndefined();
+	// Approve stays in its place, disabled; Reject keeps its place beside it.
+	expect(button('Approve')?.disabled).toBe(true);
 	expect(button('Reject')?.disabled).toBe(false);
 	const missing = host.querySelector('.launch-missing')!;
 	expect(missing.textContent).toBe('Command missing');
 	expect(missing.closest('code')).toBeNull();
-	expect(host.querySelector('.approval-blocked')).not.toBeNull();
+	expect(host.querySelector('.blocked-line')?.textContent)
+		.toBe('This request is missing details CORSIA needs to check it, so you can’t approve it. Reject it and the agent can ask again.');
+	expect(button('Retry')).toBeUndefined();
 });
 
 it('names a missing working folder and prevents approval', () => {
@@ -124,7 +127,7 @@ it('names a missing working folder and prevents approval', () => {
 	expect(approvalReady(lease)).toBe(false);
 	show(lease);
 	expect(host.querySelector('.launch-missing')?.textContent).toBe('Working folder missing');
-	expect(button('Approve')).toBeUndefined();
+	expect(button('Approve')?.disabled).toBe(true);
 });
 
 it('rejects malformed directory, duplicate launch, extra repo field and excessive duration', () => {
@@ -146,10 +149,17 @@ it('rejects malformed directory, duplicate launch, extra repo field and excessiv
 	expect(duration(1_801)).toBe('Invalid duration');
 });
 
-it('preserves stale decision guards for an otherwise complete external request', () => {
-	show(externalLease(), true);
-	expect(button('Approve')?.disabled).toBe(true);
-	expect(button('Reject')?.disabled).toBe(true);
-	expect(host.querySelector('.approval-blocked')!.textContent)
-		.toContain('Refresh authoritative state before deciding.');
+it('names the agent, with no state line, and the asked duration in the body', () => {
+	show(externalLease());
+	expect(host.querySelector('.lease-heading .lease-owner')).not.toBeNull();
+	expect(host.textContent).not.toContain('Needs approval');
+	const durationSection = host.querySelector('.risk-grid section')!;
+	expect(durationSection.querySelector('.label')!.textContent).toBe('Duration');
+	expect(durationSection.querySelector('p')!.textContent).toBe(duration(externalLease().requested_duration_seconds));
+	expect(host.querySelector('.decision-body .blocked-line')).toBeNull();
+	// Command and Working folder are section labels; only the exceptions heading is amber.
+	const labels = [...host.querySelectorAll('.policy-exceptions .launch-label')];
+	expect(labels.map((label) => label.textContent)).toEqual(['Command', 'Working folder']);
+	expect(labels.every((label) => label.classList.contains('label'))).toBe(true);
+	expect(host.querySelectorAll('.policy-exceptions .exceptions-label')).toHaveLength(1);
 });

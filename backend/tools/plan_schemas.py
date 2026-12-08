@@ -69,7 +69,7 @@ def _operation_schema(
     required_fields: dict[str, set[str]],
     field_schemas: dict[str, dict[str, Any]],
     *,
-    patch_operation: str,
+    patch_operation: str | None,
     operation_preamble: str,
 ) -> dict[str, Any]:
     """Publish exact per-operation constraints without repeating field schemas."""
@@ -155,7 +155,12 @@ def update_schema(operations: Iterable[str]) -> dict[str, Any]:
         public.OPERATION_FIELDS,
         required_fields,
         MUTATION_FIELD_SCHEMAS,
-        patch_operation="edit",
+        # No minimum: `edit` now has two bodies, and the smaller one
+        # (`{"node_ids": [...], "later": true}`) is two keys. A change that names
+        # nothing is refused at runtime, where the body is known: one node by
+        # `plans.boundary_fields.edit_fields`, many by
+        # `plans.bulk_fields.validate_bulk`. A key count cannot tell the two apart.
+        patch_operation=None,
         operation_preamble=_UPDATE_OPERATION_PREAMBLE,
     )
 
@@ -182,7 +187,7 @@ READ_PARAMS = {
         "description": (
             "'status' (default): overview plus capped Current/Recent rows. "
             "'full': all nodes WITHOUT bodies, paged via continue_read; "
-            "branches with no open work left are folded into per-level "
+            "branches with no open work left are collapsed into per-level "
             "counts."
         ),
     },
@@ -193,8 +198,8 @@ READ_PARAMS = {
         ),
     },
     "section": {
-        "type": "string", "enum": ["current", "recent"],
-        "description": "The status section a cursor continues.",
+        "type": "string", "enum": ["current", "recent", "later"],
+        "description": "The status section a cursor continues; 'later' is the Later pile.",
     },
     "cursor": {
         "type": "string",
@@ -212,8 +217,8 @@ READ_PARAMS = {
     "include_folded": {
         "type": "boolean",
         "description": (
-            "With mode='full' only: true also lists folded nodes (finished, "
-            "nothing open beneath them), each marked folded. A folded "
+            "With mode='full' only: true also lists collapsed nodes (finished, "
+            "nothing open beneath them), each marked `folded`. A collapsed "
             "top-level branch leaves progress; node_id reads one without this."
         ),
     },

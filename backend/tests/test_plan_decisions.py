@@ -151,12 +151,11 @@ def test_decision_review_task_references_its_source_intent(db):
 
     assert service.get_node(decision["node_id"], db=db).intent_node_id == source.id
     assert detail["intent"] is None
-    assert detail["intent_words"] == []
     assert detail["canonical_intent"]["node_id"] == source.id
     assert public.intent_of(decision["node_id"], db=db) == {
         "node_id": source.id, "title": source.title,
         "requirements_revision": 1, "intent": None,
-        "acceptance_criteria": "Implement decisions DOD", "intent_words": [],
+        "acceptance_criteria": "Implement decisions DOD",
     }
 
 
@@ -486,7 +485,8 @@ def test_a_delegated_child_cannot_self_review_its_own_decision(db):
     plan, source = _delegated(db)
     decision = _draft(db, plan, source)
 
-    with pytest.raises(PermissionError):
+    # Refused, and told the review is its parent's (#3401).
+    with pytest.raises(service.PlanError, match="delegated this work to you"):
         decisions.parent_review(
             decision["id"], expected_revision=decision["revision"],
             mutation_id=_mid(), actor=_thread_actor("worker"), provenance="p", db=db,
@@ -570,7 +570,7 @@ def test_a_non_root_owner_thread_still_needs_its_spawning_parent(db):
     db.commit()
     decision = _draft(db, plan, source, actor=_thread_actor("worker"))
 
-    with pytest.raises(PermissionError):
+    with pytest.raises(service.PlanError, match="delegated this work to you"):
         decisions.parent_review(
             decision["id"], expected_revision=decision["revision"],
             mutation_id=_mid(), actor=_thread_actor("worker"), provenance="p", db=db,

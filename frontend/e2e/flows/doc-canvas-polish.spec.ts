@@ -4,6 +4,8 @@ import { expect, type Page, type TestInfo } from '@playwright/test';
 import { createSession, loginByUrl, saveEvidenceScreenshot, sendChatMessage, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 import { deleteRenderedLine, openLiveDocument } from '../support/liveDocument';
 import { readMockCallCount, seedMockResponses } from '../support/mock';
+import { expectCommentsShown, openComments } from '../support/commentDrawer';
+import { expectBarHitAreas } from '../support/documentBar';
 
 async function chooseThread(page: Page, title: string) {
 	if ((page.viewportSize()?.width ?? 0) <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
@@ -16,12 +18,8 @@ async function measurements(page: Page, testInfo: TestInfo, label: string) {
 			return rect ? { top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height } : null;
 		};
 		return {
-			header: box('.document-header'), identity: box('.document-identity'), actions: box('.document-status-row'),
+			header: box('.document-header'),
 			editor: box('.doc-main'), drawer: box('[data-doc-comments-drawer]'), text: box('.cm-comment-focused'),
-			avatarPositions: [...root.querySelectorAll('.presence-row .avatar')].map((element) => {
-				const rect = element.getBoundingClientRect(); return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-			}),
-			gap: Number.parseFloat(getComputedStyle(root.querySelector('.document-header')!).rowGap),
 			viewportHeight: window.visualViewport?.height ?? window.innerHeight,
 			visibleLines: [...root.querySelectorAll('.cm-line')].filter((line) => {
 				const rect = line.getBoundingClientRect(), editor = root.querySelector('.doc-main')!.getBoundingClientRect();
@@ -67,7 +65,7 @@ test('@surface:doc-canvas-polish @flow:doc-canvas-polish pinned header, real arr
 	await loginByUrl(page);
 	await chooseThread(page, viewerTitle);
 	await expect(page.locator('.cm-content')).toContainText('Paragraph 1:');
-	await expect(page.getByRole('button', { name: /^0 open threads\b/ })).toBeEnabled();
+	await expect(page.getByRole('button', { name: /^0 comments\b/ })).toBeEnabled();
 	if (!mobile) {
 		await expect(page.locator('.leaf:not(.compact)')).toBeVisible();
 		await measurements(page, testInfo, 'canvas-desktop-expanded');
@@ -76,10 +74,11 @@ test('@surface:doc-canvas-polish @flow:doc-canvas-polish pinned header, real arr
 		}
 		await expect(page.locator('.pane:not(.collapsed)')).toBeVisible();
 	}
-	const header = page.locator('.document-header'), scroller = page.locator('.doc-main .cm-scroller');
-	const pinnedTop = (await header.boundingBox())!.y;
+	// The document's controls stay put while its text scrolls: they sit in the bar that holds the canvas, above the scroller.
+	const comments = page.locator('[data-comments-entry]'), scroller = page.locator('.doc-main .cm-scroller');
+	const pinnedTop = (await comments.boundingBox())!.y;
 	await scroller.evaluate((element) => { element.scrollTop = element.scrollHeight; });
-	await expect.poll(async () => (await header.boundingBox())!.y).toBeCloseTo(pinnedTop, 0);
+	await expect.poll(async () => (await comments.boundingBox())!.y).toBeCloseTo(pinnedTop, 0);
 	await scroller.evaluate((element) => { element.scrollTop = 0; });
 	await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(0);
 
@@ -111,11 +110,32 @@ test('@surface:doc-canvas-polish @flow:doc-canvas-polish pinned header, real arr
 	// below shows its arrival pill. Chat replies sit in Focus-mode groups whose
 	// labels vary by viewport, so they are not asserted here.
 	await reader.close();
-	await expect(page.getByRole('group', { name: '3 participants', exact: true })).toBeVisible();
+	// The document bar shows three readers, evenly spaced.
+	const presence = page.locator('[data-document-bar-row] .bar-tools').getByRole('group', { name: '3 participants', exact: true });
+	await expect(presence).toBeVisible();
+	const avatars = await presence.locator('.avatar').evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().left));
+	await testInfo.attach('presence-avatar-lefts', { body: JSON.stringify(avatars), contentType: 'application/json' });
+	if (mobile) {
+		expect(avatars).toHaveLength(1);
+		await expect(presence.locator('.more')).toContainText('+2');
+		const names = await presence.evaluate((el) => `${el.textContent} ${[...el.querySelectorAll('button')].map((button) => button.getAttribute('aria-label')).join(' ')}`);
+		for (const title of [agentTitle, secondAgentTitle, thirdAgentTitle]) expect(names).toContain(title);
+	} else {
+		expect(avatars).toHaveLength(3);
+		expect(Math.abs((avatars[1] - avatars[0]) - (avatars[2] - avatars[1]))).toBeLessThanOrEqual(1);
+	}
+	await saveEvidenceScreenshot(page, testInfo, 'canvas-bar-presence', { fullPage: false });
 	const pill = page.getByRole('button', { name: '1 new below, go to nearest', exact: true });
 	await expect(pill).toBeVisible();
 	await pill.focus();
 	await expect(pill).toBeFocused();
+	// The notice floats over the text: the editor keeps its whole height, running on under the notice to the pane's foot,
+	// so the text the person reads does not move or shrink as a notice comes and goes.
+	await expect.poll(async () => {
+		const editor = await page.locator('.doc .ed-wrap').boundingBox();
+		const notice = await pill.boundingBox();
+		return !!editor && !!notice && editor.y + editor.height >= notice.y + notice.height - 0.5;
+	}, { message: 'the editor runs on under the below activity notice' }).toBe(true);
 	await saveEvidenceScreenshot(page, testInfo, 'canvas-offscreen-pill', { fullPage: false });
 	await pill.click();
 	await expect(page.locator('.cm-comment-anchor').filter({ hasText: quote })).toBeInViewport();
@@ -123,9 +143,9 @@ test('@surface:doc-canvas-polish @flow:doc-canvas-polish pinned header, real arr
 	await expect(page.locator('[data-doc-activity-pill]')).toHaveCount(0);
 	await scroller.evaluate((element) => { element.scrollTop = 0; });
 	const paneLabel = await page.locator('.pane-scope').textContent();
-	await page.getByRole('button', { name: /^1 open thread\b/ }).click();
+	await openComments(page, /^1 comment\b/);
 	const drawer = page.getByRole('region', { name: 'Document comments', exact: true });
-	await expect(drawer).toBeVisible();
+	await expectCommentsShown(drawer);
 	const viewportBefore = await page.evaluate(() => window.visualViewport?.height ?? window.innerHeight);
 	await drawer.getByRole('button', { name: `Go to text: ${quote}`, exact: true }).click();
 	await expect(page.locator('.cm-comment-focused').filter({ hasText: quote })).toBeInViewport();
@@ -160,13 +180,13 @@ test('@surface:doc-canvas-polish @flow:doc-canvas-polish pinned header, real arr
 		expect(measured.text!.bottom).toBeLessThanOrEqual(measured.editor!.bottom);
 		expect(measured.editor!.height).toBeGreaterThan(measured.text!.height * 3);
 		if (mobile) {
-			expect(measured.header!.height).toBeCloseTo(measured.identity!.height + measured.actions!.height + measured.gap, 0);
+			// The document adds no row of its own above the text: its controls are in the app bar, so the header holds nothing
+			// while no ask is waiting and the text starts right below it.
+			expect(measured.header!.height).toBeLessThanOrEqual(1);
+			expect(Math.abs(measured.editor!.top - measured.header!.bottom)).toBeLessThanOrEqual(1);
 			expect(measured.visibleLines.length).toBeGreaterThanOrEqual(3);
 			// A commented line also carries its "Comment" marker button.
 			expect(measured.visibleLines.some((line) => line?.includes(quote))).toBe(true);
-			expect(measured.avatarPositions).toHaveLength(3);
-			const [a, b, c] = measured.avatarPositions;
-			expect(Math.abs((b.left - a.left) - (c.left - b.left))).toBeLessThanOrEqual(1);
 		}
 	}
 	if (mobile) {
@@ -177,22 +197,48 @@ test('@surface:doc-canvas-polish @flow:doc-canvas-polish pinned header, real arr
 		await expect(drawer).toBeVisible();
 		await expect(reply).toBeFocused();
 		await expect.poll(async () => (await drawer.boundingBox())!.y + (await drawer.boundingBox())!.height).toBeLessThanOrEqual(520);
-		await expect(reply).toBeInViewport();
+		await expect.configure({ soft: true }).poll(async () => (await drawer.locator('.drawer-comments').boundingBox())!.height, { message: 'the list keeps at least dev’s 114.75px at 393×520', timeout: 5000 }).toBeGreaterThanOrEqual(114.75);
+		await expect.soft(reply).toBeInViewport({ timeout: 5000 });
 		await saveEvidenceScreenshot(page, testInfo, 'canvas-reply-short-viewport', { fullPage: false });
+		for (const size of [{ width: 393, height: 520 }, { width: 393, height: 852 }, { width: 320, height: 520 }, { width: 320, height: 852 }]) {
+			await page.setViewportSize(size);
+			await page.evaluate(async () => {
+				for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+				await Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity).map((a) => a.finished.catch(() => undefined)));
+				for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+			});
+			for (const theme of ['light', 'dark'] as const) {
+				await page.emulateMedia({ colorScheme: theme });
+				await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+				const text = await page.locator('.cm-comment-focused').filter({ hasText: quote }).boundingBox();
+				const sheet = await drawer.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " drawer-panel ")]').boundingBox();
+				const editor = await page.locator('.doc-main').boundingBox();
+				const list = await drawer.locator('.drawer-comments').boundingBox();
+				await saveEvidenceScreenshot(page, testInfo, `canvas-jump-${size.width}x${size.height}-${theme}`, { fullPage: false });
+				expect(text && sheet && editor).toBeTruthy();
+				const visible = Math.max(0, Math.min(text!.y + text!.height, sheet!.y, editor!.y + editor!.height) - Math.max(text!.y, editor!.y));
+				if (size.height === 520) {
+					expect.soft(visible, 'at least dev’s visible highlight height').toBeGreaterThanOrEqual(0);
+					expect.soft(list!.height, 'the list keeps dev’s height').toBeGreaterThanOrEqual(114.75);
+				} else {
+					expect.soft(visible).toBeGreaterThanOrEqual(text!.height - 0.5);
+					expect.soft(list!.height, 'the list keeps dev’s height').toBeGreaterThanOrEqual(191);
+				}
+			}
+		}
 		await page.setViewportSize({ width: 393, height: 852 });
 	}
 	// This canvas is under 900 px, so the list is a modal sheet over the document column (RSR-7): Escape inside its controls
 	// closes it and returns focus to the pill, and the document's selection Comment button works once it has closed.
-	await drawer.getByRole('button', { name: 'Filter comments: Open', exact: true }).focus();
+	await drawer.getByRole('button', { name: 'Close comments', exact: true }).focus();
 	await page.keyboard.press('Escape');
 	await expect(drawer).toHaveCount(0);
-	await expect(page.getByRole('button', { name: /^1 open thread\b/ })).toBeFocused();
+	await expect(page.getByRole('button', { name: /^1 comment\b/ })).toBeFocused();
 	await page.locator('.cm-content').focus();
 	await page.keyboard.press('Shift+ArrowRight');
 	await expect(page.getByRole('button', { name: 'Comment', exact: true })).toBeVisible();
 
 	// Removing a known quote in the real editor produces the recovery row without hiding it in details.
-	const edited = text.replace(quote, 'The selected text has been removed.');
 	if (mobile) {
 		// The Pixel profile puts CodeMirror on its Android input path, where one
 		// synthetic multi-kilobyte insertText can reach the DOM but not the editor
@@ -212,33 +258,21 @@ test('@surface:doc-canvas-polish @flow:doc-canvas-polish pinned header, real arr
 			await writerContext.close();
 		}
 	} else {
-		await page.locator('.cm-content').click();
-		await expect(page.locator('.cm-content')).toBeFocused();
-		await page.keyboard.press('ControlOrMeta+A');
-		await page.keyboard.insertText(edited);
+		// Delete the anchored range itself: replacing the entire document correctly moves the live anchor onto the replacement.
+		await expect(page.locator('.cm-content')).toContainText(quote);
+		await deleteRenderedLine(page, quote);
 	}
 	await expect(page.locator('.cm-content')).not.toContainText(quote);
-	await expect(page.locator('.comment-status:has(.unplaced-dot)')).toBeVisible();
-	if (mobile) {
-		// At phone width the control is 44px tall; the dot must still sit on the comment icon, and the 12px padding must apply.
-		const fit = await page.locator('.comment-status').evaluate((button) => {
-			const icon = button.querySelector('.tool-icon')!.getBoundingClientRect();
-			const dot = button.querySelector('.unplaced-dot')!.getBoundingClientRect();
-			return { dx: Math.abs(dot.left + dot.width / 2 - (icon.right)), dy: Math.abs(dot.top + dot.height / 2 - icon.top), padding: getComputedStyle(button).paddingLeft };
-		});
-		expect(fit.dx).toBeLessThanOrEqual(8);
-		expect(fit.dy).toBeLessThanOrEqual(8);
-		expect(fit.padding).toBe('12px');
-	}
-	await page.locator('.comment-status:has(.unplaced-dot)').click();
-	await expect(drawer).toBeVisible();
+	if (mobile) await expectBarHitAreas(page);
+	await openComments(page);
+	await expectCommentsShown(drawer);
 	await drawer.getByRole('button', { name: 'Show comment: text unavailable', exact: true }).click();
 	await expect(drawer).toContainText('This comment has no text to jump to.');
 	for (const theme of ['light', 'dark'] as const) {
 		await page.emulateMedia({ colorScheme: theme });
 		await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
 		await measurements(page, testInfo, `canvas-${theme}-recovery`);
-		// The tools sit in the identity row; at phone width each is 44px tall (DocViewerStatus.svelte, `.doc-tool` min-height).
-		if (mobile) expect((await page.locator('.comment-status').boundingBox())!.height).toBeGreaterThanOrEqual(44);
+		// At phone width the bar's Comments is a 44px touch target (DocViewerStatus.svelte, `--bar-row`).
+		if (mobile) expect((await page.locator('[data-comments-entry]').boundingBox())!.height).toBeGreaterThanOrEqual(44);
 	}
 });

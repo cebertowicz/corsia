@@ -17,25 +17,29 @@ from infra.auth import authenticate, may_access_artifact
 from infra import config
 from infra.database import get_db
 from infra.db_async import run_in_db, run_off_db
-from core.workspace_context_sources import is_read_only_context_path
+from core.system_projection import is_system_projection_path
 from registry import models as registry_models
 from registry import service as registry_service
 from registry.file_types import image_media_type
 from registry.path_access import path_allowed
 from registry.doc_freshness import artifact_freshness
+from registry.document_supervisor import is_multi_person
 
 router = APIRouter(prefix="/api/files", tags=["files"])
 
 
-def _writable(path: Path, bases: list[Path], *, db=None) -> bool:
+def _writable(path: Path, bases: list[Path]) -> bool:
     """Whether the doc API would accept a write here.
 
-    Mirrors the two refusals ``PUT /content`` enforces: read-only context files
-    stay read-only via this API, and everything must sit inside a write-allowed
-    scope root. Reporting it on read lets the editor open a tab as ``readonly``
-    instead of discovering it only when the first autosave fails.
+    Mirrors the refusals ``PUT /content`` applies to the person's editor: the generated
+    System projection is never saved through this API, and everything must sit inside a
+    write-allowed scope root. Reporting it on read lets the editor open a tab as ``readonly``
+    instead of discovering it only when the first autosave fails. Not mirrored: an agent's
+    in-process call (``corsia_api``) is also refused on a workspace context file at save
+    time, so for that caller this can read ``True`` where the save fails with
+    ``context_read_only``.
     """
-    if is_read_only_context_path(path, config.WORKSPACE, db=db):
+    if is_system_projection_path(path, config.WORKSPACE):
         return False
     return path_write_allowed(path, bases)
 
@@ -90,10 +94,10 @@ async def revision(
                 "revision": stat_revision(st) if media_type else None,
                 "media_type": media_type,
                 "size": st.st_size,
-                "writable": _writable(candidate, bases, db=db),
+                "writable": _writable(candidate, bases),
                 "artifact_id": resolved_artifact_id,
                 "artifact": art,
-                "freshness": artifact_freshness(art, candidate, db=db),
+                "freshness": artifact_freshness(art, candidate, db=db, multi_person=is_multi_person(db), user_id=user["id"]),
             }
         finally:
             db.close()

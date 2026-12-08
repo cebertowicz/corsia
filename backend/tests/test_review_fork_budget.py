@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.artifact_review_fork_kind import ARTIFACT_REVIEW_KIND, REVIEW_STEP_BUDGET
+from core.artifact_review_fork_kind import ARTIFACT_REVIEW_KIND
 from core.fork_tools import ForkToolBoundary
 from test_doc_review_requests import request, review_env, stored
 from test_checkpoint_provider_adapters import _request
@@ -39,7 +39,7 @@ async def native_review(provider, registry, calls, cancel, request_id, monkeypat
     ])
 
     async def agent():
-        return SimpleNamespace(max_iterations=3, tools=registry)
+        return SimpleNamespace(max_iterations=200, tools=registry)
 
     async def complete(**_kwargs):
         return next(responses)
@@ -60,15 +60,15 @@ async def cc_review(provider, calls, cancel):
     from core.fork_cc_result import result
 
     command = cold_command(replace(provider, binary="claude"), ARTIFACT_REVIEW_KIND)
-    limit = int(command[command.index("--max-turns") + 1])
-    assert limit == REVIEW_STEP_BUDGET
+    # Claude Code reviews have no turn cap; the review's wall-clock limit bounds them.
+    assert ARTIFACT_REVIEW_KIND.step_limits['claude-code'] is None
+    assert '--max-turns' not in command
     with bind_bridge(provider, ARTIFACT_REVIEW_KIND, cancel) as (_configured, handle):
         async def bound(operation, _call_id, _name, _arguments):
             return await operation()
 
         handle.tool_executor = bound
         for turn, (name, arguments) in enumerate(calls, 1):
-            assert turn < limit
             response = await execute(handle, {"provider_tool_call_id": f"tool-{turn}",
                                               "name": name, "arguments": arguments})
             assert not str(response).startswith("Error:")
@@ -99,13 +99,15 @@ async def codex_review(provider, registry, calls, cancel):
             "threadId": "owned", "turnId": "turn",
             "item": {"id": f"tool-{index}", "type": "dynamicToolCall"},
         }})
-    assert len(limit.seen) == len(calls) and not limit.reached.is_set()
+    assert limit.limit is None and not limit.reached.is_set()
     assert not killed
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", ["native", "claude-code", "codex"])
 async def test_ordinary_review_submits_before_shared_budget(review_env, tmp_path, monkeypatch, harness):
+    from loguru import logger
+
     db, aid = review_env
     path = tmp_path / "review.md"
     path.write_text("# Proposal\n\nThree claims need evidence.\n")
@@ -122,17 +124,31 @@ async def test_ordinary_review_submits_before_shared_budget(review_env, tmp_path
                                  "review": True, "client_id": f"claim-{number}"}) for number in range(3)),
         ("doc_feedback_send", {"artifact_id": aid}),
     ]
-    assert len(calls) + 1 < REVIEW_STEP_BUDGET
     cancel = asyncio.Event()
-    if harness == "native":
-        await native_review(provider, registry, calls, cancel, row["id"], monkeypatch)
-    elif harness == "claude-code":
-        await cc_review(provider, calls, cancel)
-    else:
-        await codex_review(provider, registry, calls, cancel)
+    lines = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    try:
+        if harness == "native":
+            await native_review(provider, registry, calls, cancel, row["id"], monkeypatch)
+        elif harness == "claude-code":
+            await cc_review(provider, calls, cancel)
+        else:
+            await codex_review(provider, registry, calls, cancel)
+    finally:
+        logger.remove(sink)
     assert stored(db, row["id"])["state"] == "submitted"
     assert db.execute("SELECT COUNT(*) FROM doc_comments WHERE artifact_id=?", (aid,)).fetchone()[0] == 3
     assert db.execute("SELECT COUNT(*) FROM plan_nodes WHERE owner_thread_id='reviewer'").fetchone()[0] == 0
+    # Every harness logs each review tool call exactly once, by name and outcome, never its contents.
+    prefix = f"fork.tool_call fork={row['fork_id']} kind=artifact_review tool="
+    tool_lines = [line for line in lines if line.startswith("fork.tool_call ")]
+    assert all(line.startswith(prefix) for line in tool_lines)
+    logged = [(line.split("tool=")[1].split(" ")[0], line.split("outcome=")[1].split(" ")[0])
+              for line in tool_lines]
+    assert [name for name, _outcome in logged] == [name for name, _ in calls]
+    # read_file's reply depends on the test host's file scope; the document tools must succeed.
+    assert all(outcome == "ok" for name, outcome in logged if name.startswith("doc_"))
+    assert not any("needs evidence" in line or str(path) in line for line in tool_lines)
 
 
 def test_cc_limit_and_provider_failures_are_not_review_verdicts():

@@ -46,6 +46,13 @@ export async function seedImage(page: Page, request: APIRequestContext, label: s
 	const registered = await request.post(`/api/files/register?token=${tok()}`, { data: { path: imagePath, thread_id: sessionId } });
 	expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
 	const artifactId = (await registered.json()).artifact.id as string;
+	const seeded = { sessionId, sessionTitle, imagePath, artifactId };
+	await restoreImageTab(page, seeded, artifactWidth);
+	return seeded;
+}
+
+/** The seeded image's tab, open in its thread's canvas on this page's next load (`seedImage` does it for the first page). */
+export async function restoreImageTab(page: Page, { sessionId, imagePath, artifactId }: Seeded, artifactWidth: number | null = null): Promise<void> {
 	await page.addInitScript(
 		({ threadId, id, tabPath, title, width }) => {
 			localStorage.setItem('corsia:artifactWorkspace:v1', JSON.stringify({
@@ -58,7 +65,6 @@ export async function seedImage(page: Page, request: APIRequestContext, label: s
 		},
 		{ threadId: sessionId, id: artifactId, tabPath: imagePath, title: path.basename(imagePath), width: artifactWidth },
 	);
-	return { sessionId, sessionTitle, imagePath, artifactId };
 }
 
 /** A real, busy screen to comment on: the signed-in app itself at the image's natural size. */
@@ -109,7 +115,7 @@ export const tagNumbers = (page: Page) => page.locator('.image-viewer [data-regi
 export const commentButton = (page: Page) => viewer(page).locator('[data-image-comment]');
 export const pill = (page: Page) => viewer(page).locator('[data-image-comments-pill]');
 export const fitButton = (page: Page) => viewer(page).getByRole('button', { name: 'Fit', exact: true });
-export const composer = (page: Page) => page.locator('textarea[placeholder="Comment…"]');
+export const composer = (page: Page) => page.locator('textarea[placeholder="Comment, or @ to tag an agent"]');
 export const drawer = (page: Page) => page.locator('.canvas-comment-drawer');
 export const drawerList = (page: Page) => drawer(page).locator('.drawer-comments');
 export const sheet = (page: Page) => page.locator('.drawer-panel[role="dialog"]');
@@ -309,30 +315,4 @@ export async function postComment(page: Page, text: string) {
 /** Replaces the image with a new revision, so every pin placed before reads stale. */
 export function newRevision(seeded: Seeded) {
 	fs.writeFileSync(seeded.imagePath, syntheticPng(NATURAL.width, NATURAL.height + 2));
-}
-
-/**
- * Sends the open comments drawer's batch with Send now from the keyboard (R2: focus unchanged). Once the footer has gone,
- * focus rests on the drawer's heading with its ring, still inside the drawer, and Escape then closes only the drawer:
- * `remains`, on the canvas under it, stays. `name` shoots that rest in both themes. Returns the send request.
- * `whileSent` runs the moment the footer has gone: the document's row says "N comments sent" for only
- * SENT_HOLD_MS (1.5 s), which the shots and checks that follow can outlast on a slow machine.
- */
-export async function sendFromDrawerByKeyboard(page: Page, testInfo: TestInfo, remains: Locator, name?: string, whileSent?: () => Promise<void>) {
-	const footer = page.locator('[data-doc-comments-drawer] [data-drawer-unsent]');
-	await footer.getByRole('button', { name: 'Send now', exact: true }).focus();
-	const sent = page.waitForRequest((req) => req.method() === 'POST' && req.url().includes('/api/doc-feedback/send'));
-	await page.keyboard.press('Enter');
-	const request = await sent;
-	await expect(footer).toHaveCount(0);
-	await whileSent?.();
-	const home = page.locator('[data-doc-comments-drawer] [data-drawer-focus-home]');
-	await expect(home).toBeFocused();
-	expect(await home.evaluate((el) => el.matches(':focus-visible')), 'the heading shows its focus ring').toBe(true);
-	if (name) await shoot(page, testInfo, name, true);
-	await expect(home).toBeFocused();
-	await page.keyboard.press('Escape');
-	await expect(page.locator('[data-doc-comments-drawer]')).toHaveCount(0);
-	await expect(remains).toBeVisible();
-	return request;
 }

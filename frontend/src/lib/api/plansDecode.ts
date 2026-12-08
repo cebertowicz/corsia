@@ -20,7 +20,8 @@ const isProgress = (v: unknown): boolean => isObject(v) && isNum(v.done) && isNu
 const isPlanProgress = (v: unknown): boolean => isProgress(v) && isNum((v as Record<string, unknown>).open);
 const isChild = (v: unknown): boolean =>
 	v === null || (isObject(v) && v.available === true && isStr(v.plan_id) && isStr(v.thread_id)
-		&& isPlanProgress(v.progress) && isStr((v.progress as Record<string, unknown>).liveness));
+		&& isPlanProgress(v.progress) && isNum((v.progress as Record<string, unknown>).open_above)
+		&& isStr((v.progress as Record<string, unknown>).liveness));
 const isReview = (v: unknown): boolean => v === null || (isObject(v) && isStr(v.kind) && isStr(v.label) && isObject(v.actor));
 const isOversize = (v: unknown): boolean => v === undefined || v === null || (isObject(v) && isNum(v.open) && isNum(v.budget));
 const isCause = (v: unknown): boolean => isObject(v) && isStrOrNull(v.reason) && isStr(v.owner_kind);
@@ -37,9 +38,9 @@ const isMeasure = (v: unknown): boolean => isObject(v) && isNumOrNull(v.known) &
 const isAmount = (v: unknown): boolean => {
 	if (!isObject(v) || !isMeasure(v.tokens) || !isMeasure(v.model_cost_usd)) return false;
 	if (!isNum(v.usage_recording_failures) || !isObject(v.execution)) return false;
-	if (!isObject(v.waiting) || !isNum(v.waiting.seconds)) return false;
+	if (!isObject(v.waiting) || !isNum(v.waiting.settled_seconds) || !isStrArray(v.waiting.open_starts)) return false;
 	const execution = v.execution as Record<string, unknown>;
-	return isNum(execution.seconds) && isNum(execution.unknown_turns) && isObject(execution.turns);
+	return isNum(execution.settled_seconds) && isStrArray(execution.open_starts) && isNum(execution.unknown_turns) && isObject(execution.turns);
 };
 const isNodeCost = (v: unknown): boolean =>
 	isObject(v) && isAmount(v.own) && isAmount(v.rolled);
@@ -49,7 +50,7 @@ const isCommitmentCost = (v: unknown): boolean =>
 	v === null || (isObject(v) && isStr(v.commitment_id) && isObject(v.attempts) && isNum(v.attempts.total)
 		&& isMeasure(v.tokens) && isMeasure(v.model_cost_usd) && isNum(v.usage_recording_failures)
 		&& isObject(v.elapsed_seconds)
-		&& isNumOrNull(v.elapsed_seconds.known) && isObject(v.user_effort) && isNum(v.user_effort.known_plan_actions));
+		&& isNum(v.elapsed_seconds.settled_seconds) && isStrArray(v.elapsed_seconds.open_starts) && isObject(v.user_effort) && isNum(v.user_effort.known_plan_actions));
 const isEvidence = (v: unknown): boolean =>
 	v === null || (isObject(v) && isStr(v.evidence) && isStrArray(v.artifact_ids));
 
@@ -57,12 +58,18 @@ function isNode(v: unknown): boolean {
 	if (!isObject(v) || !isStr(v.id) || !isStrOrNull(v.parent_id) || !isNum(v.depth)) return false;
 	if (!isStr(v.kind) || !isStr(v.title) || !isStr(v.state) || !isNum(v.revision)) return false;
 	if (!isStrArray(v.unmet_dependencies) || !isStrOrNull(v.held_by)) return false;
-	if (!isStrArray(v.waiting_on)) return false;
+	if (!isStrArray(v.waiting_on) || !isStr(v.acceptance_criteria)) return false;
+	if (!isStrOrNull(v.intent) || typeof v.intent_is_person_comment !== 'boolean') return false;
+	if (!isStrOrNull(v.intent_parent_title) || !isStrOrNull(v.intent_owner_name) || !isStrOrNull(v.intent_run_title)) return false;
 	if (v.assignee !== undefined && !isStrOrNull(v.assignee)) return false;
+	if (v.workflow_step !== undefined && !isStrOrNull(v.workflow_step)) return false;
+	if (v.workflow_run !== undefined && typeof v.workflow_run !== 'boolean') return false;
 	if (typeof v.folded !== 'boolean' || typeof v.container !== 'boolean' || !isStr(v.last_transition_at)) return false;
 	if (!isObject(v.executor) || !isStr(v.executor.label) || !isExecution(v.execution) || !isDisplay(v.display)) return false;
 	if (v.status_reason !== undefined && !isStrOrNull(v.status_reason)) return false;
 	if (!isStrOrNull(v.scheduled_until)) return false;
+	if (v.later !== undefined && typeof v.later !== 'boolean') return false;
+	if (v.later_reason !== undefined && !isStrOrNull(v.later_reason)) return false;
 	if (!isChild(v.child) || !isReview(v.review) || !(v.branch_progress === null || isProgress(v.branch_progress))) return false;
 	if (!isCommitmentCost(v.commitment_cost) || !isNodeCost(v.node_cost) || !isInitiative(v.initiative)) return false;
 	if (!isNum(v.requirements_revision) || !isEvidence(v.evidence)) return false;
@@ -79,7 +86,7 @@ const isFoldLevel = (v: unknown): boolean =>
 
 function isPlanEntry(v: unknown): boolean {
 	if (!isObject(v) || !isObject(v.plan) || !isStr(v.plan.id) || !isStr(v.plan.state) || !isNum(v.plan.revision)) return false;
-	if (!isObject(v.owner) || !isObject(v.progress) || !isPlanProgress(v.progress)) return false;
+	if (!isObject(v.owner) || !isObject(v.progress) || !isPlanProgress(v.progress) || !isNum(v.progress.open_above)) return false;
 	if (!isObject(v.progress.distribution) || !isDisplay(v.display) || !isOversize(v.oversize)) return false;
 	if (!isStrArray(v.current_node_ids) || !isStrArray(v.next_node_ids)) return false;
 	if (!Array.isArray(v.folds) || !v.folds.every(isFoldLevel) || !isNum(v.root_count)) return false;

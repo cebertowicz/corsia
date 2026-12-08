@@ -27,6 +27,19 @@ def _create_threads(db):
 
     definition = SCHEMA_SQL.split("CREATE TABLE IF NOT EXISTS threads (", 1)[1].split(");", 1)[0]
     db.execute("CREATE TABLE threads (" + definition + ")")
+    from infra.message_update_schema import MESSAGE_UPDATE_SCHEMA_SQL
+    db.executescript(MESSAGE_UPDATE_SCHEMA_SQL)
+
+
+def _create_fts(db, rowids: range) -> None:
+    """The two indexes a search reads: messages, and person inputs' chat comments (empty here)."""
+    from infra.chat_comment_schema import CHAT_COMMENT_SCHEMA_SQL
+
+    db.execute("CREATE VIRTUAL TABLE messages_fts USING fts5(content)")
+    for rowid in rowids:
+        db.execute("INSERT INTO messages_fts(rowid, content) VALUES (?, 'alpha')", (rowid,))
+    db.executescript(CHAT_COMMENT_SCHEMA_SQL)
+    db.execute("CREATE VIRTUAL TABLE comment_fts USING fts5(words, content='', contentless_delete=1)")
 
 
 class _HistoryDb:
@@ -34,12 +47,12 @@ class _HistoryDb:
         self.db = sqlite3.connect(":memory:")
         self.db.row_factory = sqlite3.Row
         _create_threads(self.db)
-        self.db.execute("CREATE TABLE messages (seq INTEGER, thread_id TEXT, role TEXT, content TEXT, metadata TEXT, created_at TEXT, delivery_state TEXT)")
+        self.db.execute("CREATE TABLE messages (id TEXT, seq INTEGER, thread_id TEXT, role TEXT, content TEXT, metadata TEXT, created_at TEXT, delivery_state TEXT)")
         if title is not None:
             self.db.execute("INSERT INTO threads (id,user_id,title,created_at,updated_at) VALUES ('thread-1','u',?,'t','t')", (title,))
         self.db.executemany(
-            "INSERT INTO messages VALUES (?, 'thread-1', ?, ?, ?, ?, 'delivered')",
-            [(r['seq'], r['role'], r['content'], r['metadata'], r['created_at']) for r in rows],
+            "INSERT INTO messages VALUES ('m' || ?, ?, 'thread-1', ?, ?, ?, ?, 'delivered')",
+            [(r['seq'], r['seq'], r['role'], r['content'], r['metadata'], r['created_at']) for r in rows],
         )
 
     def execute(self, sql: str, params):
@@ -179,6 +192,7 @@ def test_history_results_label_thread_identity_and_title():
     rows = [
         {
             "content": "alpha",
+            "metadata": None,
             "title": "Planning",
             "bm25_score": None,
             "thread_id": "thread-1",
@@ -206,16 +220,15 @@ def test_message_search_returns_thread_identity_and_title(with_fts):
     _create_threads(db)
     db.execute(
         "CREATE TABLE messages (id TEXT, thread_id TEXT, role TEXT, content TEXT, "
-        "metadata TEXT, created_at TEXT, delivery_state TEXT)"
+        "metadata TEXT, created_at TEXT, delivery_state TEXT, seq INTEGER)"
     )
     db.execute("INSERT INTO threads (id,user_id,title,created_at,updated_at) VALUES ('thread-1','u','Planning','t','t')")
     db.execute(
         "INSERT INTO messages VALUES "
-        "('message-1', 'thread-1', 'user', 'alpha', NULL, '2026-09-06T04:00:00Z', 'delivered')"
+        "('message-1', 'thread-1', 'user', 'alpha', NULL, '2026-09-06T04:00:00Z', 'delivered', 1)"
     )
     if with_fts:
-        db.execute("CREATE VIRTUAL TABLE messages_fts USING fts5(content)")
-        db.execute("INSERT INTO messages_fts(rowid, content) VALUES (1, 'alpha')")
+        _create_fts(db, range(1, 2))
 
     rows = search_messages_fts(db, "alpha")
 
@@ -233,7 +246,7 @@ def test_message_search_filters_and_labels_durable_sender_class(with_fts):
     _create_threads(db)
     db.execute(
         "CREATE TABLE messages (id TEXT, thread_id TEXT, role TEXT, content TEXT, "
-        "metadata TEXT, created_at TEXT, delivery_state TEXT)"
+        "metadata TEXT, created_at TEXT, delivery_state TEXT, seq INTEGER)"
     )
     db.execute("INSERT INTO threads (id,user_id,title,created_at,updated_at) VALUES ('thread-1','u','Planning','t','t')")
     messages = [
@@ -262,13 +275,11 @@ def test_message_search_filters_and_labels_durable_sender_class(with_fts):
         ("digest", "system", {"type": "context_event", "event_disposition": "passive"}),
     ]
     db.executemany(
-        "INSERT INTO messages VALUES (?, 'thread-1', ?, 'alpha', ?, '2026-09-06T04:00:00Z', 'delivered')",
+        "INSERT INTO messages VALUES (?, 'thread-1', ?, 'alpha', ?, '2026-09-06T04:00:00Z', 'delivered', 1)",
         [(message_id, role, json.dumps(metadata)) for message_id, role, metadata in messages],
     )
     if with_fts:
-        db.execute("CREATE VIRTUAL TABLE messages_fts USING fts5(content)")
-        for rowid in range(1, len(messages) + 1):
-            db.execute("INSERT INTO messages_fts(rowid, content) VALUES (?, 'alpha')", (rowid,))
+        _create_fts(db, range(1, len(messages) + 1))
 
     by_sender = {
         sender: search_messages_fts(db, "alpha", sender=sender)[0]["id"]

@@ -27,8 +27,9 @@ from plans.service import (
 
 # Plan tool and decision schemas (tools/plan_schemas, tools/plan_field_schemas).
 from plans.boundary_fields import (
-    HUMAN_OPERATIONS, MAX_ARCHIVE_NODES, OPERATION_FIELDS, OPERATION_REQUIRED_FIELDS,
+    HUMAN_OPERATIONS, OPERATION_FIELDS, OPERATION_REQUIRED_FIELDS,
 )
+from plans.bulk_fields import MAX_BULK_NODES
 from plans.scheduled_wait import PAUSE_OPERATIONS, pause_refusal
 
 # Continuation sources (automation/continuation/sources/*).
@@ -51,8 +52,14 @@ from plans.decision_fields import (
 )
 
 # Plan and node mutation and reads (tools/plans, api/plans).
-from plans.boundary import PlanActor, ensure_current_plan, mutate, read_current_plan
+from plans.boundary import (
+    PlanActor, authorize_thread_owner, ensure_current_plan, mutate, read_current_plan,
+)
 from plans.current import addressed_to, read_checkpoint_status, read_current_status
+from plans.withheld_projection import (
+    admission_result as withhold_admission, for_plan as withhold_for_plan,
+    for_thread as withhold_for_thread, wake_next as withhold_next,
+)
 from plans.decision_authz import resolve as resolve_decision
 from plans.decisions import (
     answer as answer_decision,
@@ -94,6 +101,13 @@ from plans.activity_projection import (
     read_project as read_activity_project,
     read_workspace as read_activity_workspace,
 )
+from plans.held_attention import queue_rows as held_reply_queue_rows
+# Activity's ranked list: review and task rows, and the agent a reply came from
+# (api/attention, doceditor/activity_reply_rows).
+from plans.activity_rows import dedupe_comment_tasks as dedupe_activity_comment_tasks
+from plans.activity_rows import rows as activity_plan_rows
+from plans.attention_detail import _UNKNOWN_SOURCE as UNKNOWN_THREAD_SOURCE
+from plans.attention_detail import _sources as thread_sources
 from plans.user_ask import (
     ASKABLE_TYPES,
     ASK_ENDINGS,
@@ -102,6 +116,7 @@ from plans.user_ask import (
     ask_attention_state_sql,
     ask_linked_sql,
     cleared as ask_cleared,
+    comment_tasks_changed,
     defer_asks,
     open_ask_artifacts,
     open_asks_sql,
@@ -117,6 +132,7 @@ from plans.folded_reads import read_folded, read_path as read_folded_path
 from plans.operator_node_read import read_node as read_operator_node
 from plans.operator_chat_state import THREAD_STATE_LIMIT, read_thread_states
 from plans.operator_projection import (
+    _project as check_operator_project,
     read_child as read_operator_child,
     read_project as read_operator_project,
     read_thread as read_operator_thread,
@@ -126,31 +142,34 @@ from plans.operator_projection import (
 from plans.pane_views import delete_thread as delete_pane_view
 from plans.review_evidence import latest as latest_review_evidence
 
+# The ``selected.how`` values meaning a plan operation started the task (core/lesson_delivery).
+from plans.close_next import _CRITERIA_HOWS as TASK_STARTED_HOWS
 # The thin status a checkpoint freezes (infra/checkpoint_snapshots).
 from plans.close_next_bounds import bounded as bounded_label
+from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES
 from plans.status import cut_rows
 from plans.status_context import render as render_status
 # The status a plan write left owed: drained before a digest (infra/passive_changes)
 # and swept at startup (app_lifecycle).
 from plans.status_drain import drain_for_digest as drain_status_for_digest, sweep as sweep_owed_status
-# The person's new words, matched against running tasks off-path (jobs/corrections_recording).
-from plans.person_input import arrived as person_words_arrived
-from plans.intent_words import message_words as person_message_words
-# The node holding a task's intent, itself unless inherited (memory/node_text).
-from plans.intent_words import canonical as canonical_intent_node
+# Once, on the first start of a build with the cap: spill each plan past it to Later (app_startup_workspace).
+from plans.plan_cap import run_startup_spill as run_plan_cap_startup_spill
+# The byte limit used for delivered document reply context.
+from plans.person_input import WORDS_MAX_BYTES
+# The node holding a task's intent, itself unless inherited.
+from plans.intent_creation import canonical as canonical_intent_node
 
 
 def intent_of(node_id: str, *, db) -> dict:
     """Read a node's canonical intent for an authorized Agent Substrate fork."""
-    from plans import intent_words, service
+    from plans import intent_creation, service
 
     with service._connection(db) as connection:
-        source = intent_words.canonical(connection, node_id)
+        source = intent_creation.canonical(connection, node_id)
         return {
             "node_id": source["id"], "title": source["title"],
             "requirements_revision": source["requirements_revision"],
             "intent": source["intent"], "acceptance_criteria": source["acceptance_criteria"],
-            "intent_words": intent_words.newest(connection, source["id"]),
         }
 
 
@@ -164,6 +183,33 @@ def node_owner_thread(node_id: str, *, db) -> str | None:
             (node_id,),
         ).fetchone()
     return row["owner_id"] if row is not None and row["owner_kind"] == "thread" else None
+
+
+def nodes_created_with(node_ids: list[str], provenances: tuple[str, ...], *, db) -> set[str]:
+    """Those of ``node_ids`` whose ``node_created`` event carries one of ``provenances`` (never rewritten).
+
+    One query; per node it walks ``idx_plan_node_events_node`` in time order and stops at the
+    ``node_created`` row, a node's first event, so it reads about one row per node, not its history.
+    """
+    import json
+
+    from plans import service
+
+    if not node_ids or not provenances:
+        return set()
+    with service._connection(db) as connection:
+        rows = connection.execute(
+            NODES_CREATED_WITH_SQL, (json.dumps(list(node_ids)), json.dumps(list(provenances))),
+        ).fetchall()
+    return {str(row["node_id"]) for row in rows}
+
+
+NODES_CREATED_WITH_SQL = (
+    "SELECT ids.value AS node_id FROM json_each(?) AS ids"
+    " WHERE (SELECT e.provenance FROM plan_node_events e"
+    " WHERE e.node_id = ids.value AND e.event = 'node_created' ORDER BY e.created_at LIMIT 1)"
+    " IN (SELECT value FROM json_each(?))"
+)
 
 
 def open_wait_intervals(
@@ -204,7 +250,7 @@ from plans.admission_attempts import latest_accepted_starts
 from plans.admission_origin import registration_origin
 from plans.models import PlanLivenessSignal
 from plans.pause_authority import set_aside_while_paused, thread_paused_since
-from plans.projections import liveness_signal, open_delegated_node_ids
+from plans.projections import later_leaves, liveness_signal, open_delegated_node_ids
 from plans.plan_write import transaction as plan_transaction
 from plans.selection_validity import attributed_selection, selection_valid
 from plans.turn_admission import snapshot_after_admission
@@ -212,17 +258,25 @@ from plans.wake_currency import KINDS as WAKE_KINDS, is_current as wake_is_curre
 from plans.watch_resolution import resolve_delivered_event
 
 # Document feedback and shared-document ownership tasks (doceditor/, registry/).
+from plans.person_comment_recovery import run as recover_person_comments
 from plans.artifact_links import link as link_node_artifact
+# The task a PR's review starts from (Agent Substrate's review start, with intent_of).
+from plans.artifact_links import linked_node_for_artifact
 from plans.user_step_instructions import read_for_artifact as person_step_instructions
 from plans.feedback_items import feedback_display, feedback_item_counts, load_feedback_items
 from plans.feedback_nodes import create_feedback_node, create_review_node, settle_feedback_node
+from plans.person_comment_task import (
+    PROVENANCE as PERSON_COMMENT_TASK, comment_tasks, covering_asks, document_retired as close_retired_comment_task,
+    documents_with_open_task as documents_with_open_comment_task, reconcile as reconcile_person_comment_task,
+)
 from plans.review_requests import (
     append_review_note, close_review_node, review_is_open, settle_review_node,
 )
 from plans.service import add_node, transition_node
 
-# A step the system opens for the person and settles when it sees it done (host_access/browser).
-from plans.system_user_steps import open_user_step, settle_user_step
+# A step the system opens for the person, settles when it sees it done, and closes
+# when it can no longer finish (host_access/browser).
+from plans.system_user_steps import close_user_step, open_user_step, reuse_open_user_step, settle_user_step
 
 # Lesson trial and captured-hypothesis reviews (core/lesson_*).
 from plans.lesson_review_history import read_batch as lesson_review_history
@@ -281,7 +335,11 @@ from plans.lifecycle import archive_ended_owner
 from plans.service import touch_node
 from plans.admission import release as release_attempt
 from plans.delegation_harvest import returned_steps as returned_worker_steps
-from plans.delegation_owed_verdict import notify_owed_verdicts, owed_verdicts
+from plans.delegation_owed_verdict import notify_owed_verdicts, owed_verdict_ages, owed_verdicts
+from plans.later_review import due as later_reviews_due, reviews as review_later_piles
+# A plan call that takes a task out of Later says to read the priorities first.
+from plans.later_pull import tell_left_later, titles_in_later
+from plans import automated_mutation_keys
 from plans.hierarchy import shown_worker_plan
 from plans.service import _transition as transition_node_in
 from plans.worker_retirement import (
@@ -293,3 +351,14 @@ from plans.aggregates_rebuild import rebuild as rebuild_plan_aggregates
 from plans.aggregates_recount import stored_mismatches as plan_aggregate_mismatches
 from plans.node_states import is_container_sql as container_sql
 from plans.writer_context import sanctioned_write as sanctioned_plan_write
+# What one or more nodes, commitments or plans cost in dollars, priced from their usage rows.
+from plans.usage_cost import usage_dollars
+# The title a person reads for a node: a workflow step names its run.
+from plans.workflow_fields import reader_titles
+# Measurement's Workflows section: each ended run's record, and the plan-node cost rollup it reads.
+from plans.run_end import records as run_end_records
+from plans.node_cost_scoped import working_seconds as node_working_seconds
+# A review step's settle script reports its verdict (Agent Substrate's step-script runner).
+from plans.review_settle_script import (
+    bind_settle_run, record_pending_settle, settle_step_from_script, step_settle_script,
+)

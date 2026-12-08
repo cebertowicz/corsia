@@ -7,6 +7,7 @@
 #   bash scripts/e2e-local --visual                  # visual regression only
 #   bash scripts/e2e-local --reuse                   # reuse existing servers
 #   bash scripts/e2e-local --grep <pat>              # subset matching pat
+#   bash scripts/e2e-local --shard=1/3               # any other argument goes to Playwright
 #   CORSIA_E2E_INCLUDE_STRESS=1 bash scripts/e2e-local --grep @stress  # opt-in stress flow
 #
 # Real mode never reads a production database or the real CORSIA bootstrap
@@ -23,6 +24,7 @@
 set -euo pipefail
 
 MOCK_MODE="${CORSIA_E2E_MOCK:-0}"
+OWNED_PROCESSES_ONLY="${CORSIA_E2E_OWNED_PROCESSES_ONLY:-0}"
 
 if [ "$MOCK_MODE" = "1" ]; then
   export CORSIA_E2E_MODEL="mock/test-model"
@@ -99,6 +101,7 @@ header() { printf '\n\033[1;36m=== %s ===\033[0m\n' "$*"; }
 # The API token the Playwright suite signs in with. Nothing ships with a
 # credential, so this disposable install provisions its own; minted once
 # per run whichever mode got us here, and gone when the workspace is.
+E2E_ACCOUNT="e2e"
 E2E_API_TOKEN=""
 E2E_SESSION_TOKEN=""
 provision_e2e_account() {
@@ -106,7 +109,7 @@ provision_e2e_account() {
   E2E_API_TOKEN=$(
     export CORSIA_TEST_MODE=1 CORSIA_WORKSPACE="$WORKSPACE" \
            CORSIA_STATE_DIR="$STATE_ROOT"
-    seed_disposable_account e2e e2e-local
+    seed_disposable_account "$E2E_ACCOUNT" e2e-local
   ) || { red "FATAL: could not provision the e2e account."; exit 1; }
   if [ -z "$E2E_API_TOKEN" ]; then
     red "FATAL: e2e account provisioned but no token was minted."
@@ -116,9 +119,10 @@ provision_e2e_account() {
     cd "$BACKEND_DIR" && \
       CORSIA_TEST_MODE=1 CORSIA_WORKSPACE="$WORKSPACE" CORSIA_STATE_DIR="$STATE_ROOT" \
         "$VENV_PY" -c '
+import sys
 from infra.accounts import issue_token
-print(issue_token("e2e", kind="session", label="e2e-browser")[0])
-'
+print(issue_token(sys.argv[1], kind="session", label="e2e-browser")[0])
+' "$E2E_ACCOUNT"
   )" || { red "FATAL: could not mint an e2e browser session."; exit 1; }
   if [ -z "$E2E_SESSION_TOKEN" ]; then
     red "FATAL: e2e account provisioned but no browser session was minted."
@@ -185,11 +189,13 @@ prepare_roots() {
     || refuse "these roots: the backend path guard rejected them (reason above)"
 
   trap cleanup EXIT
-  STALE_PIDS=$(lsof -ti:$BOOT_PORT 2>/dev/null || true)
-  if [ -n "$STALE_PIDS" ]; then
-    yellow "killing stale backend(s) on :${BOOT_PORT} — $STALE_PIDS"
-    echo "$STALE_PIDS" | xargs kill 2>/dev/null || true
-    sleep 1
+  if [ "$OWNED_PROCESSES_ONLY" != "1" ]; then
+    STALE_PIDS=$(lsof -ti:$BOOT_PORT 2>/dev/null || true)
+    if [ -n "$STALE_PIDS" ]; then
+      yellow "killing stale backend(s) on :${BOOT_PORT} — $STALE_PIDS"
+      echo "$STALE_PIDS" | xargs kill 2>/dev/null || true
+      sleep 1
+    fi
   fi
   if [ "$WORKSPACE" = "$DEFAULT_WORKSPACE" ]; then rm -rf "$WORKSPACE"; fi
   if [ "$STATE_ROOT" = "$DEFAULT_STATE_ROOT" ]; then rm -rf "$STATE_ROOT"; fi
@@ -197,22 +203,60 @@ prepare_roots() {
 }
 
 cleanup() {
-  STALE=$(lsof -ti:$BOOT_PORT 2>/dev/null || true)
-  if [ -n "$STALE" ]; then
-    echo "$STALE" | xargs kill 2>/dev/null || true
-    sleep 1
+  if [ "$OWNED_PROCESSES_ONLY" = "1" ]; then
+    if [ -n "${BOOT_PID:-}" ]; then kill_backend; fi
+  else
+    STALE=$(lsof -ti:$BOOT_PORT 2>/dev/null || true)
+    if [ -n "$STALE" ]; then
+      echo "$STALE" | xargs kill 2>/dev/null || true
+      sleep 1
+    fi
   fi
+  # The backend is stopped, so its own shutdown had its chance to close the agents'
+  # browser. Anything still running on this run's saved-profile path is a browser
+  # this run started and nobody closed.
+  stop_run_browsers
   # The boot log is deliberately NOT deleted: when boot fails it is the only
   # record of why. It is gitignored and overwritten by the next run.
   if [ -s "$BOOT_LOG" ]; then
     echo "backend boot log: $BOOT_LOG"
   fi
 }
+
+# The agents' browser runs in its own session (backend/host_access/browser_chrome.py:
+# ChromeProcess.launch passes start_new_session=True), so no signal this run can send
+# reaches it: only its backend closes it. And that backend stops on someone else's clock -
+# Playwright sends SIGTERM to its process group with a 30 s grace, then SIGKILLs that group
+# (frontend/playwright.config.ts webServer.gracefulShutdown) - so the close can be cut
+# short, leaving a browser running on this run's own saved-profile path. Nothing else ever
+# finds it: the boot sweep skips a run whose daemon still answers, and a later launch
+# reclaims only its own profile path, which a fresh run root never repeats (#3517). So the
+# run finishes the job itself, through the browser owner's own orphan recovery.
+stop_run_browsers() {
+  local rc reason
+  # The profile is resolved inside the sweep, from the state root the backend booted with
+  # and not from this script's own path string: /tmp is a symlink to /private/tmp, and the
+  # backend hands Chrome the resolved one. The roots go in the environment that boot would
+  # have used, so the sweep's imports resolve to this run's disposable state and never to a
+  # real install's. A non-zero exit means it could not look, not that it found nothing, so
+  # it is never swallowed.
+  rc=0
+  { reason="$(CORSIA_TEST_MODE=1 CORSIA_WORKSPACE="$WORKSPACE" CORSIA_STATE_DIR="$STATE_ROOT" \
+      "$VENV_PY" "${SCRIPT_DIR}/stop-run-browsers" "$E2E_ACCOUNT" 2>&1 >&3)" || rc=$?; } 3>&1
+  if [ -n "$reason" ]; then
+    printf '%s\n' "$reason" >&2
+  elif [ "$rc" -ne 0 ]; then
+    # The sweep names the resolved profile and what went wrong in its own one line; this says
+    # it only when the sweep said nothing at all. The run's own result stands either way.
+    printf '%s\n' "${reason:-stop-run-browsers: leftover browsers under $STATE_ROOT/browser-profile were not checked}" >&2
+  fi
+}
+
 boot_backend() {
   local workspace="$1"
   local log_file="$2"
   ( cd "${REPO_ROOT}/backend" && \
-    env CORSIA_TEST_MODE=1 CORSIA_WORKSPACE="$workspace" \
+    exec env CORSIA_TEST_MODE=1 CORSIA_WORKSPACE="$workspace" \
       CORSIA_STATE_DIR="$STATE_ROOT" "$VENV_PY" -m uvicorn main:app \
       --host 127.0.0.1 --port $BOOT_PORT > "$log_file" 2>&1 ) &
   BOOT_PID=$!
@@ -223,9 +267,11 @@ kill_backend() {
     kill "$BOOT_PID" 2>/dev/null || true
     wait "$BOOT_PID" 2>/dev/null || true
   fi
-  STALE=$(lsof -ti:$BOOT_PORT 2>/dev/null || true)
-  if [ -n "$STALE" ]; then
-    echo "$STALE" | xargs kill 2>/dev/null || true
+  if [ "$OWNED_PROCESSES_ONLY" != "1" ]; then
+    STALE=$(lsof -ti:$BOOT_PORT 2>/dev/null || true)
+    if [ -n "$STALE" ]; then
+      echo "$STALE" | xargs kill 2>/dev/null || true
+    fi
   fi
   BOOT_PID=""
   sleep 1
@@ -243,6 +289,37 @@ while [ $# -gt 0 ]; do
     *)         EXTRA_ARGS+=("$1"); shift ;;
   esac
 done
+
+# Check before creating roots or provisioning accounts, including --reuse. Bind
+# rather than probing HTTP so any TCP listener is detected without signalling it.
+if [ "$OWNED_PROCESSES_ONLY" = "1" ]; then
+  if ! "$VENV_PY" - "$BOOT_PORT" <<'PY'
+import errno
+import socket
+import sys
+
+port = int(sys.argv[1])
+sockets = []
+try:
+    for family, address in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
+        try:
+            sock = socket.socket(family, socket.SOCK_STREAM)
+            sockets.append(sock)
+            if family == socket.AF_INET6:
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            sock.bind((address, port))
+        except OSError as exc:
+            if family == socket.AF_INET6 and exc.errno in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
+                continue
+            raise
+finally:
+    for sock in sockets:
+        sock.close()
+PY
+  then
+    refuse "backend port :${BOOT_PORT}: it is unavailable"
+  fi
+fi
 
 if [ "$MOCK_MODE" = "1" ]; then
   header "MOCK MODE — all LLM responses are seeded mocks"
@@ -391,12 +468,17 @@ PLAYWRIGHT_ENV+=(CORSIA_E2E_BACKEND_PYTHON="$VENV_PY")
 PLAYWRIGHT_ENV+=(CORSIA_E2E_SESSION_TOKEN="$E2E_SESSION_TOKEN")
 PLAYWRIGHT_ENV+=(CORSIA_E2E_TOKEN="$E2E_API_TOKEN")
 
+# Everything after npm's own `--` reaches Playwright; without it npm would
+# take a bare `--shard=1/3` as its own config.
 CMD_ARGS=()
 if [ -n "$GREP_ARG" ]; then
-  CMD_ARGS+=(-- --grep "$GREP_ARG")
+  CMD_ARGS+=(--grep "$GREP_ARG")
 fi
 if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
   CMD_ARGS+=("${EXTRA_ARGS[@]}")
+fi
+if [ "${#CMD_ARGS[@]}" -gt 0 ]; then
+  CMD_ARGS=(-- "${CMD_ARGS[@]}")
 fi
 
 env "${PLAYWRIGHT_ENV[@]}" npm run "$NPM_SCRIPT" ${CMD_ARGS[@]+"${CMD_ARGS[@]}"}

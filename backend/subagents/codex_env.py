@@ -19,9 +19,12 @@ This is the single source of truth for the Codex spawn env; do not pass raw
 from __future__ import annotations
 
 import json
+import logging
 import os
 import uuid
 from pathlib import Path
+
+_log = logging.getLogger(__name__)
 
 _STRIP_PREFIXES = ("OPENAI_",)
 # Keys starting with CODEX_ and ending with _KEY (e.g. CODEX_API_KEY,
@@ -110,8 +113,81 @@ def governed_codex_model_catalog_path(
     return destination / filename
 
 
+def _superseded_model_cache(cache_account_id, captured: Path) -> Path | None:
+    """The cache file to run on when this launch's capture was only superseded, or None.
+
+    A background catalog refresh commits its receipt and republishes the cache file in the
+    same refresh, so a launch that captured the cache moments earlier holds a receipt that
+    legitimately fails validation while its sign-in stays healthy. Re-reading the account's
+    committed receipt once tells that apart from a cache that is genuinely unusable.
+
+    Returns the cache file only when the account still exists, its committed receipt names
+    this very path - so a receipt belonging to another account or another home can never be
+    paired with these bytes, and receipt and file stay one pair - and that receipt validates
+    against the file now. ``None`` means the capture is not merely superseded and the caller
+    must fail closed.
+
+    Runs where the launch builds its environment: inside the launch's ``run_in_db`` job, on
+    a database-pool worker thread, so this thread's pooled read connection serves it.
+    """
+    if cache_account_id is None:
+        _log.info('model cache re-read refused: launch captured no account')
+        return None
+    from connections.account_evidence import discovery_record
+    from connections.model_cache_stage import validate_cache
+    from connections.vendor_accounts import AccountError, get_account
+
+    try:
+        account = get_account(cache_account_id)
+    except AccountError as error:
+        _log.info('model cache re-read refused for account %s: account unreadable (%s)',
+                  cache_account_id, type(error).__name__)
+        return None
+    receipt = discovery_record(account)['discovery'].get('cache_receipt')
+    if not isinstance(receipt, dict):
+        _log.info('model cache re-read refused for account %s: no committed receipt',
+                  cache_account_id)
+        return None
+    if receipt.get('path') != str(captured):
+        _log.info('model cache re-read refused for account %s: committed receipt names '
+                  'another cache path', cache_account_id)
+        return None
+    owner = receipt.get('account_id')
+    if owner is not None and owner != cache_account_id:
+        _log.info('model cache re-read refused for account %s: committed receipt belongs '
+                  'to another account', cache_account_id)
+        return None
+    if not validate_cache(receipt, captured):
+        _log.info('model cache re-read refused for account %s: committed receipt does not '
+                  'match the cache file', cache_account_id)
+        return None
+    _log.info('model cache capture superseded for account %s: launching on the committed '
+              'receipt', cache_account_id)
+    return captured
+
+
+def _cache_pair_to_govern(catalog_source: Path, cache_receipt, cache_account_id):
+    """The cache file this launch may govern its catalog from, or None when nothing it holds does.
+
+    The captured receipt is validated as it always was, with the one recovery that can finish an
+    interrupted publish of it. A capture that still fails may only be superseded, so the account
+    is asked once for what it committed since; that answer, or nothing, is what the launch runs on.
+    """
+    from connections.model_cache_stage import validate_cache
+
+    if isinstance(cache_receipt, dict):
+        if not validate_cache(cache_receipt, catalog_source):
+            from connections.account_discovery_commit import recover_cache
+
+            recover_cache(cache_receipt, catalog_source)
+        if validate_cache(cache_receipt, catalog_source):
+            return catalog_source
+    return _superseded_model_cache(cache_account_id, catalog_source)
+
+
 def _write_governed_model_catalog(*, source: Path, destination: Path,
                                   catalog_source: Path | None = None, cache_receipt=None,
+                                  cache_account_id=None,
                                   confined: bool = False) -> Path:
     """Copy discovered model truth while disabling provider-native agents.
 
@@ -123,19 +199,19 @@ def _write_governed_model_catalog(*, source: Path, destination: Path,
         path
         for path in {
             source / _MODEL_CACHE_FILENAME,
-            _default_app_server_home() / _MODEL_CACHE_FILENAME,
             destination / _MODEL_CACHE_FILENAME,
         }
         if path.is_file()
     ]
     if catalog_source is not None:
-        from connections.model_cache_stage import validate_cache
-
-        if not isinstance(cache_receipt, dict) or not validate_cache(cache_receipt, catalog_source):
+        governed_from = _cache_pair_to_govern(catalog_source, cache_receipt, cache_account_id)
+        if governed_from is None:
+            # Not this account's cache, by its own receipt: the person's sign-in is the only
+            # thing left to blame, so the Turn ends as out of date.
             from subagents.codex_runtime_errors import CodexModelCacheChanged
 
             raise CodexModelCacheChanged()
-        candidates = [catalog_source]
+        candidates = [governed_from]
     candidates.sort(key=lambda path: path.stat().st_mtime_ns, reverse=True)
     if not candidates:
         raise RuntimeError(
@@ -195,6 +271,7 @@ def clean_codex_app_server_env(
     isolated_home: Path | None = None,
     govern_model_catalog: bool = False,
     projection_receipt=None, catalog_source: Path | None = None, cache_receipt=None,
+    cache_account_id=None,
     confined: bool = False,
 ) -> dict[str, str]:
     """Build an auth-only, config-isolated environment for app-server.
@@ -203,10 +280,10 @@ def clean_codex_app_server_env(
     The managed app-server gets its own persistent home for thread/SQLite state
     and an atomic link to the user's subscription credential only.
     """
-    source = Path(source_home).expanduser().resolve() if source_home else default_codex_home()
-    destination = Path(
-        isolated_home or _default_app_server_home()
-    ).expanduser().resolve()
+    if source_home is None or isolated_home is None:
+        raise RuntimeError('account_home_missing')
+    source = Path(source_home).expanduser().resolve()
+    destination = Path(isolated_home).expanduser().resolve()
     if source == destination:
         raise RuntimeError(
             "Codex app-server isolated home must differ from the user Codex home"
@@ -225,7 +302,8 @@ def clean_codex_app_server_env(
             source=source,
             destination=destination,
             confined=confined,
-            **({'catalog_source': catalog_source, 'cache_receipt': cache_receipt}
+            **({'catalog_source': catalog_source, 'cache_receipt': cache_receipt,
+                'cache_account_id': cache_account_id}
                if catalog_source is not None else {}),
         )
 
@@ -268,15 +346,10 @@ def build_session_env(session) -> dict[str, str]:
                 isolated_home=Path(session.codex_home),
                 govern_model_catalog=not session.control_only,
                 confined=getattr(session, "confined", False),
-                **({'projection_receipt': session.vendor_account_receipt,
-                    'catalog_source': getattr(session, 'vendor_catalog_source', None),
-                    'cache_receipt': getattr(session, 'vendor_cache_receipt', None)}
-                   if getattr(session, 'vendor_account_custom', False) else {}),
+                projection_receipt=getattr(session, 'vendor_account_receipt', None),
+                catalog_source=getattr(session, 'vendor_catalog_source', None),
+                cache_receipt=getattr(session, 'vendor_cache_receipt', None),
+                cache_account_id=getattr(session, 'vendor_account_id', None),
             )
         )
-    return dict(
-        clean_codex_app_server_env(
-            govern_model_catalog=not session.control_only,
-            confined=getattr(session, "confined", False),
-        )
-    )
+    raise RuntimeError('account_home_missing')

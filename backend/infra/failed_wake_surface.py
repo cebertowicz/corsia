@@ -17,8 +17,12 @@ A producer whose wake was refused before the FIFO accepted it (an unavailable
 owner, a rejected send) has no row to settle, so it calls
 ``record_unaccepted_wake`` in its own settlement instead.
 
+A failed re-run of a size-refused or login-race Turn also writes the notice
+that Turn held back (``plan_limit_continue.record_unanswered_rerun``), so the person never
+sees an idle chat with nothing on it.
+
 After the commit the owning frame calls ``drive_failed_wake_owners``, which is
-best-effort and never raises into the caller.
+best-effort and never raises into the caller; it also publishes those notices.
 """
 
 from __future__ import annotations
@@ -35,6 +39,30 @@ REPORT_KEY = "wake_failure_report"
 CHAIN_KEY = "wake_failure_chain"
 
 
+def child_failure_reported(db, parent_plan_id: str, turn_id, message_ids) -> bool:
+    recipient = db.execute("SELECT owner_id FROM plans WHERE id=?", (parent_plan_id,)).fetchone()[0]
+    return failed_wake_reported_to(db, str(recipient), turn_id=turn_id, message_ids=message_ids)
+
+
+def failed_wake_reported_to(db, recipient: str, *, turn_id=None, message_ids=()) -> bool:
+    """Whether this failure already has a live report in this recipient's FIFO."""
+    if turn_id is not None:
+        message_ids = (*message_ids, *(str(row[0]) for row in db.execute(
+            "SELECT id FROM messages WHERE active_turn_id=? AND delivery_state='failed'", (turn_id,),
+        )))
+    for message_id in message_ids:
+        row = db.execute(
+            "SELECT delivery_revision FROM messages WHERE id=? AND delivery_state='failed'", (message_id,),
+        ).fetchone()
+        if row is not None and db.execute(
+            "SELECT 1 FROM messages WHERE thread_id=? AND id=? "
+            "AND delivery_state NOT IN ('failed','cancelled') LIMIT 1",
+            (recipient, f"wake-failed:{message_id}:{row[0]}"),
+        ).fetchone():
+            return True
+    return False
+
+
 def record_failed_wakes(db: sqlite3.Connection, message_ids: Iterable[str]) -> None:
     """Record, inside the caller's transaction, a report for each failed wake."""
     for message_id in message_ids:
@@ -46,6 +74,9 @@ def record_failed_wakes(db: sqlite3.Connection, message_ids: Iterable[str]) -> N
         ).fetchone()
         if row is None or row["delivery_state"] != "failed":
             continue
+        from infra.plan_limit_continue import record_unanswered_rerun
+
+        record_unanswered_rerun(db, message_id)
         try:
             metadata = json.loads(row["metadata"] or "{}")
         except ValueError:
@@ -126,7 +157,7 @@ def _report(
     dead_letter.park(
         REPORT_EVENT,
         {**failed, "summary": f"A wake {stage}; no live owner took the report."},
-        WAKE_FAILED_REASON, failed["message_id"], db=db,
+        WAKE_FAILED_REASON, failed["message_id"], db=db, code_named=True,
     )
 
 
@@ -141,8 +172,12 @@ async def drive_failed_wake_owners(message_ids: Iterable[str]) -> None:
         return
     try:
         from infra.db_async import run_in_db
+        from infra.plan_limit_continue import unanswered_rerun_notices
+        from infra.send_broadcast import broadcast_message_rows
         from infra.thread_execution import drive_thread
 
+        for thread_id, notice_id in await run_in_db(unanswered_rerun_notices, ids):
+            await broadcast_message_rows(thread_id, (notice_id,))
         for owner in await run_in_db(_owners_holding_reports, ids):
             await drive_thread(owner)
     except Exception:

@@ -2,6 +2,7 @@
 
 from infra.doc_feedback_schema import DOC_FEEDBACK_SCHEMA_SQL
 from infra.doc_review_schema import DOC_REVIEW_SCHEMA_SQL
+from infra.suggestion_history_schema import SUGGESTION_HISTORY_SCHEMA_SQL
 from infra.migration_111_to_112_image_regions import REGION_NUMBER_INDEX_SQL
 
 #: User comments by time: the corrections scan reads its window's pending comments
@@ -10,6 +11,36 @@ from infra.migration_111_to_112_image_regions import REGION_NUMBER_INDEX_SQL
 USER_COMMENTS_BY_TIME_INDEX_SQL = """
     CREATE INDEX IF NOT EXISTS idx_doc_comments_user_created
         ON doc_comments(created_at, id) WHERE author_kind='user';
+"""
+
+#: Replies by their thread: deciding a suggestion and routing a reply read a thread's
+#: replies on the request path. Its own constant so step 180 creates it from this one definition.
+REPLIES_BY_PARENT_INDEX_SQL = """
+    CREATE INDEX IF NOT EXISTS idx_doc_comments_parent
+        ON doc_comments(parent_id) WHERE parent_id IS NOT NULL;
+"""
+
+#: The exact document text each comment's anchor was measured against, kept once per
+#: distinct text. An anchor is offsets into this text, so a rewrite that deletes the
+#: commented line can be re-measured against what was actually there instead of being
+#: re-matched against the new text, which is how a comment used to land on a neighbour.
+#: `digest` is sha256 of `text` and only narrows the lookup: the writer compares the
+#: bytes before reusing a row, and different bytes sharing a digest keep separate rows
+#: (doceditor.comment_snapshots.intern), so it is indexed, never unique.
+DOC_COMMENT_SNAPSHOTS_SCHEMA_SQL = """
+    CREATE TABLE IF NOT EXISTS doc_comment_snapshots (
+        id INTEGER PRIMARY KEY,
+        digest BLOB NOT NULL,
+        text BLOB NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS snapshots_digest ON doc_comment_snapshots(digest);
+"""
+
+#: Anchors by their snapshot: listing a document resolves every anchor through its
+#: snapshot, and collection asks which snapshots no anchor references any more.
+ANCHORS_BY_SNAPSHOT_INDEX_SQL = """
+    CREATE INDEX IF NOT EXISTS idx_doc_comments_snapshot
+        ON doc_comments(snapshot_id) WHERE snapshot_id IS NOT NULL;
 """
 
 DOC_COMMENTS_SCHEMA_SQL = """
@@ -28,7 +59,6 @@ DOC_COMMENTS_SCHEMA_SQL = """
         anchor_suffix TEXT,
         review INTEGER NOT NULL DEFAULT 0,
         resolved INTEGER NOT NULL DEFAULT 0,
-        acked INTEGER NOT NULL DEFAULT 0,
         replacement TEXT,
         decision TEXT,
         decided_by TEXT,
@@ -51,14 +81,101 @@ DOC_COMMENTS_SCHEMA_SQL = """
         stranded_notified_at TEXT,
         -- 1 when the decision settled several suggestions at once, 0 for a single decision; NULL until decided.
         decided_in_bulk INTEGER,
-        insert_after INTEGER NOT NULL DEFAULT 0
+        insert_after INTEGER NOT NULL DEFAULT 0,
+        -- 1 while the suggestion's decision is what resolved it; any other change to `resolved` clears it.
+        closed_by_decision INTEGER NOT NULL DEFAULT 0,
+        -- The account an agent's tag of the person names: the account that agent works for
+        -- (doceditor.comment_create_db). Never an agent tag, which stays a doc_comment_tags row.
+        tagged_user_id TEXT,
+        -- 1 while everyone's agreement is what resolved the thread; any other change to `resolved` clears it.
+        closed_by_agreement INTEGER NOT NULL DEFAULT 0,
+        -- The document text these offsets count from (doceditor.comment_snapshots).
+        -- NULL for comments written before snapshots were kept, which are placed as before.
+        -- Kept last, because an upgrade appends it here and a fresh schema and a migrated
+        -- database are compared column by column in order.
+        snapshot_id INTEGER REFERENCES doc_comment_snapshots(id)
     );
     CREATE INDEX IF NOT EXISTS idx_doc_comments_artifact
         ON doc_comments(artifact_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_doc_comments_decision_event
         ON doc_comments(decision_event_id)
         WHERE decision_event_id IS NOT NULL;
-""" + f"    {REGION_NUMBER_INDEX_SQL};\n" + USER_COMMENTS_BY_TIME_INDEX_SQL
+""" + f"    {REGION_NUMBER_INDEX_SQL};\n" + USER_COMMENTS_BY_TIME_INDEX_SQL + REPLIES_BY_PARENT_INDEX_SQL + ANCHORS_BY_SNAPSHOT_INDEX_SQL
 
 # Feedback batches reference doc_comments, so they follow it.
-DOCUMENT_SCHEMA_SQL = DOC_COMMENTS_SCHEMA_SQL + DOC_FEEDBACK_SCHEMA_SQL + DOC_REVIEW_SCHEMA_SQL
+# Tag and recipient state also follow their referenced comments.
+COMMENT_RECIPIENT_SCHEMA_SQL = """
+    CREATE TABLE IF NOT EXISTS doc_comment_tags (
+        comment_id TEXT NOT NULL REFERENCES doc_comments(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL,
+        agent_name TEXT NOT NULL,
+        PRIMARY KEY (comment_id, agent_id)
+    );
+    CREATE TABLE IF NOT EXISTS doc_comment_mentions (
+        comment_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        start_offset INTEGER NOT NULL,
+        end_offset INTEGER NOT NULL,
+        FOREIGN KEY (comment_id, agent_id) REFERENCES doc_comment_tags(comment_id, agent_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_doc_comment_mentions_comment ON doc_comment_mentions(comment_id, agent_id);
+    CREATE TABLE IF NOT EXISTS doc_comment_recipient_state (
+        root_id TEXT NOT NULL REFERENCES doc_comments(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        left_thread INTEGER NOT NULL DEFAULT 0,
+        notifications INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (root_id, agent_id)
+    );
+    -- Who has acknowledged a thread: an agent's thread id, or 'ui' for the person (doceditor/comment_acks.py).
+    CREATE TABLE IF NOT EXISTS doc_comment_acks (
+        root_id TEXT NOT NULL REFERENCES doc_comments(id) ON DELETE CASCADE,
+        actor_id TEXT NOT NULL,
+        actor_name TEXT NOT NULL,
+        acked_at TEXT NOT NULL,
+        PRIMARY KEY (root_id, actor_id)
+    );
+"""
+# An agent's write saved while someone else holds the thread's writer turn (doceditor/writer_line.py).
+# A row lives only while it waits: it is deleted when it posts or drops out of line.
+# root_id is a comment thread's root, or a document section's key ('section:<artifact>:<heading>',
+# doceditor/writer_turns.section_key). It has no foreign key: a deleted thread drops its line with the
+# agent told, not silently.
+WRITER_LINE_SCHEMA_SQL = """
+    CREATE TABLE IF NOT EXISTS doc_comment_writer_line (
+        id TEXT PRIMARY KEY,
+        root_id TEXT NOT NULL,
+        artifact_id TEXT NOT NULL,
+        agent_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL,
+        ops TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting','woken')),
+        saved_at TEXT NOT NULL,
+        wake_message_id TEXT,
+        wakes INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_comment_writer_line_active
+        ON doc_comment_writer_line(root_id, agent_thread_id);
+    CREATE INDEX IF NOT EXISTS idx_doc_comment_writer_line_root
+        ON doc_comment_writer_line(root_id, state, saved_at);
+    CREATE INDEX IF NOT EXISTS idx_doc_comment_writer_line_agent
+        ON doc_comment_writer_line(agent_thread_id, state);
+"""
+# What ``migration_199_to_200`` changed on each row it moved off a retired identity, so a move can be undone
+# row by row (``scripts/migrations/reverse_comment_identity_move.py``). ``original`` is the JSON of the changed
+# columns' values before the move; a row exists only while the move stands.
+COMMENT_IDENTITY_MOVES_SQL = """
+    CREATE TABLE IF NOT EXISTS comment_identity_moves (
+        table_name TEXT NOT NULL CHECK (table_name IN (
+            'doc_comments','doc_feedback_batches','doc_review_requests','doc_comment_writer_line',
+            'doc_feedback_batch_folds','doc_feedback_batch_items','doc_feedback_edit_items')),
+        row_id TEXT NOT NULL,
+        original TEXT NOT NULL CHECK (json_valid(original)),
+        moved_to TEXT NOT NULL,
+        moved_at TEXT NOT NULL,
+        PRIMARY KEY (table_name, row_id)
+    );
+"""
+# Snapshots come first: doc_comments references them.
+DOCUMENT_SCHEMA_SQL = (DOC_COMMENT_SNAPSHOTS_SCHEMA_SQL + DOC_COMMENTS_SCHEMA_SQL + DOC_FEEDBACK_SCHEMA_SQL + DOC_REVIEW_SCHEMA_SQL
+                       + COMMENT_RECIPIENT_SCHEMA_SQL + WRITER_LINE_SCHEMA_SQL + COMMENT_IDENTITY_MOVES_SQL
+                       + SUGGESTION_HISTORY_SCHEMA_SQL)

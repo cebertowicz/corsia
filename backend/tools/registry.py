@@ -1,5 +1,6 @@
 """Tool registry for dynamic tool management."""
 
+import asyncio
 from contextlib import nullcontext
 from dataclasses import replace
 import logging
@@ -9,6 +10,7 @@ from host_access.credential_sanitizer import sanitize_credential_text
 from tools.result_sanitizer import sanitize_result
 from infra.tool_result_errors import is_error_result
 from tools.base import Tool
+from tools.tool_store import ToolStore
 from tools.mcp_stamp import ConnectedAppResult, restamp, with_connected_app_stamp
 from tools.post_update_reminder import remind_current_turn
 from tools.recorded_call import CompletedToolFailure, execute_recorded_call
@@ -24,6 +26,7 @@ from tools.tool_surface import (
 
 from eval.otel import get_tracer, set_attrs, SPAN_TOOL_CALL
 from eval.tool_allowlist import record_only_result
+
 _RESERVED_EXECUTION_PREFIXES = (
     "_thread_",
     "_host_access_",
@@ -34,9 +37,11 @@ _RESERVED_EXECUTION_PREFIXES = (
 
 # Tool names (resolved, post-dispatch) whose own execution enters
 # ``infra.repo_policy_transition.repo_policy_transition``. They are excused
-# from the registry's ``admit_repo_effect()`` wrapper because that effect would
-# be the active effect their own transition refuses. Nothing else is exempt:
-# effects, transitions and owned processes stay mutually exclusive.
+# from the registry's ``admit_repo_effect()`` wrapper and judged by their own
+# transition alone: project creation's transition refuses while an effect is
+# active, so admitting its own effect would collide with itself; a
+# registration's transition never looks at running effects. File tools that
+# only read are no effect either. Nothing else is exempt.
 _REPO_TRANSITION_OWNERS = frozenset({"project_create", "project_repo_register"})
 
 log = logging.getLogger(__name__)
@@ -46,47 +51,16 @@ def _is_reserved_execution_param(key: object) -> bool:
     return isinstance(key, str) and key.startswith(_RESERVED_EXECUTION_PREFIXES)
 
 
-class ToolRegistry:
+class ToolRegistry(ToolStore):
     """Registry for agent tools."""
-
-    def __init__(self) -> None:
-        self._tools: dict[str, Tool] = {}
-
-    def register(self, tool: Tool) -> None:
-        """Register a tool."""
-        self._tools[tool.name] = tool
-
-    def unregister(self, name: str) -> None:
-        """Unregister a tool by name."""
-        self._tools.pop(name, None)
-
-    def get(self, name: str) -> Tool | None:
-        """Get a tool by name."""
-        return self._tools.get(name)
-
-    def has(self, name: str) -> bool:
-        """Check if a tool is registered."""
-        return name in self._tools
-
-    def get_definitions(self) -> list[dict[str, Any]]:
-        """Get all tool definitions in OpenAI format."""
-        return [tool.to_schema() for tool in self._tools.values()]
-
-    def retain_only(self, names: tuple[str, ...]) -> None:
-        """Keep only an exact validated tool set for one disposable evaluation."""
-        unknown = sorted(set(names) - set(self._tools))
-        if unknown:
-            raise ValueError("Unknown eval tool name(s): " + ", ".join(unknown))
-        allowed = set(names)
-        self._tools = {name: tool for name, tool in self._tools.items() if name in allowed}
 
     async def execute(
         self, name: str, params: dict[str, Any], *, review_request_id: str | None = None,
-    ) -> str:
+        review_reader_model: str | None = None) -> str:
         """Execute a tool with optional backend-owned review scope."""
         try:
             result = sanitize_result(await self._execute_unredacted(
-                name, params, review_request_id=review_request_id,
+                name, params, review_request_id=review_request_id, review_reader_model=review_reader_model,
             ))
             if isinstance(result, ConnectedAppResult):
                 from registry.tool_result_observation import observe_in_db
@@ -133,11 +107,22 @@ class ToolRegistry:
         from tools.host_access_gate import (
             authorize_host_action,
             host_action_permit_scope,
+            is_path_tool,
+            reads_only,
         )
+        from tools.repo_effect_reach import effect_reach
 
         if refusal := confined_reads.call_refusal(name, thread_context):
             return refusal
+        fence_args = {}
+        if is_path_tool(name):
+            from tools.project_fence import fence_for_thread
+
+            fence = await asyncio.to_thread(fence_for_thread, thread_context["id"])
+            fence_args["fence"] = fence
+            execution_params["_host_access_fence"] = fence
         authorization = await authorize_host_action(
+            **fence_args,
             thread_id=thread_context["id"],
             project_id=thread_context.get("project_id"),
             tool=tool,
@@ -151,15 +136,23 @@ class ToolRegistry:
             )
         execution_params.update(parameter_overrides)
         # These two tools own the stronger repository-policy transition for
-        # the repository work they start, and they enter it themselves. The
-        # transition already refuses while any effect is active, so admitting
-        # this call's own effect would only make the tool collide with itself.
-        # Every other tool is still admitted as an effect, and the transition
-        # still excludes effects, other transitions and owned processes.
+        # the repository work they start, and they enter it themselves, so the
+        # transition alone judges them. Project creation's transition refuses
+        # while an effect meets it, so admitting its own effect would make it
+        # collide with itself; a registration's transition never looks at running
+        # effects. A file tool that only reads writes nothing a transition changes.
+        # Every other tool is still admitted as an effect carrying what it can
+        # write, and is refused while a transition it meets runs
+        # (``infra.repo_policy_transition``).
         repo_effect = (
             nullcontext()
-            if name in _REPO_TRANSITION_OWNERS
-            else admit_repo_effect()
+            if name in _REPO_TRANSITION_OWNERS or reads_only(name)
+            else admit_repo_effect(
+                await effect_reach(
+                    tool, name, execution_params, thread_context["id"], authorization,
+                ),
+                thread_id=thread_context["id"],
+            )
         )
         with repo_effect, confined_reads.scope(thread_context):
             with host_action_permit_scope(authorization):
@@ -196,7 +189,7 @@ class ToolRegistry:
         A dispatch reaches only what ``tools_load`` lists; a direct call by
         exact name keeps the registry's execute-by-name behavior.
         """
-        tool = self._tools.get(name)
+        tool = self.get(name)
         if dispatcher is not None and name == TOOL_CALL and tool:
             return tool
         names = (
@@ -208,15 +201,18 @@ class ToolRegistry:
         return tool
 
     @staticmethod
-    def _execution_params(model_params, thread_context, name, review_request_id):
+    def _execution_params(model_params, thread_context, name, review_request_id, review_reader_model):
         """Add trusted execution scope only after model arguments are validated."""
         execution_params = inject_context(model_params, thread_context, tool_name=name)
         if review_request_id is not None:
             execution_params["_review_request_id"] = review_request_id
+            if name == 'doc_comments_list':
+                execution_params['_review_reader_model'] = review_reader_model
         return execution_params
 
     async def _execute_unredacted(
         self, name: str, params: dict[str, Any], *, review_request_id: str | None = None,
+        review_reader_model: str | None = None,
     ) -> str:
         """Execute once, a ``tool_call`` as the tool it names; the boundary sanitizes."""
         name, params, dispatcher = resolve_dispatch(name, params)
@@ -238,10 +234,10 @@ class ToolRegistry:
                 return await tool.execute(name=TOOL_CALL)
 
             # Stamped from the tool this call ran: every string it returns carries it.
-            result = await self._run_tool(tool, name, params, dispatcher, review_request_id, _tool_span)
+            result = await self._run_tool(tool, name, params, dispatcher, review_request_id, review_reader_model, _tool_span)
             return with_connected_app_stamp(tool, result)
 
-    async def _run_tool(self, tool, name, params, dispatcher, review_request_id, _tool_span) -> str:
+    async def _run_tool(self, tool, name, params, dispatcher, review_request_id, review_reader_model, _tool_span) -> str:
         """Validate, authorize and run one resolved tool; errors it does not author keep the hint."""
         _HINT = "\n\n[Analyze the error above and try a different approach.]"
         # A tool that states its own remedy gets no generic hint on the
@@ -274,7 +270,7 @@ class ToolRegistry:
             if reach_refusal is not None:
                 return reach_refusal
             execution_params = self._execution_params(
-                model_params, thread_context, name, review_request_id,
+                model_params, thread_context, name, review_request_id, review_reader_model,
             )
 
             drain_refusal = await self._restart_drain_refusal(
@@ -374,14 +370,3 @@ class ToolRegistry:
             context["_host_access_turn_identity"] = turn_identity
         return context, None
 
-
-    @property
-    def tool_names(self) -> list[str]:
-        """Get list of registered tool names."""
-        return list(self._tools.keys())
-
-    def __len__(self) -> int:
-        return len(self._tools)
-
-    def __contains__(self, name: str) -> bool:
-        return name in self._tools

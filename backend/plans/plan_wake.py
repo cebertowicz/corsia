@@ -38,6 +38,9 @@ ASK_RELEASED = "ask_released"
 CHILD_RETURNED = "child_returned"
 #: A submission this thread made or returned was rejected; it now holds the revision.
 REVISION_REQUESTED = "revision_requested"
+#: A reviewer's verdict settled a review step this thread authored (``plans.review_settle``).
+REVIEW_PASSED = "review_passed"
+REVIEW_FAILED = "review_failed"
 #: A canonical task's requirements changed while this thread has live work under it.
 INTENT_REVISED = "intent_revised"
 #: The person's new words may bear on a running task this thread owns (``plans.person_input``).
@@ -47,6 +50,8 @@ INTENT_INPUT = "intent_input"
 PREREQUISITE_SETTLED = "prerequisite_settled"
 #: A conductor-added task in another agent's plan reached a terminal outcome.
 CONDUCTOR_TASK_SETTLED = "conductor_task_settled"
+#: The weekly review of this thread's plan's Later pile (``plans.later_review``).
+LATER_REVIEW = "later_review"
 
 def wake_id(kind: str, subject_id: str, revision: int | str, about: str | None = None) -> str:
     """The durable identity of one wake, so a reader can ask whether it was sent."""
@@ -79,6 +84,11 @@ def append_input(
     from infra.passive_changes import materialize_pending_digest
     from infra.thread_inputs import thread_admission_state
 
+    from plans.withheld_projection import wake_content
+
+    source_plan_id = metadata.get("plan_id")
+    if isinstance(source_plan_id, str):
+        content = wake_content(content, recipient=recipient, plan_id=source_plan_id, db=db)
     state = thread_admission_state(db, recipient, allow_unavailable=True)
     if state is None:
         return None
@@ -86,7 +96,10 @@ def append_input(
         # A wake is not invented for a thread that cannot run it: the plan
         # keeps the work pending and offers it again once a model exists.
         return None
-    materialize_pending_digest(db, recipient)
+    from infra.db_hold_spans import span
+
+    with span("digest"):
+        materialize_pending_digest(db, recipient)
     from prompts import plan_wakes as wakes
 
     # A plan input is a context event, in the one shape every event wake has
@@ -211,19 +224,16 @@ def selected_fact(db, reconciled, executor: str) -> dict:
 
 def with_next(db, plan_id: str, executor: str, line: str, **facts) -> str:
     """Return one wake's text: what happened, then the same facts a close returns."""
-    from memory import node_start_recall
     from plans import close_next
+    from plans.withheld_projection import wake_next
 
     block = close_next.executor_next(db, plan_id, executor)
-    prior_words = node_start_recall.related_for_next(db, block, caller_thread_id=executor)
-    if prior_words:
-        facts[node_start_recall.RESULT_KEY] = prior_words
+    block = wake_next(block, recipient=executor, plan_id=plan_id, db=db)
     return f"{line}\n{json.dumps({**facts, 'next': block}, sort_keys=True)}"
 
 
 #: The result wake is bounded like every default read (brief: numeric budgets).
 RETURNED_STEPS_MAX = 12
-RETURNED_TITLE_MAX_BYTES = 96
 RETURNED_EVIDENCE_MAX_BYTES = 480
 
 def notify_returned(
@@ -251,7 +261,7 @@ def notify_revision(
     while the revision is the worker's open, unheld step (#1731).
     """
     from plans import handoff_brief, service
-    from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES as cap, bounded
+    from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES as cap, bounded, title as bounded_title
     from prompts import plan_wakes as wakes
 
     with service._connection(db) as connection:
@@ -278,7 +288,7 @@ def notify_revision(
                     "node_id": node_id,
                     "worker_step_id": worker_step_id,
                     "revision": int(node["revision"]),
-                    "title": bounded(str(node["title"]), RETURNED_TITLE_MAX_BYTES),
+                    "title": bounded_title(str(node["title"])),
                     "acceptance_criteria": field(
                         str(node["acceptance_criteria"]), cap, what="criteria",
                     ),
@@ -341,15 +351,22 @@ def notify_closed(
     one revision two contradictory instructions. ``OPEN_TASK_STATES`` is
     already the definition of work still in its executor's hands, so this
     reuses it rather than deciding the question a second way.
+
+    A closed task's whole content is why it closed, so its reason travels
+    with the wake, bounded like a returned step's evidence.
     """
-    from plans import node_order
+    from plans import closure, node_order
+    from plans.close_next_bounds import bounded
     from prompts import plan_wakes as wakes
 
     if not executor or executor == causing_executor:
         return
+    from plans.workflow_fields import announced
+
     node = _node(db, node_id)
-    if node["state"] in node_order.OPEN_TASK_STATES:
+    if node["state"] in node_order.OPEN_TASK_STATES or not announced(db, node_id):
         return
+    reason = closure.settled_reasons(db, [node]).get(str(node_id))
     append(
         db,
         recipient=executor,
@@ -360,6 +377,7 @@ def notify_closed(
         content=with_next(
             db, plan_id, executor,
             wakes.WAKE_TASK_CLOSED.format(title=str(node["title"])),
+            **({"reason": bounded(reason, RETURNED_EVIDENCE_MAX_BYTES)} if reason else {}),
         ),
     )
 

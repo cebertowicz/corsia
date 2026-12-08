@@ -17,13 +17,14 @@ from core.skill_sidecar import (
     SIDECAR_FILE,
     SIDECAR_FORMAT,
     installed_digest,
+    installed_file_digests,
     parse_sidecar,
 )
 from core.skill_validation import parse_frontmatter
-from core.skill_workflow_validation import validate_workflow
-from infra.guidance_git import SaveResult, save_guidance
+from core.skill_workflow_validation import WORKFLOW_KEYS, validate_workflow
+from infra.guidance_git import SaveResult, save_with_history
 from infra.guidance_messages import saver_author
-from infra.guidance_targets import GuidanceTarget
+from infra.guidance_targets import HistoryTarget
 from library.installed import local_bundle
 
 ALREADY_HERE = "already_here"
@@ -59,7 +60,7 @@ def installed_skill_text(name: str, upstream: bytes, description: str) -> str | 
     return "---\n" + yaml.safe_dump(front, sort_keys=False, allow_unicode=True) + "---\n" + body
 
 
-def _sidecar(origin: Mapping[str, str], workflow: dict[str, Any]) -> str:
+def _sidecar(origin: Mapping[str, Any], workflow: dict[str, Any]) -> str:
     """Keep only the local origin and validated upstream workflow."""
     return yaml.safe_dump({"origin": dict(origin), **workflow}, sort_keys=False, allow_unicode=True)
 
@@ -87,7 +88,7 @@ def upstream_workflow(name: str, files: Mapping[str, bytes]) -> dict[str, Any]:
     workflow = {"workflow": parsed["workflow"]}
     value = parsed["workflow"]
     unknown = [f"corsia.workflow.{key} is an unknown key" for key in value
-               if key not in {"steps", "result"}] if isinstance(value, dict) else []
+               if key not in WORKFLOW_KEYS] if isinstance(value, dict) else []
     errors = [*unknown, *validate_workflow(workflow, skill_name=name)]
     if errors:
         raise InvalidSidecar("; ".join(errors))
@@ -133,7 +134,10 @@ def _bundle_files(
             return None
         taken.add(relative.casefold())
         files[relative] = data
-    installed_origin = {**origin, "installed_digest": installed_digest(files)}
+    # The per-file map only names which files an adopter changed; the whole digest decides whether they did.
+    installed_origin = {
+        **origin, "installed_digest": installed_digest(files), "installed_files": installed_file_digests(files),
+    }
     files[SIDECAR_FILE] = _sidecar(installed_origin, workflow).encode("utf-8")
     return files
 
@@ -228,9 +232,9 @@ def install_skill_bundle(
     if target.exists() or target.is_symlink():
         return {"outcome": ALREADY_HERE, "reason": "destination_exists"}
     writes = {target / relative: data for relative, data in files.items()}
-    target_info = GuidanceTarget(f"skill, {'agent' if scope == 'thread' else scope} scope")
+    target_info = HistoryTarget(f"skill, {'agent' if scope == 'thread' else scope} scope")
     try:
-        saved = save_guidance(
+        saved = save_with_history(
             writes,
             workspace=workspace,
             target=target_info,
@@ -299,10 +303,10 @@ def update_skill_bundle(
         for relative, data in previous.items() if relative not in files
     }
     try:
-        saved = save_guidance(
+        saved = save_with_history(
             writes,
             workspace=workspace,
-            target=GuidanceTarget(f"skill, {'agent' if scope == 'thread' else scope} scope"),
+            target=HistoryTarget(f"skill, {'agent' if scope == 'thread' else scope} scope"),
             author=saver_author(thread_id=author_thread_id),
             reason=reason,
             expected=expected,
@@ -344,10 +348,10 @@ def remove_skill_bundle(
                 **({"reason": "unreadable_bundle"} if target.exists() else {})}
     deletes = {target / relative: hashlib.sha256(data).hexdigest() for relative, data in previous.items()}
     try:
-        saved = save_guidance(
+        saved = save_with_history(
             {},
             workspace=workspace,
-            target=GuidanceTarget(f"skill, {'agent' if scope == 'thread' else scope} scope"),
+            target=HistoryTarget(f"skill, {'agent' if scope == 'thread' else scope} scope"),
             author=saver_author(thread_id=author_thread_id),
             reason=reason,
             deletes=deletes,

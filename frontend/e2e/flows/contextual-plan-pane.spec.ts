@@ -91,8 +91,8 @@ test.describe("@flow:contextual-plan @surface:chat @surface:plans contextual thr
       tokens: { known: 1_800_000, unknown_rows: 56 },
       model_cost_usd: { known: null, unknown_rows: 56 },
       usage_recording_failures: 0,
-      execution: { seconds: 392, unknown_turns: 0, turns },
-      waiting: { seconds: 10_320 },
+      execution: { settled_seconds: 392, open_starts: [], unknown_turns: 0, turns },
+      waiting: { settled_seconds: 10_320, open_starts: [] },
     };
     const plan = envelope(
       threadId,
@@ -199,7 +199,7 @@ test.describe("@flow:contextual-plan @surface:chat @surface:plans contextual thr
           available: true,
           plan_id: `plan-${childId}`,
           thread_id: childId,
-          progress: { done: 0, total: 1, open: 1, liveness: "advancing" },
+          progress: { done: 0, total: 1, open: 1, open_above: 1, liveness: "advancing" },
         },
         discussion_artifact_id: "legacy-discussion-1",
       }),
@@ -379,7 +379,7 @@ test.describe("@flow:contextual-plan @surface:chat @surface:plans contextual thr
     });
 
     const openChild = page.getByRole("button", {
-      name: `Open ${delegatedTitle} subagent beside this thread`,
+      name: `Open the agent working on ${delegatedTitle} beside this chat`,
     });
     await openChild.click();
     await expect(
@@ -429,7 +429,7 @@ test.describe("@flow:contextual-plan @surface:chat @surface:plans contextual thr
       await returnedInlineToggle.click();
       await expect(
         page.getByRole("button", {
-          name: `Open ${delegatedTitle} subagent beside this thread`,
+          name: `Open the agent working on ${delegatedTitle} beside this chat`,
         }),
       ).toBeVisible();
     } else {
@@ -437,7 +437,7 @@ test.describe("@flow:contextual-plan @surface:chat @surface:plans contextual thr
       // comments pane stood in its place), so what returns is the opener's
       // focus, not the tree's expansion.
       const returnedOpenChild = page.getByRole("button", {
-        name: `Open ${delegatedTitle} subagent beside this thread`,
+        name: `Open the agent working on ${delegatedTitle} beside this chat`,
       });
       await expect(returnedOpenChild).toBeVisible();
       await expect(row(delegatedTitle).getByRole("button", {

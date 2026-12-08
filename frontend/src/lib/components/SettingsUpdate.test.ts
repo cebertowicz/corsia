@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SettingsUpdate from './SettingsUpdate.svelte';
 import { token } from '$lib/stores/auth';
 import { toasts } from '$lib/stores/toast';
+import { startUpdateScreen, stopUpdateScreen } from '$lib/update/screenStore';
 import {
 	resetUpdateStoreForTests,
 	updateFailureVerdict,
 	updateStatus,
+	updateUnreachable,
 	type UpdateStatus,
 } from '$lib/update/store';
 
@@ -34,6 +36,7 @@ afterEach(() => {
 	component = null;
 	host.remove();
 	for (const toast of get(toasts)) toasts.dismiss(toast.id);
+	stopUpdateScreen();
 	resetUpdateStoreForTests();
 	token.set(null);
 	vi.unstubAllGlobals();
@@ -96,6 +99,16 @@ describe('SettingsUpdate', () => {
 		expect(host.querySelector('.offer')).toBeNull();
 	});
 
+	it('shows the held waiting step instead of claiming restart after a failed read', () => {
+		startUpdateScreen();
+		updateStatus.set(status({ operation: { operation_id: 'update-1', kind: 'update', status: 'in_flight', phase: 'draining', hard_cap_remaining: 300 } }));
+		updateUnreachable.set(true);
+		component = mount(SettingsUpdate, { target: host });
+		flushSync();
+		expect(host.querySelector('.updating')?.textContent).toContain('Waiting for agents to finish');
+		expect(host.querySelector('.updating')?.textContent).not.toContain('Restarting CORSIA');
+	});
+
 	it('does not repeat the installed version as a last update', () => {
 		updateStatus.set(status({
 			operation: { operation_id: 'update-1', status: 'complete', target_version: '1.1.0' },
@@ -152,7 +165,7 @@ describe('SettingsUpdate', () => {
 		flushSync();
 
 		expect(host.textContent).toContain('Last update');
-		expect(host.textContent).toContain("Couldn't download the update.");
+		expect(host.textContent).toContain("Couldn’t download the update.");
 		expect(host.textContent).toContain('CORSIA kept running and nothing was changed.');
 		expect(host.textContent).toContain('The CORSIA agent has been told.');
 		expect(host.textContent).not.toContain('\u234c');
@@ -171,7 +184,7 @@ describe('SettingsUpdate', () => {
 		flushSync();
 
 		expect(host.textContent).toContain('A restart is already in flight.');
-		expect(host.textContent).not.toContain("Couldn't download the update.");
+		expect(host.textContent).not.toContain("Couldn’t download the update.");
 	});
 
 	it('offers the update with its changes, one cost sentence, Update now and Tonight', () => {
@@ -271,18 +284,44 @@ describe('SettingsUpdate', () => {
 		expect(get(toasts).find((toast) => toast.action?.label === 'Undo')).toBeDefined();
 	});
 
+	it('words a failure from the running version, not the version an update already put on disk', () => {
+		const failed = { operation_id: 'update-1', kind: 'update', status: 'failed', failure_code: 'drain_failed', settled_at: '2026-10-14T01:33:58Z' } as const;
+		updateStatus.set(status({ current_version: '1.1.0', running_version: '1.0.0', operation: { ...failed } }));
+		component = mount(SettingsUpdate, { target: host });
+		flushSync();
+		expect(host.textContent).toContain('CORSIA is still on 1.0.0.');
+		expect(host.textContent).not.toContain('still on 1.1.0');
+		unmount(component);
+
+		updateStatus.set(status({ current_version: '1.1.0', operation: { ...failed } }));
+		component = mount(SettingsUpdate, { target: host });
+		flushSync();
+		expect(host.textContent).toContain("CORSIA’s version didn’t change.");
+		expect(host.textContent).not.toContain('still on 1.1.0');
+	});
+
+	it('names no version while the service is unreachable, since the last reading may be a stopped process', () => {
+		const failed = { operation_id: 'update-1', kind: 'update', status: 'failed', failure_code: 'drain_failed', settled_at: '2026-10-14T01:33:58Z' } as const;
+		updateStatus.set(status({ running_version: '1.0.0', operation: { ...failed } }));
+		updateUnreachable.set(true);
+		component = mount(SettingsUpdate, { target: host });
+		flushSync();
+		expect(host.textContent).toContain("CORSIA’s version didn’t change.");
+		expect(host.textContent).not.toContain('1.0.0.');
+	});
+
 	it('drops the failed pill once a restart has activated the staged update', () => {
 		const failed = { operation_id: 'update-1', kind: 'update', status: 'failed', failure_code: 'restart_pending', settled_at: '2026-10-14T01:33:58Z' } as const;
 		updateStatus.set(status({ operation: { ...failed } }));
 		component = mount(SettingsUpdate, { target: host });
 		flushSync();
-		expect(host.textContent).toContain("Update didn't start");
+		expect(host.textContent).toContain("Couldn’t start the update");
 		unmount(component);
 
 		updateStatus.set(status({ operation: { ...failed, activated_by_restart: true } }));
 		component = mount(SettingsUpdate, { target: host });
 		flushSync();
-		expect(host.textContent).not.toContain("Update didn't start");
+		expect(host.textContent).not.toContain("Couldn’t start the update");
 		expect(host.textContent).not.toContain('Retry');
 		expect(host.textContent).not.toContain('Installed');
 	});

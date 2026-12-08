@@ -1,24 +1,60 @@
-import { fetchContent, markArtifactVerified } from '$lib/api/docs';
+import { fetchContent, markArtifactVerified, RequestRefused } from '$lib/api/docs';
 import { on } from '$lib/ws/events';
 import type { DocumentFreshness } from '$lib/docFreshness';
-import { ackComment, addReply, loadComments, resolveComment } from '$lib/stores/docComments';
+import { EarlierVersionPosted, loadComments } from '$lib/stores/docComments';
 import { focusedDocComment } from '$lib/stores/docCommentFocus';
-import { commentDraftScope, discardCommentDraft } from '$lib/stores/commentDraft';
+import { commentDraftScope, dropCommentDraft } from '$lib/stores/commentDraft';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 import { viewerContent, type ViewerContent } from '$lib/docViewerLoading';
 import { shouldReloadPresenceEdit } from '$lib/docPresence';
 import { withDraftArtifactId, existingDraft } from '$lib/stores/docSaveQueue';
 import { toasts } from '$lib/stores/toast';
+import { DRAFT_KEPT } from '$lib/stores/draftKept';
 
-// The viewer retains retry state; the composer needs the rejection to keep its draft.
-export async function submitDocumentComment<T>(action: () => Promise<T>, onFailure?: (toastId: string) => void, failureMessage?: (error: unknown) => string): Promise<T> {
+/** One message per known reason the server refuses a comment's tags, picked by the refusal's `kind`. */
+export const TAG_REFUSALS: Record<string, string> = {
+	no_viewing_thread: 'Open this document from a chat to tag agents. Your comment is still here.',
+	tag_unavailable: 'An agent you tagged can’t be tagged from this chat. Remove its tag and post again. Your comment is still here.',
+};
+
+/** The server's reason a comment write is refused because its document no longer takes comments, as the 409's `kind`. */
+export const NOT_COMMENTABLE_KIND = 'not_commentable';
+
+export const isNotCommentable = (error: unknown): boolean => error instanceof RequestRefused && error.kind === NOT_COMMENTABLE_KIND;
+
+/** That refusal's own sentence, as the server gave it (the 409 body's `detail`); it says the draft is kept, so no "try again" goes with it. */
+export function notCommentableMessage(error: unknown): string | undefined {
+	if (!isNotCommentable(error)) return undefined;
+	let detail: unknown;
+	try { detail = JSON.parse((error as Error).message.replace(/^\d{3}\s*/, ''))?.detail; } catch { /* A body that is not JSON has no sentence to show. */ }
+	return typeof detail === 'string' && detail ? detail : undefined;
+}
+
+function tagRefusal(error: unknown): string | undefined {
+	return error instanceof RequestRefused && error.kind ? TAG_REFUSALS[error.kind] : undefined;
+}
+
+/**
+ * What a comment or reply on a document or an image says when its post fails for no reason it can name. Its box keeps the
+ * text, and once the box is off screen this toast is the only word of it, so it says the draft is kept.
+ */
+export const POST_FAILED = `Couldn’t post the comment. ${DRAFT_KEPT} Try again.`;
+
+// The kept draft holds the failure's toast (`keptCommentDrafts.toast`); the composer needs the rejection to keep its draft, and `message` to say why in it.
+// A failure says why in one place, decided as it fails: `inBox` answers whether a box that shows the reason is on screen
+// (`keptCommentDrafts.onScreen`), and then no toast is shown (`toastId` null). Without one (a pin move) it is always a toast.
+export async function submitDocumentComment<T>(action: () => Promise<T>, onFailure?: (toastId: string | null, message: string) => void, failureMessage?: (error: unknown) => string | undefined, inBox?: (error: unknown) => boolean): Promise<T> {
 	try {
 		return await action();
 	} catch (error) {
 		if (error instanceof DOMException && error.name === 'AbortError') throw error;
 		console.error('comment failed', error);
-		const toastId = toasts.show(failureMessage?.(error) ?? "Couldn't post the comment — try again", 'error');
-		onFailure?.(toastId);
+		// A refusal with a named reason has the same cause on every surface, so its message comes before the surface's own.
+		// The not-commentable sentence is the server's, shown as given: it is never the surface's "try again".
+		// An earlier version stored under the draft's id is shown, so its sentence says the changes are kept, on every surface.
+		const message = (error instanceof EarlierVersionPosted ? error.message : undefined) ?? notCommentableMessage(error) ?? tagRefusal(error) ?? failureMessage?.(error) ?? POST_FAILED;
+		const toastId = inBox?.(error) ? null : toasts.show(message, 'error');
+		onFailure?.(toastId, message);
 		throw error;
 	}
 }
@@ -28,19 +64,6 @@ export async function postDocumentComment<T>(ensureArtifactId: () => Promise<str
 	const artifactId = await ensureArtifactId();
 	if (!artifactId) throw new Error('Document artifact is unavailable.');
 	return post(artifactId);
-}
-
-/** Each viewer owns its failed-comment toast so one retry cannot dismiss another viewer's error. */
-export function createCommentRetryToast(toastStore: { dismiss: (id: string) => void }) {
-	let failureToastId: string | null = null;
-	return {
-		remember: (id: string) => { failureToastId = id; },
-		dismissAfterSuccess: () => {
-			if (!failureToastId) return;
-			toastStore.dismiss(failureToastId);
-			failureToastId = null;
-		},
-	};
 }
 
 /** Prepares a clean reload of a document another participant edited; it applies only while this tab holds no edit of its own. */
@@ -86,7 +109,7 @@ export function teardownDocumentViewer(
 	flush();
 	if (target) release(target.instanceId);
 	focusedDocComment.set(null);
-	discardCommentDraft(commentDraftScope(target));
+	dropCommentDraft(commentDraftScope(target));
 }
 
 export function subscribeToDocumentCommentChanges(
@@ -112,18 +135,4 @@ export function reloadDocumentFeedback(
 			if (sequence === undefined || sequence === currentSequence()) sync?.sync?.(artifactId, feedback);
 		})
 		.catch((error) => console.error('comments load failed', error));
-}
-
-/** Reply, resolve and agree on the open document's threads; a reply also tells the feedback status a comment arrived. */
-export function createThreadActions(artifactId: () => string | null, commentCreated: () => void) {
-	return {
-		async reply(id: string, text: string) {
-			const artifact = artifactId();
-			if (!artifact) return;
-			await addReply(artifact, id, text, 'you');
-			commentCreated();
-		},
-		resolve(id: string, resolved: boolean) { const artifact = artifactId(); if (artifact) resolveComment(artifact, id, resolved); },
-		agree(id: string, agreed: boolean) { const artifact = artifactId(); if (artifact) ackComment(artifact, id, agreed); },
-	};
 }

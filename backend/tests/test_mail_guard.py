@@ -29,6 +29,8 @@ def test_reply_to_wins_and_different_requested_address_warns():
     result = check(target=target, to=["other@example.test"])
     assert result.recipients == ["reply@example.test"]
     assert result.warnings
+    # The view's added-recipient mark can't see a reply sent to the sender instead of the address they asked for.
+    assert result.quiet == ["The earlier email asked for replies to reply@example.test; this reply goes to other@example.test."]
     multiple = check(target=replace(TARGET, reply_to="One <one@example.test>, Two <two@example.test>"))
     assert multiple.recipients == ["one@example.test", "two@example.test"]
 
@@ -62,6 +64,15 @@ def test_cross_thread_same_conversation_unread_recent_stops_otherwise_warns():
     assert not check(sender=[replace(other, subject="Other")]).stale
 
 
+def test_the_person_sees_the_recipient_change_and_same_subject_note_but_not_what_the_view_shows():
+    other = replace(TARGET, message_id="b", thread_id="thread-b", date=NOW, subject="Re: Budget")
+    newer = replace(TARGET, message_id="c", date=NOW, sender="Another <another@example.test>")
+    result = check(thread=[newer], sender=[other], to=["other@example.test"])
+    # Newer emails in the conversation show in the view itself, so they are not notes.
+    assert result.quiet == ["The earlier email asked for replies to taylor@example.test; this reply goes to other@example.test.",
+                            "Taylor wrote about the same subject in another conversation."]
+
+
 def test_same_display_name_at_different_address_is_not_same_sender():
     impostor = replace(TARGET, message_id='other', sender='Taylor <other@example.test>', date=NOW)
     result = check(thread=[impostor])
@@ -76,3 +87,25 @@ def test_relay_address_matching_and_email_count():
     result = check(target=relay, sender=[relay, newer, other])
     assert len(result.stale) == 2
     assert result.info[0].startswith("3 emails")
+
+
+def test_own_target_replies_to_original_to_without_count_or_no_reply_stop():
+    own = replace(TARGET, sender="Me <me@example.test>", to="Pat <pat@example.test>, ME@example.test", own=True)
+    result = check(target=own, to=["pat@example.test"])
+    assert result.recipients == ["pat@example.test"]
+    assert not result.warnings and not result.info and not result.stops
+    assert check(target=own, to=["other@example.test"]).warnings
+    assert check(target=replace(own, to="me@example.test")).stops
+    assert not check(target=replace(own, sender="No Reply <noreply@example.test>")).stops
+
+
+def test_own_target_later_other_warns_and_later_own_stops():
+    own = replace(TARGET, sender="Me <me@example.test>", to="pat@example.test", own=True)
+    other = replace(TARGET, message_id="b", sender="Pat <pat@example.test>", date=NOW)
+    assert check(target=own, thread=[other]).warnings
+    assert check(target=own, thread=[replace(other, sender="Me <me@example.test>")]).stops
+
+
+def test_from_the_account_without_own_flag_is_still_counted():
+    forged = replace(TARGET, sender="Me <me@example.test>", to="pat@example.test")
+    assert check(target=forged).info

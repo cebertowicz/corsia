@@ -1,14 +1,22 @@
 import { createSubscriber } from 'svelte/reactivity';
+import { releaseDiagramSnapshot } from '$lib/diagramSnapshot';
 import type { ImageViewportPlace } from '$lib/artifactTabTypes';
-import { remapOccurrence } from '$lib/docImageComments';
+import { remapOccurrence, type MapPos } from '$lib/docImageComments';
 import type { DocumentImageRequest } from '$lib/docViewerImages';
 import type { TextDocumentPlace } from '$lib/documentImagePlace';
+import type { DocumentFreshness } from '$lib/docFreshness';
+import type { DocOwnership } from '$lib/api/docOwnership';
+
+/** What a document's header row shows besides its title: who owns it and how fresh it is. */
+export type DocumentHeader = { freshness: DocumentFreshness | null; ownership: DocOwnership | null };
 
 /** An image of a document shown larger over its tab, and the camera the user left it at. */
-export type TabDocumentImage = DocumentImageRequest & { camera?: ImageViewportPlace };
+export type TabDocumentImage = DocumentImageRequest & { camera?: ImageViewportPlace; viewId: object };
 
 export type TabViewState = {
 	documentPlace?: TextDocumentPlace;
+	/** The header row as the last load answered it: only a first-frame stand-in for the next return; the load replaces it. */
+	documentHeader?: DocumentHeader;
 	imagePlace?: ImageViewportPlace;
 	/** The one record of which document image a tab shows: a tab switch keeps it, Back, collapse and close drop it. */
 	documentImage?: TabDocumentImage;
@@ -38,7 +46,10 @@ export function tabViewState(threadId: string, instanceId: string): TabViewState
 
 function setTabViewState(threadId: string, instanceId: string, change: (current: TabViewState) => TabViewState): void {
 	const key = tabViewKey(threadId, instanceId);
-	const { documentImage, ...rest } = change(tabViewStates.get(key) ?? {});
+	const previous = tabViewStates.get(key);
+	const { documentImage, ...rest } = change(previous ?? {});
+	const oldSrc = previous?.documentImage?.src;
+	if (oldSrc !== documentImage?.src) releaseDiagramSnapshot(oldSrc);
 	const next: TabViewState = documentImage ? { ...rest, documentImage } : rest;
 	if (Object.keys(next).length) tabViewStates.set(key, next);
 	else tabViewStates.delete(key);
@@ -46,6 +57,10 @@ function setTabViewState(threadId: string, instanceId: string, change: (current:
 
 export function recordTabDocumentPlace(threadId: string, instanceId: string, place: TextDocumentPlace): void {
 	setTabViewState(threadId, instanceId, (current) => ({ ...current, documentPlace: { ...place } }));
+}
+
+export function recordTabDocumentHeader(threadId: string, instanceId: string, header: DocumentHeader): void {
+	setTabViewState(threadId, instanceId, (current) => ({ ...current, documentHeader: { ...header } }));
 }
 
 export function recordTabImagePlace(threadId: string, instanceId: string, place: ImageViewportPlace): void {
@@ -60,9 +75,18 @@ export function tabDocumentImage(threadId: string, instanceId: string): TabDocum
 
 /** Shows an image of the tab's document over it, at Fit: only where it is and what it opens on are kept, never the comments. */
 export function openTabDocumentImage(threadId: string, instanceId: string, request: DocumentImageRequest): void {
-	const { src, alt, from, to, scrollTop, top, focus } = request;
-	setTabViewState(threadId, instanceId, (current) => ({ ...current, documentImage: { src, alt, from, to, scrollTop, top, focus } }));
+	const { src, alt, from, to, scrollTop, top, focus, readableScale, diagramElements, diagramSource } = request;
+	setTabViewState(threadId, instanceId, (current) => ({ ...current, documentImage: { src, alt, from, to, scrollTop, top, focus, readableScale, diagramElements, diagramSource, viewId: {} } }));
 	announceDocumentImages();
+}
+
+/** Replace a snapshot only while the same image view is still open. */
+export function refreshTabDocumentImage(threadId: string, instanceId: string, opened: TabDocumentImage, snapshot: DocumentImageRequest): boolean {
+	const current = tabViewState(threadId, instanceId)?.documentImage;
+	if (!current || current.viewId !== opened.viewId) { releaseDiagramSnapshot(snapshot.src); return false; }
+	setTabViewState(threadId, instanceId, (state) => ({ ...state, documentImage: { ...current, ...snapshot, from: current.from, to: current.to } }));
+	announceDocumentImages();
+	return true;
 }
 
 export function recordTabDocumentImageCamera(threadId: string, instanceId: string, camera: ImageViewportPlace): void {
@@ -72,7 +96,7 @@ export function recordTabDocumentImageCamera(threadId: string, instanceId: strin
 }
 
 /** The tab's document changed under its image: the image keeps to its markdown, so its comments and Back stay with it. */
-export function remapTabDocumentImage(threadId: string, instanceId: string, mapPos: (pos: number) => number): void {
+export function remapTabDocumentImage(threadId: string, instanceId: string, mapPos: MapPos): void {
 	const image = tabViewState(threadId, instanceId)?.documentImage;
 	if (!image) return;
 	const moved = remapOccurrence(image, mapPos);
@@ -89,7 +113,9 @@ export function clearTabDocumentImage(threadId: string, instanceId: string): voi
 
 /** A closed tab takes its places and its open image with it. */
 export function clearTabViewState(threadId: string, instanceId: string): void {
-	const hadImage = !!tabViewState(threadId, instanceId)?.documentImage;
+	const image = tabViewState(threadId, instanceId)?.documentImage;
+	const hadImage = !!image;
+	releaseDiagramSnapshot(image?.src);
 	tabViewStates.delete(tabViewKey(threadId, instanceId));
 	if (hadImage) announceDocumentImages();
 }

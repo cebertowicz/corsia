@@ -1,9 +1,9 @@
 """Local-only thread policy at model-admission and agent-send boundaries.
 
-Each thread row stores its own effective ``local_only``. A new thread copies it
-from its parents and its creating agent; turning it on or off writes it down the
-family (``spawned_by`` / ``parent_thread_id``) in one statement, so every read
-is the plain column.
+Each thread row stores its own ``local_only``. A new thread inherits it from its
+parents, its creating agent, and their projects' cloud-off policies when crossing
+project boundaries. Turning it on or off writes it down the family (``spawned_by`` /
+``parent_thread_id``) in one statement.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from llm.locality import locality_refusal
 from prompts.cloud_off import thread_local_only_text
 
 LOCAL_ONLY_REFUSAL_CODE = "local_only_requires_local_model"
-LOCAL_ONLY_SEND_NEEDS_CONFIRM_CODE = "local_only_send_needs_confirm"
 _ANCESTOR_DEPTH = 64
 
 #: The thread and every thread under it through the family links.
@@ -85,13 +84,16 @@ def require_local_only_model(
     raise refusal
 
 
-def inherited_local_only(ids: tuple[str | None, ...], *, db: sqlite3.Connection) -> bool:
-    """Whether any of a new thread's parents or its creating agent is Local only."""
+def inherited_local_only(ids: tuple[str | None, ...], *, project_id: str | None, db: sqlite3.Connection) -> bool:
+    """Inherit thread restrictions and cloud-off policy across project boundaries."""
     found = [thread_id for thread_id in dict.fromkeys(ids) if thread_id]
     if not found:
         return False
     row = db.execute(
-        f"SELECT MAX(local_only) FROM threads WHERE id IN ({','.join('?' * len(found))})", found,
+        "SELECT MAX(CASE WHEN t.local_only OR "
+        "(t.project_id IS NOT ? AND COALESCE(p.cloud_models_off, 0)) THEN 1 ELSE 0 END) "
+        "FROM threads t LEFT JOIN project_inference_policies p ON p.project_id = t.project_id "
+        f"WHERE t.id IN ({','.join('?' * len(found))})", (project_id, *found),
     ).fetchone()
     return bool(row[0])
 
@@ -168,61 +170,43 @@ def write_family_local_only(thread_id: str, local_only: bool, now: str, *, db: s
 
 
 
-def send_confirmation_refusal(
-    sender: dict,
-    recipient: dict,
-    *,
-    no_sensitive_content: object,
-    db: sqlite3.Connection,
-) -> str | None:
-    """Require a local-only sender to confirm a cloud-bound recipient is safe."""
+def send_needs_hold(sender: dict, recipient: dict, *, db: sqlite3.Connection | None = None,
+                    emit_hold_event: bool = True) -> bool:
+    """Whether a message from this sender to this recipient waits for the person to approve it.
+
+    True for a Local only sender (its own switch or its project's) and a recipient bound to a cloud
+    model, or to none yet. Every recipient thread is read by its own bound model, so only its
+    locality decides; a person's chat on a cloud model is still cloud-bound. A pending switch
+    decides over the current model, because queued inputs run on it.
+    """
+    from infra.database import get_db
     from llm.locality import project_cloud_models_off
 
-    if not sender.get("local_only") and not project_cloud_models_off(sender.get("project_id"), db=db):
-        return None
-    # Every recipient thread is read by its own bound model, so only its
-    # locality decides; a person's chat on a cloud model is still cloud-bound.
-    # A pending switch decides over the current model: queued inputs run on it.
-    recipient_model = recipient.get("pending_model") or recipient.get("model")
-    recipient_name = str(recipient.get("title") or recipient.get("id") or "This recipient")
-    if not isinstance(recipient_model, str) or not recipient_model.strip():
-        reason = "has no selected model and may adopt a cloud model"
-    elif _is_cloud(recipient_model.strip(), db=db):
-        reason = f"runs on a cloud model ({recipient_model})"
-    else:
-        return None
-    confirmed = no_sensitive_content is True
-    _emit(
-        "local_only.send_confirmed" if confirmed else "local_only.send_needs_confirm",
-        sender.get("id"), {"recipient_thread_id": recipient.get("id")},
-    )
-    if confirmed:
-        return None
-    return (
-        f"{LOCAL_ONLY_SEND_NEEDS_CONFIRM_CODE}: {recipient_name} {reason}. Remove anything "
-        "sensitive from the message (keys, secrets, personal data, private file contents), "
-        "then call again with no_sensitive_content: true (on `corsia delegate send`, "
-        "add --no-sensitive-content)."
-    )
-
-
-def send_confirmation_error(
-    sender: dict,
-    recipient: dict,
-    no_sensitive_content: object,
-) -> str | None:
-    """Read model locality and return the send confirmation refusal, if any."""
     if not sender.get("local_only") and not sender.get("project_id"):
-        return None
-    from infra.database import get_db
-
-    db = get_db()
+        return False
+    conn: sqlite3.Connection = get_db() if db is None else db
     try:
-        return send_confirmation_refusal(
-            sender, recipient, no_sensitive_content=no_sensitive_content, db=db,
-        )
+        if not sender.get("local_only") and not project_cloud_models_off(sender.get("project_id"), db=conn):
+            return False
+        recipient_model = recipient.get("pending_model") or recipient.get("model")
+        if isinstance(recipient_model, str) and recipient_model.strip() and not _is_cloud(recipient_model.strip(), db=conn):
+            return False
     finally:
-        db.close()
+        if db is None:
+            conn.close()
+    if emit_hold_event:
+        _emit("local_only.send_held", sender.get("id"), {"recipient_thread_id": recipient.get("id")})
+    return True
+
+
+def send_held_text(name: str, what: str, alternative: str) -> str:
+    """What a surface says when Local only stopped one of its sends to ``name``.
+
+    One reason sentence everywhere a Local only send is refused; each surface names its own
+    ``what`` and the ``alternative`` that can still reach the recipient.
+    """
+    return (f"{name} is cloud-bound or has no model selected, and Local only applies to this chat or project, "
+            f"so the {what} wasn't delivered. {alternative}")
 
 
 def _emit(action: str, thread_id: str | None, properties: dict) -> None:

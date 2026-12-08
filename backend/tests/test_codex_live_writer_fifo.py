@@ -21,6 +21,8 @@ from codex_runtime_fixtures import (
     _reset_runtime,
 )
 
+pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
+
 THREAD = "codex-writer-owned"
 
 
@@ -65,7 +67,7 @@ async def test_input_claimed_under_a_live_writer_is_delivered_after_its_release(
     from infra.database import get_db
     from infra.thread_execution import execute_claimed_batch
     from subagents.codex_runtime_errors import CodexLiveTurnBusy
-    from subagents.codex_runtime_terminal import release_and_drive_terminal
+    from subagents.codex_runtime_state import drain_detached_drives, release_and_drive_terminal
 
     session = _make_mock_app_session("provider-writer")
     session.steer = AsyncMock(return_value=False)
@@ -100,8 +102,9 @@ async def test_input_claimed_under_a_live_writer_is_delivered_after_its_release(
         patch("subagents.codex_app_server.CodexAppServerSession", return_value=fresh),
     ):
         await release_and_drive_terminal(
-            SimpleNamespace(thread_id=THREAD, live=live), settlement,
+            SimpleNamespace(thread_id=THREAD, live=live), settlement, None,
         )
+        await drain_detached_drives()
 
     assert _message("input-after-terminal")["delivery_state"] == "delivered"
     assert sum(m.await_count for m in (
@@ -244,6 +247,28 @@ def test_boot_recovery_releases_a_live_writer_hold_and_delivers_the_input(isolat
     assert [i.message_id for c in claims for i in c.items if i.message_id == "head"] == ["head"]
 
 
+@pytest.mark.parametrize("thread_id", [None, THREAD])
+def test_releasing_holds_reads_the_queued_inputs_index_not_every_message(isolated_db, thread_id) -> None:
+    """Boot recovery releases holds under the write lock; a scan of every message held it ~28 s."""
+    from infra.database import get_db
+    from infra.live_writer_hold import clear_live_writer_holds
+
+    db = get_db()
+    statements: list[str] = []
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        db.set_trace_callback(statements.append)
+        clear_live_writer_holds(db, thread_id)
+        db.set_trace_callback(None)
+        db.execute("ROLLBACK")
+        [update] = [s for s in statements if s.lstrip().upper().startswith("UPDATE MESSAGES")]
+        plan = " | ".join(str(row[-1]) for row in db.execute(f"EXPLAIN QUERY PLAN {update}"))
+    finally:
+        db.close()
+
+    assert "idx_messages_queued_inputs" in plan, plan
+
+
 def _refuse_successor_while_registered() -> None:
     """A successor claims the idle thread and is refused while the old handle is still registered."""
     from infra.input_writes import begin_batch_write, settle_batch_write
@@ -271,7 +296,7 @@ def _refuse_successor_while_registered() -> None:
 
 async def _delivered_after_removal() -> dict:
     """Let the removal's own release run, with a fresh provider session to take the input."""
-    from subagents.codex_runtime_state import drain_live_writer_releases
+    from subagents.codex_runtime_state import drain_detached_drives
 
     fresh = _make_mock_app_session("provider-writer")
     conn = {"status": "available", "config": {"binary": "codex", "app_server": True}}
@@ -279,7 +304,7 @@ async def _delivered_after_removal() -> dict:
         patch("connections.models.get_connection", return_value=conn),
         patch("subagents.codex_app_server.CodexAppServerSession", return_value=fresh),
     ):
-        await drain_live_writer_releases()
+        await drain_detached_drives()
     return _message("window-input")
 
 

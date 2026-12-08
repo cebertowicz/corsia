@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-from plans import aggregates, errors, intent_words as intent_word_store, service, writer_context
+from plans import aggregates, errors, intent_creation, later_fields, regroup, service, writer_context
 from plans.models import PlanNode
 
 _UNSET = object()
@@ -84,10 +84,9 @@ def reorder_node(
                     connection, "UPDATE plan_nodes SET order_key=? WHERE id=? AND order_key<>?",
                     (position, sibling_id, position),
                 )
-        service._event(
-            connection, node_id, "node_reordered", actor_id=actor_id, provenance=provenance,
-            payload={"from": old_position, "to": order_key},
-        )
+        if target != current:  # sparse keys made dense in place are no move
+            service._event(connection, node_id, "node_reordered", actor_id=actor_id,
+                           provenance=provenance, payload={"from": old_position, "to": order_key})
         return service._node_from_row(connection, service._node_row(connection, node_id))
 
 
@@ -119,22 +118,25 @@ def edit_node(
     description: str | None = None,
     acceptance_criteria: str | None = None,
     intent: str | None | object = _UNSET,
-    intent_words: list[dict[str, str]] | None = None,
     watchdog_budget_seconds: int | None | object = _UNSET,
     difficulty_rerated: dict[str, str] | None = None,
-    size: str | None | object = _UNSET,
+    size: str | None | object = _UNSET, later: bool | object = _UNSET, reason: str | None = None,
+    parent_id: str | None | object = _UNSET,
     expected_revision: int | None = None,
     actor_id: str | None = None,
     provenance: str = "plan_mutation",
-    db=None,
+    db=None, reconcile_move: bool = True,
 ) -> PlanNode:
-    """Amend durable node intent without replacing its stable identity."""
-    if all(value is None for value in (title, description, acceptance_criteria, difficulty_rerated, intent_words)) and intent is _UNSET and watchdog_budget_seconds is _UNSET and size is _UNSET:
+    """Amend durable node intent, or re-hang the node under another branch, in one write."""
+    given: list[object] = [v for v in (title, description, acceptance_criteria, difficulty_rerated) if v is not None]
+    given += [v for v in (intent, watchdog_budget_seconds, size, later, parent_id) if v is not _UNSET]
+    if not given:
         raise service.PlanInputError("edit requires at least one changed field")
     if size is not _UNSET:
         from plans.size_fields import validate_size
 
         size = validate_size(size)
+    named = None if later is _UNSET else bool(later)
     with service._connection(db) as connection, service._write(connection):
         node = service._live_node_row(connection, node_id)
         if node["kind"] == "task" and size is None:
@@ -142,60 +144,61 @@ def edit_node(
 
             raise service.PlanInputError(TASK_SIZE_REQUIRED)
         _assert_revision(node, expected_revision)
+        moved = regroup.plan(connection, node, parent_id) if parent_id is not _UNSET else None
+        crosses, item_moves = later_fields.crossing(connection, node, named, actor_id=actor_id)
         if node["assignee"] == "user" and description is not None:
             from plans.boundary_fields import _user_step_description
 
             _user_step_description({"kind": node["kind"], "assignee": "user", "description": description})
         if intent is not _UNSET:
-            from plans.intent_words import validate_intent
+            from plans.intent_creation import validate_intent
             intent = validate_intent(intent)
         next_title, next_description, next_dod, next_intent, next_watchdog, next_size, restated = _next_edit_values(
             node, title, description, acceptance_criteria, intent, watchdog_budget_seconds, size,
         )
         size_changed = next_size != node["size"]
-        if not restated and not intent_words and difficulty_rerated is None and not size_changed:
+        if not (restated or size_changed or moved or item_moves) and difficulty_rerated is None:
             return service._node_from_row(connection, node)
         requirements_changed = (
-            next_dod != node["acceptance_criteria"] or next_intent != node["intent"] or bool(intent_words)
+            next_dod != node["acceptance_criteria"] or next_intent != node["intent"]
         )
+        # One write however many fields change, so one revision bump: touch_node is
+        # its only writer.
+        columns = {**(moved.columns if moved else {}),
+                   **({"size": next_size} if size_changed else {}),
+                   **({"later": int(bool(named))} if crosses else {})}
         if restated:
-            service.touch_node(
-                connection, node_id, title=next_title, description=next_description, intent=next_intent,
-                acceptance_criteria=next_dod, watchdog_budget_seconds=next_watchdog,
-                requirements_revision=node["requirements_revision"] + int(requirements_changed),
-                # Editing the intent of a node that inherits one makes the node its own owner.
-                **({"intent_node_id": None} if intent is not _UNSET and node["intent_node_id"] else {}),
-                **({"size": next_size} if size_changed else {}),
-            )
-        else:
-            # Re-rating and size declaration preserve requirements and selection.
-            service.touch_node(
-                connection, node_id,
-                requirements_revision=node["requirements_revision"] + int(requirements_changed),
-                **({"size": next_size} if size_changed else {}),
-            )
+            columns.update(title=next_title, description=next_description, intent=next_intent,
+                           acceptance_criteria=next_dod, watchdog_budget_seconds=next_watchdog,
+                           # A node given its own intent stops inheriting one.
+                           **({"intent_node_id": None} if intent is not _UNSET
+                              and node["intent_node_id"] else {}))
+        revision = node["requirements_revision"] + int(requirements_changed)
+        service.touch_node(connection, node_id, requirements_revision=revision, **columns)
+        regroup.finish(connection, node, moved, actor_id=actor_id, provenance=provenance)
         updated = service._node_row(connection, node_id)
-        if intent_words:
-            from plans import intent_words as words
-            words.append(connection, node_id, intent_words, revision=updated["requirements_revision"])
         if requirements_changed:
             from plans import admission, plan_wake
 
             admission.release(node_id, "requirements_changed", db=connection)
             admission.reselect_and_reconcile(node_id, actor_id=actor_id, provenance=provenance, db=connection)
             plan_wake.notify_intent_revised(connection, node_id, causing_executor=actor_id)
+        elif moved and reconcile_move:
+            regroup.reconcile(connection, node, actor_id=actor_id, provenance=provenance)
         _record_edit_events(
             connection, node_id, restated or requirements_changed, updated, next_title, next_dod,
-            difficulty_rerated, node["size"], next_size, actor_id, provenance,
+            difficulty_rerated, node["size"], next_size, actor_id, provenance, crosses, bool(named), reason,
         )
-        return service._node_from_row(connection, updated)
+        later_fields.after_edit(connection, node_id, named, bool(moved), reason=reason, actor_id=actor_id, provenance=provenance)
+        return service._node_from_row(connection, service._node_row(connection, node_id))
 
 
 def _record_edit_events(
     connection, node_id, restated, updated, title, acceptance_criteria,
     difficulty_rerated, prior_size, next_size, actor_id, provenance,
+    crosses=False, later=False, reason=None,
 ) -> None:
-    """Record independent restatement, re-rating, and size-declaration history."""
+    """Record independent restatement, re-rating, size-declaration and cut-crossing history."""
     if restated:
         service._event(
             connection, node_id, "node_restated", actor_id=actor_id, provenance=provenance,
@@ -214,6 +217,11 @@ def _record_edit_events(
         service._event(
             connection, node_id, "size_declared", actor_id=actor_id,
             provenance=provenance, payload={"from": prior_size, "to": next_size},
+        )
+    if crosses:
+        later_fields.record_event(
+            connection, node_id, later=later, reason=reason,
+            actor_id=actor_id, provenance=provenance,
         )
 
 
@@ -237,8 +245,8 @@ def insert_node(
     spawn_kind: str | None = None,
     watchdog_budget_seconds: int | None = None,
     actor_id: str | None = None,
-    provenance: str = "plan_mutation",
-    db=None,
+    provenance: str = "plan_mutation", db=None, later: bool | None = None,
+    stated: dict[str, str] | None = None,
 ) -> PlanNode:
     """Insert a DOD-bearing node before a sibling or append within a parent."""
     with service._connection(db) as connection, service._write(connection):
@@ -258,6 +266,7 @@ def insert_node(
             spawn_kind=spawn_kind,
             watchdog_budget_seconds=watchdog_budget_seconds, follow_up_of=None,
             actor_id=actor_id, provenance=provenance, node_id=service._id(),
+            later=later, stated=stated,
         )
 
 
@@ -269,7 +278,6 @@ def split_node(
     description: str | None = None,
     size: str | None = None,
     intent: str | None = None,
-    intent_words: list[dict[str, str]] | None = None,
     expected_revision: int | None = None,
     actor_id: str | None = None,
     provenance: str = "plan_mutation",
@@ -296,7 +304,7 @@ def split_node(
             order_key=source["order_key"] + 1, description=description,
             size=size, **step,
             intent=intent,
-            intent_node_id=(None if intent is not None else intent_word_store.canonical(connection, source["id"])["id"]),
+            intent_node_id=(None if intent is not None else intent_creation.canonical(connection, source["id"])["id"]),
             checkpoint_exception=False, assignee=source["assignee"],
             spawn_kind=source["spawn_kind"],
             watchdog_budget_seconds=source["watchdog_budget_seconds"],
@@ -304,9 +312,6 @@ def split_node(
             actor_id=actor_id, provenance=provenance,
             node_id=service._id(),
         )
-        if intent_words:
-            from plans import intent_words as words
-            words.append(connection, sibling.id, intent_words, revision=sibling.requirements_revision)
         service.touch_node(connection, node_id)
         service._event(
             connection, node_id, "node_split", actor_id=actor_id, provenance=provenance,
@@ -325,24 +330,21 @@ def request_review(
     provenance: str = "plan_mutation",
     owner_thread_id: str | None = None,
     db=None,
+    verdict: str | None = None,
 ) -> PlanNode:
     """Submit evidence and move active work to review through one event owner.
 
     ``owner_thread_id`` is the thread submitting, when one is: the results it
-    owns are linked to the node as part of the submission.
+    owns are linked to the node as part of the submission. ``verdict`` is a
+    reviewer's pass or fail (``plans.review_settle``).
     """
     from plans import review_evidence
 
     with service._connection(db) as connection, service._write(connection):
         return review_evidence.submit(
-            node_id,
-            evidence=evidence,
-            artifact_ids=artifact_ids,
-            expected_revision=expected_revision,
-            actor_id=actor_id,
-            provenance=provenance,
-            owner_thread_id=owner_thread_id,
-            db=connection,
+            node_id, evidence=evidence, artifact_ids=artifact_ids, expected_revision=expected_revision,
+            actor_id=actor_id, provenance=provenance, owner_thread_id=owner_thread_id,
+            db=connection, verdict=verdict,
         )
 
 

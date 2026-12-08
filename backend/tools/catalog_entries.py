@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 from tools.catalog_automation_entries import AUTOMATION_CATALOG_ENTRIES
+from tools.catalog_delegation_entries import DELEGATION_CATALOG_ENTRIES
 from tools.catalog_consent_entries import CONSENT_CATALOG_ENTRIES
 from tools.catalog_entry import ToolCatalogEntry
+from tools.post_update_text import REPLACE_RULE
 from tools.catalog_host_entries import HOST_ACCESS_CATALOG_ENTRIES
 from tools.catalog_library_entries import LIBRARY_CATALOG_ENTRIES
 from tools.catalog_mailhost_entries import MAILHOST_CATALOG_ENTRIES
 from tools.catalog_measurement_entries import MEASUREMENT_CATALOG_ENTRIES
+from tools.catalog_messages_entries import MESSAGES_CATALOG_ENTRIES
 from tools.catalog_microsoft_entries import MICROSOFT_CATALOG_ENTRIES
+from tools.workspace_git import WORKSPACE_GIT_CATALOG_ENTRIES
 
 _Entry = ToolCatalogEntry
 
 POST_UPDATE_SUMMARY = "Leave the user a marked update they see in Focus mode"
-
 POST_UPDATE_WORTH_SENDING = (
     "Send a direct answer to the user's message, a material assumption, a "
     "discovery, a phase result, a blocker, a changed expectation (commitment, "
@@ -23,9 +26,9 @@ POST_UPDATE_WORTH_SENDING = (
 )
 
 POST_UPDATE_ATTENTION_GUIDANCE = (
-    "Working steps fold while replies and marked messages show. "
+    "Working steps collapse while replies and marked messages show. "
     + POST_UPDATE_WORTH_SENDING
-    + " Silence never answers; raise a plan decision for a choice."
+    + " Silence never answers; raise a plan decision for a choice. " + REPLACE_RULE
 )
 
 TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
@@ -71,7 +74,7 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
         activity="Reading checkpoints",
     ),
     "request_checkpoint": _Entry(
-        "history", summary="Fold 32,768+ tokens after a finished phase",
+        "history", summary="Checkpoint 32,768+ tokens after a finished phase",
         activity="Requesting checkpoint",
     ),
     "bulletin_disposition": _Entry(
@@ -145,6 +148,7 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
         summary="Register a Git repository with this project",
         activity="Registering repository",
     ),
+    **WORKSPACE_GIT_CATALOG_ENTRIES,
     "conversation_set_project": _Entry(
         "projects", status="substrate", authority="project-scope",
         summary="Attach this conversation to a project, or detach it",
@@ -173,18 +177,19 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
         "memory", status="suspect", summary="List knowledge base entries",
         activity="Listing knowledge",
     ),
-    "browser_open": _Entry(
-        "browser", summary="Open a URL in the browser", activity="Opening",
-    ),
+    "browser_open": _Entry("browser", summary="Open a URL in the browser", activity="Opening"),
     "browser_snapshot": _Entry(
         "browser", summary="Read the page's tree and element refs; list or switch tabs",
         activity="Reading page",
     ),
-    "browser_click": _Entry(
-        "browser", summary="Click a page element", activity="Clicking",
-    ),
+    "browser_click": _Entry("browser", summary="Click a page element", activity="Clicking"),
     "browser_fill": _Entry("browser", summary="Fill a text input", activity="Filling"),
-    "browser_run_steps": _Entry("browser", summary="Run setup steps from a System or installed skill", activity="Running setup"),
+    "browser_input": _Entry("browser", summary="Press a key, choose a dropdown option, scroll, hover, go back or forward", activity="Using the page"),
+    "browser_run_steps": _Entry(
+        # In the web pack: the browser pack is at the ten-tool limit a pack may hold, and this tool is only
+        # called where a skill names it, so ordinary browser work does not need to load it.
+        "web", summary="Run setup steps from a System or installed skill", activity="Running setup",
+    ),
     "browser_screenshot": _Entry(
         "browser", summary="Save a page screenshot", activity="Taking screenshot",
     ),
@@ -200,31 +205,6 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
     ),
     "browser_close": _Entry(
         "browser", summary="Close the browser session", activity="Closing browser",
-    ),
-    "delegate_create_thread": _Entry(
-        "delegation", status="substrate",
-        summary="Create a visible chat or a hidden subagent thread",
-        activity="Creating thread",
-    ),
-    "delegate_send": _Entry(
-        "delegation", status="substrate",
-        summary="Send a message into another thread",
-        activity="Messaging",
-    ),
-    "delegate_status": _Entry(
-        "delegation", status="substrate",
-        summary="Read a delegated thread's status and recent messages",
-        activity="Checking agent",
-    ),
-    "delegate_set_model": _Entry(
-        "delegation", status="substrate", authority="model-switch",
-        summary="Change a running thread's model or harness in place",
-        activity="Switching model",
-    ),
-    "delegate_task": _Entry(
-        "delegation", status="substrate",
-        summary="Delegate a self-contained task to a new subagent",
-        activity="Delegating",
     ),
     "model_catalog": _Entry(
         "delegation", status="substrate",
@@ -268,7 +248,7 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
     ),
     "email_send": _Entry(
         "email", status="active", authority="conductor-api", serious_effect=True, account_bound=True,
-        summary="Send a saved email draft after the person says to send it",
+        summary="Send a saved email draft when the person wants it sent",
         activity="Sending email",
     ),
     "calendar_list": _Entry(
@@ -283,8 +263,13 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
     ),
     "calendar_send_invite": _Entry(
         "email", status="active", authority="conductor-api", serious_effect=True, account_bound=True,
-        summary="Send a saved invite draft after the person says to send it; attendees get emails",
+        summary="Send a saved invite draft when the person wants it sent; attendees get emails",
         activity="Sending invite",
+    ),
+    "google_workspace": _Entry(
+        "google_workspace", status="active", authority="conductor-api", account_bound=True,
+        summary="Run one Google Workspace CLI (gws) command on a connected Google account: Docs, Sheets, Drive and Calendar",
+        activity="Using Google Workspace",
     ),
     "plan_read": _Entry(
         "plans", status="substrate", authority="plan-read", core=True,
@@ -377,7 +362,7 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
     ),
     "artifact_rehome": _Entry(
         "artifacts", status="substrate", authority="artifact-ownership",
-        summary="Transfer an artifact's ownership to another thread",
+        summary="Transfer an artifact's ownership to the person or another thread",
         activity="Transferring artifact",
     ),
     "artifact_release": _Entry(
@@ -386,7 +371,8 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
         activity="Releasing artifact",
     ),
     **HOST_ACCESS_CATALOG_ENTRIES,
-    **MICROSOFT_CATALOG_ENTRIES, **MAILHOST_CATALOG_ENTRIES,
+    **MICROSOFT_CATALOG_ENTRIES, **MAILHOST_CATALOG_ENTRIES, **MESSAGES_CATALOG_ENTRIES,
     **LIBRARY_CATALOG_ENTRIES,
     **CONSENT_CATALOG_ENTRIES,
+    **DELEGATION_CATALOG_ENTRIES,
 }

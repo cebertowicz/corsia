@@ -56,7 +56,7 @@ def _isolate_lifespan(monkeypatch) -> None:
             del foreground_only, reason
             return ()
 
-        async def terminate_lease(self, _lease_id: str, *, reason: str):
+        async def terminate_lease(self, _lease_id: str, *, reason: str, shutdown: bool = False):
             del reason
             return ()
 
@@ -73,6 +73,7 @@ def _isolate_lifespan(monkeypatch) -> None:
     monkeypatch.setattr(app_startup_runtime, "_start_current_corrections_classifier", lambda: None)
     monkeypatch.setattr(app_lifecycle, "shutdown_pool", lambda: None)
     monkeypatch.setattr("infra.key_store_providers.provider_keys", lambda: {})
+    monkeypatch.setattr("llm.live_cost_map._refresh", _noop)
     monkeypatch.setattr("llm.lifecycle.get_local_providers", lambda: [])
     monkeypatch.setattr(network_discovery, "get_servers", lambda **_filters: [])
     monkeypatch.setattr(network_discovery, "health_sweep_loop", _noop)
@@ -97,7 +98,15 @@ def _isolate_lifespan(monkeypatch) -> None:
     )
     monkeypatch.setattr("subagents.cc_runtime.shutdown_all", _noop)
     monkeypatch.setattr("subagents.codex_runtime.shutdown_all", _noop)
-    monkeypatch.setattr(processes, "PROCESS_OWNER", _NoopProcessOwner())
+    # Preserve the owner's identity: modules imported during lifespan may bind it
+    # for the rest of the test session, after monkeypatch restores its methods.
+    owner = processes.PROCESS_OWNER
+    stub = _NoopProcessOwner()
+    for name in (
+        "process_dir", "browser_sessions", "configure_transition_callback",
+        "terminate_turn", "terminate_lease", "shutdown", "live_count",
+    ):
+        monkeypatch.setattr(owner, name, getattr(stub, name))
     monkeypatch.setattr("infra.product_events.flush", lambda: None)
     monkeypatch.setattr("infra.db_async.shutdown", lambda: None)
 
@@ -135,7 +144,7 @@ async def test_shutdown_cancels_github_ownership_login_refresh(monkeypatch):
     await refresh_started.wait()
     monkeypatch.setattr(state, "_github_ownership_login_task", refresh_task)
 
-    pending_cancel = await app_lifecycle._shutdown_owned_tasks([None] * 5, Mock())
+    pending_cancel = await app_lifecycle._shutdown_owned_tasks([None] * 6, Mock())
 
     assert pending_cancel is None
     assert refresh_task.cancelled()
@@ -196,6 +205,43 @@ async def test_browser_orphan_sweep_failure_does_not_stop_startup(monkeypatch):
     monkeypatch.setattr(browser_orphan, "close_dead_sessions", fail_sweep)
     async with app_lifecycle.lifespan(FastAPI()):
         assert calls == ["sweep"]
+
+
+async def test_lifespan_serves_while_cost_map_fetch_is_pending(monkeypatch):
+    from llm import live_cost_map
+
+    _isolate_lifespan(monkeypatch)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hanging_fetch():
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(live_cost_map, "_refresh", hanging_fetch)
+    async with asyncio.timeout(_HANG_GUARD_SECONDS):
+        async with app_lifecycle.lifespan(FastAPI()):
+            await entered.wait()
+            assert not live_cost_map.refresh_task().done()
+            release.set()
+
+
+async def test_lifespan_skips_cost_map_fetch_when_operator_keeps_it_offline(monkeypatch):
+    from llm import live_cost_map
+
+    _isolate_lifespan(monkeypatch)
+    fetches: list[str] = []
+
+    async def fetch():
+        fetches.append("fetch")
+
+    monkeypatch.setattr(live_cost_map, "_refresh", fetch)
+    app = FastAPI()
+    app.state.litellm_cost_map_offline = True
+    async with app_lifecycle.lifespan(app):
+        assert live_cost_map.refresh_task() is None
+        await live_cost_map.wait_for_refresh()
+    assert fetches == []
 
 
 async def test_lifespan_applies_sqlite_fetch_switch_interval_before_database(monkeypatch):
@@ -360,7 +406,7 @@ async def test_host_access_recovery_completes_before_serving(monkeypatch):
     callbacks = []
 
     class _ProcessOwner(_ProcessOwnerTestContract):
-        async def terminate_lease(self, lease_id: str, *, reason: str):
+        async def terminate_lease(self, lease_id: str, *, reason: str, shutdown: bool = False):
             events.append(f"terminate:{lease_id}:{reason}")
             return ()
 
@@ -616,7 +662,7 @@ async def test_process_owner_shutdown_follows_all_turn_and_harness_quiescence(
         return None, None
 
     class _ProcessOwner(_ProcessOwnerTestContract):
-        async def terminate_lease(self, _lease_id: str, *, reason: str):
+        async def terminate_lease(self, _lease_id: str, *, reason: str, shutdown: bool = False):
             del reason
             return ()
 
@@ -713,7 +759,7 @@ async def test_process_owner_residue_blocks_product_and_storage(monkeypatch):
     events: list[str] = []
 
     class _ProcessOwner(_ProcessOwnerTestContract):
-        async def terminate_lease(self, _lease_id: str, *, reason: str):
+        async def terminate_lease(self, _lease_id: str, *, reason: str, shutdown: bool = False):
             del reason
             return ()
 

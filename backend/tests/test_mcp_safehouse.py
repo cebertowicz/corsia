@@ -13,7 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools.mcp import _mcp_denial_guidance, _mcp_oserror_detail, connect_mcp_servers
+from tools.mcp import _mcp_denial_guidance, connect_mcp_servers
+from tools.mcp_local_transport import mcp_oserror_detail as _mcp_oserror_detail
 from tools.registry import ToolRegistry
 
 
@@ -78,6 +79,26 @@ rl.on("line", line => { const request = JSON.parse(line);
 });
 '''
 
+_UVX_BUILD_BACKEND = r'''
+import pathlib, zipfile
+
+_INFO = "mcp_floor_uvx-1.dist-info"
+_META = {
+    f"{_INFO}/METADATA": "Metadata-Version: 2.1\nName: mcp-floor-uvx\nVersion: 1\n",
+    f"{_INFO}/WHEEL": "Wheel-Version: 1.0\nGenerator: floor_backend\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    f"{_INFO}/entry_points.txt": "[console_scripts]\nmcp-floor-uvx = mcp_floor_uvx:main\n",
+}
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    name = "mcp_floor_uvx-1-py3-none-any.whl"
+    files = {"mcp_floor_uvx.py": pathlib.Path(__file__).with_name("mcp_floor_uvx.py").read_text(encoding="utf-8"), **_META}
+    with zipfile.ZipFile(pathlib.Path(wheel_directory) / name, "w") as wheel:
+        for path, body in files.items():
+            wheel.writestr(path, body)
+        wheel.writestr(f"{_INFO}/RECORD", "".join(f"{path},,\n" for path in [*files, f"{_INFO}/RECORD"]))
+    return name
+'''
+
 
 def _require_safehouse() -> None:
     from tools.shell_guard import safehouse_version_error
@@ -125,6 +146,9 @@ def test_mcp_profile_denies_lexical_and_resolved_state_roots(monkeypatch, tmp_pa
     assert f'(deny file-write* (subpath "{application_cache_root()}"))' in profile
     assert '(deny process-info*)' in profile
     assert '(allow signal (target same-sandbox))' in profile
+    # The MCP app shares the agent shell's process-inspection block, so it
+    # cannot read the argv or environment of another process either.
+    assert '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))' in profile
 
 
 def test_mcp_profile_denies_the_cache_parent_but_allows_own_cache(monkeypatch, tmp_path):
@@ -273,14 +297,13 @@ def test_mcp_safehouse_path_denial_names_private_state_recovery(monkeypatch):
     monkeypatch.setattr(
         "tools.host_path_policy.current_protected_host_path_policy",
         lambda: SimpleNamespace(
-            denial_guidance_for_paths=lambda _paths: "/state/keys/value — requires reviewed host access",
+            denial_guidance_for_paths=lambda _paths: "/state/keys/value — Stored secrets are closed to every agent route. No host-access lease can open it.",
         ),
     )
 
     assert _mcp_denial_guidance("denied") == (
-        "/state/keys/value — CORSIA private state is blocked for local MCP apps. "
-        "Nothing was returned. Use the app's own working directory or a supported "
-        "non-private integration."
+        "/state/keys/value — Stored secrets are closed to every agent route. "
+        "No host-access lease can open it."
     )
 
 
@@ -328,7 +351,8 @@ async def _connect(name: str, config: dict):
     registry = ToolRegistry()
     async with AsyncExitStack() as stack:
         errors = await connect_mcp_servers({name: config}, registry, stack)
-        assert errors == {}
+        # The safe text is shared by several causes; the class names which one.
+        assert errors == {}, {server: error.failure_class for server, error in errors.items()}
         return registry
 
 
@@ -546,8 +570,10 @@ def test_agent_shell_safehouse_refuses_runtime_and_launch_cache_writes(monkeypat
 @pytest.mark.asyncio
 async def test_local_mcp_safehouse_uvx_launch(monkeypatch, tmp_path):
     _require_safehouse()
-    # Ignore any runner uvx so this launch proves C6 fetches its own pinned,
-    # checksum-verified uv runtime without a test-specific CI installation.
+    # Ignore any runner uvx so this launch proves C6 runs CORSIA's own pinned,
+    # checksum-verified uv runtime. CI fetches it in a retried setup step, so a
+    # GitHub download failure is not reported as this launch failing; run
+    # alone, the launch fetches it itself.
     _configure_roots(monkeypatch, tmp_path)
     from tools import safehouse_launch
     from tools.managed_runtime import runtime_cache_root
@@ -562,18 +588,51 @@ async def test_local_mcp_safehouse_uvx_launch(monkeypatch, tmp_path):
     monkeypatch.setattr(safehouse_launch, "direct_safehouse_argv", capture_launch)
     package = tmp_path / "uvx-package"
     package.mkdir()
+    # A stdlib-only in-tree build backend, so the build needs no package index: a
+    # setuptools fetch from PyPI made this launch fail whenever the index was slow.
     (package / "pyproject.toml").write_text(
-        "[build-system]\nrequires=['setuptools']\nbuild-backend='setuptools.build_meta'\n"
-        "[project]\nname='mcp-floor-uvx'\nversion='1'\n[project.scripts]\nmcp-floor-uvx='mcp_floor_uvx:main'\n",
+        "[build-system]\nrequires=[]\nbuild-backend='floor_backend'\nbackend-path=['.']\n"
+        "[project]\nname='mcp-floor-uvx'\nversion='1'\n",
         encoding="utf-8",
     )
+    (package / "floor_backend.py").write_text(_UVX_BUILD_BACKEND, encoding="utf-8")
     (package / "mcp_floor_uvx.py").write_text(_PYTHON_SERVER + "\ndef main():\n    pass\n", encoding="utf-8")
     registry = await _connect("uvx", {
         "command": "uvx",
-        "args": ["--from", str(package), "mcp-floor-uvx"],
+        # --offline turns any remaining network need into a visible failure, not a slow one.
+        "args": ["--offline", "--from", str(package), "mcp-floor-uvx"],
         "env": {"PATH": str(tmp_path / "no-host-uvx")},
+        # Generous for a busy CI runner. This test proves the launch, not its speed.
+        "connect_timeout": 120,
     })
     assert await registry.get("mcp_uvx_manage_child").execute()
     assert len(launched) == 1
     assert launched[0].name == "uvx"
     assert launched[0].is_relative_to(runtime_cache_root())
+
+
+@pytest.mark.integration
+def test_gws_runs_in_the_agent_workspace_with_private_state_closed(monkeypatch, tmp_path):
+    """gws works in the agent's workspace, so its --output lands there; CORSIA's private state stays closed."""
+    _require_safehouse()
+    workspace, state = _configure_roots(monkeypatch, tmp_path)
+    from tools import gws_run
+
+    agent = workspace / "agents" / "a1"
+    agent.mkdir(parents=True)
+    keys = state / "keys"
+    keys.mkdir()
+    (keys / "value").write_text("private-key-canary", encoding="utf-8")
+    monkeypatch.setattr(gws_run, "gws_program", lambda: Path(sys.executable))
+    monkeypatch.setattr(gws_run, "config_dir", lambda account_id: tmp_path / "gws-config")
+    probe = (
+        "import pathlib, sys\n"
+        "pathlib.Path('out.txt').write_text('written')\n"
+        "try:\n"
+        "    print(pathlib.Path(sys.argv[1]).read_text())\n"
+        "except OSError as error:\n"
+        "    print('denied', error.errno)\n"
+    )
+    done = gws_run._run(["-c", probe, str(keys / "value")], "acct", None, agent)
+    assert (agent / "out.txt").read_text(encoding="utf-8") == "written"
+    assert "private-key-canary" not in done.stdout and "denied" in done.stdout

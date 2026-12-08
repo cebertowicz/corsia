@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { projects, loadProjects } from '$lib/stores/projects';
+	import { accountName } from '$lib/accountAddress';
 	import { Button, Modal } from '$lib/components/ui';
+	import ProjectReachChoice from './ProjectReachChoice.svelte';
 	import { ALL_PROJECTS_REACH, approveConnectedApp, isOnlyCorsia, saveAccountReach, saveConnectedAppReach, type ConnectedAppsRow } from '$lib/api/connectedApps';
 
 	let { app, approve = false, onClose, onSaved }: { app: ConnectedAppsRow; approve?: boolean; onClose: () => void; onSaved: (app: ConnectedAppsRow) => void } = $props();
-	const appName = $derived(app.kind === 'account' ? `Google — ${app.address}` : app.name);
+	const appName = $derived(app.kind === 'account' ? accountName(app) : app.name);
 	/** Only CORSIA is its own reach; the sheet names it before anything is chosen, and a save always replaces it. */
 	const onlyCorsia = $derived(isOnlyCorsia(app.reach));
 	let mode = $state<'all' | 'selected'>(app.reach.mode === 'all' ? 'all' : 'selected');
@@ -80,7 +82,7 @@
 	}
 </script>
 
-<Modal title={`Where ${appName} works`} size="sm" {onClose}>
+<Modal title={`Access for ${appName}`} size="sm" {onClose}>
 	<div class="where-it-works">
 		{#if onlyCorsia}<p class="second">Today, only CORSIA can use this account.</p>{/if}
 		<label class="choice">
@@ -95,9 +97,9 @@
 		{#if mode === 'selected'}
 			<div class="checklist">
 				{#each $projects as project}
-					<label class="choice"><input type="checkbox" checked={selected.has(project.id)} onchange={() => toggleProject(project.id)} /><span class="label">{project.name}</span></label>
+					<ProjectReachChoice name={project.name} checked={selected.has(project.id)} onchange={() => toggleProject(project.id)} variant="app" />
 				{/each}
-				<label class="choice"><input type="checkbox" checked={outsideProjects} onchange={() => (outsideProjects = !outsideProjects)} /><span class="label">Outside projects</span></label>
+				<ProjectReachChoice name="Outside projects" checked={outsideProjects} onchange={() => (outsideProjects = !outsideProjects)} variant="app" />
 			</div>
 		{/if}
 		<div class="effect">

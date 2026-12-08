@@ -20,6 +20,7 @@ async def shutdown_owned_tasks(
     from jobs.corrections_realtime import shutdown as stop_corrections_classifier
     from llm.local_setup import flight_task
     from llm.local_setup_prepare import prepare_task
+    from llm.live_cost_map import refresh_task
     from tools.agent_shell_tools import prefetch_task as agent_tool_prefetch_task
     from tools.mcp_oauth_flow import stop_all as stop_app_signins
 
@@ -32,9 +33,10 @@ async def shutdown_owned_tasks(
         ("local model setup", flight_task()),
         ("local model pick", prepare_task()),
         ("agent tool prefetch", agent_tool_prefetch_task()),
+        ("LiteLLM cost map refresh", refresh_task()),
         *zip(
             ("provider auto-start", "cloud discovery", "network discovery",
-             "harness discovery", "continuity drive"),
+             "harness discovery", "continuity drive", "managed oMLX upgrade"),
             startup_tasks,
             strict=True,
         ),
@@ -52,6 +54,11 @@ async def shutdown_owned_tasks(
         exact_labels.append(label)
         if not task.done():
             task.cancel()
+    if any(
+        isinstance(task, asyncio.Future) and task.get_loop() is not asyncio.get_running_loop()
+        for task in exact_tasks
+    ):
+        raise RuntimeError("shutdown task attached to a different loop")
     # A held vendor login must not outlive the backend: Codex's would keep its one callback port.
     exact_tasks.append(stop_all_signins())
     exact_labels.append("account sign-in")

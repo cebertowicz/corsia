@@ -1,6 +1,8 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ReviewBar from './ReviewBar.svelte';
+import CommentTaskDismiss from './comments/CommentTaskDismiss.svelte';
+import { createReviewBarState } from '$lib/reviewBarState.svelte';
 import type { ReviewBarRead } from '$lib/api/reviewBar';
 
 // The room the review bar reports for its floating phone capsule (`capsuleClearance`), which the image viewer
@@ -115,5 +117,44 @@ describe('ReviewBar capsule clearance', () => {
 		clearance = -1;
 		window.dispatchEvent(new Event('resize'));
 		expect(clearance).toBe(-1);
+	});
+});
+
+describe('comment task bar on a comment sheet', () => {
+	const COMMENT_TASK: ReviewBarRead = {
+		...READ, ask_raised: false, hold_ids: [], ask_reason: null, asker: null,
+		person_step: {
+			node_id: 'n1', node_title: 'Review comments', node_revision: 1, plan_id: 'p1', owner_thread_id: 't1', owner_name: 'Docs agent',
+			comment_attention: { artifact_id: 'doc-1', comments: 2, suggestions: 0, system_task: true },
+		},
+	};
+
+	it('does not float a comment-task capsule with the sheet open or closed', async () => {
+		api.fetchReviewBar.mockResolvedValue(COMMENT_TASK);
+		suppressed = true;
+		component = mount(ReviewBar, { target: container, props: { artifactId: 'doc-1', get suppressed() { return suppressed; }, get capsuleClearance() { return clearance; }, set capsuleClearance(value: number) { clearance = value; } } });
+		await vi.waitFor(() => expect(api.fetchReviewBar).toHaveBeenCalled());
+		flushSync();
+		expect(container.querySelector('.rb-capsule')).toBeNull();
+		expect(container.querySelector('.review-bar')).toBeNull();
+		expect(clearance).toBe(0);
+		suppressed = false;
+		flushSync();
+		expect(container.querySelector('.rb-capsule')).toBeNull();
+		expect(container.querySelector('.review-bar')).toBeNull();
+	});
+
+	it('shows the count once with Dismiss all instead of in a floating capsule', async () => {
+		api.fetchReviewBar.mockResolvedValue(COMMENT_TASK);
+		const bar = createReviewBarState();
+		bar.setTarget('doc-1');
+		await bar.load();
+		component = mount(CommentTaskDismiss, { target: container, props: { bar } });
+		flushSync();
+		const button = container.querySelector('button')!;
+		expect(container.textContent).toContain('2 comments to review');
+		expect(button.textContent).toContain('Dismiss all');
+		expect(container.querySelector('.rb-capsule')).toBeNull();
+		expect([...container.querySelectorAll('*')].filter((el) => el.children.length === 0 && el.textContent?.includes('comments to review'))).toHaveLength(1);
 	});
 });

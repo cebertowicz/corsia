@@ -17,7 +17,7 @@ from plans import admission as plan_admission, service
 from tests.event_routing_helpers import mk_session
 
 
-def _bind_active_turn(live, thread_id: str, *, db=None) -> None:
+def _bind_active_turn(live, thread_id: str, *, db=None, metadata=None) -> None:
     from infra.input_writes import begin_batch_write, settle_batch_write
     from infra.thread_driver import admit_input
 
@@ -31,6 +31,7 @@ def _bind_active_turn(live, thread_id: str, *, db=None) -> None:
         turn_id=turn_id,
         boot_epoch=BOOT_EPOCH,
         admitted_at="t",
+        metadata=metadata,
         db=db,
     )
     assert admission.batch is not None
@@ -182,10 +183,12 @@ def test_codex_error_marker_is_recorded_before_plan_liveness(isolated_db, event,
 
     sink = logger.add(caplog.handler, level="INFO", format="{message}")
     try:
+        # The unanswered-input retry is covered separately; keep its detached
+        # successor from producing another Turn's error while inspecting this one.
         with patch.object(codex_runtime_events, "record_terminal_marker", marker), patch(
             "automation.plan_liveness_terminal.on_thread_turn_complete",
             MagicMock(side_effect=lambda *a, **k: order.append("plan")),
-        ):
+        ), patch("automation.turn_end_effects.queue_unanswered_input_wake"):
             _run(
                 _deliver_codex_terminal(
                     codex_runtime._make_on_event(live, thread_id, MagicMock()),
@@ -203,7 +206,7 @@ def test_codex_error_marker_is_recorded_before_plan_liveness(isolated_db, event,
     try:
         metadata = json.loads(db.execute(
             "SELECT metadata FROM messages WHERE thread_id=? AND role='system' "
-            "ORDER BY seq DESC LIMIT 1",
+            "AND json_extract(metadata,'$.type')='cc_error' ORDER BY seq DESC LIMIT 1",
             (thread_id,),
         ).fetchone()["metadata"])
     finally:
@@ -344,16 +347,17 @@ async def test_cc_terminal_surfaces_plan_completion_failure(isolated_db):
 
 
 @pytest.mark.parametrize(
-    ("step_type", "payload", "expected_calls"),
+    ("step_type", "payload", "expected_calls", "liveness_call"),
     [
-        ("turn_complete", {}, 1),
-        ("error", {"message": "failed"}, 1),
-        ("turn_cancelled", {"_replacement_requested": True}, 0),
+        ("turn_complete", {}, 1, "on_turn_complete"),
+        # A plain error ends the thread's retries: its wake is cancelled, not re-armed.
+        ("error", {"message": "failed"}, 1, "cancel_plan_wake"),
+        ("turn_cancelled", {"_replacement_requested": True}, 0, "on_turn_complete"),
     ],
 )
 @pytest.mark.asyncio
 async def test_native_terminal_calls_the_shared_hook_unless_cancelled(
-    isolated_db, monkeypatch, step_type, payload, expected_calls, caplog,
+    isolated_db, monkeypatch, step_type, payload, expected_calls, liveness_call, caplog,
 ):
     """F1: a native/local Turn that errors still reaches plan liveness, via
     ``_handle_error``'s own call rather than the turn-complete handler's --
@@ -376,7 +380,7 @@ async def test_native_terminal_calls_the_shared_hook_unless_cancelled(
     completion = MagicMock()
     sink = logger.add(caplog.handler, level="INFO", format="{message}")
     try:
-        with patch("automation.plan_liveness.on_turn_complete", completion):
+        with patch(f"automation.plan_liveness.{liveness_call}", completion):
             await handler.handle(step_type, payload)
     finally:
         logger.remove(sink)
@@ -431,9 +435,15 @@ async def test_native_llm_error_frame_matches_history_projection(isolated_db, mo
     finally:
         db.close()
 
+    broadcast_row = next(call.args[0]["message"] for call in emit.await_args_list
+                         if call.args[0]["type"] == "message_added")
+    assert broadcast_row["id"] == history[0]["id"]
+    assert broadcast_row["seq"] is not None
+    assert broadcast_row["content"] == "provider failed"
+    assert broadcast_row["metadata"]["reference"] == frame["reference"]
     assert frame["turn_id"] == history[0]["metadata"]["turn_id"]
     assert frame["reference"] == history[0]["metadata"]["reference"]
-    assert frame["next_step"] == history[0]["metadata"]["next_step"]
+    assert "next_step" not in frame  # the Turn still runs; settlement re-publishes the real value
 
 
 @pytest.mark.asyncio

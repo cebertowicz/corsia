@@ -31,7 +31,6 @@ own state + timestamp and every effect is idempotent, re-running is safe.
 
 from __future__ import annotations
 
-import shutil
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,6 +40,7 @@ from loguru import logger
 from infra.chat_comment_answers import delete_thread_chat_comment_index_rows
 from infra.checkpoint_entry_index import delete_thread_checkpoints
 from infra.continuity_store import delete_thread_continuity
+from infra.thread_history_cleanup import delete_thread_history
 from infra.presence import delete_thread_presence
 from infra.thread_updates import delete_thread_updates
 from infra.database import TransactionOwnershipError, write_transaction
@@ -54,14 +54,17 @@ from infra.constants import (
 from thread.runtime_boundary import bump_history_epoch
 from infra.thread_driver import delete_thread_turns
 from infra.thread_inputs import invalidate_markers_for_archive
+from core.thread_lifecycle_workers import (  # noqa: F401 - this module is the one import path
+    RETIRED_WORKER_REASONS, SETTLED_WORKER_REASON,
+    archive_settled_worker, archive_stopped_worker,
+    reactivate_retired_worker,
+)
+from core.thread_lifecycle_paths import remove_tree as _remove_tree, thread_dir as _thread_dir
 from core.thread_lifecycle_plans import (
     announce_lifecycle as _announce_lifecycle,
     wake_parent_of_ended_child as _wake_parent_of_ended_child,
     withdraw_owned_decisions as _withdraw_owned_decisions,
 )
-
-# Marker prefix makes the trim idempotent: trimmed rows are skipped on re-run.
-TOOL_TRIM_MARKER = "[tool output trimmed"
 
 
 class ThreadLifecycleError(ValueError):
@@ -126,36 +129,6 @@ def _row_get(row, key, default=None):
     except (IndexError, KeyError):
         return default
     return default
-
-
-def _thread_dir(db, sid: str, project_id: str | None, workspace: Path) -> Path | None:
-    """Resolve ``.threads/{id}`` through the public Workspace layout owner."""
-    from core.workspace_layout import (
-        resolve_project_root,
-        resolve_thread_root,
-        resolve_workspace_root,
-    )
-
-    scope = (
-        resolve_project_root(workspace, project_id, db=db)
-        if project_id
-        else resolve_workspace_root(workspace)
-    )
-    return resolve_thread_root(scope, sid) if scope is not None else None
-
-
-# --- physical effects -------------------------------------------------------
-
-def _remove_tree(path: Path) -> None:
-    """Remove a purged tree or report the retained bytes without reopening it."""
-    if not path.exists() and not path.is_symlink():
-        return
-    try:
-        shutil.rmtree(path)
-    except FileNotFoundError:
-        pass  # Another remover reaching the same outcome is still success.
-    if path.exists() or path.is_symlink():
-        raise OSError(f"failed to remove lifecycle path: {path}")
 
 
 # --- transitions ------------------------------------------------------------
@@ -231,47 +204,6 @@ def set_user_archive_state(
     return False
 
 
-SETTLED_WORKER_REASON = "assignment_settled"
-
-
-def archive_settled_worker(db, sid: str, *, now: datetime | str | None = None) -> bool:
-    """Archive a temporary worker whose assignment settled; the sweep owns cleanup.
-
-    The third synchronous archive reason after the user's and the engine's:
-    the plan's, for a spawned worker with nothing left to do for the step that
-    spawned it. A root thread or a durable roster owner (``agent_enabled``) is
-    never retired this way. Like a user archive this changes lifecycle state
-    and withdraws open decisions. Retention later trims unregistered stale
-    ``working/`` units after the normal TTL; registered units stay until purge.
-    This transition deletes no result. Returns whether it changed.
-    """
-    timestamp = now if isinstance(now, str) else _iso(now or _now())
-    cursor = db.execute(
-        "UPDATE threads SET lifecycle_state = 'archived', archived_at = ?, "
-        "archived_reason = ?, updated_at = ? "
-        "WHERE id = ? AND spawned_by IS NOT NULL AND COALESCE(agent_enabled, 0) = 0 "
-        "AND COALESCE(lifecycle_state, 'active') IN ('active', 'dormant')",
-        (timestamp, SETTLED_WORKER_REASON, timestamp, sid),
-    )
-    if not cursor.rowcount:
-        return False
-    _rehome_on_end(db, sid, "archived")
-    _withdraw_owned_decisions(db, sid, reason="assignment settled")
-    return True
-
-
-def reactivate_settled_worker(db, sid: str, *, now: datetime | str | None = None) -> bool:
-    """Bring a retired worker back for an explicit new assignment -- only that reason."""
-    timestamp = now if isinstance(now, str) else _iso(now or _now())
-    cursor = db.execute(
-        "UPDATE threads SET lifecycle_state = 'active', dormant_at = NULL, "
-        "archived_at = NULL, archived_reason = NULL, updated_at = ? "
-        "WHERE id = ? AND lifecycle_state = 'archived' AND archived_reason = ?",
-        (timestamp, sid, SETTLED_WORKER_REASON),
-    )
-    return bool(cursor.rowcount)
-
-
 def _apply_archive(db, sid: str, now: datetime, reason: str) -> None:
     """Mark archived without deleting files or retiring their identities.
 
@@ -312,7 +244,7 @@ def _apply_purge(db, sid: str, now: datetime) -> None:
     delete_thread_turns(db, sid)
     delete_thread_presence(db, sid)
     delete_thread_updates(db, sid)
-    db.execute("DELETE FROM messages WHERE thread_id = ?", (sid,))
+    delete_thread_history(db, sid)
     bump_history_epoch(db, sid)
     db.execute(
         "UPDATE threads SET lifecycle_state = 'purged', purged_at = ? WHERE id = ?",
@@ -346,7 +278,7 @@ def _evaluate_thread(
     # user's unarchive does) nor a settled worker's (only a new assignment does).
     resumed = (
         state in ("dormant", "archived")
-        and archived_reason not in ("user", SETTLED_WORKER_REASON)
+        and archived_reason not in ("user", *RETIRED_WORKER_REASONS)
         and idle_days < cfg.dormant_after_days
     )
     if resumed:
@@ -419,8 +351,10 @@ def _evaluate_candidate(
             state = _evaluate_thread(db, row, now, cfg, report)
 
     if state == "purged":
+        from core.thread_lifecycle_paths import remove_worker_start_dirs
         from registry import service as registry_service
 
+        remove_worker_start_dirs(db, sid)
         thread_root = _thread_dir(db, sid, _row_get(row, "project_id"), workspace)
         if thread_root is None:
             return

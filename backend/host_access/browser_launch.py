@@ -34,8 +34,7 @@ def profile_root() -> Path:
 
 def profile_dir(thread_id: str) -> Path | None:
     """Resolve the instance's saved profile only for a thread with a valid owner."""
-    # Contributor workspaces run in separate instances with separate state roots; see
-    # docs/contributing/bootstrap/CROSS-WORKSPACE-PROTOCOL.md:19,92,120-126.
+    # Contributor workspaces run in separate instances with separate state roots.
     # Unknown owners fail closed to an ephemeral session.
     owner = _owner_key(thread_id)
     return profile_root() / owner if owner is not None else None
@@ -104,13 +103,15 @@ def inherited_args() -> list[str]:
     return inherited
 
 
-def stealth_args(ua: str | None, *, headless: bool) -> str:
-    """Inherited and stealth switches, separated by newlines for direct Chrome launch.
+def managed_launch_args(ua: str | None, *, headless: bool) -> str:
+    """Inherited switches plus the ones every managed launch adds, separated by newlines for direct Chrome launch.
 
+    Fake media devices keep a page's camera or microphone request from ever reaching the real
+    device, so no site can make the operating system ask the person for that permission.
     agent-browser also splits ``--args`` on whitespace; pass a spaced user agent separately.
     """
     inherited = inherited_args()
-    ours = ["--disable-blink-features=AutomationControlled"]
+    ours = ["--disable-blink-features=AutomationControlled", "--use-fake-device-for-media-stream"]
     if headless and ua:
         ours.append(f"--user-agent={ua}")
     return "\n".join([*inherited, *(arg for arg in ours if arg not in inherited)])

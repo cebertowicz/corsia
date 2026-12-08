@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { token as sessionStore } from '$lib/stores/sessionToken';
 import { get } from 'svelte/store';
 import { routeSubagentOpen, watchSubagentOpenRequests, type SubagentOpenDeps } from './subagentOpen';
 import {
@@ -18,18 +19,20 @@ function respondWith(body: unknown, status = 200): void {
 function deps(): SubagentOpenDeps {
 	return {
 		readMeta: () => get(subagentMeta),
-		hydrate: vi.fn((id: string) => hydrateSubagentThread(id, 'tok')),
+		hydrate: vi.fn((id: string) => hydrateSubagentThread(id)),
 		selectThread: vi.fn(),
 		openLeaf: vi.fn(),
 	};
 }
 
 beforeEach(() => {
+	sessionStore.set('tok');
 	subagentMeta.set(new Map());
 	_resetSubagentHydrationForTests();
 });
 
 afterEach(() => {
+	sessionStore.set(null);
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 	subagentMeta.set(new Map());
@@ -93,6 +96,20 @@ describe('routeSubagentOpen (#1949)', () => {
 });
 
 describe('watchSubagentOpenRequests', () => {
+	it('settles a request after the thread selection finishes', async () => {
+		let finish!: () => void;
+		const selected = new Promise<void>((resolve) => { finish = resolve; });
+		subagentMeta.set(new Map([['child', { childThreadId: 'child', parentThreadId: 'parent', name: 'Worker', provider: 'codex', status: 'running' } as SubagentRef]]));
+		const stop = watchSubagentOpenRequests({ selectThread: () => selected });
+		let complete = false;
+		openSubagentRequest.set({ threadId: 'child', onOpened: () => { complete = true; } });
+		await Promise.resolve();
+		expect(complete).toBe(false);
+		finish();
+		await vi.waitFor(() => expect(complete).toBe(true));
+		stop();
+	});
+
 	it('consumes each request once and opens the leaf in the parent', async () => {
 		subagentMeta.set(new Map([['child', {
 			childThreadId: 'child', parentThreadId: 'parent', name: 'Worker', provider: 'codex', status: 'running',

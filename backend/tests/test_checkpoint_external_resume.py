@@ -12,6 +12,12 @@ from core.turn_core import TurnIdentity
 from external_harness_usage_helpers import persist_turn
 from llm.resolution import ExecutionTarget
 
+pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
+# A hang guard, not a latency budget: the relaunch waits span real database work and
+# a default-executor hop, which take up to ~0.4s unloaded and longer on a busy runner.
+_HANG_GUARD_SECONDS = 20
+DISCOVERED_MODELS = {'claude-code': ('claude-code/test',), 'codex': ('codex/test',)}
+
 
 def _target(harness: str) -> ExecutionTarget:
     return ExecutionTarget(
@@ -47,6 +53,7 @@ def _cc_launch_context(snapshot_id: str):
         working_dir="/tmp",
         resume_session_id="provider-session",
         cc_session_id="provider-session",
+        prior_invocation=None,
         reconstruction=SimpleNamespace(
             snapshot_id=snapshot_id,
             snapshot=SimpleNamespace(to_dict=lambda: {}),
@@ -1114,7 +1121,7 @@ async def test_external_tool_boundary_uses_fresh_checkpoint_state(
 
     target = _target(harness)
     identity = TurnIdentity(f"turn-{harness}", 2)
-    winner = SimpleNamespace(id="checkpoint-installed")
+    winner = SimpleNamespace(id="checkpoint-installed", adopted_input_tokens=None)
     first = bridge.ExternalCheckpointContext(
         thread_row={},
         target=target,
@@ -1213,7 +1220,7 @@ async def test_external_tool_boundary_adopts_winner_seen_by_fresh_read(
 
     target = _target(harness)
     identity = TurnIdentity(f"turn-{harness}", 2)
-    winner = SimpleNamespace(id="checkpoint-installed")
+    winner = SimpleNamespace(id="checkpoint-installed", adopted_input_tokens=None)
     first = bridge.ExternalCheckpointContext(
         thread_row={},
         target=target,
@@ -1546,13 +1553,13 @@ async def test_cc_checkpoint_replacement_is_bound_before_start_yields(
         start_waiter = asyncio.create_task(start_entered.wait())
         done, _ = await asyncio.wait(
             (task, start_waiter),
-            timeout=0.5,
+            timeout=_HANG_GUARD_SECONDS,
             return_when=asyncio.FIRST_COMPLETED,
         )
         assert done
         if task in done:
             task.result()
-        await asyncio.wait_for(start_waiter, timeout=0.5)
+        await asyncio.wait_for(start_waiter, timeout=_HANG_GUARD_SECONDS)
         assert len(launched) == 1
         assert _LIVE.get(thread_id) is launched[0]
         assert launched[0].corsia_turn == identity
@@ -1560,7 +1567,7 @@ async def test_cc_checkpoint_replacement_is_bound_before_start_yields(
         assert launched[0].turn_active is True
         assert isinstance(launched[0].turn_terminal, asyncio.Event)
         release_start.set()
-        assert await asyncio.wait_for(task, timeout=0.5) is launched[0]
+        assert await asyncio.wait_for(task, timeout=_HANG_GUARD_SECONDS) is launched[0]
     finally:
         release_start.set()
         await asyncio.gather(task, return_exceptions=True)
@@ -1669,7 +1676,7 @@ async def test_cc_checkpoint_replacement_rejects_retired_predecessor_before_star
         ),
     ))
     try:
-        await asyncio.wait_for(launch_paused.wait(), timeout=0.5)
+        await asyncio.wait_for(launch_paused.wait(), timeout=_HANG_GUARD_SECONDS)
         assert _LIVE.pop(thread_id, None) is old
         old.turn_active = False
         old.corsia_turn = None
@@ -1682,8 +1689,8 @@ async def test_cc_checkpoint_replacement_rejects_retired_predecessor_before_star
 
         release_launch.set()
         with pytest.raises(RuntimeError, match="predecessor changed"):
-            await asyncio.wait_for(task, timeout=0.5)
-        assert await asyncio.wait_for(stop, timeout=0.5) is False
+            await asyncio.wait_for(task, timeout=_HANG_GUARD_SECONDS)
+        assert await asyncio.wait_for(stop, timeout=_HANG_GUARD_SECONDS) is False
         assert starts == []
         assert identity_installs == []
         assert _LIVE.get(thread_id) is None
@@ -1826,7 +1833,7 @@ async def test_external_tool_boundary_carries_provider_checkpoint_identity(
         tail_tokens=12_000,
         minimum_tail_tokens=1_000,
         active_checkpoint=None,
-        installed_checkpoint=SimpleNamespace(id="checkpoint-new"),
+        installed_checkpoint=SimpleNamespace(id="checkpoint-new", adopted_input_tokens=None),
         registered_checkpoint_id="checkpoint-old",
         previous=SimpleNamespace(id="checkpoint-new"),
     )
@@ -1994,7 +2001,7 @@ async def test_external_tool_boundary_uses_the_context_that_seeded_its_handle(
     identity = TurnIdentity(f"turn-{harness}", 3)
     target = _target(harness)
     checkpoint_tail = object()
-    installed = SimpleNamespace(id="checkpoint-current", status="installed")
+    installed = SimpleNamespace(id="checkpoint-current", status="installed", adopted_input_tokens=None)
     newer = (
         SimpleNamespace(id="checkpoint-next", status="running")
         if has_newer

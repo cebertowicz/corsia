@@ -1,16 +1,17 @@
 """Additional guarded mail journeys through the real tools and fake providers."""
 import json
 from email import message_from_bytes, policy
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
 from tests.test_guarded_mail_journeys import provider_state
-from tests.test_google_email import GMAIL, THREADED, _draft as gmail_draft, approve, client_file, google, mail
+from tests.test_google_email import GMAIL, THREADED, _draft as gmail_draft, _row, approve, client_file, google, mail
 from mailhost_helpers import authority, env, servers  # noqa: F401
-from test_mailhost_send import _draft as host_draft, _send, make_host  # noqa: F401
+from test_mailhost_send import _draft as host_draft, _row as host_row, _send, make_host  # noqa: F401
 from test_mailhost_threads_folders_invites import ORIGINAL, _id
-from tools.google_email import EmailDraftTool, EmailSendTool
+from tools.google_email import EmailDraftTool
 from tools.reviewed_drafts import working_root
 
 pytestmark = pytest.mark.asyncio
@@ -31,11 +32,13 @@ async def test_gmail_warning_is_in_saved_draft(mail):
     provider_state(mail, [THREADED])
     saved = await gmail_draft(mail, to=['alternate@example.com'], reply_to_message_id='m-100')
     document = (mail.workspace / saved['path']).read_text()
-    assert 'differs' in document and 'alternate@example.com' in document
+    assert 'alternate@example.com' in document
+    assert any('differs' in note for note in saved['guard_notes'])
+    assert not any('differs' in note for note in json.loads(_row(saved['draft_id'])['target_json'])['notes'])
     assert not mail.sends
 
 
-async def test_gmail_reports_returned_thread_mismatch(mail, approve):
+async def test_gmail_reports_returned_thread_mismatch(mail, approve, monkeypatch):
     provider_state(mail, [THREADED])
     saved = await gmail_draft(mail, to=[], reply_to_message_id='m-100')
     inner = mail.fake.handler
@@ -46,9 +49,17 @@ async def test_gmail_reports_returned_thread_mismatch(mail, approve):
             return httpx.Response(200, json={'id': 'sent-1', 'threadId': 'another-thread'})
         return inner(request)
     mail.fake.handler = handler
-    result = json.loads(await EmailSendTool().execute(_thread_id=mail.thread, draft_id=saved['draft_id'], revision=saved['revision']))
-    assert 'different thread' in result['note']
+    notice = AsyncMock(return_value=True)
+    monkeypatch.setattr('events.delivery.deliver_to_thread', notice)
+    from api.email_drafts import send_now
+    from tests.test_email_drafts_api import _artifact, _owner, _shown
+
+    text = (mail.workspace / saved['path']).read_text()
+    result = await send_now(_artifact(saved), _shown(saved, text), _owner(mail.thread))
+    assert result == {'state': 'sent'}
     assert len(mail.sends) == 1 and mail.sends[0]['threadId'] == 't-9'
+    notice.assert_awaited_once()
+    assert notice.await_args.args[2].endswith('The email was sent, but Gmail returned a different thread than the reply target.')
 
 
 async def test_host_warning_is_in_saved_draft(make_host):
@@ -56,7 +67,9 @@ async def test_host_warning_is_in_saved_draft(make_host):
     host.built.imap.messages[5] = ORIGINAL
     saved = await host_draft(host, to=['alternate@example.com'], cc=[], reply_to_message_id=_id(host))
     document = (host.workspace / saved['path']).read_text()
-    assert 'differs' in document and 'alternate@example.com' in document
+    assert 'alternate@example.com' in document
+    assert any('differs' in note for note in saved['guard_notes'])
+    assert not any('differs' in note for note in json.loads(host_row(saved['draft_id'])['target_json'])['notes'])
     assert not host.built.smtp.sent
 
 
@@ -102,9 +115,11 @@ async def test_host_detected_font_plain_alternative_and_attachment_send(make_hos
     (working_root(host.thread) / 'report.txt').write_text('attached report')
     saved = await host_draft(host, attachments=['report.txt'])
     document = (host.workspace / saved['path']).read_text()
-    assert 'Attachment: report.txt (1 KB)' in document
+    target = json.loads(host_row(saved['draft_id'])['target_json'])
+    assert [a['name'] for a in target['attachments']] == ['report.txt']
+    assert 'Attachment:' not in document
     result = await _send(host, saved)
-    assert not result.startswith('Error'), result
+    assert result == {'state': 'sent'}, result
     assert len(host.built.smtp.sent) == 1
     message = message_from_bytes(host.built.smtp.sent[0][1], policy=policy.default)
     html = message.get_body(preferencelist=('html',)).get_content().lower()

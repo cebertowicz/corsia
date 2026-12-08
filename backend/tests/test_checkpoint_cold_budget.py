@@ -22,6 +22,8 @@ from history.types import (
 from llm.resolution import ExecutionTarget
 from llm.router import LLMResponse
 
+pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
+
 
 def _admission(monkeypatch, harness: str, *, window: int = 131_072):
     """Keep real history construction; isolate only the continuity DB read."""
@@ -71,6 +73,7 @@ def _admission(monkeypatch, harness: str, *, window: int = 131_072):
         working_dir="/work/project",
         reasoning_effort=None,
         binary=None if harness == "native" else "claude",
+        carried_tokens=0,
         db=object(),
     )
 
@@ -360,6 +363,34 @@ async def test_cc_silent_process_times_out_without_generating(monkeypatch):
     assert process.context_requested.is_set()
     assert process.user_inputs == []
     assert process.terminated
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("respond", (True, False))
+async def test_cold_admission_logs_observed_timings_on_success_and_failure(monkeypatch, respond):
+    from core import fork_cc_cold as cold
+    from core.fork_types import ProviderForkRejected
+
+    messages = []
+    monkeypatch.setattr(cold.logger, "info", lambda fmt, *args: messages.append(fmt.format(*args)))
+    monkeypatch.setattr(cold, "_CONTEXT_ADMISSION_TIMEOUT_S", 0.01)
+    request = _admission(monkeypatch, "claude-code").provider_request
+    process = _ColdClaudeProcess(respond=respond, init_mcp_status="connected" if respond else None)
+    spawned_at = cold.time.monotonic()
+    if respond:
+        assert await cold._loaded_context(process, request, spawned_at, log_cold=True) == (25_685, 131_072)
+    else:
+        with pytest.raises(ProviderForkRejected, match="timed out"):
+            await cold._loaded_context(process, request, spawned_at, log_cold=True)
+    assert len(messages) == 1
+    assert "thread=cold-budget-thread checkpoint=cold-budget-checkpoint" in messages[0]
+    assert f"outcome={'success' if respond else 'failure'}" in messages[0]
+    if respond:
+        assert "init_status=connected" in messages[0]
+        assert "spawn_to_init_s=None" not in messages[0]
+        assert "spawn_to_context_s=None" not in messages[0]
+    else:
+        assert "init_status=not received spawn_to_init_s=None spawn_to_context_s=None" in messages[0]
 
 
 @pytest.mark.asyncio

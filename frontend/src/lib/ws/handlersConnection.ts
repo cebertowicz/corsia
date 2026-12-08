@@ -1,6 +1,6 @@
 import { get } from 'svelte/store';
 import { isMachineCode, plainErrorText } from '../plainError';
-import { token, user } from '../stores/auth';
+import { clearExpiredSession, token, user } from '../stores/auth';
 import {
 	activeThreadId,
 	messages,
@@ -25,7 +25,6 @@ import {
 	handleInputRejected,
 	handleTurnError,
 } from './handlersTurns';
-import { recoverPendingInputs } from './pendingRecovery';
 import { restoreAuthTurns, type TurnIdentity } from './turnState';
 
 // `isCurrentOwner` is the delivering socket's ownership check. The body below
@@ -43,7 +42,7 @@ export function handleAuthOk(
 	applyDrainStatus({ active: false });
 	const authToken = get(token);
 	if (authToken) {
-		void refreshDrainStatus(authToken, isCurrentOwner).catch((error) => {
+		void refreshDrainStatus(isCurrentOwner).catch((error) => {
 			console.warn('[drain] initial status refresh failed', error);
 		});
 	}
@@ -90,7 +89,6 @@ export function handleAuthOk(
 			thread_ids: activeTurns.map((turn: { threadId: string }) => turn.threadId),
 		});
 	}
-	void recoverPendingInputs(fetch, isCurrentOwner);
 	emit('connected', data.user);
 }
 
@@ -144,8 +142,7 @@ export function handleWsError(data: any) {
 		return;
 	}
 	if (data.message === 'Invalid or expired session') {
-		token.set(null);
-		user.set(null);
+		clearExpiredSession();
 		connectionState.set('error');
 		connectionError.set('Invalid or expired session');
 		emit('error', data);
@@ -159,7 +156,7 @@ export function handleWsError(data: any) {
 		return;
 	}
 	if (identity !== null) {
-		if (handleTurnError(data)) appendVisibleError(data);
+		if (handleTurnError(data) && !data.reference) appendVisibleError(data);
 		emit('error', data);
 		return;
 	}

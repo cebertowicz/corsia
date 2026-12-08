@@ -1,11 +1,45 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { flushSync } from 'svelte';
+import { flushSync, tick } from 'svelte';
 import { createClassComponent } from 'svelte/legacy';
 import CommentList from './CommentList.svelte';
+import { keptCommentDrafts, replyDraftKey } from '$lib/stores/keptCommentDrafts.svelte';
+
+// Replies being typed outlive a surface, as on a page; each test is a fresh page.
+afterEach(() => keptCommentDrafts.reset());
 
 let host: HTMLElement;
 let component: ReturnType<typeof createClassComponent> | null = null;
 afterEach(() => { component?.$destroy(); component = null; host?.remove(); });
+it('keeps candidates together until the list is closed, then restores ordinary order', async () => {
+	host = document.createElement('div'); document.body.appendChild(host);
+	const comment = (id: string, regionNumber: number) => ({ id, regionNumber, anchor: id, author: 'you', text: id, at: 'now', resolved: false, replies: [] });
+	const comments = [comment('a', 10), comment('b', 30), comment('c', 35), comment('d', 40), comment('e', 50)];
+	const ids = () => [...host.querySelectorAll('[data-comment-id]')].map((card) => card.getAttribute('data-comment-id'));
+	component = createClassComponent({ target: host, component: CommentList, props: { comments, documentOrder: true, scrollOnFocus: false, focusedIds: ['b', 'd'], candidateOrder: ['b', 'd'] } });
+	flushSync(); await tick(); await tick();
+	expect(ids()).toEqual(['b', 'd', 'a', 'c', 'e']);
+	expect(document.activeElement?.getAttribute('aria-label')).toBe('Show comment 30 on the image');
+	component.$set({ focusedIds: null, focusedId: 'd' }); flushSync();
+	expect(ids()).toEqual(['b', 'd', 'a', 'c', 'e']);
+	component.$destroy(); component = null;
+	component = createClassComponent({ target: host, component: CommentList, props: { comments, documentOrder: true, focusedIds: null, candidateOrder: ['b', 'd'] } });
+	flushSync();
+	expect(ids()).toEqual(['b', 'd', 'a', 'c', 'e']);
+	component.$destroy(); component = null;
+	component = createClassComponent({ target: host, component: CommentList, props: { comments, documentOrder: true, focusedIds: null } });
+	flushSync();
+	expect(ids()).toEqual(['a', 'b', 'c', 'd', 'e']);
+});
+
+it('keeps group order and moves candidates first only within their group', () => {
+	host = document.createElement('div'); document.body.appendChild(host);
+	const comment = (id: string, regionNumber: number, group: string) => ({ id, regionNumber, group, anchor: id, author: 'you', text: id, at: 'now', resolved: false, replies: [] });
+	const comments = [comment('a', 10, 'one'), comment('b', 20, 'one'), comment('c', 10, 'two'), comment('d', 20, 'two'), comment('e', 30, 'two')];
+	component = createClassComponent({ target: host, component: CommentList, props: { comments, documentOrder: true, scrollOnFocus: false, groupOf: (item: { id: string }) => ['a', 'b'].includes(item.id) ? 'one' : 'two', focusedIds: ['d', 'e'], candidateOrder: ['d', 'e'] } });
+	flushSync();
+	expect([...host.querySelectorAll('[data-comment-id]')].map((card) => card.getAttribute('data-comment-id'))).toEqual(['a', 'b', 'd', 'e', 'c']);
+});
+
 it('holds document order through focus changes inside a card and updates after leaving it', () => {
 	host = document.createElement('div'); document.body.appendChild(host);
 	const comment = (id: string) => ({ id, anchor: id, author: 'you', text: id, at: 'now', resolved: false, replies: [] });
@@ -114,4 +148,56 @@ it("goes to a text comment's text when its card is pressed, but not from a contr
 	card('r').querySelector<HTMLElement>('.ct')!.click();
 	expect(onFocus).not.toHaveBeenCalled();
 	selection.mockRestore();
+});
+
+it('shows a deleted-text card its quote once, in the card, with no quote line above it', () => {
+	host = document.createElement('div'); document.body.appendChild(host);
+	const gone = { id: 'a', anchor: 'The deleted words', orphaned: true, detached: true, author: 'you', text: 'Which words?', at: 'now', resolved: false, replies: [] };
+	const changed = { id: 'b', anchor: 'Changed words', orphaned: true, author: 'you', text: 'Still here?', at: 'now', resolved: false, replies: [] };
+	component = createClassComponent({ target: host, component: CommentList, props: { documentOrder: true, underTextChanged: true, comments: [gone, changed] } });
+	flushSync();
+	const card = (id: string) => host.querySelector<HTMLElement>(`[data-comment-id="${id}"]`)!;
+	expect(card('a').textContent!.split('The deleted words').length - 1).toBe(1);
+	expect(card('a').querySelector('[data-comment-jump]')).toBeNull();
+	expect(card('a').querySelector('.quote')?.textContent).toBe('“The deleted words”');
+	expect(card('a').querySelector('.ct-orphan')?.textContent).toBe('This text isn’t in the document');
+	// A card whose text only changed keeps the line that takes the reader to it.
+	expect(card('b').querySelector('[data-comment-jump]')?.textContent).toContain('Changed words');
+});
+
+it('typing in one reply re-reads no other card’s reply, on a list of 24 threads', () => {
+	host = document.createElement('div'); document.body.appendChild(host);
+	const comments = Array.from({ length: 24 }, (_, index) => ({ id: `t${index}`, anchor: `t${index}`, author: 'you', text: `t${index}`, at: 'now', resolved: false, replies: [] }));
+	component = createClassComponent({ target: host, component: CommentList, props: { comments, documentOrder: true, draftScope: 'scope' } });
+	flushSync();
+	const reads = vi.spyOn(keptCommentDrafts, 'get');
+	try {
+		const field = host.querySelector<HTMLTextAreaElement>('[data-comment-id="t0"] .ct-input')!;
+		// The first letter, each letter after it, and emptying the field.
+		for (const text of ['h', 'ha', 'hal', 'half', '']) { field.value = text; field.dispatchEvent(new Event('input', { bubbles: true })); flushSync(); }
+		const typed = replyDraftKey('scope', 't0');
+		expect(reads.mock.calls.filter(([key]) => key === typed).length).toBeGreaterThan(0);
+		expect(reads.mock.calls.filter(([key]) => key !== typed)).toEqual([]);
+	} finally { reads.mockRestore(); }
+});
+
+it('gives a margin card whose text is under the pointer the focused ring only: it stays a preview, reads nothing and holds no New mark', () => {
+	host = document.createElement('div'); document.body.appendChild(host);
+	const onViewed = vi.fn().mockResolvedValue(undefined);
+	const comment = { id: 's', anchor: 'line', author: 'agent', authorKind: 'agent' as const, text: 'A suggested wording.', at: 'now', resolved: false, newReplyIds: ['r2'],
+		replies: [{ id: 'r1', author: 'you', authorKind: 'user' as const, text: 'Why?', at: 'now' }, { id: 'r2', author: 'agent', authorKind: 'agent' as const, text: 'It reads better.', at: 'now' }] };
+	component = createClassComponent({ target: host, component: CommentList, props: { comments: [comment], documentOrder: true, restCards: true, scrollOnFocus: false, focusedId: null, ringId: 's', onViewed } });
+	flushSync();
+	const card = host.querySelector('.ct')!;
+	expect(card.classList.contains('ringed')).toBe(true);
+	expect(card.classList.contains('focused')).toBe(false);
+	expect(card.classList.contains('preview')).toBe(true);
+	expect(onViewed).not.toHaveBeenCalled();
+	// The pointer leaves: the ring goes and nothing was read.
+	component.$set({ ringId: null }); flushSync();
+	expect(card.classList.contains('ringed')).toBe(false);
+	expect(onViewed).not.toHaveBeenCalled();
+	// The pick, not the hover, opens the card.
+	component.$set({ focusedId: 's' }); flushSync();
+	expect(host.querySelector('.ct')!.classList.contains('preview')).toBe(false);
 });

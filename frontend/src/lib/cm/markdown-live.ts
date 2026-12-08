@@ -1,15 +1,15 @@
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
-import { StateField, type EditorState, type Extension, type Range } from '@codemirror/state';
+import { Facet, type EditorState, type Extension, type Range } from '@codemirror/state';
 import type { SyntaxNodeRef } from '@lezer/common';
-import { renderMarkdown } from '$lib/markdown';
 import { mountMermaid, type MermaidMount } from '$lib/mermaid';
-import {
-	imageContext, type ImageContext, markdownImages, openSelectedImageOnEnter, refreshMarkdownImages, renderableImage, selectImageOnClick
-} from './markdown-image';
-import { renderedFragment } from './rendered-images';
+import { markdownImages, openSelectedImageOnEnter, renderableImage, selectImageOnClick } from './markdown-image';
 import { linkDecoration, openLinkOnAltEnter, openLinkOnClick } from './markdown-link';
-import { blockSource, isMermaidFence } from './widget-blocks';
+import { blockSource, isMermaidFence, mermaidSource } from './widget-blocks';
+import { BlockWidget, priorWidget, syntaxDecorationField } from './block-widget';
+import { markdownTableDecorations } from './widget-table';
+import { markdownCellEditing } from './widget-cell-editor';
+import { cellEditorExtensions } from './widget-cell-setup';
 
 class BulletWidget extends WidgetType {
 	toDOM() {
@@ -30,36 +30,6 @@ class HrWidget extends WidgetType {
 	eq() { return true; }
 }
 
-/**
- * Renders a GFM table block as a real HTML table, reusing the app's canonical
- * markdown renderer so inline formatting and theming match everywhere else.
- * The table always stays rendered — it never drops to raw pipe/dash source.
- * Its cell images resolve and load the way a standalone image does (`markdown-image.ts`).
- */
-class TableWidget extends WidgetType {
-	readonly images: ImageContext | null;
-	constructor(readonly src: string, images: ImageContext | null) {
-		super();
-		// The context provider is live; retain this render's values so a refresh can compare them with the next one.
-		this.images = images && { ...images };
-	}
-	eq(o: TableWidget) {
-		const [a, b] = [o.images, this.images];
-		return o.src === this.src && a?.docPath === b?.docPath && a?.projectId === b?.projectId && a?.token === b?.token && a?.imageCacheKey === b?.imageCacheKey;
-	}
-	toDOM() {
-		const el = document.createElement('div');
-		el.className = 'cm-md-table md-content';
-		// Same trust boundary as every `{@html} renderMarkdown(...)` surface:
-		// renderMarkdown applies the canonical DOMPurify policy before HTML reaches
-		// the document. Keep this widget on that single sanitized renderer.
-		el.append(renderedFragment(renderMarkdown(this.src), this.images));
-		el.dataset.srcLength = String(this.src.length); // the source range the widget stands for, for `widget-comments.ts`
-		return el;
-	}
-	ignoreEvent() { return true; }
-}
-
 // Per-DOM mount controllers so each widget can re-render on theme change and
 // clean up its theme subscription when CodeMirror destroys the node.
 const mermaidMounts = new WeakMap<HTMLElement, MermaidMount>();
@@ -71,14 +41,15 @@ const mermaidMounts = new WeakMap<HTMLElement, MermaidMount>();
  * 'strict'`); a malformed diagram shows an inline error rather than blanking the
  * doc. See `$lib/mermaid`.
  */
-class MermaidWidget extends WidgetType {
-	constructor(readonly code: string) { super(); }
+class MermaidWidget extends BlockWidget {
+	constructor(readonly code: string, prior: MermaidWidget | null = null) { super(prior); }
 	eq(o: MermaidWidget) { return o.code === this.code; }
 	toDOM() {
 		const el = document.createElement('div');
 		el.className = 'cm-md-mermaid';
+		el.dataset.diagramSource = this.code;
 		mermaidMounts.set(el, mountMermaid(el, this.code));
-		return el;
+		return this.drew(el);
 	}
 	destroy(dom: HTMLElement) {
 		mermaidMounts.get(dom)?.destroy();
@@ -93,11 +64,13 @@ class MermaidWidget extends WidgetType {
  */
 function mermaidFence(node: SyntaxNodeRef, doc: EditorState['doc']): string | null {
 	if (!isMermaidFence(node, doc)) return null;
-	const text = node.node.getChild('CodeText');
-	return text ? doc.sliceString(text.from, text.to) : '';
+	return mermaidSource(node, doc);
 }
 
 const HEADING = /^ATXHeading(\d)$/;
+
+/** On for an email draft, where `Name <address>` is the address itself: its brackets stay in view so typing lands outside them. */
+export const showAutolinkMarks = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) });
 
 /**
  * Hides markdown syntax marks so the doc reads as rendered prose. Marks stay
@@ -141,7 +114,12 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
 					case 'EmphasisMark':
 					case 'StrikethroughMark':
 					case 'CodeMark':
+					case 'CodeInfo': // a fence's language name ("ts") is syntax too
 						hide(node.from, node.to);
+						break;
+					case 'Escape':
+						// A backslash escape shows the character it escapes, not the backslash, like every other mark here.
+						hide(node.from, node.from + 1);
 						break;
 					case 'InlineCode':
 						decos.push(Decoration.mark({ class: 'cm-md-inline-code' }).range(node.from, node.to));
@@ -162,9 +140,15 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
 						decos.push(Decoration.mark({ class: 'cm-md-link' }).range(node.from, node.to)); // a web URL shows as a link, never fetched
 						break;
 					case 'LinkMark':
-					case 'URL':
+						if (node.node.parent?.name === 'Autolink' && view.state.facet(showAutolinkMarks)) break;
 						hide(node.from, node.to);
 						break;
+					case 'URL': {
+						// Only a link's or image's target is syntax; a bare address or `<...>` autolink is the text itself.
+						const parent = node.node.parent?.name;
+						if (parent === 'Link' || parent === 'Image') hide(node.from, node.to);
+						break;
+					}
 					case 'FencedCode': {
 						if (mermaidFence(node, doc) !== null) return false; // rendered as a block widget instead
 						const a = doc.lineAt(node.from).number;
@@ -189,7 +173,7 @@ const markdownInlinePreview = ViewPlugin.fromClass(
 			this.decorations = buildInlineDecorations(view);
 		}
 		update(u: ViewUpdate) {
-			if (u.docChanged || u.viewportChanged || syntaxTree(u.state) !== syntaxTree(u.startState)) {
+			if (u.docChanged || u.viewportChanged || syntaxTree(u.state) !== syntaxTree(u.startState) || u.state.facet(showAutolinkMarks) !== u.startState.facet(showAutolinkMarks)) {
 				this.decorations = buildInlineDecorations(u.view);
 			}
 		}
@@ -198,57 +182,12 @@ const markdownInlinePreview = ViewPlugin.fromClass(
 );
 
 /**
- * Replaces each GFM table with a rendered block widget. Block decorations must
- * come from a state field (CodeMirror forbids them from view plugins), and the
- * replaced range spans whole lines so the widget cleanly takes the table's place.
- */
-function buildTableDecorations(state: EditorState): DecorationSet {
-	const decos: Range<Decoration>[] = [];
-	const { doc } = state;
-	const images = state.facet(imageContext)();
-	syntaxTree(state).iterate({
-		enter: (node) => {
-			if (node.name !== 'Table') return;
-			const { from, to } = blockSource(doc, node);
-			const src = doc.sliceString(from, to);
-			decos.push(Decoration.replace({ widget: new TableWidget(src, images), block: true }).range(from, to));
-			return false;
-		}
-	});
-	return Decoration.set(decos, true);
-}
-
-/**
- * A block-decoration StateField whose set is derived from the syntax tree.
- * Rebuilds when the document changes OR when the background parser advances
- * (the language tree reference changes between transactions). The tree check is
- * essential: CodeMirror parses incrementally, so a block node (table / mermaid
- * fence) below the initial parse budget enters the tree later via a parse
- * transaction that carries NO doc change. A `docChanged`-only field computes
- * once against the partial tree and never sees those nodes — leaving real-world
- * docs (a table 40 lines down) stuck on raw markdown until the next edit.
- */
-function syntaxDecorationField(build: (state: EditorState) => DecorationSet, refreshesImages = false): StateField<DecorationSet> {
-	return StateField.define<DecorationSet>({
-		create: build,
-		update(deco, tr) {
-			const imageRefresh = refreshesImages && tr.effects.some((effect) => effect.is(refreshMarkdownImages));
-			if (tr.docChanged || imageRefresh || syntaxTree(tr.state) !== syntaxTree(tr.startState)) return build(tr.state);
-			return deco.map(tr.changes);
-		},
-		provide: (f) => EditorView.decorations.from(f)
-	});
-}
-
-const markdownTableDecorations = syntaxDecorationField(buildTableDecorations, true);
-
-/**
  * Replaces each ```mermaid fenced block with a rendered diagram block widget.
- * Mirrors the table field: block decorations must come from a state field, and
+ * Like the table field (`widget-table.ts`): block decorations must come from a state field, and
  * the replaced range spans whole lines so the widget cleanly takes the block's
  * place.
  */
-function buildMermaidDecorations(state: EditorState): DecorationSet {
+function buildMermaidDecorations(state: EditorState, prior?: DecorationSet): DecorationSet {
 	const decos: Range<Decoration>[] = [];
 	const { doc } = state;
 	syntaxTree(state).iterate({
@@ -257,7 +196,7 @@ function buildMermaidDecorations(state: EditorState): DecorationSet {
 			const code = mermaidFence(node, doc);
 			if (code === null) return; // a non-mermaid fence: left as styled code
 			const { from, to } = blockSource(doc, node);
-			decos.push(Decoration.replace({ widget: new MermaidWidget(code), block: true }).range(from, to));
+			decos.push(Decoration.replace({ widget: new MermaidWidget(code, priorWidget(prior, from, to, MermaidWidget)), block: true }).range(from, to));
 			return false;
 		}
 	});
@@ -274,5 +213,9 @@ export const markdownLivePreview: Extension = [
 	selectImageOnClick,
 	openSelectedImageOnEnter,
 	openLinkOnClick,
-	openLinkOnAltEnter
+	openLinkOnAltEnter,
+	markdownCellEditing,
+	// A cell's own editor drops the same markdown syntax marks the document does, over the cell's own source, and draws its
+	// images as the document does: shown, with their markdown one unit the caret steps over and a delete removes whole.
+	cellEditorExtensions.of([markdownInlinePreview, markdownImages])
 ];

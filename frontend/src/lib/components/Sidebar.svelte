@@ -7,6 +7,7 @@
 	import { markThreadSeen } from '$lib/api/plans';
 	import { canMarkSeen } from './threadRowMark';
 	import { sidebarCollapsed } from '$lib/stores/ui';
+	import { paneSnapping } from '$lib/stores/paneCollapsed';
 	import { token } from '$lib/stores/auth';
 	import { threadSettingsOpen } from '$lib/stores/threadSettings';
 	import { toasts } from '$lib/stores/toast';
@@ -116,7 +117,7 @@
 		const unread = id ? Boolean($threadPlanStates[id]?.has_update) : false;
 		closeContextMenu();
 		if (!id || !$token) return;
-		if (await markThreadSeen($token, id, !unread)) reloadThreadPlanStates([id]);
+		if (await markThreadSeen(id, !unread)) reloadThreadPlanStates([id]);
 		else toasts.show(unread ? "Couldn't mark read" : "Couldn't mark unread", 'error');
 	}
 
@@ -133,7 +134,7 @@
 		const authToken = $token;
 		closeContextMenu();
 		if (!id || !authToken) return;
-		const failure = await deactivateSidebarAgent(id, authToken);
+		const failure = await deactivateSidebarAgent(id);
 		if (failure) {
 			toasts.show(failure, 'error');
 			return;
@@ -190,6 +191,7 @@
 	class="sidebar"
 	class:open
 	class:collapsed={$sidebarCollapsed}
+	class:snap={$paneSnapping}
 >
 	<div class="shell-top-pad" data-tauri-drag-region></div>
 
@@ -318,6 +320,7 @@
 		user-select: text;
 	}
 	.sidebar.collapsed { width: 0; border-right: none; }
+	.sidebar.snap { transition: none; }
 	.shell-top-pad {
 		flex-shrink: 0;
 		min-width: var(--sidebar-width);
@@ -387,10 +390,8 @@
 		:global(html[data-theme="light"]) .sidebar::before {
 			background: color-mix(in srgb, var(--bg-secondary) 75%, transparent);
 		}
-		/* The same clearance as the header row (app.css), so the first rail row sits below
-		   the iOS 27 top-edge blur too; 0 with no top inset. */
 		.shell-top-pad {
-			height: calc(var(--safe-top) + var(--edge-blur-clearance));
+			height: var(--safe-top);
 		}
 	}
 </style>

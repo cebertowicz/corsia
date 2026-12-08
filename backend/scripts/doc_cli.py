@@ -201,7 +201,8 @@ def _print_threads(threads: list) -> None:
         return
     for t in threads:
         flag = "✓" if t.get("resolved") else "•"
-        acked = " (acked)" if t.get("acked") and not t.get("resolved") else ""
+        names = ", ".join(ack["name"] for ack in t.get("acknowledged_by") or [])
+        acked = f" (acknowledged by {names})" if names and not t.get("resolved") else ""
         anchor = (f" [{t['anchor_text']}]" if t.get("anchor_text")
                   else (" [review]" if t.get("review") else ""))
         print(f"{flag} {t.get('id')} {t.get('author')} ({t.get('author_kind')}){anchor}{acked}")
@@ -231,7 +232,7 @@ def _add_review_request_commands(sub) -> None:
     rc.set_defaults(func=cmd_review_cancel)
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="corsia doc",
         description="Agent doc-collab — comment / reply / review / resolve / ack / read.")
@@ -306,7 +307,11 @@ def main(argv: list[str] | None = None) -> int:
     _add_common(cm)
     cm.set_defaults(func=cmd_comments)
 
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     return args.func(args)
 
 

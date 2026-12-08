@@ -20,7 +20,7 @@ from infra.workspace_paths import looks_like_workspace_reference
 from registry import service as registry_service
 from registry.doc_freshness import freshness
 from registry.identity_metadata import parse_metadata
-from registry.shared_principals import is_under_shared_roots, owner_label, shared_roots
+from registry.shared_principals import is_under_shared_roots, person_owner_label, shared_roots
 
 MAX_NODES = 2000
 _PRUNE_DIRS = {
@@ -48,6 +48,26 @@ def scope_roots(project_id: str | None, db) -> tuple[Path | None, list[Path]]:
         return _scope_roots(project_id, db)
     except ProjectNotFound as exc:
         raise HTTPException(404, str(exc)) from exc
+
+
+def tree_roots(project_id: str | None, db) -> list[dict]:
+    """The scope's doc roots as listing entries: id, label, kind, path, in order.
+
+    The one place that builds them. Nothing here touches the filesystem beyond
+    the symlink resolution ``resolve_project`` already does, so a caller that
+    only needs the root paths (a chat link resolving where a file lives) stops
+    here; ``GET /tree`` walks and annotates what this returns.
+    """
+    roots: list[dict] = []
+    if project_id:
+        planning, repos = resolve_project(project_id, db)
+        if planning:
+            roots.append({"id": "planning", "label": "Project", "kind": "workspace", "path": str(planning)})
+        for name, p in repos:
+            roots.append({"id": f"repo:{name}", "label": name, "kind": "repo", "path": str(p)})
+    else:
+        roots.append({"id": "ws", "label": "Workspace", "kind": "workspace", "path": str(config.WORKSPACE.resolve())})
+    return roots
 
 
 def walk(root: Path) -> tuple[list[dict], bool]:
@@ -110,14 +130,14 @@ def artifact_index(db) -> dict:
     return by_path
 
 
-def shared_projector(db) -> Callable[[str, dict], None]:
+def shared_projector(db, *, user_id: str | None = None) -> Callable[[str, dict], None]:
     """Add owner name and freshness to a shared-document row, on demand.
 
     Resolving every indexed path costs ~8 syscalls each, so the tree pays
     it only for rows its walk matched. Roots and owner names resolve once.
     """
     roots = shared_roots(workspace=config.WORKSPACE, db=db)
-    labels: dict[str, str] = {}
+    labels: dict[tuple[str, str | None], str] = {}
     seen: set[str] = set()
     now = datetime.now(timezone.utc)
 
@@ -128,10 +148,12 @@ def shared_projector(db) -> Callable[[str, dict], None]:
         if not is_under_shared_roots(path, roots):
             return
         owner = row["parent_thread_id"]
-        if owner not in labels:
-            labels[owner] = owner_label(owner, db=db)
-        row["owner_name"] = labels[owner]
-        row["freshness"] = freshness(path, parse_metadata(row["metadata"]), now)
+        metadata = parse_metadata(row["metadata"])
+        key = (owner, metadata.get("owner_user_id"))
+        if key not in labels:
+            labels[key] = person_owner_label(owner, db=db, user_id=user_id, owner_user_id=key[1])
+        row["owner_name"] = labels[key]
+        row["freshness"] = freshness(path, metadata, now)
 
     return project
 

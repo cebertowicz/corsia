@@ -114,7 +114,8 @@
 		const previousId = sel.modelId;
 		const dispatchId = getModelDispatchId(model);
 		if (modelMatchesId(model, previousId)) return;
-		if (target && !beginThreadModelSwitch(target)) return;
+		const request = target ? beginThreadModelSwitch(target, dispatchId) : null;
+		if (target && !request) return;
 		try {
 			if (!target) {
 				setActiveModel(dispatchId);
@@ -124,11 +125,11 @@
 			const t = $token;
 			if (!t) throw new Error('Not authenticated');
 			if (previousId === null && target === $corsiaAgentId) awaitFirstRunOpening(target);
-			const result = await saveThreadModel(target, dispatchId, t);
+			const result = await saveThreadModel(target, dispatchId);
 			if (result.kind === 'pending') {
 				cancelFirstRunOpening(target);
 				if (result.checkpointRequired) {
-					void loadCheckpoints(target, t).catch(() => {
+					void loadCheckpoints(target).catch(() => {
 						toasts.show('Checkpoint status will refresh on the next update.', 'info');
 					});
 				}
@@ -148,7 +149,7 @@
 				'error',
 			);
 		} finally {
-			if (target) finishThreadModelSwitch(target);
+			if (target && request) finishThreadModelSwitch(target, request);
 		}
 	}
 </script>
@@ -165,7 +166,7 @@
 				{#each groups as group (group.key)}
 					{@const vendor = vendorRows(group.key, sel.models, $vendorAccounts)}
 					{@const policy = $policyFor(activeThread?.project_id, group.key)}
-					{@const accountRows = pickerAccounts(group.key, sel.models, $vendorAccounts, policy, sel.modelId)}
+					{@const accountRows = pickerAccounts(group.key, sel.models, $vendorAccounts, sel.modelId)}
 					{@const accountBacked = group.rows.some((model) => model.runs_on !== undefined)}
 					{@const open = isOpen(group, accountRows.length > 0)}
 					{@const usable = group.state === 'ready'}

@@ -35,13 +35,13 @@ def clean_password_guard(monkeypatch):
 async def test_password_step_settles_then_keeps_eval_and_hidden_password_reads_refused(monkeypatch):
     """A hidden first-step password never becomes readable during the second step."""
     responses = iter((
-        PasswordProbe("visit-one", "example.test", frozenset({42}), present_nodes=frozenset({42})),
-        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42})),
-        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42})),
-        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42})),
-        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42})),
-        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42})),
-        PasswordProbe("visit-two", "example.test", frozenset(), present_nodes=frozenset()),
+        PasswordProbe("visit-one", "example.test", frozenset({42}), present_nodes=frozenset({42}), shown_nodes=frozenset({42})),
+        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42}), shown_nodes=frozenset()),
+        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42}), shown_nodes=frozenset()),
+        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42}), shown_nodes=frozenset()),
+        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42}), shown_nodes=frozenset()),
+        PasswordProbe("visit-one", "example.test", frozenset(), present_nodes=frozenset({42}), shown_nodes=frozenset()),
+        PasswordProbe("visit-two", "example.test", frozenset(), present_nodes=frozenset(), shown_nodes=frozenset()),
     ))
     events, opened, settled = [], [], []
 
@@ -62,18 +62,18 @@ async def test_password_step_settles_then_keeps_eval_and_hidden_password_reads_r
     monkeypatch.setattr(browser_steps, "publish_password_page", lambda _thread_id, visible: events.append(visible))
 
     with pytest.raises(BrowserSessionError, match="asks for a password"):
-        await browser_control.require_page_access("thread", probe, ("fill", "@password", "secret"))
+        await browser_control.require_page_access("thread", probe, ("fill", "@e1", "secret"))
     assert opened == ["visit-one"]
     assert browser_control.password_page("thread")
 
     # The field has gone and the code field is available; ordinary fixed actions resume.
-    await browser_control.require_page_access("thread", probe, ("fill", "@code", "123456"))
+    await browser_control.require_page_access("thread", probe, ("fill", "@e2", "123456"))
     assert settled == [("password-step", frozenset({42}))]
     assert events == [True, False]
     assert not browser_control.password_page("thread")
 
     for command in (("eval", "document.body.innerText"), ("get", "value", "42"), ("get", "attr", "42", "value")):
-        with pytest.raises(BrowserSessionError, match="asks for a password"):
+        with pytest.raises(BrowserSessionError, match="has shown a password field"):
             await browser_control.require_page_access("thread", probe, command)
 
     # Snapshot does not request a password value, and a fresh document has no guard of its own.
@@ -85,9 +85,9 @@ async def test_password_step_settles_then_keeps_eval_and_hidden_password_reads_r
 async def test_new_password_visit_opens_a_new_step_and_reports_to_the_pane(monkeypatch):
     """A settled visit does not suppress a later password visit's step or pane pill."""
     responses = iter((
-        PasswordProbe("visit-one", "example.test", frozenset({42}), present_nodes=frozenset({42})),
-        PasswordProbe("visit-two", "example.test", frozenset(), present_nodes=frozenset()),
-        PasswordProbe("visit-three", "example.test", frozenset({43}), present_nodes=frozenset({43})),
+        PasswordProbe("visit-one", "example.test", frozenset({42}), present_nodes=frozenset({42}), shown_nodes=frozenset({42})),
+        PasswordProbe("visit-two", "example.test", frozenset(), present_nodes=frozenset(), shown_nodes=frozenset()),
+        PasswordProbe("visit-three", "example.test", frozenset({43}), present_nodes=frozenset({43}), shown_nodes=frozenset({43})),
     ))
     opened, settled, pane_events = [], [], []
 
@@ -123,8 +123,8 @@ async def test_new_password_visit_opens_a_new_step_and_reports_to_the_pane(monke
 async def test_password_probe_keeps_known_nodes_only_on_their_own_visit(monkeypatch):
     """A node seen on the password page can still resolve to a box after the page navigates away."""
     class FakeCdp:
-        def __init__(self, _endpoint):
-            pass
+        def __init__(self, _endpoint, **_options):
+            self.session_id, self.parents, self.attached = None, {}, []
 
         async def __aenter__(self):
             return self
@@ -139,6 +139,7 @@ async def test_password_probe_keeps_known_nodes_only_on_their_own_visit(monkeypa
                 "DOM.performSearch": {"searchId": "search", "resultCount": 0},
                 "DOM.discardSearchResults": {},
                 "DOM.getBoxModel": {"model": {"border": [0, 0, 10, 0, 10, 10, 0, 10]}},
+                "Target.setAutoAttach": {},
             }[method]
 
     monkeypatch.setattr(browser_cdp, "CdpClient", FakeCdp)
@@ -160,8 +161,8 @@ async def test_password_probe_reads_only_search_matches_and_keeps_only_password_
     }
 
     class FakeCdp:
-        def __init__(self, _endpoint):
-            self.parents: dict[int, int] = {}
+        def __init__(self, _endpoint, **_options):
+            self.session_id, self.parents, self.attached = None, {}, []
 
         async def __aenter__(self):
             return self
@@ -180,13 +181,14 @@ async def test_password_probe_reads_only_search_matches_and_keeps_only_password_
                 "DOM.getSearchResults": {"nodeIds": [5, 6]},
                 "DOM.discardSearchResults": {},
                 "DOM.getBoxModel": {"model": {"border": [0, 0, 10, 0, 10, 10, 0, 10] if visible else [0] * 8}},
+                "Target.setAutoAttach": {},
             }[method]
 
     monkeypatch.setattr(browser_cdp, "CdpClient", FakeCdp)
     probe = await browser_cdp.page_password_probe("ws://page.test", {})
     assert probe.visible_nodes == (frozenset({77}) if visible else frozenset())
     assert probe.present_nodes == frozenset({77}) and probe.host == "accounts.example.co.uk"
-    assert set(vars(probe)) == {"visit", "host", "target", "visible_nodes", "present_nodes"}
+    assert set(vars(probe)) == {"visit", "host", "target", "visible_nodes", "present_nodes", "shown_nodes"}
     assert "private-fixture-value" not in repr(probe)
     assert ("DOM.getDocument", {"depth": 0}) in calls
     assert not any(method == "DOM.getDocument" and params.get("depth") == -1 for method, params in calls)
@@ -195,9 +197,11 @@ async def test_password_probe_reads_only_search_matches_and_keeps_only_password_
 
 @pytest.mark.asyncio
 async def test_a_hidden_password_read_is_refused_by_the_node_its_ref_or_selector_names(monkeypatch):
-    """AR2: a read is refused when its @ref or CSS selector locates a seen password node, or can't be located."""
-    responses = iter((PasswordProbe("visit", "example.test", frozenset({42}), present_nodes=frozenset({42})),))
-    hidden = PasswordProbe("visit", "example.test", frozenset(), present_nodes=frozenset({42}))
+    """AR2: a read is refused when its @ref or CSS selector locates a seen password node, or can't be located.
+
+    The step ended on this visit, so a value read of any other node is refused too (it may hold what was typed)."""
+    responses = iter((PasswordProbe("visit", "example.test", frozenset({42}), present_nodes=frozenset({42}), shown_nodes=frozenset({42})),))
+    hidden = PasswordProbe("visit", "example.test", frozenset(), present_nodes=frozenset({42}), shown_nodes=frozenset())
 
     async def probe(_known):
         return next(responses, hidden)
@@ -225,9 +229,10 @@ async def test_a_hidden_password_read_is_refused_by_the_node_its_ref_or_selector
         return located[selector]
 
     for selector in ("@e3", "#password", "#gone", "@broken"):
-        with pytest.raises(BrowserSessionError, match="asks for a password"):
+        with pytest.raises(BrowserSessionError, match="has shown a password field"):
             await browser_control.require_page_access("thread", probe, ("get", "value", selector), resolve=resolve)
-    await browser_control.require_page_access("thread", probe, ("get", "value", "@e4"), resolve=resolve)
+    with pytest.raises(BrowserSessionError, match="filled in a password field"):
+        await browser_control.require_page_access("thread", probe, ("get", "value", "@e4"), resolve=resolve)
     await browser_control.require_page_access("thread", probe, ("get", "attr", "@e4", "href"), resolve=resolve)
 
 
@@ -252,7 +257,7 @@ class SignInPage:
 
     def _probe(self):
         return PasswordProbe("visit-one", "example.test", frozenset() if self.submitted else frozenset({42}),
-                             present_nodes=frozenset({42}))
+                             present_nodes=frozenset({42}), shown_nodes=frozenset() if self.submitted else frozenset({42}))
 
     async def agent_probe(self, _known):
         self.agent_probes += 1
@@ -331,25 +336,47 @@ async def test_a_single_document_sign_in_settles_after_the_person_types_with_no_
 
 
 @pytest.mark.asyncio
-async def test_the_reprobe_keeps_the_step_open_while_the_field_shows_and_stops_when_the_pane_leaves(steps, monkeypatch):
+async def test_the_reprobe_keeps_the_step_open_while_the_field_shows_and_uses_the_agents_page_once_the_pane_leaves(
+        steps, monkeypatch):
     monkeypatch.setattr(lifecycle, "REPROBE_EVERY", 0.01)
     page = SignInPage()
     step, loop = await _agent_meets_password_page(page)
     await asyncio.wait_for(_probed(page, 3), 1)
     assert browser_control.password_page("thread") and steps["settled"] == []
+    agent_probes = page.agent_probes
     browser_control.pane_disconnected("thread", "pane")
+    # The same loop carries on over the agent's own probe of the step's page.
+    for _ in range(100):
+        if page.agent_probes >= agent_probes + 3:
+            break
+        await asyncio.sleep(0.01)
+    assert page.agent_probes >= agent_probes + 3
+    assert step.reprobe is loop and not loop.done()
+    assert browser_control.password_page("thread") and steps["settled"] == []
+    # A pane that comes back takes over the probing, and a closed browser stops it.
+    browser_control.pane_connected("thread", "pane", None, page.pane_probe)
+    await asyncio.wait_for(_probed(page, page.pane_probes + 2), 1)
+    assert step.reprobe is loop
+    await lifecycle.step_event("thread", lifecycle.Event("session_ended"))
     await asyncio.gather(loop, return_exceptions=True)
     assert loop.cancelled() and step.reprobe is None
-    # The step stays open; the agent's next command probes again.
-    assert browser_control.password_page("thread")
-    # A pane that comes back resumes the step's re-probe, and a closed browser stops it.
-    browser_control.pane_connected("thread", "pane", None, page.pane_probe)
-    await asyncio.sleep(0)
-    resumed = step.reprobe
-    assert resumed is not None and resumed is not loop
-    await lifecycle.step_event("thread", lifecycle.Event("session_ended"))
-    await asyncio.gather(resumed, return_exceptions=True)
-    assert resumed.cancelled() and step.reprobe is None
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_the_person_finishes_with_no_pane_open_settles_its_step(steps, monkeypatch):
+    """With no pane, the step re-probes over the agent's own probe of its page, so it ends with no Mark done."""
+    monkeypatch.setattr(lifecycle, "REPROBE_EVERY", 0.01)
+    page = SignInPage()
+    with pytest.raises(BrowserSessionError, match="asks for a password"):
+        await browser_control.require_page_access("thread", page.agent_probe, ("snapshot",))
+    step = lifecycle._steps["thread"]
+    loop = step.reprobe
+    assert loop is not None
+    page.submitted = True
+    await asyncio.wait_for(loop, 1)
+    assert steps["settled"] == ["password-step"] and page.pane_probes == 0
+    assert not browser_control.password_page("thread")
+    assert loop.done() and not loop.cancelled() and step.reprobe is None
 
 
 @pytest.mark.asyncio
@@ -386,9 +413,10 @@ async def test_a_password_step_names_the_registrable_domain_and_reports_each_tra
     step = browser_steps.PasswordStep("visit", "paypal.com.evil.com.br")
     await lifecycle._open_step("thread", step)
     await lifecycle._settle_step("thread", step)
-    assert writes[0][0] == "open_user_step"
-    assert writes[0][2]["title"] == "Enter your password in the shared browser (evil.com.br)"
-    assert writes[1][:2] == ("settle_user_step", ("password-step",))
+    assert writes[0][0] == "reuse_open_user_step"
+    assert writes[1][0] == "open_user_step"
+    assert writes[1][2]["title"] == "Enter your password in the shared browser (evil.com.br)"
+    assert writes[2][:2] == ("settle_user_step", ("password-step",))
     assert events == [("browser_pane", "password_step_opened", "thread"),
                       ("browser_pane", "password_step_settled", "thread")]
 

@@ -12,20 +12,23 @@ import os
 from pathlib import Path
 import re
 import shutil
-from collections.abc import Callable
+import sys
 from typing import Iterable
 
+from infra.log_files import logs_dir
 from tools.host_path_resolution import (
     canonical,
     contains,
     denied_paths_in,
+    linux_denied_paths_in,
     resolution_touches,
 )
 from tools.host_sandbox_floor import hard_floor_rules, stored_credential_roots
 from tools.launch_agent_plists import corsia_plist_deny_rule, is_corsia_plist
+from tools.project_fence import Fence, fence_for_thread
 from tools.protected_path_rules import ancestor_pins
 from tools.sandbox_git import sandbox_literal
-from tools.workspace_git_paths import is_workspace_git_control, workspace_git_paths, workspace_git_rules
+from tools.workspace_git_paths import is_workspace_git_metadata, workspace_git_history_rules
 
 
 _CONTROL_FILES = (
@@ -51,6 +54,7 @@ class ProtectedHostPathPolicy:
     write_roots: tuple[Path, ...] = ()
     workspace: Path | None = None
     granted_roots: tuple[Path, ...] = ()
+    fence: Fence = Fence()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "home", canonical(self.home))
@@ -77,6 +81,11 @@ class ProtectedHostPathPolicy:
     @property
     def ssh_root(self) -> Path:
         return self.home / ".ssh"
+
+    @property
+    def logs_root(self) -> Path:
+        """The macOS location for readable, non-writable CORSIA logs."""
+        return self.home / "Library" / "Logs" / "CORSIA"
 
     @property
     def private_roots(self) -> tuple[Path, ...]:
@@ -117,16 +126,14 @@ class ProtectedHostPathPolicy:
             for path in (
                 *_CONTROL_FILES,
                 self.state_root / "runtime" / "corsia-restart.signal",
-                self.state_root / "logs" / "restart.log",
-                self.state_root / "logs" / "self-restart.log",
             )
         )
 
-    def hard_floor_denial(self, path: Path, *, for_write: bool = False) -> str | None:
-        """Return the non-leaseable denial for a credential root or a workspace Git write.
+    def hard_floor_denial(self, path: Path) -> str | None:
+        """Return non-leaseable denials for state, credentials and workspace Git.
 
         Symlinks and ``..`` are traced component-wise, so a route into a
-        credential root is refused as well as the canonical path.
+        protected root is refused as well as the canonical path.
         """
         try:
             candidate = canonical(path)
@@ -139,13 +146,15 @@ class ProtectedHostPathPolicy:
                 return _CREDENTIAL_DENIAL
             if resolution_touches(root, path, loop_touches=False):
                 return _CREDENTIAL_DENIAL
-        if for_write and candidate is not None and is_workspace_git_control(self.workspace, candidate):
-            return "Workspace Git settings and hooks are blocked in protected mode." + _NO_LEASE
+        if (candidate is not None and contains(self.state_root, candidate)) or resolution_touches(self.state_root, path, loop_touches=False):
+            return self._state_denial()
+        if candidate is not None and is_workspace_git_metadata(self.workspace, candidate):
+            return "Workspace Git history is blocked; use workspace_history or workspace_commit." + _NO_LEASE
         return None
 
     def denial(self, path: Path, *, for_write: bool) -> str | None:
         """Return the protected-mode denial for ``path``, if any."""
-        if message := self.hard_floor_denial(path, for_write=for_write):
+        if message := self.hard_floor_denial(path):
             return message
         candidate = canonical(path)
         if any(contains(root, candidate) for root in self.private_roots):
@@ -177,6 +186,8 @@ class ProtectedHostPathPolicy:
         if not for_write:
             return None
 
+        if sys.platform == "darwin" and resolution_touches(self.logs_root, path):
+            return "CORSIA log files are read-only in protected mode."
         if any(contains(root, candidate) for root in self.generated_roots):
             return "CORSIA manages the context and skills files under .corsia, so they cannot be changed in protected mode."
 
@@ -209,16 +220,11 @@ class ProtectedHostPathPolicy:
         return None
 
     def _state_denial(self) -> str:
-        """Name the resolved state root and the one route that opens it.
-
-        Naming the resolved path is the whole discovery win, and it holds on
-        every installation. Anything that depends on how a particular machine
-        is laid out belongs in that installation's agent context instead.
-        """
+        """Name the state root, the non-leaseable floor and scoped alternatives."""
         return (
-            f"CORSIA runtime state ({self.state_root}) requires reviewed host "
-            "access. Request a temporary host-access lease, then retry the "
-            "exact action."
+            f"CORSIA runtime state ({self.state_root}) is blocked." + _NO_LEASE
+            + " Use scoped tools such as audit_read for logs and usage and "
+            "thread history tools for conversation history."
         )
 
     def ordinary_denial(self, path: Path, *, for_write: bool) -> str | None:
@@ -226,48 +232,64 @@ class ProtectedHostPathPolicy:
         # Trace the lexical path first: Python 3.11 raises while resolving a
         # symlink loop, while this boundary deliberately treats an unresolved
         # loop as requiring reviewed host access.
-        if message := self.hard_floor_denial(path, for_write=for_write):
-            # Credential roots (the key store inside the state root) outrank
-            # the lease-eligible state-root answer.
+        if message := self.hard_floor_denial(path):
+            # Credential roots retain their more specific guidance.
             return message
         if resolution_touches(self.state_root, path):
             return self._state_denial()
         candidate = canonical(path)
         if contains(self.state_root, candidate):
             return self._state_denial()
+        if for_write and sys.platform == "darwin" and resolution_touches(self.logs_root, path):
+            return "CORSIA log files are read-only in protected mode."
         return self.denial(candidate, for_write=for_write)
 
-    def denial_guidance_for_output(self, text: str) -> str | None:
+    def denial_guidance_for_output(self, text: str, cwd: Path | None = None) -> str | None:
         """Name the refused path from tool output and its lease eligibility.
 
         The shell sandbox reports only ``Operation not permitted``, which tells
         an agent nothing about whether to apply for a lease or stop trying. The
         policy already words both outcomes, so reuse those exact messages
-        rather than restating them.
+        rather than restating them. On Linux only a fenced project is named, from bwrap's ``Permission denied``.
         """
-        return self.denial_guidance_for_paths(denied_paths_in(text))
+        guidance = self.denial_guidance_for_paths(denied_paths_in(text))
+        if guidance or sys.platform != "linux" or cwd is None:
+            return guidance
+        return next(filter(None, map(self.fence.refusal, linux_denied_paths_in(text, cwd))), None)
 
     def denial_guidance_for_paths(self, paths: Iterable[Path]) -> str | None:
         """Name the first denied protected path from an already-parsed path list."""
         for path in paths:
+            if message := self.fence.refusal(path):
+                return message
             message = self.ordinary_denial(path, for_write=False) or self.denial(path, for_write=True)
             if message:
                 return f"{path} — {message}"
         return None
 
-    def hard_floor_sandbox_rules(self) -> str:
-        """Render permanent credential and browser boundaries, including under a lease."""
+    def hard_floor_sandbox_rules(self, *, include_state: bool = False) -> str:
+        """Render the shared floor and, for agent leases, the runtime state floor."""
         floor = hard_floor_rules(self.credential_roots, self.home, sandbox_literal)
-        return "\n".join([floor, *workspace_git_rules(workspace_git_paths(self.workspace))])
+        state = [f'(deny file-read* file-write* (subpath "{sandbox_literal(self.state_root)}"))'] if include_state else []
+        return "\n".join([floor, *state, *self.fence.local_only_rules(sandbox_literal), *workspace_git_history_rules(self.workspace)])
 
     def sandbox_rules(self) -> str:
         """Render protected Seatbelt rules from the protected path inventory."""
         ssh = self.ssh_root
         launch_agents = self.home / "Library" / "LaunchAgents"
         denied_roots = (self.state_root, *self.private_roots)
+        instance_logs = logs_dir(self.state_root, home=self.home, platform="darwin")
+        # Safehouse's base profile denies Library/Logs. Put the narrow read
+        # grant before our floors so state and credential denials still win.
         lines = [
-            f'(deny file-read* file-write* (subpath "{sandbox_literal(path)}"))'
-            for path in denied_roots
+            f'(allow file-read-metadata (literal "{sandbox_literal(self.logs_root.parent)}"))',
+            f'(allow file-read-metadata (literal "{sandbox_literal(self.logs_root)}"))',
+            f'(allow file-read* (subpath "{sandbox_literal(instance_logs)}"))',
+            f'(deny file-write* (subpath "{sandbox_literal(self.logs_root)}"))',
+            *(
+                f'(deny file-read* file-write* (subpath "{sandbox_literal(path)}"))'
+                for path in denied_roots
+            ),
         ]
         lines.append(self.hard_floor_sandbox_rules())
         if self.generated_profile is not None:
@@ -316,7 +338,7 @@ class ProtectedHostPathPolicy:
                 ),
             ]
         )
-        return "\n".join(lines)
+        return "\n".join([*lines, *self.fence.ordinary_rules(sandbox_literal)])
 
 
 def current_protected_host_path_policy(
@@ -325,8 +347,10 @@ def current_protected_host_path_policy(
     safehouse_paths: Iterable[Path] = (),
     write_roots: Iterable[Path] = (),
     granted_roots: Iterable[Path] = (),
+    thread_id: str | None = None,
+    fence: Fence | None = None,
 ) -> ProtectedHostPathPolicy:
-    """Build the live policy without caching mutable environment paths."""
+    """Build the live policy, with the caller's fenced project roots, without caching."""
     from infra.config import STATE_ROOT, WORKSPACE
 
     from tools.managed_runtime import application_cache_root
@@ -343,6 +367,7 @@ def current_protected_host_path_policy(
         write_roots=(application_cache_root(), *write_roots),
         workspace=WORKSPACE,
         granted_roots=tuple(granted_roots),
+        fence=fence if fence is not None else fence_for_thread(thread_id),
     )
 
 
@@ -350,51 +375,21 @@ def ordinary_host_path_denial(
     path: Path,
     *,
     for_write: bool,
+    fence: Fence | None = None,
 ) -> str | None:
     """Apply protected-execution denial before any lease permit is consumed."""
-    return current_protected_host_path_policy().ordinary_denial(
+    return current_protected_host_path_policy(fence=fence).ordinary_denial(
         path,
         for_write=for_write,
     )
 
 
-def path_review_classification(
-    *paths: Path,
-    for_write: bool,
-) -> tuple[bool, str | None]:
-    """Classify the lexical and resolved forms of one host action path.
-
-    Returns ``(needs_review, hard_floor_denial)``. A hard-floor denial wins and
-    is never lease-eligible; otherwise ``needs_review`` says whether any form
-    is refused in protected mode and so needs a reviewed lease.
-    """
-    forms = tuple(dict.fromkeys(paths))
-    policy = current_protected_host_path_policy()
-    for form in forms:
-        if message := policy.hard_floor_denial(form, for_write=for_write):
-            return True, message
-    return any(
-        ordinary_host_path_denial(form, for_write=for_write) for form in forms
-    ), None
-
-
-def denial_guidance_for_output(text: str) -> str | None:
+def denial_guidance_for_output(text: str, thread_id: str | None = None, cwd: Path | None = None) -> str | None:
     """Explain a sandbox refusal found in ``text`` against the live policy."""
-    return current_protected_host_path_policy().denial_guidance_for_output(text)
+    return current_protected_host_path_policy(thread_id=thread_id).denial_guidance_for_output(text, cwd)
 
 
-def denial_guidance_prefix(text: str) -> str:
+def denial_guidance_prefix(text: str, thread_id: str | None = None, cwd: Path | None = None) -> str:
     """Return that explanation as a block ready to prepend, or empty."""
-    guidance = denial_guidance_for_output(text)
+    guidance = denial_guidance_for_output(text, thread_id, cwd)
     return f"{guidance}\n" if guidance else ""
-
-
-def skip_credential_roots(root: Path, skip_directory: Callable[[Path], bool]) -> Callable[[Path], bool]:
-    """Extend ``skip_directory`` to refuse credential roots beneath ``root``; fails closed."""
-    base = canonical(root)
-    pruned = {
-        canonical(path).relative_to(base)
-        for path in current_protected_host_path_policy().credential_roots
-        if canonical(path).is_relative_to(base) and canonical(path) != base
-    }
-    return lambda relative: relative in pruned or skip_directory(relative)

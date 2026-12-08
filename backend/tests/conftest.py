@@ -192,12 +192,6 @@ def _seed_test_model_catalog(conn: sqlite3.Connection) -> None:
             ("test-codex", "cli", "codex", "available", "t", "t"),
         ],
     )
-    # A raw insert bypasses the configuration writer, so adopt each default
-    # account the way production does; nothing resolves an account at runtime.
-    from connections.vendor_accounts import ensure_default_account
-
-    for connection_id in ("test-cc", "test-codex"):
-        ensure_default_account(connection_id, db=conn)
 
 
 @pytest.fixture
@@ -207,6 +201,19 @@ def measurement_clock(monkeypatch):
     from datetime import datetime, timezone
 
     monkeypatch.setattr("core.measurement_scope._now", lambda: datetime(2026, 9, 29, 12, tzinfo=timezone.utc))
+
+
+@pytest.fixture
+def newer_build_available(monkeypatch):
+    """Answer the Update feed probe with one newer build; test mode otherwise reports no check."""
+    from infra import update_status
+
+    status = update_status.UpdateStatus(
+        branch=None, current_sha=None, remote_sha=None, commits_behind=None, available=True,
+        checked_at=0.0, error=None, current_version="1.0.0", target_version="1.0.1", changes=None,
+    )
+    monkeypatch.setattr(update_status, "update_status", lambda force=False: status)
+    return status
 
 
 @pytest.fixture()
@@ -234,6 +241,10 @@ def isolated_db(tmp_path, monkeypatch):
         # thread's write would fail instantly with "database is locked".
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA_SQL)
+        conn.commit()
+        # Startup's step after the schema (``init_db``): the per-node usage groups' triggers.
+        from core.node_usage_groups import ensure as ensure_node_usage_groups
+        ensure_node_usage_groups(conn)
         from events.observe_rules import sync_shipped_rules
         sync_shipped_rules(conn)
         _seed_model_profiles(conn)
@@ -247,6 +258,53 @@ def isolated_db(tmp_path, monkeypatch):
     yield db_path
 
     _reset_db_pool(db_mod)
+
+
+@pytest.fixture
+def admitted_writes(monkeypatch):
+    """For tests that drive a harness stdin transport on a bare session: account binding is not what they assert.
+
+    A session writes only on a bound signed-in account (there is no ambient login to fall back on), and
+    that admission is proved in test_account_operations_homes and test_account_policy_boundaries.
+    """
+    from subagents import codex_requests, vendor_write_admission
+
+    monkeypatch.setattr(codex_requests, "require_session_write", lambda *_args: None)
+    monkeypatch.setattr(vendor_write_admission, "require_session_write", lambda *_args: None)
+
+
+@pytest.fixture
+def signed_in_defaults(request, isolated_db):
+    """A signed-in, home-backed Default for each harness: there is no ambient login to fall back on.
+
+    A module whose launches name models outside the shared catalog lists them, per provider, in
+    ``DISCOVERED_MODELS``: an account runs only the models its own discovery lists.
+    """
+    from infra.database import get_db
+    from vendor_account_fixtures import seed_signed_in_defaults
+
+    db = get_db()
+    try:
+        seed_signed_in_defaults(db, getattr(request.module, 'DISCOVERED_MODELS', {}))
+        db.commit()
+    finally:
+        db.close()
+
+
+@pytest.fixture
+def held_wake_drives(monkeypatch):
+    """Collect the threads a terminal's wake would drive instead of starting their Turns.
+
+    A Turn that errors after taking in a person's message queues a wake for that thread; a test
+    whose subject is the terminal itself uses this so the wake's own Turn does not start.
+    """
+    driven: list[str] = []
+
+    async def hold(threads):
+        driven.extend(threads)
+
+    monkeypatch.setattr("plans.notifications.drive_threads", hold)
+    return driven
 
 
 class _NoClose:
@@ -271,6 +329,7 @@ class _NoClose:
 @pytest.fixture
 def main_db(tmp_path, monkeypatch, _cc_runtime_cleanup):
     from auth_fixtures import seed_test_accounts
+    from vendor_account_fixtures import seed_signed_in_defaults
     from infra.schema import SCHEMA_SQL
 
     db_path = tmp_path / "m.db"
@@ -280,6 +339,9 @@ def main_db(tmp_path, monkeypatch, _cc_runtime_cleanup):
     # opened during another thread's write never converts the file.
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA_SQL)
+    conn.commit()
+    from core.node_usage_groups import ensure as ensure_node_usage_groups
+    ensure_node_usage_groups(conn)
     _seed_model_profiles(conn)
     _seed_test_model_catalog(conn)
     seed_test_accounts(conn)
@@ -287,6 +349,8 @@ def main_db(tmp_path, monkeypatch, _cc_runtime_cleanup):
         "INSERT INTO threads (id, user_id, model, created_at, updated_at) "
         "VALUES ('main-1', 'steve', 'claude-code/opus', 't', 't')"
     )
+    conn.commit()
+    seed_signed_in_defaults(conn)  # no ambient login: each harness has a signed-in Default
     conn.commit()
     wrapper = _NoClose(conn)
 
@@ -424,6 +488,17 @@ def _exact_tail_carry_pin(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _focus_nudge_only_where_marked(request, monkeypatch):
+    """A Turn that ends with nothing sent for the person queues no Focus nudge unless marked.
+
+    The nudge starts a Turn of its own, which tests of other terminal mechanics
+    do not model. Modules marked ``focus_nudge`` cover it on the real seam.
+    """
+    if request.node.get_closest_marker("focus_nudge") is None:
+        monkeypatch.setattr("infra.reply_not_visible_wake._focus_on", lambda _db: False)
+
+
+@pytest.fixture(autouse=True)
 def _no_public_model_catalog(monkeypatch):
     """External discovery reads models.dev; no test reaches the internet for it."""
     monkeypatch.setenv("CORSIA_MODEL_CATALOG_URL", "")
@@ -455,11 +530,6 @@ def _no_real_harness_cli(request, monkeypatch):
 
     # Account sign-in, status and logout find no vendor binary, so they start nothing.
     monkeypatch.setattr("connections.account_controls._binary", _no_binary)
-
-    async def _no_default_identity(_provider):
-        return {}
-
-    monkeypatch.setattr("connections.account_identity.default_identity", _no_default_identity)
 
 
 def _on_path(name: str, search: str) -> str | None:
@@ -606,8 +676,9 @@ def _system_projection_readable(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _github_read_budget_starts_empty():
-    """The GitHub read budget is process-wide; each test starts with none learned."""
+    """The GitHub read budgets are process-wide; each test starts with none learned."""
     budget = sys.modules.get("events.connectors.github_read_budget")
     if budget is not None:
         budget.budget.clear()
+        budget.person_budget.clear()
     yield

@@ -1,33 +1,62 @@
 @import './commentAnchors.css';
+.presence-row { align-self: center; display: flex; align-items: center; gap: 8px; min-height: 28px; color: var(--text-tertiary); font-size: var(--text-caption); }
 :root { --doc-visual-viewport-height: 100dvh; --doc-visual-viewport-offset: 0px; }
-.doc { --doc-canvas-top: 0px; --doc-drawer-footer-height: 0px; position: relative; box-sizing: border-box; width: 100%; height: 100%; max-height: calc(var(--doc-visual-viewport-height, 100dvh) + var(--doc-visual-viewport-offset, 0px) - var(--doc-canvas-top, 0px) - 8px); min-height: 0; display: grid; grid-template-areas: 'header' 'editor'; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 8px; padding: 4px 0 8px; text-align: left; }
-/* A pending-feedback footer reports its own height. The list keeps its existing capped height; only the pinned footer is added below it. */
-.doc:has(.canvas-comment-drawer) { --doc-drawer-height: min(36%, 260px); grid-template-areas: 'header' 'editor' 'drawer'; grid-template-rows: auto minmax(0, 1fr) minmax(0, var(--doc-drawer-height)); }
-.doc:has(.canvas-comment-drawer .drawer-unsent) { --doc-drawer-height: calc(min(36%, 260px) + var(--doc-drawer-footer-height, 0px)); }
-/* The bottom band has its own track, so notices do not cover the editor, its activity control or a drawer. */
-.doc:has(.doc-bottom-band) { grid-template-areas: 'header' 'editor' 'bottom'; grid-template-rows: auto minmax(0, 1fr) auto; }
-.doc:has(.canvas-comment-drawer):has(.doc-bottom-band) { grid-template-areas: 'header' 'editor' 'bottom' 'drawer'; grid-template-rows: auto minmax(0, 1fr) auto minmax(0, var(--doc-drawer-height)); }
+.doc { --doc-canvas-top: 0px; position: relative; box-sizing: border-box; width: 100%; height: 100%; max-height: calc(var(--doc-visual-viewport-height, 100dvh) + var(--doc-visual-viewport-offset, 0px) - var(--doc-canvas-top, 0px) - var(--space-2)); min-height: 0; display: grid; grid-template-areas: 'header' 'editor'; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: var(--space-2); padding: var(--space-1) 0 var(--space-2); text-align: left; }
+.doc.activity-email:has(.review-bar.email-review) { row-gap: var(--space-3); }
+@media (max-width: 48rem) {
+  .doc.activity-email:has(.review-bar.email-review) { padding-top: var(--space-3); row-gap: var(--space-1); }
+}
+/* While nothing waits, the header row holds only the Details panel (drawn over the text, out of flow) and screen-reader status:
+   it has no height, so no gap is left above the text. Any in-flow content (the ask's card, a live notice, an error) brings it back. */
+.doc:not(:has(> .document-header > :not(.doc-panel, .metadata-status.sr-only, .rb-dock-slot))):not(:has(.canvas-comment-drawer:not(.margin), .canvas-history-drawer)) { row-gap: 0; }
+/* The list keeps its capped height below the editor. */
+.doc:has(.canvas-comment-drawer:not(.margin)), .doc:has(.canvas-history-drawer) { --doc-drawer-height: min(36%, 260px); grid-template-areas: 'header' 'editor' 'drawer'; grid-template-rows: auto minmax(0, 1fr) minmax(0, var(--doc-drawer-height)); }
+/* The comment margin column (`--margin-column`: 280px of cards plus gutter), at any desktop width, is drawn on the canvas inside the editor's
+   scroller: the editor keeps that room right of its text (and the grid gap the column used to leave), so the cards scroll with the page. The
+   room opens over the spring duration and closes the same way as the column leaves, so the text narrows and widens in one smooth step.
+   Only the document's own scroller: an open table cell's editor (`.cm-md-cell-editor`) has one too, and that room in a cell would
+   widen its column past the table's box. */
+.doc .cm-scroller:not(.cm-md-cell-editor .cm-scroller) { transition: padding-right var(--dur-spring) var(--ease-material); }
+.doc.margin-room .cm-scroller:not(.cm-md-cell-editor .cm-scroller) { padding-right: calc(var(--margin-column) + var(--space-2)); }
 @container doc-canvas (min-width: 900px) {
-  .doc:has(.canvas-comment-drawer) { grid-template-areas: 'header header' 'editor drawer'; grid-template-columns: minmax(0, 1fr) 320px; grid-template-rows: auto minmax(0, 1fr); }
-  .doc:has(.canvas-comment-drawer):has(.doc-bottom-band) { grid-template-areas: 'header header' 'editor drawer' 'bottom drawer'; grid-template-rows: auto minmax(0, 1fr) auto; }
+  .doc:has(.canvas-comment-drawer:not(.margin)) { grid-template-areas: 'header header' 'editor drawer'; grid-template-columns: minmax(0, 1fr) 320px; grid-template-rows: auto minmax(0, 1fr); }
+}
+/* Version history: History's side column starts where the text beside it keeps 45 characters a line (HISTORY_BESIDE_CANVAS in imageViewerPane.ts, 666), not at the comments drawer's 900. */
+@container doc-canvas (min-width: 666px) {
+  .doc:has(.canvas-history-drawer) .canvas-history-drawer { border-top: 0; border-left: 1px solid var(--border-subtle); padding-left: var(--space-3); }
+  .doc:has(.canvas-history-drawer) { grid-template-areas: 'header header' 'editor drawer'; grid-template-columns: minmax(0, 1fr) 320px; grid-template-rows: auto minmax(0, 1fr); }
 }
 /* CodeMirror owns scrolling; this grid cell clips without a second scroll container. */
 .doc-main { grid-area: editor; flex: 1; min-width: 0; min-height: 0; overflow: clip; overscroll-behavior: contain; }
+/* The bottom notices (the jump control and the below activity pill) float over the text, so the text runs to the pane's foot and
+   never moves or shrinks as one comes or goes; the editor's own bottom padding lets the last line scroll clear of them. Each stands in
+   one notice row (a touch target and a 4px gap) at the foot, the pill a row above the jump control while both show. While one shows
+   (`data-notice-jump`, `data-notice-below`, set on the canvas by the component that shows it) a line brought into view stops above
+   its rows plus air; the editor's scroll margin reads this scroll-padding back (`docScrollMargin`, cm/theme.ts). */
+.doc > .doc-bottom-band[data-doc-bottom-band] { grid-area: editor; align-self: end; position: relative; z-index: 2; padding-bottom: var(--space-1); pointer-events: none; }
+.doc[data-notice-jump] [data-doc-activity-pill][data-direction='below'] { translate: 0 calc(-1 * (var(--touch-target) + var(--space-1))); }
+.doc[data-notice-jump] .cm-scroller, .doc[data-notice-below] .cm-scroller { scroll-padding-bottom: calc(var(--touch-target) + var(--space-1) + var(--space-3)); }
+.doc[data-notice-jump][data-notice-below] .cm-scroller { scroll-padding-bottom: calc(2 * (var(--touch-target) + var(--space-1)) + var(--space-3)); }
 @media (max-width: 600px) {
-  /* A touch pointer at phone width keeps one 24px (the fine rail's) text inset on both sides instead of the 44px marker rail on the left only; the marker's hit box stays railWidth() and reaches into the text's edge. The editor, header and review bar read this; ArtifactLeaf's page gutter shares the condition. */
+  /* A touch pointer at phone width keeps the 24px text inset on the right as well as the left. The editor reads this; ArtifactLeaf's page gutter shares the condition. */
   @media (any-pointer: coarse) { .doc { --doc-phone-inset: 24px; } }
-  /* With a reply band on a narrow screen, leave the activity pill its own space. */
-  .doc:has(.doc-bottom-band):has(.activity-pill) .doc-main { box-sizing: border-box; padding-bottom: calc(var(--touch-target) + var(--space-1)); }
 }
 .ed-wrap { position: relative; height: 100%; min-height: 0; }
+/* An email draft scrolls as one column: the warnings, the draft and the earlier emails. The editor grows to its text instead of scrolling itself. */
+.doc-body { display: contents; }
+.doc-main.email-mode { display: flex; flex-direction: column; }
+.doc-body.email-scroll { display: block; flex: 1 1 auto; min-height: 0; overflow-x: clip; overflow-y: auto; overscroll-behavior: contain; }
+.doc-body.email-scroll .ed-wrap { height: auto; }
+.doc-body.email-scroll .cm-editor { height: auto; }
+.doc-body.email-scroll .cm-scroller { overflow: visible; }
+.doc-body.email-scroll .cm-content:not(.cm-md-cell-editor .cm-content) { padding-bottom: var(--space-3); }
+/* An email draft's notes: the loud ones are EmailNotes.svelte, the quiet ones cm/email-header.ts. */
 .ed-wrap .cm-scroller { overscroll-behavior: contain; }
 .readonly-note { padding: 6px 10px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--text-primary) 5%, transparent); color: var(--text-tertiary); font-size: var(--text-footnote); }
 .load-error { display: flex; flex-direction: column; gap: 8px; padding: 24px 4px; color: var(--text-secondary); }
 .load-error p { margin: 0; font-size: var(--text-subhead); color: var(--red); font-weight: var(--fw-medium); }
 .load-error code { font-size: var(--text-caption); color: var(--text-tertiary); word-break: break-all; }
 /* The selection pill is shared in commentAnchors.css. */
-.save-ghost { flex: none; display: inline-flex; align-items: center; min-height: 28px; box-sizing: border-box; font-size: var(--text-caption); font-weight: var(--fw-medium); color: var(--green); background: var(--green-bg); border: 1px solid var(--green-border); border-radius: var(--radius-pill); padding: 2px 10px; animation: fadein var(--dur-tight) ease-out; }
-.save-ghost.saving { color: var(--text-tertiary); background: color-mix(in srgb, var(--text-primary) 6%, transparent); border-color: var(--border-subtle); }
 .save-error { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 6; padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid color-mix(in srgb, var(--red) 35%, transparent); background: color-mix(in srgb, var(--red) 8%, var(--bg-elevated)); color: var(--red); font-size: var(--text-footnote); font-weight: var(--fw-medium); box-shadow: var(--shadow-chip); }
 @keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
 .loadbar { height: 3px; border-radius: var(--radius-2xs); background: var(--bg-tertiary); overflow: hidden; margin-bottom: 14px; }
@@ -35,3 +64,23 @@
 @keyframes load-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(350%); } }
 .md-skel { display: flex; flex-direction: column; gap: 10px; }
 .ms-line { height: 13px; border-radius: var(--radius-2xs); background: var(--bg-hover); animation: pulse 1.4s ease-in-out infinite; }
+/* A write action's row: every control is its own 44 px target, so the hit box is the box (no overlapping extension). */
+@media (max-width: 768px), (any-pointer: coarse) {
+  .canvas-history-drawer[data-doc-history-drawer] .vrow { min-height: var(--touch-target); }
+  .canvas-history-drawer[data-doc-history-drawer] .vhead .btn, .canvas-history-drawer[data-doc-history-drawer] .vhead .ico-btn, .canvas-history-drawer[data-doc-history-drawer] .vhead .drill-back { min-height: var(--touch-target); min-width: var(--touch-target); box-sizing: border-box; }
+  .canvas-history-drawer[data-doc-history-drawer] .vhead .btn::after, .canvas-history-drawer[data-doc-history-drawer] .vhead .ico-btn::after { display: none; }
+  .history-version[data-doc-history-version] .vhead-wide .btn { min-height: var(--touch-target); }
+}
+/* Version history: below the side-column width, an open version replaces the text area; the list stays a strip. */
+@container doc-canvas (width < 666px) {
+  .doc:has(.canvas-history-drawer.full) { grid-template-areas: 'header' 'drawer'; grid-template-rows: auto minmax(0, 1fr); }
+  .doc:has(.canvas-history-drawer.full) > .doc-main { display: none; }
+}
+/* Version history: from the side-column width, the open version takes the text column and the list stays beside it. */
+@container doc-canvas (min-width: 666px) {
+  .doc:has(.history-version) > .doc-main { display: none; }
+}
+
+.doc:has(.canvas-comment-drawer.margin) .cm-comment-focused { background-color: color-mix(in srgb, var(--amber) 48%, transparent); }
+/* A thread whose text was deleted has its card at the line in the margin; only without a margin does its sign stand for it (`image-pins.ts`). */
+.doc:has(.canvas-comment-drawer.margin) .cm-image-pin.removed { display: none; }

@@ -306,6 +306,72 @@ def test_installed_source_bytes_stay_out_of_published_metadata(parity):
             assert "ALPHA" not in json.dumps(published)
 
 
+def test_each_new_checkpoint_drops_the_last_receipts_bytes_through_the_index(parity):
+    """Receipt to receipt is the long-thread case; the drop reads only indexed rows."""
+    from core.installed_context import INSTALLED_SOURCES, _superseded_sources_drop_sql
+    from infra.learning_schema import INSTALLED_BOUNDARY_INDEX
+
+    model = HARNESS_MODELS["native"]
+    _dispatch("native", model)
+    _install_checkpoint("cp-1", model)
+    _dispatch("native", model)
+    _install_checkpoint("cp-2", model)
+    _dispatch("native", model)
+    db = _db()
+    try:
+        carrying = [
+            row["id"] for row in db.execute(
+                "SELECT id,metadata FROM messages WHERE thread_id=? ORDER BY id", (THREAD,),
+            )
+            if INSTALLED_SOURCES in json.loads(row["metadata"] or "{}")
+        ]
+        plan = [str(row[3]) for row in db.execute(
+            "EXPLAIN QUERY PLAN " + _superseded_sources_drop_sql(),
+            ("$.x", THREAD, "checkpoint-receipt:cp-2"),
+        )]
+    finally:
+        db.close()
+    assert carrying == ["checkpoint-receipt:cp-2"]
+    assert any(INSTALLED_BOUNDARY_INDEX in step for step in plan), plan
+
+
+def test_drop_writes_only_rows_that_carry_the_sources_key():
+    """A row that only mentions the key text is indexed but never rewritten."""
+    import sqlite3
+
+    from core.installed_context import INSTALLED_SOURCES, _superseded_sources_drop_sql
+    from infra.learning_schema import INSTALLED_BOUNDARY_INDEX, LEARNING_INDEX_SQL
+
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE messages (id TEXT PRIMARY KEY, thread_id TEXT, seq INTEGER, metadata TEXT)")
+    db.executescript(LEARNING_INDEX_SQL)
+    mention = json.dumps({"tool_output": f"grep: {INSTALLED_SOURCES} = ..."})
+    rows = [
+        ("old", 1, json.dumps({INSTALLED_SOURCES: ["bytes"], "map": 1})),
+        ("tool", 2, mention),
+        ("kept", 3, json.dumps({INSTALLED_SOURCES: ["bytes"], "map": 3})),
+        ("malformed", 4, '{"' + INSTALLED_SOURCES + '": ['),
+    ]
+    db.executemany("INSERT INTO messages VALUES (?,'t',?,?)", rows)
+    writes = []
+    db.execute(
+        "CREATE TEMP TRIGGER count_writes AFTER UPDATE ON messages "
+        "BEGIN SELECT record_write(NEW.id); END"
+    )
+    db.create_function("record_write", 1, writes.append)
+    args = (f'$."{INSTALLED_SOURCES}"', "t", "kept")
+    plan = [str(row[3]) for row in db.execute("EXPLAIN QUERY PLAN " + _superseded_sources_drop_sql(), args)]
+    db.execute(_superseded_sources_drop_sql(), args)
+    stored = dict(db.execute("SELECT id, metadata FROM messages").fetchall())
+
+    assert writes == ["old"]
+    assert stored["tool"] == mention
+    assert stored["malformed"] == rows[3][2]
+    assert INSTALLED_SOURCES not in json.loads(stored["old"])
+    assert INSTALLED_SOURCES in json.loads(stored["kept"])
+    assert any(INSTALLED_BOUNDARY_INDEX in step for step in plan), plan
+
+
 def _boundary_rows():
     db = _db()
     try:

@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 import * as Y from 'yjs';
 import DocViewerStatus from './DocViewerStatus.svelte';
+import { SETTLING_NOTICE_AFTER_MS } from './DocLiveStatus.svelte';
 import { LiveDocumentSession } from '$lib/stores/liveDocumentSession';
 
 let component: ReturnType<typeof mount> | null;
@@ -11,7 +12,7 @@ const copy = vi.fn().mockResolvedValue(undefined);
 afterEach(async () => {
 	if (component) await unmount(component);
 	host?.remove(); session?.destroy(); session?.doc.destroy();
-	vi.restoreAllMocks(); vi.unstubAllGlobals(); copy.mockClear();
+	vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); copy.mockClear();
 });
 function setup(send: (frame: Record<string, unknown>) => boolean = () => true) {
 	vi.stubGlobal('navigator', { clipboard: { writeText: copy } });
@@ -23,7 +24,7 @@ function render(overrides: Record<string, unknown> = {}) {
 	host = document.createElement('div'); document.body.appendChild(host);
 	component = mount(DocViewerStatus, { target: host, props: {
 		liveSession: session, ready: true, stale: false, readonly: false, commentCount: 0,
-		orphanedCount: 0, artifactId: null, targetInstanceId: 'tab', freshness: null, onOpenComments: () => {},
+		artifactId: null, targetInstanceId: 'tab', freshness: null, onOpenComments: () => {},
 		...overrides,
 	} }); flushSync();
 }
@@ -43,18 +44,48 @@ it('reports a successfully persisted disconnected copy and same-store reconnecti
 	expect(host.textContent).toContain('Disconnected · changes stay on this device');
 	session.reconnecting(); flushSync(); expect(host.textContent).toContain('Reconnecting…');
 });
-it('names live unplaced comments once on the document status pill', () => {
-	setup(); render({ orphanedCount: 2 });
-	const pill = host.querySelector('.comment-status')!;
-	expect(pill.getAttribute('aria-label')).toBe("0 open threads, 2 comments couldn't be placed");
-});
+const SETTLING = 'Still saving. If it doesn’t finish, open Details to reload the latest version.';
+// The wait before the notice; real timers elsewhere in this file, so each case turns fake timers on and the afterEach above restores them.
+function passTime(ms: number) { vi.advanceTimersByTime(ms); flushSync(); }
 
-it('shows the approved settling row and offers reading and copying without a second write', async () => {
-	setup(); session.pending = true;
-	const retry = vi.spyOn(session, 'retry'); const flush = vi.spyOn(session, 'flush');
-	render(); expect(host.textContent).toContain('This write is still settling. The file may already have changed; saving on the server is not confirmed.');
+it('says nothing at 1.9 s of an unsettled write, shows the notice at 2.1 s, and drops it once the write settles', () => {
+	vi.useFakeTimers(); setup(); session.pending = true; render();
+	passTime(SETTLING_NOTICE_AFTER_MS - 100); expect(host.textContent).not.toContain('Still saving. If it doesn’t finish'); expect(button('Details')).toBeUndefined();
+	passTime(200); expect(host.textContent).toContain(SETTLING); expect(button('Details')).toBeDefined();
+	session.handle({ type: 'doc_saved', artifact_id: 'artifact', store_id: 'store', pending: false }); flushSync();
+	expect(host.textContent).not.toContain('Still saving. If it doesn’t finish'); expect(button('Details')).toBeUndefined();
+});
+it('restarts the wait when a settled write is followed by another, so a run of saves never shows the notice', () => {
+	vi.useFakeTimers(); setup(); render();
+	for (let save = 0; save < 5; save += 1) {
+		session.handle({ type: 'doc_pending', artifact_id: 'artifact', store_id: 'store', pending: true }); flushSync(); passTime(1500);
+		expect(host.textContent).not.toContain('Still saving. If it doesn’t finish');
+		session.handle({ type: 'doc_pending', artifact_id: 'artifact', store_id: 'store', pending: false }); flushSync();
+		expect(host.textContent).not.toContain('Still saving. If it doesn’t finish');
+	}
+});
+it('keeps counting a stuck write through unrelated updates to the session', () => {
+	vi.useFakeTimers(); setup(); session.pending = true; render();
+	passTime(SETTLING_NOTICE_AFTER_MS - 500); expect(host.textContent).not.toContain('Still saving. If it doesn’t finish'); session.reconnecting(); flushSync();
+	passTime(600); expect(host.textContent).toContain(SETTLING);
+});
+it('opens Details for a held write without the settling guidance until the wait has passed', () => {
+	vi.useFakeTimers(); setup(); session.pending = true;
+	session.held = { corsia_text: 'kept CORSIA', file_text: 'outside file', candidate_text: 'candidate', choice_pending: false };
+	render(); passTime(SETTLING_NOTICE_AFTER_MS - 100);
+	expect(host.textContent).not.toContain('Still saving. If it doesn’t finish');
 	button('Details').click(); flushSync();
-	expect(document.body.textContent).toContain('Read the document before writing again.');
+	expect(document.body.textContent).toContain('outside file'); expect(document.body.textContent).not.toContain('Show the latest version before you save again.');
+	passTime(200);
+	expect(document.body.textContent).toContain('Show the latest version before you save again.');
+});
+it('shows the approved settling row and offers reading and copying without a second write', async () => {
+	vi.useFakeTimers(); setup(); session.pending = true;
+	const retry = vi.spyOn(session, 'retry'); const flush = vi.spyOn(session, 'flush');
+	render(); passTime(2100); expect(host.textContent).toContain('Still saving. If it doesn’t finish, open Details to reload the latest version.');
+	button('Details').click(); flushSync();
+	expect(document.body.textContent).toContain('Show the latest version before you save again.');
+	vi.useRealTimers();
 	button('Copy text').click(); await vi.waitFor(() => expect(copy).toHaveBeenCalledWith('live text'));
 	expect(retry).not.toHaveBeenCalled(); expect(flush).not.toHaveBeenCalled(); expect(button('Retry')).toBeUndefined();
 });
@@ -67,7 +98,7 @@ it('retries a server-store refusal explicitly and keeps the row after a refused 
 it('keeps both held texts and candidate copyable and asks before each choice', async () => {
 	setup(); session.held = { corsia_text: 'kept CORSIA', file_text: 'outside file', candidate_text: 'candidate', choice_pending: false };
 	const choose = vi.spyOn(session, 'choose').mockResolvedValue({ type: 'doc_saved' }); render();
-	expect(host.textContent).toContain('This file changed outside CORSIA while a write was being saved.');
+	expect(host.textContent).toContain('Couldn’t save because this document changed during the save. Open Details to choose which text to keep.');
 	button('Details').click(); flushSync();
 	for (const [label, text] of [['Copy CORSIA text', 'kept CORSIA'], ['Copy file text', 'outside file'], ['Copy interrupted text', 'candidate']]) {
 		button(label).click(); await vi.waitFor(() => expect(copy).toHaveBeenCalledWith(text));
@@ -105,10 +136,10 @@ function blockers(pending = false) {
 }
 
 it('keeps settling precedence and two neutral blockers with one disabled Retry and full text Copy', async () => {
-	setup(); blockers(true);
+	vi.useFakeTimers(); setup(); blockers(true);
 	const retry = vi.spyOn(session, 'retry'), flush = vi.spyOn(session, 'flush');
-	render();
-	expect(host.textContent).toContain('This write is still settling.');
+	render(); passTime(2100); vi.useRealTimers();
+	expect(host.textContent).toContain('Still saving. If it doesn’t finish');
 	expect(host.textContent).toContain("Live updates couldn't be shared for this document.");
 	expect(host.textContent).toContain("Live editing couldn't start for this document.");
 	expect(host.textContent).not.toContain('private fixture');

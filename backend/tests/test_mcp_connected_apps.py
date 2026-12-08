@@ -103,6 +103,77 @@ def test_key_store_entry_names_reach_the_persons_list_and_never_an_agents(connec
     assert person_ref == [{"kind": "env", "name": "A_TOKEN", "entry": entry, "set": False}]
 
 
+def test_connected_app_key_status_matches_credentials_when_value_is_lost(connected_apps_client, monkeypatch, tmp_path):
+    from infra import config, key_store, key_store_values
+
+    client, db, actor = connected_apps_client
+    monkeypatch.setattr(config, 'STATE_ROOT', tmp_path)
+    app = create_app(
+        'Maps', {'command': 'maps', 'key_refs': [{'kind': 'env', 'name': 'MAPS_KEY'}]},
+        {'mode': 'all', 'project_ids': [], 'outside_projects': False}, db=db,
+    )
+    (entry,) = key_entry_names(app['id'], get_app(app['id'], db=db)['config'])
+    key_store.set_value(entry, 'disposable-value', db=db)
+    actor.update({'id': 'user', 'token_kind': 'session'})
+
+    def states():
+        credential = key_store.entry_metadata(entry, db=db)['is_set']
+        app_ref = client.get('/api/mcp/servers').json()['servers'][0]['key_refs'][0]['set']
+        return credential, app_ref
+
+    assert states() == (True, True)
+    (key_store_values.keys_dir() / key_store_values.VALUES_FILE).unlink()
+    assert db.execute('SELECT value_ref FROM key_store_entries WHERE name=?', (entry,)).fetchone()[0]
+    assert states() == (False, False)
+
+
+def test_server_list_checks_all_key_presence_under_one_store_lock(connected_apps_client, monkeypatch, tmp_path):
+    from infra import config, key_store, key_store_values
+
+    client, db, actor = connected_apps_client
+    monkeypatch.setattr(config, 'STATE_ROOT', tmp_path)
+    for name in ('Maps', 'Calendar', 'Notes'):
+        app = create_app(
+            name, {**({'url': 'https://notes.example.test/mcp'} if name == 'Notes' else {'command': name.lower()}),
+                   'key_refs': [{'kind': 'env', 'name': 'KEY'}]},
+            {'mode': 'all', 'project_ids': [], 'outside_projects': False}, db=db,
+        )
+        (entry,) = key_entry_names(app['id'], get_app(app['id'], db=db)['config'])
+        if name != 'Notes':
+            key_store.set_value(entry, 'disposable-value', db=db)
+    actor.update({'id': 'user', 'token_kind': 'session'})
+    original_lock = key_store_values._lock
+
+    class CountingLock:
+        count = 0
+
+        def __enter__(self):
+            self.count += 1
+            original_lock.acquire()
+
+        def __exit__(self, *_args):
+            original_lock.release()
+
+    lock = CountingLock()
+    monkeypatch.setattr(key_store_values, '_lock', lock)
+    original_present = key_store_values.present
+    presence_lock_counts = []
+
+    def counted_present(*args, **kwargs):
+        before = lock.count
+        result = original_present(*args, **kwargs)
+        presence_lock_counts.append(lock.count - before)
+        return result
+
+    monkeypatch.setattr(key_store_values, 'present', counted_present)
+    response = client.get('/api/mcp/servers')
+    assert response.status_code == 200
+    assert {row['name']: row['key_refs'][0]['set'] for row in response.json()['servers']} == {
+        'Maps': True, 'Calendar': True, 'Notes': False,
+    }
+    assert presence_lock_counts == [1]
+
+
 def test_agent_state_guidance_uses_the_persons_connected_apps_words():
     from api.connected_apps import _agent_next_step
 
@@ -116,11 +187,11 @@ def test_agent_state_guidance_uses_the_persons_connected_apps_words():
         "connecting": "Wait for the connection attempt to finish.",
         "working": 'Load its tools with tools_load(server="GitHub").',
         "needs_token": (
-            "GitHub needs a key. Ask the person to open Settings › Keys, find the GitHub key card, and press Set. "
+            "GitHub needs a key. Ask the person to open Settings › Credentials, find the GitHub key card, and press Set. "
             "Please don't paste it here."
         ),
         "token_rejected": (
-            "GitHub didn't accept its key. Ask the person to open Settings › Keys, find the GitHub key card, "
+            "GitHub didn't accept its key. Ask the person to open Settings › Credentials, find the GitHub key card, "
             "and press Replace."
         ),
         "disconnected": "GitHub lost its connection. Open GitHub in Research's Connected apps and press Reconnect.",

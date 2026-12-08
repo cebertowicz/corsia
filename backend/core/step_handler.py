@@ -6,16 +6,17 @@ import logging
 import uuid
 from typing import Any, Awaitable, Callable
 
-from infra.database import get_db, write_transaction
+from infra.chat_comment_answers import VisibleAnswerStream, message_answer_fields
+from infra.database import write_transaction
+from infra.sidebar_preview import sidebar_update
 from infra.time import utc_now_iso
 from infra.db_async import run_in_db
 from infra.context_receipts import attach_delivered_context_to_latest_assistant as _attach_delivered_context_to_latest_assistant
 from infra.context_receipts import (
     ContextReceiptIdentity,
-    context_usage_receipt,
-    context_usage_summary, live_context_usage_payload,
+    context_usage_receipt, context_usage_summary, live_context_usage_payload,
 )
-from core.turn_error_surface import persist_llm_error
+from core.turn_error_surface import broadcast_llm_error, persist_llm_error
 from infra.queries import insert_message
 from llm.error_cause import error_fields
 from core.plan_turn_end import record_turn_end_logged
@@ -63,6 +64,7 @@ class StepHandler:
         self.tool_step_reasoning: str | None = None
         self.tool_step_reasoning_provenance: dict[str, Any] | None = None
         self.tool_step_browser_chip: dict = {}
+        self.answer_stream = VisibleAnswerStream()
         self.reasoning_parts: list[str] = []
         self.reasoning_provenance: dict[str, Any] | None = None
 
@@ -146,6 +148,7 @@ class StepHandler:
                                msg_id=step_id, db=db, created_at=step_now)
 
         await run_in_db(_persist)
+        self.answer_stream.reset()
 
         self.step_ids.append(step_id)
         pending_hints = self.tool_hints[:]
@@ -169,6 +172,7 @@ class StepHandler:
             "metadata": ws_meta,
             "created_at": step_now,
             "seq": await _step_seq(self.thread_id, step_id),
+            **await run_in_db(message_answer_fields, self.thread_id, step_id),
             "finalized_tool_ids": [],
         })
 
@@ -177,7 +181,7 @@ class StepHandler:
         await self._emit({
             "type": "text_delta",
             "thread_id": self.thread_id,
-            "content": payload["content"],
+            "content": self.answer_stream.feed(payload["content"]),
         })
 
     async def _handle_reasoning(self, payload: dict):
@@ -251,6 +255,7 @@ class StepHandler:
                                msg_id=tc_step_id, db=db, created_at=tc_step_now)
 
         await run_in_db(_persist)
+        self.answer_stream.reset()
         self.step_ids.append(tc_step_id)
         self.tool_step_id = tc_step_id
         self.tool_step_created_at = tc_step_now
@@ -297,6 +302,7 @@ class StepHandler:
             "metadata": metadata,
             "created_at": self.tool_step_created_at,
             "seq": await _step_seq(self.thread_id, self.tool_step_id),
+            **await run_in_db(message_answer_fields, self.thread_id, self.tool_step_id),
             "finalized_tool_ids": finalized_ids,
         })
 
@@ -353,20 +359,7 @@ class StepHandler:
         await self._emit(ws_payload)
 
         try:
-            def _query():
-                db = get_db()
-                row = db.execute(
-                    """SELECT s.title, s.updated_at,
-                       (SELECT substr(m.content, 1, 100) FROM messages m
-                        WHERE m.thread_id = s.id AND m.role IN ('user', 'assistant')
-                        ORDER BY m.created_at DESC LIMIT 1) as last_message
-                       FROM threads s WHERE s.id = ?""",
-                    (self.thread_id,)
-                ).fetchone()
-                db.close()
-                return dict(row) if row else None
-
-            row = await run_in_db(_query)
+            row = await run_in_db(sidebar_update, self.thread_id)
             if row:
                 await self._emit({
                     "type": "session_updated",
@@ -383,7 +376,7 @@ class StepHandler:
         # the turn boundary instead of dying. Never break turn completion on it.
         await record_turn_end_logged(
             self.thread_id, "plan-liveness arm after turn completion failed",
-            "parent drive after turn completion failed",
+            "parent drive after turn completion failed", turn_id=self.turn_id,
         )
 
     async def _handle_error(self, payload: dict):
@@ -395,13 +388,11 @@ class StepHandler:
             self.model_info.get("model"), self.turn_id, err_id, err_now, err_content,
             error_fields(payload),
         )
-
         await record_turn_end_logged(
             self.thread_id, "plan-liveness error wake failed; parent may wait",
             "parent drive after turn error failed; parent may wait",
             level="ERROR", outcome="error", error=err_content, turn_id=self.turn_id,
         )
-
         await self._emit({
             "type": "error",
             "thread_id": self.thread_id,
@@ -409,6 +400,8 @@ class StepHandler:
             **err_fields,
             **terminal_context,
         })
+        # The frame carries the saved row's reference, so the client draws only this row.
+        await broadcast_llm_error(self.thread_id, err_id, self.broadcast)
 
     async def _handle_turn_cancelled(self, payload: dict):
         effect_type = (

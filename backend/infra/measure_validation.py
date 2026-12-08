@@ -7,6 +7,7 @@ from typing import Any
 
 import yaml
 
+from core.agent_kpi_formula import unfit
 from infra.outcome_event_attributes import ATTRIBUTE_ALLOWLISTS
 
 _NAMESPACE = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
@@ -125,8 +126,8 @@ def _event_items(data: dict[str, Any], namespace: str, lines: Lines) -> list[Ite
         path = ("events", name)
         if not isinstance(name, str) or not name.startswith(namespace + "."):
             raise fail(lines, path, f"event {name} is outside namespace {namespace}; declare only {namespace}.* events.")
-        if not isinstance(spec, dict) or set(spec) - {"attributes", "dedupe", "corroborate", "keep_days", "use", "since"}:
-            raise fail(lines, path, f"event {name} has an unknown field; use attributes, dedupe, corroborate, keep_days, use or since.")
+        if not isinstance(spec, dict) or set(spec) - {"attributes", "dedupe", "corroborate", "keep_days", "use", "since", "default_delivery", "event_class"}:
+            raise fail(lines, path, f"event {name} has an unknown field; use attributes, dedupe, corroborate, keep_days, use, since, default_delivery or event_class.")
         _check_event(name, spec, lines)
         items.append(("event", name, spec))
     return items
@@ -154,6 +155,13 @@ def _check_event(name: str, spec: dict[str, Any], lines: Lines) -> None:
         raise fail(lines, path + ("keep_days",), f"event {name} {exc}; the default is {KEEP_DAYS_DEFAULT}.") from None
     if spec.get("use", "record") not in {"record", "route", "both"}:
         raise fail(lines, path + ("use",), f"event {name} use must be record, route or both.")
+    if spec.get("default_delivery", "owner") not in {"owner", "none"}:
+        raise fail(lines, path + ("default_delivery",), f"event {name} default_delivery must be owner or none.")
+    if spec.get("event_class", "informational") not in {"actionable", "informational"}:
+        raise fail(lines, path + ("event_class",), f"event {name} event_class must be actionable or informational.")
+    routing = next((field for field in ("default_delivery", "event_class") if field in spec), None)
+    if routing is not None and spec.get("use", "record") == "record":
+        raise fail(lines, path + (routing,), f"event {name} is use: record, which is never routed; {routing} needs use: route or both.")
     # A routed type's facts reach other agents' wakes, so no person's login; a record stays in the
     # owner's store. num may ride along: rules can't match on it (enforced at rule create).
     if spec.get("use") in ("route", "both"):
@@ -294,6 +302,8 @@ def _operand_events(spec: dict[str, Any]) -> list[str]:
 def _check_kpi(name: str, spec: dict[str, Any], context: _Context) -> None:
     """The ``can_decide`` sync test (§4.2): each check is a field check, with its §5 refusal."""
     path = ("kpis", name)
+    if problem := unfit(spec):
+        raise fail(context.lines, path, f"kpi {name} {problem}.")
     deciding, decides_as = spec.get("can_decide", False), spec.get("decides_as")
     if not isinstance(deciding, bool):
         raise fail(context.lines, path + ("can_decide",), f"kpi {name} can_decide must be true or false.")

@@ -33,7 +33,7 @@ RUNNING = "running"
 RAN = "ran"
 FAILED = "failed"
 SKIPPED = "skipped"
-# A start_worker rule's start: queued by evaluation (and while the worker limit is full),
+# A start_worker rule's start: queued by evaluation until the runner claims it,
 # then started, and settled once by its worker's result (returned, invalid or no_result);
 # or skipped, or refused before any worker was made.
 STARTED = "started"
@@ -62,6 +62,7 @@ class Rule:
     script_id: str | None = None  # run_script: the writer's script schedule it runs
     workflow_id: str | None = None  # start_worker: the workflow its worker runs
     request_identity_fact: str | None = None  # start_worker: the fact naming one request (R24)
+    worker_profile: str | None = None  # start_worker: the workflow profile its worker runs under
 
 
 @dataclass(frozen=True)
@@ -75,8 +76,8 @@ class RuleEvent:
     facts: Mapping[str, Any]
     artifact_ref: Mapping[str, str] | None
     ends_artifact: bool = False
-    # Read only when routing gave the event no thread: the projects tracking its repository.
-    repository_projects: frozenset[str] = frozenset()
+    # Read only when routing gave the event no thread: its connector's unrouted scope.
+    unrouted_scopes: frozenset[str] = frozenset()
     trace: tuple[str, ...] = ()  # the rules whose script runs led to this event, oldest first
     # The agent whose rule started the worker this event reports on, set by the server only:
     # with no owner to scope by, the event still reaches that agent's own rules.

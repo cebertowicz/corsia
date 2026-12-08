@@ -92,10 +92,33 @@ async def test_a_local_review_refuses_a_read_its_parent_lacks(child_db, native_s
 
 
 @pytest.mark.asyncio
+async def test_local_review_refuses_another_project_before_creating_child(child_db, native_spawn, reviewed_dir, monkeypatch):
+    from tools import project_fence
+
+    _seed_parent(child_db)
+    fence = project_fence.Fence((project_fence.FencedRoot(Path(reviewed_dir), "other"),), "parent")
+    monkeypatch.setattr(project_fence, "fence_for_thread", lambda thread: fence if thread == "parent" else project_fence.Fence((), thread))
+    refused = await native_spawn.spawn(
+        "parent", {"user_id": "steve"}, "review",
+        {"model": _LOCAL, "confinement": "untrusted", "read_paths": [reviewed_dir]},
+    )
+    assert refused.startswith(f"Error: read path {reviewed_dir} refused: ")
+    native_spawn.sent.assert_not_awaited()
+    assert child_db.execute("SELECT COUNT(*) FROM threads").fetchone()[0] == 1
+
+
+@pytest.mark.asyncio
 async def test_codex_review_records_confinement_before_first_input(child_db, native_spawn, reviewed_dir, monkeypatch):
     from subagents import codex_confinement
     monkeypatch.setattr(codex_confinement, "verify_version", AsyncMock())
     _seed_parent(child_db)
+    # A Codex review runs on a signed-in Codex Default that lists its model.
+    from connections.models import upsert_connection
+    from vendor_account_fixtures import signed_in_default
+
+    upsert_connection(type="cli", provider="codex", status="available",
+                      config={"binary": "/bin/synthetic"}, db=child_db)
+    signed_in_default("codex", db=child_db, models=("codex/gpt-5-codex",))
     receipt = await native_spawn.spawn(
         "parent", {"user_id": "steve"}, "review",
         {"model": "codex/gpt-5-codex", "confinement": "untrusted", "read_paths": [reviewed_dir]},
@@ -136,7 +159,7 @@ async def test_a_confined_worker_switched_to_another_harness_stays_confined(
     worker = receipt["thread_id"]
     child_db.execute("UPDATE threads SET model='claude-code/sonnet' WHERE id=?", (worker,))
     claude = launch_confinement(worker, None, child_db)
-    assert claude.confined and claude.add_dirs == (reviewed_dir,)
+    assert claude.confined and claude.read_dirs == (reviewed_dir,)
     assert claude.working_dir.endswith(f"{worker}/confined") and Path(claude.working_dir).is_dir()
 
     child_db.execute("UPDATE threads SET model='codex/gpt-5-codex' WHERE id=?", (worker,))

@@ -43,18 +43,26 @@ the jail, so Safehouse is the one sandbox. Chromium started by hand in an agent
 shell also needs `--no-sandbox`; Playwright already passes it. The backend-owned
 native tools run outside Safehouse and keep Chromium's own sandbox.
 
-Commands use the stock contract:
+On macOS, where the backend owns Chrome and attaches over CDP, a session command
+is:
 
 ```text
-AGENT_BROWSER_SOCKET_DIR=<private-dir> AGENT_BROWSER_STREAM_PORT=<reserved> <native> --session <opaque> --cdp <verified-websocket-endpoint> --json <command> ...
+AGENT_BROWSER_SOCKET_DIR=<private-dir> AGENT_BROWSER_DEFAULT_TIMEOUT=8000 AGENT_BROWSER_STREAM_PORT=<reserved> <native> --config <private-dir>/config.json --session <opaque> --cdp <verified-websocket-endpoint> [--headed] --init-script <stealth> --json <command> ...
 ```
+
+`AGENT_BROWSER_STREAM_PORT` is set only once the owned Chrome has a reserved
+stream port. On Linux, where launch stays native-owned, `--cdp` is replaced by
+`--executable-path <verified-chrome>` (also exported as
+`AGENT_BROWSER_EXECUTABLE_PATH`), the managed launch's Chrome arguments are passed with
+`--args`, and `CI` is removed from the client environment.
 
 Native snapshots, navigation, evaluation and screenshots are rendered back to
 readable tool strings. Failure messages and logged phase/cause labels exclude
 private session, thread, lease, environment and raw exception details. Numeric
 PIDs are not globally replaced in page content, where they may match ordinary
 prices or IDs. All inherited `AGENT_BROWSER_*` settings are removed before invoking any client,
-including `--version`; only the owned socket/stream settings are restored. An explicit
+including `--version`; CORSIA then sets its own socket directory and an 8-second daemon
+action timeout, and adds the reserved stream port only once its owned Chrome has one. An explicit
 private empty `--config` prevents home/project config discovery, including restore
 and automatic state export.
 
@@ -91,8 +99,11 @@ sign-in automatically; agents needing extraction without it can launch their
 own ephemeral agent-browser session in the protected shell. Headless launches drop the
 `AutomationControlled` blink feature, use a
 user agent derived from the installed Chrome without the `Headless` token, and
-run `browser_stealth_init.js` on every document. Launch flags apply only to a
-session's first command.
+run `browser_stealth_init.js` on every document. Every managed launch, headless
+or visible, uses Chrome's fake camera and microphone
+(`--use-fake-device-for-media-stream`), so no page reaches the real devices or
+makes the operating system ask the person for that permission. Launch flags apply
+only to a session's first command.
 
 Every managed navigation URL uses the pane's shared normalizer before native setup
 or daemon admission: HTTP, HTTPS and `about:blank` only. The pinned 0.31.2 navigation
@@ -173,9 +184,12 @@ manifest; it has no pinned Chrome version. There is no startup network freshness
 check: the private Chrome copy ages between agent-browser pin bumps. Periodic refresh
 remains follow-up work. Corrupt private app copies are replaced through staged,
 authenticated copies; setup failures do not publish a partially initialized owner.
-Linux's existing
-unsandboxed, unauthenticated native launch remains a separate platform gap; saved
-profiles are unavailable there.
+
+On Linux, Chromium uses its own sandbox, and CORSIA removes inherited switches
+that disable it. Where AppArmor restricts unprivileged user namespaces (Ubuntu
+23.10 and later), the installer adds the rule that sandbox needs; Debian needs
+none (see [Linux sandbox](linux-sandbox.md)). Linux uses the native
+browser launch without the macOS executable authentication described above.
 
 ## Observation and attempt outcomes
 
@@ -255,8 +269,11 @@ agent-browser process or the Chrome window it opened, then restart CORSIA, which
 clears the backend-lifetime block; one later `browser_close` also clears it when
 the producer can still acknowledge. A restart clears ownership but, like deleting
 sidecars, killing a parent PID or finding no environment markers, cannot certify
-descendant absence. Apart from the saved-profile orphan recovery below, no automatic
-foreign-process signal, directory sweep or `close --all` is a recovery path. FileNotFoundError and PermissionError at the asynchronous
+descendant absence. At startup CORSIA sweeps the other socket directories below
+`/tmp/corsia-ab-<uid>` whose owner lock is free (a dead backend's) and stops each
+verified daemon and headless Chrome recorded there, without touching profile files.
+Apart from that sweep and the saved-profile orphan recovery below, CORSIA sends no
+automatic foreign-process signal and has no `close --all`. FileNotFoundError and PermissionError at the asynchronous
 spawn boundary can follow actual execution; neither is no-effects proof.
 
 The producer acknowledgement is the stock local-CDP cleanup contract. It is not
@@ -292,3 +309,5 @@ not reconstructed from stale sidecars after restart. Moving this code or changin
 an instance key is not an operational cleanup operation. Rollback also requires
 preserving unresolved ownership evidence and using the supported lifecycle
 procedure, never broad process killing.
+
+Checked against the code at `033856bd7`.

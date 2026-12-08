@@ -19,13 +19,16 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from core.cost_identity import IDENTITY_GROUP, IdentityResolver, identity_columns, identity_join
-from api.measurement_model_cost import clear_chain, materialize_chain, query_model_costs, query_recording_gaps
+from core.cost_identity import IdentityResolver
+from api.measurement_model_cost import (MODEL_GROUPS_SQL, clear_chain, materialize_chain, query_model_costs,
+                                        query_recording_gaps)
 from api.measurement_queries import outcome_ctes
 from api.measurement_scope import query_params, scope_cte
 from core.correction_attribution import attributed_facts, workflow_run_of
 from core.measurement_scope import Grain
 from infra.measure_registry import workflow_for_file
+from infra.packed_rows import fetch_all
+from plans.public import run_end_records
 from core.workflow_verdict_rules import Definition, FrozenPlan, Snapshot, WorkflowHistory
 from core.workflow_verdict_types import split_subject, subject_of
 from core.workflow_verdicts import MIXED, OUTCOME_STATES, TERMINAL_STATES, CorrectionFact, KpiRow, Run, parse_ts
@@ -68,20 +71,14 @@ def model_key(identity_key: str) -> str:
     return identity_key.rpartition("/")[2] or identity_key
 
 
-def _model_groups(db: sqlite3.Connection, run_ids: Sequence[str]) -> dict[str, str]:
-    """Each run's model: the identity behind at least 80% of its own node's fresh tokens, else mixed."""
-    rows = db.execute(f"""
-        SELECT node_id,{IDENTITY_GROUP},SUM(fresh) AS fresh FROM (
-          SELECT u.plan_node_id AS node_id,{identity_columns("u")},
-            COALESCE(u.prompt_tokens,0)+COALESCE(u.completion_tokens,0)+COALESCE(u.cache_creation_tokens,0) AS fresh
-          FROM llm_usage u {identity_join("u")}
-          WHERE u.plan_node_id IN (SELECT value FROM json_each(:ids))
-        ) GROUP BY node_id,{IDENTITY_GROUP}
-    """, {"ids": json_ids(run_ids)}).fetchall()
+def _model_groups(db: sqlite3.Connection, trees: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str, str]:
+    """Each run's model from its plan owner's fresh tokens on the run's tasks."""
+    run_of = {node["id"]: run_id for run_id, nodes in trees.items() for node in nodes}
+    rows = fetch_all(db, MODEL_GROUPS_SQL, {"ids": json_ids(run_of)})
     resolve = IdentityResolver(db)
     totals: defaultdict[str, defaultdict[str, float]] = defaultdict(lambda: defaultdict(float))
     for row in rows:
-        totals[row["node_id"]][model_key(resolve(dict(row)).key)] += float(row["fresh"] or 0)
+        totals[run_of[row["node_id"]]][model_key(resolve(dict(row)).key)] += float(row["fresh"] or 0)
     groups = {}
     for node_id, by_model in totals.items():
         model, tokens = max(by_model.items(), key=lambda item: item[1])
@@ -129,7 +126,7 @@ def _nodes(db: sqlite3.Connection, plan_ids: Iterable[str] | None = None,
         params = {} if plan_ids is None else {"plans": json_ids(plan_ids)}
         if plan_ids is not None:
             query += " WHERE plan_id IN (SELECT value FROM json_each(:plans))"
-    return [dict(row) for row in db.execute(query, params).fetchall()]
+    return [dict(row) for row in fetch_all(db, query, params)]
 
 
 def run_roots(nodes: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
@@ -253,7 +250,7 @@ def read_snapshot(db: sqlite3.Connection, *, now: datetime | None = None,
     if selected is not None:
         roots = [root for root in roots if root["workflow_ref"] in selected]
     facts: dict[str, list[CorrectionFact]] = defaultdict(list)
-    root_ids = [node["id"] for node in roots]
+    root_ids = frozenset(node["id"] for node in roots)  # a set: workflow_run_of tests membership once per fact
     attributed = attributed_facts(db) if selected is None else attributed_facts(db, node_ids=parents)
     for fact in attributed:
         run_id = workflow_run_of(fact.node_id, parents, root_ids)
@@ -262,8 +259,10 @@ def read_snapshot(db: sqlite3.Connection, *, now: datetime | None = None,
         ))
     judged = [node for node in roots if judged_version(node["workflow_version"])]
     judged_ids = {node["id"] for node in judged}
-    models = _model_groups(db, [node["id"] for node in judged])
-    times = terminal_times(db, [node["id"] for node in judged])
+    trees = _subtrees(nodes, root_ids)
+    models = _model_groups(db, {node["id"]: trees[node["id"]] for node in judged})
+    times = terminal_times(db, [node["id"] for node in judged if node["kind"] != "phase"])
+    ends = run_end_records(db, (node["id"] for node in judged if node["kind"] == "phase"))
     by_workflow: dict[str, list[Run]] = defaultdict(list)
     excluded: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for node in roots:
@@ -272,8 +271,14 @@ def read_snapshot(db: sqlite3.Connection, *, now: datetime | None = None,
             excluded[node["workflow_ref"]][reason] += 1
             continue
         group = (models.get(node["id"], MIXED), node["difficulty"] or "unrated", size_band(node["size"]))
+        if node["kind"] == "phase":
+            end = ends.get(node["id"])
+            terminal = end["_recorded_at"] if end else None
+            state = {"completed": "accepted", "failed": "failed"}[end["outcome"]] if end else "pending"
+        else:
+            terminal, state = node_terminal_at(node, times), node["state"]
         by_workflow[node["workflow_ref"]].append(Run(
-            node["id"], node["workflow_version"], group, node["created_at"], node_terminal_at(node, times), node["state"],
+            node["id"], node["workflow_version"], group, node["created_at"], terminal, state,
             tuple(sorted(facts.get(node["id"], ()), key=lambda f: (parse_ts(f.source_at), f.source_id)))))
     histories = []
     for ref in sorted(set(by_workflow) | set(excluded)):
@@ -313,24 +318,26 @@ def history_grain(first: date, now: datetime) -> Grain:
                  end=text[-2], current_end=text[-1], precision=13)
 
 
-def _subtrees(nodes: Sequence[Mapping[str, Any]], run_ids: Iterable[str]) -> dict[str, list[Mapping[str, Any]]]:
-    """Each run's tasks in its own plan: itself and every descendant, stopping at another run."""
+def _subtrees(nodes: Sequence[Mapping[str, Any]], run_ids: Iterable[str],
+              stops: Iterable[str] = ()) -> dict[str, list[Mapping[str, Any]]]:
+    """Each run's tasks in its own plan: itself and every descendant, stopping at any run in ``run_ids`` or ``stops``."""
     children: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for node in nodes:
         if node["parent_id"]:
             children[node["parent_id"]].append(node)
     by_id, wanted, trees = {node["id"]: node for node in nodes}, set(run_ids), {}
+    stop = wanted | set(stops)
     for run_id in wanted:
         stack, tree = [by_id[run_id]], []
         while stack:
             node = stack.pop()
             tree.append(node)
-            stack += [child for child in children[node["id"]] if child["id"] not in wanted]
+            stack += [child for child in children[node["id"]] if child["id"] not in stop]
         trees[run_id] = [node for node in tree if node["kind"] == "task" and (node["assignee"] or "") != "user"]
     return trees
 
 
-def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot) -> Snapshot:
+def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterable[Run] = ()) -> Snapshot:
     """Each settled run's cost: the API-equivalent price of the chains held by the tasks in its subtree.
 
     Measurement's own walk (``measurement_chain``) prices each accepted task, its non-accepted descendants and
@@ -341,19 +348,24 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot) -> Snapshot:
     Unknown (None), never 0, when the run has no tasks, when any call in a chain counted for it can't be priced or
     failed to reach the ledger, when its plan's owner is unknown, or when a task in the subtree is held by no
     chain of the subtree (still open, a revision still open, or counted in another run's chain).
+
+    ``among`` names the larger set of runs this snapshot is one part of, for a reader that prices a part at a
+    time: each subtree stops at those runs too, and the price chain's weeks start at the first of them, so a
+    run's cost is the one pricing the whole set gives it.
     """
     runs = [run for history in snapshot.workflows for run in history.runs if run.terminal_at]
     if not runs:
         return snapshot
+    others = [run for run in among if run.terminal_at]
     plan_of = {row["id"]: row["plan_id"] for row in db.execute(
         "SELECT id, plan_id FROM plan_nodes WHERE id IN (SELECT value FROM json_each(:ids))",
         {"ids": json_ids(run.run_id for run in runs)}).fetchall()}
-    trees = _subtrees(_nodes(db, set(plan_of.values())), [run.run_id for run in runs])
+    trees = _subtrees(_nodes(db, set(plan_of.values())), [run.run_id for run in runs], [run.run_id for run in others])
     owner_of = {row["id"]: row["user_id"] for row in db.execute("""
         SELECT p.id, t.user_id FROM plans p JOIN threads t ON t.id=p.owner_id
         WHERE p.owner_kind='thread' AND p.id IN (SELECT value FROM json_each(:plans))
     """, {"plans": json_ids(plan_of.values())}).fetchall()}
-    first = min(parse_ts(run.started_at) for run in runs).date()
+    first = min(parse_ts(run.started_at) for run in [*runs, *others]).date()
     grain = history_grain(first, parse_ts(snapshot.now))
     unknown: set[str] = set()
     dollars: defaultdict[str, float] = defaultdict(float)

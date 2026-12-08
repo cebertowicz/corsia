@@ -24,9 +24,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from bisect import bisect_left
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
+from core.correction_learning import TRIAGE_EVENT
 from core.corrections_recording import (
     ACTIVE_VERSION_SETTING,
     COMMENT_SUBJECT_PREFIX,
@@ -69,26 +71,26 @@ _SOURCES_SQL = f"""
     ), sources AS (
       SELECT '{SOURCE_KIND_MESSAGE}' AS source_kind,
         substr(f.subject_key,length('{MESSAGE_SUBJECT_PREFIX}') + 1) AS source_id,
-        m.created_at AS source_at,m.thread_id,m.active_turn_id,f.attributes,m.thread_id AS target_thread
+        m.created_at AS source_at,m.thread_id,m.active_turn_id,f.attributes,m.thread_id AS target_thread,f.subject_key
       FROM facts f LEFT JOIN messages m
         ON m.id=substr(f.subject_key,length('{MESSAGE_SUBJECT_PREFIX}') + 1)
       WHERE f.subject_key LIKE '{MESSAGE_SUBJECT_PREFIX}%'
       UNION ALL
       SELECT '{SOURCE_KIND_DOC_COMMENT}',substr(f.subject_key,length('{COMMENT_SUBJECT_PREFIX}') + 1),
-        c.created_at,f.agent_thread_id,NULL,f.attributes,f.agent_thread_id
+        c.created_at,f.agent_thread_id,NULL,f.attributes,f.agent_thread_id,f.subject_key
       FROM facts f LEFT JOIN doc_comments c
         ON c.id=substr(f.subject_key,length('{COMMENT_SUBJECT_PREFIX}') + 1)
       WHERE f.subject_key LIKE '{COMMENT_SUBJECT_PREFIX}%'
       UNION ALL
       SELECT '{SOURCE_KIND_CHAT_COMMENT}',substr(f.subject_key,length('{CHAT_COMMENT_SUBJECT_PREFIX}') + 1),
-        c.created_at,m.thread_id,m.active_turn_id,f.attributes,m.thread_id
+        c.created_at,m.thread_id,m.active_turn_id,f.attributes,m.thread_id,f.subject_key
       FROM facts f LEFT JOIN chat_comments c
         ON c.cid={_chat_cid} AND c.user_message_id={_chat_message}
       LEFT JOIN messages m ON m.id=c.user_message_id AND m.thread_id=c.thread_id
       WHERE f.subject_key LIKE '{CHAT_COMMENT_SUBJECT_PREFIX}%'
       UNION ALL
       SELECT '{SOURCE_KIND_DECISION_ANSWER}',substr(f.subject_key,length('{DECISION_SUBJECT_PREFIX}') + 1),
-        {decision_answer_arrived_at_sql('d')},f.agent_thread_id,NULL,f.attributes,f.agent_thread_id
+        {decision_answer_arrived_at_sql('d')},f.agent_thread_id,NULL,f.attributes,f.agent_thread_id,f.subject_key
       FROM facts f LEFT JOIN artifact_identities d ON f.subject_key={decision_answer_subject_key_sql('d')}
         AND d.integration='local' AND d.type='plan-decision'
       WHERE f.subject_key LIKE '{DECISION_SUBJECT_PREFIX}%'
@@ -96,13 +98,51 @@ _SOURCES_SQL = f"""
 """
 
 _ATTRIBUTED_SQL = _SOURCES_SQL + f"""
-    SELECT s.source_kind,s.source_id,s.source_at,s.attributes,
-      (SELECT t.plan_node_id FROM active_turns t
-        WHERE t.thread_id=s.thread_id AND t.id IS NOT s.active_turn_id
-          AND {_ts('t.started_at')} < {_ts('s.source_at')}
-        ORDER BY {_ts('t.started_at')} DESC,t.turn_order DESC LIMIT 1) AS node_id
+    SELECT s.source_kind,s.source_id,s.source_at,s.attributes,s.thread_id,s.active_turn_id,
+      {_ts('s.source_at')} AS arrived
     FROM sources s
 """
+"""Each source and what finds its turn; the turn itself is found by :class:`_ThreadTurns`.
+
+The turn search stays out of SQL: a per-source subquery scans and sorts the thread's turns once per source.
+"""
+
+_TURN_BATCH = 500
+"""Threads per turn read, under SQLite's bound-variable limit."""
+
+
+class _ThreadTurns:
+    """Every turn of the given threads, each thread's in (start, turn order), read once."""
+
+    def __init__(self, db: sqlite3.Connection, thread_ids: Iterable[str]) -> None:
+        by_thread: dict[str, list[tuple[str, int, str, str | None]]] = {}
+        ids = sorted(set(thread_ids))
+        cursor = db.cursor()
+        cursor.row_factory = None  # plain tuples: this reads every turn of the threads involved
+        for at in range(0, len(ids), _TURN_BATCH):
+            batch = ids[at:at + _TURN_BATCH]
+            for thread_id, started, order, turn_id, node_id in cursor.execute(
+                f"SELECT thread_id,{_ts('started_at')},turn_order,id,plan_node_id FROM active_turns "
+                f"WHERE thread_id IN ({','.join('?' * len(batch))})", batch,
+            ):
+                by_thread.setdefault(thread_id, []).append((started, order, turn_id, node_id))
+        for turns in by_thread.values():
+            turns.sort(key=lambda turn: (turn[0], turn[1]))
+        self._turns = by_thread
+        self._starts = {thread: [turn[0] for turn in turns] for thread, turns in by_thread.items()}
+
+    def node_before(self, thread_id: str | None, arrived: str | None, own_turn: str | None) -> str | None:
+        """The task of the latest turn in the thread that started before ``arrived``, never ``own_turn``.
+
+        Latest is by start, then turn order, both unique together, so exactly one turn answers.
+        """
+        if thread_id is None or arrived is None or thread_id not in self._turns:
+            return None
+        turns = self._turns[thread_id]
+        for index in range(bisect_left(self._starts[thread_id], arrived) - 1, -1, -1):
+            if turns[index][2] != own_turn:  # a turn id is unique, so this skips at most one
+                return turns[index][3]
+        return None
 
 
 _ACTIVE_VERSION_ONLY = f"""{version_key_sql('s.attributes')}=(
@@ -112,9 +152,19 @@ _ACTIVE_VERSION_ONLY = f"""{version_key_sql('s.attributes')}=(
 FIRST_ARRIVAL_SQL = _SOURCES_SQL + f"SELECT MIN(source_at) FROM sources s WHERE {_ACTIVE_VERSION_ONLY}"
 """The earliest arrival of a source the active version classified: where corrections began to be measured."""
 
-_TIMED_SQL = _SOURCES_SQL + f"""
-    SELECT s.source_kind,s.source_id,s.source_at,s.attributes,s.target_thread FROM sources s
-    WHERE {_ts('s.source_at')} >= :start AND {_ts('s.source_at')} < :end AND {_ACTIVE_VERSION_ONLY}
+_COVERAGE_SQL = _SOURCES_SQL + f""", windowed AS (
+      SELECT * FROM sources s
+      WHERE {_ts('s.source_at')} >= :start AND {_ts('s.source_at')} < :end AND {_ACTIVE_VERSION_ONLY}
+    ), last_turns AS (
+      SELECT t.thread_id,MAX({_ts('t.started_at')}) AS started FROM active_turns t
+      WHERE t.thread_id IN (SELECT target_thread FROM windowed) GROUP BY t.thread_id
+    )
+    SELECT s.source_kind,s.source_id,s.source_at,s.attributes,s.target_thread,
+      EXISTS(SELECT 1 FROM outcome_events t
+        WHERE t.event_name='{TRIAGE_EVENT}' AND t.subject_key=s.subject_key) AS triaged,
+      (s.source_kind='{SOURCE_KIND_MESSAGE}' AND s.active_turn_id IS NOT NULL)
+        OR COALESCE(l.started > {_ts('s.source_at')}, 0) AS later_turn
+    FROM windowed s LEFT JOIN last_turns l ON l.thread_id=s.target_thread
 """
 
 
@@ -142,24 +192,43 @@ def _latest_classifications(rows: Iterable[sqlite3.Row]) -> list[sqlite3.Row]:
     return [row for _, row in latest.values()]
 
 
-def _measured_attributed_facts(db: sqlite3.Connection) -> list[AttributedFact]:
-    """Latest facts of Measurement's activated classifier, retaining task attribution."""
-    rows = db.execute(_ATTRIBUTED_SQL + f" WHERE {_ACTIVE_VERSION_ONLY}").fetchall()
+_SELECTED_NODES = "SELECT value FROM json_each(?)"
+"""Selected node ids bound as one JSON array, so any number of them fits one bound variable."""
+
+_SELECTED_THREADS_SQL = (f"SELECT DISTINCT thread_id FROM active_turns "
+                         f"WHERE plan_node_id IN ({_SELECTED_NODES})")
+"""Threads with a turn bound to a selected node: only their facts can be attributed to one."""
+
+
+def _measured_attributed_facts(db: sqlite3.Connection, selected: str | None = None) -> list[AttributedFact]:
+    """Latest facts of Measurement's activated classifier, retaining task attribution.
+
+    With ``selected`` (a JSON array of node ids), facts in threads that never ran a selected node are
+    dropped before their turns are read: ``node_before`` only returns a node one of the thread's own turns
+    was bound to. The latest classification is chosen first, so the result equals filtering the full read.
+    """
+    rows = _latest_classifications(db.execute(_ATTRIBUTED_SQL + f" WHERE {_ACTIVE_VERSION_ONLY}").fetchall())
+    if selected is not None:
+        threads = {thread for (thread,) in db.execute(_SELECTED_THREADS_SQL, (selected,))}
+        rows = [row for row in rows if row['thread_id'] in threads]
+    turns = _ThreadTurns(db, (row['thread_id'] for row in rows if row['thread_id'] is not None))
     facts = []
-    for row in _latest_classifications(rows):
+    for row in rows:
         attributes = json.loads(row['attributes'])
         facts.append(AttributedFact(
             str(row['source_kind']), str(row['source_id']), row['source_at'],
             str(attributes.get('asset_version')), attributes.get('label') == LABEL_CORRECTION,
-            row['node_id']))
+            turns.node_before(row['thread_id'], row['arrived'], row['active_turn_id'])))
     return facts
 
 
-def _plan_attributed_facts(db: sqlite3.Connection) -> list[AttributedFact]:
+def _plan_attributed_facts(db: sqlite3.Connection, selected: str | None = None) -> list[AttributedFact]:
     """Plan-sourced correction facts, attributed to the work they corrected.
 
-    Missing source events and missing corrected nodes stay unattributed.
+    Missing source events and missing corrected nodes stay unattributed. With ``selected`` (a JSON array
+    of node ids), only facts on those nodes are read.
     """
+    only_selected = "" if selected is None else f" AND n.id IN ({_SELECTED_NODES})"
     rows = db.execute(f"""
         SELECT f.subject_key,e.created_at AS source_at,f.attributes,n.id AS source_node
         FROM outcome_events f
@@ -176,8 +245,8 @@ def _plan_attributed_facts(db: sqlite3.Connection) -> list[AttributedFact]:
             THEN json_extract(e.payload_json,'$.source_node_id') END
         WHERE f.event_name=? AND f.retracted_at IS NULL
           AND (f.subject_key LIKE '{SENT_BACK_SUBJECT_PREFIX}%'
-            OR f.subject_key LIKE '{SELF_CAUGHT_SUBJECT_PREFIX}%')
-    """, (CORRECTION_EVENT,)).fetchall()
+            OR f.subject_key LIKE '{SELF_CAUGHT_SUBJECT_PREFIX}%'){only_selected}
+    """, (CORRECTION_EVENT,) if selected is None else (CORRECTION_EVENT, selected)).fetchall()
     facts = []
     for row in rows:
         attributes = json.loads(row['attributes'])
@@ -194,12 +263,23 @@ def attributed_facts(db: sqlite3.Connection, *, node_ids: Iterable[str] | None =
     selected = None if node_ids is None else frozenset(node_ids)
     if selected is not None and not selected:
         return []
-    facts = _measured_attributed_facts(db) + _plan_attributed_facts(db)
+    bound = None if selected is None else json.dumps(sorted(selected))
+    facts = _measured_attributed_facts(db, bound) + _plan_attributed_facts(db, bound)
     return facts if selected is None else [fact for fact in facts if fact.node_id in selected]
 
 
-def person_corrections(db: sqlite3.Connection, start: str, end: str) -> list[tuple[str, str | None]]:
-    """The person's corrections arriving in [start, end) as (arrival time, target thread), one per source.
+@dataclass(frozen=True)
+class CorrectionCoverage:
+    """One correction's arrival, target thread, whether it was triaged, and whether a turn has had it since."""
+
+    arrived: str
+    thread: str | None
+    triaged: bool
+    later_turn: bool
+
+
+def person_correction_coverage(db: sqlite3.Connection, start: str, end: str) -> list[CorrectionCoverage]:
+    """The person's corrections arriving in [start, end), one per source, each with its triage and idle state.
 
     ``start`` and ``end`` are stored UTC instants (``YYYY-MM-DD HH``), so rows outside the window are
     dropped by the read and never decoded.
@@ -209,11 +289,18 @@ def person_corrections(db: sqlite3.Connection, start: str, end: str) -> list[tup
     (``active_corrections_version``): a version still backfilling, or never activated, is not
     served. A source that version classified more than once counts once, by its latest fact.
     A source whose arrival cannot be resolved has no time and is left out.
+
+    ``triaged`` is a ``learning_loop.correction_triage`` fact on the same subject, any tier.
+    ``later_turn`` is a turn that has had the correction: one that took the message in (a steer into a
+    running turn included), or any turn started in the target thread after it arrived. An archived
+    thread that never ran again, or a deleted one (its turn rows go with it), has none and reads as idle.
+    The last turn start is read once per target thread, not once per correction.
     """
-    rows = db.execute(_TIMED_SQL, {"start": start, "end": end}).fetchall()
+    rows = db.execute(_COVERAGE_SQL, {"start": start, "end": end}).fetchall()
     timed = (row for row in rows if row["source_at"] is not None)
     return [
-        (str(row["source_at"]), None if row["target_thread"] is None else str(row["target_thread"]))
+        CorrectionCoverage(str(row["source_at"]), None if row["target_thread"] is None else str(row["target_thread"]),
+                           bool(row["triaged"]), bool(row["later_turn"]))
         for row in _latest_classifications(timed)
         if json.loads(row["attributes"]).get("label") == LABEL_CORRECTION
     ]

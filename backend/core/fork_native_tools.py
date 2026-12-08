@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any, NamedTuple
+
+from loguru import logger
 
 from core.fork_types import ProviderForkRequest
 from core.fork_runtime import ForkKind
+from infra import state
+from infra.send_target import omlx_seat_and_model
+from infra.tool_result_errors import is_error_result
 from tools.recorded_call import (
     CompletedToolCall,
     CompletedToolFailure,
@@ -32,6 +38,26 @@ async def await_or_cancel(awaitable, cancel_event: asyncio.Event):
             if not task.done():
                 task.cancel()
         await asyncio.gather(operation, stopped, return_exceptions=True)
+
+
+async def yield_to_turn_call(request: ProviderForkRequest, cancel_event: asyncio.Event) -> None:
+    """On a local oMLX seat, start no fork call while this thread's Turn call runs.
+
+    oMLX's prefill memory guard charges both sequences, so a fork call beside the
+    Turn's call can get the Turn refused on a small Mac. The Turn's own task is
+    only watched, never cancelled.
+    """
+    if omlx_seat_and_model(request.target) is None:
+        return
+    while (turn_call := state._active_llm_tasks.get(request.thread_id)) is not None and not turn_call.done():
+        stopped = asyncio.create_task(cancel_event.wait())
+        try:
+            await asyncio.wait({turn_call, stopped}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stopped.cancel()
+            await asyncio.gather(stopped, return_exceptions=True)
+        if cancel_event.is_set():
+            raise asyncio.CancelledError
 
 
 def _tool_call_dicts(response) -> list[dict[str, Any]]:
@@ -149,6 +175,56 @@ def assistant_message(response: Any) -> dict[str, Any]:
     }
 
 
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+_OPERATION = re.compile(r"[a-z_]{1,24}")
+# Fixed error classes, each anchored to one tool message template so a model-written value
+# or a runtime-state error never borrows a class; the text itself is never logged.
+_ERROR_CLASSES = tuple((re.compile(pattern), name) for pattern, name in (
+    (r"Error: Invalid parameters for tool ", "invalid_params"),
+    (r"Error: next_actions takes no new entries\. ", "next_actions"),
+    (r"Error: [a-z_]+ records an in-turn fact; use it outside a checkpoint\Z", "in_turn_op"),
+    (r"Error: continuity entry \d+ does not exist\Z", "missing_entry"),
+    (r"Error: continuity entry \d+ is (?:retired|not active)\Z", "inactive_entry"),
+    (r"Error: [a-z_]+ already holds the maximum (?:\d+ )?active entries\Z", "field_full"),
+    (r"Error: checkpoint execution is no longer running\Z", "fork_ended"),
+    (r"Error: [a-z_]+ requires [a-z_]+\Z", "missing_arg"),
+))
+
+
+def _token(value: Any, pattern: re.Pattern[str]) -> str:
+    """A model-written value as one log token: itself when well-formed, else a marker."""
+    if isinstance(value, str) and pattern.fullmatch(value):
+        return value
+    return "-" if value is None else "other"
+
+
+def _error_class(outcome: str, result: str) -> str:
+    """The fixed class of an error result, ``other`` when unknown, ``-`` for non-errors.
+
+    Deleted with :func:`log_tool_call`.
+    """
+    if outcome != "error":
+        return "-"
+    return next((name for pattern, name in _ERROR_CLASSES if pattern.match(result)), "other")
+
+
+def log_tool_call(request: ProviderForkRequest, kind: ForkKind, name: Any, arguments: Any,
+                  outcome: str, result: Any) -> None:
+    """One content-free line per fork tool call on any harness: which call, its outcome, its size.
+
+    Diagnosis for checkpoints that make many tool rounds and stage nothing, and for
+    reviews that end without submitting. Delete it in the change that fixes both.
+    """
+    arguments = arguments if isinstance(arguments, dict) else {}
+    result = result if isinstance(result, str) else ""
+    logger.info(
+        "fork.tool_call fork={} kind={} tool={} operation={} outcome={} error={} result_chars={}",
+        request.fork_id, kind.name, _token(name, _TOOL_NAME),
+        _token(arguments.get("operation"), _OPERATION), outcome,
+        _error_class(outcome, result), len(result),
+    )
+
+
 async def run_tool_calls(
     agent: Any,
     response: Any,
@@ -171,8 +247,14 @@ async def run_tool_calls(
         if not await input_fits_off_loop(request, messages, tools, 0, measured):
             return False
         for call in response.tool_calls:
-            if call.name not in kind.tool_allowlist:
+            name, arguments = call.name, call.arguments
+            if kind.name == "artifact_review":
+                from core.artifact_review_fork_kind import unwrap_review_tool
+
+                name, arguments = unwrap_review_tool(name, arguments)
+            if name not in kind.tool_allowlist:
                 result = kind.tool_refusal
+                outcome = "refused"
             else:
                 try:
                     result = await kind.tool_executor(
@@ -195,6 +277,7 @@ async def run_tool_calls(
                     thread_id=request.thread_id, invocation_id=call.id,
                     provider_tool_call_id=call.id, fork_id=request.fork_id,
                 ))
+                outcome = "error" if is_error_result(result) else "ok"
             reply = {
                 "role": "tool",
                 "tool_call_id": call.id,
@@ -210,8 +293,11 @@ async def run_tool_calls(
                     f"Error: this result ({len(result)} characters) is "
                     + kind.over_room_text.format(excess=room.counted - room.bound)
                 )
+                log_tool_call(request, kind, call.name, call.arguments, "over_room", result)
                 if not await input_fits_off_loop(request, messages, tools, 0, measured):
                     return False
+            else:
+                log_tool_call(request, kind, call.name, call.arguments, outcome, result)
         return True
     except CompletedToolFailure:
         raise

@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
 import pytest
@@ -325,7 +325,7 @@ def test_thread_read_loads_child_details_only_on_demand(db, monkeypatch):
         "available": True,
         "plan_id": ids["child_plan"],
         "thread_id": "child",
-        "progress": {"done": 0, "total": 1, "open": 1, "liveness": "idle"},
+        "progress": {"done": 0, "total": 1, "open": 1, "open_above": 1, "liveness": "idle"},
     }
     assert "nodes" not in delegated["child"]
 
@@ -500,9 +500,7 @@ def test_blocked_paths_liveness_and_server_owned_current_next(db):
 
     # Its only blocked leaf is sequenced behind open work: a wait, not a block.
     assert parent["progress"]["liveness"] == "waiting"
-    assert nodes[ids["blocked"]]["attention_path"] == [
-        ids["phase"], ids["track"], ids["blocked"],
-    ]
+    assert nodes[ids["blocked"]]["attention_path"] == []
     assert nodes[ids["next"]]["attention_path"] == []
     assert ids["blocked"] in parent["current_node_ids"]
     assert parent["next_node_ids"] == [ids["next"]]
@@ -530,9 +528,96 @@ def test_operator_fields_have_absolute_freshness_revisions_and_unwitnessed_compl
 
 
 @pytest.mark.asyncio
-async def test_operator_http_routes_emit_etag_revalidate_and_hide_target_existence(db, monkeypatch):
+async def test_operator_revalidates_open_durations_across_clock_advance(db, monkeypatch):
     from api import plans as api_plans
+    from plans import commitment_cost, node_cost, operator_node_state, status
+
     ids = _seed_operator_tree(db)
+    clock = [datetime.now(timezone.utc) + timedelta(seconds=10)]
+    class ProjectionClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0]
+
+    monkeypatch.setattr(operator_node_state, "datetime", ProjectionClock)
+    db.execute(
+        """INSERT INTO active_turns
+           (id,thread_id,execution_epoch,model,status,started_at,boot_epoch,
+            plan_id,plan_node_id,plan_attempt_id,plan_commitment_id,plan_usage_role)
+           VALUES ('live-turn','parent',0,'test','running',?,'test',?,?,?,?,'execution')""",
+        ((clock[0] - timedelta(seconds=5)).isoformat(), ids["parent_plan"], ids["next"],
+         'test-attempt', ids["next"]),
+    )
+    db.commit()
+    monkeypatch.setattr(api_plans, "get_db", lambda: _DbProxy(db))
+    monkeypatch.setattr(api_plans, "run_in_db", _immediate)
+    app = FastAPI()
+    app.include_router(api_plans.router)
+    app.dependency_overrides[api_plans.require_user] = lambda: {"id": "user-1"}
+    with TestClient(app) as client:
+        first = client.get("/api/plans/operator/threads/parent")
+        assert first.status_code == 200
+        clock[0] += timedelta(seconds=3)
+        second = client.get("/api/plans/operator/threads/parent")
+        assert second.status_code == 200
+        assert first.json()["plans"] == second.json()["plans"]
+        assert first.json()["revision_token"] == second.json()["revision_token"]
+        nodes = {node["id"]: node for node in first.json()["plans"][0]["nodes"]}
+        assert nodes[ids["next"]]["node_cost"]["own"]["execution"]["open_starts"]
+        assert nodes[ids["blocked"]]["node_cost"]["own"]["waiting"]["open_starts"]
+        assert nodes[ids["phase"]]["commitment_cost"]["elapsed_seconds"]["open_starts"]
+        # Settled time is named apart from the agent path's total up to now.
+        for node in nodes.values():
+            for side in ("own", "rolled"):
+                amount = node["node_cost"][side]
+                if amount is None:
+                    continue
+                for part in ("execution", "waiting"):
+                    assert "seconds" not in amount[part]
+                    assert isinstance(amount[part]["settled_seconds"], int)
+                    assert isinstance(amount[part]["open_starts"], list)
+        assert "known" not in nodes[ids["phase"]]["commitment_cost"]["elapsed_seconds"]
+        assert nodes[ids["phase"]]["commitment_cost"]["elapsed_seconds"]["settled_seconds"] == 0
+        agent_now = node_cost.project_many([ids["parent_plan"]], db=db, now=clock[0])
+        agent_before = node_cost.project_many([ids["parent_plan"]], db=db, now=clock[0] - timedelta(seconds=3))
+        assert agent_now[ids["parent_plan"]][ids["next"]]["own"]["execution"]["seconds"] == 8
+        assert agent_before[ids["parent_plan"]][ids["next"]]["own"]["execution"]["seconds"] == 5
+        assert (agent_now[ids["parent_plan"]][ids["blocked"]]["own"]["waiting"]["seconds"]
+                - agent_before[ids["parent_plan"]][ids["blocked"]]["own"]["waiting"]["seconds"]) == 3
+        assert (commitment_cost.project(ids["phase"], db=db, now=clock[0])["elapsed_seconds"]["known"]
+                - commitment_cost.project(ids["phase"], db=db, now=clock[0] - timedelta(seconds=3))["elapsed_seconds"]["known"]) == 3
+        plan_row = service._plan_row(db, ids["parent_plan"])
+        agent = PlanActor("parent", "user-1", "project-1")
+        before_detail = status.node_detail(db, plan_row, ids["next"], actor=agent,
+                                           clock=(clock[0] - timedelta(seconds=3)).isoformat())
+        after_detail = status.node_detail(db, plan_row, ids["next"], actor=agent, clock=clock[0].isoformat())
+        assert before_detail["execution_time"]["seconds"] == 5
+        assert after_detail["execution_time"]["seconds"] == 8
+        unchanged = client.get("/api/plans/operator/threads/parent", headers={"If-None-Match": first.headers["etag"]})
+        assert unchanged.status_code == 304
+        service.transition_node(ids["next"], "active", db=db)
+        db.commit()
+        changed = client.get("/api/plans/operator/threads/parent", headers={"If-None-Match": first.headers["etag"]})
+        assert changed.status_code == 200
+        assert changed.headers["etag"] != first.headers["etag"]
+
+
+@pytest.mark.asyncio
+async def test_operator_http_routes_emit_etag_revalidate_and_hide_target_existence(db, monkeypatch):
+    from datetime import timezone
+    from api import plans as api_plans
+    from plans import operator_node_state
+
+    ids = _seed_operator_tree(db)
+    fixed_now = datetime.now(timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now if tz is not None else fixed_now.replace(tzinfo=None)
+
+    # Elapsed and waiting seconds are part of the response and its ETag.
+    monkeypatch.setattr(operator_node_state, "datetime", FixedDateTime)
     proxy = _DbProxy(db)
     monkeypatch.setattr(api_plans, "get_db", lambda: proxy)
     monkeypatch.setattr(api_plans, "run_in_db", _immediate)
@@ -750,9 +835,35 @@ def test_operator_node_carries_its_assignee(db):
     nodes = {node["id"]: node for node in payload["plans"][0]["nodes"]}
 
     assert nodes[mine.id]["assignee"] == "user"
+    assert nodes[mine.id]["requires_user_action"] is True
+    assert nodes[mine.id]["attention_path"] == [mine.id]
     assert nodes[mine.id]["waiting_on"] == ["Ship it"]
     assert nodes[agent.id]["assignee"] is None
     assert nodes[agent.id]["waiting_on"] == []
+
+
+def test_operator_node_says_which_rows_are_workflow_runs(db):
+    """The pane shows a run's children in the run's order, so it needs to know a run from a row with a step name."""
+    plan = service.ensure_plan("thread", "parent", db=db)
+    phase = service.add_node(plan.id, kind="phase", title="Plain phase", acceptance_criteria="done", db=db)
+    run = service.add_node(plan.id, kind="phase", title="Run", acceptance_criteria="done", db=db)
+    nested = service.add_node(plan.id, kind="phase", title="Nested run", acceptance_criteria="done", parent_id=run.id, db=db)
+    step = _task(plan.id, "Step", db=db, parent_id=run.id)
+    follow_up = _task(plan.id, "Follow-up of a step", db=db, parent_id=phase.id)
+    with raw_plan_seed(db):
+        db.execute("UPDATE plan_nodes SET workflow_ref='general-work' WHERE id=?", (run.id,))
+        db.execute("UPDATE plan_nodes SET workflow_ref='review-work', workflow_step='review' WHERE id=?", (nested.id,))
+        db.execute(
+            "UPDATE plan_nodes SET workflow_ref='general-work', workflow_step=? WHERE id IN (?, ?)",
+            ("do", step.id, follow_up.id),
+        )
+
+    payload = _projection().read_thread("parent", actor=_actor(), db=db)
+    nodes = {node["id"]: node for node in payload["plans"][0]["nodes"]}
+
+    assert {name: nodes[node.id]["workflow_run"] for name, node in (
+        ("phase", phase), ("run", run), ("nested", nested), ("step", step), ("follow_up", follow_up),
+    )} == {"phase": False, "run": True, "nested": True, "step": False, "follow_up": False}
 
 
 def test_person_step_lists_only_open_same_plan_work_waiting_on_it(db):

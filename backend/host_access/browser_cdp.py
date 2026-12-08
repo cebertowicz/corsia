@@ -6,29 +6,40 @@ import json
 import logging
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Mapping, Sequence, cast
-from urllib.parse import urlparse, urlunparse
-from urllib.request import urlopen
+from urllib.parse import urlparse
 
 import websockets
 
-from host_access import browser_cli
+from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_shown
+from host_access.browser_cdp_targets import page_targets
 from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError
 
 RunCommand = Callable[[Sequence[str], float], Awaitable[browser_cli.CommandResult]]
 Rect = dict[str, float]
 log = logging.getLogger(__name__)
+# Every CDP socket's logger: outside the logging tree and above CRITICAL, so no frame ever reaches a log.
+SILENT = logging.Logger("corsia.cdp-socket", logging.CRITICAL + 1)
 # The CDP plain-text search matches tag names, attribute names and values, and text, in every
 # in-process document and in open and closed shadow roots; the probe keeps only password inputs.
 _PASSWORD_SEARCH = "password"
 _PASSWORD_AUTOCOMPLETE = {"current-password", "new-password"}
+# One browser-wide call (Storage.getCookies/setCookies, Target.getTargets) is answered by the browser
+# process, not a page, so a stuck tab can't hold it; a live browser answers in milliseconds even with
+# thousands of cookies. Past 5 s the browser itself isn't answering and the caller gives up on it.
+BROWSER_CALL_TIMEOUT = 5.0
+# The page check's own message cap (#3392). One DOM.setChildNodes for a long list carries every row: measured on
+# Chrome 152, 323-362 bytes a row (12,000 to 100,000 rows, 0- and 40-character attributes). 400 bytes x 160,000
+# rows covers any list a person works through; a page past it closes the socket (1009) and stays refused.
+PAGE_PROBE_MAX_MESSAGE = 400 * 160_000
 
 
 @dataclass(frozen=True)
 class PasswordProbe:
-    """The guarded page visit and visible/present password-node identities, never values or text.
+    """The guarded page visit and visible/shown/present password-node identities, never values or text.
 
     ``target`` is the page target probed, so a probe of another tab never settles the step open on this one.
+    ``shown_nodes`` (browser_shown): visible ones the person can see; the step decides on them, the guard on visible.
     """
 
     visit: str
@@ -36,55 +47,74 @@ class PasswordProbe:
     visible_nodes: frozenset[int]
     target: str = ""
     present_nodes: frozenset[int] = field(kw_only=True)
+    shown_nodes: frozenset[int] = field(kw_only=True)
 
 
 class CdpClient:
     """Small request/response CDP client; the session owner supplies its endpoint."""
 
-    def __init__(self, endpoint: str, *, max_size: int | None = 2**20) -> None:
+    def __init__(self, endpoint: str, *, max_size: int | None = 2**20, logger: logging.Logger | None = None) -> None:
         self.endpoint = endpoint
         self._max_size = max_size
+        # Silent unless a caller passes a logger, so websocket frame contents never reach a log.
+        self._logger = logger or SILENT
         self._next_id = 0
+        self.session_id: str | None = None
         self.parents: dict[int, int] = {}
+        self._session_parents: dict[str, dict[int, int]] = {}
+        # Every Target.attachedToTarget seen, with the session it attached under (parentSessionId).
+        self.attached: list[dict] = []
+
+    def session_parents(self, session_id: str) -> dict[int, int]:
+        return self._session_parents.setdefault(session_id, {})
 
     def next_request(self) -> int:
         """The id of the next send, for a reader that must know its answer before send returns."""
         return self._next_id + 1
 
-    async def send(self, method: str, **params: object) -> int:
+    async def send(self, method: str, *, session_id: str | None = None, **params: object) -> int:
         """Send one command without reading its response; the caller's reader receives it."""
         self._next_id += 1
-        await self.socket.send(json.dumps({"id": self._next_id, "method": method, "params": params}))
+        message: dict[str, object] = {"id": self._next_id, "method": method, "params": params}
+        if session_id is not None:
+            message["sessionId"] = session_id
+        await self.socket.send(json.dumps(message))
         return self._next_id
 
     async def call(self, method: str, **params: object) -> dict:
-        request_id = await self.send(method, **params)
+        return await self.call_in(None, method, **params)
+
+    async def call_in(self, session_id: str | None, method: str, **params: object) -> dict:
+        """One command on the page's session (None) or a flattened child session on this connection."""
+        request_id = await self.send(method, session_id=session_id, **params)
         while True:
             response = json.loads(await self.socket.recv())
             if response.get("id") != request_id:
-                if response.get("method") == "DOM.setChildNodes":
-                    event_params = response.get("params", {})
-                    parent = event_params.get("parentId")
-                    if isinstance(parent, int):
-                        for child in event_params.get("nodes", []):
-                            node_id = child.get("nodeId")
-                            if isinstance(node_id, int):
-                                self.parents[node_id] = parent
+                self._event(response)
                 continue
-            if "error" in response:
-                error = response["error"]
-                if isinstance(error, dict):
-                    log.debug("CDP %s failed (code %s): %s", method, error.get("code"), error.get("message"))
-                else:
-                    log.debug("CDP %s failed with an invalid error response", method)
-                raise BrowserSessionError("This page couldn't be checked")
             result = response.get("result")
-            if not isinstance(result, dict):
+            if "error" in response or not isinstance(result, dict):
+                code = response["error"].get("code") if isinstance(response.get("error"), dict) else None
+                # Method, id and numeric code only: an error's message can quote the request's params.
+                log.debug("CDP %s (id %s) failed with code %s", method, request_id, code if isinstance(code, int) else None)
                 raise BrowserSessionError("This page couldn't be checked")
             return result
 
+    def _event(self, event: dict) -> None:
+        params, origin = event.get("params", {}), event.get("sessionId")
+        if event.get("method") == "Target.attachedToTarget" and isinstance(params, dict):
+            self.attached.append({**params, "parentSessionId": origin})
+        elif event.get("method") == "DOM.setChildNodes" and isinstance(params, dict):
+            parents = self.parents if origin is None else self.session_parents(str(origin))
+            parent = params.get("parentId")
+            if isinstance(parent, int):
+                for child in params.get("nodes", []):
+                    node_id = child.get("nodeId")
+                    if isinstance(node_id, int):
+                        parents[node_id] = parent
+
     async def __aenter__(self) -> CdpClient:
-        self.socket = await websockets.connect(self.endpoint, max_size=self._max_size, open_timeout=3, close_timeout=1)
+        self.socket = await websockets.connect(self.endpoint, max_size=self._max_size, open_timeout=3, close_timeout=1, logger=self._logger)
         return self
 
     async def __aexit__(self, *_: object) -> None:
@@ -96,22 +126,25 @@ async def page_password_probe(endpoint: str, known: Mapping[str, frozenset[int]]
 
     ``known`` maps each guarded visit to its password nodes; only those of the page's own visit apply.
 
-    It covers the top document, in-process (same-origin) frames, and open and closed shadow roots,
-    and transfers only the matching nodes, never the whole DOM.
+    It covers the top document, in-process (same-origin) frames, open and closed shadow roots, and every
+    out-of-process (cross-origin) frame (browser_cdp_frames keys their nodes), and transfers only the matching
+    nodes, never the whole DOM. A field in a frame is visible (or shown) only while each frame element above it is.
     """
-    async with CdpClient(endpoint) as cdp:
+    async with CdpClient(endpoint, max_size=PAGE_PROBE_MAX_MESSAGE) as cdp:
         frame = await cdp.call("Page.getFrameTree")
-        loader = _loader_id(frame)
-        host = _host(frame)
+        loader = loader_id(frame)
+        host = main_host(frame)
         # A node seen on an earlier visit can still resolve to a box after the page navigates away,
         # which would report a password field the new page does not have.
         known_here = known.get(loader, frozenset())
-        current = await _password_inputs(cdp)
-        visible = {node for node in current | known_here if await _visible(cdp, node)}
-        return PasswordProbe(loader, host, frozenset(visible), endpoint, present_nodes=frozenset(current))
+        current, documents = await browser_cdp_frames.search_page(cdp, _password_inputs, _visible)
+        visible = await browser_cdp_frames.shown_keys(documents, current | known_here, _visible)
+        shown = await browser_cdp_frames.shown_keys(
+            await browser_cdp_frames.shown_documents(documents, visible, test := browser_shown.Shown()), visible, test)
+        return PasswordProbe(loader, host, visible, endpoint, present_nodes=frozenset(current), shown_nodes=shown)
 
 
-async def _password_inputs(cdp: CdpClient) -> set[int]:
+async def _password_inputs(cdp: browser_cdp_frames.Session) -> set[int]:
     # Search results are pushed against this session's document, so it is requested first, without children.
     await cdp.call("DOM.getDocument", depth=0)
     search = await cdp.call("DOM.performSearch", query=_PASSWORD_SEARCH, includeUserAgentShadowDOM=False)
@@ -137,7 +170,7 @@ def _sign_in_action(button: dict) -> bool:
             and label.strip().casefold() in {"sign in", "log in", "next", "continue", "verify", "submit", "confirm"})
 
 
-async def _display_secret(cdp: CdpClient, node: dict) -> bool:
+async def _display_secret(cdp: browser_cdp_frames.Session, node: dict) -> bool:
     """Recognize display secrets without reading field values; uncertain context stays guarded."""
     flat = node.get("attributes") or []
     names = {str(name).lower() for name in flat[::2]}
@@ -244,7 +277,7 @@ async def dispatch_mouse_event(endpoint: str, event: dict) -> None:
                 raise BrowserSessionError("This page couldn't receive pointer input")
             params["clickCount"] = click_count
     async with CdpClient(endpoint) as cdp:
-        await cdp.call("Input.dispatchMouseEvent", **params)
+        await browser_cdp_input.input_call(cdp, "Input.dispatchMouseEvent", **params)
 
 
 async def dispatch_key_event(endpoint: str, event: dict) -> None:
@@ -263,8 +296,7 @@ async def dispatch_key_event(endpoint: str, event: dict) -> None:
         # Chrome applies modifier shortcuts only to a keyDown event; rawKeyDown carries
         # the bit but does not consistently update the page's shortcut state.
         "type": "keyDown" if event_type == "keyDown" else event_type,
-        "key": key,
-        "code": code,
+        "key": key, "code": code,
         "windowsVirtualKeyCode": key_code,
         "modifiers": modifiers,
     }
@@ -275,7 +307,7 @@ async def dispatch_key_event(endpoint: str, event: dict) -> None:
     if event_type == "keyDown" and key.lower() == "a" and modifiers & 6:
         params["commands"] = ["selectAll"]
     async with CdpClient(endpoint) as cdp:
-        await cdp.call("Input.dispatchKeyEvent", **params)
+        await browser_cdp_input.input_call(cdp, "Input.dispatchKeyEvent", **params)
 
 
 async def _report_page_metadata(cdp: CdpClient, report: Callable[[dict], Awaitable[None]], url: object = None) -> None:
@@ -322,19 +354,9 @@ def _data_field(result: browser_cli.CommandResult, key: str) -> str | None:
 
 def _page_endpoint(browser_endpoint: str, expected_url: str | None = None, expected_title: str | None = None) -> str:
     """Resolve agent-browser's browser endpoint to the page its session currently displays."""
-    parsed = urlparse(browser_endpoint)
-    listing = urlunparse(("http", parsed.netloc, "/json/list", "", "", ""))
-    try:
-        with urlopen(listing, timeout=3) as response:  # nosec B310 - loopback CDP endpoint from agent-browser
-            targets = json.load(response)
-    except (OSError, ValueError) as exc:
-        raise BrowserSessionError("This page couldn't be checked") from exc
-    if not isinstance(targets, list):
-        raise BrowserSessionError("This page couldn't be checked")
-    pages = [target for target in targets if isinstance(target, dict) and target.get("type") == "page"]
+    pages = page_targets(browser_endpoint)
     if expected_url:
-        pages.sort(key=lambda target: (target.get("url") != expected_url,
-                                       expected_title is not None and target.get("title") != expected_title))
+        pages.sort(key=lambda page: (page.get("url") != expected_url, expected_title not in (None, page.get("title"))))
     for target in pages:
         endpoint = target.get("webSocketDebuggerUrl")
         if isinstance(endpoint, str) and endpoint.startswith("ws"):
@@ -342,30 +364,33 @@ def _page_endpoint(browser_endpoint: str, expected_url: str | None = None, expec
     raise BrowserSessionError("This page couldn't be checked")
 
 
-async def border_rect(cdp: CdpClient, **node: object) -> Rect | None:
+async def border_rect(cdp: browser_cdp_frames.Session, *, strict: bool = False, **node: object) -> Rect | None:
     """A node's border box in the viewport's CSS pixels, or None when it renders no box."""
     try:
         model = await cdp.call("DOM.getBoxModel", **node)
+        border = model.get("model", {}).get("border")
+        if not isinstance(border, list) or len(border) < 8:
+            raise BrowserSessionError(browser_cdp_frames.PAGE_CHECK_FAILED)
+        x, y = border[0], border[1]
+        return {"x": x, "y": y, "width": border[2] - x, "height": border[5] - y}
     except BrowserSessionError:
+        if strict:
+            raise
         return None
-    border = model.get("model", {}).get("border")
-    if not isinstance(border, list) or len(border) < 8:
-        return None
-    x, y = border[0], border[1]
-    return {"x": x, "y": y, "width": border[2] - x, "height": border[5] - y}
 
 
-async def _visible(cdp: CdpClient, node: int) -> bool:
+async def _visible(cdp: browser_cdp_frames.Session, node: int) -> bool:
     rect = await border_rect(cdp, backendNodeId=node)
     return rect is not None and rect["width"] > 0 and rect["height"] > 0
 
 
-def _loader_id(tree: dict) -> str:
-    return str(tree.get("frameTree", {}).get("frame", {}).get("loaderId", ""))
+def loader_id(tree: dict) -> str:  # The main frame's loader id (its document) in a getFrameTree result, or "".
+    loader = ((tree.get("frameTree") or {}).get("frame") or {}).get("loaderId")
+    return loader if isinstance(loader, str) else ""
 
 
-def _host(tree: dict) -> str:
-    url = tree.get("frameTree", {}).get("frame", {}).get("url")
+def main_host(tree: dict) -> str:
+    url = ((tree.get("frameTree") or {}).get("frame") or {}).get("url")
     return urlparse(url).hostname or "" if isinstance(url, str) else ""
 
 

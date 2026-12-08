@@ -81,7 +81,7 @@ class MicrosoftCalendarDraftTool(Tool):
         return json.dumps({
             "draft_id": saved["draft_id"], "revision": saved["revision"], "path": row["path"],
             "account_id": account, "operation": operation,
-            "next": f"Show the person this calendar invite and wait for their reply. After approval, call microsoft_calendar_{operation} with this account_id, draft_id, and revision.",
+            "next": f"Show the person this calendar invite. When they want it sent, call microsoft_calendar_{operation} with this account_id, draft_id, and revision.",
         })
 
 
@@ -92,7 +92,7 @@ def _graph_utc(value: datetime) -> str:
 
 BAD_CALENDAR_DRAFT = (
     "This saved calendar draft is invalid or incomplete; nothing changed. Save a new draft with "
-    "microsoft_calendar_draft, show the person, and wait for their reply."
+    "microsoft_calendar_draft and show the person."
 )
 
 
@@ -104,7 +104,7 @@ class _GatedCalendarTool(Tool):
         draft_id, revision = kwargs.get("draft_id"), kwargs.get("revision")
         if not isinstance(draft_id, str) or not isinstance(revision, str):
             return "Error: Pass the account_id, draft_id, and revision microsoft_calendar_draft returned."
-        verdict = await check_action("invite", draft_id, revision)
+        verdict = await check_action("invite", draft_id, revision, draft_tool="microsoft_calendar_draft")
         if not isinstance(verdict, Approved):
             return f"Error: {verdict.text}"
         try:

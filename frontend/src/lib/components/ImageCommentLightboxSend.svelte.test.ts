@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { flushSync, mount, unmount, type ComponentProps } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Writable } from 'svelte/store';
@@ -29,7 +30,7 @@ import ImageCommentLightbox from './ImageCommentLightbox.svelte';
 import DocFeedbackStatus from './DocFeedbackStatus.svelte';
 import ImageViewer from './ImageViewer.svelte';
 import ArtifactDocumentImageOverlay from './ArtifactDocumentImageOverlay.svelte';
-import { DocFeedback } from '$lib/docFeedback.svelte';
+import { DocFeedback, SENT_HOLD_MS } from '$lib/docFeedback.svelte';
 import { docComments } from '$lib/stores/docComments';
 import { isMobile } from '$lib/stores/viewport';
 
@@ -155,7 +156,8 @@ describe('Send in the image viewer (DCOL-FR13.12)', () => {
 		expect(feedback.documentHeld).toBe(0);
 		expect(sendIn(doc.target)).toBeNull();
 	});
-	for (const syncFirst of [true, false]) it(`keeps the reopened document header actionable when its sync lands ${syncFirst ? 'before' : 'after'} an image send result`, async () => {
+	for (const syncFirst of [true, false]) it(`says Sent in the reopened document header after an image send, then keeps its Send actionable, when its sync lands ${syncFirst ? 'before' : 'after'} the result`, async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const refresh = vi.fn();
 		const doc = documentStatus('document-held', refresh);
 		const feedback = doc.component.controller();
@@ -174,7 +176,14 @@ describe('Send in the image viewer (DCOL-FR13.12)', () => {
 		flushSync();
 		expect(feedback.documentHeld).toBe(1);
 		expect(feedback.imageHeld).toBe(0);
-		expect(sendIn(doc.target)!.textContent!.trim()).toBe('Send 1 comment');
+		// The document has no canvas notice: its header says the image's comments went, in Send's slot, for a moment.
+		expect(doc.target.querySelector('.sent')?.textContent?.trim()).toBe('Sent');
+		expect(sendIn(doc.target)).toBeNull();
+		vi.advanceTimersByTime(SENT_HOLD_MS);
+		flushSync();
+		vi.useRealTimers();
+		expect(doc.target.querySelector('.sent')).toBeNull();
+		expect(sendIn(doc.target)!.querySelector('.send-full')!.textContent!.trim()).toBe('Send 1 comment');
 		expect(sendIn(doc.target)!.disabled).toBe(false);
 		expect(refresh).toHaveBeenCalledOnce();
 		mocks.send.mockResolvedValueOnce(sentAll(pending(0), 1));
@@ -197,7 +206,7 @@ describe('Send in the image viewer (DCOL-FR13.12)', () => {
 			inDocument: { occurrence: { from: 10, to: 24 }, post: vi.fn(async () => 'new') }, feedback: doc.component.controller(),
 		});
 		const send = sendIn(shown.target.querySelector('.bar')!)!;
-		expect(send.textContent!.trim()).toBe('Send 2 comments');
+		expect(send.querySelector('.send-full')!.textContent!.trim()).toBe('Send 2 comments');
 		expect(send.getAttribute('aria-label')).toBe('Send 2 comments to Design');
 		send.click();
 		await settle();
@@ -207,6 +216,74 @@ describe('Send in the image viewer (DCOL-FR13.12)', () => {
 		expect(sendIn(shown.target.querySelector('.bar')!)).toBeNull();
 		expect(doc.component.controller().documentHeld).toBe(1);
 		expect(footerIn(shown.target)).toBeNull();
+	});
+
+	it('gives keyboard focus to the Comment control when the bar\'s Send goes, even after a settle that outlasts the Sent line', async () => {
+		let finishRead!: () => void;
+		const read = new Promise<void>((resolve) => { finishRead = resolve; });
+		const doc = documentStatus(null, () => read);
+		doc.component.sync('art-doc', pending(2, { image: 2 }));
+		mocks.fetchComments.mockResolvedValue({ comments: [onImage('here', 1)], feedback: pending(2, { image: 2 }) });
+		mocks.send.mockResolvedValue(sentAll(pending(0), 2));
+		flushSync();
+		const shown = await viewer({
+			src: SRC, alt: 'Mock', artifactId: 'art-doc', docName: 'notes.md', onBack: vi.fn(),
+			inDocument: { occurrence: { from: 10, to: 24 }, post: vi.fn(async () => 'new') }, feedback: doc.component.controller(),
+		});
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		const send = sendIn(shown.target.querySelector('.bar')!)!;
+		send.focus();
+		send.click();
+		await settle();
+		// The Sent line ends while the owning reader is still settling the send.
+		vi.advanceTimersByTime(SENT_HOLD_MS + 1);
+		flushSync();
+		finishRead();
+		await settle();
+		vi.useRealTimers();
+		expect(sendIn(shown.target.querySelector('.bar')!)).toBeNull();
+		expect(document.activeElement).toBe(shown.target.querySelector('[data-image-comment]'));
+	});
+
+	it('gives keyboard focus to Retry when the bar\'s Send ends not delivered', async () => {
+		const doc = documentStatus();
+		doc.component.sync('art-doc', pending(2, { image: 2 }));
+		mocks.fetchComments.mockResolvedValue({ comments: [onImage('here', 1)], feedback: pending(2, { image: 2 }) });
+		const batch = { id: 'b-1', item_count: 2, undelivered_reason: 'agent_unavailable', attempts: 1, delivery_policy: 'image-held' as const };
+		mocks.send.mockResolvedValue({ woken: [], ...pending(0), undelivered_batches: [batch], undelivered_count: 2, sent_count: 0 });
+		flushSync();
+		const shown = await viewer({
+			src: SRC, alt: 'Mock', artifactId: 'art-doc', docName: 'notes.md', onBack: vi.fn(),
+			inDocument: { occurrence: { from: 10, to: 24 }, post: vi.fn(async () => 'new') }, feedback: doc.component.controller(),
+		});
+		const send = sendIn(shown.target.querySelector('.bar')!)!;
+		send.focus();
+		send.click();
+		await settle();
+		const retry = [...shown.target.querySelectorAll<HTMLButtonElement>('.bar button')].find((button) => /Retry/.test(button.textContent ?? ''));
+		expect(retry).toBeTruthy();
+		expect(document.activeElement).toBe(retry);
+	});
+
+	it('keeps the comments pill beside a held Send, which takes its short wording in the bar on a phone', async () => {
+		const doc = documentStatus();
+		doc.component.sync('art-doc', pending(3, { doc: 1, image: 2 }));
+		mocks.fetchComments.mockResolvedValue({ comments: [onImage('here', 1)], feedback: pending(3, { doc: 1, image: 2 }) });
+		flushSync();
+		const shown = await viewer({
+			src: SRC, alt: 'Mock', artifactId: 'art-doc', docName: 'notes.md', onBack: vi.fn(),
+			inDocument: { occurrence: { from: 10, to: 24 }, post: vi.fn(async () => 'new') }, feedback: doc.component.controller(),
+		});
+		const bar = shown.target.querySelector('.bar')!;
+		// Both stand in the bar together: the count is never swapped out for the Send.
+		expect(bar.querySelector('[data-image-comments-pill]')).not.toBeNull();
+		const send = sendIn(bar)!;
+		expect(send.querySelector('.send-short')?.textContent).toBe('Send 2');
+		// The short wording is the narrow bar's own rule (a phone width), not the document header's container; the count and Send are no longer one or the other.
+		const controls = readFileSync('src/lib/components/DocFeedbackControls.svelte', 'utf8');
+		expect(controls).toContain('.sending-now.compact .send-short { display: inline; }');
+		expect(readFileSync('src/lib/components/ImageLightboxResponsive.css', 'utf8')).not.toContain('data-image-comments-pill');
+		expect(readFileSync('src/lib/components/ImageLightboxResponsive.css', 'utf8')).toContain('min-width: var(--touch-target)');
 	});
 
 	it('sends nothing when only the lightbox goes: leaving the image is the overlay\'s exit, not the viewer\'s unmount', async () => {
@@ -228,7 +305,7 @@ describe('Send in the image viewer (DCOL-FR13.12)', () => {
 			const component = mount(ArtifactDocumentImageOverlay, {
 				target,
 				props: {
-					image: { src: SRC, alt: 'Mock', from: 10, to: 24 },
+					image: { src: SRC, alt: 'Mock', from: 10, to: 24, viewId: {} },
 					comments: { artifactId: 'art-doc', projectId: null, readOnly: false, post: vi.fn(async () => 'new'), feedback },
 					target: { instanceId: 'tab-1', name: 'notes.md', path: '/ws/notes.md', projectId: null, threadId: null, artifactId: 'art-doc' },
 					onBack: vi.fn(), onPlace: vi.fn(),
@@ -301,7 +378,7 @@ describe('Send in the image viewer (DCOL-FR13.12)', () => {
 		});
 		const shown = await imageTab();
 		const send = sendIn(shown.target.querySelector('.bar')!)!;
-		expect(send.textContent!.trim()).toBe('Send 1 comment');
+		expect(send.querySelector('.send-full')!.textContent!.trim()).toBe('Send 1 comment');
 		await openDrawer(shown.target);
 		expect(footerIn(shown.target)).toBeNull();
 		send.click();
@@ -312,29 +389,30 @@ describe('Send in the image viewer (DCOL-FR13.12)', () => {
 	});
 
 	it('marks the pill while the image artifact\'s own batch has messages not sent yet, with the drawer closed', async () => {
-		mocks.fetchComments.mockResolvedValue({ comments: [onImage('here', 1), { ...onImage('done', 2), resolved: true }], feedback: pending(3) });
+		mocks.fetchComments.mockResolvedValue({ comments: [onImage('here', 1), { ...onImage('done', 2), resolved: true }], feedback: pending(3, { image: 3 }) });
 		const shown = await imageTab();
 		const pill = shown.target.querySelector<HTMLButtonElement>('[data-image-comments-pill]')!;
 		expect(pill.getAttribute('aria-expanded')).toBe('false');
-		expect(pill.getAttribute('aria-label')).toBe('1 open thread, 3 messages not sent yet');
-		expect(pill.querySelector('.count-unit')!.textContent).toBe('thread');
+		// The image viewer's list opens on All, so its pill counts the resolved thread too.
+		expect(pill.getAttribute('aria-label')).toBe('2 comments, 3 waiting for Send');
+		expect(pill.querySelector('.count-unit')!.textContent).toBe('comments');
 		expect(pill.querySelector('.unsent-dot')).not.toBeNull();
 	});
 
-	it('marks the in-document lightbox\'s pill from the document\'s batch, counting this image\'s open threads', async () => {
-		mocks.fetchComments.mockResolvedValue({ comments: [onImage('here', 1), onImage('there', 2), { ...onImage('done', 3), resolved: true }], feedback: pending(2) });
+	it('marks the in-document lightbox\'s pill from the document\'s batch, counting this image\'s threads', async () => {
+		mocks.fetchComments.mockResolvedValue({ comments: [onImage('here', 1), onImage('there', 2), { ...onImage('done', 3), resolved: true }], feedback: pending(2, { image: 2 }) });
 		const doc = documentStatus();
-		doc.component.sync('art-doc', pending(2));
+		doc.component.sync('art-doc', pending(2, { image: 2 }));
 		const shown = await viewer({
 			src: SRC, alt: 'Mock', artifactId: 'art-doc',
 			inDocument: { occurrence: { from: 10, to: 24 }, post: vi.fn(async () => 'new') }, feedback: doc.component.controller(),
 		});
 		const pill = shown.target.querySelector<HTMLButtonElement>('[data-image-comments-pill]')!;
-		expect(pill.getAttribute('aria-label')).toBe('2 open threads, 2 messages not sent yet');
+		expect(pill.getAttribute('aria-label')).toBe('3 comments, 2 waiting for Send');
 		expect(pill.querySelector('.unsent-dot')).not.toBeNull();
 		doc.component.sync('art-doc', pending(0));
 		flushSync();
-		expect(pill.getAttribute('aria-label')).toBe('2 open threads');
+		expect(pill.getAttribute('aria-label')).toBe('3 comments');
 		expect(pill.querySelector('.unsent-dot')).toBeNull();
 	});
 
@@ -349,7 +427,7 @@ describe('Send in the image viewer (DCOL-FR13.12)', () => {
 		mocks.fetchComments.mockResolvedValue({ comments: [onImage('here', 1)], feedback: pending(1, { image: 1 }) });
 		mocks.send.mockResolvedValue(sentAll(pending(0), 1));
 		const shown = await imageTab();
-		expect(sendIn(shown.target)!.textContent!.trim()).toBe('Send 1 comment');
+		expect(sendIn(shown.target)!.querySelector('.send-full')!.textContent!.trim()).toBe('Send 1 comment');
 
 		mocks.fetchRevision.mockResolvedValue({ exists: true, path: '/ws/shot.png', revision: 'r-2', media_type: 'image/png', artifact_id: 'art-img' });
 		shown.component.reload();
@@ -357,7 +435,7 @@ describe('Send in the image viewer (DCOL-FR13.12)', () => {
 
 		// The reload remounts the lightbox, not the tab: it is not leaving, and the batch is still held.
 		expect(mocks.send).not.toHaveBeenCalled();
-		expect(sendIn(shown.target)!.textContent!.trim()).toBe('Send 1 comment');
+		expect(sendIn(shown.target)!.querySelector('.send-full')!.textContent!.trim()).toBe('Send 1 comment');
 		unmount(shown.component as unknown as Record<string, unknown>);
 		mounted = mounted.filter((component) => component !== (shown.component as unknown));
 		await settle();
@@ -381,6 +459,6 @@ describe('Send in the image viewer (DCOL-FR13.12)', () => {
 		expect(footerIn(shown.target)).toBeNull();
 		expect(bar.querySelector('[data-image-comment]')).not.toBeNull();
 		expect(bar.querySelector('[data-image-comments-pill]')).not.toBeNull();
-		expect([...bar.querySelectorAll('button')].map((button) => button.textContent!.trim())).toEqual(expect.arrayContaining(['Back', 'Fit']));
+		expect([...bar.querySelectorAll('button')].map((button) => button.getAttribute('aria-label') ?? button.textContent!.trim())).toEqual(expect.arrayContaining(['Back to notes.md', 'Fit']));
 	});
 });

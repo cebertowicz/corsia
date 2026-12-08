@@ -6,6 +6,7 @@
 	import './DocViewer.css';
 	import ImageCommentLightbox from './ImageCommentLightbox.svelte';
 	import ReviewBar from './ReviewBar.svelte';
+	import { createReviewBarState } from '$lib/reviewBarState.svelte';
 	import { untrack } from 'svelte';
 	import { fetchRevision } from '$lib/api/docs';
 	import { imageContentUrl } from '$lib/artifactImage';
@@ -27,6 +28,7 @@
 
 	type ImageState = 'loading' | 'ready' | 'error';
 
+	const reviewBarState = createReviewBarState();
 	let imageState = $state<ImageState>('loading');
 	let src = $state<string | null>(null);
 	let revision = $state<string | null>(null);
@@ -34,6 +36,8 @@
 	let reloadNonce = $state(0);
 	let loadSeq = 0;
 	let draftOpen = $state(false);
+	// A comment sheet is up over the image: its scrim is on screen, so the verdict bar is not drawn under it.
+	let sheetUp = $state(false);
 	// The review bar reports how much of the viewer its floating phone capsule covers.
 	let capsuleClearance = $state(0);
 	let lightbox = $state<ReturnType<typeof ImageCommentLightbox>>();
@@ -104,7 +108,7 @@
 
 <!-- The canvas ends above the review bar's floating capsule on a phone, so the capsule never covers its edge or focus ring. -->
 <div class="image-viewer" style:--capsule-clearance="{capsuleClearance}px">
-	<ReviewBar {artifactId} {draftOpen} bind:capsuleClearance />
+	<ReviewBar {artifactId} bar={reviewBarState} {draftOpen} suppressed={sheetUp} bind:capsuleClearance />
 	{#if stale && imageState === 'ready'}
 		<div class="stale-row" role="status">
 			<button type="button" class="stale-control" onclick={() => onReload?.()}>File changed · Reload</button>
@@ -119,12 +123,12 @@
 		</div>
 	{/if}
 	{#if src && imageState !== 'error'}
-		<ImageCommentLightbox bind:this={lightbox} {src} alt={target.name} docPath={target.path} {artifactId} {feedback} projectId={target.projectId ?? null} bind:draftOpen {place} {onPlace} onLoaded={onLoaded} onFailed={onFailed} onRetry={reload} />
+		<ImageCommentLightbox bind:this={lightbox} commentTaskBar={reviewBarState} {target} {src} alt={target.name} docPath={target.path} {artifactId} {feedback} projectId={target.projectId ?? null} bind:draftOpen bind:sheetUp {place} {onPlace} onLoaded={onLoaded} onFailed={onFailed} onRetry={reload} />
 	{/if}
 </div>
 
 <style>
-	.image-viewer { --doc-rail: 0px; position: relative; height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; padding-bottom: var(--capsule-clearance, 0px); }
+	.image-viewer { --doc-inset: 0px; position: relative; height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; padding-bottom: var(--capsule-clearance, 0px); }
 	.stale-row { display: flex; }
 	.stale-control {
 		display: inline-flex; align-items: center; height: 28px; padding: 0 8px; border: 0;

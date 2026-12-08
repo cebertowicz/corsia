@@ -151,7 +151,14 @@ bootout_service_and_wait() {
     local domain="$1" label="$2" bootout_status
     # launchd owns KeepAlive and termination; the wrapper confirms the job is
     # unloaded and its processes have exited, inside one deadline.
+    if declare -F _corsia_lifecycle_record_teardown > /dev/null && \
+        ! _corsia_lifecycle_record_teardown; then
+        fail "$label teardown could not record its state; no service was stopped"
+        return 1
+    fi
+    _corsia_unconfirmed_bootout=true
     if launchctl_bootout_wait "$domain/$label"; then
+        _corsia_unconfirmed_bootout=false
         return 0
     else
         bootout_status=$?
@@ -162,6 +169,7 @@ bootout_service_and_wait() {
         return 2
     fi
     if service_is_loaded; then
+        _corsia_unconfirmed_bootout=false
         return 1
     fi
     fail "$label bootout did not confirm teardown completed; launchd no longer reports the job and no replacement was started"
@@ -251,6 +259,7 @@ restore_previous_service_definition() {
             return 1
         fi
     fi
+    remove_service_log_symlinks "$plist" || return 1
     if restore_error="$(launchctl bootstrap "$domain" "$plist" 2>&1)"; then
         restore_status=0
     else
@@ -279,6 +288,14 @@ restored_service_restart_result() {
 
 service_definition_value() {
     plutil -extract "$2" raw "$1" 2>/dev/null
+}
+
+remove_service_log_symlinks() {
+    local key log
+    for key in StandardOutPath StandardErrorPath; do
+        log="$(service_definition_value "$1" "$key")" || continue
+        [ ! -L "$log" ] || rm -f "$log" || return 1
+    done
 }
 
 # The guidance for a loaded job under this label whose definition is not this
@@ -393,7 +410,7 @@ render_env_file_vars() {
                 continue ;;
             BACKEND_PORT|CORSIA_E2E_MODEL|CORSIA_SERVICE_GENERATION|\
                 CORSIA_RESTART_BACKEND_PORT|CORSIA_RESTART_OPERATION_ID|\
-                CORSIA_RESTART_CALLER_TOKEN|CORSIA_RESTART_CURL|PATH)
+                CORSIA_RESTART_CALLER_TOKEN|PATH)
                 warn "$ENV_FILE sets $key — ignored: pinned by the canonical service plist" >&2
                 continue ;;
         esac
@@ -506,7 +523,7 @@ service_install() {
         fail "Refusing to replace unowned definition at $plist; inspect that file and reconcile it manually"
         return 1
     fi
-    mkdir -p "$LAUNCH_AGENTS_DIR"
+    mkdir -p "$LAUNCH_AGENTS_DIR" "$(dirname "$BACKEND_LOG")" || return 1
     tmp="$(mktemp "${plist}.tmp.XXXXXX")" \
         || { fail "Could not create temporary service plist for $plist"; return 1; }
     chmod 600 "$tmp" \
@@ -581,6 +598,7 @@ service_start() {
         return 0
     fi
     require_no_unmanaged_backend "$BACKEND_PORT" || return 1
+    remove_service_log_symlinks "$(service_definition_path)" || return 1
     launchctl bootstrap "$(service_domain)" "$(service_definition_path)" \
         && ok "$(service_label) bootstrapped using the installed definition (RunAtLoad starts it). Source changes are not rendered by start; run corsia service install before start, or corsia service restart."
 }
@@ -606,7 +624,7 @@ service_stop() {
     fi
     require_owned_service_definition || return 1
     if [ "$FORCE" = "false" ] \
-        && { is_backend_running || [ -n "$(backend_pids)" ]; }; then
+        && { is_backend_running "$DRAIN_HEALTH_WINDOW_SECONDS" || [ -n "$(backend_pids)" ]; }; then
         require_loaded_service_owns_port || return 1
         # Draining is a courtesy with a bound; stopping is the guarantee. An
         # incomplete drain used to abort here, which left the operator with a
@@ -690,7 +708,7 @@ service_restart() {
         return 1
     fi
     if [ "$FORCE" = "false" ] \
-        && { is_backend_running || [ -n "$(backend_pids)" ]; }; then
+        && { is_backend_running "$DRAIN_HEALTH_WINDOW_SECONDS" || [ -n "$(backend_pids)" ]; }; then
         # Same guarantee as stop: the drain is bounded courtesy, the bounce is
         # the promise. Aborting here left the old generation serving with no way
         # to replace it. Teardown below is bounded and launchd-owned, and the
@@ -737,6 +755,7 @@ service_restart() {
     bootstrap_attempt=0
     while [ "$bootstrap_attempt" -lt "$bootstrap_attempts" ]; do
         bootstrap_attempt=$((bootstrap_attempt + 1))
+        remove_service_log_symlinks "$plist" || return 1
         if bootstrap_error="$(launchctl bootstrap "$domain" "$plist" 2>&1)"; then
             rm -f "$previous_plist"
             ok "$label restarted with the installed plist"

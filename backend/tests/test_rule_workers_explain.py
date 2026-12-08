@@ -1,7 +1,6 @@
 """``explain`` tells each worker start in its own words, and ``list`` counts the starts (R25).
 
-A start waiting for a free Claude Code slot is told in ``test_rule_workers_capacity``; a
-refused launch's own causes in ``test_rule_workers_start``.
+A refused launch's own causes in ``test_rule_workers_start``.
 """
 
 from __future__ import annotations
@@ -25,6 +24,9 @@ async def test_explain_tells_each_start_and_list_counts_them(world, monkeypatch)
     paused = {"on": False}
     monkeypatch.setattr("plans.public.thread_paused_since",
                         lambda _db, thread: "2026-01-01" if paused["on"] and thread == OWNER else None)
+    poke = worker_runner.poke
+    # The fake worker answers at once; its turn end would settle the start in a background pass.
+    monkeypatch.setattr(worker_runner, "poke", lambda **_: None)  # hold the settle back
     rule = await make_rule()
     first = await request()
     assert await _told(rule, first) == [f"rule {rule} will start a worker for {OWNER} with it"]
@@ -34,6 +36,7 @@ async def test_explain_tells_each_start_and_list_counts_them(world, monkeypatch)
     again = await request()
     assert await _told(rule, again) == [
         f"rule {rule} did not start a worker for {OWNER}: duplicate request"]
+    monkeypatch.setattr(worker_runner, "poke", poke)
     await settle_all()
     assert await _told(rule, first) == [f"rule {rule}'s worker for {OWNER} returned a result"]
 

@@ -19,10 +19,11 @@ from fastapi.responses import JSONResponse
 
 from api.provider_sources import recheck_sources_once
 import infra.build_info as build_info
-from cli_location import login_shell_binary, package_manager_for, path_shadowed_binary, service_binary, service_path
+from cli_location import package_manager_for, path_shadowed_binary, service_binary, service_path
 from connections.vendor_accounts import VENDORS
 from infra.auth import require_user
 from infra.failure_reference import new_reference
+from infra.process_termination import CANCEL_GRACE_SECONDS as _CANCEL_GRACE_SECONDS
 from infra.state.ws import schedule_models_changed
 from tools.private_runtime_files import CLI_INSTALLER_DIR, private_mkstemp
 
@@ -38,7 +39,6 @@ INSTALL_URLS = {
 _ENV_PASSTHROUGH = ("HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL")
 _DOWNLOAD_TIMEOUT_SECONDS = 30
 _INSTALL_TIMEOUT_SECONDS = 180
-_CANCEL_GRACE_SECONDS = 3
 _MAX_SCRIPT_BYTES = 1_000_000
 _MAX_LOG_CHARS = 2_000
 _SECRET_VALUE = re.compile(
@@ -65,6 +65,8 @@ class InstallJob:
     reason: str | None = None
     ref: str = field(default_factory=new_reference)
     path_shadowed_by: str | None = None
+    # "install" fetches CORSIA's own pinned copy; "update" re-runs the vendor installer on the person's.
+    operation: str = "install"
     task: asyncio.Task | None = None
     # Cancel: the installer runs in its own process group so the whole tree can be stopped. `lock` orders
     # a cancel request against the launch, so a cancel never lands between the check and the Popen.
@@ -237,10 +239,53 @@ def _run_installer(vendor: str, job: InstallJob) -> str | None:
         script.unlink(missing_ok=True)
 
 
+def _pinned_failure_reason(error: Exception) -> str:
+    """Map a pinned-install failure onto the existing safe reasons, by error type only.
+
+    Only a failed fetch is a connection problem; a local failure such as a full disk is not.
+    """
+    from tools.managed_runtime import ManagedRuntimeDownloadError, ManagedRuntimeUnverifiedError
+
+    if isinstance(error, ManagedRuntimeUnverifiedError):
+        return DOWNLOAD_UNVERIFIED
+    if isinstance(error, ManagedRuntimeDownloadError):
+        if isinstance(error.__cause__, urllib.error.HTTPError):
+            return DOWNLOAD_REFUSED if error.__cause__.code in (403, 404) else DOWNLOAD_UNAVAILABLE
+        if isinstance(error.__cause__, TimeoutError):
+            return TIMED_OUT
+        return NO_INTERNET
+    return INSTALLER_STOPPED
+
+
+def _run_pinned_install(vendor: str, job: InstallJob) -> str | None:
+    """Install CORSIA's own checked copy; return a safe failure reason, if any.
+
+    A cancel stops the download at its next chunk and settles as cancelled, as does any
+    failure after a cancel. A finished install counts as done, as with ``_run_installer``.
+    """
+    from connections.pinned_harness import install_pinned
+    from tools.managed_runtime import ManagedRuntimeError
+
+    with job.lock:
+        if job.cancel_requested:
+            job.cancelled = True
+            return None
+    try:
+        install_pinned(vendor, should_stop=lambda: job.cancel_requested)
+    except ManagedRuntimeError as error:
+        job.cancelled = job.cancel_requested
+        if job.cancelled:
+            return None
+        log.warning("CORSIA's %s copy did not install: %r (cause %r)", vendor, error, error.__cause__)
+        return _pinned_failure_reason(error)
+    return None
+
+
 async def _complete_job(vendor: str, job: InstallJob) -> None:
     """Settle an installer job, refresh sources once, and notify live model consumers."""
+    run = _run_pinned_install if job.operation == "install" else _run_installer
     try:
-        job.reason = await asyncio.to_thread(_run_installer, vendor, job)
+        job.reason = await asyncio.to_thread(run, vendor, job)
     except Exception:
         log.exception("CLI installer for %s stopped unexpectedly", vendor)
         job.reason = INSTALLER_STOPPED
@@ -251,7 +296,7 @@ async def _complete_job(vendor: str, job: InstallJob) -> None:
         log.warning(
             "CLI install for %s failed reference=%s cause=%s reason=%r", vendor, job.ref, install_cause(job.reason), job.reason
         )
-    if job.state == "done":
+    if job.state == "done" and job.operation == "update":
         try:
             job.path_shadowed_by = await asyncio.to_thread(path_shadowed_binary, vendor)
         except Exception:
@@ -299,7 +344,7 @@ async def _start_job(vendor: str, operation: str) -> dict[str, str | None] | JSO
     existing = _jobs.get(vendor)
     if existing and existing.state == "running":
         return _status(vendor)
-    job = InstallJob()
+    job = InstallJob(operation=operation)
     _jobs[vendor] = job
     job.task = asyncio.create_task(_complete_job(vendor, job))
     return _status(vendor)
@@ -307,19 +352,18 @@ async def _start_job(vendor: str, operation: str) -> dict[str, str | None] | JSO
 
 @router.post("/{vendor}/install", response_model=None)
 async def start_install(vendor: str, _user: dict = Depends(require_user)) -> dict[str, str | None] | JSONResponse:
-    """Start one CLI installer, returning an already-running job instead of another."""
+    """Start installing CORSIA's own copy, returning an already-running job instead of another.
+
+    Agents run only this copy, so the person's own copy, wherever it is, doesn't count as installed.
+    """
+    from tools.managed_runtime import installed_runtime_path
+
     _valid_vendor(vendor)
     existing = _jobs.get(vendor)
     if existing and existing.state == "running":
         return _status(vendor)
-    if service_binary(vendor):
+    if installed_runtime_path(vendor):
         return JSONResponse(status_code=409, content={"reason": "already_installed"})
-    try:
-        hidden = await asyncio.to_thread(login_shell_binary, vendor)
-    except TimeoutError:
-        hidden = None
-    if hidden:
-        return JSONResponse(status_code=409, content={"reason": "invisible_binary"})
     return await _start_job(vendor, "install")
 
 

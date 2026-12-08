@@ -135,6 +135,77 @@ def test_missing_source_arrival_time_stays_unattributed(db) -> None:
     )
 
 
+def _answered_node_by_rule(db, thread: str, arrived: str, own_turn: str | None) -> str | None:
+    """The rule stated directly over every stored turn: latest by (start, turn order) before arrival, never its own."""
+    def text(stamp: str) -> str:
+        return stamp.replace("T", " ")
+
+    earlier = [row for row in db.execute("SELECT id,started_at,turn_order,plan_node_id FROM active_turns "
+                                         "WHERE thread_id=?", (thread,))
+               if row["id"] != own_turn and text(row["started_at"]) < text(arrived)]
+    if not earlier:
+        return None
+    return max(earlier, key=lambda row: (text(row["started_at"]), row["turn_order"]))["plan_node_id"]
+
+
+def test_each_correction_finds_its_answered_turn_across_ties_separators_and_own_turns(db) -> None:
+    import random
+
+    rng = random.Random(20261112)
+    stamps = [f"2026-10-0{day}{sep}0{hour}:00:00{zone}"
+              for day in (1, 2, 3) for hour in (0, 5) for sep in ("T", " ") for zone in ("", "Z")]
+    turn_ids: dict[str, list[str]] = {}
+    for index in range(400):
+        thread = rng.choice(("t0", "t1", "t2", "t3"))
+        turn_id = f"turn-{index}"
+        turn_ids.setdefault(thread, []).append(turn_id)
+        node = rng.choice(("earlier", "own", "attempt", None))
+        if node is None:
+            db.execute("INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,boot_epoch) "
+                       "VALUES (?,?,0,'m','completed',?,'boot')", (turn_id, thread, rng.choice(stamps)))
+        else:
+            turn(db, turn_id, thread, node, rng.choice(stamps))
+    for index in range(300):
+        thread = rng.choice(("t0", "t1", "t2", "t3", "t4"))  # t4 has no turns
+        own = rng.choice([None, *turn_ids.get(thread, [])])
+        message(db, f"m{index}", thread, rng.choice(stamps), own_turn=own)
+        legacy_fact(db, f"m{index}")
+    legacy_fact(db, "missing-source")
+
+    expected = {row["id"]: _answered_node_by_rule(db, row["thread_id"], row["created_at"], row["active_turn_id"])
+                for row in db.execute("SELECT id,thread_id,created_at,active_turn_id FROM messages")}
+    expected["missing-source"] = None
+    found = {fact.source_id: fact.node_id for fact in attributed_facts(db)}
+    assert found == expected
+    assert sum(node is not None for node in found.values()) > 100  # the fixture exercises real matches
+    full = attributed_facts(db)
+    for chosen in ({"earlier"}, {"own"}, {"attempt"}, {"earlier", "own"}, {"earlier", "own", "attempt"}, {"nowhere"}):
+        assert attributed_facts(db, node_ids=chosen) == [fact for fact in full if fact.node_id in chosen]
+
+
+def test_a_selected_node_read_skips_threads_that_never_ran_it_and_matches_the_full_read(db) -> None:
+    turn(db, "t1-earlier", "t1", "earlier", "2026-10-02T00:00:00Z")
+    turn(db, "t2-own", "t2", "own", "2026-10-02T00:00:00Z")
+    turn(db, "t3-earlier", "t3", "earlier", "2026-10-02T00:00:00Z")
+    turn(db, "t3-own", "t3", "own", "2026-10-04T00:00:00Z")
+    for message_id, thread, at in (("a", "t1", "2026-10-03T00:00:00Z"), ("b", "t2", "2026-10-03T00:00:00Z"),
+                                   ("c", "t3", "2026-10-03T00:00:00Z"), ("d", "t3", "2026-10-05T00:00:00Z"),
+                                   ("e", "t4", "2026-10-03T00:00:00Z")):
+        message(db, message_id, thread, at)
+        legacy_fact(db, message_id)
+
+    full = attributed_facts(db)
+    assert {fact.source_id: fact.node_id for fact in full} == {
+        "a": "earlier", "b": "own", "c": "earlier", "d": "own", "e": None}
+    assert {fact.source_id for fact in attributed_facts(db, node_ids={"earlier"})} == {"a", "c"}
+    assert {fact.source_id for fact in attributed_facts(db, node_ids=["own"])} == {"b", "d"}
+    assert attributed_facts(db, node_ids=set()) == []
+
+    plan = " ".join(str(row["detail"]) for row in db.execute(
+        f"EXPLAIN QUERY PLAN {correction_attribution._SELECTED_THREADS_SQL}", ('["earlier"]',)))
+    assert "SCAN active_turns" not in plan  # the selected threads come from the plan-node index
+
+
 def test_a_node_maps_to_its_nearest_run_or_says_why_not() -> None:
     parents = {"step": "run", "run": "root", "root": None, "loose": None}
     assert workflow_run_of("step", parents, ["run"]) == "run"
@@ -144,7 +215,7 @@ def test_a_node_maps_to_its_nearest_run_or_says_why_not() -> None:
 
 def test_deciding_refusal_reruns_the_sync_test_when_a_verdict_is_read() -> None:
     events = {"qg.escape": {"attributes": {"pr": "id"}}}
-    kpi = {"num": {"event": "qg.escape"}, "den": {"event": "qg.escape"}, "can_decide": True,
+    kpi = {"formula": "ratio", "num": {"event": "qg.escape"}, "den": {"event": "qg.escape"}, "min_n": 1, "can_decide": True,
            "target": 0.1, "review": 0.2, "coverage": {"of": "qg.escape", "by": "audit"}}
     assert deciding_refusal("escapes", kpi, events, "sdlc-process") is None
     missing = {key: value for key, value in kpi.items() if key != "review"}

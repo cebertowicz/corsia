@@ -33,6 +33,9 @@ Claude Code process launch and spawn, and every cold Codex start.
   changed after collection, nothing is written (``reason=boundary-moved``)
   and the next dispatch collects against the new boundary;
 - writing a boundary drops the source bytes from every superseded record.
+  Only boundary records (checkpoint receipts and the first message) ever
+  hold them, so the drop looks those rows up by id and never reads the rest
+  of the thread while it holds the write lock.
 """
 
 from __future__ import annotations
@@ -196,6 +199,29 @@ def _checkpoint_receipt(thread_id: str, db):
     ).fetchone()
 
 
+def _superseded_sources_drop_sql() -> str:
+    """Drop source bytes from every other record of a thread that carries them.
+
+    The guard is statement text so SQLite reads only the rows in the
+    installed-boundary index; a bound key would scan the whole thread while
+    the write lock is held. The index also holds rows whose text merely
+    mentions the key (tool output quoting it), and SQLite rewrites every row
+    an UPDATE matches even when ``json_remove`` changes nothing, so the
+    ``json_type`` check limits the write to rows that really carry the key.
+    ``json_type`` raises on malformed text and SQLite does not order AND terms,
+    so the ``CASE`` makes ``json_valid`` run first.
+    Parameters: ``?1`` key path, ``?2`` thread id, ``?3`` kept record id.
+    """
+    # learning_schema imports this module, so its guard is imported here.
+    from infra.learning_schema import installed_boundary_guard
+
+    return (
+        "UPDATE messages SET metadata=json_remove(metadata, ?1) "
+        f"WHERE thread_id=?2 AND id<>?3 AND {installed_boundary_guard('metadata')} "
+        "AND CASE WHEN json_valid(metadata) THEN json_type(metadata, ?1) END IS NOT NULL"
+    )
+
+
 def _boundary_record(thread_id: str, db) -> tuple[str, dict[str, Any], Any] | None:
     row = _checkpoint_receipt(thread_id, db) or _first_message(thread_id, db)
     if row is None:
@@ -285,11 +311,8 @@ def _retain_prepared_installed_delivery(
     )
     # Superseded boundaries keep their public map but drop their source bytes.
     db.execute(
-        "UPDATE messages SET metadata=json_remove(metadata, ?) "
-        "WHERE thread_id=? AND id<>? AND instr(metadata, ?) > 0 "
-        "AND json_valid(metadata)",
-        (f'$."{INSTALLED_SOURCES}"', delivery.thread_id, prepared.message_id,
-         INSTALLED_SOURCES),
+        _superseded_sources_drop_sql(),
+        (f'$."{INSTALLED_SOURCES}"', delivery.thread_id, prepared.message_id),
     )
     return "written"
 

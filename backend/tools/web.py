@@ -1,5 +1,6 @@
 """Web tools: web_search and web_fetch."""
 
+import asyncio
 import html
 import json
 import re
@@ -9,12 +10,15 @@ from urllib.parse import urlparse
 import httpx
 
 from tools.base import Tool
+from tools.html_parse_lock import HTML_PARSE_LOCK as _HTML_PARSE_LOCK
 from tools.web_keyless_search import keyless_search
 from tools.web_search_outcome import WORKS, outcome_line, run_search
 
 # Shared constants
 USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_2) AppleWebKit/537.36"
 MAX_REDIRECTS = 5
+
+# Serialize in-process lxml use and teardown for web fetch; ddgs runs only in a child process.
 
 
 def _strip_tags(text: str) -> str:
@@ -47,7 +51,7 @@ def _validate_url(url: str) -> tuple[bool, str]:
 class WebSearchTool(Tool):
     """Search the web using Brave or the keyless DDGS library.
 
-    The Brave key is resolved on every call (Settings › Keys only), so a newly saved key works with no restart.
+    The Brave key is resolved on every call (Settings › Credentials only), so a newly saved key works with no restart.
     It goes only into this request's header; no text this tool returns
     carries it or either provider's error text.
     """
@@ -111,8 +115,6 @@ class WebFetchTool(Tool):
         self.max_chars = max_chars
 
     async def execute(self, url: str, extractMode: str = "markdown", maxChars: int | None = None, **kwargs: Any) -> str:
-        from readability import Document
-
         max_chars = maxChars or self.max_chars
 
         is_valid, error_msg = _validate_url(url)
@@ -133,9 +135,7 @@ class WebFetchTool(Tool):
             if "application/json" in ctype:
                 text, extractor = json.dumps(r.json(), indent=2, ensure_ascii=False), "json"
             elif "text/html" in ctype or r.text[:256].lower().startswith(("<!doctype", "<html")):
-                doc = Document(r.text)
-                content = self._to_markdown(doc.summary()) if extractMode == "markdown" else _strip_tags(doc.summary())
-                text = f"# {doc.title()}\n\n{content}" if doc.title() else content
+                text = await asyncio.to_thread(self._extract_html, r.text, extractMode)
                 extractor = "readability"
             else:
                 text, extractor = r.text, "raw"
@@ -149,7 +149,28 @@ class WebFetchTool(Tool):
         except Exception as e:
             return json.dumps({"error": str(e), "url": url}, ensure_ascii=False)
 
+    def _extract_html(self, html_content: str, extract_mode: str) -> str:
+        """Extract and release native parser objects under the shared lock."""
+        with _HTML_PARSE_LOCK:
+            text, error = self._extract_html_locked(html_content, extract_mode)
+        if error is not None:
+            raise RuntimeError(error)
+        return text
+
+    def _extract_html_locked(self, html_content: str, extract_mode: str) -> tuple[str, str | None]:
+        # Catch here so an exception traceback cannot carry a tree outside the lock.
+        try:
+            from readability import Document
+
+            doc = Document(html_content)
+            content = self._to_markdown(doc.summary()) if extract_mode == "markdown" else _strip_tags(doc.summary())
+            title = doc.title()
+            return (f"# {title}\n\n{content}" if title else content), None
+        except Exception as exc:
+            return "", str(exc)
+
     def _to_markdown(self, html_content: str) -> str:
         """Convert HTML to markdown using markdownify."""
-        from markdownify import markdownify
-        return _normalize(markdownify(html_content, heading_style="ATX", strip=["img"]))
+        with _HTML_PARSE_LOCK:
+            from markdownify import markdownify
+            return _normalize(markdownify(html_content, heading_style="ATX", strip=["img"]))

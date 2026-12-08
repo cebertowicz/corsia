@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
@@ -6,6 +7,14 @@ import { attachPreviewFeed, CLAIM_GRACE_MS } from './livePreviewFeed';
 import { textDigest, type DocumentFrame } from './documentWire';
 
 const DOC = 'Hello world. The rest stays.';
+
+// The feed digests the editor's text with Web Crypto, which a busy machine can finish after any fixed
+// number of ticks; every digest is tracked so `settle` waits for the digests and the placements behind them.
+const digests = vi.hoisted(() => new Set<Promise<string>>());
+vi.mock('./documentWire', async (importOriginal) => {
+	const real = await importOriginal<typeof import('./documentWire')>();
+	return { ...real, textDigest: (text: string) => { const digest = real.textDigest(text); digests.add(digest); return digest; } };
+});
 
 // A live view keeps its typing driver ticking after the test, and a tick after the file's
 // environment is gone throws on the missing document; every view is destroyed after its test.
@@ -24,12 +33,19 @@ function harness(doc = DOC, holdsCall: (callId: string) => boolean = () => false
 }
 
 const previews = (view: EditorView) => view.state.field(typedReveals).flatMap((lane) => lane.previews.map((p) => ({ ...p, threadId: lane.threadId })));
-const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0)); };
+const settle = async (): Promise<void> => {
+	for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+	if (!digests.size) return;
+	const pending = [...digests];
+	digests.clear();
+	await Promise.all(pending);
+	return settle();
+};
 const preview = (digest: string, slots: unknown[], callId = 'call-1', kind?: string) =>
 	({ type: 'doc_preview', call_id: callId, thread_id: 'thread-a', name: 'Alpha', digest, slots, ...(kind ? { kind } : {}) });
 const end = (outcome: string) => ({ type: 'doc_preview_end', call_id: 'call-1', thread_id: 'thread-a', outcome });
 
-afterEach(() => { vi.useRealTimers(); [...disposers].forEach((dispose) => dispose()); document.body.innerHTML = ''; });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); [...disposers].forEach((dispose) => dispose()); document.body.innerHTML = ''; });
 
 describe('live preview feed', () => {
 	it('places a slot when the frame was computed on the text this editor shows', async () => {
@@ -38,6 +54,17 @@ describe('live preview feed', () => {
 		h.send(preview(await textDigest(DOC), [{ slot: 0, from: 6, to: 11, at: 3, text: 're' }]));
 		await settle();
 		expect(previews(h.view)).toMatchObject([{ callId: 'call-1', threadId: 'thread-a', from: 6, to: 11, text: 'there' }]);
+	});
+
+	it('checks a frame’s digest by software when the browser has no WebCrypto, so a slot is still placed', async () => {
+		const doc = 'Héllo wörld 🙂. The rest stays.';
+		const wire = createHash('sha256').update(doc, 'utf8').digest('hex').slice(0, 16);
+		vi.stubGlobal('crypto', {});
+		const h = harness(doc);
+		h.send(preview(wire, [{ slot: 0, from: 6, to: 11, at: 0, text: 'the' }]));
+		h.send(preview(wire, [{ slot: 0, from: 6, to: 11, at: 3, text: 're' }]));
+		await settle();
+		expect(previews(h.view)).toMatchObject([{ callId: 'call-1', from: 6, to: 11, text: 'there' }]);
 	});
 
 	it('holds a slot back while the texts differ, then places it with everything received so far', async () => {

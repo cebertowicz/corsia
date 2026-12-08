@@ -62,7 +62,7 @@ def _harness_connection_available(provider: str) -> bool:
 def _harness_discovery_envelope(provider: str) -> dict | None:
     from connections.harness_models import read_discovery_envelope
 
-    return read_discovery_envelope(provider)
+    return fact_memo.memoized(("harness_discovery_envelope", provider), lambda: read_discovery_envelope(provider))
 
 
 def _cloud_providers_active() -> set[str]:
@@ -168,8 +168,7 @@ def _capabilities_for_row(
                 "values": levels,
                 "default": default if default in levels else levels[0],
                 # These harnesses own an "auto" mode that picks per turn, so the
-                # selector keeps offering it. Local models resolve to a concrete
-                # server-configured level instead.
+                # selector keeps offering it.
                 "supports_auto": True,
             }
         capabilities["context_window_max"] = context_window
@@ -179,9 +178,8 @@ def _capabilities_for_row(
         provider, row.get("provider_model_id", ""), row.get("litellm_model"),
     )
     # Cloud providers apply their own default when no effort is sent, so the
-    # selector keeps its "auto" option for them. Local models report the level
-    # they are configured to use, so the picker shows that instead of an unset
-    # state.
+    # selector keeps its "auto" option for them. Local shapes already carry
+    # supports_auto and show a configured server level or Auto when unset.
     if rc is not None and provider in ("openai", "anthropic"):
         rc = {**rc, "supports_auto": True}
     capabilities = {
@@ -335,11 +333,13 @@ def catalog_base_rows() -> list[dict]:
     from llm.harness_catalog import catalog_rows
     rows: list[dict] = []
     connections: dict[str, bool] = {}
-    for row in catalog_rows(model_catalog.get_model_status_catalog_rows()):
-        entry = _status_entry(row, cloud_active, server_status, loaded_ids_fn, private_servers, local_servers,
-                              harness_connections=connections)
-        if entry is not None:
-            rows.append(entry)
+    # The build reads one envelope per harness, however many models it lists.
+    with fact_memo.fact_reads():
+        for row in catalog_rows(model_catalog.get_model_status_catalog_rows()):
+            entry = _status_entry(row, cloud_active, server_status, loaded_ids_fn, private_servers, local_servers,
+                                  harness_connections=connections)
+            if entry is not None:
+                rows.append(entry)
     return rows
 
 
@@ -386,6 +386,4 @@ def _status_entry(row: dict, cloud_active, server_status, loaded_ids_fn,
         context_window=context_window, status=status, status_reason=status_reason,
         private_servers=private_servers, local_servers=local_servers,
     )
-    if row.get('default_listed') is False:
-        entry['default_listed'] = False
     return entry

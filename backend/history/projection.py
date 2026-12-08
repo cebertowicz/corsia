@@ -6,7 +6,11 @@ from bisect import bisect_right
 from collections.abc import Callable
 from typing import Any, NamedTuple, TypeVar
 
-from core.thread_lifecycle import TOOL_TRIM_MARKER
+from infra.delivery_states import (
+    PROVIDER_MISSING_RESULT_REASON,
+    TURN_ENDED_WITHOUT_RESULT_REASON,
+)
+from infra.tool_retention_marker import TOOL_TRIM_MARKER
 from history.boundaries import _slice_range, validate_boundary_identity
 from history.scoped_source import (
     predecessor_turn_order,
@@ -37,6 +41,13 @@ from history.types import (
 )
 
 _T = TypeVar("_T")
+# Calls whose result was never recorded: a read-time stub, the durable row a
+# Turn's terminal wrote for a call it left open, or the stub written when the
+# provider reported a call but never its result (the call may have been
+# cancelled partway through its effect).
+_NEVER_RECORDED_REASONS = frozenset({
+    "tool_result_missing", TURN_ENDED_WITHOUT_RESULT_REASON, PROVIDER_MISSING_RESULT_REASON,
+})
 
 
 class _Source(NamedTuple):
@@ -91,20 +102,22 @@ def _project_source(
     through: HistoryBoundary | None,
     include_unfinished_turn: bool,
 ) -> PortableHistoryProjection:
+    # Legality is a property of the source: a checkpoint cut inside a Turn
+    # that is still running stays legal when the render omits that Turn.
+    _validate_render_boundaries(
+        thread_id=thread_id,
+        epoch=source.epoch,
+        rows=source.rows,
+        source_turns=source.turns,
+        start_exclusive=start_exclusive,
+        through=through,
+    )
     source_turns = source.turns
     if not include_unfinished_turn:
         source_turns = [
             turn for turn in source_turns
             if turn.status not in _NONTERMINAL_TURN_STATES
         ]
-    _validate_render_boundaries(
-        thread_id=thread_id,
-        epoch=source.epoch,
-        rows=source.rows,
-        source_turns=source_turns,
-        start_exclusive=start_exclusive,
-        through=through,
-    )
     lower = start_exclusive.seq if start_exclusive is not None else 0
     upper = through.seq if through is not None else None
     selected = _selected_source_turns(
@@ -130,13 +143,14 @@ def _project_source(
     projected_turns = _project_selected_turns(selected, db=db)
     # One entry per LOST CALL, not per distinct seq: every stub in a Step is
     # anchored at that Step's own seq, so deduplicating would report a batch
-    # that lost twelve results as one. The notice states a count.
+    # that lost twelve results as one. The notice states a count. A call the
+    # Turn's terminal paid durably is the same loss, so it counts the same.
     missing_result_stub_seqs = tuple(
         sorted(
             message.seq
             for turn in projected_turns
             for message in turn.messages
-            if message.synthetic_reason == "tool_result_missing"
+            if message.synthetic_reason in _NEVER_RECORDED_REASONS
         )
     )
     return PortableHistoryProjection(

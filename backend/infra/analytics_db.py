@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import TYPE_CHECKING
+from contextlib import contextmanager
+from functools import wraps
+from typing import TYPE_CHECKING, Callable, Iterator, ParamSpec, TypeVar
 
 from infra.config import ANALYTICS_DB_PATH
 
@@ -19,7 +21,18 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _conn: "duckdb.DuckDBPyConnection | None" = None
-_init_lock = threading.Lock()
+_connection_lock = threading.RLock()
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def serialized(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Serialize a complete operation on the shared connection, including fetches."""
+    @wraps(fn)
+    def locked(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with _connection_lock:
+            return fn(*args, **kwargs)
+    return locked
 
 _BOOTSTRAP_DDL = """
 CREATE TABLE IF NOT EXISTS product_events (
@@ -66,28 +79,85 @@ ALTER TABLE request_slow ADD COLUMN IF NOT EXISTS dbq_read_ms DOUBLE;
 ALTER TABLE request_slow ADD COLUMN IF NOT EXISTS db_read_ms DOUBLE;
 ALTER TABLE request_slow ADD COLUMN IF NOT EXISTS dbq_bulk_ms DOUBLE;
 ALTER TABLE request_slow ADD COLUMN IF NOT EXISTS db_bulk_ms DOUBLE;
-CREATE INDEX IF NOT EXISTS idx_request_slow_ts ON request_slow (ts);
+CREATE TABLE IF NOT EXISTS worker_wait_daily (
+    day DATE NOT NULL,
+    outcome VARCHAR NOT NULL,
+    count BIGINT NOT NULL,
+    sum_ms DOUBLE NOT NULL,
+    max_ms DOUBLE NOT NULL,
+    buckets INTEGER[] NOT NULL,
+    PRIMARY KEY (day, outcome)
+);
+-- Browser-side request timing (see infra/client_request_timing.py): one row per day, engine, method,
+-- route template and measure. A request whose browser left a measure unfilled adds no row for it.
+CREATE TABLE IF NOT EXISTS client_request_timing_daily (
+    day DATE NOT NULL,
+    engine VARCHAR NOT NULL,
+    method VARCHAR NOT NULL,
+    route VARCHAR NOT NULL,
+    measure VARCHAR NOT NULL,
+    count BIGINT NOT NULL,
+    sum_ms DOUBLE NOT NULL,
+    max_ms DOUBLE NOT NULL,
+    buckets INTEGER[] NOT NULL,
+    PRIMARY KEY (day, engine, method, route, measure)
+);
+-- request_slow has no index. Nothing in the app reads it, the nightly age prune is
+-- a range delete that row-group min/max already narrows, and deleting through
+-- the old ts index failed ('Failed to delete all rows from index'), invalidating
+-- the shared connection so every later flush failed until restart.
+DROP INDEX IF EXISTS idx_request_slow_ts;
 """
 
 
+@serialized
 def get_db() -> "duckdb.DuckDBPyConnection":
-    """Return the process-wide DuckDB connection, bootstrapping on first call."""
+    """Return the singleton; callers must hold the connection lock through use and fetch.
+
+    Prefer ``connection()`` for production operations. This function only protects
+    opening and publication; its returned connection is not locked after return.
+    """
     global _conn
     if _conn is not None:
         return _conn
-    with _init_lock:
-        if _conn is not None:  # second writer lost the race
-            return _conn
-        import duckdb
+    import duckdb
 
-        ANALYTICS_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        log.info("opening analytics DB at %s", ANALYTICS_DB_PATH)
-        conn = duckdb.connect(str(ANALYTICS_DB_PATH))
-        conn.execute(_BOOTSTRAP_DDL)
-        _conn = conn
+    ANALYTICS_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    log.info("opening analytics DB at %s", ANALYTICS_DB_PATH)
+    conn = duckdb.connect(str(ANALYTICS_DB_PATH))
+    conn.execute(_BOOTSTRAP_DDL)
+    _conn = conn
     return _conn
 
 
+@contextmanager
+def connection() -> Iterator["duckdb.DuckDBPyConnection"]:
+    """Hold the connection lock through the caller's complete operation."""
+    with _connection_lock:
+        yield get_db()
+
+
+@contextmanager
+def cursor_connection() -> Iterator["duckdb.DuckDBPyConnection"]:
+    """Clear failed cursor operations' retained frames while the connection is locked.
+
+    Callers close and delete their cursor inside the context before an error leaves.
+    """
+    failure = None
+    with connection() as db:
+        try:
+            yield db
+        except Exception as exc:
+            log.exception("analytics cursor operation failed")
+            from infra.exception_cleanup import clear_exception_frames
+
+            clear_exception_frames(exc)
+            failure = exc
+    if failure is not None:
+        raise failure
+
+
+@serialized
 def close() -> None:
     """Close the singleton connection if it is open."""
     global _conn

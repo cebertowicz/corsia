@@ -102,8 +102,8 @@ function marks(state: EditorState): DecorationSet {
 }
 
 export interface SuggestionPointer {
-	/** The insert was pressed (or tapped): focus its card. */
-	focus: (id: string, anchor: DOMRect) => void;
+	/** The insert was pressed (or tapped): focus its card, opened at the press. */
+	focus: (id: string, click: MouseEvent) => void;
 	/** The pointer entered a suggestion's strike or insert, or left it (null). */
 	hover: (id: string | null) => void;
 }
@@ -128,9 +128,12 @@ const theme = EditorView.baseTheme({
 		wordBreak: 'normal',
 		overflowWrap: 'anywhere',
 	},
+	// In a table cell `anywhere` also shrinks the column's minimum width, so words break mid-word; `break-word` does not.
+	'td .cm-suggestion-insert, th .cm-suggestion-insert': { overflowWrap: 'break-word' },
 	'.cm-suggestion-insert::after': { content: 'attr(data-insert)' },
 	// Presentation only: never part of the document or a copy.
 	'.cm-suggestion-insert-after': { marginLeft: '0.25em' },
+	'.cm-suggestion-insert-below': { display: 'block', marginLeft: 0 },
 	'.cm-suggestion-focus': {
 		backgroundColor: 'color-mix(in srgb, var(--suggestion-color) 12%, transparent)',
 		borderRadius: '2px',
@@ -145,22 +148,28 @@ const theme = EditorView.baseTheme({
 
 /** The inline marks of open suggestions, derived from `commentRanges`, with the pointer behavior that goes with them. */
 export function suggestionMarks(pointer: () => SuggestionPointer): Extension[] {
+	// A touch has no pointer resting on the text: the mouseover a browser sends after one is its selection starting (a long press), and focusing the suggestion then redraws its marks and drops that selection.
+	// The last pointer to arrive decides, so a mouse that moves over the text after a touch (a touch laptop, a tablet with a trackpad) hovers again without a press.
+	let touched = false;
+	const arrived = (event: PointerEvent) => { touched = event.pointerType === 'touch'; return false; };
 	return [
 		EditorView.decorations.compute([commentRanges, suggestionTyping], marks),
 		theme,
 		EditorView.domEventHandlers({
+			pointerdown: arrived,
+			pointerover: arrived,
 			mousedown(event) {
 				const insert = suggestionOf(event.target);
 				const id = insert?.classList.contains('cm-suggestion-insert') ? insert.getAttribute(ID_ATTR) : null;
 				if (!insert || !id) return false;
 				// The insert is not document text: pressing it never moves the caret or starts an edit.
 				event.preventDefault();
-				pointer().focus(id, insert.getBoundingClientRect());
+				pointer().focus(id, event);
 				return true;
 			},
 			mouseover(event) {
 				const id = suggestionOf(event.target)?.getAttribute(ID_ATTR);
-				if (id) pointer().hover(id);
+				if (id && !touched) pointer().hover(id);
 				return false;
 			},
 			mouseout(event) {

@@ -54,7 +54,7 @@ class _Queued:
 class DocumentLane:
     def __init__(
         self, live: LiveDocument, *, validate_actor: Callable[[str, WriteActor | None], Awaitable],
-        write: Callable[[str, str], Awaitable],
+        write: Callable[..., Awaitable],
         policy: Callable[[Operation, str], Awaitable[Publication | None]] | None = None,
         published: Callable[[], None] | None = None, artifact_id: str = "",
         admission: PublicationGate | None = None,
@@ -233,32 +233,49 @@ class DocumentLane:
 
     # Candidate construction stays in live_candidate; durable recording in live_lane_record.
 
-    async def _execute(self, operation: Operation) -> WriteResult:
+    async def _execute(self, operation: Operation, expected_sha256: str | None = None) -> WriteResult:
         """Run one write; an outside write caught at the rename re-runs it on top.
 
         The rejected attempt replaced nothing and its pending row is discarded,
         so the re-run imports the outside text exactly as any write does.
         """
         from doceditor.document_save import FileChangedOutside
+        if operation.kind == "accept":
+            await self._save_pending_typing()
         for _ in range(OUTSIDE_WRITE_ATTEMPTS - 1):
             try:
-                return await self._attempt(operation)
+                return await self._attempt(operation, expected_sha256)
             except FileChangedOutside:
                 log.info("Live write met an outside write before its rename; re-running on top of it")
-        return await self._attempt(operation)
+        return await self._attempt(operation, expected_sha256)
 
-    async def _attempt(self, operation: Operation) -> WriteResult:
+    async def _save_pending_typing(self) -> None:
+        """Typing not yet in the file is saved first as its own version under its typist, so an accept's
+        version holds only the accepted text. With no typist or viewer known, the accept's version keeps it."""
+        await self._barrier()
+        prior_hash = await self._import()
+        typist = self.live.typist or self.live.viewer_actor()
+        if typist is not None and file_hash(self.live.text.encode("utf-8")) != prior_hash:
+            await self._execute(Operation("flush", actor=typist))
+
+    async def _attempt(self, operation: Operation, expected_sha256: str | None = None) -> WriteResult:
         # A landed write disproves only store failures recorded before it started.
         generation = await asyncio.to_thread(self.live.store.failure_generation)
         await self._barrier()
         prior_hash = await self._import()
+        if expected_sha256 is not None and file_hash(self.live.text.encode("utf-8")) != expected_sha256:
+            from doceditor.document_save import DocumentSaveError, STALE_MESSAGE
+            raise DocumentSaveError("stale", STALE_MESSAGE)
         fork, accepted, skipped, receipt, author = await build_candidate(self.live, operation)
+        if accepted:
+            operation = replace(operation, accepted=tuple(accepted))
         text = str(fork["text"])
         ranges = candidate_ranges(self.live, fork)
         await self.validate_actor(text, operation.actor)
         publication = await self.policy(operation, text) if self.policy else None
+        merged = operation.kind == "write" and text != operation.content
         if operation.kind == "edit" and operation.multi_edit and text == self.live.text:
-            self._advance_author(operation, author)
+            self._advance_author(operation, author, merged)
             return WriteResult(text, True, receipt=receipt)
         # Only for the typing reveal: looked up once the write is admitted, and
         # never able to fail it.
@@ -268,7 +285,7 @@ class DocumentLane:
         record = await record_candidate(self.live, fork, prior_hash, publication, operation)
         await _checkpoint("record")
         try:
-            await self.write(text, prior_hash)
+            await self.write(text, prior_hash, operation)
         except Exception:
             await asyncio.to_thread(self.live.store.discard, record.op_id)
             self.live.pending_changed()
@@ -281,24 +298,24 @@ class DocumentLane:
             self.live.pending_changed()
         except StoreRefused:
             server_saved = False
+            self.live.pending_changed()
         if server_saved and cleared:
             self.retry.cleared(generation)
         if server_saved:
             # The write has landed before memory publication yields. A queued
             # call by this author must capture the landed base, not the old read.
-            self._advance_author(operation, author)
+            self._advance_author(operation, author, merged)
             await self.live.apply_committed(record.candidate, record.mirror_state, record.result_hash, writer)
         else:
             self.live.apply_unsaved(record.candidate)
-            self._advance_author(operation, author)
+            self._advance_author(operation, author, merged)
         if server_saved and self.published:
             self.published()
         if server_saved and self.promoted:
             await self.promoted()
-        return WriteResult(text, server_saved, operation.kind == "write" and text != operation.content,
-                           accepted=accepted, skipped=skipped, receipt=receipt)
+        return WriteResult(text, server_saved, merged, accepted=accepted, skipped=skipped, receipt=receipt)
 
-    def _advance_author(self, operation: Operation, author: tuple[bytes, str]) -> None:
+    def _advance_author(self, operation: Operation, author: tuple[bytes, str], merged: bool) -> None:
         # Detached writes land through this same owner, before others' edits merge.
         if operation.actor is None:
             return
@@ -306,6 +323,8 @@ class DocumentLane:
         self.live.bases.pop(own_hash, None)
         self.live.bases[own_hash] = state
         self.live.read_bases[operation.actor.thread_id] = own_hash
+        if not operation.actor.direct_user:
+            self.live.sections.wrote(operation.actor.thread_id, merged)
         while len(self.live.bases) > self.live.base_limit:
             self.live.bases.pop(next(iter(self.live.bases)))
 
@@ -329,6 +348,14 @@ class DocumentLane:
     async def recover(self) -> None:
         from doceditor.live_recovery import recover
         await self._submit(lambda: recover(self))
+
+    async def restore(self, operation: Operation, expected_sha256: str) -> WriteResult:
+        """Run a whole-text replace only while the live text still hashes to ``expected_sha256``, the
+        text the person restored from; checked in this lane's turn, so no write lands in between. An
+        outside edit seen before the final check counts as a change, and a rejected attempt rechecks.
+        Another writer can still race the final check and rename. A stale attempt writes nothing;
+        the next save of the document records that edit."""
+        return await self._submit(lambda: self._execute(operation, expected_sha256))
 
     async def choose(self, kind: Literal["corsia", "file"], *, actor: WriteActor | None = None,
                      cancel_event=None) -> WriteResult:

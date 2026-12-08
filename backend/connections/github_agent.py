@@ -10,7 +10,9 @@ view, so a shell spawn that reads one view gets an environment, a grant and a de
 rule that agree.
 
 The account is ready only when ``gh api user`` in its own home answered with a
-login that is not the person's own, and the person's login is known.
+login that is not the person's own, and the person's own GitHub is known: a stored
+login, or an answered check that found no GitHub login in their ``gh``, or no ``gh``
+(a person with no GitHub account of their own). A failed check proves neither.
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_for
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Literal
 
 from connections import agent_binary_from_config
 from connections.github_agent_home import (
@@ -36,6 +39,7 @@ from connections.github_agent_home import (
     stores_token,
 )
 from connections.github_person import request_probe, same_login
+from connections.github_signin import NO_OWN_LOGIN
 from infra.database import get_db
 
 log = logging.getLogger(__name__)
@@ -46,6 +50,13 @@ FRESH_SECONDS = 15 * 60.0
 # A failed or due verification starts again no sooner than this.
 RETRY_SECONDS = 60.0
 VERIFY_SECONDS = 10.0
+
+#: Every cause a view can name; readers that word causes cover all of these.
+Cause = Literal[
+    "read_failed", "multiple_accounts", "github_executable_missing", "signed_out",
+    "credential_missing", "token_not_in_home", "token_rejected", "verify_failed", "verifying",
+    "own_login_unknown", "person_account",
+]
 _ROWS = """SELECT a.id, a.source_home, a.state, a.revision, c.config
            FROM vendor_accounts a JOIN connections c ON c.id=a.connection_id
            WHERE c.provider=? AND a.state!='removed' AND a.source_home IS NOT NULL"""
@@ -62,26 +73,35 @@ class Verified:
 @dataclass(frozen=True)
 class Failed:
     definite: bool
-    cause: str
+    cause: Cause
     at: float
 
 
 @dataclass(frozen=True)
 class AgentAccountView:
-    """One read of the agents' account; ``absent`` is the only state that leaves shells alone."""
+    """One read of the agents' account; ``absent`` leaves ordinary shells alone."""
 
     state: str  # not_installed | needs_auth | unverified | wrong_account | ready
-    cause: str | None = None
+    cause: Cause | None = None
     absent: bool = False
     account_id: str | None = None
     home: str | None = None
     binary: str | None = None
     login: str | None = None
     user_id: int | None = None
+    unconfirmed: bool = False  # ready with no own login to compare: only the person can tell
 
     @property
     def ready(self) -> bool:
         return self.state == "ready"
+
+    @property
+    def answer_pending(self) -> bool:
+        """No verification answer yet; a caller that must not act locked waits on ``verify_now``.
+
+        ``own_login_unknown`` is not pending: the person's login comes from a background probe
+        that ``verify_now`` does not wait for, so waiting cannot settle it."""
+        return self.cause == "verifying"
 
 
 # key -> result, and key -> in-flight verification. A key is an immutable fact:
@@ -135,10 +155,7 @@ def _verify(binary: str, home: str) -> Verified | Failed:
 
 
 def _verify_and_store(key: tuple, binary: str, home: str) -> None:
-    """Verify, then store the answer under the key it started with, before the future completes.
-
-    A soft failure never drops a verified answer.
-    """
+    """Store the answer under its starting key before the future completes; a soft failure keeps a verified one."""
     try:
         result = _verify(binary, home)
     except Exception as exc:  # noqa: BLE001 - a crashed verification is an unknown answer
@@ -180,17 +197,20 @@ def _agent_binary(config: dict) -> str | None:
     return agent_binary_from_config(config)
 
 
-def _read(db) -> tuple[list, str | None]:
+def _read(db) -> tuple[list, str | None, bool]:
+    """The account rows, the person's stored login, and whether their own gh has no sign-in."""
     connection = db or get_db()
     rows = connection.execute(_ROWS, (PROVIDER,)).fetchall()
     person = connection.execute(_PERSON, (PROVIDER,)).fetchone()
-    login = _config(person["config"] if person else None).get("login")
-    return rows, login if isinstance(login, str) and login else None
+    config = _config(person["config"] if person else None)
+    login = config.get("login")
+    login = login if isinstance(login, str) and login else None
+    return rows, login, login is None and config.get(NO_OWN_LOGIN) is True
 
 
 def _resolve(db, *, wait: float | None) -> AgentAccountView:
     try:
-        rows, person = _read(db)
+        rows, person, no_own_login = _read(db)
     except Exception as exc:  # noqa: BLE001 - an unreadable row is never read as no account
         log.warning("agents' github account read failed: %s", type(exc).__name__)
         return AgentAccountView("unverified", "read_failed")
@@ -225,15 +245,16 @@ def _resolve(db, *, wait: float | None) -> AgentAccountView:
         with _lock:
             entry = _results.get(key)
     if person is None:
-        request_probe()
-        return replace(base, state="unverified", cause="own_login_unknown")
+        request_probe()  # keeps looking, so a personal sign-in made later is still caught
+        if not no_own_login:
+            return replace(base, state="unverified", cause="own_login_unknown")
     if entry is None:
         return replace(base, state="unverified", cause="verifying")
     if isinstance(entry, Failed):
         return replace(base, state="needs_auth" if entry.definite else "unverified", cause=entry.cause)
     if same_login(entry.login, person):
         return replace(base, state="wrong_account", cause="person_account")
-    return replace(base, state="ready", login=entry.login, user_id=entry.user_id)
+    return replace(base, state="ready", login=entry.login, user_id=entry.user_id, unconfirmed=person is None)
 
 
 def view(db=None) -> AgentAccountView:
@@ -247,12 +268,14 @@ def verify_now(db=None) -> AgentAccountView:
 
 
 def source_state(account: AgentAccountView) -> dict:
-    """The model-source row: the state, a named cause, and the login once verified."""
+    """The model-source row: the state, a named cause, the login once verified, and whether it was compared."""
     shown: dict = {"state": account.state}
     if account.cause is not None:
         shown["cause"] = account.cause
     if account.ready:
         shown["login"] = account.login
+    if account.ready and account.unconfirmed:
+        shown["own_login_checked"] = False
     return shown
 
 
@@ -266,6 +289,9 @@ def _git_config(account: AgentAccountView) -> list[tuple[str, str]]:
         ("credential.https://github.com.helper", helper),
         ("url.https://github.com/.insteadOf", "git@github.com:"),
         ("url.https://github.com/.insteadOf", "ssh://git@github.com/"),
+        # Keeps a push to an HTTPS GitHub URL on HTTPS when an insteadOf rule rewrites it to SSH:
+        # Git uses a matching push rule before any insteadOf for a push.
+        ("url.https://github.com/.pushInsteadOf", "https://github.com/"),
         ("user.name", name),
         ("user.email", email),
         ("user.useConfigOnly", "true"),
@@ -278,11 +304,26 @@ def shell_env(account: AgentAccountView) -> dict[str, str]:
     """An agent shell's GitHub identity: nothing without an account, the bot's once ready, else locked.
 
     Locked means ``gh`` points at an absent home, Git has no credential helper and an
-    empty identity, and SSH remotes go over HTTPS, so a push fails rather than falls
-    back to the person's own login.
+    empty identity, and GitHub SSH remotes, and HTTPS ones a Git rewrite turns into SSH,
+    push over HTTPS, so a push fails rather than falls back to the person's own login.
+    SSH itself is untouched, so the person's key still reaches GitHub through an SSH host
+    alias, the person's own ``pushInsteadOf`` to SSH, or a command that sets its own SSH
+    command.
     """
-    if account.absent:
-        return {}
+    return {} if account.absent else _identity_env(account)
+
+
+def script_view() -> AgentAccountView:
+    """Scripts have a locked identity and no account-home grant; GitHub uses the forwarder."""
+    return AgentAccountView("needs_auth")
+
+
+def locked_env() -> dict[str, str]:
+    """Git and gh settings for a script without direct account access."""
+    return _identity_env(script_view())
+
+
+def _identity_env(account: AgentAccountView) -> dict[str, str]:
     entries = _git_config(account)
     env = {"GH_CONFIG_DIR": account.home if account.ready and account.home else LOCKED_HOME,
            "GIT_CONFIG_COUNT": str(len(entries))}
@@ -291,6 +332,49 @@ def shell_env(account: AgentAccountView) -> dict[str, str]:
         env[f"GIT_CONFIG_VALUE_{index}"] = value
     assert set(env) == set(BOT_ENV_NAMES)
     return env
+
+
+def script_forwarder_credential(account: AgentAccountView) -> str:
+    """Read the agents' credential for the script forwarder only; never return it to a script."""
+    import yaml
+
+    if not account.ready or not account.home:
+        raise ValueError("agents' GitHub account is not ready")
+    try:
+        document = yaml.safe_load((Path(account.home) / "hosts.yml").read_text())
+        host = document["github.com"]
+        value = host.get("oauth_token")
+        if value is None and account.login:
+            value = host.get("users", {}).get(account.login, {}).get("oauth_token")
+        if not isinstance(value, str) or not value:
+            raise ValueError("agents' GitHub credential is unavailable")
+        return value
+    except (OSError, KeyError, TypeError, yaml.YAMLError) as exc:
+        raise ValueError("agents' GitHub credential is unavailable") from exc
+
+
+def backend_gh(account: AgentAccountView) -> tuple[str, dict[str, str] | None]:
+    """How the backend runs ``gh`` for CORSIA's own GitHub writes: executable and environment.
+
+    The host's own ``gh`` and environment (None) when there is no agents' account; as
+    the account once ready; locked like a shell otherwise, so a write fails rather than
+    lands under the person's own login.
+    """
+    if account.absent:
+        return "gh", None
+    home = account.home if account.ready and account.home else LOCKED_HOME
+    return account.binary or "gh", clean_env() | {"GH_CONFIG_DIR": home, "GH_PROMPT_DISABLED": "1"}
+
+
+def backend_gh_now() -> tuple[str, dict[str, str] | None, AgentAccountView]:
+    """``backend_gh`` for the account as it is now, with that account: every backend read and write runs ``gh`` this way.
+
+    The first call after a restart finds the account still verifying and waits once for the answer.
+    """
+    account = view()
+    if account.cause == "verifying":
+        account = verify_now()
+    return (*backend_gh(account), account)
 
 
 def sandbox_ro_dirs(account: AgentAccountView) -> list[Path]:

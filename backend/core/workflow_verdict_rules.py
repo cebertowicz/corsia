@@ -153,7 +153,8 @@ def _rule(calls: Sequence[MeasureCall], look: int) -> Verdict | None:
             return Verdict("revert", "cost_worse_no_gain", look, tuple(calls), {"cost_worse": costly})
         cheaper = any(c.call == "better" for c in spend)
         if not cheaper:
-            return Verdict("revert", "no_gain_not_cheaper", look, tuple(calls))
+            # Early looks run at stricter confidence, so "no gain yet" there is weak evidence: wait for the next look.
+            return Verdict("revert", "no_gain_not_cheaper", look, tuple(calls)) if look == 3 else None
         if any(c.reason == SMALL_HARM for c in quality):
             return Verdict("revert", "cheaper_small_harm", look, tuple(calls))
         return Verdict("keep", "no_worse", look, tuple(calls), {"cheaper": True})
@@ -227,25 +228,25 @@ def decide_arms(plan: FrozenPlan, arms: TwoArms, now: datetime, *, inputs: Mappi
             return None, False
         return _rule([call(measure, cut[1], cut[0], look=look) for measure in plan.measures], look), True
 
+    counted = [result for result in overall if result.role != "shown" and result.call not in BLOCKED | {"unknown"}]
+    n = min((result.n_new for result in counted), default=0)
     first, reached = rule_at(1)
     if not reached:
-        counted = [result for result in overall if result.role != "shown" and result.call not in BLOCKED | {"unknown"}]
         groups = sorted({group for result in counted for group in result.groups})
         return Verdict("collecting", "below_minimum", 0, tuple(counted),
-                       {**context, "n": min((result.n_new for result in counted), default=0),
-                        "minimum": plan.minimum, "groups": [list(group) for group in groups]})
+                       {**context, "n": n, "minimum": plan.minimum, "groups": [list(group) for group in groups]})
     if first is not None:
         return Verdict(first.word, first.reason, 1, first.calls, {**context, **first.inputs})
     second, reached = rule_at(2)
     if not reached:
-        return Verdict("collecting", "wait_for_look_2", 1, (), {**context, "minimum": LOOK_MULTIPLES[2] * plan.minimum})
+        return Verdict("collecting", "wait_for_look_2", 1, (), {**context, "n": n, "minimum": LOOK_MULTIPLES[2] * plan.minimum})
     if second is not None:
         return Verdict(second.word, second.reason, 2, second.calls, {**context, **second.inputs})
     if not arms.continue_if_unclear:
         return Verdict("revert", "queued_after_look_2", 2, (), context)
     final, reached = rule_at(3)
     if not reached:
-        return Verdict("collecting", "wait_for_look_3", 2, (), {**context, "minimum": LOOK_MULTIPLES[3] * plan.minimum})
+        return Verdict("collecting", "wait_for_look_3", 2, (), {**context, "n": n, "minimum": LOOK_MULTIPLES[3] * plan.minimum})
     assert final is not None
     return Verdict(final.word, final.reason, 3, final.calls, {**context, **final.inputs})
 
@@ -260,8 +261,9 @@ def decide(history: WorkflowHistory, plan: FrozenPlan, now: datetime,
     inputs = {"baseline": plan.baseline, "skipped": list(plan.skipped)}
     if replaced_by is not None and all(run.settled(window, now) for run in _side(history, plan.version)):
         reached = decide_arms(plan, TwoArms(tuple(control), tuple(changed)), now, inputs=inputs)
-        if reached.word == "collecting" and reached.reason == "below_minimum":
-            return Verdict("changed_early", "replaced_before_look_1", 0, (),
+        # A replaced version gets no more runs, so a look it is still waiting for never comes.
+        if reached.word == "collecting":
+            return Verdict("changed_early", f"replaced_before_look_{reached.look + 1}", reached.look, (),
                            {**inputs, "version": plan.version, "k": len(changed), "next": replaced_by[0]})
         return reached
     return decide_arms(plan, TwoArms(tuple(control), tuple(changed)), now, inputs=inputs)

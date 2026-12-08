@@ -58,7 +58,6 @@ function providers(screen: ScreenId) {
 		capabilities: { units: 'accounts' as const, rollover: true },
 		// The approved mockups show Claude Code rolling over and Codex not.
 		rollover: provider_key === 'claude-code',
-		order: units.length > 1 ? units.map((unit) => unit.id) : null,
 		disabled,
 		revision: 1,
 		units,
@@ -129,7 +128,7 @@ async function openActivity(page: Page) {
 		await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	}
 	await page.getByRole('button', { name: 'Activity', exact: true }).click();
-	await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible();
+	await expect(page.getByRole('region', { name: 'Activity', exact: true })).toBeVisible();
 }
 
 async function waitForModalToSettle(modal: Locator) {
@@ -183,7 +182,6 @@ test.describe('@surface:provider-policy Slice 2 subscription capture matrix', ()
 					await expect(accounts.getByText('Personal Max · sam@example.com')).toBeVisible();
 					await expect(accounts.getByLabel('Account usage').first()).toHaveText('5h 38% left · wk 59% left');
 					await accounts.scrollIntoViewIfNeeded();
-					await expect(accounts.getByRole('button', { name: 'Move Personal Max · sam@example.com up' })).toBeVisible();
 				} else {
 					await openActivity(page);
 					await createProjectAndOpenSettings(page, `subscription-${screen}-${surface}`);
@@ -342,11 +340,10 @@ test.describe('@surface:provider-policy Slice 2 subscription capture matrix', ()
 			policy = { ...policyFor('W1'), overriding_projects: ['Atlas migration', 'Field notes', 'Release operations', 'Research notebook', 'Customer support'].map((name, index) => ({ id: `project-${index}`, name })) };
 			let modal = await openWorkspace(surface);
 			await expect(modal.getByText('Overridden in 5 projects:')).toBeVisible();
-			await expect(modal.getByRole('button', { name: 'Move Personal account with an intentionally long display name for narrow layouts · sam@example.com up' })).toBeVisible();
 			await page.screenshot({ path: testInfo.outputPath(`long-name-five-projects-${surface}.png`), animations: 'disabled', scale: 'css' });
 
 			accounts = vendorAccounts();
-			policy = { ...policyFor('W1'), providers: policyFor('W1').providers.map((provider) => provider.provider_key === 'claude-code' ? { ...provider, rollover: false, order: null } : provider) };
+			policy = { ...policyFor('W1'), providers: policyFor('W1').providers.map((provider) => provider.provider_key === 'claude-code' ? { ...provider, rollover: false } : provider) };
 			modal = await openWorkspace(surface);
 			await expect(modal.getByRole('button', { name: 'Roll over when an account hits its limit' })).toBeVisible();
 			await expect(modal.getByRole('button', { name: /Move Personal Max/ })).toHaveCount(0);
@@ -362,14 +359,15 @@ test.describe('@surface:provider-policy Slice 2 subscription capture matrix', ()
 			await expect(modal.getByText(/usage unknown/i)).toBeVisible();
 			await page.screenshot({ path: testInfo.outputPath(`limited-unknown-${surface}.png`), animations: 'disabled', scale: 'css' });
 
-			accounts = vendorAccounts().map((account, index) => index === 0 ? { ...account, state: 'legacy' } : account);
+			// A converted Default: signed out until the person signs it in, with the hint that says why.
+			accounts = vendorAccounts().map((account, index) => index === 0 ? { ...account, name: 'Default', is_default: true, state: 'signed_out', upgrade_reason: 'sign_in_to_keep_using_account' } : account);
 			policy = policyFor('W1');
 			modal = await openWorkspace(surface);
-			await expect(modal.getByText('Managed by provider')).toBeVisible();
+			await expect(modal.getByText('Signed out. Sign in to keep using this account.')).toBeVisible();
+			await expect(modal.locator('[data-link-target]').getByRole('button', { name: 'Sign in' })).toBeVisible();
 			await expect(modal.getByRole('button', { name: 'Roll over when an account hits its limit' })).toBeVisible();
-			await expect(modal.getByRole('button', { name: 'Move Personal Max · sam@example.com up' })).toBeVisible();
 			await expect(modal.getByRole('button', { name: 'Use Personal Max · sam@example.com', exact: true })).toBeVisible();
-			await page.screenshot({ path: testInfo.outputPath(`managed-${surface}.png`), animations: 'disabled', scale: 'css' });
+			await page.screenshot({ path: testInfo.outputPath(`signed-out-default-${surface}.png`), animations: 'disabled', scale: 'css' });
 
 			accounts = vendorAccounts();
 			saveAttempt = 0;

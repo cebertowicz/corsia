@@ -81,12 +81,11 @@ def _slug(target):
     return json.loads(target.read_text())['models'][0]['slug']
 
 
-async def _refresh(monkeypatch, provider, *, is_default=False, source_home='/synthetic/./source'):
+async def _refresh(monkeypatch, provider, *, source_home='/synthetic/./source'):
     from connections import harness_models
     from connections.account_discovery_types import StagedDiscovery
 
-    context = SimpleNamespace(provider=provider, is_default=is_default, source_home=source_home,
-                              prior_discovery=None)
+    context = SimpleNamespace(provider=provider, source_home=source_home, prior_discovery=None)
     calls, writes = [], []
     async def spawn(*argv, **kwargs):
         calls.append((argv, kwargs))
@@ -173,7 +172,7 @@ def synthetic(accounts, monkeypatch, tmp_path):
         commands={"login": ("login",), "status": ("status",), "logout": ("logout",)},
         missing_cause="synthetic_missing", in_progress_cause="synthetic_signin_in_progress",
         identity_facts=("login", "plan"), comparison_keys=("login",), status_report_keys={},
-        clean_env=lambda: {}, default_warm_home=lambda: str(tmp_path / "warm"),
+        clean_env=lambda: {},
         validate_hint=validate, workspace_default=True, sign_out=sign_out))
     upsert_connection(type="cli", provider="synthetic", status="available", config={})
     return account_profiles.profile_for("synthetic")
@@ -214,6 +213,189 @@ def test_success_commits_receipt_then_publishes_own_cache(accounts, tmp_path):
     assert _governed(context, tmp_path, target, discovery['cache_receipt']) == 'New'
     with pytest.raises(RuntimeError, match='account_model_cache_changed'):
         _governed(context, tmp_path, target, old_receipt)
+
+
+def test_launch_between_commit_and_publication_reads_committed_cache(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, staged, _, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+    results = []
+
+    def launch_before_publish(account_id, stage, receipt, connection):
+        monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+        try:
+            results.append(_governed(context, tmp_path, target, receipt))
+        except RuntimeError as error:
+            results.append(str(error))
+        publish(account_id, stage, receipt, connection)
+
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', launch_before_publish)
+    _commit(db, context, staged)
+    staged.close()
+    assert results == ['New']
+    assert _governed(context, tmp_path, target, _cache_receipt(db, custom['id'])) == 'New'
+
+
+def test_launch_recovers_after_publication_was_interrupted(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, staged, root, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+
+    def interrupted(*_):
+        raise OSError('synthetic interrupted publication')
+
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', interrupted)
+    _commit(db, context, staged)
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+    staged.close()  # Discovery home cleanup still happens after an interrupted publish.
+    assert not root.exists()
+    assert _governed(context, tmp_path, target, _cache_receipt(db, custom['id'])) == 'New'
+
+
+def test_superseded_interrupted_receipt_cannot_recover(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, first, _, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', lambda *_: None)
+    _commit(db, context, first)
+    first_receipt = _cache_receipt(db, custom['id'])
+    first.close()
+    second, _ = _stage(target, 'Successor')
+    _commit(db, context, second)
+    second.close()
+    assert _cache_receipt(db, custom['id']) != first_receipt
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+    with pytest.raises(RuntimeError, match='account_model_cache_changed'):
+        _governed(context, tmp_path, target, first_receipt)
+    assert _slug(target) == 'Old'
+    assert first.cache_stage.fresh.exists()
+
+
+def test_staged_cache_changed_after_validation_is_not_published(accounts, tmp_path, monkeypatch):
+    from connections import model_cache_stage
+
+    db, _, custom, _ = accounts
+    context, staged, _, target = _bundle(db, custom, tmp_path)
+    validate = model_cache_stage.validate_cache
+
+    def replace_after_validation(receipt, path):
+        valid = validate(receipt, path)
+        if valid and path == staged.cache_stage.fresh:
+            replacement = tmp_path / 'replacement-after-validation'
+            replacement.write_text('{"models": [{"slug": "Foreign"}]}')
+            replacement.replace(path)
+        return valid
+
+    monkeypatch.setattr(model_cache_stage, 'validate_cache', replace_after_validation)
+    _commit(db, context, staged)
+    assert _slug(target) == 'Old'
+    with pytest.raises(RuntimeError, match='account_model_cache_changed'):
+        _governed(context, tmp_path, target, _cache_receipt(db, custom['id']))
+    staged.close()
+
+
+def test_interrupted_publish_does_not_recover_a_changed_staged_cache(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, staged, _, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', lambda *_: None)
+    _commit(db, context, staged)
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+    staged.cache_stage.fresh.write_text('{"models": [{"slug": "Foreign"}]}')
+    staged.close()
+    with pytest.raises(RuntimeError, match='account_model_cache_changed'):
+        _governed(context, tmp_path, target, _cache_receipt(db, custom['id']))
+    assert _slug(target) == 'Old'
+
+
+def _interrupted_publish(db, custom, tmp_path, monkeypatch):
+    """A committed publish whose rename never ran, with the real publisher restored."""
+    from connections import account_discovery_commit
+
+    context, staged, _, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', lambda *_: None)
+    _commit(db, context, staged)
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+    return context, staged, target, _cache_receipt(db, custom['id'])
+
+
+def _recovery_warnings(caplog):
+    return [record.getMessage() for record in caplog.records
+            if record.name == 'connections.account_discovery_commit']
+
+
+def test_receipt_predating_staged_recovery_recovers_nothing_and_says_nothing(accounts, tmp_path, monkeypatch, caplog):
+    from connections.account_discovery_commit import recover_cache
+
+    db, _, custom, _ = accounts
+    _, staged, target, receipt = _interrupted_publish(db, custom, tmp_path, monkeypatch)
+    pre_change = {key: value for key, value in receipt.items()
+                  if key not in ('staged_path', 'expected_identity', 'account_id')}
+    with caplog.at_level(logging.WARNING, logger='connections.account_discovery_commit'):
+        assert recover_cache(pre_change, target) is False
+    assert _recovery_warnings(caplog) == []
+    assert _slug(target) == 'Old'
+    staged.close()
+
+
+def test_recovery_inside_another_writer_is_refused_as_a_programming_error(accounts, tmp_path, monkeypatch):
+    from connections.account_discovery_commit import recover_cache
+    from infra.database import TransactionOwnershipError, write_transaction
+
+    db, _, custom, _ = accounts
+    _, staged, target, receipt = _interrupted_publish(db, custom, tmp_path, monkeypatch)
+    with pytest.raises(TransactionOwnershipError, match='outermost'):
+        with write_transaction(db, scope='outer'):
+            recover_cache(receipt, target)
+    assert _slug(target) == 'Old'
+    staged.close()
+
+
+@pytest.mark.parametrize('error', ['lane', 'loop_thread'])
+def test_a_misplaced_write_in_recovery_is_raised_not_reported_as_a_changed_cache(
+        accounts, tmp_path, monkeypatch, caplog, error):
+    from connections import account_discovery_commit
+    from infra.db_connection import LaneWriteError
+    from infra.db_loop_guard import LoopThreadWriteError
+
+    db, _, custom, _ = accounts
+    _, staged, target, receipt = _interrupted_publish(db, custom, tmp_path, monkeypatch)
+    raised = {'lane': LaneWriteError, 'loop_thread': LoopThreadWriteError}[error]
+
+    def misplaced_write(*_):
+        raise raised('write outside the writer')
+
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', misplaced_write)
+    with caplog.at_level(logging.WARNING, logger='connections.account_discovery_commit'):
+        with pytest.raises(raised):
+            account_discovery_commit.recover_cache(receipt, target)
+    assert _recovery_warnings(caplog) == []
+    assert _slug(target) == 'Old'
+    staged.close()
+
+
+def test_a_changed_staged_cache_makes_recovery_report_its_cause(accounts, tmp_path, monkeypatch, caplog):
+    from connections.account_discovery_commit import recover_cache
+
+    db, _, custom, _ = accounts
+    _, staged, target, receipt = _interrupted_publish(db, custom, tmp_path, monkeypatch)
+    staged.cache_stage.fresh.write_text('{"models": [{"slug": "Foreign"}]}')
+    with caplog.at_level(logging.WARNING, logger='connections.account_discovery_commit'):
+        assert recover_cache(receipt, target) is False
+    assert _recovery_warnings(caplog) == [
+        f"model cache recovery failed for account {custom['id']}: RuntimeError: model_cache_path_changed"]
+    assert _slug(target) == 'Old'
+    assert staged.cache_stage.fresh.exists(), 'the retained stage was removed by a failed recovery'
+    staged.close()
 
 
 def test_bundle_nested_in_another_writer_is_refused_and_changes_nothing(accounts, tmp_path):
@@ -458,11 +640,14 @@ async def test_actual_custom_refresh_version_uses_clean_own_verbatim_source_home
 @pytest.mark.real_harness_cli
 @pytest.mark.asyncio
 @pytest.mark.parametrize('provider', ['codex', 'claude-code'])
-async def test_actual_default_refresh_preserves_original_version_command_without_env_or_stdin(monkeypatch, provider):
-    result, calls, writes = await _refresh(monkeypatch, provider, is_default=True, source_home=None)
+async def test_actual_default_refresh_version_uses_clean_own_source_home(monkeypatch, provider):
+    result, calls, writes = await _refresh(monkeypatch, provider)
     assert result == 'committed'
     assert calls == [(('/synthetic/vendor', '--version'),
-                      {'stdout': asyncio.subprocess.PIPE, 'stderr': asyncio.subprocess.PIPE})]
+                      {'stdout': asyncio.subprocess.PIPE, 'stderr': asyncio.subprocess.PIPE,
+                       'stdin': asyncio.subprocess.DEVNULL,
+                       'env': {'CLEAN': provider,
+                               'CODEX_HOME' if provider == 'codex' else 'CLAUDE_CONFIG_DIR': '/synthetic/./source'}})]
     assert writes[0][0] == 'commit_discovery_bundle'
 
 
@@ -558,7 +743,7 @@ def test_api_and_delegation_share_the_s8_label_after_an_earlier_removal(client_r
     assert api_label == _account_label(third["id"]) == "Third"
 
 
-def test_ordered_policy_api_and_thread_ownership(client_refuses_unsigned_api, accounts):
+def test_policy_api_and_thread_ownership(client_refuses_unsigned_api, accounts):
     db, legacy, second, third = accounts
     legacy_route = "/api/projects/destination-project/vendor-accounts/codex"
     route = "/api/provider-policy/codex?project_id=destination-project"
@@ -567,7 +752,6 @@ def test_ordered_policy_api_and_thread_ownership(client_refuses_unsigned_api, ac
     assert client_refuses_unsigned_api.put(legacy_route, json=body).status_code == 404
     response = client_refuses_unsigned_api.put(route, json=body)
     assert response.status_code == 200
-    assert response.json()["order"] == ordered
     assert response.json()["disabled"] == [legacy["id"]]
     payload = client_refuses_unsigned_api.get("/api/provider-policy?project_id=destination-project").json()
     saved = next(item for item in payload["providers"] if item["provider_key"] == "codex")
@@ -619,10 +803,10 @@ def test_policy_write_drops_its_own_removed_account_ids_but_refuses_foreign_ones
     echoed = client.put("/api/provider-policy/codex", json={
         "rollover": True, "order": [third["id"], second["id"]], "disabled": [second["id"]], "expected_revision": 1})
     assert echoed.status_code == 200
-    assert echoed.json()["order"] == [third["id"]] and echoed.json()["disabled"] == []
+    assert echoed.json()["disabled"] == []
 
     foreign = client.put("/api/provider-policy/codex", json={
-        "rollover": True, "order": [third["id"], "not-an-account"], "disabled": [], "expected_revision": 2})
+        "rollover": True, "disabled": ["not-an-account"], "expected_revision": 2})
     assert foreign.status_code == 422 and foreign.json()["code"] == "account_conflict"
     assert "belong to this provider" in foreign.json()["detail"]
 
@@ -657,6 +841,8 @@ def test_person_account_pin_ignores_the_runtime_epoch_holds_a_busy_choice_and_ke
     from connections.vendor_accounts import add_account, set_account_state
 
     db, legacy, second, third = accounts
+    legacy = set_account_state(legacy['id'], 'signed_in', expected_revision=legacy['revision'], db=db)
+    _ready(db, legacy)
     route = "/api/threads/destination/vendor-account"
     select_account("destination", "codex", account_id=legacy["id"], db=db)
     db.execute("UPDATE threads SET runtime_context_epoch=runtime_context_epoch+5 WHERE id='destination'")
@@ -687,14 +873,14 @@ def test_person_account_pin_ignores_the_runtime_epoch_holds_a_busy_choice_and_ke
                             "WHERE thread_id='destination' AND provider='codex'").fetchone()) == (second["id"], third["id"])
 
 
-def test_catalog_order_and_custom_unknown_evidence_keeps_display_capabilities(accounts):
+def test_catalog_stable_order_and_custom_unknown_evidence_keeps_display_capabilities(accounts):
     from connections.account_policy import select_account
     from connections.provider_policy import ordered_accounts, set_policy
     from llm.account_catalog import project_accounts
 
     db, legacy, second, third = accounts
-    ordered = [third["id"], second["id"]]
-    policy = set_policy("destination-project", "codex", rollover=False, order=ordered,
+    ordered = [row['id'] for row in sorted((second, third), key=lambda row: (row['created_at'], row['id']))]
+    policy = set_policy("destination-project", "codex", rollover=False,
                         disabled=[legacy["id"]], expected_revision=0, db=db)
     assert [account["id"] for account in ordered_accounts("codex", policy, db=db)] == ordered
     select_account("destination", "codex", db=db)
@@ -703,10 +889,10 @@ def test_catalog_order_and_custom_unknown_evidence_keeps_display_capabilities(ac
            "cache_marker": "Cached"}
     raw = project_accounts([row], thread_id="destination", db=db)[0]
     assert [item["account_id"] for item in raw["runs_on"]] == ordered
-    assert [item["account_id"] for item in raw["runs_on"] if item["selected"]] == [third["id"]]
+    assert [item["account_id"] for item in raw["runs_on"] if item["selected"]] == [ordered[0]]
     assert raw["status"] == "ready"
     selected = next(item for item in raw["runs_on"] if item["selected"])
-    assert selected["account_id"] == third["id"]
+    assert selected["account_id"] == ordered[0]
     assert selected["status"] == "unavailable"
     assert selected["status_reason"] == "account_model_not_discovered"
     assert raw["resolved_identity"] is None
@@ -860,14 +1046,14 @@ def test_ready_different_selector_and_stale_login_cannot_publish_catalog(account
 def test_rename_api_preserves_label_text_when_submitting_the_ui_custom_prefill(client_refuses_unsigned_api, accounts):
     """The rename field may submit only `label.custom`, never the person-facing label text."""
     from connections.models import upsert_connection
-    from connections.vendor_accounts import DEFAULT_COMPARISON, default_account
+    from vendor_account_fixtures import seed_default_account
 
     db, _, named, _ = accounts
     db.execute("UPDATE vendor_accounts SET identity_json=? WHERE id=?", (json.dumps({"email": "named@example.test"}), named["id"]))
     upsert_connection(type="cli", provider="claude-code", status="available", config={"binary": "/bin/test"}, db=db)
-    unnamed = default_account("claude-code", db=db)
-    db.execute("UPDATE vendor_accounts SET identity_json=? WHERE id=?", (
-        json.dumps({DEFAULT_COMPARISON: {"facts": {"email": "org@example.test", "org_name": "Acme"}}}), unnamed["id"],
+    unnamed = seed_default_account("claude-code", db=db)
+    db.execute("UPDATE vendor_accounts SET state='signed_in',identity_json=? WHERE id=?", (
+        json.dumps({"email": "org@example.test", "org_name": "Acme"}), unnamed["id"],
     ))
     db.commit()
 
@@ -888,11 +1074,10 @@ def test_rename_api_preserves_label_text_when_submitting_the_ui_custom_prefill(c
 
 def test_account_labels_use_login_facts_and_the_s8_fallback():
     from connections.account_profiles import account_label
-    from connections.vendor_accounts import DEFAULT_COMPARISON
 
     default = {
-        "id": "default", "provider": "claude-code", "name": "Default", "source_home": None,
-        "identity": {DEFAULT_COMPARISON: {"facts": {"email": "default@example.test", "org_name": "Acme"}}},
+        "id": "default", "provider": "claude-code", "name": "Default", "source_home": "/private/default", "is_default": True, "state": "signed_in",
+        "identity": {"email": "default@example.test", "org_name": "Acme"},
         "created_at": "2026-10-01T00:00:00Z",
     }
     assert account_label(default, rows=[default]) == {
@@ -900,10 +1085,10 @@ def test_account_labels_use_login_facts_and_the_s8_fallback():
     }
 
     personal_org = {
-        "id": "personal-org", "provider": "claude-code", "name": "Default", "source_home": None,
-        "identity": {DEFAULT_COMPARISON: {"facts": {
+        "id": "personal-org", "provider": "claude-code", "name": "Default", "source_home": "/private/default", "is_default": True, "state": "signed_in",
+        "identity": {
             "email": "person@example.test", "org_name": "person@example.test's Organization",
-        }}},
+        },
         "created_at": "2026-10-01T00:00:00Z",
     }
     assert account_label(personal_org, rows=[personal_org]) == {
@@ -912,7 +1097,7 @@ def test_account_labels_use_login_facts_and_the_s8_fallback():
     }
 
     renamed = {
-        "id": "work", "provider": "claude-code", "name": "Work", "source_home": "/private/work",
+        "id": "work", "provider": "claude-code", "name": "Work", "source_home": "/private/work", "is_default": False, "state": "signed_in",
         "identity": {"email": "work@example.test", "org_name": "Acme"}, "created_at": "2026-10-01T00:00:00Z",
     }
     assert account_label(renamed, rows=[renamed]) == {
@@ -920,16 +1105,16 @@ def test_account_labels_use_login_facts_and_the_s8_fallback():
     }
 
     known_email_without_detail = {
-        "id": "plain", "provider": "codex", "name": "Default", "source_home": None,
-        "identity": {DEFAULT_COMPARISON: {"facts": {"email": "plain@example.test"}}}, "created_at": "2026-10-01T00:00:00Z",
+        "id": "plain", "provider": "codex", "name": "Default", "source_home": "/private/default", "is_default": True, "state": "signed_in",
+        "identity": {"email": "plain@example.test"}, "created_at": "2026-10-01T00:00:00Z",
     }
     assert account_label(known_email_without_detail, rows=[known_email_without_detail]) == {
         "name": "plain@example.test", "email": "plain@example.test", "text": "plain@example.test", "custom": None, "identified": True,
     }
 
     codex_without_email = {
-        "id": "codex-default", "provider": "codex", "name": "Default", "source_home": None,
-        "identity": {DEFAULT_COMPARISON: {"facts": {"account_fp": "fingerprint", "plan": "Plus"}}},
+        "id": "codex-default", "provider": "codex", "name": "Default", "source_home": "/private/default", "is_default": True, "state": "signed_in",
+        "identity": {"account_fp": "fingerprint", "plan": "Plus"},
         "created_at": "2026-10-02T00:00:00Z",
     }
     assert account_label(codex_without_email, rows=[
@@ -937,8 +1122,8 @@ def test_account_labels_use_login_facts_and_the_s8_fallback():
     ]) == {"name": "ChatGPT Plus", "email": None, "text": "ChatGPT Plus", "custom": None, "identified": True}
 
     codex_without_email_or_plan = {
-        "id": "codex-unobserved", "provider": "codex", "name": "Default", "source_home": None,
-        "identity": {DEFAULT_COMPARISON: {"facts": {"account_fp": "fingerprint"}}},
+        "id": "codex-unobserved", "provider": "codex", "name": "Default", "source_home": "/private/default", "is_default": True, "state": "signed_in",
+        "identity": {"account_fp": "fingerprint"},
         "created_at": "2026-10-03T00:00:00Z",
     }
     assert account_label(codex_without_email_or_plan, rows=[codex_without_email_or_plan]) == {
@@ -946,7 +1131,7 @@ def test_account_labels_use_login_facts_and_the_s8_fallback():
     }
 
     custom_without_email = {
-        "id": "codex-custom", "provider": "codex", "name": "Personal", "source_home": "/private/personal",
+        "id": "codex-custom", "provider": "codex", "name": "Personal", "source_home": "/private/personal", "is_default": False, "state": "signed_in",
         "identity": {"plan": "Plus"}, "created_at": "2026-10-02T00:00:00Z",
     }
     assert account_label(custom_without_email, rows=[
@@ -963,11 +1148,10 @@ def test_account_labels_use_login_facts_and_the_s8_fallback():
 ])
 def test_account_label_identified_is_false_only_for_the_bare_vendor(provider, name, source_home, identity, identified):
     from connections.account_profiles import account_label
-    from connections.vendor_accounts import DEFAULT_COMPARISON
 
     account = {
         "id": "a", "provider": provider, "name": name, "source_home": source_home,
-        "identity": identity if source_home else {DEFAULT_COMPARISON: {"facts": identity}},
+        "is_default": source_home is None, "state": "signed_in", "identity": identity,
         "created_at": "2026-10-01T00:00:00Z",
     }
     assert account_label(account, rows=[account])["identified"] is identified
@@ -980,11 +1164,10 @@ def test_account_label_identified_is_false_only_for_the_bare_vendor(provider, na
 ])
 def test_renamed_builtin_account_uses_its_user_name(identity, expected):
     from connections.account_profiles import account_label
-    from connections.vendor_accounts import DEFAULT_COMPARISON
 
     builtin = {
-        "id": "builtin", "provider": "claude-code", "name": "Work", "source_home": None,
-        "identity": {DEFAULT_COMPARISON: {"facts": identity}}, "created_at": "2026-10-01T00:00:00Z",
+        "id": "builtin", "provider": "claude-code", "name": "Work", "source_home": "/private/default",
+        "is_default": True, "state": "signed_in", "identity": identity, "created_at": "2026-10-01T00:00:00Z",
     }
     assert account_label(builtin, rows=[builtin]) == expected
 
@@ -998,9 +1181,9 @@ def test_email_less_default_labels_use_vendor_and_plan_not_creation_order():
         "identity": {"plan": "Plus"}, "created_at": "2026-10-01T00:00:00Z", "is_default": True,
     }
     builtin = {
-        "id": "builtin", "provider": "codex", "name": "Default", "source_home": None,
-        "identity": {"default_comparison": {"facts": {"plan": "Plus"}}},
-        "created_at": "2026-10-02T00:00:00Z", "is_default": False,
+        "id": "builtin", "provider": "codex", "name": "Default", "source_home": "/private/default",
+        "identity": {"plan": "Plus"}, "state": "signed_in",
+        "created_at": "2026-10-02T00:00:00Z", "is_default": True,
     }
     removed = {
         "id": "removed", "provider": "codex", "name": "Removed", "source_home": "/private/removed",
@@ -1009,8 +1192,8 @@ def test_email_less_default_labels_use_vendor_and_plan_not_creation_order():
     # Display/default order cannot change an identifier fallback.
     rows = [builtin, first, removed]
     assert account_label(builtin, rows=rows)["text"] == "ChatGPT Plus"
-    first["is_default"], builtin["is_default"] = False, True
-    assert account_label(builtin, rows=rows)["text"] == "ChatGPT Plus"
+    first["is_default"], builtin["is_default"] = True, False
+    assert account_label(builtin, rows=rows)["text"] == "Default"
 
     with pytest.raises(AccountError, match="not present"):
         account_label(builtin, rows=[first, removed])
@@ -1020,8 +1203,8 @@ def test_account_label_does_not_depend_on_creation_timestamp_format():
     from connections.account_profiles import account_label
 
     builtin = {
-        "id": "builtin", "provider": "codex", "name": "Default", "source_home": None,
-        "identity": {"default_comparison": {"facts": {"plan": "Plus"}}},
+        "id": "builtin", "provider": "codex", "name": "Default", "source_home": "/private/default",
+        "identity": {"plan": "Plus"}, "is_default": True, "state": "signed_in",
         "created_at": "2026-10-02T00:00:00+00:00",
     }
     added = {
@@ -1039,7 +1222,7 @@ def test_user_named_default_is_not_treated_as_the_builtin_default_account():
 
     named_default = {
         "id": "named-default", "provider": "codex", "name": "Default", "source_home": "/private/named-default",
-        "identity": {"plan": "Plus"}, "created_at": "2026-10-01T00:00:00Z",
+        "is_default": False, "state": "signed_in", "identity": {"plan": "Plus"}, "created_at": "2026-10-01T00:00:00Z",
     }
     assert account_label(named_default, rows=[named_default]) == {
         "name": "Default", "email": None, "text": "Default", "custom": "Default", "identified": True,
@@ -1154,33 +1337,40 @@ async def test_built_in_sign_out_hooks_start_nothing_without_the_vendor_binary(a
 def test_scope_account_resolves_without_a_thread_or_a_write(accounts):
     from connections.account_policy import scope_account
     from connections.provider_policy import set_policy
-    from connections.vendor_accounts import default_account, list_accounts, set_account_state
+    from connections.models import upsert_connection
+    from connections.vendor_accounts import add_account, default_account, list_accounts, set_account_state
 
     db, legacy, second, third = accounts
     legacy, second = default_account("codex"), second["id"]
-    assert scope_account("codex", project_id=None, db=db) == (legacy["id"], None)
-    assert scope_account("codex", project_id="destination-project", db=db) == (legacy["id"], None)
+    set_account_state(legacy["id"], "signed_in", expected_revision=legacy["revision"], db=db)
+    upsert_connection(type="cli", provider="claude-code", status="available", config={"binary": "/bin/test"})
+    claude = add_account("claude-code", "Claude")
+    set_account_state(claude["id"], "signed_in", expected_revision=claude["revision"])
+    expected = min((legacy, accounts[2], third), key=lambda row: (row['created_at'], row['id']))['id']
+    assert scope_account("codex", project_id=None, db=db) == (expected, None)
+    assert scope_account("codex", project_id="destination-project", db=db) == (expected, None)
     assert scope_account("codex", project_id="missing", db=db) == (None, "project_policy_missing")
     # Without a provider Default, an unordered policy selects the first enabled account.
     db.execute("UPDATE vendor_accounts SET is_default=0 WHERE connection_id IN "
                "(SELECT id FROM connections WHERE provider='claude-code')")
     db.commit()
-    claude_ids = [account["id"] for account in list_accounts(provider="claude-code", db=db)]
+    claude_ids = [account['id'] for account in sorted(list_accounts(provider='claude-code', db=db),
+                                                      key=lambda row: (row['created_at'], row['id']))]
     assert scope_account("claude-code", project_id="destination-project", db=db) == (claude_ids[0], None)
-    set_policy("destination-project", "claude-code", rollover=False, order=None, disabled=claude_ids,
+    set_policy("destination-project", "claude-code", rollover=False, disabled=claude_ids,
                expected_revision=0, db=db)
     assert scope_account("claude-code", project_id="destination-project", db=db) == (None, "account_project_denied")
     assert scope_account("claude-code", project_id=None, db=db) == (claude_ids[0], None)
     # Ordered and unordered scope policies both select their first permitted account.
     disabled = [legacy["id"], third["id"]]
-    set_policy("destination-project", "codex", rollover=False, order=[second], disabled=disabled,
+    set_policy("destination-project", "codex", rollover=False, disabled=disabled,
                expected_revision=0, db=db)
     assert scope_account("codex", project_id="destination-project", db=db) == (second, None)
-    assert scope_account("codex", project_id="actor-project", db=db) == (legacy["id"], None)
-    set_policy("destination-project", "codex", rollover=False, order=None, disabled=disabled,
+    assert scope_account("codex", project_id="actor-project", db=db) == (expected, None)
+    set_policy("destination-project", "codex", rollover=False, disabled=disabled,
                expected_revision=1, db=db)
     assert scope_account("codex", project_id="destination-project", db=db) == (second, None)
-    set_policy("destination-project", "codex", rollover=False, order=[second], disabled=disabled,
+    set_policy("destination-project", "codex", rollover=False, disabled=disabled,
                expected_revision=2, db=db)
     set_account_state(second, "signed_out", expected_revision=1)
     assert scope_account("codex", project_id="destination-project", db=db) == (second, "account_signed_out")
@@ -1237,7 +1427,8 @@ def test_sign_out_route_calls_the_profile_hook_after_the_state_commits(client, m
         seen.append((account["provider"], get_account(account["id"])["state"]))
         return {"status": "done", "cause": None}
 
-    upsert_connection(type="cli", provider="claude-code", status="available", config={"binary": "/bin/test"})
+    upsert_connection(type="cli", provider="claude-code", status="available",
+                      config={"binary": "/bin/test", "harness_model_cache": {}})
     for provider in ("codex", "claude-code"):
         monkeypatch.setitem(account_profiles._PROFILES, provider,
                             replace(account_profiles.profile_for(provider), sign_out=recorder))

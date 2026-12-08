@@ -17,6 +17,7 @@ reading, which is the vulnerability rather than the fix.
 
 from __future__ import annotations
 
+from infra.message_update_schema import MESSAGE_UPDATE_SCHEMA_SQL
 from infra.thread_confinement import Reader
 
 import asyncio
@@ -231,11 +232,11 @@ def test_exact_tool_labels_only_older_epochs_historical(fresh_db):
 def _run_search(fresh_db, **params) -> str:
     """Execute the history-search tool against the in-memory database."""
     import tools.query_search as search_module
-    from infra import database
+    from infra import agent_pool_search, database, search_pool_route
     from tools.query_search import SearchHistoryTool
 
-    async def _inline(fn):
-        return fn()
+    async def _inline(fn, *args):
+        return fn(*args)
 
     class _KeepOpen:
         def __init__(self, conn):
@@ -248,21 +249,29 @@ def _run_search(fresh_db, **params) -> str:
             pass
 
     original_db, original_run = database.get_db, search_module.run_in_db
+    original_bulk, original_read = search_module.run_bulk, search_module.run_read
+    original_search, original_route = agent_pool_search.search, search_pool_route._use_pool
     database.get_db = lambda: _KeepOpen(fresh_db)
-    search_module.run_in_db = _inline
+    agent_pool_search.search = lambda payload: agent_pool_search.search_in_db(fresh_db, payload)
+    search_pool_route._use_pool = False
+    search_module.run_in_db = search_module.run_bulk = search_module.run_read = _inline
     try:
         return asyncio.run(SearchHistoryTool().execute(**params))
     finally:
         database.get_db = original_db
         search_module.run_in_db = original_run
+        search_module.run_bulk, search_module.run_read = original_bulk, original_read
+        agent_pool_search.search, search_pool_route._use_pool = original_search, original_route
 
 
 def test_search_tool_labels_only_older_epoch_as_historical(fresh_db):
     """The search presentation reserves historical for an older epoch."""
     fresh_db.execute(
         "CREATE TABLE messages (id TEXT PRIMARY KEY, thread_id TEXT,"
-        " role TEXT, content TEXT, metadata TEXT, created_at TEXT, delivery_state TEXT)"
+        " role TEXT, content TEXT, metadata TEXT, created_at TEXT, delivery_state TEXT,"
+        " seq INTEGER)"
     )
+    fresh_db.executescript(MESSAGE_UPDATE_SCHEMA_SQL)
     _install_checkpoint(
         fresh_db, thread_id="t1", narrative="Current event routing.", checkpoint_id="cp-current"
     )
@@ -292,8 +301,10 @@ def test_search_reports_omitted_checkpoints_rather_than_hiding_them(fresh_db):
     # message history, so supply the empty table that half needs.
     fresh_db.execute(
         "CREATE TABLE messages (id TEXT PRIMARY KEY, thread_id TEXT,"
-        " role TEXT, content TEXT, metadata TEXT, created_at TEXT, delivery_state TEXT)"
+        " role TEXT, content TEXT, metadata TEXT, created_at TEXT, delivery_state TEXT,"
+        " seq INTEGER)"
     )
+    fresh_db.executescript(MESSAGE_UPDATE_SCHEMA_SQL)
     fresh_db.commit()
     _install_checkpoint(
         fresh_db, thread_id="t1", narrative="We chose event routing."

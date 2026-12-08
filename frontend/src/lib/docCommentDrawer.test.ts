@@ -1,68 +1,44 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clickedOpener, footerFocusHome, onSheetMoved, openerFocus, presence } from './docCommentDrawer';
+import { clickedOpener, listAnchorRect, onSheetMoved, openerFocus, presence, scrollListToCard, writingField } from './docCommentDrawer';
 
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
 
-/** A drawer with a heading to rest on and a footer holding Send now. */
-function drawer() {
-	document.body.innerHTML = '<section><h2 tabindex="-1">Comments</h2><div data-footer><button type="button">Send now</button></div></section><button type="button" data-outside>Elsewhere</button>';
-	const heading = document.querySelector<HTMLElement>('h2')!;
-	const footer = document.querySelector<HTMLElement>('[data-footer]')!;
-	const send = footer.querySelector<HTMLButtonElement>('button')!;
-	const action = footerFocusHome(footer, () => heading);
-	return { heading, footer, send, action };
-}
-const settled = () => new Promise<void>((resolve) => queueMicrotask(resolve));
-
-describe('footerFocusHome', () => {
-	it('moves focus to the drawer heading when Send now is disabled under it and focus drops to the page', async () => {
-		const { heading, send } = drawer();
-		send.focus();
-		// What a browser does to a focused control that is disabled, which jsdom does not: focus goes to the page, and
-		// the control, disabled by then, reports focusout with nowhere it went.
-		send.blur();
-		send.disabled = true;
-		send.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
-		await settled();
-		expect(document.activeElement).toBe(heading);
+describe('listAnchorRect', () => {
+	it.each(['header', 'div'])('uses the marked %s row bottom and the entry width', (tag) => {
+		document.body.innerHTML = `<${tag} data-document-bar-row><span><button></button></span></${tag}>`;
+		const row = document.querySelector<HTMLElement>('[data-document-bar-row]')!;
+		const entry = row.querySelector('button')!;
+		row.getBoundingClientRect = () => new DOMRect(0, 0, 300, 60);
+		entry.getBoundingClientRect = () => new DOMRect(90, 12, 58, 36);
+		const anchor = listAnchorRect(entry)!;
+		expect([anchor.left, anchor.right, anchor.top, anchor.bottom]).toEqual([90, 148, 12, 60]);
 	});
-
-	it('moves focus to the drawer heading when the footer leaves while focus is inside it', async () => {
-		const { heading, footer, send, action } = drawer();
-		send.focus();
-		footer.remove();
-		action.destroy();
-		await settled();
-		expect(document.activeElement).toBe(heading);
+	it('retains an entry outside a marked row and handles a missing entry', () => {
+		const entry = document.createElement('button');
+		entry.getBoundingClientRect = () => new DOMRect(90, 12, 58, 36);
+		expect(listAnchorRect(entry)?.bottom).toBe(48);
+		expect(listAnchorRect(null)).toBeNull();
 	});
+});
 
-	it('leaves focus alone when it moves somewhere on purpose or the footer never held it', async () => {
-		const { heading, footer, send, action } = drawer();
-		const outside = document.querySelector<HTMLElement>('[data-outside]')!;
-		send.focus();
-		outside.focus();
-		await settled();
-		expect(document.activeElement).toBe(outside);
-		// An enabled control blurred (the window losing focus, a click on bare text) is not the footer's doing.
-		send.focus();
-		send.blur();
-		await settled();
-		expect(document.activeElement).toBe(document.body);
-		footer.remove();
-		action.destroy();
-		await settled();
-		expect(document.activeElement).not.toBe(heading);
-	});
-
-	it('does nothing when the heading has gone with the drawer', async () => {
-		const { heading, footer, send, action } = drawer();
-		send.focus();
-		heading.remove();
-		footer.remove();
-		action.destroy();
-		await settled();
-		expect(document.activeElement).toBe(document.body);
-	});
+it('keeps a visible candidate in place while still scrolling ordinary or offscreen cards', () => {
+	document.body.innerHTML = '<section><div class="drawer-comments"><div><div data-comment-id="a"></div></div></div></section>';
+	const drawer = document.querySelector<HTMLElement>('section')!;
+	const list = drawer.querySelector<HTMLElement>('.drawer-comments')!;
+	const card = drawer.querySelector<HTMLElement>('[data-comment-id]')!;
+	list.getBoundingClientRect = () => ({ top: 100, bottom: 500 } as DOMRect);
+	card.getBoundingClientRect = () => ({ top: 200, bottom: 300 } as DOMRect);
+	list.scrollTo = vi.fn();
+	scrollListToCard(drawer, 'a', false, true);
+	expect(list.scrollTo).not.toHaveBeenCalled();
+	scrollListToCard(drawer, 'a', true, true);
+	expect(list.scrollTo).toHaveBeenCalledTimes(1);
+	card.getBoundingClientRect = () => ({ top: 600, bottom: 700 } as DOMRect);
+	scrollListToCard(drawer, 'a', false, true);
+	expect(list.scrollTo).toHaveBeenCalledTimes(2);
+	card.getBoundingClientRect = () => ({ top: 200, bottom: 300 } as DOMRect);
+	scrollListToCard(drawer, 'a', false);
+	expect(list.scrollTo).toHaveBeenCalledTimes(3);
 });
 
 describe('openerFocus', () => {
@@ -149,5 +125,32 @@ describe('onSheetMoved', () => {
 		expect(() => onSheetMoved(document.createElement('div'))()).not.toThrow();
 		await new Promise((resolve) => requestAnimationFrame(resolve));
 		expect(reveal).not.toHaveBeenCalled();
+	});
+});
+
+describe('writingField', () => {
+	const surface = () => {
+		document.body.innerHTML = '<div data-thread-id="a"><textarea class="ct-input"></textarea><button>Resolve</button></div>'
+			+ '<div data-thread-id="gone"><textarea class="ct-input"></textarea></div><div class="composer"><textarea></textarea></div><textarea id="other"></textarea>';
+		return (selector: string) => document.querySelector(selector);
+	};
+
+	it('names a reply field by its thread, so the other form finds the same one', () => {
+		const at = surface();
+		expect(writingField(at('[data-thread-id="a"] textarea'), [{ id: 'a' }], false)?.selector).toBe('[data-thread-id="a"] .ct-input');
+	});
+
+	it('names the composer only while a draft is the surface', () => {
+		const at = surface();
+		expect(writingField(at('.composer textarea'), [], true)?.selector).toBe('.composer textarea');
+		expect(writingField(at('.composer textarea'), [], false)).toBeNull();
+	});
+
+	it('is null for anything that is not one of these comments\' fields', () => {
+		const at = surface();
+		expect(writingField(at('button'), [{ id: 'a' }], true)).toBeNull();
+		expect(writingField(at('#other'), [{ id: 'a' }], true)).toBeNull();
+		expect(writingField(at('[data-thread-id="gone"] textarea'), [{ id: 'a' }], true)).toBeNull();
+		expect(writingField(null, [{ id: 'a' }], true)).toBeNull();
 	});
 });

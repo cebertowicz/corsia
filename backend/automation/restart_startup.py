@@ -6,6 +6,7 @@ import asyncio
 import json
 import time
 import uuid
+from dataclasses import replace
 
 from infra.db_async import run_in_db
 from infra.time import utc_now_iso
@@ -78,13 +79,61 @@ async def run_startup_reconcile(logger) -> tuple[object, tuple[str, ...], str | 
     return reconciled
 
 
+def _remove_terminal_lifecycle_results(logger) -> None:
+    """Remove prior lifecycle results only after their operations are terminal."""
+    import re
+    from automation.self_restart import TERMINAL_STATUSES, operation_by_id
+    from infra.config import STATE_LOGS_DIR
+
+    for path in STATE_LOGS_DIR.glob("lifecycle-*.result"):
+        match = re.fullmatch(r"lifecycle-([0-9a-f]{32})\.result", path.name)
+        if not match:
+            continue
+        operation = operation_by_id(match.group(1))
+        if operation and operation["status"] in TERMINAL_STATUSES:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.exception("could not remove terminal lifecycle result {}", path.name)
+
+
+async def _join_person_comment_recovery(recovery, logger, cancelled: bool) -> None:
+    """Join the recovery pass without letting it delay, fail or outlive the drive.
+
+    A cancellation arriving here while the drive waits reaches ``recovery``
+    directly, because awaiting a task forwards its owner's cancellation to it.
+    A cancellation that arrived earlier, while the drive's own work was still
+    running, is forwarded here instead: the drive never waits out a stalled pass
+    it has already been told to stop, and never reports a cancelled drive as
+    finished. Recovery's own failure is reported, never raised: it belongs to no
+    other startup work.
+    """
+    if cancelled:
+        recovery.cancel()
+    try:
+        await recovery
+    except asyncio.CancelledError:
+        recovery.cancel()
+        await asyncio.gather(recovery, return_exceptions=True)
+        raise
+    except Exception:
+        logger.exception("startup phase: person comment recovery failed")
+
+
 async def run_startup_drive(harness_task, recovered, wakes, rolled_back_operation, logger) -> None:
     """Time and report the lifecycle-owned post-bind drive phase.
 
     An Update this startup left ``verifying`` is settled here too, when its
     shell never confirms; the drive failing does not stop that settlement.
+
+    The marker-gated person-comment recovery pass starts here as well, since it
+    is post-bind work that must not gate readiness. It is joined only after this
+    phase has reported its own outcome, so neither a failure nor a hang of
+    recovery touches the work above; the drive stays alive as its owner so
+    shutdown still cancels and joins it.
     """
     from automation.update_verification import settle_unconfirmed_update
+    from plans import public as plans
 
     async def drive() -> None:
         await harness_task
@@ -97,13 +146,18 @@ async def run_startup_drive(harness_task, recovered, wakes, rolled_back_operatio
 
     phase_started = time.monotonic()
     logger.info("startup phase: restart continuity drive started")
+    recovery = asyncio.create_task(plans.recover_person_comments())
+    cancelled = False
     try:
         outcomes = await asyncio.gather(drive(), settle_unconfirmed_update(logger), return_exceptions=True)
         for outcome in outcomes:
             if isinstance(outcome, BaseException):
                 raise outcome
+        # After the outcomes, so a cleanup failure cannot hide a recovery failure.
+        await run_in_db(_remove_terminal_lifecycle_results, logger)
     except asyncio.CancelledError:
         logger.warning("startup phase: restart continuity drive cancelled")
+        cancelled = True
         raise
     except (Exception, BaseExceptionGroup) as exc:
         logger.error(
@@ -112,10 +166,13 @@ async def run_startup_drive(harness_task, recovered, wakes, rolled_back_operatio
             exc,
         )
         raise
-    logger.info(
-        "startup phase: restart continuity drive complete in {:.1f}s",
-        time.monotonic() - phase_started,
-    )
+    else:
+        logger.info(
+            "startup phase: restart continuity drive complete in {:.1f}s",
+            time.monotonic() - phase_started,
+        )
+    finally:
+        await _join_person_comment_recovery(recovery, logger, cancelled)
 
 
 async def reconcile_startup_continuity(logger) -> tuple[object, tuple[str, ...], str | None]:
@@ -132,6 +189,7 @@ async def reconcile_startup_continuity(logger) -> tuple[object, tuple[str, ...],
     from infra.llm_usage import reconcile_pending_turn_usage
     from infra.thread_recovery import recover_threads
     from automation.restart_wakes import materialize_pending_registrations
+    from doceditor.agent_comment_writes import recover_line
 
     await run_in_db(close_out_prior_self_restart)
     projected_usage = await run_in_db(reconcile_pending_turn_usage)
@@ -148,10 +206,25 @@ async def reconcile_startup_continuity(logger) -> tuple[object, tuple[str, ...],
         recovered_at=utc_now_iso(),
         successor_id=lambda _thread_id: str(uuid.uuid4()),
     )
+    # Dead Turns registered during recovery need their notice on this boot too.
+    # The earlier pass still puts pre-existing hard-cap notices into the FIFO
+    # before dead Turns are settled and their successor inputs are claimed.
+    recovered_wake_threads = await run_in_db(materialize_pending_registrations)
+    materialized_threads = set(recovered_wake_threads)
+    registered_turns = set(recovered.registered_recovery_turns)
+    recovered = replace(
+        recovered,
+        recovered_wake_threads=tuple(recovered_wake_threads),
+        registered_recovery_turns=tuple(
+            turn_id for thread_id, turn_id in recovered.ended_turns
+            if thread_id in materialized_threads and turn_id in registered_turns
+        ),
+    )
     pending_switches = await run_in_db(_pending_switch_threads)
+    writer_line_threads = await run_in_db(recover_line)
     rolled_back_operation = await run_in_db(_complete_restart_operation)
     return recovered, tuple(
-        dict.fromkeys((*wake_threads, *process_threads, *pending_switches))
+        dict.fromkeys((*wake_threads, *recovered_wake_threads, *process_threads, *pending_switches, *writer_line_threads))
     ), rolled_back_operation
 
 
@@ -182,7 +255,9 @@ async def _drive_recovered_item(label, action, logger):
         raise
 
 
-async def _drive_recovered_settlement(item, ended_turn_id: str | None) -> None:
+async def _drive_recovered_settlement(
+    item, ended_turn_id: str | None, registered_recovery_turns: tuple[str, ...],
+) -> None:
     """Record a recovery-ended Turn's end, then drive its settlement.
 
     Recovery committed the terminal before the bind, so it bypassed the turn-end
@@ -199,6 +274,7 @@ async def _drive_recovered_settlement(item, ended_turn_id: str | None) -> None:
             item.thread_id, "plan-liveness after a restart-ended Turn failed",
             "parent drive after a restart-ended Turn failed", level="ERROR",
             outcome="error", error=RESTART_TURN_ERROR, turn_id=ended_turn_id,
+            registered_recovery_turns=registered_recovery_turns,
         )
     await drive_terminal_settlement(item)
 
@@ -215,9 +291,17 @@ async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
     claimed_threads = {admission.thread_id for admission in recovered.batches}
     claimed_threads.update(item.thread_id for item in recovered.settlements)
     ended = dict(recovered.ended_turns)  # idx_active_turns_one_active: one per thread
+    async def drive_then_wake(thread_id, action):
+        # A wake materialized after recovery was absent from the claimed batch.
+        # Drive the existing admission first, then deliver the remaining FIFO head.
+        await action
+        if thread_id in recovered.recovered_wake_threads:
+            await drive_thread(thread_id)
+
     actions = [
         *((f"settlement for {item.thread_id}",
-           _drive_recovered_settlement(item, ended.get(item.thread_id)))
+           drive_then_wake(item.thread_id, _drive_recovered_settlement(
+               item, ended.get(item.thread_id), recovered.registered_recovery_turns)))
           for item in recovered.settlements),
         *((f"Turn admission for {item.thread_id}", drive_turn_admission(item))
           for item in recovered.batches),

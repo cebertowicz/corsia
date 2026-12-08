@@ -65,9 +65,11 @@ def test_app_folder_name_is_one_value_across_the_app_launcher_and_backend():
     stage = (repo / "desktop" / "src-tauri" / "src" / "update_stage.rs").read_text()
     rust_names = re.findall(r'with_file_name\("(CORSIA\.app\.\w+)"\)', stage)
     shell_names = re.findall(r'/(CORSIA\.app\.\w+)"', app_mode)
+    # The backend reads the staged name from infra/platform_paths, so the Rust
+    # updater and the lifecycle script must agree with that one value.
     assert sorted(rust_names) == sorted(shell_names) == [
         "CORSIA.app.previous",
-        "CORSIA.app.staged",
+        paths.STAGED_BUNDLE_NAME,
     ]
 
 
@@ -204,7 +206,7 @@ def test_adoption_preflight_names_the_stored_keys_it_misses_in_the_single_values
     message = str(refused.value)
     assert message == (
         "These provider keys aren’t stored in CORSIA yet: ANTHROPIC_API_KEY. "
-        "Add them in CORSIA › Settings › Keys, then choose Retry."
+        "Add them in CORSIA › Settings › Credentials, then choose Retry."
     )
     assert "ANTHROPIC_API_KEY" in message
     assert "OPENAI_API_KEY" not in message
@@ -989,15 +991,16 @@ def test_atomic_write_fsyncs_file_then_replacement_then_directory(
 
 
 def test_directory_fsync_is_noop_on_windows(tmp_path, monkeypatch):
-    paths = _platform_paths()
-    monkeypatch.setattr(paths.sys, "platform", "win32")
+    from infra import fs_durability
 
     def fail_open(*_args, **_kwargs):
         raise AssertionError("Windows directory fsync must not call os.open")
 
-    monkeypatch.setattr(paths.os, "open", fail_open)
-
-    paths._fsync_directory(tmp_path)
+    # Patch only the primitive's dependencies: patching the shared os module
+    # also intercepts pytest and other threads, including temporary-dir cleanup.
+    monkeypatch.setattr(fs_durability, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(fs_durability, "os", SimpleNamespace(open=fail_open, O_RDONLY=os.O_RDONLY))
+    fs_durability.fsync_directory(tmp_path)
 
 
 @pytest.mark.parametrize(

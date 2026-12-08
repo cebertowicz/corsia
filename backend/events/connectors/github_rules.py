@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from events import rule_reads, rules
+from events.connectors import github_pr_facts as pr_facts
 from events.connectors.github import CHECK_SUITE_PR, MANIFEST
 from events.envelope import EventEnvelope, normalize
 from events.github_mapper import ends_artifact
@@ -63,14 +64,16 @@ class RuleScope:
     """What rules on one webhook read before routing's preparation gate.
 
     ``any_rule``: some rule for its type is enabled, in any project; without one,
-    nothing else is read. ``repository_projects``: the projects tracking its
+    nothing else is read. ``unrouted_scopes``: the scopes of projects tracking its
     repository, which scope rules when routing gives it no thread (``None``: the
-    lookup failed).
+    lookup failed). ``reads_head``: a rule for its type names a fact read from GitHub
+    (a reply's or settled head's PR facts), so the envelope is completed before the gate.
     """
 
     any_rule: bool = True
-    repository_projects: frozenset[str] | None = frozenset()
+    unrouted_scopes: frozenset[str] | None = frozenset()
     envelope: EventEnvelope | None = None
+    reads_head: bool = False
 
 
 def rule_scope(
@@ -78,14 +81,15 @@ def rule_scope(
 ) -> RuleScope:
     """The webhook's :class:`RuleScope`, read outside the preparation gate: its lookup runs git.
 
-    Only an event routing gives no thread uses the projects, but routing decides
+    Only an event routing gives no thread uses the scopes, but routing decides
     inside the gate, so each event of a type some self-rule names pays the lookup.
     """
     event_type = MANIFEST.routed_type(internal_event)
     if event_type is None:
         return RuleScope(any_rule=False)
     try:
-        any_rule, self_rule = rule_reads.type_rules(MANIFEST.connector, event_type)
+        any_rule, self_rule, reads_head = rule_reads.type_rules(
+            MANIFEST.connector, event_type, pr_facts.read_facts(event_type))
     except Exception:
         # Rules only add: a failed read costs this webhook its rules, never its routing.
         logger.exception("event rules: no rule evaluated {}: rule read failed", internal_event)
@@ -98,10 +102,10 @@ def rule_scope(
         logger.warning("event rules: no rule evaluated {}: {}", internal_event, exc)
         return RuleScope(any_rule=False)
     if not self_rule:
-        return RuleScope(any_rule=any_rule, envelope=envelope)
+        return RuleScope(any_rule=any_rule, envelope=envelope, reads_head=reads_head)
     facts = envelope.facts if envelope else {}
-    return RuleScope(repository_projects=rule_reads.unrouted_projects(
-        MANIFEST.connector, event_type, facts, self_rule=True), envelope=envelope)
+    return RuleScope(unrouted_scopes=rule_reads.unrouted_scopes(
+        MANIFEST.connector, event_type, facts, self_rule=True), envelope=envelope, reads_head=reads_head)
 
 
 def apply_routed_rules(
@@ -169,7 +173,7 @@ def _apply(
     plan = apply_webhook_rules_sync(
         envelope, internal_event, routed_targets(thread, wake_reason, routing_state),
         ends_artifact=ends_artifact(internal_event),
-        repository_projects=scope.repository_projects, target_filter=target_filter, skipped=skipped)
+        unrouted_scopes=scope.unrouted_scopes, target_filter=target_filter, skipped=skipped)
     if plan is None or thread is None:
         return plan
     if thread in plan.drops:

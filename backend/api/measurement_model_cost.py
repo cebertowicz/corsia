@@ -23,8 +23,37 @@ from api.measurement_chain import chain_ctes
 from api.measurement_prepared import CHAIN_DDL, CHAIN_TABLE
 from api.measurement_queries import outcome_ctes
 from api.measurement_scope import query_params, scope_cte
-from core.cost_identity import ModelIdentity
-from core.measurement_pricing import classify_usage_rows, endpoint_listings, grouped_usage_sql
+from core import node_usage_groups
+from core.cost_identity import IDENTITY_GROUP, ModelIdentity, identity_columns, identity_join
+from core.measurement_pricing import classify_usage_rows, endpoint_listings, grouped_usage_per_row_sql
+from infra.packed_rows import fetch_all
+
+
+# The tasks' own usage, read through the node index. ``INDEXED BY``: production never runs ANALYZE, and with no
+# statistics the planner drives this join from each plan owner's whole usage history (``idx_llm_usage_session``)
+# and filters to the tasks afterwards, so the read grew with every call the install ever recorded instead of with
+# the tasks asked for. The index is partial (``plan_node_id IS NOT NULL``), which the equality term proves.
+# Each task's calls are summed on their own and packed into one JSON value, so the final grouping sorts those few
+# sums instead of every call (millions at all-projects scope, a sort that spills to disk). ``:ids`` holds distinct
+# ids (``json_ids``). The token columns are INTEGER and ``fresh`` an integer sum, which JSON carries exactly.
+MODEL_GROUPS_SQL = f"""
+    SELECT node_id,{IDENTITY_GROUP},SUM(fresh) AS fresh FROM (
+      SELECT g.node_id AS node_id,{identity_columns("g")},g.fresh AS fresh FROM (
+        SELECT n.value AS node_id,json_extract(k.value,'$[0]') AS model,
+          json_extract(k.value,'$[1]') AS context_manifest_id,json_extract(k.value,'$[2]') AS fresh
+        FROM json_each(:ids) n, json_each((
+          SELECT json_group_array(json_array(model,context_manifest_id,fresh)) FROM (
+            SELECT u.model AS model,u.context_manifest_id AS context_manifest_id,
+              SUM(COALESCE(u.prompt_tokens,0)+COALESCE(u.completion_tokens,0)+COALESCE(u.cache_creation_tokens,0)) AS fresh
+            FROM llm_usage u INDEXED BY idx_llm_usage_plan_node
+            JOIN plans p ON p.id=u.plan_id AND p.owner_kind='thread' AND p.owner_id=u.thread_id
+            WHERE u.plan_node_id=n.value
+            GROUP BY u.model,u.context_manifest_id
+          )
+        )) k
+      ) g {identity_join("g")}
+    ) GROUP BY node_id,{IDENTITY_GROUP}
+"""
 
 
 def _bound(params: dict[str, Any], task_ids: Collection[str] | None) -> dict[str, Any]:
@@ -41,11 +70,19 @@ _CHAIN_ROWS = f"({_ACCEPTED_ROWS})"
 _SEEDED_CHAIN_ROWS = f"({_ACCEPTED_ROWS} UNION ALL {_SEED_ROWS})"
 
 
+# A chain node's stored groups (``core.node_usage_groups``) are its calls up to settlement exactly when the
+# current definition has rebuilt every node and no group holds a call later than ``settled_at`` (``last_at`` is
+# never below a group's latest call). Any other node is read from the ledger, as before.
+_STORED_EXACT = (":groups_complete=1 AND NOT EXISTS ("
+                 "SELECT 1 FROM llm_usage_node_groups l WHERE l.plan_node_id=x.node_id AND l.last_at>x.settled_at)")
+
+
 def _cost_sql(chain_rows: str) -> str:
-    """The grouped, classifiable usage of each task's chain calls up to its settlement."""
-    return grouped_usage_sql(
+    """The grouped, classifiable usage of each task's chain calls up to its settlement, one chain row at a time."""
+    return grouped_usage_per_row_sql(
         {"period": "x.period", "task_id": "x.task_id"},
-        f"{chain_rows} x JOIN llm_usage u ON u.plan_node_id=x.node_id AND u.created_at<=x.settled_at",
+        f"{chain_rows} x", "u.plan_node_id=x.node_id AND u.created_at<=x.settled_at",
+        stored=("g.plan_node_id=x.node_id", _STORED_EXACT),
     )
 
 
@@ -92,8 +129,9 @@ def query_model_costs(
     :func:`materialize_chain` filled for them (seeds included, if it was seeded: their rows carry no period and
     their own ``task_id``), so a caller that also reads the gaps walks the chains once."""
     prefix, source, bound = _chain_source(params, task_ids, chain_rows)
+    bound = {**bound, "groups_complete": int(node_usage_groups.ready(db))}
     rows = []
-    for row in (dict(item) for item in db.execute(prefix + _cost_sql(source), bound).fetchall()):
+    for row in (dict(item) for item in fetch_all(db, prefix + _cost_sql(source), bound)):
         identity = resolve(row)
         rows.append({**row, "model": identity.key, "identity": identity})
     return classify_usage_rows(rows, endpoint_listings(db))

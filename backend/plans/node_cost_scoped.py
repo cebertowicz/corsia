@@ -14,7 +14,7 @@ from collections.abc import Collection
 from datetime import datetime, timezone
 
 from infra.packed_rows import fetch_all
-from plans import hierarchy, node_cost, node_cost_initiative, node_time, service, usage_cost
+from plans import hierarchy, node_cost, node_cost_initiative, node_span_roll, node_time, service, usage_cost
 
 _CHUNK = 400
 
@@ -127,23 +127,46 @@ def _lineage_shape(connection, plan_id: str, ids: list[str]) -> dict | None:
     return {"ids": ids, "members": members, "expanded": expanded, "needs": node_cost_initiative.node_ids(expanded)}
 
 
-def _roll(shape: dict, own: dict, spans: dict) -> dict[str, dict]:
+def _roll(shape: dict, own: dict, spans: dict, *, clock: datetime | None = None) -> dict[str, dict]:
     """Each asked node's rolled cost, settled, from its loaded shape and the read own facts."""
     totals: dict[str, dict] = {}
     plan_spans: dict[str, node_time.Span] = {}
     if shape["carried"]:
         _, totals, plan_spans = node_cost._roll_plans_with_totals(
-            shape["tree"], shape["child_nodes"], own, shape["child_attached"], spans,
+            shape["tree"], shape["child_nodes"], own, shape["child_attached"], spans, clock=clock,
         )
-    rolled, _span = node_cost._rollup_one_plan(
-        shape["rows"], own, shape["carried"],
-        {child: totals[child] for child in set(shape["carried"].values())}, spans, plan_spans,
+    rolled = node_cost._rollup_one_plan(
+        own, shape["carried"], {child: totals[child] for child in set(shape["carried"].values())},
+        node_span_roll.shape_spans(shape, spans, plan_spans), clock=clock,
     )
     return {node_id: node_cost._settled(rolled[node_id]) for node_id in shape["ids"]}
 
 
+def _working(shape: dict, spans: dict) -> dict[str, int]:
+    """Each asked node's rolled working seconds from its loaded shape and the read own spans: ``_roll``'s spans alone."""
+    carried = node_span_roll.shape_spans(shape, spans).carried
+    return {node_id: node_time.seconds(carried[node_id])[0] for node_id in shape["ids"]}
+
+
+def working_seconds(wanted, *, db, now: datetime | None = None) -> dict[str, int]:
+    """Each wanted node's rolled working seconds: ``project``'s ``rolled[node]["execution"]["seconds"]``.
+
+    Rolled working time is the length of the union of the Turn intervals of the node's
+    subtree and the plans it carries, so it reads no usage ledger, failure, waiting or
+    initiative fact. This reads only the Turns and rolls only their spans; the shapes and
+    the span roll are ``project``'s own.
+    """
+    clock = now or datetime.now(timezone.utc)
+    with service._connection(db) as connection:
+        rolls = [_roll_shape(connection, plan_id, ids) for plan_id, ids in _by_plan(connection, wanted).items()]
+        needed = sorted({node_id for shape in rolls for node_id in shape["needs"]})
+        spans = node_cost._own_many_working_timed(needed, db=connection, now=clock)
+    return {node_id: seconds for shape in rolls for node_id, seconds in _working(shape, spans).items()}
+
+
 def project(
     listed, wanted, commitment_ids: Collection[str], *, db, now: datetime | None = None,
+    stable: bool = False,
 ) -> tuple[dict[str, dict], dict[str, dict], dict[str, dict | None], usage_cost.Ledger]:
     """The cost figures of one scoped read, with one priced ledger read for all of them.
 
@@ -164,10 +187,10 @@ def project(
         ]
         needed = sorted({*listed, *(node_id for shape in [*rolls, *lineages] for node_id in shape["needs"])})
         dollars, ledger = usage_cost.priced_with_pending(connection, needed, commitment_ids)
-        own, spans = node_cost.own_many_timed(needed, db=connection, now=clock, dollars=dollars)
+        own, spans = node_cost.own_many_timed(needed, db=connection, now=clock, dollars=dollars, stable=stable)
     rolled: dict[str, dict] = {}
     for shape in rolls:
-        rolled.update(_roll(shape, own, spans))
+        rolled.update(_roll(shape, own, spans, clock=clock if stable else None))
     initiatives: dict[str, dict | None] = {str(value): None for value in wanted}
     for shape in lineages:
         totals = node_cost_initiative.totals(shape["expanded"], own)

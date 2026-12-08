@@ -73,9 +73,23 @@ export async function openDocument(page: Page, seeded: { sessionTitle: string },
 	await turnOffDocumentComments(page);
 }
 
+/** Clicks the document's image where none of its comment pins is drawn, as a person opening the image does: a pin opens its thread. */
+export async function clickDocImage(page: Page, which = 0) {
+	const img = page.locator('.cm-md-image img').nth(which);
+	await img.scrollIntoViewIfNeeded();
+	const spot = await img.evaluate((el) => {
+		const box = el.getBoundingClientRect();
+		for (const [fx, fy] of [[0.5, 0.5], [0.05, 0.95], [0.95, 0.95], [0.05, 0.05], [0.95, 0.05]]) {
+			if (document.elementFromPoint(box.left + box.width * fx, box.top + box.height * fy) === el) return { x: box.width * fx, y: box.height * fy };
+		}
+		return null;
+	});
+	expect(spot, 'part of the image is bare of pins').not.toBeNull();
+	await img.click({ position: spot! });
+}
 /** Opens the document's image in the viewer and waits until it has drawn and fitted. */
 export async function openImage(page: Page, which = 0) {
-	await page.locator('.cm-md-image img').nth(which).click();
+	await clickDocImage(page, which);
 	await expect(overlay(page)).toBeVisible();
 	const img = overlay(page).locator('.frame img');
 	await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(DOC_IMAGE_NATURAL.width);
@@ -98,21 +112,21 @@ export async function commentOnRegion(page: Page, text: string, at = { x: 0.2, y
 	const under = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('.tag')?.getAttribute('aria-label') ?? null, from);
 	expect(under, `the drag for "${text}" starts on bare image`).toBeNull();
 	await drag(page, from, to);
-	const composer = page.locator('textarea[placeholder="Comment…"]');
+	const composer = page.locator('textarea[placeholder="Comment, or @ to tag an agent"]');
 	await expect(composer).toBeVisible();
 	await composer.fill(text);
 	await page.keyboard.press('ControlOrMeta+Enter');
 	await expect(composer).toHaveCount(0);
 }
 
-/** On a phone the posted comment stays open in a sheet over the bar; Done puts it away, as before a user's next tap. */
+/** On a phone the posted comment stays open in a sheet over the bar; Close puts it away, as before a user's next tap. */
 export async function putSheetAway(page: Page) {
 	if ((page.viewportSize()?.width ?? 1440) > 768) return;
 	const backdrop = page.locator('[data-adaptive-drawer].drawer-backdrop');
 	await expect(backdrop).toBeVisible();
 	const layer = () => page.evaluate(() => (history.state as { backLayer?: number } | null)?.backLayer ?? null);
 	const open = await layer();
-	await page.getByRole('button', { name: 'Done', exact: true }).click();
+	await page.getByRole('button', { name: 'Close', exact: true }).click();
 	await expect(backdrop).toHaveCount(0);
 	// The sheet pops its history entry asynchronously; a tap before that pop would be undone by it.
 	if (open !== null) await expect.poll(layer, { message: 'the sheet\'s history entry is gone' }).not.toBe(open);

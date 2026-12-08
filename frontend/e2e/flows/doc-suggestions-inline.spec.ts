@@ -1,18 +1,19 @@
-import { showAllThreads } from '../support/commentDrawer';
+import { closeComments, inResolved, resolvedList, showAllThreads, expectCommentsShown } from '../support/commentDrawer';
 import { test } from '../support/test';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { saveEvidenceScreenshot } from '../support/corsia';
 import { openSuggestionDocument } from '../support/docSuggestions';
 import { layouts } from '../support/liveConcurrency';
+import { enterDocumentEdit } from '../support/documentReading';
 
 // The editor's inline marks for one suggestion: the struck quote and the drawn insert.
 const strike = (page: Page, id: string) => page.locator(`.cm-content .cm-suggestion-del[data-suggestion-id="${id}"]`);
 const insert = (page: Page, id: string) => page.locator(`.cm-content .cm-suggestion-insert[data-suggestion-id="${id}"]`);
-const commentsButton = (page: Page) => page.getByRole('button', { name: /^\d+ open threads?\b/ });
+const commentsButton = (page: Page) => page.getByRole('button', { name: /^\d+ comments?\b/ });
 
 async function openComments(page: Page, drawer: Locator) {
 	await commentsButton(page).click();
-	await expect(drawer).toBeVisible();
+	await expectCommentsShown(drawer);
 	await showAllThreads(drawer);
 }
 
@@ -37,6 +38,7 @@ async function expectNoSidewaysScroll(target: Locator, label: string) {
 const PROSE = '# Inline\n\nThe first line is loose.\n\nThe second line is fine.\n';
 
 for (const [width, height, project] of layouts) {
+	const phone = width <= 1024;
 	test.describe(`inline suggestions at ${width}`, () => {
 		test.beforeEach(async ({ page }, testInfo) => {
 			test.skip(testInfo.project.name !== project, 'Run each layout in its matching browser mode.');
@@ -93,8 +95,8 @@ for (const [width, height, project] of layouts) {
 			await expect(card('Tighten the first line.')).toHaveClass(/\bfocused\b/);
 			// On a phone the card opens in a bottom sheet: a tap on the insert must leave its decision within reach.
 			if (project === 'chromium-mobile') {
-				await expect(card('Tighten the first line.').getByRole('button', { name: 'Accept', exact: true })).toBeInViewport();
-				await expect(card('Tighten the first line.').getByRole('button', { name: 'Reject', exact: true })).toBeInViewport();
+				await expect(card('Tighten the first line.').getByRole('button', { name: /^Accept(:|$)/ })).toBeInViewport();
+				await expect(card('Tighten the first line.').getByRole('button', { name: /^Reject(:|$)/ })).toBeInViewport();
 			}
 			// The popover holds that one thread, not the other suggestion's.
 			await expect(card('Loosen the second line.')).toHaveCount(0);
@@ -104,19 +106,34 @@ for (const [width, height, project] of layouts) {
 			await expect(card('Tighten the first line.')).toHaveCount(0);
 
 			await openComments(page, drawer);
-			// The list is a modal sheet over the document column (its scrim and grabber included) in both layouts here, since
-			// neither canvas reaches 900 px (RSR-7): an insert under it cannot be pressed until the list closes.
+			// Neither canvas here is wide enough for the margin. On a phone the list is a modal sheet over the document (its
+			// scrim and grabber included), so an insert under it cannot be pressed until the list closes; on a desktop it is a
+			// popover beside its button, and nothing dims or covers the document.
 			const covered = await insert(page, fine).evaluate((element) => {
 				const rect = element.getBoundingClientRect();
 				return !!document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.closest('[data-adaptive-drawer]');
 			});
-			expect(covered, 'the insert is under the list sheet and its scrim').toBe(true);
-			await page.getByRole('button', { name: 'Close comments', exact: true }).click();
+			expect(covered, 'the insert is under the list sheet and its scrim only on a phone').toBe(project === 'chromium-mobile');
+			await closeComments(page);
 			await expect(drawer).toHaveCount(0);
 			if (project === 'chromium-mobile') await insert(page, fine).tap(); else await insert(page, fine).click();
 			await expect(card('Loosen the second line.')).toBeVisible();
 			await expect(card('Loosen the second line.')).toHaveClass(/\bfocused\b/);
 			await expect(card('Tighten the first line.')).toHaveCount(0);
+		});
+
+		test(`@flow:document-suggestions pressing the struck text of a suggestion focuses its card, as pressing its insert does at ${width}`, async ({ page, request }) => {
+			const { editor, ids: [loose] } = await openSuggestionDocument(page, request, PROSE, [
+				{ quote: 'is loose', replacement: 'is tight', body: 'Tighten the first line.' },
+			]);
+			const card = page.getByRole('region', { name: 'Comment threads', exact: true })
+				.getByRole('region', { name: /^Comment by / }).filter({ hasText: 'Tighten the first line.' });
+			// A phone user taps; the desktop user clicks.
+			if (project === 'chromium-mobile') await strike(page, loose).tap(); else await strike(page, loose).click();
+			await expect(card).toBeVisible();
+			await expect(card).toHaveClass(/\bfocused\b/);
+			// Pressing the struck text never edits the document.
+			await expect(editor).toContainText('The first line is loose.');
 		});
 
 		test(`@flow:document-suggestions accepting applies the change and rejecting leaves the file, and both clear the inline marks at ${width}`, async ({ page, request }) => {
@@ -129,14 +146,14 @@ for (const [width, height, project] of layouts) {
 			await openComments(page, drawer);
 
 			await accept(loose).click();
-			await expect(row(loose).getByRole('region', { name: /^accepted suggestion by / })).toBeVisible();
+			await inResolved(drawer, () => expect(resolvedList(page).locator(`[data-comment-id="${loose}"]`).getByRole('region', { name: /^accepted suggestion by / })).toBeVisible());
 			await expect(editor).toContainText('The first line is tight.');
 			await expect(strike(page, loose)).toHaveCount(0);
 			await expect(insert(page, loose)).toHaveCount(0);
 			await expect.poll(storedText).toBe(PROSE.replace('is loose', 'is tight'));
 
 			await reject(fine).click();
-			await expect(row(fine).getByRole('region', { name: /^rejected suggestion by / })).toBeVisible();
+			await inResolved(drawer, () => expect(resolvedList(page).locator(`[data-comment-id="${fine}"]`).getByRole('region', { name: /^rejected suggestion by / })).toBeVisible());
 			await expect(strike(page, fine)).toHaveCount(0);
 			await expect(insert(page, fine)).toHaveCount(0);
 			await expect(editor).toContainText('The second line is fine.');
@@ -163,17 +180,19 @@ for (const [width, height, project] of layouts) {
 		});
 
 		test(`@flow:document-suggestions typing inside a quote drops that suggestion's inline marks and keeps its card at ${width}`, async ({ page, request }) => {
-			// Loud quarantine of a product defect (EAS anti-pattern #10): tracked in #1009, owned by Documents & Artifacts; remove this line when it is fixed, and review it by 2026-10-24 whether or not it is.
-			test.fixme(true, 'cebertowicz/corsia#1009 (review by 2026-10-24): a caret reaching a suggestion quote reopens its card on every caret move, so the editor cannot take the typed character on a canvas under 900 px');
 			const { drawer, editor, ids: [loose, fine], row } = await openSuggestionDocument(page, request, PROSE, [
 				{ quote: 'is loose', replacement: 'is tight', body: 'Tighten the first line.' },
 				{ quote: 'is fine', replacement: 'is wordy', body: 'Loosen the second line.' },
 			]);
-			// A caret landing in commented text must leave the editor focused to take the edit; pending #1009 it reopens the card.
-			await openComments(page, drawer);
+			// The phone layout runs in the touch project, which opens in Reading and takes no typing: choose Edit first (a no-op at 1440).
+			await enterDocumentEdit(page);
+			// A press on the struck quote opens its card at every width (the phone's sheet included); closing that card returns the editor to the caret.
 			await expect(strike(page, loose)).toHaveText('is loose');
 			// The middle of the struck quote, not either edge, so the typed character lands inside it.
-			await strike(page, loose).click();
+			if (phone) await strike(page, loose).tap(); else await strike(page, loose).click();
+			await expect(page.getByRole('dialog')).toBeVisible();
+			await page.keyboard.press('Escape');
+			await expect(page.getByRole('dialog')).toHaveCount(0);
 			await page.keyboard.type('x');
 			await expect(editor).not.toContainText('The first line is loose.');
 			await expect(strike(page, loose)).toHaveCount(0);
@@ -181,7 +200,32 @@ for (const [width, height, project] of layouts) {
 			// Only that suggestion: the other keeps its marks.
 			await expect(strike(page, fine)).toHaveText('is fine');
 			await expect(insert(page, fine)).toHaveAttribute('data-insert', 'is wordy');
+			// Typing moved the caret within the quote, which at desktop widths focuses the card again: close it, then list the comments.
+			if (!phone) await page.keyboard.press('Escape');
+			await expect(page.getByRole('dialog')).toHaveCount(0);
+			await openComments(page, drawer);
 			await expect(row(loose)).toContainText('Tighten the first line.');
+		});
+
+		// The comment precedent (docViewerKeyboard.ts): a sheet a tap in the text opened is a glance, so the first key typed closes it and lands in the document at the tap.
+		test(`@flow:document-suggestions the first key typed after a tap in a struck quote closes its sheet and lands at the caret at ${width}`, async ({ page, request }) => {
+			test.skip(!phone, 'Only the phone opens a sheet; desktop widths focus the card beside the quote.');
+			const { editor, ids: [loose, fine] } = await openSuggestionDocument(page, request, PROSE, [
+				{ quote: 'is loose', replacement: 'is tight', body: 'Tighten the first line.' },
+				{ quote: 'is fine', replacement: 'is wordy', body: 'Loosen the second line.' },
+			]);
+			await expect(strike(page, loose)).toHaveText('is loose');
+			// The phone opens in Reading, which takes no typing: choose Edit first so the first key is the one under test.
+			await enterDocumentEdit(page);
+			await strike(page, loose).tap();
+			await expect(page.getByRole('dialog')).toBeVisible();
+			// No Escape: the key itself closes the sheet.
+			await page.keyboard.type('x');
+			await expect(page.getByRole('dialog')).toHaveCount(0);
+			await expect(editor).toContainText('x');
+			await expect(editor).not.toContainText('The first line is loose.');
+			await expect(strike(page, loose)).toHaveCount(0);
+			await expect(strike(page, fine)).toHaveText('is fine');
 		});
 
 		test(`@flow:document-suggestions deleting the first character of a quote drops that suggestion's inline marks and keeps its card at ${width}`, async ({ page, request }) => {
@@ -189,23 +233,23 @@ for (const [width, height, project] of layouts) {
 				{ quote: 'is loose', replacement: 'is tight', body: 'Tighten the first line.' },
 				{ quote: 'is fine', replacement: 'is wordy', body: 'Loosen the second line.' },
 			]);
-			// This canvas is narrower than 900 px, so the list is a modal sheet over the document column (RSR-7): the sheet is
-			// closed before the document is touched, and the card is still listed when it opens again.
+			// The phone layout runs in the touch project, which opens in Reading and takes no typing: choose Edit first (a no-op at 1440).
+			await enterDocumentEdit(page);
+			// Neither canvas here is wide enough for the margin, so the list (a popover, or the phone's sheet) is closed before the
+			// document is touched, and the card is still listed when it opens again.
 			await openComments(page, drawer);
 			await expect(strike(page, loose)).toHaveText('is loose');
-			await page.getByRole('button', { name: 'Close comments', exact: true }).click();
+			await closeComments(page);
 			await expect(drawer).toHaveCount(0);
-			// A caret reaching the quote opens its card as a modal sheet too, and every caret move inside the quote opens it again,
-			// so the card closes first and the editor, which keeps its caret at the quote's start, takes the edit: deleting the
-			// quote's first character.
-			// The click lands at the line's end, clear of the margin markers on its left, and Home returns the caret to its start.
+			// The click lands at the line's end, clear of the margin markers on its left, and Home returns the caret to the line's start.
 			const line = editor.locator('.cm-line', { hasText: 'The first line is loose.' });
 			await line.click({ position: { x: (await line.boundingBox())!.width - 4, y: 5 } });
 			await page.keyboard.press('Home');
 			const card = page.getByRole('dialog');
-			for (let step = 0; step < 18 && !(await card.isVisible()); step += 1) await page.keyboard.press('ArrowRight');
-			await expect(card).toBeVisible();
-			await page.keyboard.press('Escape');
+			// Without the margin a card would cover the text, so only a click or tap opens one: a caret reaching the quote opens
+			// none, and the editor keeps the focus and takes the edit, deleting the quote's first character. 'The first line ' is
+			// 15 characters: the caret stops on the quote's first.
+			for (let step = 0; step < 15; step += 1) await page.keyboard.press('ArrowRight');
 			await expect(card).toHaveCount(0);
 			await expect(editor).toBeFocused();
 			await page.keyboard.press('Delete');
@@ -216,8 +260,7 @@ for (const [width, height, project] of layouts) {
 			// Only that suggestion: the other keeps its marks.
 			await expect(strike(page, fine)).toHaveText('is fine');
 			await expect(insert(page, fine)).toHaveAttribute('data-insert', 'is wordy');
-			// The edit moved the caret within the quote, which opens a sheet again on a phone: close it, then list the comments.
-			await page.keyboard.press('Escape');
+			// The edit moved the caret within the quote, which opens no card either; then list the comments.
 			await expect(page.getByRole('dialog')).toHaveCount(0);
 			await openComments(page, drawer);
 			await expect(row(loose)).toContainText('Tighten the first line.');

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -9,23 +10,22 @@ from datetime import datetime, timezone
 from automation.turn_end_effects import TurnEndEffects, record_external_turn_end
 from connections.auth_failure import auth_failure_kind
 from core.turn_core import TurnIdentity, TurnTerminalResult
-from infra.db_async import run_in_db_unless_owned
+from infra.db_async import run_in_db, run_in_db_unless_owned
 from infra.queries import insert_message
-from infra.send_broadcast import broadcast_stored_message
+from infra.send_broadcast import broadcast_message_rows, broadcast_stored_message
 from llm.error_cause import cause_fields
 import subagents.cc_event_tool_boundary as tool_boundary
+import subagents.cc_swallowed_cap as swallowed_cap
 import subagents.cc_trust as cc_trust
 from subagents.cc_event_context import CCEventContext, claim_terminal, event_identity, frame
 from subagents.cc_event_context_usage import (
     consume_and_attach_terminal_context_usage,
 )
 from subagents.cc_event_steps import on_assistant_step
+from subagents.cc_event_terminal_error import rerun_owns_notice, terminal_error
 from subagents.cc_event_tool_settlement import settle_missing_tool_results
 from subagents.cc_event_usage import record_terminal_llm_usage
-from subagents.cc_runtime_errors import (
-    is_empty_text_block_rejection,
-    reconcile_expired_login,
-)
+from subagents.cc_runtime_errors import is_empty_text_block_rejection
 from subagents.terminal_marker_writer import insert_terminal_marker
 
 log = logging.getLogger("subagents.cc_runtime_events")
@@ -59,6 +59,12 @@ async def _flush_pending_reasoning(
     ctx.live.reasoning_provider_message_id = None
 
 
+def result_is_error(ev: dict) -> bool:
+    """Whether a CLI result ends its Turn in error."""
+    # An exhausted ``--max-turns`` is an error turn whatever ``is_error`` says: it returned no answer.
+    return bool(ev.get("is_error")) or ev.get("subtype") == "error_max_turns"
+
+
 def _result_metadata(
     ctx: CCEventContext,
     ev: dict,
@@ -66,7 +72,7 @@ def _result_metadata(
     identity: TurnIdentity,
     apply_now_interrupt_owns_result: bool,
 ) -> tuple[bool, dict]:
-    is_error = bool(ev.get("is_error"))
+    is_error = result_is_error(ev)
     metadata: dict = {
         "cc": True,
         "type": "result",
@@ -90,7 +96,11 @@ def _result_metadata(
         metadata["is_error"] = True
         if not ev.get("stop_reason"):
             metadata["stop_reason"] = "interrupted"
-    if is_error and (cause := auth_failure_kind("claude-code", ev.get("result"))):
+    from subagents.turn_account_error import login_answered
+
+    # A login that answered its check after the expired-login text is not expired.
+    answered = login_answered(ev.get("_corsia_login_verdict"))
+    if is_error and not answered and (cause := auth_failure_kind("claude-code", ev.get("result"))):
         metadata["cause"] = cause
     if tool_boundary._is_context_limit_result(ev):
         cc_trust.distrust(ctx.live)
@@ -98,9 +108,11 @@ def _result_metadata(
             "cause": "context_window_exceeded",
             "repair_owner": "ctx-stability",
         })
+    is_error, held_reset = swallowed_cap.classify(ctx, ev, metadata, is_error, apply_now_interrupt_owns_result)
     if is_error and metadata.get("stop_reason") != "interrupted":
         metadata.update(cause_fields(
-            "claude-code", metadata.get("cause"), ev.get("result"), None, ctx.live.model,
+            "claude-code", metadata.get("cause"), ev.get("result"), held_reset, ctx.live.model,
+            login_answered=answered,
         ))
     return is_error, metadata
 
@@ -157,11 +169,13 @@ def _result_outcome(is_error: bool, metadata: dict) -> str:
 
 def _clear_terminal_live_state(ctx: CCEventContext) -> None:
     ctx.live.input_delivery_unproven = False
+    ctx.live.answer_stream.reset()
     ctx.live.turn_has_assistant_row = False
     ctx.live.dropped_line_this_turn = False
     ctx.live.turn_active = False
     ctx.live.interrupt_requested = False
     ctx.live.apply_now_interrupt_turn = None
+    ctx.live.provider_refused_reset_at = None
 
 
 async def _insert_result_marker(
@@ -191,7 +205,9 @@ def _announce_result_marker(
     metadata: dict,
     created_at: str,
 ) -> None:
-    if marker_id is None or context_message_id != marker_id:
+    from infra.turn_errors import needs_reference
+
+    if marker_id is None or (context_message_id != marker_id and not needs_reference(metadata)):
         return
     try:
         broadcast_stored_message(
@@ -229,14 +245,14 @@ async def _finish_result_postprocessing(
         })
 
 
-async def _record_plan_completion(ctx: CCEventContext) -> TurnEndEffects:
+async def _record_plan_completion(ctx: CCEventContext, *, turn_id: str) -> TurnEndEffects:
     """Commit and prepare plan effects through the canonical terminal owner."""
 
-    return await record_external_turn_end(ctx.child_id)
+    return await record_external_turn_end(ctx.child_id, turn_id=turn_id)
 
 
 async def _record_plan_error(
-    ctx: CCEventContext, *, error: str, turn_id: str,
+    ctx: CCEventContext, *, error: str, turn_id: str, clears_at: str | None = None,
 ) -> TurnEndEffects:
     """Commit and prepare failed-Turn effects through the canonical owner."""
 
@@ -245,6 +261,7 @@ async def _record_plan_error(
         outcome="error",
         error=error,
         turn_id=turn_id,
+        clears_at=clears_at,
     )
 
 
@@ -267,10 +284,10 @@ async def _handle_result_error(
 ) -> None:
     if not is_error:
         return
-    from subagents.turn_account_error import claude_turn_signed_out
+    from subagents.turn_account_error import sign_out_on_verdict
 
-    if not await claude_turn_signed_out(metadata.get("turn_id"), ev.get("result"), db=ctx.db):
-        reconcile_expired_login(ev.get("result"), log)
+    # on_event checked the login before taking event_lock, so a Stop or steer never waits on the CLI.
+    await sign_out_on_verdict(ev.get("_corsia_login_verdict"), db=ctx.db)
     if is_empty_text_block_rejection(ev.get("result")):
         await _retire_poisoned_session(ctx, metadata)
 
@@ -299,20 +316,16 @@ async def on_result(ctx: CCEventContext, ev: dict) -> None:
             identity=event_identity(ctx, ev), bcast=ctx.bcast, db=ctx.db,
         )
     is_error, metadata = _result_metadata(
-        ctx,
-        ev,
-        identity=identity,
-        apply_now_interrupt_owns_result=apply_now,
+        ctx, ev, identity=identity, apply_now_interrupt_owns_result=apply_now,
     )
     content = _marker_content(
         ctx, ev, is_error=is_error, metadata=metadata,
     )
     outcome = _result_outcome(is_error, metadata)
+    refused_reset_at = ctx.live.provider_refused_reset_at
     await _handle_result_error(ctx, ev, metadata, is_error=is_error)
-    settlement = await claim_terminal(
-        identity, outcome,
-        (ev.get("result") or "Claude Code turn failed") if outcome == "error" else None,
-    )
+    error = terminal_error(ev, metadata, outcome, stop_requested=ctx.live.checkpoint_wait_scope.stop_requested)
+    settlement = await claim_terminal(identity, outcome, error)
     if settlement.result is not TurnTerminalResult.APPLIED:
         log.debug(
             "cc_runtime: suppressed non-owning terminal for %s: %s",
@@ -322,7 +335,9 @@ async def on_result(ctx: CCEventContext, ev: dict) -> None:
     ingress_event["_corsia_terminal_committed"] = True
     ingress_event["_corsia_terminal_settlement"] = settlement
     _clear_terminal_live_state(ctx)
-    marker_id, created_at = await _insert_result_marker(ctx, content, metadata)
+    marker_id, created_at = None, ""
+    if not await rerun_owns_notice(ctx, identity.turn_id, error):
+        marker_id, created_at = await _insert_result_marker(ctx, content, metadata)
     context_message_id = ctx.live.last_assistant_message_id or marker_id
     payload_body = {"type": "turn_complete", "thread_id": ctx.child_id}
     if context_message_id is not None:
@@ -343,12 +358,11 @@ async def on_result(ctx: CCEventContext, ev: dict) -> None:
         if metadata.get("stop_reason") != "interrupted":
             if is_error:
                 effects = await _record_plan_error(
-                    ctx,
-                    error=content,
-                    turn_id=identity.turn_id,
+                    ctx, error=swallowed_cap.plan_error(content, metadata),
+                    turn_id=identity.turn_id, clears_at=refused_reset_at,
                 )
             else:
-                effects = await _record_plan_completion(ctx)
+                effects = await _record_plan_completion(ctx, turn_id=identity.turn_id)
     finally:
         if ctx.live.turn_terminal is not None:
             ctx.live.turn_terminal.set()
@@ -358,15 +372,28 @@ async def on_result(ctx: CCEventContext, ev: dict) -> None:
 
 
 def notify_parent(live, child_id: str, content: str, bcast, db) -> None:
-    """Publish the retained logical-close notice for a user-driven child."""
-    message_id = insert_message(
-        live.parent_thread_id,
-        "system",
-        content,
-        {"type": "subagent_done", "child_thread_id": child_id},
-        msg_id=str(uuid.uuid4()),
-        db=db,
-    )
-    broadcast_stored_message(
-        live.parent_thread_id, message_id, db=db, broadcast=bcast,
-    )
+    """Publish the retained logical-close notice for a user-driven child.
+
+    A caller-owned connection writes in the caller's transaction. Without one,
+    handle finalization runs on the event loop, where a write would stall every
+    request, so a tracked task writes the notice on the DB pool (#2913).
+    """
+    parent = live.parent_thread_id
+    metadata = {"type": "subagent_done", "child_thread_id": child_id}
+    message_id = str(uuid.uuid4())
+    try:
+        loop = None if db is not None else asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is None:
+        insert_message(parent, "system", content, metadata, msg_id=message_id, db=db)
+        broadcast_stored_message(parent, message_id, db=db, broadcast=bcast)
+        return
+
+    async def write_off_loop() -> None:
+        await run_in_db(insert_message, parent, "system", content, metadata, msg_id=message_id)
+        await broadcast_message_rows(parent, (message_id,), broadcast=bcast)
+
+    from ws.ingress import track_background_task
+
+    track_background_task(loop.create_task(write_off_loop()))

@@ -5,34 +5,37 @@
 	import { threadSettingsOpen } from '$lib/stores/threadSettings';
 	import { openProjectSettings as showProjectSettings, openWorkspaceSettings as showWorkspaceSettings } from '$lib/stores/settingsNavigation';
 	import { sidebarCollapsed } from '$lib/stores/ui';
+	import { listedNeedsYou } from '$lib/stores/threadPlanStates';
+	import { isMobile } from '$lib/stores/viewport';
 	import { uiScope } from '$lib/stores/uiScope';
 	import { measurementScopeTitle } from '$lib/stores/measurementScopeTitle';
 	import { canvasHeader } from '$lib/stores/canvasHeader';
+	import { documentBar } from '$lib/stores/documentBar';
+	import { paneOpen } from '$lib/stores/paneOpen';
+	import HeaderDocTitle from './HeaderDocTitle.svelte';
 	import { haptic } from '$lib/haptic';
 	import { toastTopSurface } from '$lib/stores/toastTop';
+	import { inlineReach } from '$lib/actions/inlineReach';
 	import { openMeasurementFromThread } from '$lib/stores/measurementNavigation';
-	import type { View } from '$lib/homePaneConfig';
+	import type { HeaderProps } from '$lib/headerProps';
 
-	let { onToggleSidebar, onTogglePane, onMeasurement, onRightControlsWidth, activeView, conductorThreadId, hasPane = true, artifactHeaderInset = null }: {
-		onToggleSidebar: () => void;
-		onTogglePane: () => void;
-		/** Reports how far the right controls reach in from the header's inline end, so the canvas tabs can stop before them. */
-		onRightControlsWidth?: (width: number) => void;
-		/** Opens the Measurement surface; the doorway writes its own scope first (PL-2). */
-		onMeasurement?: () => void;
-		activeView: View;
-		conductorThreadId: string | null;
-		/** False where the view has no right pane; the panel toggle would open nothing. */
-		hasPane?: boolean;
-		/** Width reserved by an expanded artifact canvas and its divider. */
-		artifactHeaderInset?: number | null;
-	} = $props();
+	let { onToggleSidebar, onTogglePane, onMeasurement, onRightControlsWidth, activeView, conductorThreadId, hasPane = true, artifactHeaderInset = null }: HeaderProps = $props();
 
 	const h = $derived($canvasHeader);
 	const isTakeover = $derived(h != null);
 	const scopeTitle = $derived($uiScope?.name ?? 'Workspace');
 	const designatedName = $derived($coordinationThreads.find((thread) => thread.id === conductorThreadId)?.title || ($uiScope ? 'Conductor' : 'CORSIA'));
 	const isConductorThread = $derived(conductorThreadId != null && $activeThreadId === conductorThreadId);
+	/** A document holds the canvas: its name opens the open-files list and its own controls join this bar. */
+	const titleAction = $derived(isTakeover ? h?.titleAction ?? null : null);
+	const docBar = $derived(titleAction ? $documentBar : null);
+	/** On a phone a document is left by Back, not the sidebar: the sidebar toggle goes, and Back carries its needs-you dot. */
+	const phoneDocument = $derived($isMobile && titleAction != null);
+	// A phone hides the menu, so its toggle carries the menu rows' needs-you dot.
+	const menuNeedsYou = $derived($isMobile && $listedNeedsYou);
+	const backNeedsYou = $derived(phoneDocument && $listedNeedsYou);
+	/** On a phone with the panel closed, Toggle panel moves into the document's Details as Show panel; open, it is back here to close it. */
+	const paneMoved = $derived(phoneDocument && docBar != null && !$paneOpen);
 
 	// isConductor only when no thread is active at all (home/conductor landing).
 	// When activeThreadId is set but activeThread is null we are loading or
@@ -42,22 +45,6 @@
 
 	let overflowOpen = $state(false);
 	let headerEl = $state<HTMLElement>();
-	let rightControlsEl = $state<HTMLElement>();
-
-	$effect(() => {
-		const shell = headerEl;
-		const controls = rightControlsEl;
-		if (!shell || !controls || typeof ResizeObserver === 'undefined') return;
-		const updateWidth = () => {
-			onRightControlsWidth?.(Math.ceil(shell.getBoundingClientRect().right - controls.getBoundingClientRect().left));
-		};
-		updateWidth();
-		const observer = new ResizeObserver(updateWidth);
-		observer.observe(shell);
-		// Border box: the overlaid-drawer padding changes the controls' reach without changing their content.
-		observer.observe(controls, { box: 'border-box' });
-		return () => observer.disconnect();
-	});
 	const overflowActions = $derived((h?.actions ?? []).filter((a) => !a.primary && !a.wideOnly));
 	// PL-2: an agent thread opens its own scope, a conductor thread its project.
 	const isLaneThread = $derived($activeThread != null && isNavAgent($activeThread));
@@ -83,6 +70,8 @@
 	}
 
 	function toggleSidebar() { haptic(); onToggleSidebar(); }
+	/** A press on a shell toggle leaves focus where the reader is (a field they are writing in stays theirs); a click still toggles, and so do the keys. */
+	const keepFocus = (event: MouseEvent) => event.preventDefault();
 	function back() { haptic(); overflowOpen = false; h?.onBack?.(); }
 	function run(fn: () => void) { overflowOpen = false; fn(); }
 	function openThreadSettings() {
@@ -111,7 +100,9 @@
 {/snippet}
 
 {#snippet titleInner()}
-	{#if isTakeover}
+	{#if titleAction}
+		<HeaderDocTitle title={h?.title ?? ''} action={titleAction} titleEnd={docBar?.titleEnd} onclick={() => run(titleAction.onClick)} />
+	{:else if isTakeover}
 		<span class="h-scope">{h?.title}</span>
 		{#if h?.tag}<span class="h-cond-tag">{h.tag}</span>{/if}
 
@@ -138,7 +129,7 @@
 	{/if}
 {/snippet}
 
-<header bind:this={headerEl} class="shell-header" class:shell-inset={$sidebarCollapsed} data-tauri-drag-region use:toastTopSurface>
+<header bind:this={headerEl} class="shell-header" class:shell-inset={$sidebarCollapsed} class:phone-document={phoneDocument} class:links={isTakeover && h?.links} data-document-bar-row data-tauri-drag-region use:toastTopSurface>
 	<div
 		class="chat-header"
 		class:with-canvas={artifactHeaderInset !== null}
@@ -146,13 +137,18 @@
 	>
 		<div class="h-leading">
 			<div class="h-zone h-left">
-				<button class="h-icon" onclick={toggleSidebar} title="Toggle sidebar" aria-label="Toggle sidebar">
-					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
-				</button>
+				{#if !phoneDocument}
+					<button class="h-icon h-menu" data-shell-control onmousedown={keepFocus} onclick={toggleSidebar} title="Toggle sidebar" aria-label={menuNeedsYou ? 'Toggle sidebar · Needs you' : 'Toggle sidebar'}>
+						<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+						{#if menuNeedsYou}<span class="needs-you-dot" data-testid="menu-needs-you-dot" aria-hidden="true"></span>{/if}
+					</button>
+				{/if}
 				{#if isTakeover && h?.onBack}
-					<button class="h-back" onclick={back} title={h?.backLabel ?? 'Back'} aria-label={h?.backLabel ?? 'Back'}>
+					{@const backName = `${h?.backLabel ?? 'Back'}${backNeedsYou ? ' · Needs you' : ''}`}
+					<button class="h-back" class:h-back-phone={phoneDocument} onclick={back} title={h?.backLabel ?? 'Back'} aria-label={backName}>
 						<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
 						<span class="h-back-label">{h?.backLabel ?? 'Back'}</span>
+						{#if backNeedsYou}<span class="needs-you-dot" data-testid="back-needs-you-dot" aria-hidden="true"></span>{/if}
 					</button>
 				{/if}
 			</div>
@@ -160,10 +156,10 @@
 			<span class="h-title">{@render titleInner()}</span>
 		</div>
 
-		<div bind:this={rightControlsEl} class="h-zone h-right">
+		<div use:inlineReach={{ shell: headerEl, report: onRightControlsWidth }} class="h-zone h-right" data-document-bar-tools>
 			{#if isTakeover && h?.actions?.length}
 				{#each h.actions as a (a.id)}
-					<button class="h-act" class:active={a.active} class:overflowable={!a.primary} class:wide-only={a.wideOnly} onclick={() => run(a.onClick)} title={a.title ?? a.label}>{a.label}</button>
+					<button class="h-act" class:active={a.active} class:overflowable={!a.primary} class:wide-only={a.wideOnly} disabled={a.disabled} onclick={() => run(a.onClick)} title={a.title ?? a.label}>{a.label}</button>
 				{/each}
 			{/if}
 			{#if showMeasures}
@@ -180,17 +176,18 @@
 				<button class="h-icon" class:active={$threadSettingsOpen} onclick={openThreadSettings} title={isConductorThread ? `${designatedName} settings` : 'Chat settings'} aria-label={isConductorThread ? `${designatedName} settings` : 'Chat settings'}>
 					{@render gearIcon()}
 				</button>
-			{:else if activeView === 'activity' && $uiScope}
+			{:else if activeView === 'activity' && !phoneDocument && $uiScope}
 				<button class="h-icon" onclick={openProjectSettings} title="Project settings" aria-label="Project settings">
 					{@render gearIcon()}
 				</button>
-			{:else if activeView === 'activity' && !$uiScope}
+			{:else if activeView === 'activity' && !phoneDocument && !$uiScope}
 				<button class="h-icon" onclick={openWorkspaceSettings} title="Workspace settings" aria-label="Workspace settings">
 					{@render gearIcon()}
 				</button>
 			{/if}
-			{#if hasPane}
-				<button class="h-icon" onclick={onTogglePane} title="Toggle panel" aria-label="Toggle panel">
+			{#if docBar}{@render docBar.tools()}{/if}
+			{#if hasPane && !paneMoved}
+				<button class="h-icon" data-shell-control onmousedown={keepFocus} onclick={onTogglePane} title="Toggle panel" aria-label="Toggle panel">
 					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
 				</button>
 			{/if}
@@ -211,6 +208,7 @@
 <style>
 	.shell-header {
 		position: absolute; top: 0; left: 0; right: 0;
+		width: 100%; min-width: 0; box-sizing: border-box;
 		z-index: 10;
 		height: var(--header-height);
 		--header-inline-end: 12px;
@@ -244,7 +242,7 @@
 		flex: 0 1 calc(100% - var(--artifact-header-inset));
 		max-width: calc(100% - var(--artifact-header-inset));
 	}
-	.h-zone { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+	.h-zone { display: flex; align-items: center; gap: var(--space-1); flex-shrink: 0; }
 	.h-leading { display: flex; align-items: center; min-width: 0; flex: 1; gap: 8px; }
 	/* An overlaid drawer covers the inline end; PaneShell publishes how much, so the controls keep clear of it. */
 	.h-right { margin-left: auto; padding-inline-end: var(--pane-overlay-inset, 0px); }
@@ -260,10 +258,20 @@
 		.h-back:hover { background: var(--bg-hover); color: var(--text-primary); }
 	}
 	.h-icon.active { background: var(--accent-wash); color: var(--accent-text); }
+	/* The thread row's needs-you dot (ThreadPlanStateMark), carried while a phone's menu is hidden. */
+	.h-menu { position: relative; }
+	.needs-you-dot {
+		position: absolute; top: var(--space-2); right: var(--space-2);
+		width: var(--space-2); height: var(--space-2); border-radius: var(--radius-circle);
+		background: var(--amber);
+	}
 	.h-icon:active { scale: 0.94; }
+	/* A phone's Back is the 44px chevron alone in a document (its label is hidden at phone width). */
+	.h-back-phone { justify-content: center; min-width: var(--touch-target); min-height: var(--touch-target); padding: 0; }
+
 
 	.h-back {
-		display: flex; align-items: center; gap: 3px; flex-shrink: 0;
+		position: relative; display: flex; align-items: center; gap: 3px; flex-shrink: 0;
 		max-width: 180px;
 		padding: 6px 10px 6px 6px; border-radius: var(--radius-sm);
 		background: none; border: none; cursor: pointer; color: var(--text-secondary);
@@ -299,8 +307,10 @@
 		font-size: var(--text-footnote); font-weight: var(--fw-medium);
 		white-space: nowrap; transition: background var(--dur-tight), color var(--dur-tight);
 	}
-	.h-act:hover { background: var(--bg-hover); color: var(--text-primary); }
+	.h-act:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+	.h-act:disabled { color: var(--text-tertiary); cursor: default; }
 	.h-act.active { background: var(--accent-subtle, color-mix(in srgb, var(--accent) 14%, transparent)); color: var(--accent-text); }
+	.links .h-back, .links .h-act:not(:disabled) { color: var(--accent-text); }
 
 	.h-overflow { display: none; align-items: center; justify-content: center; width: 34px; height: 32px; border-radius: var(--radius-sm); background: none; border: none; cursor: pointer; color: var(--text-secondary); transition: background var(--dur-tight), color var(--dur-tight); }
 	.h-overflow:hover, .h-overflow.open { background: var(--bg-hover); color: var(--text-primary); }
@@ -325,56 +335,47 @@
 		.shell-header {
 			transform: translateY(var(--empty-parallax-offset, 0));
 			height: var(--header-bottom);
-			/* Moves the row down by exactly the clearance --header-bottom adds (app.css), so it
-			   keeps its place relative to the bottom edge, below the iOS 27 top-edge blur.
-			   ::before reads it to find the row. */
-			--header-pad-top: max(8px, calc(var(--safe-top) - 28px + var(--edge-blur-clearance)));
-			padding-top: var(--header-pad-top);
+			padding-top: max(8px, calc(var(--safe-top) - 28px));
 			padding-left: max(10px, env(safe-area-inset-left, 0px));
 			padding-right: max(10px, env(safe-area-inset-right, 0px));
 			box-shadow: none;
-			display: grid; grid-template-columns: auto 1fr auto; gap: 4px;
+			display: grid; grid-template-columns: auto 1fr auto; gap: var(--space-1);
 		}
 		/* The desktop split wrapper collapses back to the existing three mobile header cells. */
 		.chat-header, .chat-header.with-canvas {
 			grid-column: 1 / -1;
-			width: 100%; max-width: none; flex: 1;
-			display: grid; grid-template-columns: auto 1fr auto; gap: var(--space-1);
+			width: 100%; max-width: none; min-width: 0; flex: 1;
+			display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-1);
 		}
 		.h-leading { display: contents; }
-		/* The blur stays on this masked layer so it fades out with no hard edge.
-		   Wherever the mask is below 1 the transcript shows through, so the mask stays opaque
-		   down to the bottom of the row's glyphs and then fades out linearly to the header
-		   bottom, over the same length as the fade below the row had before. The row is
-		   centred in the box below the padding, at 50% + pad / 2, and its 18px icons and the
-		   title end 9px below that centre.
-		   The tint keeps its old profile below the clearance strip: the strip (0 to c) stays
-		   at the first stop, and the old 50% and 80% stops of the old height (100% - c) sit
-		   at c + 50% and c + 80% of it, i.e. 50% + c/2 and 80% + c/5. With no top inset c is
-		   0 and these are the old tint stops. */
+		/* An even frosted bar: full blur and one flat tint over the whole header box, ending at its
+		   bottom edge. No gradient and no mask: WebKit masks the blurred backdrop too, so a fading
+		   mask shows the unblurred transcript through the lower header and ends in a hard line. */
 		.shell-header::before {
-			background-image: linear-gradient(
-				180deg,
-				color-mix(in srgb, var(--header-top-base) 70%, transparent) var(--edge-blur-clearance),
-				color-mix(in srgb, var(--header-top-base) 45%, transparent) calc(50% + var(--edge-blur-clearance) / 2),
-				color-mix(in srgb, var(--header-top-base) 15%, transparent) calc(80% + var(--edge-blur-clearance) / 5),
-				transparent 100%
-			);
-			-webkit-mask-image: linear-gradient(180deg, rgba(0,0,0,1) calc(50% + var(--header-pad-top) / 2 + 9px), transparent 100%);
-			mask-image: linear-gradient(180deg, rgba(0,0,0,1) calc(50% + var(--header-pad-top) / 2 + 9px), transparent 100%);
+			background-image: none;
+			background-color: color-mix(in srgb, var(--header-top-base) 72%, transparent);
+			-webkit-mask-image: none;
+			mask-image: none;
 		}
 		.h-left { justify-self: start; }
 		.h-right { justify-self: end; margin-left: 0; }
 		/* inline-flex is content-sized; override so the 1fr cell bounds the title and
 		   the existing overflow:hidden + text-overflow:ellipsis on .h-scope fires. */
 		.h-title { justify-self: center; text-align: center; width: 100%; min-width: 0; }
+		.shell-header.phone-document { padding-left: max(var(--space-1), env(safe-area-inset-left, 0px)); padding-right: max(var(--space-1), env(safe-area-inset-right, 0px)); }
+		.phone-document .h-title { gap: var(--space-1); }
 		/* At 393 the badge is its icon alone in a 44px hit area; the label stays for screen readers. */
 		.h-local-only { width: var(--touch-target); height: var(--touch-target); padding: 0; justify-content: center; }
 		.h-local-only:hover { background: transparent; color: var(--text-secondary); }
 		.h-local-only span { position: absolute; width: 0; height: 0; padding: 0; overflow: hidden; white-space: nowrap; }
-		.h-icon { width: 44px; height: 44px; }
+		.h-icon { width: var(--touch-target); height: var(--touch-target); }
 		.h-back-label { display: none; }
+		.links .h-back-label { display: inline; }
 		.h-act.overflowable { display: none; }
 		.h-overflow { display: flex; }
+	}
+	/* With reduced transparency --glass-blur is none (app.css), so the phone bar is solid. */
+	@media (max-width: 768px) and (prefers-reduced-transparency: reduce) {
+		.shell-header::before { background-color: var(--header-top-base); }
 	}
 </style>

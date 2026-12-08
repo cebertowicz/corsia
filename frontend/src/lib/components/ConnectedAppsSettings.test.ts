@@ -8,6 +8,9 @@ import { projects } from '$lib/stores/projects';
 import { get } from 'svelte/store';
 import { requestConnectedApp, resetSettingsNavigation, settingsNavigation } from '$lib/stores/settingsNavigation';
 
+const openUrl = vi.hoisted(() => vi.fn(async (_href: string) => undefined));
+vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl }));
+
 const awaiting = { id: 'github', name: 'GitHub', state: 'awaiting_approval', revision: 1, reach: { mode: 'all', project_ids: [], outside_projects: false } };
 const googleAccount = { id: 'google-work', provider: 'google' as const, provider_display_name: 'Google', address: 'sam.work@example.com', capabilities: ['mail', 'calendar', 'files'] as ('mail' | 'calendar' | 'files')[], state: 'connected' as const, tenant_id: null, reach: { mode: 'corsia' as const, project_ids: [], outside_projects: false } };
 let host: HTMLElement;
@@ -25,6 +28,8 @@ afterEach(() => {
 	if (component) unmount(component);
 	component = null;
 	host.remove();
+	delete document.documentElement.dataset.shell;
+	openUrl.mockReset();
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	token.set(null);
@@ -68,7 +73,7 @@ describe('ConnectedAppsSettings', () => {
 		component = mount(ConnectedAppsSettings, { target: host });
 		await vi.waitFor(() => expect(host.textContent).toContain('Decline'));
 		([...host.querySelectorAll('button')].find((button) => button.textContent?.includes('Decline')) as HTMLButtonElement).click();
-		await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/mcp/servers/github/decline'), { method: 'POST' }));
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/mcp/servers/github/decline'), { method: 'POST', headers: { Authorization: 'Bearer test-token' } }));
 	});
 
 	it('removes the row once Decline deletes a new request, and keeps the others', async () => {
@@ -87,8 +92,28 @@ describe('ConnectedAppsSettings', () => {
 		const selected = { ...awaiting, state: 'working', reach: { mode: 'selected', project_ids: ['q4', 'home'], outside_projects: true } };
 		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({ ok: true, json: async () => String(input).includes('/api/projects') ? { projects: catalog } : { servers: [selected] } })));
 		component = mount(ConnectedAppsSettings, { target: host });
-		await vi.waitFor(() => expect(host.textContent).toContain('Q4 launch, Home renovation, 1 more'));
+		await vi.waitFor(() => expect(host.textContent).toContain('Q4 launch, Home renovation, 1 more'));
 		expect(host.textContent).not.toContain('Select individually');
+	});
+
+	it('keeps archived reach names and counts unresolved projects without exposing IDs', async () => {
+		const catalog = [{ id: 'old', name: 'Archive', status: 'archived', accent_color: null }];
+		const selected = { ...awaiting, state: 'working', reach: { mode: 'selected', project_ids: ['old', 'missing-id'], outside_projects: false } };
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({ ok: true, json: async () => String(input).includes('/api/projects') ? { projects: catalog } : { servers: [selected] } })));
+		component = mount(ConnectedAppsSettings, { target: host });
+		await vi.waitFor(() => expect(host.textContent).toContain('Archive, 1 more'));
+		expect(host.textContent).not.toContain('missing-id');
+	});
+
+	it.each([['app', false], ['app', true], ['account', false], ['account', true]] as const)('counts unnamed projects in %s reach (known: %s)', async (kind, known) => {
+		const reach = { mode: 'selected', project_ids: known ? ['finance', 'missing-id'] : ['missing-id'], outside_projects: false };
+		const app = { ...awaiting, state: 'working', reach };
+		const account = { ...googleAccount, reach };
+		const catalog = known ? [{ id: 'finance', name: 'Finance', status: 'active', accent_color: null }] : [];
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({ ok: true, json: async () => String(input).includes('/api/projects') ? { projects: catalog } : { servers: kind === 'app' ? [app] : [], accounts: kind === 'account' ? [account] : [] } })));
+		component = mount(ConnectedAppsSettings, { target: host });
+		await vi.waitFor(() => expect(host.querySelector('.sub')?.textContent).toContain(known ? 'Finance, 1 more' : '1 more'));
+		expect(host.querySelector('.sub')?.textContent).not.toContain('Choose access');
 	});
 
 	it('shows an empty-reach row as waiting for a place, with no Approve until one is saved', async () => {
@@ -98,7 +123,7 @@ describe('ConnectedAppsSettings', () => {
 		await vi.waitFor(() => expect(host.textContent).toContain('Waiting for your approval'));
 		expect(host.querySelector('[data-settings-row] .sub.attention')?.textContent).toBe('Waiting for your approval');
 		const labels = [...host.querySelectorAll('.settings-row .actions button')].map((button) => button.textContent?.trim());
-		expect(labels).toEqual(['Choose where it works…', 'Decline']);
+		expect(labels).toEqual(['Choose access…', 'Decline']);
 	});
 
 	it('shows the folder label as plain text under the status', async () => {
@@ -147,13 +172,13 @@ describe('ConnectedAppsSettings', () => {
 		vi.stubGlobal('fetch', fetch);
 		component = mount(ConnectedAppsSettings, { target: host });
 		await vi.waitFor(() => expect(host.textContent).toContain('Request expired'));
-		expect(host.textContent).not.toContain('Choose where it works…');
+		expect(host.textContent).not.toContain('Choose access…');
 		expect(host.textContent).not.toContain('Reconnect');
 		(host.querySelector('.item button.open') as HTMLButtonElement).click();
 		flushSync();
 		expect([...host.querySelectorAll('.item .details .actions button')].map((button) => button.textContent?.trim())).toEqual(['Dismiss']);
 		(host.querySelector('.item .details .actions button') as HTMLButtonElement).click();
-		await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/mcp/servers/github/decline'), { method: 'POST' }));
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/mcp/servers/github/decline'), { method: 'POST', headers: { Authorization: 'Bearer test-token' } }));
 	});
 
 	it('shows a pending change on a working app as Approve and Decline, with no place action', async () => {
@@ -163,7 +188,7 @@ describe('ConnectedAppsSettings', () => {
 		await vi.waitFor(() => expect(host.textContent).toContain('Waiting for your approval'));
 		const labels = [...host.querySelectorAll('.settings-row .actions button')].map((button) => button.textContent?.trim());
 		expect(labels).toEqual(['Approve', 'Decline']);
-		expect(host.textContent).not.toContain('Choose where it works…');
+		expect(host.textContent).not.toContain('Choose access…');
 	});
 
 	it('shows a failed action on its own row only', async () => {
@@ -187,8 +212,8 @@ describe('ConnectedAppsSettings', () => {
 			: String(input).includes('/api/projects') ? { projects: catalog } : { servers: [folderApp] } }));
 		vi.stubGlobal('fetch', fetch);
 		component = mount(ConnectedAppsSettings, { target: host });
-		await vi.waitFor(() => expect(host.textContent).toContain('Choose where it works…'));
-		([...host.querySelectorAll('button')].find((button) => button.textContent?.includes('Choose where it works…')) as HTMLButtonElement).click();
+		await vi.waitFor(() => expect(host.textContent).toContain('Choose access…'));
+		([...host.querySelectorAll('button')].find((button) => button.textContent?.includes('Choose access…')) as HTMLButtonElement).click();
 		flushSync();
 		const approve = () => [...document.body.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Approve') as HTMLButtonElement;
 		expect(approve().disabled).toBe(true);
@@ -246,8 +271,8 @@ describe('ConnectedAppsSettings', () => {
 			const fetch = serve(placeless, 'needs_sign_in');
 			vi.stubGlobal('fetch', fetch);
 			component = mount(ConnectedAppsSettings, { target: host });
-			await vi.waitFor(() => expect(host.textContent).toContain('Choose where it works…'));
-			([...host.querySelectorAll('button')].find((button) => button.textContent?.includes('Choose where it works…')) as HTMLButtonElement).click();
+			await vi.waitFor(() => expect(host.textContent).toContain('Choose access…'));
+			([...host.querySelectorAll('button')].find((button) => button.textContent?.includes('Choose access…')) as HTMLButtonElement).click();
 			flushSync();
 			([...document.body.querySelectorAll('input[type="checkbox"]')].find((input) => (input.parentElement?.textContent ?? '').includes('Q4 launch')) as HTMLInputElement).click();
 			flushSync();
@@ -310,7 +335,7 @@ describe('ConnectedAppsSettings', () => {
 		expect(host.querySelectorAll('[data-settings-row="GitHub"] .actions .btn.primary')).toHaveLength(1);
 		expect(host.querySelectorAll('.item .btn.secondary, .item .btn.danger')).toHaveLength(0);
 		expect(host.querySelector('[data-settings-row="Notes"] button.open')?.getAttribute('aria-expanded')).toBe('true');
-		expect([...host.querySelectorAll('.item .details .actions .btn.ghost')].map((b) => b.textContent?.trim())).toEqual(['Where it works…', 'Reconnect', 'Remove']);
+		expect([...host.querySelectorAll('.item .details .actions .btn.ghost')].map((b) => b.textContent?.trim())).toEqual(['Access…', 'Reconnect', 'Remove']);
 	});
 
 	it('keeps the Connect an app action with its introductory copy', async () => {
@@ -364,6 +389,91 @@ describe('ConnectedAppsSettings', () => {
 		expect(signIn?.className).toContain('primary');
 	});
 
+	it('shows Messages as off and separates the Full Disk Access explanation when macOS blocks reading', async () => {
+		const step = 'macOS hasn’t given CORSIA Full Disk Access, so it can’t read Messages.\nFull Disk Access lets CORSIA, and commands agents run here after review, read any protected file on this computer, such as Mail and Photos.\nTo turn it on: System Settings › Privacy & Security › Full Disk Access, switch on CORSIA, reopen CORSIA, then press Enable. To undo it, switch CORSIA off there.';
+		const messages = { ...googleAccount, id: 'messages-row', provider: 'messages' as const, provider_display_name: 'Messages', address: 'This computer', capabilities: ['messages' as const], state: 'needs_sign_in' as const };
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => String(input).includes('/api/messages/connect')
+			? { ok: false, status: 409, headers: new Headers(), json: async () => ({ detail: step }), text: async () => JSON.stringify({ detail: step }), clone() { return this; } }
+			: { ok: true, json: async () => ({ servers: [], accounts: [messages] }) }));
+		component = mount(ConnectedAppsSettings, { target: host });
+		await vi.waitFor(() => expect(host.querySelector('[data-connected-account-id="messages-row"]')).not.toBeNull());
+		expect(host.textContent).toContain('Off ·');
+		// An address with no "@" closes as itself, with no stray domain mark.
+		expect(host.querySelector('[data-connected-account-id="messages-row"] .account-closed-name')?.textContent).toBe('Messages —This computer');
+		(host.querySelector('[data-connected-account-id="messages-row"] button') as HTMLButtonElement).click();
+		flushSync();
+		const signIn = [...host.querySelectorAll<HTMLButtonElement>('[data-connected-account-id="messages-row"] button')].find((button) => button.textContent?.trim() === 'Enable')!;
+		expect(signIn.className).toContain('primary');
+		signIn.click();
+		await vi.waitFor(() => expect(host.querySelector('[data-connected-account-id="messages-row"] .error')?.textContent).toBe(step.split('\n')[0]));
+		for (const line of step.split('\n').slice(1)) expect(host.textContent).toContain(line);
+		expect(host.textContent).toContain('Off ·');
+	});
+
+	it('turns a signed-out Messages row back on in place when Enable answers with no link', async () => {
+		const messages = { ...googleAccount, id: 'messages-row', provider: 'messages' as const, provider_display_name: 'Messages', address: 'This computer', capabilities: ['messages' as const], state: 'signed_out' as const };
+		let on = false;
+		const open = vi.spyOn(window, 'open');
+		const fetch = vi.fn(async (input: RequestInfo | URL) => ({ ok: true, json: async () => String(input).endsWith('/api/messages/connect') ? { url: '', account_id: 'messages-row' } : { servers: [], accounts: [{ ...messages, state: on ? 'connected' : 'signed_out' }], sign_in_here: true } }));
+		vi.stubGlobal('fetch', fetch);
+		component = mount(ConnectedAppsSettings, { target: host });
+		await vi.waitFor(() => expect(host.querySelector('[data-connected-account-id="messages-row"]')).not.toBeNull());
+		(host.querySelector('[data-connected-account-id="messages-row"] button') as HTMLButtonElement).click();
+		flushSync();
+		expect(host.textContent).toContain('Texts');
+		const signIn = [...host.querySelectorAll<HTMLButtonElement>('[data-connected-account-id="messages-row"] button')].find((button) => button.textContent?.trim() === 'Enable')!;
+		on = true;
+		signIn.click();
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/messages/connect'), expect.objectContaining({ method: 'POST', body: JSON.stringify({ account_id: 'messages-row' }) })));
+		await vi.waitFor(() => expect(host.querySelector('[data-connected-account-id="messages-row"]')?.textContent).toContain('Turn off'));
+		expect(open).not.toHaveBeenCalledWith('', '_blank');
+	});
+
+	it('uses Messages wording in turn-off and remove confirmations', async () => {
+		const messages = { ...googleAccount, id: 'messages-row', provider: 'messages' as const, provider_display_name: 'Messages', address: 'This computer', capabilities: ['messages' as const], state: 'connected' as const };
+		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ servers: [], accounts: [messages] }) })));
+		component = mount(ConnectedAppsSettings, { target: host });
+		await vi.waitFor(() => expect(host.querySelector('[data-connected-account-id="messages-row"]')).not.toBeNull());
+		expect(host.textContent).toContain('On ·');
+		(host.querySelector('[data-connected-account-id="messages-row"] button') as HTMLButtonElement).click();
+		flushSync();
+		[...host.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === 'Turn off')!.click();
+		flushSync();
+		expect(document.body.textContent).toContain('Turn off Messages on this computer?');
+		expect(document.body.textContent).toContain('You can enable it again any time.');
+		[...document.body.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === 'Cancel')!.click();
+		flushSync();
+		[...host.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === 'Remove')!.click();
+		flushSync();
+		expect(document.body.textContent).toContain('Nothing in Messages on this computer is deleted.');
+	});
+
+	async function signInFromDesktop() {
+		document.documentElement.dataset.shell = 'tauri';
+		const signedOut = { ...googleAccount, state: 'signed_out' as const };
+		const open = vi.spyOn(window, 'open');
+		const fetch = vi.fn(async (input: RequestInfo | URL) => ({ ok: true, json: async () => String(input).includes('/api/google/connect') ? { url: 'https://accounts.example/auth', account_id: 'google-work' } : { servers: [], accounts: [signedOut], sign_in_here: true } }));
+		vi.stubGlobal('fetch', fetch);
+		component = mount(ConnectedAppsSettings, { target: host });
+		await vi.waitFor(() => expect(host.querySelector('[data-connected-account-id="google-work"]')).not.toBeNull());
+		(host.querySelector('[data-connected-account-id="google-work"] button') as HTMLButtonElement).click();
+		flushSync();
+		[...host.querySelectorAll<HTMLButtonElement>('[data-connected-account-id="google-work"] button')].find((button) => button.textContent?.trim() === 'Sign in')!.click();
+		await vi.waitFor(() => expect(openUrl).toHaveBeenCalledWith('https://accounts.example/auth'));
+		return open;
+	}
+
+	it('opens an account sign-in in the default browser from the desktop app', async () => {
+		const open = await signInFromDesktop();
+		expect(open).not.toHaveBeenCalled();
+	});
+
+	it('says so when the desktop app cannot open the browser, instead of loading the sign-in in the app', async () => {
+		openUrl.mockRejectedValueOnce(new Error('no opener'));
+		await signInFromDesktop();
+		await vi.waitFor(() => expect(host.querySelector('[data-connected-account-id="google-work"]')?.textContent).toContain("Couldn't open your browser. Try again."));
+	});
+
 	it('renders Microsoft admin approval, cancellation, refresh and provider failure with the correct next actions', async () => {
 		const admin = { ...googleAccount, id: 'microsoft-admin', provider: 'microsoft' as const, provider_display_name: 'Microsoft', address: 'alex@contoso.example', state: 'needs_sign_in' as const, account_kind: 'work' as const, cause: 'admin_approval_required', client_id: '11111111-1111-4111-8111-111111111111', tenant_id: null, scopes: ['Mail.ReadWrite', 'Mail.Send', 'Calendars.ReadWrite', 'Files.ReadWrite', 'offline_access', 'User.Read'] };
 		const cancelled = { ...admin, id: 'microsoft-cancelled', cause: 'consent_cancelled' };
@@ -402,7 +512,7 @@ describe('ConnectedAppsSettings', () => {
 		expect(host.textContent).toContain('Microsoft had a problem with sign-in. Press Retry.');
 		const retry = [...host.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === 'Retry');
 		expect(retry?.className).toContain('primary');
-		expect(host.textContent).toContain('Where it works…');
+		expect(host.textContent).toContain('Access…');
 		expect(host.textContent).toContain('Remove');
 		open(registration.id);
 		const registrationRow = host.querySelector(`[data-connected-account-id="${registration.id}"]`) as HTMLElement;
@@ -411,7 +521,7 @@ describe('ConnectedAppsSettings', () => {
 		const signIn = [...registrationRow.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === 'Sign in');
 		expect(signIn?.className).toContain('ghost');
 		expect(signIn?.className).not.toContain('primary');
-		expect(registrationRow.textContent).toContain('Where it works…');
+		expect(registrationRow.textContent).toContain('Access…');
 		expect(registrationRow.textContent).toContain('Remove');
 		expect(registrationRow.textContent).not.toContain('Copy message for IT');
 		expect(registrationRow.querySelector('a')).toBeNull();
@@ -647,7 +757,7 @@ describe('ConnectedAppsSettings', () => {
 		(host.querySelector('[data-connected-account-id="google-work"] button') as HTMLButtonElement).click();
 		flushSync();
 		expect(host.textContent).toContain('Actions are unavailable while offline.');
-		for (const label of ['Where it works…', 'Sign out', 'Remove']) expect([...host.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === label)?.disabled).toBe(true);
+		for (const label of ['Access…', 'Sign out', 'Remove']) expect([...host.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === label)?.disabled).toBe(true);
 		expect(host.textContent).not.toContain('network failed');
 	});
 
@@ -744,6 +854,14 @@ describe('WhereItWorks', () => {
 		await vi.waitFor(() => expect(onSaved).toHaveBeenCalled());
 		const call = fetch.mock.calls.find(([input]) => String(input).includes('/reach'));
 		expect(JSON.parse(String(call?.[1]?.body)).reach).toEqual({ mode: 'all', project_ids: [], outside_projects: false });
+	});
+
+	it('names a non-Google account by its own provider', async () => {
+		const messages = { ...googleAccount, id: 'messages-row', provider: 'messages' as const, provider_display_name: 'Messages', address: 'This computer', capabilities: ['messages' as const], kind: 'account' as const };
+		component = mount(WhereItWorks, { target: host, props: { app: messages, onClose: vi.fn(), onSaved: vi.fn() } });
+		await settle();
+		expect(document.body.textContent).toContain('Access for Messages — This computer');
+		expect(document.body.textContent).not.toContain('Google');
 	});
 
 	it('saves an account reach through its account endpoint without an app revision', async () => {
@@ -880,9 +998,9 @@ describe('ConnectedAppsSettings chat link to an app row', () => {
 		expect(host.querySelector('[data-connected-app-id="github"] [data-chat-link-focus] .btn')).toBe(document.activeElement);
 	});
 
-	it('focuses Choose where it works… when the app needs a place first', async () => {
+	it('focuses Choose access… when the app needs a place first', async () => {
 		await linkTo('github', [{ ...github, reach: place }]);
-		await vi.waitFor(() => expect(focused()).toBe('Choose where it works…'));
+		await vi.waitFor(() => expect(focused()).toBe('Choose access…'));
 		expect(host.querySelector('[data-chat-link-focus]')).not.toBeNull();
 	});
 
@@ -896,7 +1014,7 @@ describe('ConnectedAppsSettings chat link to an app row', () => {
 
 	it('still opens a linked account and focuses its action', async () => {
 		await linkTo('google-work', [github], [googleAccount]);
-		await vi.waitFor(() => expect(focused()).toBe('Where it works…'));
+		await vi.waitFor(() => expect(focused()).toBe('Access…'));
 		expect(document.activeElement?.closest('[data-connected-account-id]')?.getAttribute('data-connected-account-id')).toBe('google-work');
 	});
 });

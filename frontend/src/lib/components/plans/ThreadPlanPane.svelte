@@ -3,19 +3,20 @@
 	import Button from '$lib/components/ui/Button.svelte';
 	import PlanTree from './PlanTree.svelte';
 	import PlanDrillView from './PlanDrillView.svelte';
-	import { requestFocus } from '$lib/stores/attentionDock.svelte';
+	import { checkDecision, type DecisionCheck } from '$lib/stores/attentionQueueState.svelte';
+	import { openActivity } from '$lib/stores/activityOpen';
 	import { createChildExpansion } from './childExpansion.svelte';
 	import { createPaneView } from './paneView.svelte';
 	import { foldedOf, hasFolded } from './planFoldLevels';
-	import { personStepInstructionsDocument } from './nodeDetailsText';
+	import { doTarget, openStep } from '$lib/personStepChip';
 	import { planQuery } from '$lib/stores/planQuery.svelte';
 	import { connectionState } from '$lib/stores/connection';
 	import { token } from '$lib/stores/auth';
 	import { activeThreadId } from '$lib/stores/threads';
-	import { visibleQueue } from '$lib/stores/attentionDock.svelte';
+	import { visibleQueue } from '$lib/stores/attentionQueueState.svelte';
 	import type { AttentionQueueItem } from '$lib/api/attentionQueue';
 	import { mutateUserTask } from '$lib/api/plans';
-	import type { OperatorArtifactLink, OperatorNode, OperatorUserAction } from '$lib/api/plans';
+	import type { OperatorArtifactLink, OperatorNode, OperatorNodeAction } from '$lib/api/plans';
 	import type { OperatorKey } from '$lib/stores/planKeys';
 	import { registerNodeFocus } from '$lib/planNodeFocus';
 	import { openPlanAsk } from '$lib/planLeafReturn';
@@ -128,11 +129,8 @@
 			focusNotice = 'That task isn’t in this plan.';
 			return;
 		}
-		const instructions = personStepInstructionsDocument(node);
-		if (instructions) {
-			openAsk(instructions, node.title);
-			return;
-		}
+		// A person step opens its document or browser, as its row and its chat chip do.
+		if (openStep(threadId, doTarget(node), node.title, () => { void openDecisions(); })) return;
 		const forThread = threadId;
 		drillRootId = null;
 		await tick();
@@ -156,8 +154,8 @@
 		openPlanAsk(threadId, artifact, nodeTitle, () => { void openDecisions(); });
 	}
 
-	function showDecisionOutcome(outcome: Awaited<ReturnType<typeof requestFocus>>): void {
-		if (outcome === 'requested') return;
+	function showDecisionOutcome(outcome: DecisionCheck): void {
+		if (outcome === 'live') return;
 		if (outcome === 'empty') {
 			decisionMessage = 'That decision is closed. Refreshing the plan.';
 			query.retry();
@@ -166,12 +164,14 @@
 		decisionMessage = 'The item couldn’t open. Try again.';
 	}
 
+	/** A decision is answered in Activity: a row still waiting opens Activity with that decision open. */
 	async function openDecision(item: AttentionQueueItem): Promise<void> {
 		if (decisionBusy) return;
 		decisionBusy = true;
 		decisionMessage = null;
-		const outcome = await requestFocus(item.external_id);
+		const outcome = await checkDecision(item.external_id);
 		decisionBusy = false;
+		if (outcome === 'live') openActivity(item.external_id);
 		showDecisionOutcome(outcome);
 	}
 
@@ -179,8 +179,9 @@
 		if (decisionBusy) return;
 		decisionBusy = true;
 		decisionMessage = null;
-		const outcome = await requestFocus();
+		const outcome = await checkDecision();
 		decisionBusy = false;
+		if (outcome === 'live') openActivity();
 		showDecisionOutcome(outcome);
 	}
 
@@ -190,15 +191,14 @@
 	 * beside itself (#2431), so the pane never repeats it at its top.
 	 */
 	async function applyUserAction(
-		node: OperatorNode, action: OperatorUserAction, reason?: string,
+		node: OperatorNode, action: OperatorNodeAction, reason?: string, orderKey?: number,
 	): Promise<string | null> {
 		const current = plan;
 		const bearer = $token;
 		if (!current || !bearer || userActionBusy || offline) return 'Not available right now.';
 		userActionBusy = true;
-		const result = await mutateUserTask(
-			bearer, current.plan.id, action, node.id, node.revision,
-			`${action}:${node.id}:${node.revision}`, reason,
+		const result = await mutateUserTask(current.plan.id, action, node.id, node.revision,
+			`${action}:${node.id}:${node.revision}${orderKey === undefined ? '' : `:${orderKey}`}`, reason, orderKey,
 		);
 		userActionBusy = false;
 		if (result.status === 'success') {

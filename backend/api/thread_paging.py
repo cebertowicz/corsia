@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from history.projection import in_read_snapshot
-from infra.focus_rows import NEVER_DRAWN_FILTER
+from infra.focus_rows import NEVER_DRAWN_FILTER, RESULT_NOTICE_SQL
 from infra.turn_errors import apply_error_next_steps
 from infra.queries import get_thread_for_user
 from core.message_display import llm_to_display
@@ -71,6 +71,10 @@ def load_tool_result(
     metadata = _parse_metadata(assistant.get("metadata") if assistant else None)
     for call in metadata.get("tool_calls") or []:
         if isinstance(call, dict) and call.get("id") == tool_call_id:
+            from api.post_update_details import repeats_chat_row
+
+            if repeats_chat_row(call):
+                return ""
             result = call.get("result")
             return result if isinstance(result, str) else None
     return None
@@ -89,11 +93,10 @@ def _project_delivery_intents(
     ]
     if not message_ids:
         return
-    placeholders = ",".join("?" for _ in message_ids)
     rows = db.execute(
         "SELECT id AS message_id,delivery_intent FROM messages "
-        "WHERE thread_id=? AND id IN (" + placeholders + ")",
-        [thread_id, *message_ids],
+        "WHERE thread_id=? AND id IN (SELECT value FROM json_each(?))",
+        [thread_id, json.dumps(message_ids)],
     ).fetchall()
     intents = {str(row["message_id"]): str(row["delivery_intent"]) for row in rows}
     for row in display_msgs:
@@ -106,11 +109,13 @@ def _project_delivery_intents(
             metadata["delivery_intent"] = "queue_after_turn"
 
 
+# A provider `result` row is a usage child, except a failed Turn's notice, which
+# is the only row that Turn left to read and so must survive a reload.
 _DISPLAY_ANCHOR_FILTER = (
     "AND role != 'tool' "
     "AND (role != 'system' OR "
     "COALESCE(CASE WHEN json_valid(metadata) "
-    "THEN json_extract(metadata, '$.type') ELSE '' END, '') != 'result') "
+    f"THEN json_extract(metadata, '$.type') ELSE '' END, '') != 'result' OR {RESULT_NOTICE_SQL}) "
 )
 
 
@@ -274,7 +279,13 @@ def finish_display(
     if not include_tool_results:
         _defer_tool_results(display)
     _project_delivery_intents(db, thread_id, display)
+    from api.post_update_details import hide_update_details
+    from infra.message_update_state import projection_fields_many
+
+    hide_update_details(display)
+    projected = projection_fields_many(db, [row["id"] for row in display])
     for row in display:
+        row.update(projected.get(row["id"], {}))
         row.pop("rowid", None)
 
 

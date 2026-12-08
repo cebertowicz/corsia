@@ -1,351 +1,400 @@
 <script lang="ts">
-	import { everyThread } from '$lib/stores/everyThread';
-	import { threadActivity } from '$lib/stores/activity';
-	import {
-		projects,
-		projectLoadStatus,
-		projectLoadError,
-		loadProjects,
-		enterProjectScope,
-	} from '$lib/stores/projects';
-	import { paletteOpen } from '$lib/stores/palette';
-	import { token } from '$lib/stores/auth';
-	import { connectionState } from '$lib/stores/connection';
-	import { activityQuery } from '$lib/stores/planQuery.svelte';
-	import type { ActivityKey } from '$lib/stores/planKeys';
-	import {
-		buildActivityGroups,
-		buildResumeThreads,
-		nextPromotionExpiry,
-	} from '$lib/activityHome';
-	import Section from '$lib/components/ui/Section.svelte';
-	import Button from '$lib/components/ui/Button.svelte';
-	import ActivityGroupBlock from './ActivityGroupBlock.svelte';
-	import ActivityScopeState, { type ActivityScopeStateKind } from './ActivityScopeState.svelte';
-	import ActivityResumeList from './ActivityResumeList.svelte';
-	import { openDecisionFromActivity, reportOpenDecision } from '$lib/stores/attentionDock.svelte';
-	import { openMeasurementFromProject } from '$lib/stores/measurementNavigation';
-
-	const openDecision = async (threadId: string | null = null) =>
-		reportOpenDecision(await openDecisionFromActivity(onSelectThread, threadId));
-
+	import { onDestroy, tick, untrack } from 'svelte';
+	import { get } from 'svelte/store';
+	import { isMobile } from '$lib/stores/viewport';
+	import { createActivityQueue } from '$lib/stores/activityQueue.svelte';
+	import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
+	import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
+	import { emailTabTitle } from '$lib/emailDraft';
+	import { activityOpenRequest } from '$lib/stores/activityOpen';
+	import { threadWorkspaces, emptyWorkspace, getActiveTab, hasChangedTab, setActiveTab } from '$lib/stores/artifactWorkspace';
+	import ArtifactTabSheet from '$lib/components/ArtifactTabSheet.svelte';
+	import { activityWorkspaceKey } from '$lib/stores/activityWorkspace';
+	import { requestArtifactTabClose } from '$lib/artifactTabClose';
+	import { emitProductEvent } from '$lib/product_events';
+	import { markDocumentsRead, type ActivityQueueItem } from '$lib/api/activityQueue';
+	import ActivityList from './ActivityList.svelte';
+	import ActivityItemPane from './ActivityItemPane.svelte';
+	import { documentDetailOf, documentOf, followerOf, keepInPlace, matchingDocumentRows, paneLine, readThrough, settledArtifact, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
+	/**
+	 * Activity: two lists beside the pane the chat uses. Your tasks holds everything waiting on the person, ranked by
+	 * the scope's conductor (CORSIA in the workspace); Notifications holds documents where agents answered the person's
+	 * comments, newest reply first. The top task opens on arrival; acting re-reads the queue and the item that followed
+	 * it in the same list opens. Switching tabs changes only the list. On a phone the list and the item take turns, and
+	 * the app's header carries back to the list.
+	 */
 	let {
 		projectId = null,
-		scopeName,
 		onSelectThread,
-		onNeedsYou,
-		onOpenChild = () => {},
-		onOpenLegacyDiscussion = () => {},
-		onGoWorkspace = () => {},
-		onMeasurement = () => {},
+		onHeaderInset = () => {},
 	}: {
 		projectId?: string | null;
-		scopeName: string;
 		onSelectThread: (threadId: string) => void | Promise<void>;
-		onNeedsYou?: () => void;
-		onOpenChild?: (
-			parentThreadId: string,
-			nodeId: string | null,
-			childThreadId: string,
-			title: string,
-			stepId?: string,
-		) => void | Promise<void>;
-		onOpenLegacyDiscussion?: (
-			parentThreadId: string,
-			artifactId: string,
-			title: string,
-		) => void | Promise<void>;
-		onGoWorkspace?: () => void;
-		/** PL-3: the project Activity doorway opens project scope. */
-		onMeasurement?: () => void;
+		/** The item pane's width, published as the chat's document column is, so the app header gives that segment to the pane's tab and tools. */
+		onHeaderInset?: (width: number | null) => void;
 	} = $props();
 
-	function openMeasures() {
-		if (projectId) openMeasurementFromProject(projectId);
-		onMeasurement();
+	let paneWidth = $state(0);
+	$effect(() => {
+		onHeaderInset(!$isMobile && paneWidth > 0 ? paneWidth : null);
+		return () => onHeaderInset(null);
+	});
+
+	const store = createActivityQueue(() => projectId);
+	const workspaceKey = $derived(activityWorkspaceKey(projectId));
+	/** The item open in the pane; on a phone, the item marked in the list until it is tapped open. */
+	let openKey = $state<string | null>(null);
+	/** Phone only: the item is on screen instead of the list. */
+	let phoneOpen = $state(false);
+	let phoneTabsOpen = $state(false);
+	/** The tab showing; the open item may belong to the other one. */
+	let tab = $state<ActivityTab>('tasks');
+	/** Each list's order as the person last saw it, so an item that leaves is followed by what came after it. */
+	let seen: Record<ActivityTab, string[]> = { tasks: [], notifications: [] };
+	/** Each tab's own scroll, restored when the person comes back to it. */
+	const scrolls: Record<ActivityTab, number> = { tasks: 0, notifications: 0 };
+	/** Rows whose dismiss failed, with the line they show; Mark all read's own failure line. */
+	let dismissFailed = $state<Record<string, string>>({});
+	let markAllFailed = $state(false);
+	let markingAll = $state(false);
+	/** The open item, kept where it was while the person reads why the server let it go; released when they move on. */
+	let kept = $state<ActivityQueueItem | null>(null);
+	let arrived = false;
+	let list = $state<ActivityList | undefined>(undefined);
+	let listScroll: HTMLElement;
+	let paneInstance = $state(0);
+	let lastOpen: ActivityQueueItem | null = null;
+	let refusedKeep = false, holdOpen = false; // holdOpen: after an approval is answered nothing opens until a row is picked
+	let advancing: string | null = null;
+	const decisionDrafts = new Map<string, DecisionDraft>();
+
+	$effect(() => {
+		void projectId;
+		return untrack(() => {
+			openKey = null;
+			phoneOpen = false;
+			tab = 'tasks';
+			seen = { tasks: [], notifications: [] };
+			dismissFailed = {};
+			markAllFailed = false;
+			kept = null;
+			lastOpen = null;
+			refusedKeep = false;
+			advancing = null; holdOpen = false;
+			decisionDrafts.clear();
+			paneInstance += 1;
+			arrived = false;
+			emitProductEvent('activity', 'opened', { scope: projectId ? 'project' : 'workspace' });
+			return store.start();
+		});
+	});
+
+	const keptIn = (list: ActivityTab) => (kept && tabOf(kept) === list ? kept : null);
+	const tasks = $derived(keepInPlace(store.queue?.items ?? [], keptIn('tasks'), seen.tasks));
+	const notifications = $derived(keepInPlace(store.queue?.notifications.items ?? [], keptIn('notifications'), seen.notifications));
+	const loading = $derived(store.status === 'loading');
+	const openItem = $derived([...tasks, ...notifications].find((item) => item.key === openKey) ?? null);
+	const workspace = $derived($threadWorkspaces[workspaceKey] ?? emptyWorkspace());
+	const activeTab = $derived(getActiveTab(workspace));
+	// The phone's tab sheet only makes sense over open tabs, as in a thread: closing the last one closes it.
+	$effect(() => { if (workspace.tabs.length === 0) phoneTabsOpen = false; });
+	/** The open item has left the server's lists and is kept where it was while the person stays on it. */
+	const openGone = $derived(!!kept && kept.key === openKey
+		&& ![...(store.queue?.items ?? []), ...(store.queue?.notifications.items ?? [])].some((item) => item.key === openKey));
+	/** A document the person still has open after its replies were read: its row reads "All replies read". */
+	const allReadKey = $derived(openGone && kept?.kind === 'document' ? kept.key : null);
+
+	$effect(() => { if (openItem) lastOpen = openItem; });
+
+	// Reconcile before the DOM update, so a vanished row never unmounts its pane or draft.
+	// Transition                     | openKey              | kept      | paneInstance remounts
+	// First read                     | first key or null    | null      | no
+	// Present key                    | unchanged            | null      | no
+	// Acted departure                | follower or null     | null      | yes
+	// Same document and thread rekey | new key              | null      | no
+	// Other departure                | unchanged            | lastOpen  | no
+	// Rows arrive in empty pane      | first key            | null      | no
+	// Explicit navigation            | selected key         | null      | yes, if changed
+	// Refused act                    | unchanged            | open item | no
+	// Scope change                   | null, then first key | null      | yes
+	$effect.pre(() => {
+		const queue = store.queue;
+		const request = $activityOpenRequest;
+		if (store.status !== 'ready' || !queue) return;
+		untrack(() => {
+			const row = listScroll?.querySelector<HTMLElement>('[data-activity-row][aria-current="true"]');
+			const top = row?.getBoundingClientRect().top;
+			const instance = paneInstance;
+			const lists = { tasks: queue.items, notifications: queue.notifications.items };
+			const current = [...queue.items, ...queue.notifications.items];
+			const keys = current.map((item) => item.key);
+			// Another surface asked for one of the to-dos: it opens in Your tasks, as a tap on its row would.
+			const wanted = request?.externalId ? lists.tasks.find((item) => item.external_id === request.externalId) : undefined;
+			if (request) activityOpenRequest.set(null);
+			if (wanted) {
+				arrived = true;
+				tab = 'tasks';
+				moveTo(wanted.key);
+				if ($isMobile) phoneOpen = true;
+			}
+			if (!arrived) {
+				arrived = true;
+				openKey = lists.tasks[0]?.key ?? null;
+			} else if (openKey && !keys.includes(openKey) && advancing === openKey && lastOpen) {
+				advance(lists[tabOf(lastOpen)], openKey);
+			} else if (openKey && !keys.includes(openKey) && lastOpen) {
+				const matches = matchingDocumentRows(lastOpen, current);
+				if (matches.length === 1) {
+					openKey = matches[0].key;
+					kept = null;
+				} else kept = lastOpen;
+			} else if (!openKey && lists[tab].length && !holdOpen) openKey = lists[tab][0].key;
+			else if (openKey && keys.includes(openKey)) kept = null;
+			const keptFor = (list: ActivityTab) => (kept && tabOf(kept) === list ? kept : null);
+			seen = {
+				tasks: keepInPlace(lists.tasks, keptFor('tasks'), seen.tasks).map((item) => item.key),
+				notifications: keepInPlace(lists.notifications, keptFor('notifications'), seen.notifications).map((item) => item.key),
+			};
+			const listed = new Set(keys);
+			if (Object.keys(dismissFailed).some((key) => !listed.has(key))) {
+				dismissFailed = Object.fromEntries(Object.entries(dismissFailed).filter(([key]) => listed.has(key)));
+			}
+			if (row && top !== undefined && row.getClientRects().length) void tick().then(() => {
+				if (paneInstance !== instance) return;
+				const updated = listScroll?.querySelector<HTMLElement>('[data-activity-row][aria-current="true"]');
+				if (updated) listScroll.scrollTop += updated.getBoundingClientRect().top - top;
+			});
+		});
+	});
+
+	/** After the open item leaves, focus that went with it lands on the row now open, never on the page. */
+	async function refocus() {
+		await tick();
+		const active = typeof document === 'undefined' ? null : document.activeElement;
+		if (!active || active === document.body) list?.focusOpen();
 	}
 
-	const key: ActivityKey = $derived(
-		projectId ? { kind: 'activity-project', id: projectId } : { kind: 'activity-workspace' },
-	);
-	const query = activityQuery(() => key);
-	const hasPayload = $derived(query.payload != null);
-	const offline = $derived($connectionState !== 'connected' && hasPayload);
-	const resumeThreads = $derived(buildResumeThreads(
-		$everyThread,
-		$threadActivity,
-		projectId ? { projectId, projects: $projects } : { projects: $projects },
-	));
-	let orderingNow = $state(Date.now());
-	const groups = $derived(buildActivityGroups(
-		query.payload?.plans ?? [],
-		$everyThread,
-		$projects,
-		projectId ? { projectId, now: orderingNow } : { now: orderingNow },
-	));
-	const promotionExpiry = $derived(nextPromotionExpiry(groups, orderingNow));
-	const decisionCount = $derived(query.payload?.attention.awaiting_count ?? 0);
-
-	/**
-	 * Which non-content state to show, or null to render the rollup. A stale or
-	 * failed refresh over an existing payload keeps the payload and gets a note
-	 * instead, so a transient failure never blanks work the reader was looking at.
-	 */
-	const scopeStateKind = $derived.by((): ActivityScopeStateKind | null => {
-		if (hasPayload) return null;
-		switch (query.status) {
-			case 'loading':
-			case 'unauthorized':
-			case 'forbidden':
-			case 'not-found':
-			case 'error':
-				return query.status;
-			default:
-				return null;
+	/** Opening another row is moving on: a kept item is let go. */
+	function moveTo(key: string) {
+		if (key !== openKey) {
+			advancing = null; holdOpen = false;
+			refusedKeep = false;
+			kept = null;
+			paneInstance += 1;
 		}
-	});
-
-	let waitingOpen = $state(false);
-	let completeOpen = $state(false);
-	const waitingCount = $derived(groups.reduce((n, group) => n + group.waiting.length, 0));
-	const completeCount = $derived(groups.reduce((n, group) => n + group.complete.length, 0));
-
-	$effect(() => {
-		if ($token && $projectLoadStatus === 'idle') void loadProjects();
-	});
-
-	$effect(() => {
-		if (promotionExpiry === null) return;
-		const timer = setTimeout(() => {
-			orderingNow = Date.now();
-		}, Math.max(0, promotionExpiry - Date.now()));
-		return () => clearTimeout(timer);
-	});
-
-	function projectName(id: string | null): string | null {
-		if (!id) return null;
-		// Omit the suffix rather than claiming a generic "Project" name we do not
-		// actually know yet.
-		return $projects.find((project) => project.id === id)?.name ?? null;
+		openKey = key;
 	}
+
+	/** Keep an approved review's unread document open; otherwise advance within its list. */
+	function advance(current: readonly ActivityQueueItem[], key: string) {
+		advancing = null;
+		kept = null;
+		const artifact = settledArtifact(lastOpen);
+		const document = artifact ? store.queue?.notifications.items.find((item) => documentDetailOf(item)?.artifact_id === artifact) : undefined;
+		if (document) { openKey = document.key; return; }
+		const list = lastOpen ? tabOf(lastOpen) : tab;
+		const following = lastOpen?.kind === 'approval' ? null : followerOf(seen[list], key, current);
+		if (following) moveTo(following);
+		else { holdOpen = lastOpen?.kind === 'approval'; openKey = null; phoneOpen = false; paneInstance += 1; }
+		void refocus();
+	}
+
+	async function acted(instance: number) {
+		if (instance !== paneInstance) return;
+		const key = openKey;
+		const keep = refusedKeep;
+		refusedKeep = false;
+		// A send claim can remove the draft before its review settles. Read the final lists first,
+		// so an unread document that returns to Notifications remains open.
+		if (!keep && key && lastOpen?.kind === 'draft') {
+			await store.reload();
+			await tick();
+			if (instance !== paneInstance || openKey !== key || store.failure !== null) return;
+			const current = store.queue?.items ?? [];
+			if (!current.some((item) => item.key === key)) advance(current, key);
+			return;
+		}
+		if (!keep && key) {
+			advancing = key;
+			const queue = store.queue;
+			const list = lastOpen ? tabOf(lastOpen) : tab;
+			const current = (list === 'tasks' ? queue?.items : queue?.notifications.items) ?? [];
+			if (!current.some((item) => item.key === key)) advance(current, key);
+		}
+		await store.reload();
+		await tick();
+		if (advancing === key) advancing = null;
+	}
+
+	function open(key: string) {
+		markAllFailed = false;
+		const kind = [...tasks, ...notifications].find((item) => item.key === key)?.kind;
+		moveTo(key);
+		if (get(isMobile)) phoneOpen = true;
+		emitProductEvent('activity', 'row_opened', { kind });
+	}
+
+	/** Keep an open item; otherwise select the destination's first row without leaving the phone list. */
+	async function switchTab(to: ActivityTab) {
+		if (to === tab) return;
+		scrolls[tab] = listScroll?.scrollTop ?? 0;
+		tab = to;
+		const first = (to === 'tasks' ? tasks : notifications)[0];
+		if (!openKey && first && !holdOpen) moveTo(first.key);
+		emitProductEvent('activity', 'tab_opened', { tab: to });
+		await tick();
+		if (listScroll) listScroll.scrollTop = scrolls[to];
+	}
+
+	/** × or a swipe: the same call as Done, without opening the document. The open one is acted on as Done is. */
+	async function dismiss(key: string) {
+		markAllFailed = false;
+		const item = notifications.find((row) => row.key === key);
+		const read = item && readThrough(item);
+		if (!read) return;
+		const { [key]: _, ...rest } = dismissFailed;
+		dismissFailed = rest;
+		try {
+			await markDocumentsRead([read]);
+		} catch {
+			dismissFailed = { ...dismissFailed, [key]: 'Couldn’t mark these replies read. Try again.' };
+			return;
+		}
+		emitProductEvent('activity', 'dismissed');
+		if (key === openKey) await acted(paneInstance);
+		else await store.reload();
+	}
+
+	/** Every listed document in one call; the open one stays open, reading "All replies read." */
+	async function markAllRead() {
+		if (markingAll) return;
+		const documents = notifications.map(readThrough).filter((read) => read !== null);
+		if (!documents.length) return;
+		markingAll = true;
+		markAllFailed = false;
+		try {
+			await markDocumentsRead(documents);
+			emitProductEvent('activity', 'marked_all_read', { count: documents.length });
+			await store.reload();
+		} catch {
+			markAllFailed = true;
+		} finally {
+			markingAll = false;
+		}
+	}
+
+	function openChat(threadId: string) {
+		void onSelectThread(threadId);
+	}
+
+	// A phone shows one screen at a time; the header gives the open item its way back to the list it came from.
+	$effect(() => {
+		const showing = $isMobile && phoneOpen && openItem !== null;
+		const document = showing && openItem && documentOf(openItem);
+		const browserThread = openItem?.kind === 'task' && 'browser_thread_id' in openItem.detail ? openItem.detail.browser_thread_id : null;
+		const tabForItem = document && activeTab?.kind === 'document' && activeTab.artifactId === document.artifactId
+			? activeTab : browserThread && activeTab?.kind === 'browser' && activeTab.threadId === browserThread ? activeTab : null;
+		activityPhoneItem.set(showing
+			? {
+				backLabel: tab === 'notifications' ? 'Notifications' : 'Your tasks',
+				tabsOpen: phoneTabsOpen,
+				onBack: () => {
+					if (phoneTabsOpen) { phoneTabsOpen = false; return; }
+					phoneOpen = false;
+					void tick().then(() => { if (listScroll) listScroll.scrollTop = scrolls[tab]; });
+				},
+				...(tabForItem ? { artifact: {
+					title: emailTabTitle(tabForItem.artifactId ? $emailDraftHeaders[tabForItem.artifactId] : undefined, tabForItem.title), tabCount: workspace.tabs.length,
+					anyChanged: hasChangedTab(workspace), onTabs: () => { phoneTabsOpen = !phoneTabsOpen; },
+				} } : {}),
+			}
+			: null);
+	});
+
+	/** On a phone the list scrolls away while an item is open, so its place is saved as the item opens. */
+	$effect.pre(() => {
+		if ($isMobile && phoneOpen) untrack(() => { scrolls[tab] = listScroll?.scrollTop ?? scrolls[tab]; });
+	});
+
+	onDestroy(() => {
+		activityPhoneItem.set(null);
+		// Activity's pane closes with it; each document is closed the ordinary way, so a pending edit saves.
+		const key = untrack(() => workspaceKey);
+		for (const tab of get(threadWorkspaces)[key]?.tabs ?? []) void requestArtifactTabClose(key, tab, () => {});
+	});
 </script>
 
-<div class="activity-scroll">
-	<div class="activity">
-		<header class="activity-title">
-			<h1>Activity</h1>
-			<span>{scopeName}</span>
-			{#if projectId}
-				<button class="activity-measures press-tint" onclick={openMeasures}>Measures</button>
-			{/if}
-		</header>
-
-		{#if $projectLoadError}
-			<!-- The catalog supplies project names for Continue rows and group
-			     headers. When it fails, those names are simply absent, so say that
-			     rather than letting rows look unaffiliated. Plan data is separate
-			     and still shown. -->
-			<div class="stale-note" role="status">
-				<span>Project names couldn’t load, so some rows show without one.</span>
-				<Button variant="ghost" size="sm" onclick={() => loadProjects({ force: true })}>Retry</Button>
-			</div>
-		{/if}
-
-		<Section title="Continue">
-			<ActivityResumeList threads={resumeThreads} {projectName} {onSelectThread} />
-		</Section>
-
-		{#if decisionCount > 0}
-			<Section title="Needs you">
-				<button class="needs-you" onclick={() => (onNeedsYou ? onNeedsYou() : void openDecision())}>
-					<span class="needs-you-label">
-						<span class="needs-you-mark" aria-hidden="true"></span>
-						<span>
-							<strong>{decisionCount}</strong>
-							{decisionCount === 1 ? 'decision' : 'decisions'}
-						</span>
-					</span>
-					<span>Open ›</span>
-				</button>
-			</Section>
-		{/if}
-
-		<section class="activity-work" aria-labelledby="activity-work-title">
-			<h2 id="activity-work-title">In progress</h2>
-
-			{#if scopeStateKind}
-				<ActivityScopeState
-					kind={scopeStateKind}
-					scopeNoun={projectId === null ? 'workspace' : 'project'}
-					canGoWorkspace={projectId !== null}
-					onRetry={() => query.retry()}
-					{onGoWorkspace}
-				/>
-			{:else}
-				{#if query.status === 'stale' || offline}
-					<div class="stale-note" role="status">
-						<span>{offline
-							? "You're offline — showing last known activity."
-							: 'Showing last known activity.'}</span>
-						{#if !offline}
-							<Button variant="ghost" size="sm" onclick={() => query.retry()}>Retry</Button>
-						{/if}
-					</div>
-				{/if}
-
-				{#if groups.length === 0}
-					<ActivityScopeState
-						kind="empty"
-						scopeNoun={projectId === null ? 'workspace' : 'project'}
-						onRetry={() => query.retry()}
-						{onGoWorkspace}
-					/>
-				{:else}
-					{#each groups.filter((g) => g.current.length > 0) as group (group.id)}
-						<ActivityGroupBlock {group} kind="current" showHead={projectId === null}
-							{onSelectThread} onOpenDecision={openDecision} {onOpenChild}
-							{onOpenLegacyDiscussion} />
-					{:else}
-						<p class="quiet">Nothing in progress.</p>
-					{/each}
-				{/if}
-			{/if}
-		</section>
-
-		{#if !scopeStateKind && waitingCount > 0}
-			<section class="activity-work waiting-work" aria-labelledby="activity-waiting-title">
-				<h2 id="activity-waiting-title">
-					<button
-						class="section-toggle waiting-toggle"
-						type="button"
-						onclick={() => (waitingOpen = !waitingOpen)}
-						aria-expanded={waitingOpen}
-					>
-						<span aria-hidden="true">{waitingOpen ? '⌄' : '›'}</span>
-						Waiting{waitingOpen ? '' : ` (${waitingCount})`}
-					</button>
-				</h2>
-				{#if waitingOpen}
-					{#each groups.filter((g) => g.waiting.length > 0) as group (group.id)}
-						<ActivityGroupBlock {group} kind="waiting" showHead={projectId === null}
-							{onSelectThread} onOpenDecision={openDecision} {onOpenChild}
-							{onOpenLegacyDiscussion} />
-					{/each}
-				{/if}
-			</section>
-		{/if}
-
-		{#if !scopeStateKind && completeCount > 0}
-			<section class="activity-work waiting-work complete-work" aria-labelledby="activity-complete-title">
-				<h2 id="activity-complete-title">
-					<button
-						class="section-toggle complete-toggle"
-						type="button"
-						onclick={() => (completeOpen = !completeOpen)}
-						aria-expanded={completeOpen}
-					>
-						<span aria-hidden="true">{completeOpen ? '⌄' : '›'}</span>
-						Complete ({completeCount})
-					</button>
-				</h2>
-				{#if completeOpen}
-					{#each groups.filter((g) => g.complete.length > 0) as group (group.id)}
-						<ActivityGroupBlock {group} kind="complete" showHead={projectId === null}
-							{onSelectThread} onOpenDecision={openDecision} {onOpenChild}
-							{onOpenLegacyDiscussion} />
-					{/each}
-				{/if}
-			</section>
-		{/if}
-
-		<div>
-			{#if projectId === null}
-				<!-- A project with no plans produces no group, so it would otherwise be
-				     unreachable from here. One quiet affordance opens the existing
-				     palette, which already lists every authorized project. -->
-				<button class="all-projects" type="button" onclick={() => paletteOpen.set(true)}>
-					All projects…
-				</button>
-			{/if}
+<div class="activity" class:phone={$isMobile} class:phone-item={$isMobile && phoneOpen && openItem} class:phone-artifact={$isMobile && phoneOpen && !!$activityPhoneItem?.artifact}>
+	<section class="list-col" aria-label="Activity">
+		<div class="list-scroll" bind:this={listScroll}>
+			<ActivityList
+				bind:this={list}
+				{tab}
+				{tasks}
+				{notifications}
+				taskCount={store.queue?.count ?? 0}
+				notificationCount={store.queue?.notifications.count ?? 0}
+				ranker={store.queue?.ranker ?? null}
+				{openKey}
+				{allReadKey}
+				{dismissFailed}
+				{markingAll}
+				markAllFailed={markAllFailed ? 'Couldn’t mark these read. Try again.' : null}
+				{loading}
+				failure={store.status === 'error' ? store.failure : null}
+				stale={store.status === 'ready' && store.failure !== null}
+				onTab={(to) => void switchTab(to)}
+				onOpen={open}
+				onDismiss={(key) => void dismiss(key)}
+				onMarkAllRead={() => void markAllRead()}
+				onOpenRanker={() => { const ranker = store.queue?.ranker; if (ranker) openChat(ranker.thread_id); }}
+				onRetry={() => void store.reload()}
+			/>
 		</div>
-	</div>
+		<p class="nothere">Not gathered here: email you receive, and questions and replies inside chats. Open the chat to see them.</p>
+	</section>
+	<section class="pane-col" bind:offsetWidth={paneWidth} aria-label={openItem ? openItem.title : 'Nothing open'}>
+		{#if openItem}
+			{#key paneInstance}
+				{@const mountedInstance = paneInstance}
+				{@const mountedKey = openItem.key}
+				<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(mountedKey)} onDraft={(draft) => decisionDrafts.set(mountedKey, draft)} onClearDraft={() => decisionDrafts.delete(mountedKey)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
+			{/key}
+		{:else if !loading && store.status === 'ready'}
+			<div class="nothing">{paneLine(tab, (tab === 'tasks' ? tasks : notifications).length)}</div>
+		{/if}
+	</section>
 </div>
 
+{#if $isMobile && phoneOpen && phoneTabsOpen}
+	<ArtifactTabSheet tabs={workspace.tabs} activeKey={workspace.activeTabId}
+		onSelect={(id) => setActiveTab(workspaceKey, id)}
+		onClose={(id) => { const tab = workspace.tabs.find((entry) => entry.instanceId === id); if (tab) void requestArtifactTabClose(workspaceKey, tab, () => { phoneTabsOpen = false; }); }}
+		onCloseSheet={() => { phoneTabsOpen = false; }} />
+{/if}
+
 <style>
-	.activity-scroll {
-		flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+	.activity { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+	.list-col {
+		display: flex; flex-direction: column; flex: none; width: clamp(320px, 36%, 455px); min-height: 0;
+		border-right: 1px solid var(--border-subtle);
+		/* The app's header names Activity in the band above the list. */
+		padding-top: var(--header-bottom); box-sizing: border-box;
 	}
-	.activity {
-		width: min(780px, calc(100% - 40px)); margin: 0 auto;
-		padding: calc(var(--header-bottom) + var(--space-6)) 0 calc(var(--space-8) + env(safe-area-inset-bottom));
+	.list-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; }
+	/* One footer position on every tab: under the list, outside its scroll. */
+	.nothere {
+		flex: none; margin: 0; padding: var(--space-3) var(--space-5) var(--space-4);
+		border-top: 1px solid var(--border-subtle); color: var(--text-tertiary); font-size: var(--text-caption); line-height: 1.4;
 	}
-	.activity-title {
-		display: flex; align-items: baseline; gap: var(--space-3); margin-bottom: var(--space-5);
-	}
-	.activity-title h1 {
-		margin: 0; color: var(--text-primary); font-size: var(--text-title1);
-		font-weight: var(--fw-semibold); letter-spacing: -0.025em;
-	}
-	.activity-title span { color: var(--text-tertiary); font-size: var(--text-subhead); }
-	.activity-measures {
-		margin-left: auto; padding: 5px 11px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm);
-		background: none; color: var(--text-secondary); cursor: pointer;
-		font-size: var(--text-footnote); font-weight: var(--fw-medium); white-space: nowrap;
-	}
-	/* Hover is for a pointer: a tap leaves :hover stuck on the last target. */
-	@media (hover: hover) {
-		.activity-measures:hover { background: var(--bg-hover); color: var(--text-primary); }
-		.all-projects:hover, .section-toggle:hover { color: var(--text-primary); }
-	}
-	/* Needs you is the chat view's frosted card with its amber mark (AttentionDock). */
-	.needs-you {
-		display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 52px;
-		padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-xl);
-		background: var(--glass-thin); box-shadow: var(--glass-rim), var(--shadow-chip);
-		color: var(--text-primary); font: inherit; text-align: left; cursor: pointer;
-		transition: background var(--dur-tight) var(--ease-snap);
-	}
-	.needs-you-label { display: flex; align-items: center; gap: var(--space-2); }
-	.needs-you-mark { width: 8px; height: 8px; flex: none; border-radius: var(--radius-circle); background: var(--amber); }
-	.needs-you strong { font-variant-numeric: tabular-nums; }
-	.needs-you > span:last-child { color: var(--text-tertiary); font-size: var(--text-caption); transition: color var(--dur-tight) var(--ease-snap); }
-	@media (hover: hover) {
-		.needs-you:hover { background: var(--bg-hover); }
-		.needs-you:hover > span:last-child { color: var(--text-primary); }
-	}
-	.needs-you:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-	.activity-work { margin-top: var(--space-6); }
-	.activity-work > h2 {
-		margin: 0 0 var(--space-2); color: var(--text-tertiary); font-size: var(--text-caption);
-		font-weight: var(--fw-bold); letter-spacing: 0.12em; text-transform: uppercase;
-	}
-	.all-projects {
-		display: flex; align-items: center; min-height: 38px; margin-top: var(--space-3);
-		padding: var(--space-1) 0; border: 0; background: transparent;
-		color: var(--text-tertiary); font: inherit; font-size: var(--text-caption); cursor: pointer;
-	}
-	.all-projects:focus-visible {
-		outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs);
-	}
-	.quiet { margin: 0; padding: var(--space-3) 0; color: var(--text-tertiary); font-size: var(--text-footnote); }
-	.waiting-work { margin-top: var(--space-4); }
-	/* Waiting and Complete are the same disclosure under the same caps heading. */
-	.activity-work > h2 > .section-toggle {
-		display: flex; align-items: center; gap: var(--space-1); min-height: 38px; padding: 0;
-		border: 0; background: transparent; color: inherit; font: inherit; letter-spacing: inherit;
-		text-transform: inherit; cursor: pointer;
-	}
-	.section-toggle:focus-visible {
-		outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs);
-	}
-	.stale-note {
-		display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
-		min-height: 40px; padding: var(--space-2) 0; color: var(--text-secondary); font-size: var(--text-caption);
-	}
-	@media (max-width: 620px) {
-		.activity { width: calc(100% - 28px); padding-top: calc(var(--header-bottom) + var(--space-4)); }
-		.activity-title { margin-bottom: var(--space-4); }
-		.activity-title h1 { font-size: var(--text-title2); }
-		.needs-you, .activity-work > h2 > .section-toggle, .all-projects, .activity-measures { min-height: 44px; }
-	}
+	/* Pane notices render below the pane's own header. */
+	.pane-col { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+	.nothing { margin: auto; color: var(--text-tertiary); font-size: var(--text-subhead); }
+	/* A phone shows the list or the item, never both. */
+	.phone .list-col { width: 100%; border-right: 0; }
+	.phone .pane-col { display: none; }
+	.phone.phone-item .list-col { display: none; }
+	/* Ordinary items start below the app bar; an artifact leaf provides its own header clearance. */
+	.phone.phone-item .pane-col { display: flex; margin-top: var(--header-bottom); }
+	.phone.phone-item.phone-artifact .pane-col { margin-top: 0; }
 </style>

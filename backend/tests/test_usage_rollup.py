@@ -295,8 +295,8 @@ def test_a_dirty_hour_planned_before_a_reset_is_not_written_after_it(isolated_db
 
 
 @pytest.mark.asyncio
-async def test_refresh_is_single_flight_reads_on_one_lane_and_writes_on_the_other():
-    from api import usage_rollup
+async def test_refresh_is_single_flight_reads_on_one_lane_and_writes_on_the_other(monkeypatch):
+    from api import rollup_lag, usage_rollup
 
     started = asyncio.Event()
     release = asyncio.Event()
@@ -307,6 +307,8 @@ async def test_refresh_is_single_flight_reads_on_one_lane_and_writes_on_the_othe
         calls.append(("read", job.__name__))
         started.set()
         await release.wait()
+        if job.__name__ == "coverage_job":
+            return "", 0, "", ""
         return [functools.partial(lambda db: True)], False
 
     async def write(job, step):
@@ -314,15 +316,17 @@ async def test_refresh_is_single_flight_reads_on_one_lane_and_writes_on_the_othe
         finished.set()
         return True
 
+    monkeypatch.setattr(rollup_lag, "_last_warning", [float("-inf")])
     usage_rollup.schedule_refresh(read, write)
     usage_rollup.schedule_refresh(read, write)  # a second page load while the first refresh runs
     await asyncio.wait_for(started.wait(), 1)
     release.set()
     await asyncio.wait_for(finished.wait(), 1)
     await asyncio.wait_for(usage_rollup._refreshing[asyncio.get_running_loop()], 1)
-    # One flight plans the usage ledger, then the focus-attention rollup, each read before it is written.
+    # One flight plans the usage ledger, then the focus-attention rollup, each read before it is written,
+    # then reads how far each rollup covers.
     assert calls == [("read", "_plan_job"), ("write", "_write_job"),
-                     ("read", "_plan_presence_job"), ("write", "_write_job")]
+                     ("read", "_plan_presence_job"), ("write", "_write_job"), ("read", "coverage_job")]
 
 
 @pytest.mark.asyncio
@@ -354,7 +358,7 @@ def test_every_measurement_route_starts_the_refresh(isolated_db, monkeypatch):
     monkeypatch.setattr(usage_rollup, "schedule_refresh", lambda: started.append(1))
     client = TestClient(app, raise_server_exceptions=False)
     headers = {"Authorization": f"Bearer {OWNER_TOKEN}"}
-    paths = ("agents", "models", "cost", "limits", "key-figures", "where-to-look")
+    paths = ("agents", "models", "cost", "limits", "key-figures", "where-to-look", "workflows")
     for path in paths:
         client.get(f"/api/measurement/{path}?project=all&agent=all&grain=days&timezone=UTC", headers=headers)
     assert len(started) == len(paths)
@@ -423,6 +427,10 @@ def test_migrations_touching_usage_have_a_reviewed_rollup_disposition():
         "migration_99_to_100_usage_rollup.py": False,
         # adds Measurement-only boundaries and an index; it does not mutate a rollup grain or value.
         "migration_146_to_147_measure_breaks.py": False,
+        # The turn index changes no usage rows or rollup values.
+        "migration_193_to_194_llm_usage_turn_index.py": False,
+        # Adds the per-node usage groups and their triggers; no ledger row or rollup value changes.
+        "migration_201_to_202_node_usage_groups.py": False,
     }
     pattern = re.compile(r"\bllm_usage\b")
     found = set()

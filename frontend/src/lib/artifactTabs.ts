@@ -21,6 +21,7 @@ import {
 } from './artifactAuxiliaryTabs';
 import { relocatedTitle } from './artifactTabTitle';
 import { isTabChanged } from './artifactTabStatus';
+import { landingOf, withLanding } from './artifactTabLanding';
 export { isTabChanged } from './artifactTabStatus';
 import { restoreWorkspace as restorePersistedWorkspace } from './artifactWorkspaceRestore';
 import type {
@@ -76,7 +77,8 @@ export function hasChangedTab(ws: ThreadArtifactWorkspace): boolean {
 
 /** Same document? Artifact identity decides once known; path is the fallback. */
 function sameArtifact(tab: ArtifactTab, artifactId: string | null | undefined, path: string): boolean {
-	if (tab.kind !== 'document') return false;
+	// A link tab names no file yet, so it is no document's tab.
+	if (tab.kind !== 'document' || tab.link) return false;
 	if (artifactId && tab.artifactId) return tab.artifactId === artifactId;
 	return tab.path === path;
 }
@@ -90,7 +92,7 @@ export function openTab(ws: ThreadArtifactWorkspace, input: OpenArtifactInput): 
 		if (input.artifactId && !tabs[existing].artifactId) {
 			tabs[existing] = { ...tabs[existing], artifactId: input.artifactId };
 		}
-		if (input.landOn) tabs[existing] = { ...tabs[existing], landOn: input.landOn };
+		if (input.landOn) tabs[existing] = withLanding(tabs[existing], input);
 		return {
 			...ws,
 			tabs,
@@ -109,7 +111,7 @@ export function openTab(ws: ThreadArtifactWorkspace, input: OpenArtifactInput): 
 		loadedRevision: null,
 		latestRevision: null,
 		status: 'loading',
-		...(input.landOn ? { landOn: input.landOn } : {}),
+		...landingOf(input),
 	};
 	return {
 		...ws,

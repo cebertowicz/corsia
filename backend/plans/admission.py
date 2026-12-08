@@ -10,6 +10,7 @@ import plans.errors as errors
 import plans.node_states as node_states
 import plans.selection_validity as validity
 import plans.service as service
+import plans.triage_lines as triage_lines
 
 # Projection is split out to keep admission's mutation owner within its file budget.
 
@@ -90,9 +91,23 @@ def select(
     except sqlite3.IntegrityError:
         return None, selection_conflict(db, node)
     attempts.bind_turn(db, node, attempt, executor)
+    if _below_cut(node):
+        # A running row never sits inside Later: taking the task up brings its
+        # whole item back, whatever route started it (Later design §2).
+        from plans import later_fields
+
+        later_fields.set_item(
+            db, node_id, later=False, reason="started",
+            actor_id=actor_id, provenance=provenance,
+        )
     if touch:
         service.touch_node(db, node_id)
     return attempt, None
+
+
+def _below_cut(node) -> bool:
+    """Whether the row sits below the Later cut; older migration rungs have no cut yet."""
+    return "later" in node.keys() and bool(node["later"])
 
 
 def release(node_id: str, reason: str, *, db) -> bool:
@@ -138,21 +153,14 @@ def reconcile_plan(
 ) -> Reconciled:
     """Release invalid selections, then fill empty executor slots in plan order.
 
-    Every eligibility change calls this inside its own transaction, so the
-    next eligible task is selected with no `start`, next Turn or sweep. A
-    valid selection is never preempted; a release still deferred by an
-    in-flight call keeps its slot until that call settles. Thread-owned plans
-    batch eligibility and offer only their canonically first eligible task,
-    because every task has the same sole executor; multi-executor scope plans
-    retain their full scan. ``candidate_ids`` may carry an already-read ordered
-    candidate set; ``select`` still enforces every eligibility predicate.
+    Eligibility changes reconcile in their own transaction, selecting the next
+    task without a start or sweep. Valid selections are never preempted, and
+    deferred releases keep their slot until the in-flight call settles.
+    Thread plans offer their first eligible task (all share one executor); scope
+    plans scan all tasks. ``candidate_ids`` may supply an ordered candidate set.
 
-    Telling the newly selected executors happens here, with the selection, so
-    every writer that changes eligibility delivers the same news. The one fact
-    a caller knows and this does not is ``causing_executor``, never told twice:
-    the thread whose own write this is, whose result carries these facts, or a
-    thread the caller wakes itself, whose wake must then carry them, the
-    handoff description included (``plan_wake.selected_fact``).
+    This tells newly selected executors, except ``causing_executor``, whose
+    result or caller's wake carries the facts (``plan_wake.selected_fact``).
 
     A worker plan's reconciliation then reconciles its delegator's plan
     (``delegated_selection``). ``from_worker`` marks that one: it goes no
@@ -165,7 +173,8 @@ def reconcile_plan(
            WHERE plan_id=? AND released_at IS NULL ORDER BY selected_at,id""",
         (plan_id,),
     ).fetchall()
-    valid_ids = {row["id"] for row in validity.valid_selections(db, open_rows)}
+    valid_rows = validity.valid_selections(db, open_rows)
+    valid_ids = {row["id"] for row in valid_rows}
     # Only an attempt this reconciliation opened is news to anyone: a selection
     # that was already valid belongs to an executor already working on it.
     held_before = {str(row["id"]) for row in open_rows}
@@ -180,18 +189,24 @@ def reconcile_plan(
     selected: list[tuple[str, str]] = []
     plan = service._plan_row(db, plan_id)
     candidates = candidate_ids
-    if candidates is None and plan["owner_kind"] == "thread":
+    automatic_thread_pick = candidates is None and plan["owner_kind"] == "thread"
+    if automatic_thread_pick:
         first_eligible_id = validity.first_eligible_active_id(db, plan)
-        candidates = (
-            (first_eligible_id,) if first_eligible_id is not None else ()
-        )
+        candidates = (first_eligible_id,) if first_eligible_id is not None else ()
     elif candidates is None:
         candidates = tuple(node_order.active_task_ids(db, plan_id))
-    for node_id in candidates:
-        attempt, _conflict = select(
-            node_id, actor_id=actor_id, provenance=provenance,
-            db=db, touch=False,
-        )
+    ordered = _in_plan_order(db, plan, candidates)
+    # Reuse validity only if neither release nor an ordering wake changed state.
+    reusable = {str(row["node_id"]): row for row in valid_rows} if (
+        automatic_thread_pick and len(valid_rows) == len(open_rows) and ordered == candidates
+    ) else {}
+    for node_id in ordered:
+        attempt = reusable.get(node_id)
+        if attempt is None:
+            attempt, _conflict = select(
+                node_id, actor_id=actor_id, provenance=provenance,
+                db=db, touch=False,
+            )
         if attempt is not None and str(attempt["id"]) not in held_before:
             selected.append((node_id, str(attempt["executor_thread_id"])))
     reconciled = Reconciled(tuple(released), tuple(selected))
@@ -206,6 +221,15 @@ def reconcile_plan(
 
         delegated_selection.reconcile_delegator(plan_id, db=db)
     return reconciled
+
+
+def _in_plan_order(db, plan, candidates: tuple[str, ...]) -> tuple[str, ...]:
+    """The pick's candidates in plan order; a passed-over task re-arms its idle executor's liveness wake."""
+    ordered = triage_lines.in_plan_order(db, plan, candidates)
+    if len(ordered) < len(candidates):
+        from automation import plan_liveness
+        plan_liveness.on_turn_complete(str(plan["owner_id"]), db=db)
+    return ordered
 
 
 def reselect_and_reconcile(
@@ -225,10 +249,13 @@ def reselect_and_reconcile(
     earlier queued task. `select` leaves an ineligible task or an occupied
     slot unchanged. A retired (archived or closed) task cannot be selected, so
     its plan is only reconciled: settling a call left open on a task closed
-    since then must not refuse the terminal write it runs inside.
+    since then must not refuse the terminal write it runs inside. A task below
+    the Later cut is only reconciled too: this offer is auto-selection, which
+    never takes Later work, and selecting it would clear the cut the same edit
+    or the agent just set (Later design §2).
     """
     node = service._node_row(db, node_id)
-    if not node_states.retired(node):
+    if not node_states.retired(node) and not _below_cut(node):
         select(node_id, actor_id=actor_id, provenance=provenance, db=db, touch=False)
     return reconcile_plan(
         node["plan_id"], actor_id=actor_id, provenance=provenance,
@@ -243,7 +270,6 @@ def make_current(
     actor_id: str | None,
     provenance: str,
     db,
-    payload: dict | None = None,
 ) -> dict:
     """Make one node the caller's current work, whichever verb was used.
 
@@ -263,7 +289,7 @@ def make_current(
     if node["state"] == "pending":
         return activate(
             node_id, expected_revision=expected_revision, actor_id=actor_id,
-            provenance=provenance, db=db, payload=payload,
+            provenance=provenance, db=db,
         )
     if node["state"] == "review_requested" and node["kind"] == "task":
         if node["spawned_thread_id"]:
@@ -301,13 +327,8 @@ def activate(
     actor_id: str | None,
     provenance: str,
     db,
-    payload: dict | None = None,
 ) -> dict:
-    """Activate pending work only when its executor slot can be acquired.
-
-    ``payload`` rides the task's activation event: the one durable fact a
-    caller wants recorded with the start (``plans.triage_lines``).
-    """
+    """Activate pending work only when its executor slot can be acquired."""
 
     node = service._live_node_row(db, node_id)
     errors.require_node_revision(node, expected_revision)
@@ -324,7 +345,7 @@ def activate(
         return result(node_id, db=db, conflict=conflict)
     service._transition(
         db, node_id, "active", actor_id=actor_id, provenance=provenance,
-        verification_result=None, verified_by=None, payload=payload,
+        verification_result=None, verified_by=None,
     )
     _attempt, conflict = select(
         node_id, actor_id=actor_id, provenance=provenance, db=db, touch=False,

@@ -31,17 +31,16 @@ from host_access.managed_lifecycle import (
     LONG_RUNNING_TAIL_BYTES,
     ManagedLifecycleMixin,
 )
+from host_access.foreground_log import write_foreground_log
 from host_access.managed_runtime import read_log_tail
 from host_access.process_launch import (
     bind_process_launch,
+    check_spawn_request,
     close_fd,
     gated_launch_spec,
     prepare_spawn,
 )
-from host_access.redaction import (
-    REDACTED,
-    redact_process_arguments as _redact_arguments,
-)
+from host_access.redaction import REDACTED
 
 
 PROCESS_OWNER_MARKER_ENV = "CORSIA_PROCESS_OWNER_MARKER"
@@ -72,10 +71,6 @@ _SIGNALS = {
 }
 class ProcessOwnerError(RuntimeError):
     """Base error for an owned-process lifecycle failure."""
-
-
-class ProcessCapacityError(ProcessOwnerError):
-    """The bounded owner cannot admit another live process."""
 
 
 class ProcessCleanupError(ProcessOwnerError):
@@ -125,6 +120,7 @@ class ForegroundProcessResult:
     returncode: int
     timed_out: bool = False
     undeclared_background_stopped: bool = False
+    stop_reason: str | None = None  # the owner's reason, when it moved to stop the group
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,7 +168,7 @@ class _OwnedMarkerProcess:
     creation_fingerprint: str
 
 
-def _executable_fingerprint(process: psutil.Process) -> tuple[str, str]:
+def fingerprint_executable(process: psutil.Process) -> tuple[str, str]:
     try:
         executable = process.exe()
     except (psutil.AccessDenied, psutil.NoSuchProcess, OSError) as exc:
@@ -251,85 +247,7 @@ def stop_orphan_group(pgid: int, still_ours: Callable[[], bool | None], *,
     return "unverified"
 
 
-def _metadata_for_process(process: psutil.Process) -> ProcessMetadata:
-    try:
-        arguments = process.cmdline()
-        parent_pid = process.ppid()
-        name = process.name()
-        create_time = process.create_time()
-    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
-        raise ProcessBindingError("process metadata is unavailable") from exc
-    if not math.isfinite(create_time):
-        raise ProcessBindingError("process creation time is unavailable")
-    executable, executable_fingerprint = _executable_fingerprint(process)
-    return ProcessMetadata(
-        pid=process.pid,
-        parent_pid=parent_pid,
-        name=name[:200],
-        executable=executable[:1024],
-        arguments=_redact_arguments(arguments),
-        create_time=create_time,
-        executable_fingerprint=executable_fingerprint,
-    )
-
-
-def discover_processes(
-    *,
-    pid: int | None = None,
-    query: str | None = None,
-    limit: int = 20,
-) -> tuple[ProcessMetadata, ...]:
-    """Return bounded process metadata without reading process environments."""
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
-        raise ProcessBindingError("process discovery limit is invalid")
-    if pid is not None:
-        if isinstance(pid, bool) or not isinstance(pid, int):
-            raise ProcessBindingError("process discovery PID is invalid")
-        if pid <= 1:
-            raise ProcessBindingError(
-                "protected control-plane PID cannot be discovered"
-            )
-    normalized_query = (query or "").strip().casefold()
-    if len(normalized_query) > 200:
-        raise ProcessBindingError("process discovery query is too long")
-    protected_pids = _current_control_plane_pids()
-
-    if pid is not None:
-        if pid in protected_pids:
-            raise ProcessBindingError(
-                "protected control-plane PID cannot be discovered"
-            )
-        try:
-            exact_process = psutil.Process(pid)
-        except psutil.NoSuchProcess as exc:
-            raise ProcessBindingError("bound process no longer exists") from exc
-        candidates: Sequence[psutil.Process] = (exact_process,)
-    else:
-        candidates = tuple(psutil.process_iter(["pid"]))
-    results: list[ProcessMetadata] = []
-    for process in candidates:
-        if process.pid <= 1 or process.pid in protected_pids:
-            continue
-        try:
-            metadata = _metadata_for_process(process)
-        except (ProcessBindingError, psutil.Error):
-            continue
-        searchable = " ".join(
-            (
-                metadata.name,
-                metadata.executable,
-                *metadata.arguments,
-            )
-        ).casefold()
-        if normalized_query and normalized_query not in searchable:
-            continue
-        results.append(metadata)
-        if len(results) >= limit:
-            break
-    return tuple(results)
-
-
-def _validate_bound_process(
+def validate_bound_process(
     *,
     pid: int,
     create_time: float,
@@ -364,25 +282,10 @@ def _validate_bound_process(
         raise ProcessBindingError("bound process creation time is unavailable") from exc
     if abs(observed_create_time - float(create_time)) > 0.001:
         raise ProcessBindingError("bound process creation identity changed")
-    _executable, observed_fingerprint = _executable_fingerprint(process)
+    _executable, observed_fingerprint = fingerprint_executable(process)
     if observed_fingerprint != executable_fingerprint:
         raise ProcessBindingError("bound process executable identity changed")
     return process
-
-
-def describe_bound_process(
-    *,
-    pid: int,
-    create_time: float,
-    executable_fingerprint: str,
-) -> ProcessMetadata:
-    """Return sanitized metadata for one already identity-bound signal target."""
-    process = _validate_bound_process(
-        pid=pid,
-        create_time=create_time,
-        executable_fingerprint=executable_fingerprint,
-    )
-    return _metadata_for_process(process)
 
 
 def signal_bound_process(
@@ -396,7 +299,7 @@ def signal_bound_process(
     selected = _SIGNALS.get(signal_name)
     if selected is None:
         raise ProcessBindingError("process signal is unsupported")
-    process = _validate_bound_process(
+    process = validate_bound_process(
         pid=pid,
         create_time=create_time,
         executable_fingerprint=executable_fingerprint,
@@ -410,7 +313,7 @@ def signal_bound_process(
 
 
 class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
-    """One bounded owner for all CORSIA-agent process groups."""
+    """One owner for all CORSIA-agent process groups; it caps no process count."""
 
     def __init__(
         self,
@@ -418,7 +321,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         runtime_dir: Path,
         term_grace_seconds: float = 2.0,
         kill_grace_seconds: float = 2.0,
-        max_records: int = 128,
+        prune_settled_at: int = 128,
         max_log_bytes: int = 1_000_000,
         browser_owner: BrowserSessionOwner | None = None,
         clock: Callable[[], float] = time.time,
@@ -434,7 +337,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         self.process_dir = self.runtime_dir / "managed-processes"
         self.term_grace_seconds = max(0.01, float(term_grace_seconds))
         self.kill_grace_seconds = max(0.01, float(kill_grace_seconds))
-        self.max_records = max(1, int(max_records))
+        self.prune_settled_at = max(1, int(prune_settled_at))
         self.max_log_bytes = max(128, int(max_log_bytes))
         self._browser_owner = browser_owner
         self._runtimes: dict[str, _RuntimeProcess] = {}
@@ -456,10 +359,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
 
     def active_process_count(self) -> int:
         """Return owned process groups that still require lifecycle cleanup."""
-        return sum(
-            runtime.record.terminal_state in _OUTSTANDING_STATES
-            for runtime in self._runtimes.values()
-        )
+        return len(self.outstanding_records())
 
     @staticmethod
     def _lifecycle_cleanup_pending(runtime: _RuntimeProcess) -> bool:
@@ -486,12 +386,13 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             else 0
         )
 
+    def outstanding_records(self) -> tuple[ProcessRecord, ...]:
+        """The records of owned process groups that still require lifecycle cleanup."""
+        runtimes = self._runtimes.values()
+        return tuple(r.record for r in runtimes if r.record.terminal_state in _OUTSTANDING_STATES)
+
     def running_records(self) -> tuple[ProcessRecord, ...]:
-        return tuple(
-            runtime.record
-            for runtime in self._runtimes.values()
-            if runtime.record.terminal_state == "running"
-        )
+        return tuple(r.record for r in self._runtimes.values() if r.record.terminal_state == "running")
 
     def record(self, handle: str) -> ProcessRecord:
         runtime = self._runtimes.get(handle)
@@ -542,7 +443,12 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         return self.process_dir / f"{handle}.log"
 
     def _prune_terminal_records(self) -> None:
-        while len(self._runtimes) >= self.max_records:
+        """Drop settled finished records once the table reaches ``prune_settled_at``.
+
+        Live records, and finished ones whose transition or cleanup is pending, are kept;
+        no spawn is refused. 128 basis: the owner's original value, unmeasured.
+        """
+        while len(self._runtimes) >= self.prune_settled_at:
             terminal = next(
                 (
                     (handle, runtime)
@@ -553,9 +459,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
                 None,
             )
             if terminal is None:
-                raise ProcessCapacityError(
-                    "managed process capacity is exhausted by live or unverified owners"
-                )
+                return
             handle, runtime = terminal
             self._runtimes.pop(handle, None)
             if runtime.record.mode == "foreground":
@@ -609,18 +513,18 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         description: str | None = None,
         stall_after_seconds: float = DEFAULT_STALL_AFTER_SECONDS,
         max_lifetime_seconds: float = LONG_RUNNING_MAX_LIFETIME_SECONDS,
+        output_filter: Callable[[bytes], bytes] | None = None,
     ) -> ForegroundProcessResult | BackgroundProcessResult:
-        """Spawn one owned group; persist background identity before exec."""
+        """Spawn one owned group; persist background identity before exec.
+
+        ``output_filter`` rewrites a foreground group's output before its log is written or it is returned.
+        """
         spec = prepare_spawn(
             argv, cwd=cwd, cwd_fd=cwd_fd, cleanup_paths=cleanup_paths,
             error_type=ProcessOwnerError,
         )
-        if not thread_id or not turn_id:
-            raise ProcessOwnerError("owned process requires exact session and turn")
-        if timeout_seconds <= 0:
-            raise ProcessOwnerError("owned process timeout is invalid")
-        if long_running and (not background or not (description or "").strip()):
-            raise ProcessOwnerError("a long-running process is background and described")
+        check_spawn_request(thread_id=thread_id, turn_id=turn_id, timeout_seconds=timeout_seconds, background=background,
+                            long_running=long_running, description=description, error_type=ProcessOwnerError)
         if background and self._transition_callback is None:
             raise ProcessOwnerError(
                 "durable background process persistence is unavailable"
@@ -631,11 +535,10 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         gate_write_fd: int | None = None
 
         async with self._owner_lock:
-            await self._require_process_admission(
+            self._require_process_admission(
                 thread_id=thread_id,
                 turn_id=turn_id,
                 lease_id=lease_id,
-                long_running=long_running,
             )
             self._prune_terminal_records()
             handle = secrets.token_urlsafe(24)
@@ -713,9 +616,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
                 description=(description or "").strip() or None,
                 started_at=self._clock(),
                 stall_after_seconds=stall_after_seconds if long_running else None,
-                max_lifetime_seconds=(
-                    max_lifetime_seconds if long_running else None
-                ),
+                max_lifetime_seconds=max_lifetime_seconds if long_running else None,
             )
             runtime = _RuntimeProcess(
                 record=record,
@@ -736,27 +637,18 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             )
 
         return await self._wait_foreground(
-            runtime, timeout_seconds=float(timeout_seconds),
+            runtime, timeout_seconds=float(timeout_seconds), output_filter=output_filter,
         )
 
-    def _write_foreground_log(
-        self,
-        record: ProcessRecord,
-        stdout: bytes,
-        stderr: bytes,
-    ) -> None:
-        payload = stdout + (b"\nSTDERR:\n" + stderr if stderr else b"")
-        descriptor = os.open(
-            record.log_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600,
-        )
-        with os.fdopen(descriptor, "wb") as log_file:
-            log_file.write(payload[: self.max_log_bytes])
+    def _write_foreground_log(self, record: ProcessRecord, stdout: bytes, stderr: bytes) -> None:
+        write_foreground_log(record.log_path, stdout, stderr, max_bytes=self.max_log_bytes)
 
     async def _wait_foreground(
         self,
         runtime: _RuntimeProcess,
         *,
         timeout_seconds: float,
+        output_filter: Callable[[bytes], bytes] | None = None,
     ) -> ForegroundProcessResult:
         communicate = runtime.communicate_task
         assert communicate is not None
@@ -786,17 +678,18 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
 
         stdout = self._redact_owner_marker(stdout, runtime.owner_marker)
         stderr = self._redact_owner_marker(stderr, runtime.owner_marker)
+        if output_filter is not None:
+            stdout, stderr = output_filter(stdout), output_filter(stderr)
         self._write_foreground_log(runtime.record, stdout, stderr)
         undeclared = False
         if not timed_out:
             undeclared = await self._finish_normal_foreground(runtime)
         return ForegroundProcessResult(
-            record=runtime.record,
-            stdout=stdout,
-            stderr=stderr,
+            record=runtime.record, stdout=stdout, stderr=stderr,
             returncode=int(runtime.process.returncode or 0),
             timed_out=timed_out,
             undeclared_background_stopped=undeclared,
+            stop_reason=runtime.pending_reason,
         )
 
     async def _finish_normal_foreground(
@@ -807,8 +700,8 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             if runtime.record.terminal_state != "running":
                 return False
             try:
-                group_exists = self._owned_group_exists(runtime.record)
-                marker_exists = bool(self._runtime_marker_processes(runtime))
+                group_exists = await asyncio.to_thread(self._owned_group_exists, runtime.record)
+                marker_exists = bool(await self._runtime_marker_processes(runtime))
             except ProcessCleanupError as exc:
                 self._set_state(runtime, "death_unverified")
                 self._retain_failure(exc)
@@ -957,7 +850,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             "terminated",
         }
 
-    def _runtime_marker_processes(
+    async def _runtime_marker_processes(
         self,
         runtime: _RuntimeProcess,
     ) -> tuple[_OwnedMarkerProcess, ...]:
@@ -968,9 +861,9 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             )
             for pid, fingerprint in runtime.marker_bindings.items()
         )
-        bindings = self._owned_marker_processes(
-            runtime.owner_marker,
-            known_bindings=known,
+        # The worker reads a snapshot; runtime state stays on the event loop.
+        bindings = await asyncio.to_thread(
+            self._owned_marker_processes, runtime.owner_marker, known_bindings=known,
         )
         runtime.marker_bindings.update(
             {
@@ -1027,7 +920,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             signaled: set[tuple[int, str]] = set()
             deadline = asyncio.get_running_loop().time() + grace_seconds
             while True:
-                bindings = self._runtime_marker_processes(runtime)
+                bindings = await self._runtime_marker_processes(runtime)
                 if not bindings:
                     return observed_any, killed_any
                 observed_any = True
@@ -1048,7 +941,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
                 if asyncio.get_running_loop().time() >= deadline:
                     break
                 await asyncio.sleep(0.02)
-        survivors = self._runtime_marker_processes(runtime)
+        survivors = await self._runtime_marker_processes(runtime)
         if survivors:
             raise ProcessCleanupError(
                 "marker-bound process survived TERM and KILL"
@@ -1061,7 +954,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         timeout: float,
     ) -> bool:
         deadline = asyncio.get_running_loop().time() + timeout
-        while self._owned_group_exists(record):
+        while await asyncio.to_thread(self._owned_group_exists, record):
             if asyncio.get_running_loop().time() >= deadline:
                 return False
             await asyncio.sleep(0.02)
@@ -1096,7 +989,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
                     await self._wait_for_process_exit(runtime, self.kill_grace_seconds)
                 except ProcessCleanupError:
                     raise denied
-                if not self._owned_group_exists(record):
+                if not await asyncio.to_thread(self._owned_group_exists, record):
                     return False
             else:
                 return True
@@ -1122,7 +1015,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         record = runtime.record
         group_killed = False
         try:
-            if self._owned_group_exists(record):
+            if await asyncio.to_thread(self._owned_group_exists, record):
                 term_sent = await self._signal_owned_group(runtime, signal.SIGTERM)
                 if term_sent and not await self._wait_for_group_absent(
                     record, self.term_grace_seconds,
@@ -1214,20 +1107,15 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         return await self._terminate_snapshot(runtimes, reason=reason)
 
     async def terminate_lease(
-        self,
-        lease_id: str,
-        *,
-        reason: str = "lease_terminal",
+        self, lease_id: str, *, reason: str = "lease_terminal", shutdown: bool = False,
     ) -> tuple[ProcessRecord, ...]:
+        """``shutdown`` tells the browser owner the lease ended with the backend; the process reason is unchanged."""
         return await self._shield_cleanup(
-            self._terminate_lease(lease_id, reason=reason)
+            self._terminate_lease(lease_id, reason=reason, shutdown=shutdown)
         )
 
     async def _terminate_lease(
-        self,
-        lease_id: str,
-        *,
-        reason: str,
+        self, lease_id: str, *, reason: str, shutdown: bool = False,
     ) -> tuple[ProcessRecord, ...]:
         async with self._owner_lock:
             self._closed_leases.add(lease_id)
@@ -1249,7 +1137,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
 
         browser_result, process_result = await self._shield_cleanup(
             asyncio.gather(
-                self._browser_outcome(lease_id),
+                self._browser_outcome(lease_id, shutdown=shutdown),
                 terminate_processes(),
             )
         )
@@ -1292,7 +1180,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             raise first_failure
         return tuple(results)
 
-    async def _browser_outcome(self, lease_id: str | None) -> BaseException | None:
+    async def _browser_outcome(self, lease_id: str | None, *, shutdown: bool = False) -> BaseException | None:
         """Return the current browser cleanup outcome, never retained history.
 
         BrowserSessionOwner owns unresolved responsibility, so a later verified
@@ -1304,7 +1192,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             if lease_id is None:
                 await self._browser_owner.shutdown()
             else:
-                await self._browser_owner.terminate_lease(lease_id)
+                await self._browser_owner.terminate_lease(lease_id, shutdown=shutdown)
         except BaseException as exc:
             return exc
         return None

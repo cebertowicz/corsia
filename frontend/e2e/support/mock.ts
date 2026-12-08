@@ -1,5 +1,6 @@
 
-import type { APIRequestContext } from '@playwright/test';
+import { expect, type APIRequestContext } from '@playwright/test';
+import { TEST_TOKEN } from './corsia';
 
 const BACKEND_PORT = Number(process.env.CORSIA_E2E_BACKEND_PORT ?? 3110);
 const BASE_URL = `http://127.0.0.1:${BACKEND_PORT}`;
@@ -9,6 +10,8 @@ export interface MockReply {
     reasoning_content?: string;
     response_gate?: string;
     completion_gate?: string;
+    // Holds the reply after the first half of its content has streamed, until released.
+    content_gate?: string;
     delay_ms?: number;
     tool_calls?: Array<{
         id: string;
@@ -18,6 +21,8 @@ export interface MockReply {
         arguments: Record<string, unknown> | string;
     }>;
     finish_reason?: string;
+    // One tool call whose input streams in pieces (the first carries id and name), `delay_ms` apart.
+    tool_call_stream?: { id: string; name: string; pieces: string[]; delay_ms?: number };
     // Serves this reply only to the named native thread's turns; other threads get the default.
     match_thread?: string;
 }
@@ -69,6 +74,25 @@ export async function readUnmatchedThreads(
     return (await readMockState(request)).unmatched_calls.map(call => call.thread_id);
 }
 
+/**
+ * The thread's mock turn is over: it is no longer running and left this exact reply in its recent messages.
+ * Then no model call since the last seed went unserved, so the reply is the one this test seeded.
+ */
+export async function waitForThreadReply(
+    request: APIRequestContext,
+    threadId: string,
+    content: string,
+    { timeout = 30_000, message }: { timeout?: number; message?: string } = {},
+): Promise<void> {
+    await expect.poll(async () => {
+        const response = await request.get(`${BASE_URL}/api/delegation/threads/${threadId}/status`, { params: { token: TEST_TOKEN } });
+        expect(response.ok()).toBeTruthy();
+        const status = await response.json();
+        return !status.turn_active && status.recent_messages.some((msg: { content?: string }) => msg.content === content);
+    }, { timeout, message }).toBe(true);
+    expect(await readUnmatchedThreads(request)).toEqual([]);
+}
+
 export async function releaseMockGate(
     request: APIRequestContext,
     gateName: string,
@@ -82,6 +106,15 @@ export async function releaseMockGate(
             `Failed to release mock gate ${gateName}: ${resp.status()} ${resp.statusText()} — ${body}`,
         );
     }
+}
+
+/**
+ * Slow every later input's delivery after the server has stored it, as a slow provider start does; 0 clears it.
+ * A mock gate holds the model's reply, not the send before it, so it cannot slow the request that carries the input.
+ */
+export async function setMockDeliveryDelay(request: APIRequestContext, seconds: number): Promise<void> {
+    const resp = await request.post(`${BASE_URL}/api/test/mock-delivery-delay`, { data: { seconds } });
+    if (!resp.ok()) throw new Error(`Failed to set the mock delivery delay: ${resp.status()} ${await resp.text()}`);
 }
 
 export async function injectMessage(
@@ -106,6 +139,28 @@ export async function injectMessage(
     }
     const body = await resp.json();
     return body.message_id as string;
+}
+
+/**
+ * End one queued input that no Turn has claimed as failed, through the server's own writer for an input that
+ * could not be delivered: the row reads, broadcasts and retries exactly as a real failed delivery does.
+ */
+export async function failQueuedInput(
+    request: APIRequestContext,
+    threadId: string,
+    messageId: string,
+    error: string,
+): Promise<void> {
+    const resp = await request.post(`${BASE_URL}/api/test/fail-queued-input`, {
+        params: { token: TEST_TOKEN },
+        data: { thread_id: threadId, message_id: messageId, error },
+    });
+    if (!resp.ok()) {
+        const body = await resp.text();
+        throw new Error(
+            `Failed to fail the queued input: ${resp.status()} ${resp.statusText()} — ${body}`,
+        );
+    }
 }
 
 export async function seedPressuredHistory(

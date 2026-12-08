@@ -22,16 +22,10 @@ def dispatch(
     if operation == "add_follow_up":
         import plans.followups as followups
 
-        from plans import intent_words
-
         created = followups.add_follow_up(
             params["node_id"], title=fields.text(params, "title"),
             acceptance_criteria=fields.text(params, "acceptance_criteria"),
             size=fields.require_task_size(params.get("size")), intent=params.get("intent"),
-            intent_words=intent_words.resolve_words(
-                db, params.get("intent_words"),
-                actor_id=actor.thread_id if actor.kind == "thread" else None,
-            ),
             **fields.expected(params), **common,
         )
         return service.get_node(params["node_id"], db=db), created
@@ -41,10 +35,9 @@ def dispatch(
         if "node_ids" in params:
             # A bulk archive describes no single node, so it returns its own
             # per-node report rather than a node projection or a next task.
-            return after.archive_many(
-                plan_id, params["node_ids"], common, db,
-                executor=actor.thread_id if actor.kind == "thread" else None,
-            )
+            from plans import bulk_nodes
+
+            return bulk_nodes.dispatch(plan_id, operation, params, common, db, actor)
         archival.archive_node(
             params["node_id"], **fields.expected(params), **common,
         )

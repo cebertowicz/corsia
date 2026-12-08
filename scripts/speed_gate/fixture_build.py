@@ -38,7 +38,8 @@ from . import fixture_spec as spec
 #: Tables built by hand; the generic pass skips them.
 HAND_BUILT = frozenset({"projects", "threads", "messages", "llm_usage", "plans", "plan_nodes",
                         "plan_node_attempts", "plan_node_events",
-                        "presence_visits", "thread_presence"})
+                        "presence_visits", "thread_presence", "doc_comment_tags",
+                        "doc_comment_mentions", "doc_comment_recipient_state", "doc_comment_snapshots"})
 #: Generic tables whose rows other generic tables reference, in dependency order.
 FIRST = ("artifact_identities", "active_turns", "checkpoints")
 
@@ -68,6 +69,20 @@ def _overrides(table: str) -> dict:
     return found
 
 
+#: Tables keyed by an assistant message: their rows point at real fixture messages, so the transcript's
+#: not-replaced probe and the unseen-update reads meet rows they actually join.
+MESSAGE_KEYED = ("message_update_state", "message_update_nodes")
+
+
+def _message_overrides(db: sqlite3.Connection, table: str, count: int) -> dict:
+    picked = db.execute("SELECT id, thread_id FROM messages WHERE role = 'assistant' ORDER BY id LIMIT ?",
+                        (count,)).fetchall()
+    found = {"message_id": lambda i, r, p: picked[i % len(picked)][0]}
+    if table == "message_update_state":
+        found["thread_id"] = lambda i, r, p: picked[i % len(picked)][1]
+    return found
+
+
 def _seed_generic(db: sqlite3.Connection, rng: random.Random, pools: rows.Pools,
                   manifest: dict) -> None:
     tables = [r[0] for r in db.execute(
@@ -82,10 +97,13 @@ def _seed_generic(db: sqlite3.Connection, rng: random.Random, pools: rows.Pools,
             continue
         have = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
         need = max(0, want - have)
+        overrides = _overrides(table)
+        if table in MESSAGE_KEYED:
+            overrides.update(_message_overrides(db, table, need))
         try:
             db.execute("SAVEPOINT seed_table")
             stored = rows.insert_batched(
-                db, table, rows.generate_rows(db, table, need, rng, pools, _overrides(table)))
+                db, table, rows.generate_rows(db, table, need, rng, pools, overrides))
             db.execute("RELEASE seed_table")
         except sqlite3.Error as error:
             db.execute("ROLLBACK TO seed_table")
@@ -146,6 +164,52 @@ def _check_row_targets(db: sqlite3.Connection, manifest: dict) -> None:
     manifest["short"] = short
 
 
+def _seed_default_accounts(db: sqlite3.Connection) -> None:
+    """One signed-in Default per harness connection, as a person who signed in has.
+
+    ``init_db`` no longer seeds an ambient Default, so the fixture makes the accounts its
+    plan, usage and thread rows reference.
+    """
+    for connection_id, provider in db.execute(
+            "SELECT id, provider FROM connections WHERE provider IN ('claude-code','codex')").fetchall():
+        db.execute(
+            "INSERT OR IGNORE INTO vendor_accounts (id,connection_id,name,source_home,runtime_home,is_default,"
+            "state,created_at,updated_at) VALUES (?,?,?,?,?,1,'signed_in','2026-01-01T00:00:00','2026-01-01T00:00:00')",
+            (f"{provider}-default", connection_id, "Default",
+             f"/fixture/{provider}/default/source", f"/fixture/{provider}/default/runtime"))
+
+
+def _seed_comment_recipients(db: sqlite3.Connection, manifest: dict) -> None:
+    """Exercise recipient reads with linked synthetic comments, tags and mentions."""
+    comments = [row[0] for row in db.execute("SELECT id FROM doc_comments ORDER BY id")]
+    agents = [row[0] for row in db.execute("SELECT id FROM threads ORDER BY id")]
+    count = spec.SYNTHETIC_ROWS["doc_comment_tags"]
+    if len(comments) < count or not agents:
+        raise FixtureCoverageError("comment recipient seed requires fixture comments and threads")
+    for index, comment_id in enumerate(comments[:count]):
+        agent = agents[index % len(agents)]
+        db.execute("UPDATE doc_comments SET body='Review @Agent' WHERE id=?", (comment_id,))
+        db.execute("INSERT INTO doc_comment_tags(comment_id,agent_id,agent_name) VALUES (?,?,?)",
+                   (comment_id, agent, "Agent"))
+        db.execute("INSERT INTO doc_comment_mentions(comment_id,agent_id,start_offset,end_offset) VALUES (?,?,7,13)",
+                   (comment_id, agent))
+        db.execute("INSERT INTO doc_comment_recipient_state(root_id,agent_id,left_thread,notifications) VALUES (?,?,?,?)",
+                   (comment_id, agent, int(index % 5 == 0), index % 4))
+    for table in spec.SYNTHETIC_ROWS:
+        manifest["tables"][table] = {"target": count, "rows": count}
+
+
+def _seed_comment_snapshots(db: sqlite3.Connection, manifest: dict) -> None:
+    """Give fixture roots a common, byte-deduplicated commented version."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='doc_comment_snapshots'").fetchone():
+        return  # The comparison base can predate the snapshot schema.
+    text = b'Fixture anchor\n'
+    cursor = db.execute("INSERT INTO doc_comment_snapshots (digest,text) VALUES (?,?)", (hashlib.sha256(text).digest(), text))
+    db.execute("UPDATE doc_comments SET snapshot_id=?, anchor_text='Fixture anchor', from_off=0, to_off=14, "
+               "anchor_prefix='', anchor_suffix='' WHERE parent_id IS NULL", (cursor.lastrowid,))
+    manifest["tables"]["doc_comment_snapshots"] = {"target": 1, "rows": 1}
+
+
 def build_into(db: sqlite3.Connection) -> dict:
     """Fill an initialised database; returns the build manifest."""
     rng = random.Random(spec.SEED)
@@ -163,6 +227,7 @@ def build_into(db: sqlite3.Connection) -> dict:
                                       "rows": core.seed_messages(db, rng, message_counts)}
     manifest["tables"]["llm_usage"] = {"target": spec.target_rows("llm_usage"),
                                        "rows": core.seed_usage(db, rng, usage_counts)}
+    _seed_default_accounts(db)
     pools.add("vendor_account", [r[0] for r in db.execute("SELECT id FROM vendor_accounts")])
     plans.seed_plans(db, rng, pools)
     manifest["tables"]["plan_nodes"] = {"target": spec.target_rows("plan_nodes"),
@@ -177,6 +242,8 @@ def build_into(db: sqlite3.Connection) -> dict:
     manifest["tables"]["thread_presence"] = {"target": spec.target_rows("thread_presence"),
                                              "rows": presence.seed_open_visits(db, rng)}
     _seed_generic(db, rng, pools, manifest)
+    _seed_comment_recipients(db, manifest)
+    _seed_comment_snapshots(db, manifest)
     _account_for_empty_tables(manifest)
     _check_row_targets(db, manifest)
     db.commit()

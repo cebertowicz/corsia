@@ -1,6 +1,7 @@
 """Refusals settle only the update that owns the lifecycle process."""
 
 import json
+import re
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -8,6 +9,8 @@ import pytest
 from fastapi import HTTPException
 
 from automation.self_restart import record_update_log
+
+pytestmark = pytest.mark.usefixtures("newer_build_available")
 
 
 @pytest.mark.asyncio
@@ -38,6 +41,18 @@ async def test_regular_delete_still_cancels(monkeypatch):
     monkeypatch.setattr(restart, "abort_restart_control", abort)
     await drain.cancel_drain("token", "b" * 32)
     assert abort.await_args.kwargs == {"cancelled": True}
+
+
+@pytest.mark.asyncio
+async def test_cancel_changed_operation_returns_conflict(monkeypatch):
+    from api import drain
+    from automation import restart
+
+    monkeypatch.setattr(drain, "_require_user", lambda _token: {"id": "owner"})
+    monkeypatch.setattr(restart, "abort_restart_control", AsyncMock(return_value=False))
+    with pytest.raises(HTTPException) as exc:
+        await drain.cancel_drain("token", "a" * 32)
+    assert exc.value.status_code == 409
 
 
 @pytest.mark.asyncio
@@ -138,12 +153,18 @@ async def test_lifecycle_appends_to_preparation_log(isolated_db, tmp_path, monke
     settings_restart._prepare_current_release(Path("/tmp/corsia"), env)
     await settings_restart._launch_settings_restart(operation_id, True, Path("/tmp/corsia"), env, ["restart-prepared"], lambda name: tmp_path / name)
     log = tmp_path / f"update-{operation_id}.log"
-    assert log.read_text() == "preparation output\nlifecycle output\n"
+    lines = log.read_text().splitlines()
+    stamp = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
+    assert len(lines) == 4
+    assert re.fullmatch(stamp + r" Prepare started", lines[0])
+    assert lines[1] == "preparation output"
+    assert re.fullmatch(stamp + r" Prepare ended in \d+s \(exit 0\)", lines[2])
+    assert lines[3] == "lifecycle output"
     assert not (tmp_path / "restart.log").exists()
 
 
 @pytest.mark.parametrize("reachable", [True, False])
-def test_lifecycle_refusal_logs_before_delete_even_when_backend_unreachable(tmp_path, monkeypatch, reachable):
+def test_lifecycle_refusal_records_reason_without_loopback(tmp_path, monkeypatch, reachable):
     import os
     from api.restart_shell import spawn_restart_lifecycle
 
@@ -151,7 +172,7 @@ def test_lifecycle_refusal_logs_before_delete_even_when_backend_unreachable(tmp_
     trace = tmp_path / "calls"
     curl.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$TRACE"\nexit ' + ('0' if reachable else '7') + '\n')
     curl.chmod(0o755)
-    monkeypatch.setattr("api.restart_shell.shutil.which", lambda *_args, **_kwargs: str(curl))
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     script = tmp_path / "corsia"
     corsia_text = (Path(__file__).resolve().parents[2] / "scripts/corsia").read_text()
     fail = "fail() {" + corsia_text.split("fail() {", 1)[1].split("\n}", 1)[0] + "\n}"
@@ -164,7 +185,5 @@ def test_lifecycle_refusal_logs_before_delete_even_when_backend_unreachable(tmp_
         }, "a" * 32, out, caller_credential="test-credential")
         assert process.wait(timeout=5) != 0
     assert "Prepared frontend build is missing" in log.read_text()
-    calls = trace.read_text()
-    assert "operation_id=" + "a" * 32 in calls
-    assert "failure_code=update_refused" in calls
-    assert "reason=Prepared frontend build is missing" in calls
+    assert not trace.exists()
+    assert "refusal_reason=Prepared frontend build is missing" in process.lifecycle_result_path.read_text()

@@ -6,7 +6,7 @@ import Pane from '$lib/components/Pane.svelte';
 import { paneOpen } from '$lib/stores/paneOpen';
 import { paneCollapsed } from '$lib/stores/paneCollapsed';
 import { focusPlanNode, registerPlanSurface } from '$lib/planNodeFocus';
-import { returnToPlanNode } from '$lib/planLeafReturn';
+import { openPlanBrowser, returnToPlanNode } from '$lib/planLeafReturn';
 import { resetPlanRuntimeForTests } from '$lib/stores/plans.svelte';
 import { resetObserversForTests } from '$lib/stores/planQuery.svelte';
 import { activeThreadId } from '$lib/stores/threads';
@@ -17,6 +17,10 @@ import { EMPTY_DISTRIBUTION, operatorNode, planDisplay } from './fixtures/operat
 import { planFoldFields } from './fixtures/planFolds';
 
 vi.mock('$lib/ws', () => ({ on: () => () => {} }));
+vi.mock('$lib/planLeafReturn', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/planLeafReturn')>()),
+	openPlanBrowser: vi.fn(),
+}));
 
 let host: HTMLElement;
 let component: Record<string, unknown> | null = null;
@@ -24,7 +28,7 @@ let unregisterSurface: () => void = () => {};
 
 const childLink = (planId: string, threadId: string) => ({
 	available: true as const, plan_id: planId, thread_id: threadId,
-	progress: { done: 0, total: 1, open: 1, liveness: 'advancing' as const },
+	progress: { done: 0, total: 1, open: 1, open_above: 1, liveness: 'advancing' as const },
 });
 
 /** A root-level current step, a collapsed off-path branch (and one older failure the read does not list, see `OLD`), a subagent step, and a chain eight levels deep. */
@@ -64,7 +68,7 @@ function envelope(threadId: string, nodes = planNodes(threadId)): OperatorEnvelo
 		plans: [{
 			plan: { id: `plan-${threadId}`, owner_kind: 'thread', owner_id: threadId, state: 'active', revision: 1, updated_at: 'now' },
 			owner: { label: 'Thread', project_id: null, thread_id: threadId },
-			progress: { done: 0, total: 13, open: 12, liveness: 'advancing', distribution: { ...EMPTY_DISTRIBUTION, active: 1 } },
+			progress: { done: 0, total: 13, open: 12, open_above: 12, liveness: 'advancing', distribution: { ...EMPTY_DISTRIBUTION, active: 1 } },
 			display: planDisplay('working', 'active'),
 			oversize: null,
 			current_node_ids: ['now'],
@@ -216,6 +220,19 @@ describe('ThreadPlanPane attention-node focus', () => {
 
 		expect(row('leaf')).toBeUndefined();
 		expect(focusedRowId()).toBeNull();
+	});
+
+	it('opens a sign-in step’s shared browser, as its row and chat chip do, instead of its details', async () => {
+		const signIn = operatorNode({ id: 'sign-in', title: 'Enter your password', assignee: 'user', browser_thread_id: 't1' });
+		vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(ok(envelope('t1', [...planNodes('t1'), signIn]), 't1'))));
+		await mountPane({ threadId: 't1' });
+
+		await focusPlanNode('t1', 'sign-in', null, true);
+		await settle();
+
+		expect(openPlanBrowser).toHaveBeenCalledWith('t1', 't1');
+		expect(row('sign-in')?.querySelector('.node-details') ?? null).toBeNull();
+		expect(host.textContent).not.toContain('That task isn’t in this plan.');
 	});
 
 	it('says so when the plan no longer has the node', async () => {

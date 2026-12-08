@@ -1,5 +1,8 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import PaneBrowseButton from './PaneBrowseButton.svelte';
+	import { onDestroy, onMount } from 'svelte';
+	import { afterFirstPage } from '$lib/chatFirstPage';
+	import { supersedingRead } from '$lib/messagePager';
 	import { get } from 'svelte/store';
 	import { token } from '$lib/stores/auth';
 	import { on } from '$lib/ws/events';
@@ -9,8 +12,7 @@
 	import { removeArtifactWithUndo } from '$lib/artifactPaneRemoval';
 	import { togglePin } from '$lib/artifactPanePin';
 	import { toasts } from '$lib/stores/toast';
-	import { openBrowserPane } from '$lib/stores/artifactWorkspace';
-	import { paneOpen, isPaneDrawer } from '$lib/stores/paneOpen';
+	import { openPlanBrowser } from '$lib/planLeafReturn';
 	import ArtifactRow from './ArtifactRow.svelte';
 	import ArtifactWorktreeGroup from './ArtifactWorktreeGroup.svelte';
 	import { failThreadOpen, markArtifactsLoaded, registerArtifactsPane } from '$lib/openTimingRuntime';
@@ -29,19 +31,27 @@
 	let retrying = $state(false);
 	let retryingLoad = $state(false);
 	let paneGeneration = 0;
+	// The chat whose rows `data` holds. The pane stays mounted across chat switches.
+	let rowsFor: string | null = null;
 
-	// Frames join the pane's one read: while it runs, a frame only marks one more read due. Every
-	// other trigger reads at once and becomes the slot's read, so none waits behind a slow or hung
-	// one. paneGeneration alone decides whether a response is shown; the slot decides whether to send.
+	// The pane has at most one read of its list in flight. A turn ending, a comment changing on a
+	// shown document or a file-change frame joins it: while it runs they only mark one more read
+	// due. A chat switch, a reconnect or Retry cancels the running read and starts a new one, so
+	// none waits behind a slow or hung read and none runs beside it. paneGeneration alone decides
+	// whether a response is shown; the slot decides whether to send.
 	const slot = { threadId: null as string | null, running: null as Promise<void> | null, again: false };
+	const reads = supersedingRead();
+	onDestroy(reads.abort);
 
-	function load(): Promise<void> {
+	// `afterChat`: wait for the chat's first page first. Retry, an explicit ask, reads at once.
+	function load(afterChat = true): Promise<void> {
 		paneGeneration++;
 		slot.threadId = threadId;
 		slot.again = false;
+		const signal = reads.start();
 		const read: Promise<void> = (async () => {
 			try {
-				await loadPane();
+				await loadPane(signal, afterChat);
 			} finally {
 				if (slot.running === read && slot.threadId === threadId) {
 					slot.running = null;
@@ -58,25 +68,38 @@
 		else void load();
 	}
 
-	async function loadPane() {
+	async function loadPane(signal: AbortSignal, afterChat: boolean) {
 		const requestGeneration = paneGeneration;
 		if (demo) return;
 		const sid = threadId;
 		const tok = get(token);
 		if (!sid || !tok) {
 			data = null;
+			rowsFor = null;
 			loaded = true;
 			return;
 		}
+		// Another chat's files never stay on screen, or take Hide and Pin, while this chat's are read.
+		if (rowsFor !== sid) {
+			rowsFor = sid;
+			data = null;
+			fetchError = false;
+			loaded = false;
+		}
+		// The chat's messages go first; the list asks once their first page has settled.
+		if (afterChat) {
+			await afterFirstPage(sid);
+			if (requestGeneration !== paneGeneration || signal.aborted) return;
+		}
 		try {
-			const next = await fetchArtifactPane(sid);
+			const next = await fetchArtifactPane(sid, signal);
 			if (requestGeneration !== paneGeneration) return;
 			data = next;
 			fetchError = false;
 			// The thread's artifact list is resolved (possibly empty) — one half of "usable".
 			markArtifactsLoaded(sid);
 		} catch {
-			if (requestGeneration !== paneGeneration) return;
+			if (requestGeneration !== paneGeneration || signal.aborted) return;
 			// Do NOT clear `data` - a failed refresh must never silently
 			// downgrade a populated pane into the "nothing here yet" empty state.
 			fetchError = true;
@@ -113,8 +136,8 @@
 		const offs = [
 			on('connected', () => load()),
 			on('artifacts_changed', (d) => artifactMine(d) && loadForFrame()),
-			on('doc_comment_changed', (d) => shown(d) && load()),
-			on('turn_complete', (d) => mine(d) && load()),
+			on('doc_comment_changed', (d) => shown(d) && loadForFrame()),
+			on('turn_complete', (d) => mine(d) && loadForFrame()),
 		];
 		return () => offs.forEach((off) => off && off());
 	});
@@ -187,7 +210,7 @@
 		retrying = true;
 		try {
 			await reconcileArtifactsApply(threadId);
-			await load();
+			await load(false);
 			revealRemainingFailures();
 		} catch (e) {
 			toasts.show('Retry failed — try again', 'error');
@@ -210,17 +233,10 @@
 		if (retryingLoad) return;
 		retryingLoad = true;
 		try {
-			await load();
+			await load(false);
 		} finally {
 			retryingLoad = false;
 		}
-	}
-
-	function openBrowser(threadId: string) {
-		openBrowserPane(threadId);
-		// On narrow canvases this list is the right drawer; leaving it open would
-		// cover the browser the tap just opened.
-		if (isPaneDrawer()) paneOpen.set(false);
 	}
 </script>
 
@@ -281,15 +297,9 @@
 {#if threadId}
 <div class="pane-links">
 {#if onBrowseDocuments}
-	<button class="browse" type="button" onclick={() => onBrowseDocuments(threadId)}>
-		<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
-		Browse documents…
-	</button>
+	<PaneBrowseButton kind="documents" onclick={() => onBrowseDocuments(threadId)} />
 {/if}
-	<button class="browse" type="button" onclick={() => openBrowser(threadId)}>
-		<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></svg>
-		Open browser
-	</button>
+	<PaneBrowseButton kind="browser" onclick={() => openPlanBrowser(threadId, threadId)} />
 </div>
 {/if}
 
@@ -330,12 +340,4 @@
 	.attn-reason { color: var(--text-tertiary); font-size: var(--text-footnote); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.retry-wrap { margin: 2px 8px 6px; }
 	.pane-links { margin-top: var(--space-3); }
-	.browse {
-		display: flex; align-items: center; gap: 8px; width: 100%;
-		padding: 8px; border: none;
-		background: none; cursor: pointer; font: inherit;
-		font-size: var(--text-subhead); color: var(--text-tertiary); text-align: left;
-	}
-	.browse:hover { color: var(--text-secondary); }
-	.browse svg { width: 15px; height: 15px; flex-shrink: 0; }
 </style>

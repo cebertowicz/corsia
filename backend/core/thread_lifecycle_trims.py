@@ -16,15 +16,15 @@ from pathlib import Path
 from loguru import logger
 
 from core.thread_lifecycle import (
-    TOOL_TRIM_MARKER,
     LifecycleConfig,
     RetentionReport,
-    SETTLED_WORKER_REASON,
+    RETIRED_WORKER_REASONS,
     _iso,
     _row_get,
     _thread_dir,
 )
 from infra.database import write_transaction
+from infra.tool_retention_marker import TOOL_TRIM_MARKER, TOOL_TRIM_CONTENT_SQL
 
 WORKING_KEEP_MARKER = ".corsia-keep"
 TOOL_TRIM_BATCH_SIZE = 100
@@ -36,26 +36,28 @@ TOOL_TRIM_BATCH_SIZE = 100
 TOOL_TRIM_BATCH_CHARS = 16 * 1024 * 1024
 TOOL_TRIM_BATCH_SECONDS = 0.25
 _clock = time.monotonic
-_SETTLED_WORKER = (
+_RETIRED_WORKER = (
     "COALESCE(lifecycle_state, 'active') = 'archived' "
-    "AND archived_reason = ? AND spawned_by IS NOT NULL "
+    f"AND archived_reason IN ({', '.join(repr(r) for r in RETIRED_WORKER_REASONS)}) AND spawned_by IS NOT NULL "
     "AND COALESCE(agent_enabled, 0) = 0"
 )
 
 # Kept as one predicate so the unlocked candidate read and each writer-side
-# recheck cannot drift on which payloads retention may replace.
+# recheck cannot drift on which payloads retention may replace, and built from
+# ``TOOL_TRIM_CONTENT_SQL`` so it cannot drift from the scoped reader's stub
+# test or the index that serves it either.
 #
 # CROSS JOIN pins SQLite's join order to thread -> checkpoint -> boundary.
 # Left to itself the planner walks ``boundary`` by the ``seq >= m.seq`` range
 # and scans every installed checkpoint per message, so one row cost
 # O(later messages x checkpoints): about 0.55 s on a 20k-message thread with
 # 200 checkpoints, which held the writer for 36.6 s per batch (#2948).
-_TRIMMABLE_TOOL_PAYLOAD = """
+_TRIMMABLE_TOOL_PAYLOAD = f"""
     m.role = 'tool'
     AND m.created_at < ?
     AND m.seq IS NOT NULL
     AND m.content != ''
-    AND substr(m.content, 1, ?) != ?
+    AND NOT ({TOOL_TRIM_CONTENT_SQL})
     AND EXISTS (
         SELECT 1
         FROM threads AS s
@@ -83,12 +85,11 @@ _TRIMMABLE_TOOL_PAYLOAD = """
 
 def _trim_candidates(db, cutoff: str) -> list:
     """Read marker inputs before any SQLite writer lock is acquired."""
-    marker_length = len(TOOL_TRIM_MARKER)
     return db.execute(
         "SELECT m.id, length(m.content) AS content_length, "
         "length(m.content) - length(replace(m.content, char(10), '')) + 1 AS lines "
         f"FROM messages AS m WHERE {_TRIMMABLE_TOOL_PAYLOAD}",
-        (cutoff, marker_length, TOOL_TRIM_MARKER),
+        (cutoff,),
     ).fetchall()
 
 
@@ -115,7 +116,6 @@ def _trim_batch(db, rows: list, first: int, cutoff: str, cfg: LifecycleConfig,
     Stops at the row, byte or time budget, whichever comes first, after at
     least one row, and returns the index of the first row left untrimmed.
     """
-    marker_length = len(TOOL_TRIM_MARKER)
     started = _clock()
     spent_chars = 0
     index = first
@@ -135,8 +135,7 @@ def _trim_batch(db, rows: list, first: int, cutoff: str, cfg: LifecycleConfig,
             "AND length(m.content) - length(replace(m.content, char(10), '')) + 1 = ? "
             f"AND {_TRIMMABLE_TOOL_PAYLOAD}",
             (
-                stub, _row_get(row, "id"), content_length, lines,
-                cutoff, marker_length, TOOL_TRIM_MARKER,
+                stub, _row_get(row, "id"), content_length, lines, cutoff,
             ),
         )
         report.tool_trimmed += cursor.rowcount
@@ -290,10 +289,9 @@ def _trim_working_tmp(db, now: datetime, cfg: LifecycleConfig, workspace: Path,
     busy = active_turn_thread_ids(db=db)
     rows = db.execute(
         "SELECT id, project_id, "
-        f"CASE WHEN {_SETTLED_WORKER} THEN 1 ELSE 0 END AS settled_worker "
+        f"CASE WHEN {_RETIRED_WORKER} THEN 1 ELSE 0 END AS retired_worker "
         "FROM threads WHERE COALESCE(lifecycle_state, 'active') IN ('active', 'dormant') "
-        f"OR ({_SETTLED_WORKER})",
-        (SETTLED_WORKER_REASON, SETTLED_WORKER_REASON),
+        f"OR ({_RETIRED_WORKER})",
     ).fetchall()
     active_identity_dirs, always_protected_dirs = _protected_working_dirs(db)
     cutoff = (now - timedelta(days=cfg.working_ttl_days)).timestamp()
@@ -326,7 +324,7 @@ def _trim_working_tmp(db, now: datetime, cfg: LifecycleConfig, workspace: Path,
             try:
                 resolved_unit = unit.resolve(strict=False)
                 if (resolved_unit in always_protected_dirs
-                        or (_row_get(r, "settled_worker")
+                        or (_row_get(r, "retired_worker")
                             and resolved_unit in active_identity_dirs)):
                     continue
                 if not _unit_is_stale(unit, cutoff):

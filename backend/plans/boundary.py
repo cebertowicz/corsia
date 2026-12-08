@@ -7,6 +7,7 @@ from typing import Any, cast
 
 import infra.config as config
 from infra.corsia_agent import get_corsia_agent
+from infra.db_hold_spans import span
 from infra.queries import user_in_project
 import plans.blocked_wait as blocked_wait
 import plans.boundary_actor as boundary_actor
@@ -14,7 +15,9 @@ import plans.boundary_dispatch as boundary_dispatch
 import plans.boundary_fields as fields
 import plans.boundary_guard as boundary_guard
 import plans.boundary_worker as boundary_worker
-from plans.conductor_add import conductor_may_add, thread_may_mutate
+from plans.conductor_add import (
+    ADD_PROVENANCE, STEER_PROVENANCE, coordinator_may_steer, thread_may_mutate,
+)
 import plans.errors as errors
 import plans.node_settlement as node_settlement
 import plans.notifications as notifications
@@ -101,6 +104,8 @@ def mutate(
     neither is a caller parameter.
     """
     fields.validate_operation_params(operation, params)
+    if actor.kind == "user" and operation == "close_node" and "node_ids" in params:
+        raise service.PlanInputError("user cannot bulk close nodes; close one node at a time")
     mutation_id = _required_mutation_id(mutation_id)
     changed = False
     drives: tuple[str, ...] = ()
@@ -128,17 +133,18 @@ def mutate(
         if replay is not None:
             result = replay
         else:
-            result = _authorize_and_dispatch(
-                db, plan_id, operation, params, actor, provenance, plan,
-                workflow_version, workflow_steps,
-            )
+            with span("dispatch"):
+                result = _authorize_and_dispatch(
+                    db, plan_id, operation, params, actor, provenance, plan, workflow_version, workflow_steps,
+                )
             receipts.record(
                 db, plan_id=plan_id, mutation_id=mutation_id,
                 actor_id=actor.audit_id, operation=operation,
                 fingerprint=fingerprint, result=result,
             )
             changed = True
-            drives = notifications.wake_recipients(message_floor, db=db)
+            with span("mut_wake"):
+                drives = notifications.wake_recipients(message_floor, db=db)
     if changed:
         # A bulk archive releases and reconciles inside its own dispatch, but
         # names no next task, so it has no close-next fact to record.
@@ -177,12 +183,12 @@ def _authorize_and_dispatch(
     review_operation = operation in {"accept", "accept_with_follow_up", "reject"}
     # Naming the next task to start is not a review act, so a review that
     # names one also needs the authority to drive this plan's nodes.
-    foreign_conductor_add = _authorize_thread_mutation_owner(
+    foreign_coordinator = _authorize_thread_mutation_owner(
         db, plan, operation, params, actor,
         review_operation=review_operation and "next_node_id" not in params,
     )
-    if foreign_conductor_add:
-        provenance = "plan.conductor_add"
+    if foreign_coordinator:
+        provenance = ADD_PROVENANCE if operation in {"add", "insert"} else STEER_PROVENANCE
     if operation == "insert":
         _authorize_insert_target(db, plan_id, params)
     if operation in {"add", "insert"}:
@@ -286,7 +292,7 @@ def authorize_thread_owner(db, owner_id: str, actor: PlanActor) -> None:
 def _authorize_thread_mutation_owner(
     db, plan, operation: str, params: dict[str, Any], actor: PlanActor, *, review_operation: bool,
 ) -> bool:
-    """Require ownership, returning whether this is the one conductor foreign add."""
+    """Require ownership, returning whether this is coordinator foreign steering."""
     if actor.kind != "thread" or plan["owner_kind"] != "thread" or plan["owner_id"] == actor.thread_id:
         return False
     if thread_may_mutate(db, plan, operation, params, actor):
@@ -296,7 +302,7 @@ def _authorize_thread_mutation_owner(
     # A foreign add has one useful refusal no matter who made it. A conductor's
     # other foreign mutations take the same route; ordinary review retains its
     # existing reviewer-specific refusal below.
-    if operation == "add" or conductor_may_add(db, plan, actor):
+    if operation == "add" or coordinator_may_steer(db, plan, actor):
         raise errors.PlanRefusal(FOREIGN_PLAN_MUTATION)
     if not review_operation:
         raise PermissionError("thread plan mutations require the owning thread")

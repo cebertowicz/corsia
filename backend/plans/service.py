@@ -49,8 +49,8 @@ def _now() -> str:
 #: Columns a caller may set with the revision bump (named by code, never input).
 _TOUCH_COLUMNS = frozenset({
     "state", "order_key", "title", "description", "intent", "intent_node_id", "acceptance_criteria",
-    "watchdog_budget_seconds", "requirements_revision", "archived_at", "size",
-    "commitment_id", "spawned_thread_id", "spawn_kind", "sent_back",
+    "watchdog_budget_seconds", "requirements_revision", "archived_at", "size", "parent_id",
+    "commitment_id", "spawned_thread_id", "spawn_kind", "sent_back", "later",
 })
 
 def touch_node(connection: sqlite3.Connection, node_id: str, *, at: str | None = None,
@@ -147,7 +147,7 @@ def _node_from_row(
         spawned_thread_id=row["spawned_thread_id"], follow_up_of=row["follow_up_of"],
         watchdog_budget_seconds=row["watchdog_budget_seconds"],
         requirements_revision=row["requirements_revision"],
-        commitment_id=row["commitment_id"], revision=row["revision"],
+        commitment_id=row["commitment_id"], revision=row["revision"], later=bool(row["later"]),
     )
 
 def _plan_row(connection: sqlite3.Connection, plan_id: str) -> sqlite3.Row:
@@ -253,9 +253,9 @@ def add_node(plan_id: str, *, kind: str, title: str, acceptance_criteria: str,
              checkpoint_exception: bool = False,
              assignee: str | None = None, spawn_kind: str | None = None,
              watchdog_budget_seconds: int | None = None, actor_id: str | None = None,
-             provenance: str = "plan_service", db=None,
-             person_step: bool = True) -> PlanNode:
-    """Add one DOD-bearing node at a valid tree position."""
+             provenance: str = "plan_service", db=None, later: bool | None = None, person_step: bool = True,
+             announce: bool = True, stated: dict[str, str] | None = None) -> PlanNode:
+    """Add one DOD-bearing node at a valid tree position; ``announce=False`` keeps its moves off cards and receipts."""
     with plan_write.transaction(db) as connection:
         return _create_node(
             connection, plan_id, kind=kind, title=title,
@@ -265,8 +265,8 @@ def add_node(plan_id: str, *, kind: str, title: str, acceptance_criteria: str,
             workflow_step=workflow_step, difficulty=difficulty, size=size, intent=intent,
             intent_node_id=intent_node_id, checkpoint_exception=checkpoint_exception, assignee=assignee,
             spawn_kind=spawn_kind, watchdog_budget_seconds=watchdog_budget_seconds, follow_up_of=None,
-            actor_id=actor_id, provenance=provenance, node_id=_id(),
-            person_step=person_step,
+            actor_id=actor_id, provenance=provenance, node_id=_id(), later=later,
+            person_step=person_step, announce=announce, stated=stated,
         )
 
 def get_node(node_id: str, *, db=None) -> PlanNode:
@@ -323,8 +323,7 @@ def _transition(connection: sqlite3.Connection, node_id: str, new_state: str, *,
 
     node = _live_node_row(connection, node_id)
     old_state = node["state"]
-    affected = material_events.transition_affected_nodes(connection, node_id)
-    blocked_before = material_events.blocked_snapshot(connection, affected)
+    before = material_events.transition_before(connection, node, ends=new_state in _TERMINAL_STATES and settles_worker)
     if new_state not in _TRANSITIONS.get(old_state, frozenset()):
         raise errors.illegal_transition(
             old_state, new_state, _TRANSITIONS.get(old_state, frozenset()),
@@ -348,15 +347,16 @@ def _transition(connection: sqlite3.Connection, node_id: str, new_state: str, *,
         payload=recorded or None,
     )
     if new_state in _TERMINAL_STATES:
+        from plans import later_review
         from plans.worker_retirement import settle_terminal
 
+        later_review.schedule_if_top_empties(connection, node)
         settle_terminal(
             connection, node_id, new_state, event_id=event_id, actor_id=actor_id,
             provenance=provenance, settles_worker=settles_worker,
         )
-    material_events.settle_blocked_deltas(
-        connection, blocked_before, actor_id=actor_id, provenance=provenance,
-        causal_event_id=event_id,
+    material_events.settle_transition(
+        connection, before, actor_id=actor_id, provenance=provenance, causal_event_id=event_id,
     )
     if new_state in _TERMINAL_STATES and settles_worker:
         from plans.cross_plan import conductor_task_settled, prerequisite_settled
@@ -367,17 +367,17 @@ def _transition(connection: sqlite3.Connection, node_id: str, new_state: str, *,
 
 def add_follow_up(node_id: str, *, title: str, acceptance_criteria: str,
                   size: str | None = None, intent: str | None = None,
-                  intent_words: list[dict[str, str]] | None = None, actor_id: str | None = None,
+                  actor_id: str | None = None,
                   provenance: str = "plan_service", db=None) -> PlanNode:
     """Expose the extracted bounded follow-up writer."""
     from plans.followups import add_follow_up as add
 
     return add(node_id, title=title, acceptance_criteria=acceptance_criteria, size=size,
-               intent=intent, intent_words=intent_words, actor_id=actor_id, provenance=provenance, db=db)
+               intent=intent, actor_id=actor_id, provenance=provenance, db=db)
 
 def accept_with_follow_up(node_id: str, *, title: str, acceptance_criteria: str,
                           size: str | None = None, intent: str | None = None,
-                          intent_words: list[dict[str, str]] | None = None, actor_id: str | None = None,
+                          actor_id: str | None = None,
                           provenance: str = "plan_service",
                           verification_result: str | None = None, verified_by: str | None = None,
                           expected_revision: int | None = None, db=None) -> tuple[PlanNode, PlanNode]:
@@ -386,7 +386,7 @@ def accept_with_follow_up(node_id: str, *, title: str, acceptance_criteria: str,
 
     return accept(
         node_id, title=title, acceptance_criteria=acceptance_criteria, size=size,
-        intent=intent, intent_words=intent_words, actor_id=actor_id, provenance=provenance,
+        intent=intent, actor_id=actor_id, provenance=provenance,
         verification_result=verification_result, verified_by=verified_by,
         expected_revision=expected_revision, db=db,
     )

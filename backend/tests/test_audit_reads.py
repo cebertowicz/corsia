@@ -309,8 +309,10 @@ def test_checkpoint_health_counts_only_owned_rows(isolated_db, monkeypatch):
         since="2026-09-22T00:00:00Z", until="2026-09-23T00:00:00Z",
     )
     assert result["rows"] == [
-        {"trigger": "idle", "status": "failed", "n": 1, "recovered": 1, "unrecovered": 0},
-        {"trigger": "idle", "status": "installed", "n": 1, "recovered": 0, "unrecovered": 0},
+        {"trigger": "idle", "status": "failed", "mode": "cold", "n": 1,
+         "recovered": 1, "unrecovered": 0},
+        {"trigger": "idle", "status": "installed", "mode": "cold", "n": 1,
+         "recovered": 0, "unrecovered": 0, "zero_entry": 1, "limit_refusal": 0},
     ]
 
 
@@ -334,7 +336,8 @@ def test_checkpoint_health_unrecovered_failure_has_zero_recovered(isolated_db, m
         since="2026-09-22T00:00:00Z", until="2026-09-23T00:00:00Z",
     )
     assert result["rows"] == [
-        {"trigger": "idle", "status": "failed", "n": 1, "recovered": 0, "unrecovered": 1},
+        {"trigger": "idle", "status": "failed", "mode": "cold", "n": 1,
+         "recovered": 0, "unrecovered": 1},
     ]
 
 
@@ -372,10 +375,10 @@ def test_checkpoint_health_aggregates_large_scoped_history_within_deadline(
     )
 
     assert result["rows"] == [
-        {"trigger": "idle", "status": "failed", "n": 20_000, "recovered": 20_000,
-         "unrecovered": 0},
-        {"trigger": "idle", "status": "installed", "n": 1, "recovered": 0,
-         "unrecovered": 0},
+        {"trigger": "idle", "status": "failed", "mode": "cold", "n": 20_000,
+         "recovered": 20_000, "unrecovered": 0},
+        {"trigger": "idle", "status": "installed", "mode": "cold", "n": 1,
+         "recovered": 0, "unrecovered": 0, "zero_entry": 1, "limit_refusal": 0},
     ]
 
 
@@ -479,7 +482,7 @@ def test_audit_telemetry_records_only_metric_and_outcome(isolated_db, monkeypatc
 
 
 def test_audit_query_deadline_interrupts_large_read(isolated_db, monkeypatch):
-    from infra import audit_reads
+    from infra import audit_reads, sqlite_deadline
 
     _seed(isolated_db)
     with sqlite3.connect(isolated_db) as db:
@@ -490,9 +493,12 @@ def test_audit_query_deadline_interrupts_large_read(isolated_db, monkeypatch):
         )
     monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
     monkeypatch.setattr(audit_reads, "TIMEOUT_SECONDS", 0)
+    # Check on every step so the progress handler, not the after-query check, stops the read.
+    monkeypatch.setattr(sqlite_deadline, "DEADLINE_CHECK_STEPS", 1)
     with pytest.raises(audit_reads.AuditReadError) as timed_out:
         audit_reads.read_audit_metric("steve-p1", "steve", "stored_message_pressure")
     assert timed_out.value.category == "timeout"
+    assert "interrupted" in str(timed_out.value.__cause__).lower()
     assert "since and until" in timed_out.value.detail
     with pytest.raises(audit_reads.AuditReadError) as narrowed_timeout:
         audit_reads.read_audit_metric(
@@ -537,3 +543,318 @@ def test_http_route_authenticates_and_refuses_foreign_thread(isolated_db, monkey
     )
     assert narrowed.status_code == 503
     assert "narrow the activity window" in narrowed.json()["detail"]["next"]
+
+
+CLAUDE = "external_harness:claude-code"
+CODEX_ID = "0123456789abcdef01234567"
+
+
+def test_plan_activity_scopes_real_plan_events_and_turns(isolated_db, monkeypatch):
+    from datetime import timedelta, timezone
+    from infra import audit_reads
+    from plans import service
+
+    _seed(isolated_db)
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    now = datetime.now(timezone.utc)
+    with sqlite3.connect(isolated_db) as db:
+        db.row_factory = sqlite3.Row
+        for thread in ("steve-p1", "leksi-p1"):
+            plan = service.ensure_plan("thread", thread, db=db)
+            service.add_node(plan.id, kind="task", title="secret title",
+                             acceptance_criteria="secret criteria", actor_id=thread, db=db)
+            db.execute(
+                "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,"
+                "started_at,boot_epoch) VALUES (?,?,0,'test','completed',?,'boot')",
+                (f"turn-{thread}", thread, now.isoformat()),
+            )
+        db.commit()
+    result = audit_reads.read_audit_metric(
+        "steve-p1", "steve", "plan_activity",
+        since=(now - timedelta(hours=1)).isoformat(),
+        until=(now + timedelta(hours=1)).isoformat(),
+    )
+    row = result["rows"][0]
+    assert result["scope"] == "caller_user"
+    assert row["active_agent_days"] == 1
+    assert sum(item["n"] for item in row["nodes_created_per_day"]) == 1
+    assert row["plan_read_calls"] is None
+    assert {"active_agent_days", "plan_update_calls", "plan_read_calls", "conductor_adds",
+            "stale_open_tasks", "owed_verdicts"} <= set(row["definitions"])
+    assert row["owed_verdicts"]["owed"] == 0
+    assert "secret" not in json.dumps(result)
+    assert "steve-p1" not in json.dumps(result)
+    with pytest.raises(audit_reads.AuditReadError, match="seven days"):
+        audit_reads.read_audit_metric("steve-p1", "steve", "plan_activity",
+            since=(now - timedelta(days=8)).isoformat(), until=now.isoformat())
+
+
+def test_receipted_mutation_callers_are_reviewed_for_activity_exclusions():
+    import ast
+    from pathlib import Path
+
+    backend = Path(__file__).resolve().parents[1]
+    callers = set()
+    receipt_writers = set()
+    for path in backend.rglob("*.py"):
+        relative = path.relative_to(backend)
+        if relative.parts[0] == "tests" or relative.as_posix() == "tools/plans.py":
+            continue
+        tree = ast.parse(path.read_text())
+        if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+               and isinstance(node.func.value, ast.Name) and node.func.value.id == "receipts"
+               and node.func.attr == "record" for node in ast.walk(tree)):
+            receipt_writers.add(relative.as_posix())
+        if any(isinstance(node, ast.Call) and (
+            isinstance(node.func, ast.Name) and node.func.id == "mutate" or
+            isinstance(node.func, ast.Attribute) and node.func.attr == "mutate"
+        ) for node in ast.walk(tree)):
+            callers.add(relative.as_posix())
+    assert callers == {"api/plans.py", "infra/onboarding_events.py",
+                       "onboarding/app_first_run.py", "plans/delegate_attach.py"}
+    # Every automated write keys itself through the builders plan_activity
+    # excludes, so neither a changed key nor a new automated write is counted.
+    # api/plans.py writes as the person, whom the count never includes.
+    for relative in callers - {"api/plans.py"}:
+        tree = ast.parse((backend / relative).read_text())
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and (
+                isinstance(node.func, ast.Name) and node.func.id == "mutate" or
+                isinstance(node.func, ast.Attribute) and node.func.attr == "mutate"
+            )):
+                continue
+            key = next((kw.value for kw in node.keywords if kw.arg == "mutation_id"), None)
+            assert isinstance(key, ast.Call) and "automated_mutation_keys" in ast.unparse(key.func), (
+                f"{relative}:{node.lineno} keys an automated plan write outside automated_mutation_keys")
+    assert receipt_writers == {"plans/boundary.py", "plans/decisions.py", "plans/decision_writes.py",
+                               "plans/delegation_needs.py", "plans/system_user_steps.py"}
+
+
+def _seed_seat_usage(path) -> None:
+    _seed(path)
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "INSERT INTO vendor_accounts (id,connection_id,name,created_at,updated_at) "
+            "VALUES ('acct-a','conn','Seat A','t','t')"
+        )
+        db.execute(
+            "UPDATE threads SET lifecycle_state='archived' WHERE id='steve-p2'"
+        )
+        db.executemany(
+            "INSERT INTO llm_usage (id,thread_id,vendor_account_id,model,source,prompt_tokens,"
+            "completion_tokens,cache_creation_tokens,cache_read_tokens,total_tokens,"
+            "created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            [
+                ("u1", "steve-p1", "acct-a", "claude-code/x", CLAUDE, 100, 10, 40, 1000, 1150,
+                 "2026-09-22T00:00:00"),
+                # Other project of the same user, archived thread: still counts.
+                ("u2", "steve-p2", "acct-a", "claude-code/x", CLAUDE, 20, 2, 0, 500, 522,
+                 "2026-09-22T12:00:00.5"),
+                # Unattributed subscription traffic, one row per harness.
+                (CODEX_ID, "steve-p1", None, "codex/gpt-6.1-sol", "external_harness:codex",
+                 7, 1, 0, 0, 8, "2026-09-23T00:00:00"),
+                ("u4", "steve-p1", None, "claude-code/y", CLAUDE, 3, 1, 0, 0, 4,
+                 "2026-09-23T01:00:00"),
+                # Unattributed API-key and local traffic is excluded.
+                ("u5", "steve-p1", None, "anthropic/claude", "conversation", 999, 999, 0, 0, 1998,
+                 "2026-09-23T02:00:00"),
+                ("u6", "steve-p1", None, "omlx@x/qwen", "conversation", 999, 999, 0, 0, 1998,
+                 "2026-09-23T02:00:00"),
+                # Another user's usage, even on the same account, is excluded.
+                ("u7", "leksi-p1", "acct-a", "claude-code/x", CLAUDE, 5000, 5000, 0, 0, 10000,
+                 "2026-09-23T03:00:00"),
+                # A total that disagrees with its buckets fails Measurement's contract.
+                ("u9", "steve-p1", "acct-a", "claude-code/x", CLAUDE, 1, 1, 0, 0, 99,
+                 "2026-09-23T04:00:00"),
+                # Window end is exclusive.
+                ("u8", "steve-p1", "acct-a", "claude-code/x", CLAUDE, 9000, 0, 0, 0, 9000,
+                 "2026-09-29T00:00:00"),
+            ],
+        )
+
+
+def test_seat_usage_sums_per_account_scoped_to_user(isolated_db, monkeypatch):
+    from infra import audit_reads
+
+    _seed_seat_usage(isolated_db)
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    result = audit_reads.read_audit_metric(
+        "steve-p1", "steve", "seat_usage",
+        since="2026-09-22T00:00:00Z", until="2026-09-29T00:00:00Z",
+    )
+    assert result["scope"] == "caller_user"
+    assert result["rows"] == [
+        {"account_id": None, "account_name": None, "harness": "claude-code", "calls": 1,
+         "excluded_calls": 0, "prompt": 3, "completion": 1, "cache_write": 0, "cache_read": 0, "total": 4},
+        {"account_id": None, "account_name": None, "harness": "codex", "calls": 1,
+         "excluded_calls": 0, "prompt": 7, "completion": 1, "cache_write": 0, "cache_read": 0, "total": 8},
+        # u9 fails the contract: counted as a call and excluded, its tokens left out.
+        {"account_id": "acct-a", "account_name": "Seat A", "harness": None, "calls": 3,
+         "excluded_calls": 1, "prompt": 120, "completion": 12, "cache_write": 40, "cache_read": 1500,
+         "total": 1672},
+    ]
+    assert "steve-p" not in json.dumps(result)
+
+
+def test_seat_usage_window_bounds_and_length(isolated_db, monkeypatch):
+    from infra import audit_reads
+
+    _seed_seat_usage(isolated_db)
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    # Start inclusive (u1 at exactly since), end exclusive (u2 at 12:00:00.5).
+    narrow = audit_reads.read_audit_metric(
+        "steve-p1", "steve", "seat_usage",
+        since="2026-09-22T00:00:00Z", until="2026-09-22T12:00:00Z",
+    )
+    assert [(r["account_id"], r["calls"]) for r in narrow["rows"]] == [("acct-a", 1)]
+    # Seven days exactly is accepted; one second more is refused.
+    audit_reads.read_audit_metric(
+        "steve-p1", "steve", "seat_usage",
+        since="2026-09-22T00:00:00Z", until="2026-09-29T00:00:00Z",
+    )
+    with pytest.raises(audit_reads.AuditReadError) as long_window:
+        audit_reads.read_audit_metric(
+            "steve-p1", "steve", "seat_usage",
+            since="2026-09-22T00:00:00Z", until="2026-09-29T00:00:01Z",
+        )
+    assert long_window.value.category == "invalid_window"
+    with pytest.raises(audit_reads.AuditReadError):
+        audit_reads.read_audit_metric("steve-p1", "steve", "seat_usage")
+
+
+_HEALTH_WINDOW = {"since": "2026-09-22T00:00:00Z", "until": "2026-09-23T00:00:00Z"}
+_NARRATIVE = "Decisions so far and what is next. " * 20
+_USAGE_LIMIT_TEXT = "You've hit your session limit · resets 10am (America/Los_Angeles)"
+_ENTRY_LIST = '[{"field":"decisions","entry_id":1,"body":{"text":"keep"}}]'
+
+
+def _health_rows(isolated_db, monkeypatch, checkpoints, *, thread="steve-p1"):
+    """Seed installed/other checkpoints, then read checkpoint_health for ``thread``.
+
+    Each checkpoint is (id, thread_id, status, mode, started_at, raw_result, snapshot, harness).
+    """
+    from infra import audit_reads
+
+    _seed(isolated_db)
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    with sqlite3.connect(isolated_db) as db:
+        db.executemany(
+            "INSERT INTO checkpoints (id,thread_id,history_epoch,through_seq,"
+            "through_message_id,trigger,mode,status,source_harness,source_model,"
+            "writer_harness,writer_model,continuity_base_revision,"
+            "continuity_base_snapshot_json,started_at,raw_result,continuity_snapshot_json) "
+            "VALUES (?,?,0,1,'m','idle',?,?,'x','x',?,'x',0,'[]',?,?,?)",
+            [(cid, tid, mode, status, harness, started, raw, snap)
+             for cid, tid, status, mode, started, raw, snap, harness in checkpoints],
+        )
+    return audit_reads.read_audit_metric(
+        thread, "steve", "checkpoint_health", **_HEALTH_WINDOW
+    )["rows"]
+
+
+def _installed(cid, *, mode="warm", raw=_NARRATIVE, snap=_ENTRY_LIST, harness="claude-code",
+               thread="steve-p1", started="2026-09-22T02:00:00"):
+    return (cid, thread, "installed", mode, started, raw, snap, harness)
+
+
+def test_checkpoint_health_splits_rows_by_mode(isolated_db, monkeypatch):
+    rows = _health_rows(isolated_db, monkeypatch, [
+        _installed("w1"), _installed("w2"), _installed("k1", mode="cold"),
+    ])
+    assert [(row["mode"], row["n"]) for row in rows] == [("cold", 1), ("warm", 2)]
+
+
+def test_checkpoint_health_counts_zero_entry_installs_only_when_readable(isolated_db, monkeypatch):
+    rows = _health_rows(isolated_db, monkeypatch, [
+        _installed("empty", snap="[]"),
+        _installed("null-snapshot", snap=None),
+        _installed("full", snap=_ENTRY_LIST),
+        _installed("garbled", snap="{not json"),
+        _installed("not-a-list", snap='{"entries":[]}'),
+    ])
+    assert len(rows) == 1
+    assert rows[0]["n"] == 5
+    # Empty and NULL read as no entries (as read_continuity_snapshot reads them);
+    # a garbled snapshot and a non-list one are unreadable, never zero.
+    assert rows[0]["zero_entry"] == 2
+
+
+def test_checkpoint_health_counts_limit_refusal_by_the_canonical_classifier(isolated_db, monkeypatch):
+    rows = _health_rows(isolated_db, monkeypatch, [
+        _installed("limited-claude", raw=_USAGE_LIMIT_TEXT),
+        _installed("limited-codex", raw="You've hit your usage limit.", harness="codex"),
+        _installed("narrative", raw=_NARRATIVE),
+        # Longer than a provider refusal: a narrative that merely discusses billing.
+        _installed("long-talk", raw="We discussed the billing quota in detail. " * 40),
+        ("failed-limit", "steve-p1", "failed", "warm", "2026-09-22T03:00:00", _USAGE_LIMIT_TEXT, None, "claude-code"),
+    ])
+    by_status = {row["status"]: row for row in rows}
+    assert by_status["installed"]["n"] == 4
+    assert by_status["installed"]["limit_refusal"] == 2
+    # Only installed rows carry the two counts; no row carries text or a thread id.
+    assert "zero_entry" not in by_status["failed"] and "limit_refusal" not in by_status["failed"]
+    assert all(set(row) <= {
+        "trigger", "status", "mode", "n", "recovered", "unrecovered", "zero_entry", "limit_refusal",
+    } for row in rows)
+
+
+def test_checkpoint_health_counts_only_the_window_and_caller_project(isolated_db, monkeypatch):
+    rows = _health_rows(isolated_db, monkeypatch, [
+        _installed("old", started="2026-08-01T00:00:00"),
+        _installed("before", started="2026-09-21T23:59:59"),
+        # Another stored ISO form (space separator) sorts below the "T" form as text.
+        _installed("spaced", started="2026-09-22 00:00:01"),
+        _installed("at-start", started="2026-09-22T00:00:00"),
+        _installed("inside", started="2026-09-22T23:59:59.999999"),
+        _installed("at-end", started="2026-09-23T00:00:00"),
+        _installed("other-project", thread="steve-p2"),
+        _installed("other-user", thread="leksi-p1"),
+    ])
+    assert [row["n"] for row in rows] == [3]
+
+
+def test_checkpoint_health_empty_window_returns_no_rows(isolated_db, monkeypatch):
+    assert _health_rows(isolated_db, monkeypatch, [
+        _installed("elsewhere", started="2026-01-01T00:00:00"),
+    ]) == []
+
+
+def test_checkpoint_health_denies_a_thread_outside_any_project(isolated_db, monkeypatch):
+    from infra import audit_reads
+
+    _seed(isolated_db)
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    with sqlite3.connect(isolated_db) as db:
+        db.execute(
+            "INSERT INTO threads (id,user_id,project_id,title,created_at,updated_at) "
+            "VALUES ('no-project','steve',NULL,'N','t','t')"
+        )
+    with pytest.raises(audit_reads.AuditReadError) as denied:
+        audit_reads.read_audit_metric("no-project", "steve", "checkpoint_health", **_HEALTH_WINDOW)
+    assert denied.value.category == "scope_denied"
+
+
+def test_checkpoint_health_result_limit_still_holds(isolated_db, monkeypatch):
+    from infra import audit_reads
+
+    monkeypatch.setattr(audit_reads, "MAX_ROWS", 1)
+    with pytest.raises(audit_reads.AuditReadError) as limited:
+        _health_rows(isolated_db, monkeypatch, [
+            _installed("warm-one"), _installed("cold-one", mode="cold"),
+        ])
+    assert limited.value.category == "result_limit"
+
+
+def test_checkpoint_health_starts_reading_at_the_windows_first_checkpoint(isolated_db, monkeypatch):
+    """The read skips older checkpoints by generation order, not by reading each one's started_at."""
+    from infra import audit_reads
+
+    _health_rows(isolated_db, monkeypatch, [
+        _installed(f"day-{day}", started=f"2026-09-{day:02d}T12:00:00") for day in range(1, 31)
+    ])
+    with sqlite3.connect(isolated_db) as db:
+        first = audit_reads._first_order_in_window(db, "2026-09-22T00:00:00+00:00")
+        day_21 = db.execute("SELECT generation_order FROM checkpoints WHERE id='day-21'").fetchone()[0]
+        day_20 = db.execute("SELECT generation_order FROM checkpoints WHERE id='day-20'").fetchone()[0]
+    # One day of margin: the day before the window is still read, the one before that is not.
+    assert day_20 < first <= day_21

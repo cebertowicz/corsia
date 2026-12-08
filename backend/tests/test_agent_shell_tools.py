@@ -12,7 +12,7 @@ import pytest
 
 from core.turn_core import TurnIdentity
 import tools.agent_shell_tools as agent_shell_tools
-from tools import managed_runtime, shell as shell_module
+from tools import managed_runtime, shell as shell_module, shell_host_run
 from tools.managed_runtime import ManagedRuntimeDownloadError
 from tools.shell_environment import safehouse_subprocess_env, shell_env_pass_names
 
@@ -184,10 +184,10 @@ async def test_bash_waits_for_the_prefetch_before_it_spawns_and_spawns_with_the_
         "is_safehouse_available": lambda: True,
         "safehouse_version_error": lambda: None,
         "_resolve_execution_cwd": AsyncMock(return_value=(home, None)),
-        "execution_envelope_for_consumed_action": lambda *args, **kwargs: object(),
-        "prepare_execution_envelope": AsyncMock(return_value=(None, ["true"])),
     }.items():
         monkeypatch.setattr(shell_module, name, value)
+    monkeypatch.setattr(shell_host_run, "execution_envelope_for_consumed_action", lambda *args, **kwargs: object())
+    monkeypatch.setattr(shell_host_run, "prepare_execution_envelope", AsyncMock(return_value=(None, ["true"])))
     monkeypatch.setattr("tools.host_access_gate.consume_current_action_permit", AsyncMock(return_value=None))
     order = []
 
@@ -298,7 +298,9 @@ def test_the_build_precompiles_and_immutability_checks_bundled_python():
     build = _repo_file("desktop", "scripts", "build-macos-bundle.sh").read_text()
     test = _repo_file("desktop", "scripts", "test-bundled-python-immutability.sh").read_text()
 
-    assert '"$PYTHON" -m compileall -q -f --invalidation-mode unchecked-hash "$BUNDLE_ROOT"' in build
+    # Anchor the exclusion to the bundle: an ancestor or package named python must still compile.
+    assert '''helper_exclude="$("$PYTHON" -I -c 'import re, sys; print("^" + re.escape(sys.argv[1]) + "/python/")' "$BUNDLE_ROOT")"''' in build
+    assert '''"$PYTHON" -m compileall -q -f --invalidation-mode unchecked-hash -x "$helper_exclude" "$BUNDLE_ROOT"''' in build
     assert '"$ROOT/desktop/scripts/test-bundled-python-immutability.sh" "$APP"' in build
     assert "cache_from_source" in test
     assert "env -i PATH=" in test

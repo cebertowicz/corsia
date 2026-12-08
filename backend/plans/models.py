@@ -52,6 +52,10 @@ class PlanNode:
     requirements_revision: int
     commitment_id: str
     revision: int
+    #: Below the cut: never auto-selected, and the cut itself never wakes its
+    #: owner (a watch the owner armed still fires), until it is started or
+    #: `later` is set false (`plans.later_fields`).
+    later: bool
 
     def as_dict(self) -> dict:
         """The node as ``dataclasses.asdict`` returns it, without its recursive walk.
@@ -92,6 +96,9 @@ class PlanState:
     progress: Progress
     moving: bool
     delegated_moving: bool = False
+    open_above: int = 0
+    # In-memory facts used only by wait_causes.delegation_cause.
+    parked_commitments: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

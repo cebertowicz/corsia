@@ -1,7 +1,8 @@
 """An agent sets a task aside by scheduling it, never by pausing it.
 
-Pause is the user's (``shared/planning/plans-work-never-stops-2026-09-28.md``,
-W1). An agent that wants to come back to a task later arms a deadline watch
+Pause is the person's (``shared/planning/plans-work-never-stops-2026-09-28.md``,
+W1), and a coordinator's on another agent's whole plan (``pause_authority``).
+An agent that wants to come back to a task later arms a deadline watch
 with a reason: ``arm_watch`` with ``reason`` and no ``artifact_id``. It may be
 any distance out, because the watch ends by itself and wakes its owner, which
 a pause never did. The reason rides in the ``watch_armed`` payload as
@@ -21,7 +22,8 @@ import plans.service as service
 
 #: What a scheduled watch waits for when the caller names nothing.
 SCHEDULED_EVENT = "scheduled"
-#: A whole-plan pause and a task pause: both are the user's alone.
+#: A whole-plan pause and a task pause. A task pause is the person's alone; a
+#: whole-plan pause is also a coordinator's, on another agent's plan.
 PAUSE_OPERATIONS = frozenset({"pause", "pause_node"})
 
 OWNER_ONLY_REFUSAL = (
@@ -33,7 +35,7 @@ OWNER_ONLY_REFUSAL = (
 def pause_refusal(node_id: str | None) -> str:
     """The one line an agent reads when it reaches for pause."""
     return (
-        "Pause is the user's. To come back to this later, schedule it: "
+        "Only the person or their conductor pauses. To come back to this later, schedule it: "
         f"arm_watch(node_id={node_id or '<task id>'}, "
         "condition={type: deadline, value: <ISO time>}, reason=<why>)."
     )
@@ -118,7 +120,7 @@ def wake_summary(db, watch) -> str | None:
     if watch.plan_node_id is None or watch.condition.get("type") != "deadline":
         return None
     row = db.execute(
-        """SELECT n.title, e.payload_json, w.armed_at FROM plan_node_events e
+        """SELECT n.title, n.later, n.acceptance_criteria, e.payload_json, w.armed_at FROM plan_node_events e
            JOIN plan_nodes n ON n.id=e.node_id
            JOIN expected_event_watches w ON w.id=?
            WHERE e.node_id=? AND e.event='watch_armed'
@@ -131,10 +133,20 @@ def wake_summary(db, watch) -> str | None:
         return None
     reason = json.loads(row["payload_json"])["scheduled"]["reason"]
     aside = _parse(watch.condition["value"]) - _parse(row["armed_at"])
+    from plans.later_review import criteria_text
+    from prompts.later_pull import DUE_IN_LATER
+
+    # The done-when is a sentence before "Judge fit on that", so it ends with a full stop.
+    criteria = criteria_text(row["acceptance_criteria"], watch.plan_node_id)
+    moves = DUE_IN_LATER.format(
+        criteria=criteria if criteria.endswith((".", "!", "?")) else f"{criteria}.",
+    ) if row["later"] else (
+        "Start it now, schedule it again with a reason, close it, move it to Later, "
+        "or raise a decision."
+    )
     return (
         f'Scheduled task "{row["title"]}" is due (task {watch.plan_node_id}). '
-        f"You set it aside {_duration(aside.total_seconds())} ago: {reason}. "
-        "Start it now, schedule it again with a reason, close it, or raise a decision."
+        f"You set it aside {_duration(aside.total_seconds())} ago: {reason}. {moves}"
     )
 
 

@@ -5,7 +5,10 @@ from __future__ import annotations
 # Re-exported for the query tools that already import it from here. The
 # definition lives with the index definitions in infra so that memory/ can
 # use it without importing back up into the tool layer.
-from infra.db_fts import fts5_escape
+from core.reply_context import with_comment_lines
+from infra.db_fts import comment_words_like_sql, fts5_escape
+from infra.project_fence import HistoryFence
+from infra.message_update_schema import not_replaced_sql
 from infra.thread_confinement import Reader, hidden_clause
 
 __all__ = ["fts5_escape"]
@@ -48,6 +51,21 @@ def _sender_expression() -> str:
     )
 
 
+def _history_filters(db, reader, fence, thread_id, sender):
+    """The same visibility and selection rules for matching and content reads."""
+    visible, identity = hidden_clause(reader, "t")
+    open_to_caller, fence_params = (fence or HistoryFence.for_reader(reader, db=db)).visible_clause("t", "m.seq")
+    filters = f" AND m.delivery_state = 'delivered' AND {visible} AND {open_to_caller} AND {not_replaced_sql('m.id')}"
+    params = [*identity, *fence_params]
+    if thread_id:
+        filters += " AND m.thread_id = ?"
+        params.append(thread_id)
+    if sender:
+        filters += f" AND ({_sender_expression()}) = ?"
+        params.append(sender)
+    return filters, params
+
+
 def search_messages_fts(
     db,
     query: str,
@@ -55,62 +73,172 @@ def search_messages_fts(
     sender: str | None = None,
     limit: int = 20,
     reader: Reader = Reader.agent(),
+    fence: HistoryFence | None = None,
+    *, identities_only: bool = False,
 ) -> list:
-    """Search delivered messages by text and durable sender class."""
+    """Search delivered messages by text and durable sender class.
+
+    A message of a thread whose current project the reader is fenced from, or at or
+    below that thread's cut, is dropped in SQL so it never counts toward ``limit``.
+    Pass the call's ``fence`` to read several sources under one computed fence.
+
+    A person's input is also found by the words of its chat comments (``comment_fts``).
+    Message hits come first, in their own bm25 order; a message found both ways ranks by,
+    and shows, its message score; inputs found only by a comment follow, by their comment
+    score. The two indexes' scores don't compare, so a row shows the one that ordered it.
+    """
     sender_expression = _sender_expression()
     fts_query = fts5_escape(query)
-    visible, identity = hidden_clause(reader, "t")
-    filters = f" AND m.delivery_state = 'delivered' AND {visible}"
-    params: list = [fts_query, *identity]
-
-    if thread_id:
-        filters += " AND m.thread_id = ?"
-        params.append(thread_id)
-    if sender:
-        filters += f" AND ({sender_expression}) = ?"
-        params.append(sender)
-    params.append(limit)
+    filters, filter_params = _history_filters(db, reader, fence, thread_id, sender)
+    params = [fts_query, fts_query, *filter_params, limit]
+    fields = ("m.rowid, m.id, m.content, m.role" if identities_only else
+              "m.id, m.thread_id, m.role, m.content, m.metadata, m.created_at, t.title, "
+              f"{sender_expression} AS sender")
 
     try:
         sql = (
-            "SELECT m.id, m.thread_id, m.role, m.content, m.created_at, t.title, "
-            f"{sender_expression} AS sender, bm25(messages_fts) as bm25_score "
-            "FROM messages m "
-            "JOIN messages_fts f ON f.rowid = m.rowid "
+            f"SELECT {fields}, coalesce(h.message_score, h.score) as bm25_score "
+            "FROM (SELECT r, min(src) AS src, min(score) AS score, "
+            "min(CASE WHEN src = 0 THEN score END) AS message_score FROM ("
+            "SELECT rowid AS r, 0 AS src, bm25(messages_fts) AS score FROM messages_fts "
+            "WHERE messages_fts MATCH ? "
+            "UNION ALL SELECT cm.rowid, 1, bm25(comment_fts) FROM comment_fts "
+            "JOIN chat_comments cc ON cc.rowid = comment_fts.rowid "
+            "JOIN messages cm ON cm.id = cc.user_message_id WHERE comment_fts MATCH ?"
+            ") GROUP BY r) h "
+            "JOIN messages m ON m.rowid = h.r "
             "JOIN threads t ON t.id = m.thread_id "
-            f"WHERE messages_fts MATCH ?{filters} "
-            "ORDER BY bm25(messages_fts) LIMIT ?"
+            f"WHERE 1{filters} "
+            "ORDER BY h.src, coalesce(h.message_score, h.score) LIMIT ?"
         )
         return db.execute(sql, params).fetchall()
     except Exception:
-        like_params: list = [f"%{query}%", *identity]
-        like_filters = f" AND m.delivery_state = 'delivered' AND {visible}"
-        if thread_id:
-            like_filters += " AND m.thread_id = ?"
-            like_params.append(thread_id)
-        if sender:
-            like_filters += f" AND ({sender_expression}) = ?"
-            like_params.append(sender)
-        like_params.append(limit)
+        like_params = [f"%{query}%", f"%{query}%", *filter_params, limit]
         sql = (
-            "SELECT m.id, m.thread_id, m.role, m.content, m.created_at, t.title, "
-            f"{sender_expression} AS sender, NULL as bm25_score "
+            f"SELECT {fields}, NULL as bm25_score "
             "FROM messages m "
             "JOIN threads t ON t.id = m.thread_id "
-            f"WHERE m.content LIKE ?{like_filters} "
+            f"WHERE (m.content LIKE ? OR (m.role = 'user' AND {comment_words_like_sql('m')})){filters} "
             "ORDER BY m.created_at DESC LIMIT ?"
         )
         return db.execute(sql, like_params).fetchall()
+
+
+def history_match_digest(message_id: str, content: str | None, role: str | None) -> str:
+    """Identify the message and its search basis in a bounded worker frame."""
+    from hashlib import blake2b
+
+    digest = blake2b(digest_size=16)
+    for value in (message_id, content, role):
+        if value is None:
+            digest.update(b"\xff")
+        else:
+            encoded = value.encode("utf-8")
+            digest.update(b"\x00" + len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+    return digest.hexdigest()
+
+
+def hydrate_history_matches(db, matches, reader, thread_id=None, sender=None, fence=None):
+    """Return still-visible matching identities in their original ranked order."""
+    if not matches:
+        return []
+    filters, params = _history_filters(db, reader, fence, thread_id, sender)
+    import json
+
+    rowids = [match[0] for match in matches]
+    rows = db.execute(
+        "SELECT m.rowid AS search_rowid, m.id, m.thread_id, m.role, m.content, "
+        "m.metadata, m.created_at, t.title, "
+        f"{_sender_expression()} AS sender FROM messages m "
+        "JOIN threads t ON t.id = m.thread_id "
+        f"WHERE m.rowid IN (SELECT value FROM json_each(?)){filters}",
+        [json.dumps(rowids), *params],
+    ).fetchall()
+    by_rowid = {row["search_rowid"]: row for row in rows}
+    result = []
+    for rowid, digest, score in matches:
+        row = by_rowid.get(rowid)
+        if row is not None and history_match_digest(row["id"], row["content"], row["role"]) == digest:
+            result.append({**dict(row), "bm25_score": score})
+    return result
 
 
 def get_thread_message_count(db, thread_id: str) -> int:
     """Return the number of delivered messages in a thread."""
     row = db.execute(
         "SELECT COUNT(*) as cnt FROM messages WHERE thread_id = ? "
-        "AND delivery_state = 'delivered'",
+        f"AND delivery_state = 'delivered' AND {not_replaced_sql()}",
         (thread_id,),
     ).fetchone()
     return row["cnt"] if row else 0
+
+
+def thread_history_rows(
+    db,
+    thread_id: str,
+    *,
+    reader: Reader,
+    role: str | None = None,
+    limit: int = 50,
+    oldest_first: bool = False,
+    from_seq: int | None = None,
+    to_seq: int | None = None,
+    tool_output: str = "preview",
+) -> tuple[dict | None, object]:
+    """One thread's readable message rows for this caller: ``(thread_row, rows)``.
+
+    The project wall is applied here, in SQL, so a fenced row is never fetched and
+    never counts toward ``limit``. The second half is the rows, or a
+    ``RestrictedRead`` for a confined thread, or the row R5 refusal text for a thread
+    wholly behind a wall the caller is outside: three answers, and the caller renders
+    whichever one arrived. A thread that left a Local only project serves only the
+    messages above its cut.
+    """
+    from infra.project_fence import thread_refusal
+    from infra.thread_confinement import transcript_restriction
+
+    thread_row = db.execute(
+        "SELECT id, title, confinement, local_only_cut_seq FROM threads WHERE id = ?",
+        (thread_id,),
+    ).fetchone()
+    if not thread_row:
+        return None, None
+    restriction = transcript_restriction(reader, thread_row)
+    if restriction is not None:
+        return thread_row, restriction
+    fence = HistoryFence.for_reader(reader, db=db)
+    subject = fence.wholly_fenced(db, thread_id)
+    if subject is not None:
+        return thread_row, thread_refusal(subject, thread_id, caller=reader.thread_id)
+    where = ["thread_id = ?", "delivery_state = 'delivered'", "seq IS NOT NULL"]
+    params: list[object] = [thread_id]
+    hidden = fence.hidden_below(thread_row["local_only_cut_seq"])
+    if hidden is not None:
+        where.append("seq > ?")
+        params.append(hidden)
+    if role:
+        where.append("role = ?")
+        params.append(role)
+    if from_seq is not None:
+        where.append("seq >= ?")
+        params.append(from_seq)
+    if to_seq is not None:
+        where.append("seq <= ?")
+        params.append(to_seq)
+    if tool_output == "omit":
+        where.append("role <> 'tool'")
+    if from_seq is None or from_seq != to_seq:
+        where.append(not_replaced_sql())
+    order = "ASC" if oldest_first else "DESC"
+    rows = db.execute(
+        f"SELECT id, seq, role, content, metadata, created_at FROM messages "
+        f"WHERE {' AND '.join(where)} ORDER BY seq {order} LIMIT ?",
+        (*params, limit),
+    ).fetchall()
+    from tools.post_update_history import history_updates
+
+    return thread_row, history_updates(db, rows)
 
 
 def format_history_results(
@@ -129,7 +257,7 @@ def format_history_results(
     results = []
 
     for r in rows:
-        content_preview = (r["content"] or "")[:500]
+        content_preview = with_comment_lines(r["content"] or "", r["metadata"])[:500]
         thread_title = r["title"] or "Untitled"
         bm25 = r["bm25_score"]
         score_str = f" [score: {bm25:.4f}]" if bm25 is not None else ""

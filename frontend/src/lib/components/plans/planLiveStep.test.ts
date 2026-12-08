@@ -30,7 +30,7 @@ describe('advanceLiveLine', () => {
 function step(id: string, parentId: string | null, threadId: string | null): OperatorNode {
 	const base = operatorNode({ id, parent_id: parentId });
 	if (!threadId) return base;
-	return { ...base, child: { available: true, plan_id: `${id}-plan`, thread_id: threadId, progress: { done: 0, total: 1, open: 1, liveness: 'advancing' } } };
+	return { ...base, child: { available: true, plan_id: `${id}-plan`, thread_id: threadId, progress: { done: 0, total: 1, open: 1, open_above: 1, liveness: 'advancing' } } };
 }
 
 /** How the server shows a step: its label, and its own condition. */
@@ -48,6 +48,18 @@ describe('rolledLive', () => {
 		expect(rolled.get('root')).toEqual(['w-mid', 'w-leaf', 'w-side']);
 		expect(rolled.get('mid')).toEqual(['w-mid', 'w-leaf']);
 		expect(rolled.get('leaf')).toEqual(['w-leaf']);
+	});
+
+	it('carries no worker for a step the server reads Waiting, on the step or any branch over it', () => {
+		// The worker runs other work while this step waits for it to come back.
+		const { threads: rolled } = rolledLive([
+			step('root', null, null),
+			shown(step('parked', 'root', 'w-busy'), 'waiting', 'waiting'),
+			shown(step('worked', 'root', 'w-on-it'), 'working', 'waiting'),
+		]);
+
+		expect(rolled.get('parked')).toEqual([]);
+		expect(rolled.get('root')).toEqual(['w-on-it']);
 	});
 
 	it('ends on a parent cycle instead of walking it forever', () => {

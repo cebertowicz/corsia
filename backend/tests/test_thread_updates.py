@@ -7,7 +7,7 @@ import sqlite3
 
 import pytest
 
-from infra import thread_updates
+from infra import thread_update_summary, thread_updates
 from infra.database import initialize_schema
 from plans import service
 from tests.plan_writer_authorizer import raw_plan_seed
@@ -236,6 +236,15 @@ def test_sidebar_summary_uses_readable_marked_message_text_only(db):
     assert thread_updates.latest_by_thread(db, ["worker"])["worker"]["summary"] is None
 
 
+def test_sidebar_summary_hides_comment_answer_tags(db):
+    message_id = _message(db, "owner", 1)
+    db.execute("UPDATE messages SET content='[c5.1] Moved to 4 AM.' WHERE id=?", (message_id,))
+    thread_updates.record_marked(
+        db, thread_id="owner", message_id=message_id, node_id=None, created_at=_AT,
+    )
+    assert thread_updates.latest_by_thread(db, ["owner"])["owner"]["summary"] == "Moved to 4 AM."
+
+
 def test_latest_display_preview_and_attention_are_independent_for_passive_outcomes(db):
     message_id = _message(db, "owner", 1)
     db.execute("UPDATE messages SET content='Needs a decision' WHERE id=?", (message_id,))
@@ -261,7 +270,7 @@ def test_latest_display_preview_and_attention_are_independent_for_passive_outcom
     ],
 )
 def test_sidebar_summary_strips_inline_markdown_without_changing_words(content, expected):
-    assert thread_updates._first_readable_line(content) == expected
+    assert thread_update_summary._first_readable_line(content) == expected
 
 
 def test_latest_is_one_row_per_named_thread_and_reads_are_bounded(db):
@@ -357,9 +366,13 @@ def test_deleting_a_thread_family_removes_every_members_updates_first(db):
            BEGIN SELECT RAISE(ABORT, 'thread_updates left behind'); END"""
     )
 
+    from infra.database import write_transaction
+
     family = thread_family_ids(db, "owner")
     assert set(family) == {"owner", "worker"}
-    delete_thread_family(db, family)
+    db.commit()
+    with write_transaction(db, scope="test_delete_family_updates") as conn:
+        delete_thread_family(conn, family)
 
     assert {row["thread_id"] for row in _rows(db)} == {"other"}
     assert [row["id"] for row in db.execute("SELECT id FROM threads")] == ["other"]
@@ -525,3 +538,23 @@ def test_an_account_move_row_changes_no_update_count_card_or_dot(db):
     display, attention = thread_updates.latest_by_thread_with_attention(db, ["owner"])
     assert display == {} and attention == {}
     assert thread_updates.seen_by_thread(db, "user", {}, ["owner"]) == {}
+
+
+@pytest.mark.parametrize(("outcome", "expected"), [
+    ("done", "done"),
+    ("done_follow_up", "done"),
+    ("closed", "closed"),
+    ("failed", "closed"),
+    (None, "closed"),
+])
+def test_a_person_step_whose_node_is_gone_reads_its_saved_outcome(db, outcome, expected):
+    node_id = _node(db)
+    _plan_update(db, "step", node_id, kind="person_step")
+    if outcome is not None:
+        _plan_update(db, "outcome", node_id, kind=outcome)
+    with raw_plan_seed(db):
+        db.execute("DELETE FROM plan_nodes WHERE id=?", (node_id,))
+
+    cards, _ = thread_updates.read_newest_cards(db, "owner", min_seq=0)
+    step = next(card for card in cards if card["kind"] == "person_step")
+    assert (step["step_state"], step["node_exists"]) == (expected, False)

@@ -1,5 +1,5 @@
 import { sourceIsReady, type ModelSource } from '$lib/conductorSources';
-import { accountToSignIn, cancelCliInstall, cancelSignin, checkSignin, getCliInstall, linkCli, startCliInstall, startSignin, type Signin } from '$lib/conductorSourcesApi';
+import { accountToSignIn, cancelCliInstall, cancelSignin, checkSignin, getCliInstall, startCliInstall, startSignin, type Signin } from '$lib/conductorSourcesApi';
 import { fetchCorsiaAgent } from '$lib/utils/conductor';
 import { formatMoment } from '$lib/time';
 
@@ -22,8 +22,8 @@ export type RowView = {
 };
 export interface ConnectDeps { token: () => string | null; sources: () => ModelSource[]; refreshSources: (strict?: boolean) => Promise<void> }
 export const VENDOR_COPY: Record<string, { cli: string; uses: string; maker: string; account: string }> = {
-	'claude-code': { cli: 'Claude Code', uses: 'Uses your Claude subscription.', maker: 'Anthropic', account: 'Claude' },
-	codex: { cli: 'Codex', uses: 'Uses your ChatGPT subscription.', maker: 'OpenAI', account: 'ChatGPT' },
+	'claude-code': { cli: 'Claude Code', uses: 'Uses your Claude account.', maker: 'Anthropic', account: 'Claude' },
+	codex: { cli: 'Codex', uses: 'Uses your ChatGPT account.', maker: 'OpenAI', account: 'ChatGPT' },
 };
 export const POLL_MS = 3000;
 
@@ -95,13 +95,13 @@ export function createSetupConnect(deps: ConnectDeps) {
 		const stopped = () => flow[source.source]?.phase !== 'signing-in';
 		let result: Signin | null = null;
 		try {
-			const lookup = await fetchCorsiaAgent(current);
+			const lookup = await fetchCorsiaAgent();
 			if (stopped()) return;
 			if (lookup.kind !== 'target') { signinFailed(source.source, null, 'agent_unavailable'); return; }
-			const accountId = await accountToSignIn(current, source.source, source.name);
+			const accountId = await accountToSignIn(source.source, source.name);
 			if (stopped()) return;
-			result = await startSignin(current, accountId, lookup.target.thread_id);
-			if (stopped()) { await cancelSignin(current, accountId).catch(() => undefined); return; }
+			result = await startSignin(accountId, lookup.target.thread_id);
+			if (stopped()) { await cancelSignin(accountId).catch(() => undefined); return; }
 			if (['failed', 'unavailable', 'refused'].includes(result.status)) { signinFailed(source.source, result); return; }
 			setConnect(source.source, { phase: 'signing-in', accountId });
 			await tickConnect();
@@ -114,7 +114,7 @@ export function createSetupConnect(deps: ConnectDeps) {
 	}
 	async function openSignInAgain(source: ModelSource) {
 		const current = deps.token(), accountId = flow[source.source]?.accountId;
-		if (current && accountId) await cancelSignin(current, accountId).catch(() => undefined);
+		if (current && accountId) await cancelSignin(accountId).catch(() => undefined);
 		await beginSignIn(source);
 	}
 	async function afterInstalled(vendor: string, shadowedBinary: string | null = null) {
@@ -133,8 +133,7 @@ export function createSetupConnect(deps: ConnectDeps) {
 		starting.add(source.source);
 		setConnect(source.source, { phase: 'installing' });
 		try {
-			const refusal = await startCliInstall(current, source.source);
-			if (refusal === 'invisible_binary') await linkCli(current, source.source);
+			const refusal = await startCliInstall(source.source);
 			if (refusal) { await afterInstalled(source.source); return; }
 		} catch { setConnect(source.source, { phase: 'failed', failed: 'install' }); return; }
 		finally { starting.delete(source.source); }
@@ -171,7 +170,7 @@ export function createSetupConnect(deps: ConnectDeps) {
 		const current = deps.token();
 		if (!current) return;
 		try {
-			const install = await cancelCliInstall(current, source.source);
+			const install = await cancelCliInstall(source.source);
 			if (install.state === 'done') await afterInstalled(source.source, install.path_shadowed_by);
 			else if (install.state === 'failed') setConnect(source.source, { phase: 'failed', failed: 'install', reason: install.reason, cause: install.cause ?? undefined, ref: install.ref });
 			else if (install.state !== 'running') setConnect(source.source, undefined);
@@ -186,7 +185,7 @@ export function createSetupConnect(deps: ConnectDeps) {
 			if (source) await cancelInstall(source);
 		} else if (entry?.phase === 'signing-in') {
 			setConnect(vendor, undefined);
-			if (entry.accountId && current) await cancelSignin(current, entry.accountId).catch(() => undefined);
+			if (entry.accountId && current) await cancelSignin(entry.accountId).catch(() => undefined);
 		}
 	}
 	let ticking = false;
@@ -198,7 +197,7 @@ export function createSetupConnect(deps: ConnectDeps) {
 			if (Object.values(flow).some((entry) => entry?.phase === 'awaiting-source')) await deps.refreshSources(true);
 			for (const [vendor, entry] of Object.entries(flow)) {
 				if (entry?.phase === 'installing' && !starting.has(vendor)) {
-					const install = await getCliInstall(current, vendor).catch(() => null);
+					const install = await getCliInstall(vendor).catch(() => null);
 					if (install?.state === 'done' || install?.state === 'idle') await afterInstalled(vendor, install.path_shadowed_by);
 					else if (install?.state === 'cancelled') setConnect(vendor, undefined);
 					else if (install?.state === 'failed') setConnect(vendor, { phase: 'failed', failed: 'install', reason: install.reason, cause: install.cause ?? undefined, ref: install.ref });
@@ -206,7 +205,7 @@ export function createSetupConnect(deps: ConnectDeps) {
 					const source = deps.sources().find((candidate) => candidate.source === vendor);
 					if (source && sourceIsReady(source)) setConnect(vendor, undefined);
 				} else if (entry?.phase === 'signing-in' && entry.accountId) {
-					const signin = await checkSignin(current, entry.accountId).catch(() => undefined);
+					const signin = await checkSignin(entry.accountId).catch(() => undefined);
 					if (signin?.status === 'completed' && signin.outcome == null) setConnect(vendor, { ...entry, checkingModels: true });
 					else if (signin === null || signin?.status === 'completed' || (signin?.status === 'failed' && signin.cause === 'same_account' && signin.outcome === 'ready')) { await deps.refreshSources(); setConnect(vendor, undefined); }
 					else if (signin && signin.status !== 'waiting') signinFailed(vendor, signin);
@@ -234,11 +233,13 @@ export function createSetupConnect(deps: ConnectDeps) {
 		if (source.limited) return { meta: source.resets_at ? `Signed in, but your ${copy.account} subscription has reached its usage limit until ${formatMoment(new Date(source.resets_at))}.` : `Signed in, but your ${copy.account} subscription has reached its usage limit.`, error: true };
 		if (sourceIsReady(source)) {
 			const account = readyAccount(source);
-			return { meta: account ? `Ready · ${account}` : 'Ready', ready: true };
+			return { meta: account ? `Signed in as ${account}` : 'Signed in', ready: true };
 		}
 		if (hasNoUsableModel(source)) {
 			return { meta: `This ${copy.account} account has no models for ${copy.cli}. Sign in with another account, or turn ${copy.cli} off.`, error: true, action: signInAction, canTurnOff: true };
 		}
+		// Not checked yet: a signed-in account's first check is still running, so offer nothing until it lands.
+		if (source.state === 'unverified' && !source.checked_at) return { meta: source.reason ?? '', busy: true };
 		if (source.accounts?.some((account) => account.state === 'unchecked')) {
 			return { meta: `Couldn’t check your ${copy.account} models. Sign in again.`, error: true, action: signInAction, canTurnOff: true };
 		}
@@ -246,7 +247,7 @@ export function createSetupConnect(deps: ConnectDeps) {
 			const command = source.cli_package_manager === 'homebrew' ? `brew reinstall ${source.source === 'claude-code' ? 'claude-code' : 'codex'}` : `npm install -g ${source.source === 'claude-code' ? '@anthropic-ai/claude-code' : '@openai/codex'}`;
 			return { meta: `CORSIA can’t use this copy of ${copy.cli}. Reinstall it in Terminal with ${command}, then come back here.`, error: true, action: { label: 'Check again', run: () => void deps.refreshSources(true) } };
 		}
-		if (source.state === 'unverified') return { meta: source.reason ?? '', busy: !source.checked_at, action: source.checked_at ? { label: 'Check again', run: () => void deps.refreshSources(true) } : undefined };
+		if (source.state === 'unverified') return { meta: source.reason ?? '', action: { label: 'Check again', run: () => void deps.refreshSources(true) } };
 		return { meta: copy.uses, action: signInAction };
 	}
 	return { get active() { return active; }, get attempts() { return attempts; }, tick: tickConnect, row: connectRow, install, pick, sourcesChanged, awaitingSource: (vendor: string) => flow[vendor]?.phase === 'awaiting-source', signIn, stop };

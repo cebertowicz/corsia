@@ -1,9 +1,6 @@
-"""GitHub connector manifest (declared data).
+"""GitHub manifest and source-owned fact extraction.
 
-Reuses the single GitHub artifact-id format source — ``events.identity`` —
-so there is no parallel derivation of a PR's identity (replace-don't-preserve):
-the legacy router and the new envelope path resolve a PR to the *same*
-``repo#N`` external id.
+The router and envelope share ``events.identity`` for each ``repo#N`` artifact id.
 """
 
 from __future__ import annotations
@@ -29,9 +26,12 @@ from events.identity import (
 )
 from events.connectors.github_artifacts import pr_artifact_in_result
 from events.connectors.github_label_events import IDENTITY, change_event
+from events.connectors.github_labels import LABELS
 from events.connectors.github_ownership import declaration_facts
+from events.connectors.github_pr_facts import HEAD_FACTS, PAYLOAD_FACTS, pull_facts
 from events.connectors.github_observe_rules import GITHUB_OBSERVE_RULES
 from events.connectors.github_content_facts import content_facts, content_kind, repository_name
+from events.connectors.github_reply_facts import REPLY_FILTERABLE, REPLY_TYPES, reply_facts
 from events.connectors.github_receiver import GITHUB_RECEIVER
 from events.connectors.github_screen.workflow import triage_capture, triage_validate, triage_version, triage_workflow
 from events.identity_formula import MalformedEventError, RelationshipDecl
@@ -52,6 +52,7 @@ GITHUB_ROUTED_EVENTS = {
     "pr.opened": "webhook.github.pr_opened",
     "pr.synchronize": "webhook.github.pr_synchronize",
     "pr.ready_for_review": "webhook.github.pr_ready_for_review",
+    "pr.reopened": "webhook.github.pr_reopened",
     "pr.labeled": "webhook.github.pr_labeled",
     "pr.unlabeled": "webhook.github.pr_unlabeled",
     "pr.merged": "webhook.github.pr_merged",
@@ -100,9 +101,9 @@ def pr_end_state(payload: Mapping[str, Any]) -> PrEnd | None:
     says so.
 
     Replaces the copies this rule kept in ``events.github_mapper`` and
-    ``events.router`` (#2381 review, EAS2). The one-time REST reconciliation in
-    ``registry/pr_history_reconciliation.py`` reads GitHub's REST shape
-    (``state``/``merged_at``), not this webhook shape, and stays separate.
+    ``events.router`` (#2381 review, EAS2). A REST read of the pull request has
+    GitHub's other shape (``state``/``merged_at``); its rule is
+    ``registry.pr_lifecycle.pr_end_from_read``.
     """
     if payload.get("action") != "closed":
         return None
@@ -135,11 +136,7 @@ def _classify(raw: dict[str, Any]) -> str:
                 f"{_json_object(raw, 'repository').get('full_name')}#{pr.get('number')})"
             )
         return _PR_END_TYPES[end]
-    if action == "synchronize":
-        return "pr.synchronize"
-    if action == "ready_for_review":
-        return "pr.ready_for_review"
-    if action in ("labeled", "unlabeled"):
+    if action in ("synchronize", "ready_for_review", "reopened", "labeled", "unlabeled"):
         return f"pr.{action}"
     return "pr.opened"
 
@@ -150,18 +147,20 @@ def _extract_facts(raw: dict[str, Any], resolved: Mapping[str, Any] | None = Non
     facts: dict[str, Any] = {"repo": repository_name(raw)}
     pr = raw.get("pull_request") or {}
     content = content_facts(raw) if any(raw.get(k) for k in ("pull_request", "issue", "comment", "review")) else {}
-    if pr:
-        user = _json_object(pr, "user")
+    is_reply = content_kind(raw) in REPLY_TYPES
+    if pr and not is_reply:
         facts.update({
             "pr_number": pr.get("number"), "action": raw.get("action"),
             "merged": pr.get("merged"),
             "branch": (pr.get("base") or {}).get("ref"),
-            "sha": (pr.get("head") or {}).get("sha"), "author": user.get("login"),
+            "sha": (pr.get("head") or {}).get("sha"), **pull_facts(pr),
         })
     kind = "pull_request" if pr else "issues" if raw.get("issue") else None
     change = change_event(kind, raw) if kind else None
     facts.update(change.facts if change else {})
     facts.update(content)
+    if is_reply:
+        facts.update(reply_facts(raw))
     if (pr and not raw.get("comment") and not raw.get("review")
             and content.get("author_origin") == "inside" and pr.get("title") is not None):
         facts["title"] = pr["title"]
@@ -245,26 +244,28 @@ def _project_repositories(project_id: str) -> frozenset[str] | None:
         return None
 
 
-def _repository_projects(repository: str) -> frozenset[str] | None:
-    """The projects whose registered source repositories track ``repository``."""
-    from events.connectors.github_notifications_feed import (
-        FeedError,
-        projects_tracking_github_repository,
-    )
+def _unrouted_scope(facts: Mapping[str, Any]) -> frozenset[str] | None:
+    """Rule scopes of projects whose source repositories track the event's repository."""
+    from events.connectors.github_notifications_feed import FeedError, projects_tracking_github_repository
+    from infra.delegation_scope import scope_label
 
+    repository = facts.get(MANIFEST.repository_fact or "")
+    if not repository:
+        return frozenset()
     try:
-        return projects_tracking_github_repository(repository)
+        return frozenset(scope_label(pid) for pid in projects_tracking_github_repository(str(repository)))
     except FeedError:
         return None
 
 
-_PR_FILTERABLE = ("repo", "branch", "sha", "pr_number", "author", "author_origin", "item_version")
-# A label change adds the one name changed, the item's names after it, who did it and when.
-_PR_LABEL_FILTERABLE = (*_PR_FILTERABLE, "label", "labels", "actor", "at")
+_PR_FILTERABLE = ("repo", "branch", "sha", "pr_number", "author", "author_origin", "item_version", *PAYLOAD_FACTS)
+# A reopen adds who did it and when; a label change adds the name changed too.
+_PR_REOPEN_FILTERABLE = (*_PR_FILTERABLE, "actor", "at")
+_PR_LABEL_FILTERABLE = (*_PR_REOPEN_FILTERABLE, "label")
 _ISSUE_FILTERABLE = ("repo", "issue_number", "label", "labels", "actor", "at",
                      "minutes_since_opened", "state_reason", "author", "author_origin", "item_version")
 _CONTENT_FILTERABLE = ("repo", "author", "author_origin", "item_version")
-_HEAD_CHECKS_FILTERABLE = ("repo", "head_sha", "head_branch", "pr_number", "conclusion")
+_HEAD_CHECKS_FILTERABLE = ("repo", "head_sha", "head_branch", "pr_number", "conclusion", *HEAD_FACTS)
 _CHECK_FILTERABLE = ("repo", "branch", "head_sha", "check_suite_id", "conclusion")
 
 MANIFEST = register(ConnectorManifest(
@@ -285,19 +286,18 @@ MANIFEST = register(ConnectorManifest(
             _PR_FILTERABLE, artifact_type=PR_TYPE,
             artifact_integration=GITHUB_INTEGRATION, event_class="informational",
             routed_event=GITHUB_ROUTED_EVENTS["pr.ready_for_review"]),
-        "pr.labeled": EventTypeDecl(
-            "pr.labeled", IDENTITY["pr.labeled"],
-            _PR_LABEL_FILTERABLE, artifact_type=PR_TYPE,
-            artifact_integration=GITHUB_INTEGRATION, event_class="informational",
-            routed_event=GITHUB_ROUTED_EVENTS["pr.labeled"]),
-        "pr.unlabeled": EventTypeDecl(
-            "pr.unlabeled", IDENTITY["pr.unlabeled"], _PR_LABEL_FILTERABLE,
-            artifact_type=PR_TYPE, artifact_integration=GITHUB_INTEGRATION, event_class="informational",
-            routed_event=GITHUB_ROUTED_EVENTS["pr.unlabeled"]),
+        # A reopen is the declared way back from an end (R27), so it wakes the owner.
+        **{name: EventTypeDecl(name, IDENTITY[name], filterable, artifact_type=PR_TYPE,
+                               artifact_integration=GITHUB_INTEGRATION, event_class=event_class,
+                               routed_event=GITHUB_ROUTED_EVENTS[name])
+           for name, filterable, event_class in (
+               ("pr.labeled", _PR_LABEL_FILTERABLE, "informational"),
+               ("pr.unlabeled", _PR_LABEL_FILTERABLE, "informational"),
+               ("pr.reopened", _PR_REOPEN_FILTERABLE, "actionable"))},
         **{suffix: EventTypeDecl(suffix, facts, _ISSUE_FILTERABLE,
                                  routed_event=GITHUB_ROUTED_EVENTS.get(suffix))
            for suffix, facts in IDENTITY.items() if suffix.startswith("issue.")},
-        **{name: EventTypeDecl(name, ("repo", "item_version"), _CONTENT_FILTERABLE,
+        **{name: EventTypeDecl(name, ("repo", "item_version"), (*REPLY_FILTERABLE, *PAYLOAD_FACTS) if name in REPLY_TYPES else _CONTENT_FILTERABLE,
                                 routed_event=GITHUB_ROUTED_EVENTS.get(name))
            for name in ("issue.edited", "issue_comment.created", "issue_comment.edited",
                         "pr_comment.created", "pr_comment.edited", "review.submitted", "review.edited")},
@@ -324,6 +324,7 @@ MANIFEST = register(ConnectorManifest(
     extract_facts=_extract_facts,
     build_artifact_ref=_artifact_ref,
     artifact_extractors={PR_TYPE: pr_artifact_in_result},
+    **LABELS,
     app_identities=frozenset({"https://api.githubcopilot.com", "ghcr.io/github/github-mcp-server"}),
     shipped_observe_rules=GITHUB_OBSERVE_RULES,
     shipped_workflows={"github-pr-screen": ShippedWorkflowDecl(
@@ -344,7 +345,7 @@ MANIFEST = register(ConnectorManifest(
     resolve_relationships=_relationships,
     repository_fact="repo",
     project_repositories=_project_repositories,
-    repository_projects=_repository_projects,
+    unrouted_scope=_unrouted_scope,
     receiver=GITHUB_RECEIVER,
 ))
 

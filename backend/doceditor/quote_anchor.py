@@ -71,7 +71,7 @@ def _u16(s: str) -> int:
     return len(s.encode("utf-16-le")) // 2
 
 
-def _span16(text: str, start_cp: int, quote: str) -> tuple[int, int]:
+def span16(text: str, start_cp: int, quote: str) -> tuple[int, int]:
     """A code-point match start → ``(from_off, to_off)`` in UTF-16 code units."""
     frm = _u16(text[:start_cp])
     return frm, frm + _u16(quote)
@@ -85,6 +85,17 @@ def _overlapping_occurrences(text: str, sub: str) -> list[int]:
         offs.append(start)
         start = text.find(sub, start + 1)
     return offs
+
+
+def _with_u16(text: str, positions: list[int]) -> list[tuple[int, int]]:
+    """Pair ascending code-point positions with their UTF-16 offsets in one pass."""
+    paired: list[tuple[int, int]] = []
+    last = last16 = 0
+    for pos in positions:
+        last16 += _u16(text[last:pos])
+        last = pos
+        paired.append((pos, last16))
+    return paired
 
 
 def _cp_at_u16(text: str, offset16: object) -> int | None:
@@ -105,6 +116,14 @@ def _cp_at_u16(text: str, offset16: object) -> int | None:
         return None
 
 
+# Code points kept on each side of a comment's quote; a side is shorter only at the document's start or end.
+CONTEXT = 32
+
+
+def _sides(text: str, start: int, end: int) -> tuple[str, str]:
+    return text[max(0, start - CONTEXT):start], text[end:end + CONTEXT]
+
+
 def anchor_context(
     text: str, from16: int, to16: int, quote: str | None = None
 ) -> tuple[str, str] | None:
@@ -115,7 +134,64 @@ def anchor_context(
         return None
     if quote is not None and text[start:end] != quote:
         return None
-    return text[max(0, start - 32):start], text[end:end + 32]
+    return _sides(text, start, end)
+
+
+def kept_place(text: str, quote: str, *, prefix: str, suffix: str) -> tuple[int, int] | None:
+    """Where a comment sent again from a kept draft goes: ``(from_off, to_off)`` in UTF-16, or None.
+
+    It goes only on the one occurrence of ``quote`` whose sides, taken as ``anchor_context`` takes them, both
+    equal the kept ``prefix`` and ``suffix``. One matching side is never enough, so a deleted passage never
+    moves onto a copy of its words elsewhere; and two or more such occurrences are None too, since nothing in
+    the text tells them apart. The caller refuses rather than guess.
+    """
+    if not quote:
+        return None
+    hits = [start for start in _overlapping_occurrences(text, quote)
+            if _sides(text, start, start + len(quote)) == (prefix, suffix)]
+    if len(hits) != 1:
+        return None
+    return span16(text, hits[0], quote)
+
+
+def reanchor_edited(
+    text: str, quote: str, *, from16: int | None, to16: int | None,
+    prefix: str | None, suffix: str | None,
+) -> tuple[int, int] | None:
+    """Recover an edited legacy range when its context and more than half its quote ends survive.
+
+    Only the result is known on a legacy document; keeping a flagged comment is
+    a safer error than detaching it, so compare non-overlapping ends in code points.
+    """
+    if not quote or not prefix or not suffix or from16 is None or to16 is None:
+        return None
+    if not isinstance(from16, int) or not isinstance(to16, int):
+        return None
+    starts = _with_u16(text, [pos + len(prefix) for pos in _overlapping_occurrences(text, prefix)])
+    ends = _with_u16(text, _overlapping_occurrences(text, suffix))
+    if not starts or not ends:
+        return None
+    start_distance = min(abs(pos16 - from16) for _, pos16 in starts)
+    end_distance = min(abs(pos16 - to16) for _, pos16 in ends)
+    starts = [(pos, pos16) for pos, pos16 in starts if abs(pos16 - from16) == start_distance]
+    ends = [(pos, pos16) for pos, pos16 in ends if abs(pos16 - to16) == end_distance]
+    if len(starts) != 1 or len(ends) != 1:
+        return None
+    start, start16 = starts[0]
+    end, end16 = ends[0]
+    if end <= start:
+        return None
+    inside = text[start:end]
+    leading = 0
+    while leading < min(len(quote), len(inside)) and quote[leading] == inside[leading]:
+        leading += 1
+    trailing = 0
+    while (trailing < min(len(quote), len(inside)) - leading
+           and quote[-trailing - 1] == inside[-trailing - 1]):
+        trailing += 1
+    if 2 * (leading + trailing) <= len(quote):
+        return None
+    return start16, end16
 
 
 def reanchor(
@@ -134,11 +210,19 @@ def reanchor(
     nothing tells its original quote apart from another occurrence, so any
     move could attach it to different text. Ties at the same score and distance
     deliberately become orphaned for the same reason.
+
+    One case tightens that, so a reload agrees with the live document: a stored span that is collapsed
+    (the comment's text is gone) comes back only where every stored side matches, as when deleted text
+    is restored. Without that, the line that moved up into a deleted line's place matches one side and
+    takes the comment.
+
+    Limit: a comment saved at its original span (the file changed on disk with no live session open) has
+    no collapsed span, so one matching side is still enough for it, as before.
     """
     if not quote:
         return None
     candidates = [
-        (start, *_span16(text, start, quote))
+        (start, *span16(text, start, quote))
         for start in _overlapping_occurrences(text, quote)
     ]
     if not candidates:
@@ -146,14 +230,20 @@ def reanchor(
 
     eligible: list[tuple[int, int, int, int]] = []
     for start, candidate_from, candidate_to in candidates:
-        score = 0
+        score = sides = 0
         if prefix:
+            sides += 1
             score += int(text[max(0, start - len(prefix)):start] == prefix)
         end = start + len(quote)
         if suffix:
+            sides += 1
             score += int(text[end:end + len(suffix)] == suffix)
         exact = candidate_from == from16 and candidate_to == to16
-        if score > 0 or exact:
+        if from16 is not None and from16 == to16:
+            counts = sides > 0 and score == sides
+        else:
+            counts = score > 0 or exact
+        if counts:
             eligible.append((score, start, candidate_from, candidate_to))
     if not eligible:
         return None
@@ -202,7 +292,7 @@ def resolve_quote(text: str, quote: str, near: str | None = None) -> tuple[int, 
 
     matches = _occurrences(text, quote)
     if len(matches) == 1:
-        return _span16(text, matches[0], quote)
+        return span16(text, matches[0], quote)
     if not matches:
         raise QuoteNotFound(
             f"quote not found in the doc: {quote!r} — re-read and re-anchor",
@@ -237,4 +327,4 @@ def resolve_quote(text: str, quote: str, near: str | None = None) -> tuple[int, 
             f"refine `near` (candidate lines: {match_lines})",
             match_lines,
         )
-    return _span16(text, closest[0], quote)
+    return span16(text, closest[0], quote)

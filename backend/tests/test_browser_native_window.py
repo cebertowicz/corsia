@@ -1,4 +1,4 @@
-"""Readiness waits for the owned Chrome window and a frame in one budget."""
+"""Readiness bounds the owned Chrome window and its first frame separately."""
 import asyncio
 
 import pytest
@@ -72,8 +72,35 @@ async def test_wait_retries_discovery_and_uses_actual_profile(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_screencast_that_ends_before_its_first_frame_names_its_own_error(monkeypatch):
+    # Waiting on the frame alone turned this into the budget's timeout, which hides the cause.
+    real_timeout = asyncio.timeout
+    monkeypatch.setattr(window.asyncio, 'timeout', lambda _seconds: real_timeout(1))
+    monkeypatch.setattr(window.shutil, 'which', lambda name: name)
+    monkeypatch.setattr(window, 'x_environment', lambda socket_dir: ({'DISPLAY': ':owned'}, '/actual'))
+
+    async def command(executable, *args, environment):
+        if args == ('-root', '-tree'):
+            return {'exit': 0, 'output': '  0xabc "Chrome /actual"\n'}
+        return {'exit': 0, 'output': 'Map State: IsViewable'}
+
+    class Cast:
+        def __init__(self, endpoint, send):
+            pass
+
+        async def run(self):
+            raise window.browser_screencast.BrowserSessionError("This page couldn't be shown")
+
+    monkeypatch.setattr(window, 'x_command', command)
+    monkeypatch.setattr(window.browser_screencast, 'PaneScreencast', Cast)
+    with pytest.raises(AssertionError, match="ended before its first frame: BrowserSessionError") as raised:
+        await window.wait_for_headed_window('endpoint', '/owned/sockets')
+    assert isinstance(raised.value.__cause__, window.browser_screencast.BrowserSessionError)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('phase', ['discovery', 'map', 'frame'])
-async def test_one_budget_covers_each_readiness_phase(monkeypatch, phase):
+async def test_each_readiness_phase_has_its_own_budget(monkeypatch, phase):
     real_timeout = asyncio.timeout
     budgets = []
 
@@ -81,7 +108,12 @@ async def test_one_budget_covers_each_readiness_phase(monkeypatch, phase):
         budgets.append(seconds)
         return real_timeout(0.01)
 
+    async def inline(function, *args):
+        # The thread hop can outlast the 10 ms budget on a loaded runner and end the wait in discovery.
+        return function(*args)
+
     monkeypatch.setattr(window.asyncio, 'timeout', short_timeout)
+    monkeypatch.setattr(window.asyncio, 'to_thread', inline)
     monkeypatch.setattr(window.shutil, 'which', lambda name: name)
     monkeypatch.setattr(window, 'x_environment', lambda socket_dir: None if phase == 'discovery'
                         else ({'DISPLAY': ':owned'}, '/actual'))
@@ -102,7 +134,14 @@ async def test_one_budget_covers_each_readiness_phase(monkeypatch, phase):
 
     monkeypatch.setattr(window, 'x_command', command)
     monkeypatch.setattr(window.browser_screencast, 'PaneScreencast', Cast)
-    message = 'no owned X display' if phase == 'discovery' else 'window or frame did not become ready'
-    with pytest.raises(AssertionError, match=message):
+    message = {'discovery': 'no owned X display', 'map': 'window never mapped',
+               'frame': 'first frame did not arrive'}[phase]
+    with pytest.raises(AssertionError, match=message) as raised:
         await window.wait_for_headed_window('endpoint', '/owned/sockets')
-    assert budgets == [10]
+    if phase == 'frame':
+        assert budgets[:2] == [window.PHASE_SECONDS] * 2
+        assert 'window mapped in ' in str(raised.value)
+        assert 'frame waited ' in str(raised.value)
+    else:
+        assert budgets == [window.PHASE_SECONDS]
+        assert 'frame' not in str(raised.value)

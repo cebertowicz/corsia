@@ -206,6 +206,41 @@ async def _reviewed_request(monkeypatch, supervisor, **overrides):
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outage", [True, False])
+async def test_approval_activation_failure_is_bounded_and_logged(isolated_db, monkeypatch, outage):
+    from loguru import logger
+    from host_access import supervisor
+    from host_access.errors import ReviewerOutage, ReviewerUnavailableError
+
+    _seed_session(isolated_db, "root")
+    monkeypatch.setattr(supervisor, "_close_user_model_browsers", lambda _user: asyncio.sleep(0))
+    reviewed = await _reviewed_request(monkeypatch, supervisor)
+    secret = "secret-looking-message-do-not-log"
+    exc = (ReviewerUnavailableError(secret, outage=ReviewerOutage("reviewer", "rate_limit"))
+           if outage else RuntimeError(secret))
+
+    async def fail(*_args, **_kwargs):
+        raise exc
+
+    monkeypatch.setattr(supervisor.reviewer_target, "resolve_bound_reviewer_target", fail)
+    lines = []
+    sink = logger.add(lines.append, format="{message}")
+    try:
+        result = await supervisor.approve_and_activate(
+            reviewed["id"], user_id=reviewed["user_id"], expected_revision=reviewed["revision"],
+            application_hash=reviewed["application_hash"],
+        )
+    finally:
+        logger.remove(sink)
+    reason = "activation_reviewer_unavailable" if outage else "activation_failed"
+    assert result["state"] == "blocked"
+    assert result["terminal_reason"] == reason
+    assert result["user_decision"] == "approved"
+    assert any(reviewed["id"] in line and reason in line and type(exc).__name__ in line for line in lines)
+    assert all(secret not in line for line in lines)
+
+
 def _seed_project_policy(
     isolated_db,
     *,
@@ -330,11 +365,12 @@ async def test_auto_approval_activates_without_claiming_a_user_decision(
 
     _configure_review_fakes(monkeypatch, supervisor)
     monkeypatch.setattr(supervisor, "_invoke_application_review", review)
-    monkeypatch.setattr(
-        supervisor,
-        "_close_user_model_browsers",
-        lambda _user_id: asyncio.sleep(0),
-    )
+    closed: list[str] = []
+
+    async def close_user_browsers(user_id: str) -> None:
+        closed.append(user_id)
+
+    monkeypatch.setattr(supervisor, "_close_user_model_browsers", close_user_browsers)
     wake_calls = []
 
     async def wake(lease):
@@ -351,6 +387,8 @@ async def test_auto_approval_activates_without_claiming_a_user_decision(
     )
 
     assert captured["auto_approve"] is True
+    # No approval prompt is shown, so other agents' browsers stay open.
+    assert closed == []
     assert lease["state"] == "active"
     assert lease["user_decision"] is None
     assert lease["application_review_result"]["approval_mode"] == "automatic"
@@ -386,11 +424,12 @@ async def test_disabling_auto_approval_during_review_falls_back_to_user_decision
 
     _configure_review_fakes(monkeypatch, supervisor)
     monkeypatch.setattr(supervisor, "_invoke_application_review", review)
-    monkeypatch.setattr(
-        supervisor,
-        "_close_user_model_browsers",
-        lambda _user_id: asyncio.sleep(0),
-    )
+    closed: list[str] = []
+
+    async def close_user_browsers(user_id: str) -> None:
+        closed.append(user_id)
+
+    monkeypatch.setattr(supervisor, "_close_user_model_browsers", close_user_browsers)
 
     lease = await supervisor.request_reviewed_lease(
         "root",
@@ -400,6 +439,8 @@ async def test_disabling_auto_approval_during_review_falls_back_to_user_decision
     )
 
     assert captured["auto_approve"] is True
+    # The person is prompted after all, so the browsers close first.
+    assert closed == ["steve"]
     assert lease["state"] == "awaiting_user"
     assert lease["application_review_result"]["approval_mode"] == "manual"
     assert lease["user_decision"] is None
@@ -445,6 +486,52 @@ async def test_policy_exceptions_always_require_a_user_decision(
     )
 
     assert captured["auto_approve"] is False
+    assert lease["state"] == "awaiting_user"
+    assert lease["application_review_result"]["approval_mode"] == "manual"
+
+
+@pytest.mark.asyncio
+async def test_saved_items_always_require_a_user_decision(
+    isolated_db,
+    tmp_path,
+    monkeypatch,
+):
+    from host_access import supervisor
+    from infra import key_store
+    from infra.settings import save_agent_defaults
+
+    monkeypatch.setattr("infra.config.STATE_ROOT", tmp_path)
+    key_store.add_entry("deploy-token", "Deploy token", "", added_by_thread_id=None, added_by_name=None)
+    key_store.set_value("deploy-token", "Fake-deploy-value-0123456789")  # gitleaks:allow - a test fixture
+    _seed_session(isolated_db, "root")
+    save_agent_defaults({"host_access_auto_approve": True})
+    captured = {}
+
+    async def review(_target, payload, *, auto_approve=False):
+        captured["auto_approve"] = auto_approve
+        captured["saved_items"] = payload.get("saved_items")
+        return _application_review()
+
+    _configure_review_fakes(monkeypatch, supervisor)
+    monkeypatch.setattr(supervisor, "_invoke_application_review", review)
+    monkeypatch.setattr(
+        supervisor,
+        "_close_user_model_browsers",
+        lambda _user_id: asyncio.sleep(0),
+    )
+
+    lease = await supervisor.request_reviewed_lease(
+        "root",
+        purpose="Deploy the site",
+        plan=["Run the deploy with the deploy token"],
+        duration_seconds=60,
+        saved_items=["deploy-token"],
+    )
+
+    assert captured == {
+        "auto_approve": False,
+        "saved_items": [{"name": "deploy-token", "label": "Deploy token"}],
+    }
     assert lease["state"] == "awaiting_user"
     assert lease["application_review_result"]["approval_mode"] == "manual"
 
@@ -1329,7 +1416,7 @@ async def test_application_allow_closes_user_model_browsers_before_prompt(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("auto_approve", [False, True])
-async def test_browser_isolation_failure_after_allow_records_review_and_stage(
+async def test_browser_isolation_failure_after_allow_blocks_only_a_prompted_lease(
     isolated_db,
     monkeypatch,
     auto_approve,
@@ -1351,6 +1438,11 @@ async def test_browser_isolation_failure_after_allow_records_review_and_stage(
         "_notify_changed",
         lambda lease: changed.append(lease["state"]),
     )
+    monkeypatch.setattr(
+        supervisor,
+        "_deliver_activation_wake",
+        lambda _lease: asyncio.sleep(0, result=True),
+    )
 
     lease = await supervisor.request_reviewed_lease(
         "root",
@@ -1359,9 +1451,13 @@ async def test_browser_isolation_failure_after_allow_records_review_and_stage(
         duration_seconds=60,
     )
 
+    assert lease["application_review_result"]["verdict"] == "allow"
+    if auto_approve:
+        # No prompt, so no close is attempted and the lease activates.
+        assert lease["state"] == "active"
+        return
     assert lease["state"] == "blocked"
     assert lease["terminal_reason"] == "browser_isolation_failed"
-    assert lease["application_review_result"]["verdict"] == "allow"
     assert changed == ["blocked"]
 
 

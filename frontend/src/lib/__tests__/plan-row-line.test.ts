@@ -5,6 +5,7 @@ import type { OperatorNode } from '$lib/api/plans';
 import { node } from './fixtures/planTreeNode';
 import { withFolds } from './fixtures/planFolds';
 import rowFaceSource from '$lib/components/plans/PlanRowFace.svelte?raw';
+import countLineSource from '$lib/components/comments/CommentCountLine.svelte?raw';
 
 /**
  * Owner decision, 2026-09-16: a plan row is one line. The icon carries status and the
@@ -43,6 +44,19 @@ function row(title: string): Element {
 function subline(title: string): string | null {
 	return row(title).querySelector('.row-subline')?.textContent?.trim() ?? null;
 }
+
+describe('Later rows with comments', () => {
+	it('keeps rank and reason before counts for comment tasks and asks', () => {
+		render([
+			node({ id: 'file', title: 'File comments', later: true, later_reason: 'After launch', comment_attention: { artifact_id: 'doc', comments: 2, suggestions: 0, system_task: true } }),
+			node({ id: 'ask', title: 'Ask', later: true, later_reason: 'After review', requires_user_action: true, comment_attention: { artifact_id: 'doc', comments: 3, suggestions: 0, system_task: false } }),
+		]);
+		(host.querySelector('.scheduled-row button') as HTMLButtonElement).click();
+		flushSync();
+		expect(subline('File comments')).toBe('1st · After launch · 2 comments');
+		expect(subline('Ask')).toBe('2nd · After review · 3 comments');
+	});
+});
 
 describe('PlanRowFace — one line unless something specific needs saying', () => {
 	it('names no status or owner under a plain row', () => {
@@ -129,6 +143,91 @@ describe('PlanRowFace — one line unless something specific needs saying', () =
 		})]);
 
 		expect(subline('Pick a name')).toBe('Needs your decision');
+	});
+
+	it('keeps an open ask\'s own subtext, then a visible separator, then the dot against the accent count', () => {
+		render([node({
+			id: 'ask', title: 'Review launch plan', state: 'review_requested', requires_user_action: true,
+			review: { kind: 'human_decision', label: 'Needs your decision', actor: { kind: 'user', id: null, label: 'You' } },
+			comment_attention: { artifact_id: 'doc', comments: 2, suggestions: 1, system_task: false },
+		})]);
+
+		const lines = row('Review launch plan').querySelectorAll('.row-subline');
+		expect(lines).toHaveLength(1);
+		expect(lines[0].textContent).toBe('Needs your decision · 2 comments, 1 suggestion');
+		// The separator is drawn, and the dot sits after it, against the count: one dot, part of the count.
+		expect(lines[0].querySelector('.comment-count > .count-sep')!.textContent).toBe(' · ');
+		expect(lines[0].querySelector('.comment-count > .count-text > .comment-dot')).not.toBeNull();
+		expect(lines[0].querySelectorAll('.comment-dot')).toHaveLength(1);
+	});
+
+	it('gives a file task the same dot and accent count as its only subtext', () => {
+		render([node({
+			id: 'file', title: 'Launch plan.md', requires_user_action: true, assignee: 'user',
+			comment_attention: { artifact_id: 'doc', comments: 1, suggestions: 1, system_task: true },
+		})]);
+
+		const lines = row('Launch plan.md').querySelectorAll('.row-subline');
+		expect(lines).toHaveLength(1);
+		expect(lines[0].textContent).toBe('1 comment, 1 suggestion');
+		expect(lines[0].querySelector('.comment-count .comment-dot')).not.toBeNull();
+		expect(lines[0].querySelector('.count-sep')).toBeNull();
+		// The accent's text role holds 4.5:1 for small text in both themes; the fill colour does not.
+		expect(countLineSource).toMatch(/\.count-text\s*\{[^}]*color:\s*var\(--accent-text\)/);
+		expect(countLineSource).toMatch(/\.comment-dot\s*\{[^}]*background:\s*var\(--amber\)/);
+	});
+
+	it('shows no count line on a file task with nothing left waiting', () => {
+		render([node({
+			id: 'file', title: 'Launch plan.md', requires_user_action: true, assignee: 'user',
+			comment_attention: { artifact_id: 'doc', comments: 0, suggestions: 0, system_task: true },
+		})]);
+
+		expect(row('Launch plan.md').querySelector('.comment-count')).toBeNull();
+		expect(row('Launch plan.md').querySelector('.comment-dot')).toBeNull();
+	});
+
+	it('cuts nothing: the subtext keeps its words and the count wraps below it', () => {
+		render([node({
+			id: 'ask', title: 'Review launch plan', state: 'review_requested', requires_user_action: true,
+			review: { kind: 'human_decision', label: 'Needs your decision', actor: { kind: 'user', id: null, label: 'You' } },
+			comment_attention: { artifact_id: 'doc', comments: 12, suggestions: 3, system_task: false },
+		})]);
+
+		const line = row('Review launch plan').querySelector('.row-subline')!;
+		expect(line.classList.contains('counted')).toBe(true);
+		expect(line.querySelector('.count-lead')!.textContent).toBe('Needs your decision');
+		expect(line.querySelector('.count-text')!.textContent).toBe('12 comments, 3 suggestions');
+		// No part carries an ellipsis; the count wraps (its own line, then between words) instead.
+		expect(countLineSource).not.toMatch(/text-overflow/);
+		expect(countLineSource).toMatch(/\.count-lead\s*\{[^}]*white-space:\s*normal/);
+		expect(countLineSource).toMatch(/\.count-flow\s*\{[^}]*flex-wrap:\s*wrap/);
+		// The clip only hides a wrapped count's separator, left of the line's edge.
+		expect(countLineSource).toMatch(/\.count-line\.has-lead\s*\{[^}]*overflow:\s*hidden/);
+		expect(rowFaceSource).toMatch(/\.row-subline\.counted \.subline-text[^{]*\{[^}]*white-space:\s*pre-wrap/);
+		expect(rowFaceSource).toMatch(/\.row-subline\.counted\s*\{[^}]*overflow:\s*visible[^}]*white-space:\s*normal/);
+	});
+
+	it('an agent\'s feedback row and a file task keep the whole count on a counted line', () => {
+		render([
+			node({ id: 'feedback', title: 'Author left 12 comments', state: 'active', comment_attention: { artifact_id: 'a', comments: 12, suggestions: 3, system_task: false } }),
+			node({ id: 'file', title: 'Launch plan.md', requires_user_action: true, assignee: 'user', comment_attention: { artifact_id: 'b', comments: 12, suggestions: 3, system_task: true } }),
+		]);
+		for (const title of ['Author left 12 comments', 'Launch plan.md']) {
+			const line = row(title).querySelector('.row-subline.counted')!;
+			expect(line.textContent).toBe('12 comments, 3 suggestions');
+		}
+	});
+
+	it('shows an agent\'s feedback task its count without the needs-you dot', () => {
+		render([node({
+			id: 'feedback', title: 'Author left 1 comment', state: 'active',
+			comment_attention: { artifact_id: 'doc', comments: 1, suggestions: 0, system_task: false },
+		})]);
+
+		const count = row('Author left 1 comment').querySelector('.comment-count');
+		expect(count?.textContent).toBe('1 comment');
+		expect(count?.querySelector('.comment-dot')).toBeNull();
 	});
 
 	it('joins every specific fact on the one subline', () => {

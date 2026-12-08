@@ -2,44 +2,28 @@
 
 import asyncio
 from dataclasses import dataclass
-import re
 from pathlib import Path
 from typing import Any
 
+from eval.tool_allowlist import carry_in_view
 from host_access.credential_sanitizer import CredentialSafeText, sanitize_credential_text
 from host_access.source_redaction import sanitize_source
 from infra.constants import READ_FILE_OUTPUT_CHAR_CAP
 from infra.db_async import run_in_db, run_off_db
-from infra.guidance_targets import guidance_target
+from infra.guidance_targets import history_target
 from tools.base import Tool
 from tools.filesystem_binary import open_bound_binary
+from tools.file_write_receipt import write_success_path, write_success_result
 from tools.file_write_completion import (
     GUIDANCE_PARAMETERS,
     announce_published_write,
     managed_write,
+    note_dropped_banner,
     save_guided_write_and_announce,
 )
 from tools.filesystem_gate import _resolve_path_for_action
+import tools.pdf_read as pdf_read
 from doceditor.live_tools import record_read_base, write_live
-
-_WRITE_SUCCESS = re.compile(
-    r"^Successfully wrote [0-9]+ bytes to (?P<path>.+)$",
-    re.DOTALL,
-)
-
-
-def write_success_result(path: Path, size: int) -> str:
-    """Return the canonical native write receipt consumed by the observer."""
-    return f"Successfully wrote {size} bytes to {path}"
-
-
-def write_success_path(result: str) -> Path | None:
-    """Read the effective absolute path from a canonical native write receipt."""
-    match = _WRITE_SUCCESS.fullmatch(result)
-    if match is None:
-        return None
-    path = Path(match.group("path")).expanduser()
-    return path if path.is_absolute() else None
 
 
 @dataclass(frozen=True)
@@ -49,6 +33,7 @@ class _ReadOutcome:
     text: str
     data: bytes | None = None
     whole: bool = False
+    pdf: bool = False
 
 
 class ReadFileTool(Tool):
@@ -71,7 +56,7 @@ class ReadFileTool(Tool):
             "By default reads the entire file. For large files, use offset and limit to read "
             "specific line ranges (e.g., offset=100, limit=50 reads lines 100-149).\n\n"
             "Output includes line numbers for easy reference.\n"
-            "Output is capped at ~30K characters. For large files, use offset/limit to read sections.\n\n"
+            f"Output is capped at ~30K characters. For large files, use offset/limit to read sections. {pdf_read.READ_FILE_NOTE}\n\n"
             "USE THIS when you need to:\n"
             "- Examine file contents before modifying them\n"
             "- Check configuration files, code, or documentation\n"
@@ -99,6 +84,7 @@ class ReadFileTool(Tool):
                     "description": "Maximum number of lines to read. Only use for large files.",
                     "minimum": 1
                 },
+                "page": pdf_read.PAGE_PARAMETER,
             },
             "required": ["path"]
         }
@@ -124,10 +110,12 @@ class ReadFileTool(Tool):
             if media is not None:
                 return _ReadOutcome(media)
             size = file_stat.st_size
-            if size > self._MAX_READ_BYTES:
+            if size > self._MAX_READ_BYTES and not pdf_read.starts_as_pdf(handle):  # a large scan still opens
                 size_mb = size / (1024 * 1024)
                 return _ReadOutcome(f"Error: File too large ({size_mb:.0f}MB). Max readable size is {self._MAX_READ_BYTES // (1024*1024)}MB. Use offset/limit for partial reads, or a different tool.")
-            data = handle.read()
+            data = carry_in_view(file_path, handle.read())
+        if pdf_read.is_pdf(data):
+            return _ReadOutcome("", data, pdf=True)
         content = data.decode("utf-8")
         source_safe = sanitize_source(content, file_path.suffix)
         text, whole = self._render_lines(
@@ -180,7 +168,8 @@ class ReadFileTool(Tool):
 
         return result, whole
 
-    async def execute(self, path: str, offset: int | None = None, limit: int | None = None, **kwargs: Any) -> str:
+    async def execute(self, path: str, offset: int | None = None, limit: int | None = None,
+                      page: int | None = None, **kwargs: Any) -> str:
         try:
             authorized = await _resolve_path_for_action(
                 tool=self,
@@ -191,6 +180,7 @@ class ReadFileTool(Tool):
                 allowed_dir=self._allowed_dir,
                 thread_id=kwargs.get("_thread_id"),
                 project_id=kwargs.get("_thread_project_id"),
+                fence=kwargs.get("_host_access_fence"),
             )
             outcome = await asyncio.to_thread(
                 self._read_authorized_file,
@@ -204,6 +194,8 @@ class ReadFileTool(Tool):
             return f"Error: {e}"
         except Exception as e:
             return f"Error reading file: {str(e)}"
+        if outcome.pdf:
+            return await pdf_read.read_pdf(outcome.data, authorized.resolved, offset, limit, page, kwargs, self._render_lines)
         # The observer touches only loop-owned document and read-base state.
         record_read_base(kwargs.get("_thread_id"), authorized.resolved, outcome.data)
         await self._record_skill_read(authorized.resolved, outcome, kwargs)
@@ -237,7 +229,7 @@ class ReadFileTool(Tool):
             from infra.database import get_db
             from registry import service
             from registry.doc_freshness import (
-                artifact_freshness, format_freshness, verification_hint,
+                artifact_freshness, format_freshness, read_banner, verification_hint,
             )
             from registry.shared_principals import is_shared_document_path
 
@@ -252,9 +244,10 @@ class ReadFileTool(Tool):
                 if projection is None:
                     return None
                 owner_name = str(projection["owner_name"])
-                banner = f"[Shared document · {format_freshness(projection, owner_name)}]"
-                hint = verification_hint(projection, str(artifact["id"]))
-                return f"{banner} {hint}" if hint else banner
+                return read_banner(
+                    format_freshness(projection, owner_name),
+                    verification_hint(projection, str(artifact["id"])),
+                )
             finally:
                 db.close()
 
@@ -351,6 +344,16 @@ class WriteFileTool(Tool):
         update_trigger: str | None = None,
         **kwargs: Any,
     ) -> str:
+        from registry.doc_freshness import strip_read_banner
+
+        # A copy of the line a read puts first is not part of the document, whatever the file; see `strip_read_banner`.
+        written = strip_read_banner(content)
+        result = await self._write(path, written, description, owner, update_trigger, **kwargs)
+        return result if written == content else note_dropped_banner(result)
+
+    async def _write(
+        self, path: str, content: str, description: str | None, owner: str | None, update_trigger: str | None, **kwargs: Any,
+    ) -> str:
         try:
             authorized = await _resolve_path_for_action(
                 tool=self,
@@ -367,6 +370,7 @@ class WriteFileTool(Tool):
                 allowed_dir=self._allowed_dir,
                 thread_id=kwargs.get("_thread_id"),
                 project_id=kwargs.get("_thread_project_id"),
+                fence=kwargs.get("_host_access_fence"),
                 for_write=True,
             )
             file_path = authorized.resolved
@@ -376,12 +380,14 @@ class WriteFileTool(Tool):
                 "update_trigger": update_trigger,
                 "success": write_success_result(file_path, len(content)),
             }
-            target = await asyncio.to_thread(guidance_target, file_path)
+            target = await asyncio.to_thread(history_target, file_path)
+            if target is None or target.document:
+                # Guidance never goes live; an open document's lane records its own version.
+                result = await write_live(file_path, kwargs, producer=self.name, content=content, description=description)
+                if result is not None:
+                    return result
             if target is not None:
                 return await save_guided_write_and_announce(file_path, content, target, kwargs, **write_args)
-            result = await write_live(file_path, kwargs, producer=self.name, content=content, description=description)
-            if result is not None:
-                return result
             return announce_published_write(
                 await run_off_db(managed_write, file_path, content, kwargs, notify=False, **write_args)
             )

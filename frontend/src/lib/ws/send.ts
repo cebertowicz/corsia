@@ -11,9 +11,10 @@ import {
 	acknowledgedTurnId,
 	hasActiveTurn as reducerHasActiveTurn,
 	requestInput,
+	turnStates,
 } from './turnState';
 import { beginPendingSnapshot } from './streamState';
-import { takeReplyContext, type ReplyComment } from '../stores/replyContextCapture';
+import { takeReplyContext } from '../stores/replyContextCapture';
 
 export function hasActiveTurn(threadId: string): boolean {
 	return reducerHasActiveTurn(threadId);
@@ -79,6 +80,44 @@ export function resubscribeWatchedThreads(): void {
 	}
 }
 
+/**
+ * The exact frame each pending input put on the socket, keyed by input id.
+ *
+ * `ws.send` is fire-and-forget and can be swallowed whole: a half-dead socket
+ * accepts the frame, the person sees their message, and the server never hears
+ * of it, so the only copy of a lost frame is the one this client still holds.
+ * Turn state owns membership: the subscription below drops a frame as soon as
+ * its input stops being pending, a deleted thread's included, so the store can
+ * never grow past the inputs actually waiting.
+ */
+const unconfirmedFrames = new Map<string, { threadId: string; frame: string }>();
+
+turnStates.subscribe(states => {
+	for (const [inputId, stored] of unconfirmedFrames) {
+		const state = states.get(stored.threadId);
+		if (!state?.pendingInputIds.includes(inputId)) unconfirmedFrames.delete(inputId);
+	}
+});
+
+/**
+ * Put every frame still waiting for a receipt on a new socket, in the order the
+ * person sent them, before anything else can be sent on it.
+ *
+ * Each goes out byte for byte as first sent. The server admits one it never
+ * got, and answers one it already stores as a duplicate with that row's
+ * delivery state. It admits a socket's messages one at a time in the order
+ * they arrive, so a lost message is admitted before any message sent after
+ * the reconnect.
+ */
+export function resendUnconfirmedFrames(socket: WebSocket): void {
+	for (const { frame } of unconfirmedFrames.values()) socket.send(frame);
+}
+
+/** Which inputs this client still holds a frame for. Test-only visibility. */
+export function _unconfirmedFrameIdsForTests(): string[] {
+	return [...unconfirmedFrames.keys()];
+}
+
 export function sendMessage(
 	threadId: string,
 	content: string,
@@ -86,7 +125,6 @@ export function sendMessage(
 	attachments?: any[],
 	extraMeta?: Record<string, any>,
 	deliveryIntent: 'apply_now' | 'queue_after_turn' = 'apply_now',
-	comments: ReplyComment[] = [],
 ): string | null {
 	if (!ws || ws.readyState !== WebSocket.OPEN) return null;
 	const inputId = crypto.randomUUID();
@@ -95,8 +133,6 @@ export function sendMessage(
 
 	const metaObj: Record<string, any> = { input_id: inputId };
 	if (attachments && attachments.length > 0) metaObj.attachments = attachments;
-	// The sending socket gets no message_added for its own input, so the echo shows what was sent.
-	if (comments.length) metaObj.reply_context = { comments };
 	if (extraMeta) {
 		const { delivery_intent: _ignoredDeliveryIntent, ...safeExtraMeta } = extraMeta;
 		Object.assign(metaObj, safeExtraMeta);
@@ -118,18 +154,19 @@ export function sendMessage(
 		messages.update(m => [...m, msg]);
 	}
 	// One queue. A message sent while a checkpoint holds the thread is an
-	// ordinary queued row that the transcript renders like any other, so there
-	// is nothing to track in a side store and nothing to reconcile later.
+	// ordinary queued row that the transcript renders like any other; the frame
+	// it went out with is kept beside the pending row for as long as it waits.
 	requestInput(threadId, inputId);
 
 	if (get(subagentMeta).has(threadId)) {
-		ws.send(JSON.stringify({
+		const frame = JSON.stringify({
 			type: 'subagent_feed', thread_id: threadId, content, input_id: inputId,
 			...viewingPayload,
-			...(comments.length ? { reply_context: { comments } } : {}),
 			...(attachments && attachments.length > 0 ? { attachments } : {}),
 			...(deliveryIntent === 'queue_after_turn' ? { delivery_intent: deliveryIntent } : {}),
-		}));
+		});
+		ws.send(frame);
+		unconfirmedFrames.set(inputId, { threadId, frame });
 		return inputId;
 	}
 
@@ -151,9 +188,8 @@ export function sendMessage(
 	const effort = get(reasoningEffort);
 	// The captured context belongs to this send.
 	const replyContext = takeReplyContext(threadId) ?? {};
-	if (comments.length) replyContext.comments = comments;
 	const hasReplyContext = Object.keys(replyContext).length > 0;
-	ws.send(JSON.stringify({
+	const frame = JSON.stringify({
 		type: 'message',
 		...viewingPayload,
 		...(hasReplyContext ? { reply_context: replyContext } : {}),
@@ -164,7 +200,9 @@ export function sendMessage(
 		...(effort ? { reasoning_effort: effort } : {}),
 		...(attachments && attachments.length > 0 ? { attachments } : {}),
 		...(deliveryIntent === 'queue_after_turn' ? { delivery_intent: deliveryIntent } : {}),
-	}));
+	});
+	ws.send(frame);
+	unconfirmedFrames.set(inputId, { threadId, frame });
 	return inputId;
 }
 

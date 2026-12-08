@@ -257,7 +257,7 @@ def _make_provider_params(model: str) -> dict[str, Any]:
 
 
 async def _chat_completion(**kwargs):
-    from llm import chat_completion
+    from llm.router import chat_completion
 
     return await chat_completion(**kwargs)
 
@@ -524,12 +524,8 @@ async def _invoke_native_structured(
         "max_tokens": request.max_output_tokens,
         "api_key": provider.get("api_key"),
         "api_base": provider.get("api_base"), "omlx_server_id": provider.get("omlx_server_id"),
-        "on_reasoning_chunk": None,
-        "on_content_chunk": None,
-        "on_tool_call_chunk": None,
+        "external_model_identity": provider.get("external_model_identity"),
         "reasoning_effort": request.reasoning_effort,
-        "thread_id": None,
-        "preserve_thinking": None,
     }
     if not request.allow_provider_retries:
         completion_kwargs["retry_transient_errors"] = False
@@ -890,9 +886,7 @@ async def _invoke_claude_code_structured(
 ) -> object:
     """Run one isolated Claude Code print-mode structured-output invocation."""
     if target.harness != "claude-code":
-        raise IsolatedStructuredError(
-            "Claude isolated inference received another harness"
-        )
+        raise IsolatedStructuredError("Claude isolated inference received another harness")
     if not target.available:
         raise IsolatedStructuredUnavailableError(
             f"Claude Code target is unavailable: "
@@ -914,6 +908,8 @@ async def _invoke_claude_code_structured(
             limit=STDOUT_LIMIT,
             env=env,
         )
+        logger.info("Claude control process started: account={} operation=structured",
+                    cast(LaunchHomes, request.vendor_launch).account_id)
         # A timed-out, failed or cancelled call kills the CLI with a bounded
         # reap: a descendant holding its pipes must not strand the caller.
         try:
@@ -2080,10 +2076,10 @@ async def _invoke_codex_structured(
     request = admit_structured(target, request)
     terminal = (terminal_factory or _new_terminal_future)()
     capture = _CodexInvocationCapture(request=request, terminal=terminal)
-    from connections.account_operation import operation_directory
+    from connections.account_operation import operation_home
 
-    with operation_directory(request, prefix='corsia-isolated-codex-', kind='detached',
-                             home_subdir='home', model=target.catalog_id) as (request, root):
+    async with operation_home(request, prefix='corsia-isolated-codex-', kind='detached',
+                              home_subdir='home', model=target.catalog_id) as (request, root):
         working_dir = root / 'cwd'
         codex_home = root / 'home'
         working_dir.mkdir()

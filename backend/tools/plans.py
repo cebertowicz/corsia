@@ -11,12 +11,13 @@ from core.lesson_delivery import attach_at_worker_read, attach_plan_result
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.state.context import running_call_ids
-from memory import node_start_recall
 from plans import public
 from plans.public import (
     read_current_status, PlanActor, ensure_current_plan, mutate, read_current_plan,
 )
-from prompts.plan_tools import CLOSE_NEXT_DESCRIPTION, USER_TASKS_DESCRIPTION
+from prompts.plan_tools import (
+    CLOSE_NEXT_DESCRIPTION, DECISION_DESCRIPTION, USER_TASKS_DESCRIPTION,
+)
 from tools.base import Tool
 from tools.plan_read_events import emit_read
 from tools.plan_schemas import (
@@ -39,6 +40,9 @@ def _tool_schema(properties: dict[str, Any], required: list[str]) -> dict[str, A
     }
 
 
+#: Plan operations whose result ``node`` is the task they start.
+NODE_OPERATIONS = frozenset({"start", "activate", "add", "insert"})
+
 #: Author-side decision operations. The user's answer is a human HTTP action,
 #: never an agent tool call.
 _DECISION_OPERATIONS = {
@@ -51,7 +55,7 @@ _DECISION_OPERATIONS = {
 }
 
 _OPERATIONS = [
-    "add", "insert", "edit", "split", "reorder", "activate", "start",
+    "add", "insert", "edit", "split", "reorder", "pause", "resume", "activate", "start",
     "resume_node", "block_node", "resolve_blocker",
     "request_review", "mark_done", "reject", "fail", "attach_spawned_thread",
     "replace_spawned_thread", "accept",
@@ -110,7 +114,7 @@ def _current_operation(thread_id, actor_row, ensure, read: dict, reader):
             addressed = public.addressed_to(page, other, db=db)
             if read.get("node_id"):
                 attach_at_worker_read(db, addressed, thread_id=thread_id, node_id=read["node_id"])
-            return addressed
+            return public.withhold_for_thread(addressed, recipient=thread_id, owner=other, db=db)
         return page
     finally:
         db.close()
@@ -206,11 +210,10 @@ def _mutation_operation(
     try:
         import tools.workflow_task_fields as workflow_task_fields
         actor = _thread_actor(thread_id, actor_row, turn_identity, call_ids)
-        workflow_version, workflow_steps = None, ()
-        if operation in {"add", "insert"}:
-            workflow_task_fields.validate_creation_reference(params, workflows)
-            workflow_version = workflow_task_fields.creation_version(params, workflows)
-            workflow_steps = workflow_task_fields.creation_run(params, workflows)
+        workflow_version, workflow_steps = workflow_task_fields.prepare_mutation(
+            operation, params, workflows, db, plan_id, actor,
+        )
+        in_later = public.titles_in_later(db, plan_id, params)
         result = mutate(
             plan_id,
             operation,
@@ -224,8 +227,11 @@ def _mutation_operation(
         )
         if operation in {"add", "insert"}:
             workflow_task_fields.append_add_notice(result.result, db, workflows)
-        attach_plan_result(db, result, thread_id, operation in node_start_recall.NODE_OPERATIONS)
-        node_start_recall.attach_to_result(db, operation, result, caller_thread_id=thread_id)
+        public.tell_left_later(db, in_later, result.result)
+        public.withhold_admission(result.result, recipient=thread_id, plan_id=plan_id, db=db)
+        if isinstance(result.result.get("next"), dict):
+            public.withhold_next(result.result["next"], recipient=thread_id, plan_id=plan_id, db=db)
+        attach_plan_result(db, result, thread_id, operation in NODE_OPERATIONS)
         return result
     finally:
         db.close()
@@ -246,8 +252,7 @@ def _decision_operation(thread_id, actor_row, operation, plan_id, params, mutati
         if operation == "draft":
             return call(plan_id, **common, **params)
         result = call(params.pop("decision_id", None), **common, **params)
-        attach_plan_result(db, result, thread_id, operation in node_start_recall.NODE_OPERATIONS)
-        node_start_recall.attach_to_result(db, operation, result, caller_thread_id=thread_id)
+        attach_plan_result(db, result, thread_id, operation in NODE_OPERATIONS)
         return result
     finally:
         db.close()
@@ -284,13 +289,7 @@ class PlanDecisionTool(_OperationTool):
 
     @property
     def description(self) -> str:
-        return (
-            "Author structured plan decisions for the user. Draft with context, "
-            "tradeoff, recommendation, rationale and 2-4 A/B/C/D options; the "
-            "parent tier reviews before raise. pick \"any\" is for independent items; "
-            "tradeoffs get their own decision. Reuse one mutation_id per logical "
-            "action and pass the decision's expected_revision on every change."
-        )
+        return DECISION_DESCRIPTION
 
     @property
     def contract(self) -> dict[str, Any]:
@@ -339,8 +338,7 @@ class PlanUpdateTool(_OperationTool):
             "'operation': 'arm_watch', 'params': {'node_id': 'node-id', "
             "'expected_revision': 0, 'condition': {'type': 'deadline', "
             "'value': '2030-01-01T00:00:00+00:00'}, 'expected_event': "
-            "'external.done'}}. Pause is the user's; to set a task aside, "
-            "arm_watch a deadline with reason instead. "
+            "'external.done'}}. To set your task aside, arm_watch a deadline with reason. "
             + CLOSE_NEXT_DESCRIPTION
             + " "
             + USER_TASKS_DESCRIPTION
@@ -351,8 +349,8 @@ class PlanUpdateTool(_OperationTool):
         return update_schema(_OPERATIONS)
 
     def validate_params(self, params: dict[str, Any]) -> list[str]:
-        """Answer a pause, which the schema no longer offers, with its replacement."""
-        if params.get("operation") in public.PAUSE_OPERATIONS:
+        """Answer a task pause, which agents cannot perform, with its replacement."""
+        if params.get("operation") == "pause_node":
             node_id = (params.get("params") or {}).get("node_id")
             return [public.pause_refusal(node_id if isinstance(node_id, str) else None)]
         return super().validate_params(params)

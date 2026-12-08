@@ -16,9 +16,11 @@ from core._tool_result_delivery_support import ToolResultBindingError
 from core.fork_cc_context import CCForkContext
 from infra.write_admission import sqlite_errorname_tag
 from subagents.cc_confinement import drop_untrusted_credentials
+from subagents.cc_git_snapshot import prepare_session_git_snapshot
 from subagents.cc_invocation import CONFINEMENT_NONE, ClaudeInvocation, build_claude_cmd
 from subagents.cc_env import apply_claude_config_dir, clean_claude_env
 from subagents.cc_events import normalize_event
+from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite
 from subagents.cc_stream_frames import build_user_frame, read_raw_event
 from subagents.cc_stream_control import (
     fail_pending as fail_pending_controls,
@@ -38,7 +40,7 @@ log = logging.getLogger(__name__)
 OnEvent = Callable[[dict], Awaitable[object | None]]
 OnExit = Callable[[int | None, str], Awaitable[None]]
 
-STDOUT_LIMIT = 16 * 1024 * 1024
+STDOUT_LIMIT = 16 * 1024 * 1024  # No reading yet: the largest stream line is not recorded.
 
 
 class CCStreamSession:
@@ -63,7 +65,6 @@ class CCStreamSession:
         corsia_thread_id: str | None = None,
         reconstructed_transcript_path: str | None = None,
         confinement: str = CONFINEMENT_NONE,
-        add_dirs: tuple[str, ...] = (),
     ) -> None:
         self.transport_generation_id = str(uuid.uuid4())
         self.binary = binary
@@ -77,9 +78,9 @@ class CCStreamSession:
         self.effort = effort
         self.permission_mode = permission_mode
         self.working_dir = working_dir
+        self.disable_git_snapshot: bool | None = None
         self.claude_dir = claude_dir
         self.confinement = confinement
-        self.add_dirs = add_dirs
         self._on_event = on_event
         self._on_exit = on_exit
         self._extra_args = extra_args or []
@@ -87,6 +88,7 @@ class CCStreamSession:
         self._closing = False
         self._proc: asyncio.subprocess.Process | None = None
         self._reader: asyncio.Task | None = None
+        self._reader_error: Exception | None = None
         self._terminal_event: asyncio.Task[object | None] | None = None
         self._terminal_driver: asyncio.Task | None = None
         self._stderr: bytes = b""
@@ -109,16 +111,12 @@ class CCStreamSession:
             model=self.model,
             effort=self.effort,
             confinement=self.confinement,
-            add_dirs=self.add_dirs,
+            disable_git_snapshot=self.disable_git_snapshot,
         )
 
     def build_cmd(self) -> list[str]:
         """Assemble the ``claude -p`` stream-json invocation."""
-        return build_claude_cmd(
-            self.invocation(),
-            stream_input=True,
-            extra_args=self._extra_args,
-        )
+        return build_claude_cmd(self.invocation(), stream_input=True, extra_args=self._extra_args)
 
     def _build_env(self) -> dict[str, str]:
         """Build the spawned process environment."""
@@ -142,6 +140,7 @@ class CCStreamSession:
         from subagents.vendor_write_admission import prepare_session_launch
 
         await run_in_db(prepare_session_launch, self, 'claude-code')
+        await prepare_session_git_snapshot(self, self.working_dir)
         from subagents.cc_sessions import require_resume_in_root
 
         require_resume_in_root(self.resume_session_id, self.reconstructed_transcript_path, self.claude_dir)
@@ -173,9 +172,9 @@ class CCStreamSession:
         if self._proc is None or self._proc.stdin is None:
             raise RuntimeError("CCStreamSession not started")
         if self._proc.returncode is not None:
-            raise RuntimeError(
-                f"feed to dead CC process (returncode={self._proc.returncode})"
-            )
+            if self._reader_error is not None:
+                raise RuntimeError(str(self._reader_error)) from self._reader_error
+            raise CCProcessExitedBeforeWrite(f"feed to dead CC process (returncode={self._proc.returncode})")
         frame = build_user_frame(text, media_projection, input_id=input_id or (input_context[0] if input_context else None))
         from subagents.vendor_write_admission import require_session_write
 
@@ -308,6 +307,7 @@ class CCStreamSession:
                 if raw is not None:
                     await self._dispatch_raw_event(raw)
         except Exception as exc:
+            self._reader_error = exc
             crash = f"{type(exc).__name__}: {exc}{sqlite_errorname_tag(exc)}"
             log.exception("cc_stream: reader crashed; terminating claude")
             if self._proc.returncode is None:

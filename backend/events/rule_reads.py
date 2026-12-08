@@ -5,8 +5,8 @@ others are made only after ``events.rules`` found a matching rule, so an event
 no rule matches never pays them. The artifact's owner and lifecycle are
 routing's, never read again here. A webhook pays its one read before routing's
 ordered preparation (:func:`type_rules`), and none in it when no rule for its
-type is enabled; only with a self-rule of its type are the projects tracking
-its repository read (a policy query and git). Names no connector.
+type is enabled; only with a self-rule of its type is its connector's unrouted
+scope read (:func:`unrouted_scopes`). Names no connector.
 """
 
 from __future__ import annotations
@@ -16,18 +16,20 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from infra.database import get_db
+from infra.delegation_scope import PROJECT_SCOPE_PREFIX, WORKSPACE_SCOPE_ID
 from infra.queries import thread_available_sql
 
 
 def enabled_rules(
-    db: sqlite3.Connection, connector: str, event_type: str, prefix: str,
+    db: sqlite3.Connection, connector: str, event_type: str,
     thread: str | None, scopes: list[str],
 ) -> list[sqlite3.Row]:
-    """The enabled rules for one declared type in ``thread``'s project (scope
-    ``prefix`` + its project), else in ``scopes``: one read through the
+    """The enabled rules for one declared type in ``thread``'s scope, else in
+    ``scopes``: one read through the
     ``(connector, event_type, enabled, scope, created_at)`` index."""
     if thread is not None:
-        where, params = "scope=? || (SELECT project_id FROM threads WHERE id=?)", [prefix, thread]
+        where = "scope=(SELECT CASE WHEN COALESCE(project_id,'')='' THEN ? ELSE ? || project_id END FROM threads WHERE id=?)"
+        params = [WORKSPACE_SCOPE_ID, PROJECT_SCOPE_PREFIX, thread]
     elif scopes:
         where, params = f"scope IN ({','.join('?' * len(scopes))})", list(scopes)
     else:
@@ -59,37 +61,41 @@ def self_rules(db: sqlite3.Connection, connector: str, event_type: str) -> list[
                       (connector, event_type)).fetchall()
 
 
-def type_rules(connector: str, event_type: str) -> tuple[bool, bool]:
-    """Whether any rule for one type is enabled, and any self-rule, in any project:
-    one read, two probes of the ``(connector, event_type, enabled, ...)`` index."""
+def type_rules(connector: str, event_type: str, read_facts: Iterable[str] = ()) -> tuple[bool, bool, bool]:
+    """Whether any rule for one type is enabled, any self-rule, and any rule whose ``match``
+    names a fact in ``read_facts``, in any project: one read, three probes. A rule is
+    never evaluated here: a name is enough to know a connector must fetch that fact."""
+    names = tuple(read_facts)
     db = get_db()
     try:
-        row = db.execute(f"SELECT EXISTS(SELECT 1 {_TYPE_RULES}), EXISTS(SELECT 1 {_SELF_RULES})",
-                         (connector, event_type) * 2).fetchone()
+        row = db.execute(
+            f"SELECT EXISTS(SELECT 1 {_TYPE_RULES}), EXISTS(SELECT 1 {_SELF_RULES}), "
+            f"EXISTS(SELECT 1 {_TYPE_RULES} AND EXISTS (SELECT 1 FROM json_each(\"match\") "
+            f"WHERE json_extract(value, '$.field') IN ({','.join('?' * len(names))})))",
+            (connector, event_type) * 3 + names).fetchone()
     finally:
         db.close()
-    return bool(row[0]), bool(row[1])
+    return bool(row[0]), bool(row[1]), bool(row[2])
 
 
-def unrouted_projects(
+def unrouted_scopes(
     connector: str, event_type: str, facts: Mapping[str, Any], self_rule: bool | None = None,
 ) -> frozenset[str] | None:
-    """The projects tracking the event's repository, should routing give it no thread.
+    """The connector's unrouted scope for the event, should routing give it no thread.
 
     Only a writer's deliver rule to itself can fire there, so :func:`type_rules`
     first asks whether any exists for the type, unless the caller's ``self_rule``
-    already says. With none, the connector's repository lookup (a policy query
-    and git config per registered repository) never runs. ``None``: the lookup
-    failed, which is not the same as an untracked repository. Runs git, so call
-    it outside any write transaction and the preparation gate.
+    already says. With none, the connector's scope lookup (which may query policy
+    and run a subprocess per registered source) never runs. ``None``: the
+    lookup failed, which is not the same as an empty scope. A lookup may run a
+    subprocess, so call it outside any write transaction and the preparation gate.
     """
     manifest = _manifest(connector)
-    repository = facts.get(manifest.repository_fact or "") if manifest is not None else None
-    if not repository or manifest.repository_projects is None:
+    if manifest is None or manifest.unrouted_scope is None:
         return frozenset()
     if not (type_rules(connector, event_type)[1] if self_rule is None else self_rule):
         return frozenset()
-    return manifest.repository_projects(str(repository))
+    return manifest.unrouted_scope(facts)
 
 
 def threads(db: sqlite3.Connection, ids: Iterable[str | None]) -> dict[str, Mapping[str, Any]]:

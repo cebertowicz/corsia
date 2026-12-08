@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -36,6 +37,9 @@ _EARLY = "2026-10-01T10:00:00+00:00"
 @pytest.fixture
 def db():
     connection = sqlite3.connect(":memory:")
+    from infra.db_connection import register_message_sql_functions
+
+    register_message_sql_functions(connection)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys=ON")
     connection.executescript(SCHEMA_SQL)
@@ -512,6 +516,43 @@ def test_thread_cards_choose_workspace_origin_over_repository(db, ws, tmp_path, 
     assert Path(card["path"]).read_text() == "workspace"
 
 
+def _write(path: Path, text: str = "doc") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def test_project_thread_cards_take_paths_written_from_either_root(db, ws, monkeypatch):
+    planning = (ws / "proj").resolve()
+    from_ws = f"{ws.name}/proj"  # the project folder as written from the workspace root
+    for rel in (".threads/a/one.md", ".threads/a/two.md", "shared/three.md", "shared/four.md"):
+        _write(planning / rel)
+    _write(planning / "both.md", "project-root copy")
+    _write(planning / from_ws / "both.md", "the same path read from the project root")
+    _write(ws / "outside.md")
+    monkeypatch.setattr("doceditor.document_scope.resolve_project", lambda *_a: (planning, []))
+    _message(db, 1, text=(
+        f".threads/a/one.md and {from_ws}/.threads/a/two.md, [three](shared/three.md),"
+        f" [four]({from_ws}/shared/four.md), `{from_ws}/both.md`, {ws.name}/outside.md, nowhere.md"
+    ))
+    paths = [card["path"] for card in _page(db)["m1"]["cards"]]
+    assert paths == [str(planning / rel) for rel in (
+        ".threads/a/one.md", ".threads/a/two.md", "shared/three.md", "shared/four.md", f"{from_ws}/both.md",
+    )]
+
+
+def test_workspace_thread_cards_resolve_from_the_workspace_root_only(db, ws, monkeypatch):
+    planning = (ws / "proj").resolve()
+    from_ws = f"{ws.name}/proj"
+    _write(planning / ".threads/a/one.md")
+    _write(planning / "shared/three.md")
+    db.execute("UPDATE threads SET project_id=NULL WHERE id='owner'")
+    _message(db, 1, text=(
+        f".threads/a/one.md and {from_ws}/.threads/a/one.md, [three](shared/three.md), [three]({from_ws}/shared/three.md)"
+    ))
+    paths = [card["path"] for card in _page(db)["m1"]["cards"]]
+    assert paths == [str(planning / ".threads/a/one.md"), str(planning / "shared/three.md")]
+
+
 def test_candidates_after_versions_and_numeric_filenames_make_cards(db, ws):
     (ws / "real.md").write_text("real")
     (ws / "3.42").write_text("numeric filename")
@@ -535,6 +576,17 @@ def test_more_than_forty_existing_files_make_cards(db, ws):
 def test_relative_candidates_exclude_url_and_fenced_text():
     assert targets("read notes/one.md and `notes/two.md` https://example.com/notes/no.md\n```\nnotes/hidden.md\n```") == ["notes/one.md", "notes/two.md"]
     assert targets("[notes/label.md](notes/actual.md) [site](https://example.com/file.md)") == ["notes/actual.md"]
+
+
+def test_a_long_unbroken_run_without_a_url_is_read_in_linear_time():
+    # The URL mask scan was quadratic over such a run: about 0.3 s for this 10 KB one.
+    text = "tool" * 2500 + " see notes/one.md"
+
+    started = time.perf_counter()
+    found = targets(text)
+
+    assert found == ["notes/one.md"]
+    assert time.perf_counter() - started < 0.1
 
 
 # Reference cards: the registered files a message names.
@@ -575,6 +627,16 @@ def test_only_links_and_bare_paths_outside_code_are_candidates():
     )
 
     assert targets(text) == ["shared/plan.md", "/workspace/notes/a.md"]
+
+
+def test_a_link_cited_at_a_line_is_a_candidate_for_its_file():
+    text = (
+        "See [the readout](BRIEFING.md:143), [the plan](/workspace/plan.md:12:3) and [mail](mailto:a@b.c),"
+        " not [code](vscode://file/a.ts:12) or [port](https://example.com:8080)."
+    )
+
+    assert targets(text) == ["BRIEFING.md:143", "/workspace/plan.md:12:3"]
+    assert workspace_path("BRIEFING.md:143", ["/workspace"]) == "/workspace/BRIEFING.md"
 
 
 def test_a_message_gets_cards_for_accessible_named_files_without_registering(db, ws):
@@ -795,3 +857,67 @@ def test_a_reference_card_carries_the_artifact_type_the_canvas_uses_for_images(d
     by_id = {c["artifact_id"]: c for c in cards}
     assert (by_id[png]["type"], by_id[png]["icon"], by_id[png]["opens"]) == ("image", "image", True)
     assert by_id[doc]["type"] != "image"
+
+
+def test_a_long_unbroken_run_beside_a_link_does_not_blow_up_the_link_scan() -> None:
+    """A link plus a 200k-character run (a hash, a base64 blob) costs what the text costs.
+
+    The test measures growth, not a wall clock: eight times the text costs about eight
+    times as long when linear and about sixty-four times when quadratic.
+    """
+    from registry import path_cards
+
+    def scan(size: int) -> float:
+        text = f"see https://example.com/x and {'a' * size}"
+        started = time.perf_counter()
+        path_cards._mask_urls(text)
+        return time.perf_counter() - started
+
+    small = min(scan(25_000) for _ in range(3))
+    large = min(scan(200_000) for _ in range(3))
+    assert large < 1.0, f"the scan took {large:.3f} s on 200k characters"
+    assert large / max(small, 1e-9) < 24, (
+        f"the scan grew {large / small:.1f}x for 8x the text, which is quadratic"
+    )
+
+
+def test_nested_schemes_in_one_token_cost_what_the_text_costs() -> None:
+    """``a://a://a://`` inside one token is read once, not once per separator."""
+    from registry import path_cards
+
+    def scan(separators: int) -> float:
+        text = "see " + ("a" + ":" + "//") * separators + " end"
+        started = time.perf_counter()
+        path_cards._mask_urls(text)
+        return time.perf_counter() - started
+
+    small = min(scan(8_000) for _ in range(3))
+    large = min(scan(64_000) for _ in range(3))
+    assert large < 1.0, f"the scan took {large:.3f} s on 8,000 separators x 8"
+    assert large / max(small, 1e-9) < 24, (
+        f"the scan grew {large / small:.1f}x for 8x the separators, which is quadratic"
+    )
+
+
+def test_the_link_scan_masks_each_url_token_from_its_scheme() -> None:
+    """A URL is masked from its scheme's first letter to the end of its token.
+
+    ``1.https://x`` masks from the scheme's first letter and leaves the leading ``1.``
+    for the bare-path scan to see; ``file://`` with nothing after it is no URL, and
+    ``1://`` has no scheme letter, so neither is masked and a path beside them is found.
+    Nested separators — ``a://b://c``, a URL inside a query string — blank the whole token
+    once, and ``1://2://x.md`` is left alone because neither ``1`` nor ``2`` is a scheme
+    letter.
+    """
+    from registry import path_cards
+
+    masked = path_cards._mask_urls("see 1.https://x/y and /a/b.md")
+    assert masked == "see 1." + " " * len("https://x/y") + " and /a/b.md"
+    assert path_cards._mask_urls("endpoints file:// and /a/b.md") == "endpoints file:// and /a/b.md"
+    assert path_cards._mask_urls("counters 1:// and /a/b.md") == "counters 1:// and /a/b.md"
+    nested = path_cards._mask_urls("see a://b://c and /a/b.md")
+    assert nested == "see " + " " * len("a://b://c") + " and /a/b.md"
+    query = path_cards._mask_urls("open https://example.com/?u=http://x/y then /a/b.md")
+    assert query == "open " + " " * len("https://example.com/?u=http://x/y") + " then /a/b.md"
+    assert path_cards._mask_urls("counters 1://2://x.md") == "counters 1://2://x.md"
+    assert path_cards.targets("see https://example.com/x, 1.https://y/z and /a/b.md") == ["/a/b.md"]

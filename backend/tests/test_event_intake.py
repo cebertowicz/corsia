@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from automation import script_runner, script_schedules
+from automation import script_event_lines, script_schedules
 from automation.script_readings import RunReport
 from events import intake, intake_errors, rule_authoring
 from events.intake import admit_event
@@ -284,6 +284,22 @@ def test_a_rule_fires_when_intake_dead_letters_for_an_inactive_owner(intake_worl
     assert _decisions(intake_world, "orphaned") == {("self", OTHER, "woke", None)}
 
 
+def test_a_declared_event_set_aside_by_the_platform_is_counted_as_declared(intake_world):
+    """The platform stores a declared type's bare suffix; its row is marked as not named by code."""
+    from infra.audit_set_aside import DECLARED, set_aside
+
+    intake_world.execute("UPDATE threads SET lifecycle_state='purged' WHERE id=?", (OWNER,))
+    intake_world.commit()
+
+    assert _admit(event_id="orphaned").accepted
+    stored = intake_world.execute(
+        "SELECT internal_event, code_named FROM dead_letter_events WHERE external_id='orphaned'").fetchall()
+    rows = set_aside(intake_world, "2000-01-01T00:00:00+00:00", "2100-01-01T00:00:00+00:00")
+
+    assert [tuple(row) for row in stored] == [("route", 0)]
+    assert [(row["internal_event"], row["reason"]) for row in rows] == [(DECLARED, "owner_inactive")]
+
+
 @pytest.fixture
 def tracking(monkeypatch, github_checks_type):
     """Projects tracking each repository; records whether each lookup ran inside a transaction."""
@@ -354,7 +370,7 @@ def test_an_unrouted_connector_event_fails_closed_when_its_repository_lookup_fai
     # Not read as untracked: no rule fires, and the one that matched says why.
     assert result.accepted and result.rules_matched == 0 and wakes == []
     assert _decisions(intake_world, "unreadable") == {
-        ("repo-self", OTHER, "dead_lettered", "repository lookup failed")}
+        ("repo-self", OTHER, "dead_lettered", "could not read which projects may see this event")}
 
 
 def test_intake_reads_per_event(intake_world, monkeypatch, tracking):
@@ -380,7 +396,7 @@ def test_intake_reads_per_event(intake_world, monkeypatch, tracking):
 
     # Without rules: evaluation and the unrouted gate cost nothing.
     with patch.object(rules, "evaluate", lambda *_args, **_kwargs: None), \
-            patch("events.intake.rule_reads.unrouted_projects", lambda *_args: frozenset()):
+            patch("events.intake.rule_reads.unrouted_scopes", lambda *_args: frozenset()):
         run(emit)
         no_rules = run(emit)
         run(check)
@@ -460,14 +476,14 @@ def test_script_event_lines_route_and_a_refusal_becomes_an_owner_error(intake_wo
         cadence_seconds=600, series=[], timeout_seconds=30,
         now="2026-01-01T00:00:00+00:00", db=intake_world,
     )
-    accepted = asyncio.run(script_runner._admit_events(
+    accepted = asyncio.run(script_event_lines.admit_events(
         schedule, RunReport("ok", [], [], events=[{"type": "qa.route", "facts": {"code": "ok"}}], run_id="run-1"),
     ))
-    refused = asyncio.run(script_runner._admit_events(
+    refused = asyncio.run(script_event_lines.admit_events(
         schedule, RunReport("ok", [], [], events=[{"type": "qa.route", "facts": {"outside": "x"}}], run_id="run-2"),
     ))
 
-    both = asyncio.run(script_runner._admit_events(
+    both = asyncio.run(script_event_lines.admit_events(
         schedule, RunReport("ok", [], [], events=[{"type": "qa.both", "facts": {"code": "ok"}}], run_id="run-3"),
     ))
 
@@ -497,7 +513,7 @@ def test_a_script_run_with_many_refusal_kinds_names_two_with_their_fixes_and_cou
         {"type": "qa.number", "facts": {"cost": "not a number"}},
         {"type": "qa.missing", "facts": {}},
     ]
-    report = asyncio.run(script_runner._admit_events(
+    report = asyncio.run(script_event_lines.admit_events(
         schedule, RunReport("ok", [], [], events=events, run_id="run-many"),
     ))
 
@@ -513,7 +529,7 @@ def test_a_script_run_with_many_refusal_kinds_names_two_with_their_fixes_and_cou
 def test_a_script_refusal_is_explainable_by_type_for_the_owners_project(intake_world, tmp_path, monkeypatch):
     schedule = _schedule(intake_world, tmp_path)
     events = [{"type": "qa.route", "facts": {"outside": "x"}}]
-    refused = asyncio.run(script_runner._admit_events(
+    refused = asyncio.run(script_event_lines.admit_events(
         schedule, RunReport("ok", [], [], events=events, run_id="run-explain"),
     ))
     found = rule_authoring.explain(intake_world, project_id="project-a", event_type="qa.route")
@@ -528,7 +544,7 @@ def test_a_script_refusal_is_explainable_by_type_for_the_owners_project(intake_w
         raise OSError("database unavailable")
 
     monkeypatch.setattr("events.intake.record_refusal", recording_failed)
-    again = asyncio.run(script_runner._admit_events(
+    again = asyncio.run(script_event_lines.admit_events(
         schedule, RunReport("ok", [], [], events=events, run_id="run-explain-2"),
     ))
     assert again.error == refused.error and again.status == "error"
@@ -544,7 +560,7 @@ def test_a_both_row_from_a_workflow_without_a_version_is_counted_unversioned_onc
     )
     line = {"type": "qa.both", "facts": {"code": "ok"}}
     # Two lines, two event_ids, one run stamp: the store dedupes the second, which still routes.
-    report = asyncio.run(script_runner._admit_events(
+    report = asyncio.run(script_event_lines.admit_events(
         schedule, RunReport("ok", [], [], events=[line, line], run_id="run-1"),
     ))
     counted = intake_world.execute(

@@ -3,9 +3,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { showAllThreads } from '../support/commentDrawer';
+import { closeComments, showAllThreads, openComments, openResolved } from '../support/commentDrawer';
 import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
-import { deliveredBatches, headerSend, heldIn, leaveUnsent, setDeliveryPreference } from '../support/heldComments';
+import { deliveredBatches, headerSend, headerSent, headerSentStatus, heldIn, leaveUnsent, setDeliveryPreference, shownHeaderSend } from '../support/heldComments';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -21,7 +21,7 @@ async function expectHeaderSendFits(send: import('@playwright/test').Locator): P
 		const box = button.getBoundingClientRect();
 		const style = getComputedStyle(button);
 		const slot = button.closest<HTMLElement>('.sending-now');
-		const identity = button.closest<HTMLElement>('.document-identity');
+		const identity = button.closest<HTMLElement>('.drawer-foot');
 		return {
 			fits: button.scrollWidth <= button.clientWidth && box.left >= 0 && box.right <= button.ownerDocument.defaultView!.innerWidth,
 			button: { clientWidth: button.clientWidth, scrollWidth: button.scrollWidth, width: box.width, minWidth: style.minWidth, maxWidth: style.maxWidth, flex: style.flex },
@@ -83,7 +83,7 @@ test('@surface:doc-feedback-delivery sends a held user batch from the header in 
 	const title = `feedback-delivery-${stamp}`;
 	const threadId = await createSession(request, title);
 	const token = encodeURIComponent(TEST_TOKEN);
-	// The marker sits by the lower viewport edge: body text may sit under the transient notice, but this control may not.
+	// The commented text sits by the lower viewport edge: body text may sit under the transient notice, but a comment card may not.
 	const longDocument = [...Array.from({ length: 28 }, (_, index) => `Paragraph ${index + 1} fills the canvas behind the transient delivery notice.`), 'A comment that will become due.'].join('\n\n');
 	const commentOffset = longDocument.lastIndexOf('comment');
 	const rootsResponse = await request.get(`/api/files/tree?token=${token}`);
@@ -116,10 +116,11 @@ test('@surface:doc-feedback-delivery sends a held user batch from the header in 
 	if ((page.viewportSize()?.width ?? 0) <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	await page.getByText(title, { exact: true }).first().click();
 	await page.locator('.cm-scroller').evaluate((scroller) => { scroller.scrollTop = scroller.scrollHeight; });
-	await expect(page.locator('.cm-comment-marker')).toBeVisible();
-	// The held batch waits for the header's Send, which goes once the batch is delivered.
-	await expect(headerSend(page)).toHaveText('Send 1 comment');
-	await expectHeaderSendFits(headerSend(page));
+	await expect(page.locator('.cm-comment-anchor')).toBeVisible();
+	// The held batch waits for the drawer's Send, which goes once the batch is delivered.
+	await shownHeaderSend(page);
+	await expect(headerSend(page).locator('.send-full')).toHaveText('Send 1 comment');
+	await expectHeaderSendFits(await shownHeaderSend(page));
 	await captureDeliveryFrame(page, 'header-send');
 	await page.evaluate(() => {
 		(window as Window & { feedbackVisibilityChanges?: number }).feedbackVisibilityChanges = 0;
@@ -131,39 +132,12 @@ test('@surface:doc-feedback-delivery sends a held user batch from the header in 
 	documentReloads = 0;
 	navigations = 0;
 	await headerSend(page).click();
-	const confirmation = page.locator('.document-canvas .delivery-confirmation .toast--success');
-	await expect(confirmation).toContainText('1 comment sent');
-	await captureDeliveryFrame(page, 'canvas-confirmation');
-	// Body text may sit behind this transient notice, but no control, marker, pin, composer, or scrollbar may.
-	const [confirmationBox, canvasBox] = await Promise.all([
-		confirmation.boundingBox(),
-		page.locator('.document-canvas').boundingBox(),
-	]);
-	expect(confirmationBox).not.toBeNull();
-	expect(canvasBox).not.toBeNull();
-	expect(confirmationBox!.y).toBeGreaterThanOrEqual(canvasBox!.y);
-	expect(confirmationBox!.y + confirmationBox!.height).toBeLessThanOrEqual(canvasBox!.y + canvasBox!.height);
-	const overlap = await page.locator('.document-canvas').evaluate((canvas) => {
-		const notice = canvas.querySelector<HTMLElement>('.delivery-confirmation .toast');
-		if (!notice) throw new Error('Expected canvas-local confirmation');
-		const noticeBox = notice.getBoundingClientRect();
-		const intersects = (box: DOMRect) => noticeBox.left < box.right && noticeBox.right > box.left
-			&& noticeBox.top < box.bottom && noticeBox.bottom > box.top;
-		const blocked = Array.from(canvas.querySelectorAll<HTMLElement>('button, [role="button"], .cm-comment-marker, [data-region-thumb]'))
-			.filter((element) => {
-				const style = getComputedStyle(element);
-				return !notice.contains(element) && style.display !== 'none' && style.visibility !== 'hidden' && intersects(element.getBoundingClientRect());
-			})
-			.map((element) => element.className || element.getAttribute('aria-label') || element.tagName);
-		const scroller = canvas.querySelector<HTMLElement>('.cm-scroller');
-		const gutter = scroller ? scroller.offsetWidth - scroller.clientWidth : 0;
-		const scrollerBox = scroller?.getBoundingClientRect();
-		const scrollbar = gutter > 0 && !!scrollerBox && intersects(new DOMRect(scrollerBox.right - gutter, scrollerBox.top, gutter, scrollerBox.height));
-		return { blocked, markerCount: canvas.querySelectorAll('.cm-comment-marker').length, scrollbar };
-	});
-	expect(overlap.markerCount, 'the lower canvas edge includes the comment marker worst case').toBeGreaterThan(0);
-	expect(overlap.blocked, 'canvas confirmation never covers an interactive control or marker').toEqual([]);
-	expect(overlap.scrollbar, 'canvas confirmation never covers the editor scrollbar').toBe(false);
+	// Details says it went (Sent where Send stood, the count in its spoken status); nothing floats over the text or a card.
+	await expect(headerSent(page)).toHaveText('Sent');
+	await expect(headerSent(page)).toBeVisible();
+	await expect(headerSentStatus(page)).toHaveText(/^1 comment sent/);
+	await expect(page.locator('.document-canvas .delivery-confirmation')).toHaveCount(0);
+	await captureDeliveryFrame(page, 'header-sent');
 	expect(await page.evaluate(() => document.querySelector('.toast-container')?.textContent ?? '')).not.toContain('1 comment sent');
 	await expect(headerSend(page)).toHaveCount(0);
 	await expect.poll(() => heldIn(artifactId, 'document-held')).toBe(0);
@@ -213,23 +187,25 @@ for (const deliverImmediately of [false, true]) test(`@surface:doc-reopen-feedba
 	await loginByUrl(page);
 	if ((page.viewportSize()?.width ?? 0) <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	await page.getByText(title, { exact: true }).first().click();
-	await page.getByRole('button', { name: /^1 open thread\b/ }).click();
+	await openComments(page, /^1 comment\b/);
 	await showAllThreads(page.getByRole('region', { name: 'Document comments', exact: true }));
 	const comment = page.getByRole('region', { name: /^Comment by / });
 	await expect(comment).toContainText('Please revisit this comment.');
 	await comment.getByRole('button', { name: 'Resolve', exact: true }).click();
+	// A resolved thread leaves the open list for the drawer's Resolved view.
+	await openResolved(page.getByRole('region', { name: 'Document comments', exact: true }));
 	const resolved = page.getByRole('region', { name: /^Resolved comment by / });
 	await expect(resolved).toBeVisible();
 	await resolved.getByRole('button', { name: 'Resolved · 1 message' }).click();
 	// The document has an owner, so the card says a re-open reaches it.
 	await expect(resolved).toContainText('Re-open asks the agent to revisit.');
 	await resolved.getByRole('button', { name: 'Re-open', exact: true }).click();
-	// The re-opened comment is held for the owner: the header's Send is its one sender, reachable once the drawer is closed.
-	await page.getByRole('region', { name: 'Document comments', exact: true }).getByRole('button', { name: 'Close comments', exact: true }).click();
+	// The re-opened comment is held for the owner in the drawer's Send lane.
+	await openComments(page);
 	if (deliverImmediately) await expect(headerSend(page)).toHaveCount(0);
 	else {
-		await expect(headerSend(page)).toHaveText('Send 1 comment');
-		await headerSend(page).click();
+		await expect(headerSend(page).locator('.send-full')).toHaveText('Send 1 comment');
+		await (await shownHeaderSend(page)).click();
 	}
 	await expect.poll(() => deliveredOwnerTask(artifactId), { timeout: 20_000 }).toMatchObject({
 		title: expect.stringMatching(/re-opened 1 comment/),

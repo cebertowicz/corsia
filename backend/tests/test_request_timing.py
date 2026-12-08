@@ -21,7 +21,7 @@ def _clear_timing_state():
 
 
 def test_histogram_percentiles_interpolate_fixed_buckets():
-    buckets = [0] * len(request_timing._BUCKET_UPPERS)
+    buckets = [0] * len(request_timing.BUCKET_UPPERS)
     buckets[0], buckets[1] = 2, 2
     assert request_timing.bucket_percentile(buckets, 0.5) == pytest.approx(1.0)
     assert request_timing.bucket_percentile(buckets, 0.95) == pytest.approx(1.9)
@@ -53,7 +53,7 @@ async def test_middleware_preserves_streaming_and_adds_server_timing(monkeypatch
     )
     assert [item["body"] for item in sent[1:]] == [b"one", b"two"]
     assert any(name == b"server-timing" for name, _ in sent[0]["headers"])
-    assert len(recorded) == 1 and recorded[0][-1] == 6
+    assert len(recorded) == 1 and recorded[0][5] == 6  # the response bytes, not the trailing snapshot
 
 
 def test_real_app_records_route_template_and_unhandled_errors():
@@ -81,6 +81,91 @@ def test_real_app_records_route_template_and_unhandled_errors():
     boom = next(value for key, value in request_timing._aggregates.items() if key[2] == "/boom")
     assert item.sum_bytes > 0 and item.max_bytes == item.sum_bytes
     assert boom.sum_bytes is None and boom.max_bytes is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_request_is_recorded_as_client_closed():
+    """A caller that stops waiting cancels the handler; that request still counts, with its time so far."""
+    started = asyncio.Event()
+
+    async def app(scope, receive, send):
+        started.set()
+        await asyncio.sleep(3600)
+
+    async def send(message):
+        raise AssertionError("nothing is sent")
+
+    task = asyncio.create_task(request_timing.RequestTimingMiddleware(app)(
+        {"type": "http", "method": "GET", "route": SimpleNamespace(path="/slow")}, None, send))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert {key[1:] for key in request_timing._aggregates} == {("GET", "/slow", "4xx")}
+    aggregate = next(iter(request_timing._aggregates.values()))
+    assert aggregate.count == 1 and aggregate.sum_bytes is None
+
+
+def test_request_over_five_seconds_is_logged_with_its_db_timing(caplog):
+    """The analytics row is unreadable outside the state root, so a request over 5 s is also a log record."""
+    import time
+
+    scope = {"method": "GET", "route": SimpleNamespace(path="/api/items/{item_id}")}
+    timing = request_timing.DbTiming(queue_ms=10, execution_ms=20, read_queue_ms=1, read_execution_ms=2,
+                                     bulk_queue_ms=300, bulk_execution_ms=4_000)
+    with caplog.at_level("WARNING", logger=request_timing.__name__):
+        request_timing.RequestTimingMiddleware._record(scope, time.perf_counter() - 2, 200, timing, 10)
+        request_timing.RequestTimingMiddleware._record(scope, time.perf_counter() - 6, 499, timing, None)
+
+    assert len(request_timing._slow_requests) == 2
+    [record] = [r for r in caplog.records if r.name == request_timing.__name__]
+    message = record.getMessage()
+    assert record.levelname == "WARNING"
+    assert message.startswith("slow request GET /api/items/{item_id} status=499 dur_ms=6")
+    assert ("dbq_ms=10 db_ms=20 dbq_read_ms=1 db_read_ms=2 dbq_bulk_ms=300 db_bulk_ms=4000 "
+            "response_bytes=None") in message
+
+
+def test_a_slow_request_logs_whether_it_was_computing_or_waiting(caplog, monkeypatch):
+    """Rows and CPU are the request's own; the proc_ pair is the process's over the window."""
+    import time
+
+    from infra import proc_rusage
+
+    monkeypatch.setattr(proc_rusage, "snapshot", lambda: (1_005, 64 * 1024))
+    scope = {"method": "GET", "route": SimpleNamespace(path="/api/items/{item_id}")}
+    timing = request_timing.DbTiming(queue_ms=10, execution_ms=4_000, rows_fetched=12_000,
+                                     cpu_ns=1_500_000_000)
+
+    with caplog.at_level("WARNING", logger=request_timing.__name__):
+        request_timing.RequestTimingMiddleware._record(
+            scope, time.perf_counter() - 6, 200, timing, 10, (1_000, 44 * 1024),
+        )
+
+    [record] = [r for r in caplog.records if r.name == request_timing.__name__]
+    assert record.getMessage().endswith(
+        "response_bytes=10 db_rows_fetched=12000 db_cpu_ms=1500.0 proc_pageins=5 proc_disk_read_kb=20"
+    )
+
+
+def test_a_slow_request_prints_no_proc_field_where_no_counter_exists(caplog, monkeypatch):
+    import time
+
+    from infra import proc_rusage
+
+    monkeypatch.setattr(proc_rusage, "snapshot", lambda: None)
+    scope = {"method": "GET", "route": SimpleNamespace(path="/api/items/{item_id}")}
+    timing = request_timing.DbTiming(execution_ms=6_000, rows_fetched=3, cpu_ns=1_000_000)
+
+    with caplog.at_level("WARNING", logger=request_timing.__name__):
+        request_timing.RequestTimingMiddleware._record(
+            scope, time.perf_counter() - 6, 200, timing, 10, (1, 1),
+        )
+
+    [record] = [r for r in caplog.records if r.name == request_timing.__name__]
+    assert record.getMessage().endswith("db_rows_fetched=3 db_cpu_ms=1.0")
+    assert "proc_pageins" not in record.getMessage()
 
 
 @pytest.mark.asyncio

@@ -284,7 +284,10 @@ def test_a_send_without_reply_context_is_stored_exactly_as_before(thread_rows):
     _admit(thread_rows, "plain", None)
     assert KEY not in _stored(thread_rows, "plain")
     _admit(thread_rows, "empty", {KEY: {"in_view": []}})
-    assert _stored(thread_rows, "empty") == _stored(thread_rows, "plain")
+    # A turn on a signed-in account stamps its own login receipt (turn id included); compare without it.
+    stamp = "_corsia_vendor_login"
+    assert ({k: v for k, v in _stored(thread_rows, "empty").items() if k != stamp}
+            == {k: v for k, v in _stored(thread_rows, "plain").items() if k != stamp})
 
 
 @pytest.mark.parametrize("extra,role", [
@@ -333,6 +336,29 @@ def test_reply_context_follows_the_viewing_line_and_precedes_the_text():
         "[First unread when opened: #4 (context, not an instruction)]",
         "go",
     ]
+
+
+def test_a_possible_duplicate_is_kept_only_as_true(thread_rows, caplog):
+    caplog.set_level(logging.INFO, logger="infra.reply_context")
+    assert _validate(thread_rows, {"possible_duplicate": True, "first_unread": {"seq": 4}}) == {
+        "possible_duplicate": True, "first_unread": {"seq": 4, "truncated": False},
+    }
+    assert _validate(thread_rows, {"possible_duplicate": "yes"}) is None
+    _assert_dropped(caplog, {"possible_duplicate:not_true": 1})
+
+
+def test_comments_that_may_repeat_an_earlier_delivery_say_so_after_them():
+    from core.message_history import render_agent_envelope
+    from core.reply_context import DELIVERY_WARNING
+
+    comment = {"cid": "c3.1", "seq": 3, "quote": "q", "note": "n"}
+    plain = render_agent_envelope("", _meta({"comments": [comment]})).managed_prefix
+    warned = render_agent_envelope("", _meta({"comments": [comment], "possible_duplicate": True})).managed_prefix
+    # The same wording chat's Retry puts before a message's text.
+    assert warned == plain + "\n" + DELIVERY_WARNING
+    # Without comments there is nothing it could repeat, so nothing renders.
+    assert render_agent_envelope("hi", _meta({"possible_duplicate": True})) == render_agent_envelope(
+        "hi", {"reply_via_post_update": True})
 
 
 @pytest.mark.parametrize("stored", [
@@ -410,14 +436,16 @@ def _project(metadata):
     )["metadata"]
 
 
-def test_broadcast_strips_the_reply_context_entirely():
+def test_broadcast_carries_the_reply_context_and_strips_the_other_private_keys():
+    # The transcript draws a send's comments from this key, so the live echo must carry
+    # what the stored row and the history page already return.
     metadata = {KEY: {
         "in_view": [[1, 2, 2]], "first_unread": {"seq": 2},
         "dropped": [{"field": "in_view"}],
-    }, "edited": True}
-    assert _project(metadata) == {"edited": True}
+    }, "runtime_context": {"step": 1}, "reply_via_post_update": 1, "edited": True}
+    assert _project(metadata) == {KEY: metadata[KEY], "edited": True}
     # The stored row is untouched.
-    assert KEY in metadata
+    assert KEY in metadata and "runtime_context" in metadata
 
 
 # --- the websocket send -------------------------------------------------------------

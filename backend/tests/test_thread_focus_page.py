@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from infra.chat_comment_schema import CHAT_VISIBLE_CONTENT_SQL
+from infra.message_update_schema import MESSAGE_UPDATE_SCHEMA_SQL
 from infra.focus_rows import FOCUS_VISIBLE_SQL, focus_kind_sql, is_focus_visible, row_kind
 from infra.message_activity import ACTIVITY_WEIGHT_SQL
 from api.thread_focus_page import (
@@ -30,6 +32,9 @@ _CALLS = json.dumps([{"id": "c", "function": {"name": "Read", "arguments": "{}"}
 
 def _db() -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
+    from infra.db_connection import register_message_sql_functions
+
+    register_message_sql_functions(conn)
     conn.row_factory = sqlite3.Row
     conn.execute(
         "CREATE TABLE messages ("
@@ -46,6 +51,8 @@ def _db() -> sqlite3.Connection:
         "CREATE TABLE active_turns (id TEXT, thread_id TEXT, status TEXT, "
         "started_at TEXT, ended_at TEXT, error TEXT)"
     )
+    # A page never draws a comment-only input, which this table marks.
+    conn.executescript(CHAT_VISIBLE_CONTENT_SQL + MESSAGE_UPDATE_SCHEMA_SQL)
     return conn
 
 
@@ -96,6 +103,19 @@ def _live(conn, turn_id: str, status: str = "running") -> None:
 
 
 class TestVisibilityParity:
+    def test_held_reply_receipt_is_visible_in_python_and_sql(self):
+        meta = json.dumps({"type": "context_event", "event_type": "held_reply.sent"})
+        row = {"role": "system", "content": "receipt", "metadata": meta}
+        assert is_focus_visible(row)
+        assert row_kind(row) == "other"
+        conn = _db()
+        conn.execute(
+            "INSERT INTO messages (id,thread_id,role,content,metadata,created_at) "
+            "VALUES ('m',?,'system','receipt',?,'t')", (_SID, meta),
+        )
+        assert conn.execute(f"SELECT {FOCUS_VISIBLE_SQL} FROM messages").fetchone()[0] == 1
+        assert conn.execute(f"SELECT {focus_kind_sql(ACTIVITY_WEIGHT_SQL)} FROM messages").fetchone()[0] == "other"
+
     @pytest.mark.parametrize("case", _FIXTURE["cases"], ids=lambda case: case["name"])
     def test_python_and_sql_rules_agree_with_the_fixture(self, case):
         row = {k: case[k] for k in ("role", "content")} | {"metadata": case["metadata_raw"]}
@@ -118,7 +138,94 @@ class TestVisibilityParity:
             assert weight == case["activity_weight"]
 
 
+class TestUsageLimitRows:
+    def test_classifier_is_not_called_for_normal_messages(self):
+        conn = _db()
+        t = _Thread(conn)
+        t.add("u")
+        t.add("w", "T1")
+        t.add("s", "T1")
+        def unexpected(_text):
+            raise AssertionError("classifier called on ordinary row")
+        conn.create_function("is_provider_usage_limit", 1, unexpected, deterministic=True)
+        page = page_focus(conn, _SID, 10, None)
+        assert len(page["messages"]) == 2
+
+    @pytest.mark.parametrize("content", ["You've hit your usage limit", "Process exited while checking billing quota"])
+    @pytest.mark.parametrize("kind", ["llm_error", "cc_error", "result"])
+    @pytest.mark.parametrize("cause, hidden", [(None, True), ("", True), ("unknown", True),
+                                               ("usage_limit", True), ("process_exited", False),
+                                               ("sign_in_expired", False), ("rate_limited", False)])
+    def test_limit_wording_respects_stored_cause_in_all_read_paths(self, kind, cause, hidden, content):
+        conn = _db()
+        t = _Thread(conn)
+        meta = {"type": kind, "is_error": True}
+        if cause is not None:
+            meta["cause_kind"] = cause
+        # No continuation is added: stopped usage rows must still be hidden.
+        notice = t.add("c", "T1", content=content, meta=meta)
+        row = {"role": "system", "content": content, "metadata": meta}
+        assert is_focus_visible(row) is not hidden
+        focus_ids = {row["id"] for row in page_focus(conn, _SID, 20, None)["messages"]}
+        transcript_ids = {row["id"] for row in paging._fetch_display_anchors(conn, _SID, 20, None, None, None)}
+        assert (notice not in focus_ids) is hidden
+        assert (notice not in transcript_ids) is hidden
+
+    def test_hidden_in_focus_and_transcript_with_no_orphan_retry(self):
+        conn = _db()
+        t = _Thread(conn)
+        t.add("u")
+        t.add("w", "T1")
+        claude = t.add("c", "T1", content="You've hit your 5-hour limit", meta={
+            "cc": True, "type": "result", "is_error": True, "stop_reason": "stop_sequence",
+            "cause_kind": "usage_limit", "resets_at": "2026-11-14T10:40:00-08:00",
+            "model": "opus", "next_step": "answered",
+        })
+        retry = t.add("c", meta={"event_type": "system.turn.unanswered_input", "failed_turn_id": "T1"})
+        codex = t.add("c", "T2", content="You've hit your usage limit", meta={
+            "codex": True, "type": "result", "is_error": True,
+        })
+        other = t.add("c", "T3", content="rate limited", meta={"type": "cc_error", "cause_kind": "rate_limited"})
+        page = page_focus(conn, _SID, 20, None)
+        assert other in [row["id"] for row in page["messages"]]
+        assert not {claude, retry, codex} & {row["id"] for row in page["messages"]}
+        assert [run["count"] for run in page["runs"]] == [1]
+        rows = paging._fetch_display_anchors(conn, _SID, 20, None, None, None)
+        assert other in [row["id"] for row in rows]
+        assert not {claude, retry, codex} & {row["id"] for row in rows}
+
+
 class TestStubsAndCounts:
+    @pytest.mark.parametrize("paired, expected", [(True, 1), (False, 2)])
+    def test_retry_counts_only_when_unpaired(self, paired, expected):
+        conn = _db()
+        t = _Thread(conn)
+        t.add("u")
+        t.add("c", "T1", meta={"type": "llm_error", "recovered": True})
+        t.add("c", meta={"event_type": "system.turn.unanswered_input",
+                         "failed_turn_id": "T1" if paired else "other"})
+        t.add("s", "T2")
+        conn.commit()
+
+        (stub,) = page_focus(conn, _SID, 10, None)["runs"]
+        assert stub["count"] == expected
+
+    def test_retry_after_a_failed_result_notice_counts_nothing(self):
+        # A Claude Code provider error is a visible `result` row, so its retry sits in the next run.
+        conn = _db()
+        t = _Thread(conn)
+        t.add("u")
+        notice = t.add("c", "T1", meta={"type": "result", "is_error": True}, content="API Error: 500")
+        t.add("c", meta={"event_type": "system.turn.unanswered_input", "failed_turn_id": "T1"})
+        t.add("w", "T2")
+        t.add("s", "T2")
+        conn.commit()
+
+        page = page_focus(conn, _SID, 10, None)
+        assert notice in [row["id"] for row in page["messages"]]
+        (stub,) = page["runs"]
+        assert stub["count"] == 1
+
     def test_hidden_rows_between_visible_ones_become_one_stub_each(self):
         conn = _db()
         t = _Thread(conn)
@@ -189,6 +296,18 @@ class TestStubsAndCounts:
         (stub,) = page["runs"]
         assert (stub["count"], stub["weight"], stub["kinds"]) == (2, 2, ["steps"])
         assert "starting context" not in json.dumps(page)
+
+    def test_an_overflow_continue_is_neither_counted_in_a_run_nor_sent(self):
+        conn = _db()
+        t = _Thread(conn)
+        first = t.add("u")
+        t.add("c", meta={"event_type": "context_overflow.continue"}, content="Continue the work")
+        said = t.add("s", "T2")
+        conn.commit()
+        page = page_focus(conn, _SID, 10, None)
+        assert [m["id"] for m in page["messages"]] == [first, said]
+        assert page["runs"] == []
+        assert "Continue the work" not in json.dumps(page)
 
     def test_a_run_of_only_a_seed_yields_no_stub(self):
         conn = _db()
@@ -504,6 +623,16 @@ class TestRangeRead:
         ]
         assert page["has_more"] is False
         assert page["oldest_id"] == "w002"
+
+    def test_range_includes_visible_send_between_work_stubs(self):
+        conn = _db()
+        t = _Thread(conn)
+        first = t.add("w", "T1")
+        send = t.add("u", content="", meta={"reply_context": {"comments": [{"cid": "reply"}]}})
+        last = t.add("w", "T1")
+        conn.commit()
+        page = page_run_range(conn, _SID, 10, first, last, None)
+        assert [m["id"] for m in page["messages"]] == [first, send, last]
 
     def test_a_large_run_pages_newest_first_within_its_range(self):
         conn = self._run()

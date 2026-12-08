@@ -11,13 +11,14 @@ from pathlib import Path
 
 from core.scaffold_layouts import _project_layout, _workspace_layout
 from core.workspace_layout import resolve_project_root
+from infra.auth import is_owner_sentinel
 from infra.conductor import WORKSPACE_SCOPE
 from infra.database import get_db, write_transaction
 from infra.settings import set_setting
 from plans import public as plans
 from registry import node_retirement, service
 from registry.doc_freshness import seed_verified_from_headers
-from registry.durable_writes import _bounded_shared_files
+from registry.shared_file_scan import bounded_shared_files
 from registry.identity_metadata import merge_identity_metadata
 from registry.ownership import rehome_artifact
 from registry.shared_category_index import directory_owner_threads
@@ -72,17 +73,13 @@ def _directory_owners(shared_root: Path, project_id: str | None, db) -> dict[str
 
 
 def _registry_rule(registered: str | None, db) -> tuple[str | None, str]:
-    """Keep a persistent registry owner, or lift a temporary one to its acting owner.
-
-    A temporary owner with no persistent ancestor matches neither rule, so the
-    caller falls through to the directory and conductor rules.
-    """
+    """Keep a persistent owner, lift a temporary one, or fall through if it has no persistent ancestor."""
     if registered is None:
         return None, ""
     thread = db.execute(
         "SELECT agent_enabled FROM threads WHERE id=?", (registered,),
     ).fetchone()
-    if registered == "ui" or (thread and thread["agent_enabled"]):
+    if is_owner_sentinel(registered) or (thread and thread["agent_enabled"]):
         return registered, "registry"
     return acting_owner(registered, False, db=db), "acting_owner"
 
@@ -96,7 +93,7 @@ def inventory_shared_ownership(workspace: Path, project_id: str | None, *, db) -
     conductor = scope_conductor(project_id, db=db)
     directory_owners = _directory_owners(shared_root, project_id, db)
     rows: list[Assignment] = []
-    files = sorted(_bounded_shared_files(shared_root), key=lambda item: item.as_posix())
+    files = sorted(bounded_shared_files(shared_root), key=lambda item: item.as_posix())
     for path in files:
         artifact = service.find_file_identity(str(path), db=db)
         registered = artifact_owner(str(artifact["id"]), db=db) if artifact else None
@@ -105,7 +102,9 @@ def inventory_shared_ownership(workspace: Path, project_id: str | None, *, db) -
         header = resolve_header_owner(header_value, project_id, db) if header_value else None
         conflict = bool(header and registered and header != registered)
         trigger = fields.get("review")
-        owner, rule = (header, "header") if header else _registry_rule(registered, db)
+        owner, rule = _registry_rule(registered, db) if registered is not None and is_owner_sentinel(registered) else (
+            (header, "header") if header else _registry_rule(registered, db)
+        )
         if owner is None:
             category = path.relative_to(shared_root).parts[0]
             if category in directory_owners:
@@ -158,7 +157,7 @@ def _claim_tasks(
 ) -> None:
     grouped: dict[str, list[Assignment]] = {}
     for row in rows:
-        if row.owner and row.owner != "ui":
+        if row.owner and not is_owner_sentinel(row.owner):
             grouped.setdefault(row.owner, []).append(row)
     for owner, owned in grouped.items():
         plan = plans.ensure_plan("thread", owner, db=db)
@@ -225,7 +224,7 @@ def _scaffold_shared_tree(workspace: Path, project_id: str | None, *, db) -> boo
         for relative, content in layout.files
         if relative.startswith("shared/")
     }
-    actual = tuple(_bounded_shared_files(root / "shared"))
+    actual = tuple(bounded_shared_files(root / "shared"))
     return set(actual) == set(expected) and all(
         path.read_text(encoding="utf-8") == content
         for path, content in expected.items()
@@ -259,7 +258,9 @@ def apply_shared_ownership(
         details = ", ".join(f"{row.path} ({row.rule})" for row in unassigned)
         raise ValueError(f"shared ownership assignment has unassignable files: {details}")
     root = _scope_root(workspace, project_id, db)
-    assert root is not None
+    if root is None:
+        # A project whose folder is gone has no shared files to own; nothing is recorded.
+        return rows
     applied: list[Assignment] = []
     with write_transaction(db, scope="assign_shared_ownership") as connection:
         for row in rows:
@@ -275,13 +276,15 @@ def apply_shared_ownership(
                     connection, artifact_id=str(artifact["id"]),
                     thread_id=str(initial_owner), trigger="ownership_assignment",
                 )
-            rehome_artifact(
-                integration=str(artifact["integration"]), type=str(artifact["type"]),
-                external_id=str(artifact["external_id"]),
-                new_owner_thread_id=str(row.owner), actor_thread_id=None,
-                authority="system", reason="ownership_assignment",
-                source_path=str(path), db=connection, show_to_new_owner=False,
-            )
+            current_owner = artifact_owner(str(artifact["id"]), db=connection)
+            if current_owner is None or not is_owner_sentinel(current_owner):
+                rehome_artifact(
+                    integration=str(artifact["integration"]), type=str(artifact["type"]),
+                    external_id=str(artifact["external_id"]),
+                    new_owner_thread_id=str(row.owner), actor_thread_id=None,
+                    authority="system", reason="ownership_assignment",
+                    source_path=str(path), db=connection, show_to_new_owner=False,
+                )
             if row.trigger:
                 merge_identity_metadata(
                     connection, str(artifact["id"]), {"update_trigger": row.trigger},

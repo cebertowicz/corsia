@@ -7,7 +7,6 @@ Through the real tool, intake, evaluation, runner, spawn and Claude Code runtime
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -59,12 +58,76 @@ async def test_a_matching_rule_starts_one_review_worker_that_reads_only_its_inpu
     launch = _launch(worker)
     start_dir = world["folder"] / "workers" / str(_decision(rule))
     assert launch["confinement"] == "untrusted"
-    assert launch["add_dirs"] == [str(world["staging"].resolve()), str(start_dir)]
+    from infra.thread_confinement import read_dirs
+    assert read_dirs(worker, get_db()) == (str(world["staging"].resolve()), str(start_dir))
 
     await settle_all()
     assert starts(rule)[0][0] == "returned"
     assert [kind for kind, _ in worker_events()] == ["worker.result"]
-    assert not start_dir.exists()
+    assert start_dir.is_dir() and not any(start_dir.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_settled_worker_cold_launch_keeps_its_start_readable(world):
+    from automation import worker_runner
+    from infra.database import get_db
+    from subagents.cc_confinement import launch_confinement
+    from subagents.cc_startup_context import _launch_confinement
+
+    rule = await make_rule()
+    await request()
+    assert await worker_runner.drive() == 1
+    worker = starts(rule)[0][3]
+    await settle_all()
+    assert starts(rule)[0][0] == "returned"
+    confinement = launch_confinement(worker, None, get_db())
+    assert _launch_confinement(confinement, confinement.working_dir, worker) == "untrusted"
+
+
+@pytest.mark.asyncio
+async def test_startup_repairs_old_missing_start_path_for_cold_launch(world):
+    from automation import worker_runner
+    from automation.worker_start_repair import repair_worker_start_dirs
+    from infra.database import get_db
+    from infra.thread_confinement import record
+    from subagents.cc_confinement import ConfinementRefused, launch_confinement
+    from subagents.cc_startup_context import _launch_confinement
+
+    rule = await make_rule()
+    await request()
+    assert await worker_runner.drive() == 1
+    worker = starts(rule)[0][3]
+    await settle_all()
+    start = world["folder"] / "workers" / str(_decision(rule))
+    start.rmdir()  # The old settlement removed this path.
+    db = get_db()
+    confinement = launch_confinement(worker, None, db)
+    with pytest.raises(ConfinementRefused):
+        _launch_confinement(confinement, confinement.working_dir, worker)
+
+    other = world["folder"] / "other" / "2"
+    nondigit = start.parent / "not-a-number"
+    nested = start.parent / "3" / "4"
+    missing_parent = world["folder"] / "missing" / "workers" / "5"
+    db.execute("INSERT INTO threads (id, user_id, spawned_by, created_at, updated_at) "
+               "VALUES ('repair-shapes', 'user-1', ?, 't', 't')", (OWNER,))
+    record(db, "repair-shapes", "untrusted", tuple(map(str, (other, nondigit, nested, missing_parent))))
+    purged = start.parent / "987654"
+    db.execute("INSERT INTO threads (id, user_id, spawned_by, lifecycle_state, created_at, updated_at) "
+               "VALUES ('repair-purged', 'user-1', ?, 'purged', 't', 't')", (OWNER,))
+    record(db, "repair-purged", "untrusted", (str(purged),))
+    db.commit()
+    db.close()
+    repair_worker_start_dirs()
+    repair_worker_start_dirs()  # Idempotent.
+    assert start.is_dir() and not any(start.iterdir())
+    assert not any(path.exists() for path in (other, nondigit, nested, missing_parent, purged))
+    db = get_db()
+    try:
+        confinement = launch_confinement(worker, None, db)
+        assert _launch_confinement(confinement, confinement.working_dir, worker) == "untrusted"
+    finally:
+        db.close()
 
 
 # 2 -- a repeated request starts nothing, while queued and after its result returned.
@@ -99,63 +162,28 @@ async def test_a_staging_path_outside_the_folder_is_refused_and_the_owner_told(w
     assert [row[0] for row in starts(rule)] == ["refused", "returned"]
 
 
-def _repo(tmp: Path) -> tuple[Path, str]:
-    repo = tmp / "repo"
-    (repo / ".claude").mkdir(parents=True)
-    (repo / ".claude" / "settings.json").write_text("{}\n")
-    (repo / "app.py").write_text("x = 1\n")
-    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
-           "GIT_COMMITTER_EMAIL": "t@t", "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"}
-    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "c"]):
-        subprocess.run(["git", *args], cwd=repo, env=env, check=True)
-    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True,
-                         check=True).stdout.strip()
-    return repo, sha
-
-
-def _register(world, repo: Path) -> None:
-    from infra.database import write_transaction
-    from infra.project_repo_policy import register_repo_policy
-
-    with write_transaction(None, scope="rule_worker_repo") as db:
-        register_repo_policy(world["project"], "app", repo, pinned_branch=None,
-                             protect_base_checkout=False, db=db)
-
-
-# 1 (head) -- the head tree comes from the object store into the start's own directory.
+# 1 (read paths) -- a worker reads its staging directory and its start's empty directory, and its
+# working directory is neither of them, an ancestor of either, or inside either.
 @pytest.mark.asyncio
-async def test_the_head_tree_is_written_from_the_object_store_beside_never_above_the_cwd(world, tmp_path):
+async def test_the_worker_reads_only_its_staging_and_start_directories_and_never_runs_in_them(world):
     from automation import worker_runner
+    from infra.database import get_db
+    from infra.thread_confinement import read_dirs
 
-    repo, sha = _repo(tmp_path)
-    _register(world, repo)
     world["reply"].write_text("HANG")
     rule = await make_rule()
-    await request(head_repo="app", head_sha=sha)
+    await request()
     assert await worker_runner.drive() == 1
-    head = world["folder"] / "workers" / str(_decision(rule)) / "head"
-    assert (head / "app.py").read_text() == "x = 1\n"
-    worker = starts(rule)[0][3]
+    [(outcome, _reason, _identity, worker)] = starts(rule)
+    assert outcome == "started"
+    staging = world["staging"].resolve()
+    start = world["folder"] / "workers" / str(_decision(rule))
+    assert read_dirs(worker, get_db()) == (str(staging), str(start))
+    assert start.is_dir() and list(start.iterdir()) == []
     cwd = Path(_launch(worker)["working_dir"])
     assert cwd.name == "confined" and cwd.is_dir()
-    assert head not in cwd.parents and cwd != head and cwd not in head.parents
-
-
-# 9 -- a head SHA not in the object store, or a head with no SHA, refuses the start.
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("sha", "cause"), [
-    ("0" * 40, "commit 000000000000 is not in app's object store"),
-    (None, "head_repo needs head_sha"),
-])
-async def test_a_missing_head_sha_refuses_the_start(world, tmp_path, sha, cause):
-    repo, _sha = _repo(tmp_path)
-    _register(world, repo)
-    rule = await make_rule()
-    await request(head_repo="app", head_sha=sha)
-    await settle_all()
-    [(outcome, reason, _identity, _worker)] = starts(rule)
-    assert outcome == "refused" and reason.startswith(cause)
-    assert _workers() == [] and cause in owner_wakes()[0]
+    for read in (staging, start):
+        assert cwd != read and cwd not in read.parents and read not in cwd.parents
 
 
 # 10 -- a paused owner's start is skipped, not replayed; a fresh request after resume starts.

@@ -2,19 +2,22 @@
 
 A task held for the user with nothing to act on reads red while the user's
 queue is empty, so the plan looks stalled and no one moves it. An agent's
-``block_node`` on the user therefore names its ask. A choice answerable
-as asked, even one from a document, is a raised decision, which already holds
+``block_node`` on the user therefore names its ask. A choice someone with no
+history could make from the card alone is a raised decision, which already holds
 its source task (``plans.wait_causes``), so a block beside one is refused.
-Anything the user must judge itself is a registered artifact the plan's thread owns: the block links it to the task with the existing
-``attention`` role and raises it in the user's one attention pile. When the
-user clears that ask, the holds it placed clear and the agent is told
-(``cleared``). ``shared/planning/plans-simplify-2026-09-29.md``.
+Anything else the user must decide or judge is a brief, a registered artifact the
+plan's thread owns: the block links it to the task with the existing ``attention``
+role and raises it in the user's one attention pile. When the user clears that
+ask, the holds it placed clear and the agent is told (``cleared``).
+``shared/planning/plans-simplify-2026-09-29.md``.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from infra import write_effects
+from infra.database import TransactionOwnershipError, write_transaction
 import plans.ask_endings as ask_endings
 import plans.operator_display_state as operator_display_state
 import plans.service as service
@@ -25,10 +28,11 @@ NO_ASK = (
     "route that fits. A fact or preference only they know: ask in chat with "
     "post_update and arm a deadline watch on this task to carry the wait. A "
     "step only their hands can take: add a task with assignee user, how-to in "
-    "its description. A choice they can answer as asked, even one from a "
-    "document: raise a decision on this task; it holds the task by itself. "
-    "Only if they must judge the thing itself (a draft to send, a design, "
-    "requirements): register it and pass its artifact id as ask_artifact_id."
+    "its description. A choice someone with no history could make from the "
+    "card alone: raise a decision on this task; it holds the task by itself. "
+    "Anything else they must decide or judge (a choice that needs its "
+    "background, a draft to send, a design, requirements): write a brief, "
+    "register it and pass its artifact id as ask_artifact_id."
 )
 DECISION_HOLDS = (
     "this task has an open decision, which already holds it until the user "
@@ -52,6 +56,7 @@ _ENDS_ASK = {
 ASK_ENDINGS = ask_endings.ASK_ENDINGS
 #: What an agent may ask the user to review: the viewers that carry a review bar.
 ASKABLE_TYPES = ("document", "image")
+_COMMENT_TASKS = "person_comment_task_reconcile"
 
 
 def askable_sql(alias: str) -> str:
@@ -134,25 +139,31 @@ def open_ask_artifacts(db, artifact_id: str | None = None) -> list[dict]:
     return [dict(row) for row in db.execute(sql, () if artifact_id is None else (artifact_id,))]
 
 
+def ask_not_deferred_sql(hold_id_sql: str) -> str:
+    """Whether this particular open ask has not been deferred by the person."""
+    return f"NOT EXISTS (SELECT 1 FROM plan_ask_deferrals d WHERE d.hold_id={hold_id_sql})"
+
+
+def ask_exists_sql(artifact_id_sql: str, node_id_sql: str | None = None, *, deferred=True, paused=True) -> str:
+    """EXISTS an open ask on the artifact (from that node); ``False`` drops one the person or a pause defers."""
+    where = f"ask.owner_id={artifact_id_sql}" + ("" if node_id_sql is None else f" AND ask.node_id={node_id_sql}")
+    if not deferred:
+        where += " AND " + ask_not_deferred_sql('ask.hold_id')
+    if not paused:
+        where += f" AND NOT {operator_display_state.ask_deferred_sql('ask.node_id', plan_state_sql='ask.plan_state')}"
+    asks = open_asks_sql("h.id AS hold_id, h.node_id, h.owner_id, p.state AS plan_state", by="all")
+    return f"EXISTS (SELECT 1 FROM ({asks}) ask WHERE {where})"
+
+
 def ask_attention_state_sql(artifact_id_sql: str, *, node_id_sql: str | None = None) -> str:
     """Return the one SQL scalar for an ask's derived attention state.
 
     ``node_id_sql`` keeps link projections scoped to their own asking node;
     without it, the scalar summarizes every open ask for the artifact.
     """
-    node_scope = "" if node_id_sql is None else f" AND ask.node_id={node_id_sql}"
-    asks = open_asks_sql("h.id AS hold_id, h.node_id, h.owner_id, p.state AS plan_state", by="all")
-    where = f"ask.owner_id={artifact_id_sql}{node_scope}"
-    return f"""CASE
-        WHEN EXISTS (
-            SELECT 1 FROM ({asks}) ask
-            LEFT JOIN plan_ask_deferrals deferred ON deferred.hold_id=ask.hold_id
-            WHERE {where} AND deferred.hold_id IS NULL
-              AND NOT {operator_display_state.ask_deferred_sql('ask.node_id', plan_state_sql='ask.plan_state')}
-        ) THEN 'raised'
-        WHEN EXISTS (SELECT 1 FROM ({asks}) ask WHERE {where}) THEN 'deferred'
-        ELSE 'cleared'
-    END"""
+    raised = ask_exists_sql(artifact_id_sql, node_id_sql, deferred=False, paused=False)
+    return f"""CASE WHEN {raised} THEN 'raised'
+        WHEN {ask_exists_sql(artifact_id_sql, node_id_sql)} THEN 'deferred' ELSE 'cleared' END"""
 
 
 def ask_attention_state(db, artifact_id: str) -> str | None:
@@ -267,14 +278,7 @@ def require(db, plan, node_id: str, params, actor) -> str | None:
     ask = params.get("ask_artifact_id")
     if not isinstance(ask, str) or not ask.strip():
         raise service.PlanInputError(NO_ASK)
-    known, owner = artifact_links.identity_owner(ask, db=db)
-    if not known:
-        raise service.PlanInputError(f"ask_artifact_id {ask!r} names no registered artifact")
-    if owner != plan["owner_id"]:
-        raise service.PlanInputError("ask_artifact_id must name an artifact this thread owns")
-    identity = db.execute(
-        "SELECT type,state FROM artifact_identities WHERE id=?", (ask.strip(),),
-    ).fetchone()
+    identity = artifact_links.require_ask_owner(db, ask, plan["owner_id"])
     if identity["type"] == decision_projection.DECISION_TYPE:
         raise service.PlanInputError(
             "a decision is not blocked on; raise it, and it holds its task by itself"
@@ -291,6 +295,64 @@ def attach(db, node_id: str, artifact_id: str, *, actor_id: str | None, provenan
     artifact_links.link(
         node_id, artifact_id, "attention", actor_id=actor_id, provenance=provenance, db=db,
     )
+
+
+def comment_tasks_changed(db, artifact_ids) -> None:
+    """Reconcile each document's comment task once this write commits, once per document.
+
+    Called where an input of the task changes: an ask, a suggestion's decision, the owner. In a
+    transaction nobody here owns, it reconciles in place and a failure fails that write.
+    """
+    ids = list(dict.fromkeys(str(artifact_id) for artifact_id in artifact_ids))
+    if not ids:
+        return
+    try:
+        write_effects.after_commit_merged(db, _COMMENT_TASKS, ids, lambda owed: _reconcile_comment_tasks(db, owed))
+    except TransactionOwnershipError:
+        from plans import person_comment_task
+
+        for artifact_id in ids:
+            with write_transaction(db, scope=_COMMENT_TASKS) as connection:
+                person_comment_task.reconcile(connection, artifact_id)
+
+
+def hold_cleared(db, hold) -> None:
+    """After ``holds.clear_write``, the one path that ends a hold: reconcile what it may have changed.
+
+    An ended ask on a document may bring its comment task back. Any hold ending on a comment task
+    itself (a pause, a block, a watch) may let a close it was spared while held go through now.
+    """
+    from plans.person_comment_task import PROVENANCE
+
+    ask = hold["kind"] == "blocked" and hold["owner_kind"] == "user" and hold["owner_id"]
+    documents = [
+        row["artifact_id"]
+        for row in db.execute(
+            "SELECT artifact_id,role,provenance FROM plan_node_artifact_links WHERE node_id=?", (hold["node_id"],),
+        )
+        if row["provenance"] == PROVENANCE or (ask and row["role"] == "attention" and row["artifact_id"] == hold["owner_id"])
+    ]
+    comment_tasks_changed(db, documents)
+
+
+def _reconcile_comment_tasks(db, artifact_ids) -> None:
+    """After commit, reconcile each document in its own write; one failure never skips the rest.
+
+    The failures are raised together once every document has had its turn, so they reach the
+    after-commit failure path (``write_effects.run``) like any other committed effect's.
+    """
+    from plans import person_comment_task
+
+    failures = []
+    for artifact_id in artifact_ids:
+        try:
+            with write_transaction(db, scope=_COMMENT_TASKS) as connection:
+                person_comment_task.reconcile(connection, artifact_id)
+        except Exception as error:
+            error.add_note(f"comment task reconcile for document {artifact_id}")
+            failures.append(error)
+    if failures:
+        raise ExceptionGroup("comment task reconcile failed", failures)
 
 
 def withdraw_node_asks(

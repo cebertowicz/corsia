@@ -182,17 +182,13 @@ def persist_turn_settlement(
     ended_at: str | None = None,
     db: sqlite3.Connection | None = None,
     mark_idle_checkpoint: bool = True,
+    admission_failure_hook=None,
 ) -> TerminalSettlement:
     """Commit one terminal and return the exact work made runnable by it."""
     return finish_turn(
-        turn_id,
-        outcome=outcome,
-        ended_at=ended_at or utc_now_iso(),
-        successor_turn_id=str(uuid.uuid4()),
-        boot_epoch=BOOT_EPOCH,
-        error=error,
-        db=db,
-        mark_idle_checkpoint=mark_idle_checkpoint,
+        turn_id, outcome=outcome, ended_at=ended_at or utc_now_iso(),
+        successor_turn_id=str(uuid.uuid4()), boot_epoch=BOOT_EPOCH, error=error, db=db,
+        mark_idle_checkpoint=mark_idle_checkpoint, admission_failure_hook=admission_failure_hook,
     )
 
 
@@ -205,11 +201,8 @@ def quarantine_unsettled_writes(turn_id: str, *, error: str) -> None:
 
 
 def _commit_terminal(
-    turn_id: str,
-    outcome: str,
-    error: str | BaseException | None,
-    ended_at: str | None,
-    quarantine: str | None,
+    turn_id: str, outcome: str, error: str | BaseException | None,
+    ended_at: str | None, quarantine: str | None, admission_failure_hook,
 ) -> TerminalSettlement | LockRefused:
     """One attempt. A lock refusal means the terminal committed nothing
     (``finish_turn`` contains its post-commit failures); quarantine is idempotent.
@@ -217,7 +210,8 @@ def _commit_terminal(
     try:
         if quarantine is not None:
             quarantine_unsettled_writes(turn_id, error=quarantine)
-        return persist_turn_settlement(turn_id, outcome, error, ended_at=ended_at)
+        return persist_turn_settlement(turn_id, outcome, error, ended_at=ended_at,
+                                       admission_failure_hook=admission_failure_hook)
     except Exception as refused:
         if is_lock_refusal(refused):
             return LockRefused(refused)
@@ -225,12 +219,9 @@ def _commit_terminal(
 
 
 async def commit_turn_terminal(
-    turn_id: str,
-    outcome: str,
-    error: str | BaseException | None = None,
-    *,
-    ended_at: str | None = None,
-    quarantine: str | None = None,
+    turn_id: str, outcome: str, error: str | BaseException | None = None,
+    *, ended_at: str | None = None, quarantine: str | None = None,
+    admission_failure_hook=None,
 ) -> TerminalSettlement:
     """Commit terminal state without starting work before its owner releases.
 
@@ -239,7 +230,7 @@ async def commit_turn_terminal(
     """
     ended_at = ended_at or utc_now_iso()
     return await retry_until_committed(
-        lambda: run_in_db(_commit_terminal, turn_id, outcome, error, ended_at, quarantine),
+        lambda: run_in_db(_commit_terminal, turn_id, outcome, error, ended_at, quarantine, admission_failure_hook),
         subject=f"turn {turn_id}",
     )
 
@@ -248,19 +239,26 @@ async def drive_turn_settlement(
     settlement: TerminalSettlement,
 ) -> TerminalResult:
     """Drive every action returned by one already-committed terminal."""
+    from automation.turn_end_effects import deliver_turn_end_after
     from infra.thread_execution import drive_terminal_settlement
+    from infra.failed_child_admission import drive_failed_child
 
-    await drive_terminal_settlement(settlement)
+    try:
+        await deliver_turn_end_after(settlement.turn_end_effects, lambda: drive_terminal_settlement(settlement))
+    finally:
+        await drive_failed_child(settlement.admission_failure_notice)
     return settlement.result
 
 
 async def settle_turn_terminal(
     turn_id: str, outcome: str, error: str | BaseException | None = None,
     *, ended_at: str | None = None, quarantine: str | None = None,
+    admission_failure_hook=None,
 ) -> TerminalResult:
     """Commit one terminal and synchronously drive all work it exposes."""
     settlement = await commit_turn_terminal(
         turn_id, outcome, error, ended_at=ended_at, quarantine=quarantine,
+        admission_failure_hook=admission_failure_hook,
     )
     return await drive_turn_settlement(settlement)
 
@@ -271,9 +269,10 @@ async def settle_owned_turn_terminal(
     error: str | BaseException | None = None,
     *,
     release: Callable[[], None] | None = None,
+    admission_failure_hook=None,
 ) -> None:
     """Settle one preadmitted turn and release its runtime before its successor."""
-    settlement = await commit_turn_terminal(turn_id, outcome, error)
+    settlement = await commit_turn_terminal(turn_id, outcome, error, admission_failure_hook=admission_failure_hook)
     if settlement.result is not TerminalResult.APPLIED:
         raise TurnTerminalOwnershipError(
             f"terminal owner rejected admitted turn {turn_id}: {settlement.result.value}"

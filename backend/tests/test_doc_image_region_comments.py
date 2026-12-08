@@ -75,6 +75,17 @@ def _threads(client, artifact_id: str) -> dict[str, dict]:
     return {c["id"]: c for c in r.json()["comments"]}
 
 
+def test_image_pin_survives_unreadable_document_context(integration_client, doc, monkeypatch):
+    from doceditor import comment_create_db
+    artifact = _register(integration_client, doc)
+    def unreadable(_path):
+        raise OSError('document unavailable')
+    monkeypatch.setattr(comment_create_db, 'read_doc_text', unreadable)
+    response = _post(integration_client, artifact, doc, LOGIN, {'x': .1, 'y': .2})
+    assert response.status_code == 200, response.text
+    assert response.json()['comment']['image_src'] == str(doc.parent / 'img' / 'login.png')
+
+
 def test_a_region_on_a_doc_image_anchors_on_its_markdown_and_numbers_per_image(integration_client, doc):
     artifact_id = _register(integration_client, doc)
     login = doc.parent / "img" / "login.png"
@@ -138,9 +149,9 @@ def test_a_moved_doc_pin_is_placed_on_the_current_image(integration_client, doc)
     [
         ("Plain words here.\n", "Plain words", "image"),
         ("![Remote](https://example.com/a.png)\n", "![Remote](https://example.com/a.png)", "web image"),
-        ("![Gone](img/missing.png)\n", "![Gone](img/missing.png)", "could not be found"),
+        ("![Gone](img/missing.png)\n", "![Gone](img/missing.png)", "couldn’t be found"),
         ("![Notes](notes.md)\n", "![Notes](notes.md)", "not an image"),
-        ("![Folder](img/folder.png)\n", "![Folder](img/folder.png)", "not a file"),
+        ("![Folder](img/folder.png)\n", "![Folder](img/folder.png)", "isn’t a file"),
     ],
 )
 def test_a_doc_region_needs_an_image_stored_in_the_workspace(integration_client, doc, text, markdown, detail):
@@ -152,6 +163,18 @@ def test_a_doc_region_needs_an_image_stored_in_the_workspace(integration_client,
 
     assert r.status_code == 400, r.text
     assert detail in r.text
+    assert str(doc.parent.resolve()) not in r.text and str(doc.parent) not in r.text
+
+
+def test_a_refused_doc_image_is_named_from_the_workspace_root(integration_client, doc, integration_workspace):
+    artifact_id = _register(integration_client, doc)
+    (doc.parent / "img" / "cart.png").unlink()
+
+    r = _post(integration_client, artifact_id, doc, CART, {"x": 0.1, "y": 0.1})
+
+    assert r.status_code == 400, r.text
+    named = (doc.parent / "img" / "cart.png").relative_to(integration_workspace).as_posix()
+    assert r.json() == {"detail": f"the image {named} couldn’t be found.", "kind": "region_target"}
 
 
 def test_a_doc_region_without_its_image_is_refused(integration_client, doc):
@@ -262,13 +285,13 @@ def test_a_doc_pin_does_not_move_onto_an_image_now_outside_the_scope(integration
     r = integration_client.patch(_url(f"/api/comments/{comment['id']}"), json={"region": {"x": 0.5, "y": 0.5}})
 
     assert r.status_code == 400, r.text
-    assert "outside this document's scope" in r.text
+    assert "isn’t in this project or workspace" in r.text
 
 
 def test_listing_comments_never_reads_an_image_now_outside_the_scope(integration_client, doc, tmp_path_factory,
                                                                       monkeypatch):
     """Judging a pin stale reads its image, so the list passes the same scope check as every other read."""
-    from doceditor import image_regions
+    from doceditor import image_revision
 
     artifact_id = _register(integration_client, doc)
     comment = _region_comment(integration_client, artifact_id, doc, CART, {"x": 0.2, "y": 0.2})
@@ -277,8 +300,8 @@ def test_listing_comments_never_reads_an_image_now_outside_the_scope(integration
     cart.unlink()
     cart.symlink_to(outside)
     read = []
-    real = image_regions.sha256_file
-    monkeypatch.setattr(image_regions, "sha256_file", lambda path: read.append(Path(path).resolve()) or real(path))
+    real = image_revision.sha256_file
+    monkeypatch.setattr(image_revision, "sha256_file", lambda path: read.append(Path(path).resolve()) or real(path))
 
     listed = _threads(integration_client, artifact_id)[comment["id"]]
 
@@ -359,7 +382,7 @@ async def test_a_project_document_never_reads_an_image_in_another_project(integr
         doc_path=str(doc), quote=str(secret), region={"x": 0.1, "y": 0.1}, body="b", _thread_id=r.json()["thread_id"],
     )
 
-    assert str(created).startswith("Error") and "outside" in str(created), created
+    assert str(created).startswith("Error") and "isn’t in this project or workspace" in str(created), created
 
 
 def test_listing_scopes_its_reader_once_however_many_images(integration_client, doc, monkeypatch):

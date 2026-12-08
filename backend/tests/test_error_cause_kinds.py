@@ -74,6 +74,7 @@ def test_the_table_only_names_listed_kinds():
     (TimeoutError("slow"), None),
     (OmlxLoadedStateError("not loaded"), "provider_model_not_loaded"),
     (RuntimeError("You've hit your session limit"), "provider_usage_limit"),
+    (RuntimeError("You've hit your 5-hour limit · resets 10am (America/Los_Angeles)"), "provider_usage_limit"),
     (_status(openai.RateLimitError, 429, "You exceeded your current quota"), "provider_usage_limit"),
     (_status(openai.InternalServerError, 500), None),
     (RuntimeError("something odd"), None),
@@ -226,13 +227,14 @@ def test_native_error_step_writes_cause_kind_to_the_row_and_the_live_frame(monke
     async def _turn_end(*a, **kw):
         return None
 
+    async def _no_saved_row_broadcast(*a, **kw):
+        return None
+
     monkeypatch.setattr("core.step_handler.run_in_db", _run_in_db)
     monkeypatch.setattr("core.step_handler.write_transaction", lambda *a, **kw: _Tx())
     monkeypatch.setattr("core.step_handler.record_turn_end_logged", _turn_end)
-    monkeypatch.setattr(
-        "core.turn_error_surface.apply_error_next_steps",
-        lambda db, thread_id, rows: rows[0]["metadata"].setdefault("next_step", None),
-    )
+    # This test stubs persistence; the real saved-row broadcast is covered separately.
+    monkeypatch.setattr("core.step_handler.broadcast_llm_error", _no_saved_row_broadcast)
     monkeypatch.setattr(
         "core.step_handler.insert_message",
         lambda thread_id, role, content, meta, **kw: stored.append(meta),
@@ -253,11 +255,11 @@ def test_native_error_step_writes_cause_kind_to_the_row_and_the_live_frame(monke
     assert stored[0] == {
         "type": "llm_error", "model": "test/model", "turn_id": "turn-cause",
         "cause_kind": "usage_limit", "resets_at": "2099-01-01T00:00:00+00:00",
-        "next_step": None,
     }
     assert stored[1]["cause_kind"] == "unknown" and "resets_at" not in stored[1]
     assert frames[0]["cause_kind"] == "usage_limit" and frames[0]["resets_at"] == payload["resets_at"]
     assert frames[0]["reference"] == reference
+    assert "next_step" not in frames[0]
     assert frames[1]["cause_kind"] == "unknown"
 
 
@@ -280,8 +282,6 @@ def test_process_exit_rows_carry_cause_and_cause_kind(monkeypatch, module, harne
 
     errors = importlib.import_module(module)
     monkeypatch.setattr(errors, "broadcast_stored_message", lambda *a, **kw: None)
-    if module.endswith("cc_runtime_errors"):
-        monkeypatch.setattr(errors, "reconcile_expired_login", lambda *a, **kw: None)
     stored: list[dict] = []
 
     def _insert(thread_id, role, text, meta, **kw):
@@ -298,6 +298,7 @@ def test_process_exit_rows_carry_cause_and_cause_kind(monkeypatch, module, harne
 @pytest.mark.parametrize(("event", "cause", "kind"), [
     ({"result": _EXPIRED}, "sign_in_expired", "sign_in_expired"),
     ({"result": "You've hit your session limit"}, None, "usage_limit"),
+    ({"result": "You've hit your 5-hour limit · resets 3pm (America/Los_Angeles)"}, None, "usage_limit"),
     ({"result": "Prompt is too long"}, "context_window_exceeded", "context_overflow"),
     ({"result": "something broke"}, None, "unknown"),
 ])

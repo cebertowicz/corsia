@@ -1,5 +1,5 @@
 import { describe, expect, it, afterEach, vi } from 'vitest';
-import { EditorState, StateEffect } from '@codemirror/state';
+import { Compartment, EditorState, StateEffect } from '@codemirror/state';
 import { history, undo } from '@codemirror/commands';
 import { insertNewlineContinueMarkup, markdown, markdownKeymap } from '@codemirror/lang-markdown';
 import { forceParsing } from '@codemirror/language';
@@ -9,6 +9,7 @@ import { commentMarks, setCommentRanges } from './comment-marks';
 import { commentRail } from './comment-rail';
 import { markdownLivePreview } from './markdown-live';
 import { markdownTasks, toggleTasksOnSelection } from './markdown-tasks';
+import { documentInputPolicy } from './document-reading';
 
 vi.mock('$lib/product_events', () => ({ emitProductEvent: vi.fn() }));
 import { emitProductEvent } from '$lib/product_events';
@@ -123,6 +124,38 @@ describe('markdown tasks', () => {
 		expect(toggleTasksOnSelection(view)).toBe(false);
 	});
 
+	it('leaves a task alone in Reading and toggles it again after Edit, through the editor input policy', () => {
+		const mode = new Compartment();
+		const state = EditorState.create({
+			doc: '- [ ] reading item\n',
+			selection: { anchor: 0 },
+			extensions: [history(), markdown({ extensions: GFM }), markdownLivePreview, markdownTasks, mode.of(documentInputPolicy(false, true))]
+		});
+		const view = new EditorView({ state, parent: document.body });
+		if (!forceParsing(view, view.state.doc.length, 1_000)) throw new Error('markdown parser did not finish');
+		views.push(view);
+		const box = () => view.dom.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+
+		// Reading: the box is disabled, a click on its control and the keyboard toggle change nothing, and no product event is sent.
+		expect(box().disabled).toBe(true);
+		box().closest('.cm-md-task-control')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+		expect(toggleTasksOnSelection(view)).toBe(false);
+		expect(view.state.doc.toString()).toBe('- [ ] reading item\n');
+		expect(emitProductEvent).not.toHaveBeenCalled();
+
+		// Edit: the same widget is rebuilt enabled and a click toggles the source marker.
+		view.dispatch({ effects: mode.reconfigure(documentInputPolicy(false, false)) });
+		expect(box().disabled).toBe(false);
+		box().click();
+		expect(view.state.doc.toString()).toBe('- [x] reading item\n');
+
+		// Back to Reading: inert again.
+		view.dispatch({ effects: mode.reconfigure(documentInputPolicy(false, true)) });
+		expect(box().disabled).toBe(true);
+		box().closest('.cm-md-task-control')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+		expect(view.state.doc.toString()).toBe('- [x] reading item\n');
+	});
+
 	it('keeps comment decorations anchored across a toggle', () => {
 		const doc = '- [ ] annotated\n';
 		const view = mount(doc, { comments: true });
@@ -132,21 +165,18 @@ describe('markdown tasks', () => {
 		expect(view.dom.querySelector('.cm-comment-anchor')?.textContent).toContain('annotated');
 	});
 
-	it('puts the threads of nearby lines in one margin marker and opens them', async () => {
+	it('gives each commented line one empty position entry for its threads', async () => {
 		const view = mount('one comment\nsecond comment\n', { comments: true });
-		const onMarkerFocus = vi.fn();
 		view.dispatch({ effects: setCommentRanges.of([
-			{ from: 0, to: 3, id: 'one', onMarkerFocus },
-			{ from: 4, to: 11, id: 'two', onMarkerFocus },
-			{ from: 12, to: 18, id: 'three', onMarkerFocus },
+			{ from: 0, to: 3, id: 'one' },
+			{ from: 4, to: 11, id: 'two' },
+			{ from: 12, to: 18, id: 'three' },
 		]) });
 		await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
-		// No layout in jsdom: both lines sit within one coarse-pointer target height, so one cluster.
-		const markers = view.dom.querySelectorAll<HTMLButtonElement>('.cm-comment-marker');
-		expect(markers).toHaveLength(1);
-		expect(markers[0].textContent).toBe('3');
-		markers[0].click();
-		expect(onMarkerFocus).toHaveBeenCalledWith(['one', 'two', 'three'], markers[0]);
+		const lines = [...view.dom.querySelectorAll<HTMLElement>('.cm-comment-line')];
+		expect(lines.map((line) => line.dataset.commentIds)).toEqual(['one,two', 'three']);
+		expect(lines.every((line) => line.textContent === '')).toBe(true);
+		expect(view.dom.querySelector('.cm-comment-marker')).toBeNull();
 	});
 
 	it('continues a task as an unchecked task through the existing markdown continuation', () => {

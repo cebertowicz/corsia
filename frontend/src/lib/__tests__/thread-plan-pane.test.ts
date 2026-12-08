@@ -1,4 +1,5 @@
 import { flushSync, mount, tick, unmount } from "svelte";
+import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ThreadPlanPane from "$lib/components/plans/ThreadPlanPane.svelte";
 import PlanHeadControls from "$lib/components/plans/PlanHeadControls.svelte";
@@ -54,7 +55,7 @@ function envelope(
           updated_at: "now",
         },
         owner: { label: "Thread", project_id: null, thread_id: threadId },
-        progress: { done: 1, total: 2, open: 1, liveness: "advancing", distribution: { ...EMPTY_DISTRIBUTION, active: 1 }, ...over },
+        progress: { done: 1, total: 2, open: 1, open_above: over.open_above ?? over.open ?? 1, liveness: "advancing", distribution: { ...EMPTY_DISTRIBUTION, active: 1 }, ...over },
         display: planDisplay("working", "active"),
         oversize: null,
         current_node_ids: ["step-1"],
@@ -253,7 +254,7 @@ describe("ThreadPlanPane", () => {
   });
 
   it("a flat plan with finished work counts what is left, never 0 of N (#2190 review)", async () => {
-    const flat = envelope("t1", { done: 0, total: 1, open: 1, liveness: "advancing" });
+    const flat = envelope("t1", { done: 0, total: 1, open: 1, open_above: 1, liveness: "advancing" });
     flat.plans[0].folds = TWO_FINISHED;
     flat.plans[0].root_count = 3;
     mockFetch(200, flat, { ETag: '"r1"' });
@@ -263,6 +264,15 @@ describe("ThreadPlanPane", () => {
     expect(host.querySelector(".progress")?.textContent).toBe("1 left");
     expect(host.textContent).not.toContain("0/1");
   });
+
+  it.each([{ open: 8, above: 5 }, { open: 3, above: 0 }])(
+    "header counts $above above the line with $open open", async ({ open, above }) => {
+      mockFetch(200, envelope("t1", { open, open_above: above }), { ETag: '"r1"' });
+      component = mountWithHead("t1");
+      await settle();
+      expect(host.querySelector(".progress")?.textContent).toBe(`${above} left`);
+    },
+  );
 
   it("a plan with open work shows no all-finished notice", async () => {
     mockFetch(200, envelope("t1"), { ETag: '"r1"' });
@@ -449,10 +459,11 @@ describe("ThreadPlanPane", () => {
     expect(host.textContent).not.toContain("t1");
   });
 
-  it("names genuine human decisions and hands off to the canonical dock", async () => {
-    const { __reset, focusRequest } =
-      await import("$lib/stores/attentionDock.svelte");
+  it("names genuine human decisions and hands off to Activity", async () => {
+    const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
+    const { activityOpenRequest } = await import("$lib/stores/activityOpen");
     __reset();
+    activityOpenRequest.set(null);
     const payload = envelope("t1");
     payload.attention = { awaiting_count: 2 };
     routedFetch({
@@ -476,21 +487,19 @@ describe("ThreadPlanPane", () => {
     expect(host.querySelector(".decision-chip")).toBeFalsy();
     expect(host.textContent).not.toContain("P5 needs one canonical home");
 
-    let requests = 0;
-    const stop = focusRequest.subscribe(() => {
-      requests += 1;
-    });
     indicator.click();
     await settle();
-    stop();
-    expect(requests).toBeGreaterThan(1);
+    // The indicator opens Activity on its top to-do; a decision is answered there.
+    expect(get(activityOpenRequest)).toEqual({ externalId: null });
     expect(host.querySelector(".decision-chip")).toBeFalsy();
+    activityOpenRequest.set(null);
   });
 
   it("opens a refreshed non-head decision row in this thread", async () => {
-    const { __reset, activeId, queue } =
-      await import("$lib/stores/attentionDock.svelte");
+    const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
+    const { activityOpenRequest } = await import("$lib/stores/activityOpen");
     __reset();
+    activityOpenRequest.set(null);
     activeThreadId.set("t1");
     const source = { ...SOURCE, thread_id: "t1", thread_label: "This thread" };
     const head = decisionItem({ id: "decision-head", title: "Head decision", source });
@@ -515,15 +524,13 @@ describe("ThreadPlanPane", () => {
 
     expect(network.calls.filter((url) => url.includes("/api/attention/queue"))).toHaveLength(1);
     expect(host.textContent).toContain("Refreshed tail decision");
-    let active: string | null = null;
-    const stopActive = activeId.subscribe((value) => (active = value));
-    stopActive();
-    expect(active).toBe("decision-tail");
+    expect(get(activityOpenRequest)).toEqual({ externalId: "decision-tail" });
+    activityOpenRequest.set(null);
     __reset();
   });
 
   it("reports a stale decision row instead of swallowing the click", async () => {
-    const { __reset, queue } = await import("$lib/stores/attentionDock.svelte");
+    const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
     __reset();
     activeThreadId.set("t1");
     const decision = decisionItem({
@@ -549,7 +556,7 @@ describe("ThreadPlanPane", () => {
   });
 
   it("renders its own thread's rows and the plan's total when that spans more", async () => {
-    const { __reset, queue } = await import("$lib/stores/attentionDock.svelte");
+    const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
     __reset();
     activeThreadId.set("t1");
     const own = decisionItem({
@@ -580,27 +587,8 @@ describe("ThreadPlanPane", () => {
     __reset();
   });
 
-  it("never lists a comment reply from this thread as a decision row", async () => {
-    const { __reset, queue } = await import("$lib/stores/attentionDock.svelte");
-    __reset();
-    activeThreadId.set("t1");
-    queue.set({ ...queueBody(null, 0, []), reply_items: [{
-      detail: {
-        title: "launch-plan.md", unread_count: 1, newest_at: "2026-10-24",
-        destination: { pane: "document-replies", id: "artifact-1" },
-        source: { thread_id: "t1" },
-      },
-    }] });
-    routedFetch({ "/api/plans/operator": () => ok(envelope("t1"), '"r1"') });
-    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
-    await settle();
-
-    expect(host.querySelectorAll(".decision-row")).toHaveLength(0);
-    __reset();
-  });
-
   it("clears a stale right-pane decision handoff instead of swallowing the click", async () => {
-    const { __reset } = await import("$lib/stores/attentionDock.svelte");
+    const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
     __reset();
     const payload = envelope("t1");
     payload.attention = { awaiting_count: 1 };
@@ -662,6 +650,7 @@ describe("ThreadPlanPane", () => {
   it("shows one count of unfinished work, with the read budget only in its hint", async () => {
     const large = envelope("t1");
     large.plans[0].progress.open = 12;
+    large.plans[0].progress.open_above = 12;
     large.plans[0].oversize = { open: 41, budget: 40 };
     mockFetch(200, large, { ETag: '"large"' });
     component = mountWithHead("t1");
@@ -807,7 +796,7 @@ describe("ThreadPlanPane", () => {
           available: true,
           plan_id: "cp1",
           thread_id: "child-thread",
-          progress: { done: 1, total: 2, open: 1, liveness: "advancing" },
+          progress: { done: 1, total: 2, open: 1, open_above: 1, liveness: "advancing" },
         },
       }),
     ];
@@ -840,7 +829,7 @@ describe("ThreadPlanPane", () => {
                   project_id: null,
                   thread_id: "child-thread",
                 },
-                progress: { done: 1, total: 2, open: 1, liveness: "advancing", distribution: { ...EMPTY_DISTRIBUTION, active: 1 } },
+                progress: { done: 1, total: 2, open: 1, open_above: 1, liveness: "advancing", distribution: { ...EMPTY_DISTRIBUTION, active: 1 } },
                 display: planDisplay("working", "active"),
                 current_node_ids: [],
                 next_node_ids: [],
@@ -898,7 +887,7 @@ describe("ThreadPlanPane", () => {
           available: true,
           plan_id: "cp1",
           thread_id: "child-thread",
-          progress: { done: 1, total: 2, open: 1, liveness: "advancing" },
+          progress: { done: 1, total: 2, open: 1, open_above: 1, liveness: "advancing" },
         },
       }),
     ];
@@ -1000,7 +989,7 @@ function spawnEnvelope(threadId: string): OperatorEnvelope {
       available: true,
       plan_id: "cp1",
       thread_id: "child-thread",
-      progress: { done: 1, total: 2, open: 1, liveness: "advancing" },
+      progress: { done: 1, total: 2, open: 1, open_above: 1, liveness: "advancing" },
     },
   })];
   return env;
@@ -1024,7 +1013,7 @@ function childEnvelope(title: string): OperatorEnvelope {
           updated_at: "now",
         },
         owner: { label: "Child", project_id: null, thread_id: "child-thread" },
-        progress: { done: 1, total: 2, open: 1, liveness: "advancing", distribution: { ...EMPTY_DISTRIBUTION, active: 1 } },
+        progress: { done: 1, total: 2, open: 1, open_above: 1, liveness: "advancing", distribution: { ...EMPTY_DISTRIBUTION, active: 1 } },
         display: planDisplay("working", "active"),
         current_node_ids: [],
         next_node_ids: [],

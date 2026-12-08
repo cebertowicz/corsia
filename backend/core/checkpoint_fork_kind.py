@@ -10,6 +10,7 @@ from core.fork_runtime import ForkKind, native_iteration_limit
 from core.fork_types import ProviderForkRejected
 
 CHECKPOINT_TOOL_NAME = "continuity_edit"
+FORK_STEP_LIMITS = {"native": native_iteration_limit, "claude-code": None, "codex": None}
 
 
 async def execute_checkpoint_tool(agent: Any, name: str, arguments: dict[str, Any],
@@ -33,9 +34,16 @@ async def shutdown_checkpoint(fork_id: str) -> None:
     await run_in_db(checkpoints.cancel, fork_id, ended_at=utc_now_iso())
 
 
-def provider_failure(harness: str, detail: str) -> None:
-    """Keep CC/Codex partial output; Native provider errors have no result body."""
-    if harness == "native":
+def provider_failure(harness: str, detail: str, cause: str | None = None) -> None:
+    """Keep CC/Codex partial output, except under a usage limit; Native errors have no body.
+
+    A usage limit is never a narrative: raising leaves the installed checkpoint
+    in place. ``cause`` is the adapter's structured cause; the error text decides
+    only where the cause does not name the failure (``harness_cause_kind``).
+    """
+    from llm.error_cause import harness_cause_kind
+
+    if harness == "native" or harness_cause_kind(harness, cause, detail) == "usage_limit":
         raise ProviderForkRejected(detail)
 
 
@@ -45,7 +53,7 @@ CHECKPOINT_KIND = ForkKind(
     tool_refusal="Native checkpoints may only use continuity_edit.",
     over_room_text="{excess} tokens over the remaining checkpoint room and was not sent; write the checkpoint now.",
     tool_executor=execute_checkpoint_tool,
-    step_limits={"native": native_iteration_limit, "claude-code": None, "codex": None},
+    step_limits=FORK_STEP_LIMITS,
     end_handler=capture_and_install,
     limit_or_failure_handler=terminal_failure,
     usage_binder=bind_usage,

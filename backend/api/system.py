@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import psutil
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from api.setup import _trusted_json_post, _trusted_request
@@ -19,26 +20,29 @@ from infra import bulletins, config
 from infra.auth import authenticate, require_human_user, require_user
 from infra.cpu_sampler import apply_cpu_profiler, cpu_sampler_running
 from infra.db_async import run_in_db
+from infra.host_cpu import usage_pct as host_cpu_usage_pct
 from infra.platform_paths import app_bundle_root
 from infra.settings import (
     delete_agent_default,
     get_feature_flags,
     get_host_access_auto_approve,
     get_host_access_reviewer_fallback,
+    get_usage_sharing,
     save_agent_defaults,
     save_setting_merge,
+    save_usage_sharing,
 )
 
 router = APIRouter(prefix="/api", tags=["system"])
 router.include_router(system_admin_router)
 
-# Host-access review settings change what activates, so only a human session may
-# save them. The reviewer model has its own conductor rule in update_settings.
-_HUMAN_ONLY_HOST_ACCESS_SETTINGS = frozenset({
-    "host_access_auto_approve",
-    "host_access_reviewer_fallback",
-})
-_EXACT_REVIEWER_MODELS = ("host_access_reviewer_model", "reviewer_model", "reviewer_fallback_model")
+# Host-access review settings change what activates, and sharing settings send data off
+# this computer, so only a human session may save either. The reviewer model has its
+# own conductor rule in update_settings.
+_HUMAN_ONLY_HOST_ACCESS_SETTINGS = frozenset({"host_access_auto_approve", "host_access_reviewer_fallback"})
+_HUMAN_ONLY_SHARING_SETTINGS = frozenset({"live_bulletins", "usage_sharing"})
+_EXACT_REVIEWER_MODELS = ("host_access_reviewer_model",)
+_BOOLEAN_SETTINGS = ("host_access_auto_approve", "host_access_reviewer_fallback", "usage_sharing")
 
 def _debug_version_overlay_default() -> bool:
     """Hide the checkout build stamp in an immutable packaged app by default.
@@ -177,6 +181,7 @@ def _settings_snapshot() -> dict:
         "host_access_auto_approve": get_host_access_auto_approve(),
         "corrections_classifier": corrections_classifier,
         "host_access_reviewer_fallback": get_host_access_reviewer_fallback(),
+        "usage_sharing": get_usage_sharing(),
         "features": _features_snapshot(flags),
         "capabilities": {"browser_automation": browser_available()},
         "live_bulletins": live_bulletins,
@@ -192,14 +197,11 @@ async def get_settings(user: dict = Depends(require_user)):
 
 def _save_exact_model_defaults(body: dict) -> dict:
     """Save the no-fallback model settings in ``body``: exact runnable IDs only."""
-    from reviewer.reviewer_runner import reviewer_model_error
-
     updated = {key: body[key] for key in _EXACT_REVIEWER_MODELS if key in body}
     for key, value in updated.items():
-        if value is None and key != "reviewer_model":
+        if value is None:
             continue
-        error = (reviewer_save_error(value) if key == "host_access_reviewer_model"
-                 else reviewer_model_error(value))
+        error = reviewer_save_error(value)
         if error is not None:
             raise HTTPException(400, error)
     for key, value in updated.items():
@@ -257,28 +259,24 @@ async def update_settings(body: dict, user: dict = Depends(require_user)):
     if "devices" in body:
         raise HTTPException(400, "Devices must be changed through /api/devices")
 
-    if _HUMAN_ONLY_HOST_ACCESS_SETTINGS.intersection(body) or "live_bulletins" in body:
+    if (_HUMAN_ONLY_HOST_ACCESS_SETTINGS | _HUMAN_ONLY_SHARING_SETTINGS).intersection(body):
         require_human_user(user)
     if any(key in body for key in _EXACT_REVIEWER_MODELS) and not _conductor_sets_reviewer(user, body):
         require_human_user(user)
 
-    updated = {}
+    booleans = {key: body[key] for key in _BOOLEAN_SETTINGS if key in body}
+    if invalid := next((key for key, value in booleans.items() if not isinstance(value, bool)), None):
+        raise HTTPException(400, f"{invalid} must be a boolean")
+
+    updated: dict = {}
     if any(key in body for key in _EXACT_REVIEWER_MODELS):
         updated.update(await run_in_db(_save_exact_model_defaults, body))
 
-    if "host_access_auto_approve" in body:
-        auto_approve = body["host_access_auto_approve"]
-        if not isinstance(auto_approve, bool):
-            raise HTTPException(400, "host_access_auto_approve must be a boolean")
-        save_agent_defaults({"host_access_auto_approve": auto_approve})
-        updated["host_access_auto_approve"] = auto_approve
-
-    if "host_access_reviewer_fallback" in body:
-        fallback = body["host_access_reviewer_fallback"]
-        if not isinstance(fallback, bool):
-            raise HTTPException(400, "host_access_reviewer_fallback must be a boolean")
-        await run_in_db(save_agent_defaults, {"host_access_reviewer_fallback": fallback})
-        updated["host_access_reviewer_fallback"] = fallback
+    if agent_defaults := {key: value for key, value in booleans.items() if key in _HUMAN_ONLY_HOST_ACCESS_SETTINGS}:
+        await run_in_db(save_agent_defaults, agent_defaults)
+    if "usage_sharing" in booleans:
+        await run_in_db(save_usage_sharing, booleans["usage_sharing"])
+    updated.update(booleans)
 
     if "live_bulletins" in body:
         live_bulletins = body["live_bulletins"]
@@ -338,13 +336,9 @@ async def system_status(user: dict = Depends(require_user)):
             "network_setup": _network_setup(),
         }
 
-    import psutil
-
     GIB = 1024**3
 
     def _collect_system_stats():
-        import subprocess
-
         result = {}
         try:
             vm = psutil.virtual_memory()
@@ -367,24 +361,13 @@ async def system_status(user: dict = Depends(require_user)):
             result["memory"] = {"error": str(e)}
 
         try:
-            top = subprocess.run(
-                ["top", "-l", "1", "-n", "0"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            for line in top.stdout.split("\n"):
-                if "CPU usage" in line:
-                    parts = line.split(",")
-                    for part in parts:
-                        if "idle" in part:
-                            idle = float(part.strip().split("%")[0])
-                            result["cpu"] = {
-                                "usage_pct": round(100 - idle, 1),
-                                "idle_pct": idle,
-                            }
-                            break
-                    break
+            # Busy share of the window since the previous reading, whichever worker
+            # thread took that one.
+            usage = host_cpu_usage_pct()
+            result["cpu"] = {
+                "usage_pct": round(usage, 1),
+                "idle_pct": round(100 - usage, 1),
+            }
         except Exception as e:
             result["cpu"] = {"error": str(e)}
 

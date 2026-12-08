@@ -1,9 +1,11 @@
 <script lang="ts">
+	import { keepTyped } from '$lib/actions/keepTyped';
 	import { get } from 'svelte/store';
 	import { token } from '$lib/stores/auth';
 	import { threads, demoteAgentLocally, type Thread } from '$lib/stores/threads';
 	import { Button } from './ui';
 	import { plainResponseError } from '$lib/plainError';
+	import { apiFetch } from '$lib/api/request';
 
 	let { thread }: { thread: Thread | null } = $props();
 
@@ -91,7 +93,8 @@
 		busy = true;
 		error = '';
 		try {
-			const res = await fetch(`/api/agents/${id}?token=${encodeURIComponent(t)}`, {
+			const res = await apiFetch(`/api/agents/${id}`, {
+				sessionInAddress: true,
 				method: 'PATCH',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
@@ -124,7 +127,8 @@
 		busy = true;
 		error = '';
 		try {
-			const res = await fetch(`/api/agents/${id}?token=${encodeURIComponent(t)}`, {
+			const res = await apiFetch(`/api/agents/${id}`, {
+				sessionInAddress: true,
 				method: 'DELETE',
 			});
 			if (!res.ok) throw new Error(await plainResponseError(res, 'Could not remove this agent. Try again.'));
@@ -145,7 +149,7 @@
 
 	{#if editing}
 		<div class="agent-form">
-			<textarea
+			<textarea use:keepTyped
 				bind:value={description}
 				rows="3"
 				placeholder="Responsibility"

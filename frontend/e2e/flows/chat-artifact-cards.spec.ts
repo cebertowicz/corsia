@@ -6,6 +6,7 @@ import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { setFocusMode } from '../support/focusMode';
+import { expectAskPlacement } from '../support/askPlacement';
 import { syntheticPng } from '../support/syntheticImages';
 
 /**
@@ -173,13 +174,16 @@ for (const [label, width, theme] of SURFACES) {
 			const held = new Promise<void>((resolve) => { release = resolve; });
 			await page.route('**/api/attention/*/clear', async (route) => { await held; await route.continue(); });
 			await row.click();
-			const reviewBar = page.locator('.review-bar');
+			// A phone's ask is the docked card; on a larger screen it is the row in the document header (its receipt is a `.review-bar` too).
+			const form = width === 393 ? 'docked' : 'header';
+			const reviewBar = page.locator(form === 'docked' ? '[data-ask-card]' : '.review-bar');
 			await expect(reviewBar).toBeVisible();
+			await expectAskPlacement(page, form);
 			await reviewBar.getByRole('button', { name: 'Approve', exact: true }).click();
 			await expect(row).toHaveAttribute('data-card-state', 'approved');
 			await screenshot(page, `chat-card-answer-flip-${width}-${theme}`);
 			release();
-			await expect(reviewBar.locator('.rb-receipt')).toContainText('You approved this');
+			await expect(reviewBar.locator('.rb-receipt')).toContainText('Approved');
 		});
 
 		test(`@surface:chat-cards an image ask has a thumbnail and an unavailable artifact is not tappable (${label})`, async ({ page, request }, info) => {
@@ -230,7 +234,7 @@ for (const theme of ['light', 'dark'] as const) {
 			await screenshot(page, `chat-chips-1440-${theme}-wrapped`);
 		});
 
-		test(`@surface:chat-cards settled counts show and yield at the phone width (${theme})`, async ({ page, request }, info) => {
+		test(`@surface:chat-cards an approved card settles at the phone width (${theme})`, async ({ page, request }, info) => {
 			test.skip(info.project.name !== 'chromium-mobile', 'phone is proved by the mobile project');
 			await setFocusMode(request, true);
 			const artifact = await seedArtifact(request, `Chat settled ${theme}`);
@@ -238,14 +242,15 @@ for (const theme of ['light', 'dark'] as const) {
 			await page.route('**/api/attention/*/clear', (route) => route.fulfill({
 				status: 200,
 				contentType: 'application/json',
-				body: JSON.stringify({ review: { verdict: 'approved_with_changes', note: null, feedback_counts: { comments: 2, suggestions: 1, edits: 0 } } }),
+				body: JSON.stringify({ review: { verdict: 'approved', note: null, feedback_counts: { comments: 2, suggestions: 1, edits: 0 } } }),
 			}));
 			await openTranscript(page, artifact, 393, theme);
 			const row = card(page, artifact);
 			await row.click();
-			await page.locator('.review-bar').getByRole('button', { name: 'Approve', exact: true }).click();
-			await expect(row).toHaveAttribute('data-card-state', 'approved_with_changes');
-			await expect(row).toContainText('2 comments, 1 suggestion');
+			await page.locator('[data-ask-card]').getByRole('button', { name: 'Approve', exact: true }).click();
+			await expect(row).toHaveAttribute('data-card-state', 'approved');
+			await expect(row).toContainText('Approved');
+			await expect(row).not.toContainText('2 comments, 1 suggestion');
 			await screenshot(page, `chat-card-settled-counts-${theme}`);
 		});
 
@@ -261,7 +266,7 @@ for (const theme of ['light', 'dark'] as const) {
 			const row = card(page, artifact);
 			await screenshot(page, `chat-card-failed-send-${theme}-before`);
 			await row.click();
-			await page.locator('.review-bar').getByRole('button', { name: 'Approve', exact: true }).click();
+			await page.locator('[data-ask-card]').getByRole('button', { name: 'Approve', exact: true }).click();
 			await expect(row).toHaveAttribute('data-card-state', 'approved');
 			await screenshot(page, `chat-card-failed-send-${theme}-during`);
 			release();

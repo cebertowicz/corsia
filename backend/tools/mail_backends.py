@@ -8,6 +8,7 @@ the draft's reply target and host copy, delivery through the shared claimed-deli
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from email.message import EmailMessage
@@ -16,6 +17,8 @@ from typing import Any, Protocol
 from connections.account_errors import AccountError
 from connections.calendar_document import Invite
 from connections.connected_accounts import GOOGLE_PROVIDER, MAILHOST_PROVIDER
+from connections.mail.conversation import ConversationEmail
+from connections.mail.received_attachments import Attachment
 from tools.mail_guard import Message
 from tools.gmail_backend import GMAIL
 from tools.mailhost_backend import MAIL_HOST
@@ -41,6 +44,9 @@ class MailReader(Protocol):
 
     def check_message_id(self, value: object, account_id: str) -> str: ...
 
+    async def attachment_bytes(self, account_id: str, message_id: str, attachments: Sequence[Attachment]) -> list[bytes | None]:
+        """Each listed attachment's bytes, None for one that could not be fetched."""
+
 
 class MailBackend(Protocol):
     @property
@@ -48,8 +54,8 @@ class MailBackend(Protocol):
 
     async def draft_metadata(
         self, account: dict, existing: dict | None, reply_id: object,
-    ) -> tuple[dict, str | None, str]:
-        """``(target, reply label, signature)`` for a draft about to be saved."""
+    ) -> tuple[dict, str]:
+        """``(target, signature)`` for a draft about to be saved."""
 
     async def guard_data(
         self, account_id: str, message_id: str, since: datetime | None = None,
@@ -58,6 +64,9 @@ class MailBackend(Protocol):
 
     async def fetch_body(self, account_id: str, message_id: str) -> str:
         """Fetch the body for one guard evidence message or reply quote."""
+
+    async def conversation(self, account_id: str, target: dict) -> list[ConversationEmail]:
+        """Every email of the conversation a saved reply draft answers, with its text, read in one go."""
 
     async def sent_html(self, account_id: str) -> list[str]:
         """HTML from at most five recent messages sent by this account."""

@@ -282,6 +282,14 @@ describe('documentLinkTarget', () => {
 		expect(documentLinkTarget(DOC_PATH, 'my%20notes/a%25b.md')).toBe('/workspace/shared/documents/my%20notes/a%25b.md');
 	});
 
+	it('resolves a relative target cited at a line from the document folder, as that file', () => {
+		expect(documentLinkTarget(DOC_PATH, 'DECISIONS.md:143')).toBe('/workspace/shared/documents/DECISIONS.md');
+		expect(documentLinkTarget(DOC_PATH, '../y.md:12:3')).toBe('/workspace/shared/y.md');
+		// An encoded colon is the same citation, so it resolves from the document folder too, not the workspace root.
+		expect(documentLinkTarget(DOC_PATH, 'DECISIONS.md%3A143')).toBe('/workspace/shared/documents/DECISIONS.md');
+		expect(documentLinkTarget(DOC_PATH, '../y.md%3a12%3A3')).toBe('/workspace/shared/y.md');
+	});
+
 	it('passes absolute paths, anchors and other schemes on as written', () => {
 		for (const href of ['/workspace/a.md', '/thread/abc', '/settings/providers', '#top', 'https://example.com/a', 'mailto:a@b.c']) {
 			expect(documentLinkTarget(DOC_PATH, href)).toBe(href);
@@ -294,16 +302,18 @@ describe('documentLinkTarget', () => {
 });
 
 describe('following a document link through the app router', () => {
-	const ROOTS = [{ id: 'w', label: 'Workspace', kind: 'workspace' as const, path: '/workspace', nodes: [], capped: false }];
+	const ROOTS = [{ id: 'w', label: 'Workspace', kind: 'workspace' as const, path: '/workspace' }];
 	const THREAD = 'thread-links';
 
 	function deps(overrides: Partial<LinkResolverDeps> = {}): LinkResolverDeps {
 		return {
 			activeThreadId: () => THREAD,
 			projectId: () => 'project-1',
-			fetchTree: vi.fn().mockResolvedValue(ROOTS),
+			fetchRoots: vi.fn().mockResolvedValue(ROOTS),
 			fetchRevision: vi.fn().mockImplementation(async (path: string) => ({ exists: !path.endsWith('missing.md'), path, revision: 'r', size: 1, writable: true, artifact_id: null })),
+			openLoading: vi.fn(() => 'loading-1'),
 			openArtifact: vi.fn(),
+			failLoading: vi.fn(),
 			showError: vi.fn(),
 			openExternal: vi.fn().mockResolvedValue(undefined),
 			isTauri: () => false,
@@ -325,19 +335,20 @@ describe('following a document link through the app router', () => {
 		expect(opened(d)).toEqual(['/workspace/shared/documents/DECISIONS.md', '/workspace/shared/y.md', '/workspace/other/z.md']);
 	});
 
-	it('does not find a path that leaves every workspace root, and tells the person', async () => {
+	it('does not find a path that leaves every workspace root, and says so in its tab', async () => {
 		const d = deps();
 		expect(await follow('../../../../outside.md', d)).toBe('error');
 		expect(await follow('/etc/hosts', d)).toBe('error');
 		expect(d.openArtifact).not.toHaveBeenCalled();
-		expect(d.showError).toHaveBeenCalledTimes(2);
-		expect(d.showError).toHaveBeenCalledWith("Couldn't find the linked workspace document");
+		expect(vi.mocked(d.failLoading).mock.calls).toEqual([[THREAD, 'loading-1', 'unavailable'], [THREAD, 'loading-1', 'unavailable']]);
+		expect(d.showError).not.toHaveBeenCalled();
 	});
 
-	it('tells the person when the document is missing', async () => {
+	it('says so in its tab when the document is missing', async () => {
 		const d = deps();
 		expect(await follow('./missing.md', d)).toBe('error');
-		expect(d.showError).toHaveBeenCalledWith("Couldn't find the linked workspace document");
+		expect(d.failLoading).toHaveBeenCalledWith(THREAD, 'loading-1', 'unavailable');
+		expect(d.showError).not.toHaveBeenCalled();
 		expect(d.openArtifact).not.toHaveBeenCalled();
 	});
 

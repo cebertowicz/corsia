@@ -1,6 +1,6 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { get } from 'svelte/store';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { toasts } from '$lib/stores/toast';
 
 const mocks = vi.hoisted(() => {
@@ -37,6 +37,8 @@ const mocks = vi.hoisted(() => {
 vi.mock('$lib/api/docs', () => ({
 	fetchContent: mocks.fetchContent,
 	fetchRevision: mocks.fetchRevision,
+	// A link's Retry resolves through the roots read; it never answers here, so the tab stays loading.
+	fetchRoots: vi.fn(() => new Promise(() => {})),
 	writeContent: vi.fn(async () => ({ saved: true, revision: 'r-written' })),
 	registerArtifact: vi.fn(),
 }));
@@ -57,8 +59,9 @@ vi.mock('$lib/stores/docCommentArrivals', () => ({
 }));
 vi.mock('$lib/stores/docComments', async () => ({
 	docComments: mocks.docComments,
+	pickedComments: (await import('svelte/store')).writable(new Set<string>()),
 	commentLoads: { subscribe(run: (value: Record<string, unknown>) => void) { run({}); return () => {}; } },
-	hasNewReplies: (await import('$lib/stores/docCommentProjection')).hasNewReplies,
+	hasUnread: (await import('$lib/stores/docCommentProjection')).hasUnread,
 	rangeFor: mocks.rangeFor,
 	remapComments: () => {},
 	loadComments: mocks.loadComments,
@@ -67,17 +70,23 @@ vi.mock('$lib/stores/docComments', async () => ({
 	resolveComment: mocks.resolveComment,
 	ackComment: mocks.ackComment,
 	flushPositions: vi.fn(),
+	onCommentsReloaded: () => () => {},
 }));
 
-vi.mock('$lib/documentImagePlace', async (importOriginal) => ({
-	...await importOriginal<typeof import('$lib/documentImagePlace')>(),
-	restoreDocumentPlace: mocks.restoreDocumentPlace,
-}));
+vi.mock('$lib/documentImagePlace', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/documentImagePlace')>();
+	return {
+		...actual,
+		documentRestorer: (root: () => HTMLElement | undefined) => actual.documentRestorer(root, mocks.restoreDocumentPlace),
+	};
+});
 
 import ArtifactLeaf from './ArtifactLeaf.svelte';
+import DocumentBarTestHost from './DocumentBarTestHost.test.svelte';
+import { MOUNT_WAIT_MS } from '../__tests__/fixtures/mountWait';
 import { documentOpenCapability } from '$lib/artifactDocumentOpenCapability';
 import { updateDocumentOpenCapability } from '$lib/ws/presence';
-import { threadWorkspaces, openArtifactTab, openLegacyDiscussionArchiveTab, openSubagentConversationTab, setActiveTab, splitWidth } from '$lib/stores/artifactWorkspace';
+import { threadWorkspaces, openArtifactTab, openLinkLoadingTab, markTabStatus, openLegacyDiscussionArchiveTab, openSubagentConversationTab, setActiveTab, splitWidth } from '$lib/stores/artifactWorkspace';
 import { clearDraft, docSaveDrafts, seedDraft, setDraftText } from '$lib/stores/docSaveQueue';
 import { token } from '$lib/stores/auth';
 import { paneOpen } from '$lib/stores/paneOpen';
@@ -88,6 +97,7 @@ import { setWs } from '$lib/ws/state';
 import { connectionState } from '$lib/stores/connection';
 import { LIVE_OPEN_WAIT_MS, startLiveDocuments } from '$lib/stores/liveDocuments';
 import { focusedDocComment } from '$lib/stores/docCommentFocus';
+import { pickedComments } from '$lib/stores/docComments';
 import { openTabDocumentImage, recordTabDocumentPlace, tabDocumentImage, tabViewState } from '$lib/stores/tabViewState';
 import { EditorView } from '@codemirror/view';
 
@@ -146,16 +156,29 @@ function publishShowing() {
 	});
 }
 
+/**
+ * A draft restored with unsaved text, as a remounted tab finds it: no autosave pending. Typing it with
+ * setDraftText would arm the real 700 ms autosave, which saves the draft whenever the test runs that long.
+ */
+function restoreDirtyDraft(target: Parameters<typeof seedDraft>[0], saved: string, revision: string, edited: string) {
+	seedDraft(target, saved, revision);
+	docSaveDrafts.update((all) => ({ ...all, [target.instanceId]: { ...all[target.instanceId], editText: edited, status: 'dirty' } }));
+}
+
+/** A compact leaf's document controls are drawn by the app bar, which these tests do not mount; a stand-in draws them. */
+let barHost: ReturnType<typeof mount> | null = null;
 function render(mode: 'expanded' | 'compact' = 'expanded') {
 	publishShowing();
 	component = mount(ArtifactLeaf, {
 		target: host,
 		props: { threadId: THREAD, mode },
 	});
+	if (mode === 'compact') barHost = mount(DocumentBarTestHost, { target: host });
 	flushSync();
 }
 
 beforeEach(() => {
+	vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
 	realRO = globalThis.ResizeObserver;
 	globalThis.ResizeObserver = class {
 		observe() {}
@@ -199,8 +222,21 @@ beforeEach(() => {
 	document.body.appendChild(host);
 });
 
+// jsdom ranges have no layout; the margin's anchor hold reads one, so give them an empty one (removed after each test).
+function giveRangesLayout() {
+	const layout = Range.prototype as Partial<Pick<Range, 'getClientRects' | 'getBoundingClientRect'>>;
+	layout.getClientRects = () => [] as unknown as DOMRectList;
+	layout.getBoundingClientRect = () => new DOMRect();
+}
+
+afterEach(() => {
+	const layout = Range.prototype as Partial<Pick<Range, 'getClientRects' | 'getBoundingClientRect'>>;
+	delete layout.getClientRects; delete layout.getBoundingClientRect;
+});
+
 afterEach(() => {
 	stopShowing?.(); stopShowing = null;
+	if (barHost) { unmount(barHost); barHost = null; }
 	if (component) unmount(component);
 	component = null;
 	stopLive?.(); stopLive = null;
@@ -242,7 +278,10 @@ describe('ArtifactLeaf subagent conversation presentation', () => {
 		render();
 
 		await vi.waitFor(() => expect(host.textContent).toContain('Working inside the child'));
-		expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/threads/child-thread/messages?'));
+		expect(fetchMock).toHaveBeenCalledWith(
+			expect.stringContaining('/api/threads/child-thread/messages?'),
+			{ headers: { Authorization: 'Bearer test-bearer' } },
+		);
 		expect(get(threadWorkspaces)[THREAD].activeSurface).toBe('artifact');
 		expect(get(threadWorkspaces)[THREAD].tabs[0]).toMatchObject({
 			kind: 'subagent',
@@ -290,7 +329,7 @@ describe('ArtifactLeaf legacy discussion compatibility', () => {
 });
 
 describe('ArtifactLeaf in-canvas comments', () => {
-	it('shows an orphan marker and opens its list inside the canvas without changing the right pane', async () => {
+	it('keeps an orphan in its own card, counted on the pill, and opens its list inside the canvas without changing the right pane', async () => {
 		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1200 });
 		// jsdom lays nothing out, so give the document column the width a wide canvas has: wide enough for the inline drawer.
 		const measure = HTMLElement.prototype.getBoundingClientRect;
@@ -298,19 +337,54 @@ describe('ArtifactLeaf in-canvas comments', () => {
 			const rect = measure.call(this);
 			return this.classList.contains('doc') ? { ...rect, width: 1000, right: rect.left + 1000 } as DOMRect : rect;
 		});
+		giveRangesLayout();
 		try {
 			mocks.fetchContent.mockResolvedValue({ text: 'Changed document', revision: 'r-1', writable: true, artifact: { id: 'art-comments' } });
 			mocks.setComments({ 'art-comments': [{ id: 'orphan', from: 0, to: 5, anchor: 'quote', author: 'you', text: 'note', at: 'now', resolved: false, replies: [] }] });
 			openArtifactTab(THREAD, { path: '/comments.md', title: 'comments.md' });
 			render();
-			await vi.waitFor(() => expect(host.querySelector('.comment-status')?.getAttribute('title')).toBe("1 comment couldn't be placed"));
+			await vi.waitFor(() => expect(host.querySelector('[data-comments-entry]')?.getAttribute('aria-label')).toBe('1 comment'), { timeout: MOUNT_WAIT_MS });
 			paneOpen.set(true);
-			host.querySelector<HTMLButtonElement>('.comment-status')!.click();
+			host.querySelector<HTMLButtonElement>('[data-comments-entry]')!.click();
 			flushSync();
 			expect(host.querySelector('.doc [data-doc-comments-drawer]')).not.toBeNull();
 			expect(document.body.querySelector('.popover')).toBeNull();
 			expect(host.querySelector('[data-adaptive-drawer]')).toBeNull();
 			expect(get(paneOpen)).toBe(true);
+			expect(host.querySelector('[data-doc-comments-drawer] [data-comment-id="orphan"] .ct.orphaned')).not.toBeNull();
+		} finally {
+			wide.mockRestore();
+		}
+	});
+
+	it('opens resolved threads from the drawer switch in the margin column\'s place, and only from it', async () => {
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1200 });
+		const measure = HTMLElement.prototype.getBoundingClientRect;
+		const wide = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+			const rect = measure.call(this);
+			return this.classList.contains('doc') ? { ...rect, width: 1000, right: rect.left + 1000 } as DOMRect : rect;
+		});
+		giveRangesLayout();
+		try {
+			mocks.fetchContent.mockResolvedValue({ text: 'Document text', revision: 'r-1', writable: true, artifact: { id: 'art-resolved' } });
+			mocks.setComments({ 'art-resolved': [
+				{ id: 'open', from: 0, to: 8, anchor: 'Document', author: 'you', text: 'note', at: 'now', resolved: false, replies: [] },
+				{ id: 'done', from: 9, to: 13, anchor: 'text', author: 'you', text: 'settled', at: 'now', resolved: true, replies: [] },
+			] });
+			openArtifactTab(THREAD, { path: '/resolved.md', title: 'resolved.md' });
+			render();
+			await vi.waitFor(() => expect(host.querySelector('[data-comments-entry]')?.getAttribute('aria-label')).toBe('1 comment'), { timeout: MOUNT_WAIT_MS });
+			if (!host.querySelector('.doc [data-doc-comments-drawer]')) { host.querySelector<HTMLButtonElement>('[data-comments-entry]')!.click(); flushSync(); }
+			const entry = await vi.waitFor(() => { const found = host.querySelector<HTMLButtonElement>('[data-resolved-entry]'); expect(found).not.toBeNull(); return found!; });
+			expect(entry.textContent).toBe('Resolved · 1');
+			expect(entry.getAttribute('aria-pressed')).toBe('false');
+			expect(host.querySelector('[data-resolved-column]')).toBeNull();
+			entry.click(); flushSync();
+			// The resolved list holds the column itself: nothing dims the document, and the open cards come back when it closes.
+			await vi.waitFor(() => expect(host.querySelector('.doc [data-resolved-column] [data-comment-id="done"]')).not.toBeNull());
+			expect(entry.getAttribute('aria-pressed')).toBe('true');
+			expect(document.body.querySelector('[data-adaptive-drawer]')).toBeNull();
+			await vi.waitFor(() => expect(host.querySelector('.doc [data-doc-comments-drawer] [data-comment-id="open"]')).toBeNull());
 		} finally {
 			wide.mockRestore();
 		}
@@ -322,20 +396,24 @@ describe('ArtifactLeaf in-canvas comments', () => {
 		mocks.setComments({ 'art-anchored': [{ id: 'comment', from: 0, to: 8, anchor: 'Document', author: 'you', text: 'note', at: 'now', resolved: false, replies: [] }] });
 		openArtifactTab(THREAD, { path: '/anchored.md', title: 'anchored.md' });
 		render();
-		await vi.waitFor(() => expect(host.querySelector('.comment-status')).not.toBeNull());
+		await vi.waitFor(() => expect(host.querySelector('[data-comments-entry]')).not.toBeNull());
 		expect(host.querySelector('.orphan-status')).toBeNull();
 	});
 
-	it('opens the comment list as a sheet contained by the document column on a narrow viewport without changing the right pane', async () => {
+	it('opens the comment list as a sheet contained by the document column on a phone without changing the right pane', async () => {
 		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 500 });
+		// Only a phone dims the document with the sheet; a narrow desktop canvas opens the list as a popover (DocCommentSurface.test.ts).
+		const matchMedia = window.matchMedia;
+		window.matchMedia = ((query: string) => ({ matches: query === '(max-width: 768px)', media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+		onTestFinished(() => { window.matchMedia = matchMedia; });
 		mocks.fetchContent.mockResolvedValue({ text: 'Document', revision: 'r-1', writable: true, artifact: { id: 'art-narrow' } });
 		mocks.setComments({ 'art-narrow': [{ id: 'comment', from: 0, to: 1, anchor: 'D', author: 'you', text: 'note', at: 'now', resolved: false, replies: [] }] });
 		openArtifactTab(THREAD, { path: '/narrow.md', title: 'narrow.md' });
 		render('compact');
 		// The pill sits in the header from the first frame and stays disabled until the comments load.
-		await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('.comment-status')?.disabled).toBe(false));
+		await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[data-comments-entry]')?.disabled).toBe(false));
 		paneOpen.set(false);
-		host.querySelector<HTMLButtonElement>('.comment-status')!.click();
+		host.querySelector<HTMLButtonElement>('[data-comments-entry]')!.click();
 		flushSync();
 		expect(document.querySelector('[data-adaptive-drawer].within [data-doc-comments-drawer]')).not.toBeNull();
 		expect(document.body.querySelector('.popover')).toBeNull();
@@ -355,7 +433,7 @@ describe('ArtifactLeaf in-canvas comments', () => {
 			await vi.waitFor(() => expect(mocks.loadComments).toHaveBeenCalledWith('art-clean'));
 			mocks.loadComments.mockClear();
 			emit('doc_activity', { type: 'doc_activity', artifact_id: 'art-clean', thread_id: 'agent-a', agent: 'Reviewer', kind: 'edit', span: { from: 2, to: 3 }, comment_id: null, revision: 'r-2', at: new Date().toISOString() });
-			await vi.waitFor(() => expect(get(docSaveDrafts)[tab.instanceId]?.editText).toBe('# remote edit'), { timeout: 1_500 });
+			await vi.waitFor(() => expect(get(docSaveDrafts)[tab.instanceId]?.editText).toBe('# remote edit'), { timeout: MOUNT_WAIT_MS });
 			expect(mocks.fetchContent).toHaveBeenCalledTimes(2);
 			expect(mocks.loadComments).toHaveBeenCalledWith('art-clean');
 		} finally {
@@ -441,7 +519,7 @@ describe('ArtifactLeaf in-canvas comments', () => {
 			emit('doc_activity', { type: 'doc_activity', artifact_id: 'art-dirty-race', thread_id: 'agent-a', agent: 'Reviewer', kind: 'edit', span: { from: 0, to: 1 }, comment_id: null, revision: 'r-2', at: new Date().toISOString() });
 			await vi.waitFor(() => expect(host.querySelector('.participant-trigger.arrival')).not.toBeNull());
 			setDraftText(target, '# local draft');
-			await vi.waitFor(() => expect(host.querySelector('.participant-trigger.arrival')).toBeNull(), { timeout: 1_500 });
+			await vi.waitFor(() => expect(host.querySelector('.participant-trigger.arrival')).toBeNull(), { timeout: MOUNT_WAIT_MS });
 			expect(get(docSaveDrafts)[tab.instanceId]).toMatchObject({ editText: '# local draft', savedText: '# saved' });
 		} finally {
 			stopPresence();
@@ -458,10 +536,10 @@ describe('ArtifactLeaf in-canvas comments', () => {
 		const stopPresence = startDocPresence();
 		try {
 			render();
-			await vi.waitFor(() => expect(host.querySelector('.cm-content')?.textContent).toContain('local draft'));
+			await vi.waitFor(() => expect(host.querySelector('.cm-content')?.textContent).toContain('local draft'), { timeout: MOUNT_WAIT_MS });
 			mocks.fetchContent.mockClear();
 			emit('doc_activity', { type: 'doc_activity', artifact_id: 'art-dirty', thread_id: 'agent-a', agent: 'Reviewer', kind: 'edit', span: { from: 0, to: 8 }, comment_id: null, revision: 'r-2', at: new Date().toISOString() });
-			await vi.waitFor(() => expect(host.querySelector('.participant-trigger.arrival')).not.toBeNull());
+			await vi.waitFor(() => expect(host.querySelector('.participant-trigger.arrival')).not.toBeNull(), { timeout: MOUNT_WAIT_MS });
 			expect(mocks.fetchContent).not.toHaveBeenCalled();
 			expect(get(docSaveDrafts)[tab.instanceId].editText).toBe('# local draft');
 		} finally {
@@ -479,13 +557,23 @@ describe('ArtifactLeaf in-canvas comments', () => {
 		await vi.waitFor(() => expect(host.querySelector('.presence-row')).not.toBeNull());
 		// The viewer alone says nothing the viewer does not know, so no "You" avatar.
 		expect([...host.querySelectorAll('.presence-row .avatar')].map((avatar) => avatar.getAttribute('aria-label'))).not.toContain('You');
-		expect([...host.querySelectorAll<HTMLElement>('.participant-trigger')].map((row) => row.dataset.participantId)).toEqual(['agent-a', 'agent-b']);
+		expect([...host.querySelectorAll<HTMLElement>('.presence-row > :not(.measures) .participant-trigger')].map((row) => row.dataset.participantId)).toEqual(['agent-a', 'agent-b']);
 		expect([...host.querySelectorAll<HTMLElement>('.cm-presence-cursor')].map((row) => row.dataset.threadId)).toEqual(['agent-a', 'agent-b']);
 		expect(host.querySelector('.presence-row')?.textContent?.toLowerCase()).not.toContain('now');
 	});
 });
 
 describe('reply stamping through the document canvas', () => {
+	// jsdom lays nothing out: give the document column the width a wide canvas has, so the comments open as margin cards (a narrow canvas opens a resolved-only sheet), and a range its layout reads.
+	beforeEach(() => {
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1200 });
+		const measure = HTMLElement.prototype.getBoundingClientRect;
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+			const rect = measure.call(this);
+			return this.classList.contains('doc') ? { ...rect, width: 1000, right: rect.left + 1000 } as DOMRect : rect;
+		});
+		giveRangesLayout();
+	});
 	function setupObserver() {
 		const observers: Array<{ disconnected: boolean; target: Element | null }> = [];
 		vi.stubGlobal('IntersectionObserver', class {
@@ -504,24 +592,26 @@ describe('reply stamping through the document canvas', () => {
 		return get(threadWorkspaces)[THREAD].activeTabId!;
 	}
 	async function openComments() {
-		await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('.comment-status')?.disabled).toBe(false));
-		host.querySelector<HTMLButtonElement>('.comment-status')!.click();
+		await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[data-comments-entry]')?.disabled).toBe(false));
+		host.querySelector<HTMLButtonElement>('[data-comments-entry]')!.click();
 		flushSync();
-		await vi.waitFor(() => expect(document.querySelector('[data-reply-id="reply"]')).not.toBeNull());
+		// The resting margin card is a short preview: it counts the reply and does not draw it, so nothing could read it by view.
+		await vi.waitFor(() => expect(document.querySelector('[data-margin-card="comment"]')?.textContent).toContain('1 reply'));
+		expect(document.querySelector('[data-reply-id="reply"]')).toBeNull();
 	}
-	it('stops a document reply dwell when its image opens', async () => {
+	// A document reply is read only when its thread is opened, never by being in view.
+	it('never marks a document reply read from view, including when its image opens', async () => {
 		const observers = setupObserver();
 		const tab = seedReply();
 		render();
 		await openComments();
-		await vi.waitFor(() => expect(observers().some((observer) => !observer.disconnected)).toBe(true));
 		openTabDocumentImage(THREAD, tab, { src: '/image.png', alt: 'image', from: 0, to: 1, top: 0, scrollTop: 0 });
 		flushSync();
 		expect(observers().every((observer) => observer.disconnected)).toBe(true);
 		await new Promise((resolve) => setTimeout(resolve, 1600));
 		expect(mocks.markThreadViewed).not.toHaveBeenCalled();
 	});
-	it('does not observe document replies while restoring their document place', async () => {
+	it('never marks a document reply read from view while or after restoring its document place', async () => {
 		const observers = setupObserver();
 		const restore = deferred<void>();
 		mocks.restoreDocumentPlace.mockImplementation((_root, _place, options) => restore.promise.then(() => options.onPlaced()));
@@ -529,12 +619,59 @@ describe('reply stamping through the document canvas', () => {
 		recordTabDocumentPlace(THREAD, tab, { from: 0, top: 0, scrollTop: 420 });
 		render();
 		await vi.waitFor(() => expect(host.querySelector('.doc-host')?.classList.contains('covered')).toBe(true));
-		await openComments();
+		// While the place is restored the document is off screen: its Comments is not offered, and nothing is read.
+		expect(host.querySelector('[data-comments-entry]')).toBeNull();
 		expect(observers().filter((observer) => !observer.disconnected)).toHaveLength(0);
 		await new Promise((resolve) => setTimeout(resolve, 1600));
 		expect(mocks.markThreadViewed).not.toHaveBeenCalled();
 		restore.resolve();
-		await vi.waitFor(() => expect(observers().some((observer) => !observer.disconnected)).toBe(true));
+		await openComments();
+		expect(observers().filter((observer) => !observer.disconnected)).toHaveLength(0);
+		await new Promise((resolve) => setTimeout(resolve, 1600));
+		expect(mocks.markThreadViewed).not.toHaveBeenCalled();
+	});
+
+	// The document is covered only while the restore holds it, and while covered its Comments control is absent. Each test
+	// below drives one way the restorer settles and fails if that uncover path is removed: the control would stay absent.
+	it('unhides the document and its bar when placement fires while the restore keeps holding', async () => {
+		const held = deferred<void>();
+		mocks.restoreDocumentPlace.mockImplementation((_root, _place, options) => {
+			options.onPlaced?.();
+			return held.promise;
+		});
+		const tab = seedReply();
+		recordTabDocumentPlace(THREAD, tab, { from: 0, top: 0, scrollTop: 420 });
+		render();
+		await vi.waitFor(() => expect(mocks.restoreDocumentPlace).toHaveBeenCalledOnce(), { timeout: 6000 });
+		// The hold is still running: its promise has not settled, yet the place is laid, so the bar is usable again.
+		await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[data-comments-entry]')?.disabled).toBe(false), { timeout: 6000 });
+		expect(host.querySelector('.doc-host')?.classList.contains('covered')).toBe(false);
+		held.resolve();
+	});
+
+	it('unhides the document and its bar when the restore returns early with no editor view', async () => {
+		// What the real restorer does when there is no root or no CodeMirror view: it resolves without placing anything.
+		mocks.restoreDocumentPlace.mockImplementation((root: HTMLElement | undefined) => Promise.resolve(root));
+		const tab = seedReply();
+		recordTabDocumentPlace(THREAD, tab, { from: 0, top: 0, scrollTop: 420 });
+		render();
+		await vi.waitFor(() => expect(mocks.restoreDocumentPlace).toHaveBeenCalledOnce(), { timeout: 6000 });
+		await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[data-comments-entry]')?.disabled).toBe(false), { timeout: 6000 });
+		expect(host.querySelector('.doc-host')?.classList.contains('covered')).toBe(false);
+	});
+
+	it('unhides the document and its bar when the restore throws', async () => {
+		const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+		mocks.restoreDocumentPlace.mockRejectedValue(new Error('placement failed'));
+		const tab = seedReply();
+		recordTabDocumentPlace(THREAD, tab, { from: 0, top: 0, scrollTop: 420 });
+		render();
+		await vi.waitFor(() => expect(mocks.restoreDocumentPlace).toHaveBeenCalledOnce(), { timeout: 6000 });
+		await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[data-comments-entry]')?.disabled).toBe(false), { timeout: 6000 });
+		expect(host.querySelector('.doc-host')?.classList.contains('covered')).toBe(false);
+		// The failure is still reported, not swallowed by uncovering.
+		expect(logged.mock.calls.some((call) => String(call[0]).includes('Document place restore failed'))).toBe(true);
+		logged.mockRestore();
 	});
 });
 
@@ -746,8 +883,7 @@ describe('ArtifactLeaf load-status ownership', () => {
 			threadId: THREAD,
 			artifactId: tab.artifactId,
 		};
-		seedDraft(draftTarget, '# saved draft', 'r-saved');
-		setDraftText(draftTarget, '# local draft');
+		restoreDirtyDraft(draftTarget, '# saved draft', 'r-saved', '# local draft');
 
 		render();
 
@@ -776,8 +912,7 @@ describe('ArtifactLeaf load-status ownership', () => {
 			threadId: THREAD,
 			artifactId: tab.artifactId,
 		};
-		seedDraft(draftTarget, '# saved draft', 'r-saved');
-		setDraftText(draftTarget, '# local draft');
+		restoreDirtyDraft(draftTarget, '# saved draft', 'r-saved', '# local draft');
 
 		render();
 
@@ -799,8 +934,34 @@ describe('ArtifactLeaf load-status ownership', () => {
 		await vi.waitFor(() => expect(tabsOf()[0].status).toBe('unavailable'));
 		flushSync();
 		expect(host.textContent).toContain('gone.md is unavailable.');
+		expect(host.querySelector('.gone span')?.textContent).toBe('It isn’t in this chat’s files.');
 		expect(host.querySelector('.gone button')?.textContent).toContain('Close tab');
 		expect([...host.querySelectorAll('.gone button')].map((button) => button.textContent)).not.toContain('Retry');
+	});
+
+	it('shows a pressed link loading at once, then its failure with Retry, then its unavailable state', async () => {
+		const link = { href: 'shared/linked.md', projectId: null };
+		const id = openLinkLoadingTab(THREAD, link, 'linked.md')!;
+		render();
+		flushSync();
+		expect(host.querySelector('.leaf-body.document-canvas .doc .doc-main .loadbar')).not.toBeNull();
+		expect(mocks.fetchContent).not.toHaveBeenCalled();
+
+		markTabStatus(THREAD, id, 'error');
+		flushSync();
+		expect(host.querySelector('.load-error')?.textContent).toContain("Couldn't open linked.md.");
+		[...host.querySelectorAll<HTMLButtonElement>('.load-error button')].find((b) => b.textContent?.includes('Retry'))!.click();
+		flushSync();
+		expect(tabsOf()).toEqual([expect.objectContaining({ instanceId: id, status: 'loading', link })]);
+		expect(host.querySelector('.loadbar')).not.toBeNull();
+
+		markTabStatus(THREAD, id, 'unavailable');
+		flushSync();
+		expect(host.textContent).toContain('linked.md is unavailable.');
+		// A link miss names no deleted file: it says the link has no file, under a file icon.
+		expect(host.querySelector('.gone span')?.textContent).toBe('There’s no file at this link.');
+		expect(host.querySelectorAll('.gone svg path')).toHaveLength(2);
+		expect(mocks.fetchContent).not.toHaveBeenCalled();
 	});
 
 	it('keeps a genuine load failure as an error rather than claiming the doc is gone', async () => {
@@ -917,15 +1078,24 @@ describe('ArtifactLeaf load-status ownership', () => {
 });
 
 // Opening a thread from inside the text must leave the user's caret and focus where they are.
+// The caret arriving by itself opens a card only where the margin fits; below it only a click does (MarkdownEditor.test.ts).
 describe('ArtifactLeaf comment focus from the text', () => {
 	const QUOTE = { from: 4, to: 9 };
 	// jsdom has no text layout; give the editor one line box so it can measure the caret.
 	const rangeLayout = Range.prototype as Partial<Pick<Range, 'getClientRects' | 'getBoundingClientRect'>>;
 	beforeEach(() => {
 		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1200 });
+		// Give the document column a wide canvas's width, so cards open in the margin.
+		const measure = HTMLElement.prototype.getBoundingClientRect;
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+			const rect = measure.call(this);
+			return this.classList.contains('doc') ? { ...rect, width: 1000, right: rect.left + 1000 } as DOMRect : rect;
+		});
 		rangeLayout.getClientRects = () => [new DOMRect(10, 20, 8, 16)] as unknown as DOMRectList;
 		rangeLayout.getBoundingClientRect = () => new DOMRect(10, 20, 8, 16);
 		Element.prototype.scrollIntoView = () => {};
+		// A marker opens its thread, which waits for the card to be seen; jsdom has no IntersectionObserver.
+		vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
 	});
 	afterEach(() => {
 		delete rangeLayout.getClientRects;
@@ -950,27 +1120,20 @@ describe('ArtifactLeaf comment focus from the text', () => {
 		flushSync();
 		// The editor's anchor-focus callback reached the viewer and opened this thread.
 		expect(get(focusedDocComment)).toBe('comment');
-		expect(document.body.querySelector('.popover')).not.toBeNull();
+		expect(host.querySelector('[data-margin-card="comment"]')).not.toBeNull();
 		expect(view.state.selection.main).toMatchObject({ anchor: QUOTE.from + 2, head: QUOTE.from + 2 });
 	});
 
-	it('opens a single-comment marker without moving the caret or taking focus', async () => {
-		const view = await openCommented('art-marker');
-		const marker = await vi.waitFor(() => {
-			const found = host.querySelector<HTMLButtonElement>('.cm-comment-marker');
-			expect(found).not.toBeNull();
-			return found!;
-		});
-		marker.focus();
-		marker.click();
+	it('opens a thread the caret moves into without reading it: only a click or tap on the highlight reads', async () => {
+		pickedComments.set(new Set());
+		const view = await openCommented('art-arrival');
+		view.dispatch({ selection: { anchor: QUOTE.from + 2 } });
 		flushSync();
 		expect(get(focusedDocComment)).toBe('comment');
-		expect(document.body.querySelector('.popover')).not.toBeNull();
-		expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 0 });
-		expect(view.contentDOM.contains(document.activeElement)).toBe(false);
+		expect(get(pickedComments).has('comment')).toBe(false);
 	});
 
-	it('opens the image from a marker over a comment on part of it, at that comment, instead of its card', async () => {
+	it('opens the image from a click on it, with the region comment on it, where no marker stands any more', async () => {
 		focusedDocComment.set(null);
 		const IMG = { from: 7, to: 21 };
 		mocks.rangeFor.mockReturnValue(IMG);
@@ -988,14 +1151,10 @@ describe('ArtifactLeaf comment focus from the text', () => {
 		});
 		Object.defineProperty(img, 'complete', { value: true });
 		Object.defineProperty(img, 'naturalWidth', { value: 640 });
-		const marker = await vi.waitFor(() => {
-			const found = host.querySelector<HTMLButtonElement>('.cm-comment-marker');
-			expect(found).not.toBeNull();
-			return found!;
-		});
-		marker.click();
+		expect(host.querySelector('.cm-comment-marker')).toBeNull();
+		img.click();
 		const tab = get(threadWorkspaces)[THREAD].activeTabId!;
-		await vi.waitFor(() => expect(tabDocumentImage(THREAD, tab)).toMatchObject({ ...IMG, focus: { id: 'pin' } }));
+		await vi.waitFor(() => expect(tabDocumentImage(THREAD, tab)).toMatchObject(IMG));
 		await vi.waitFor(() => expect(host.querySelector('.image-overlay [data-image-comment]')).not.toBeNull());
 		expect(document.body.querySelector('.popover')).toBeNull();
 	});

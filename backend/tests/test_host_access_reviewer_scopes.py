@@ -289,7 +289,8 @@ def _status_after_selecting(client: TestClient) -> dict:
     return _status(client)
 
 
-def test_selected_account_without_the_model_rejects_despite_a_ready_sibling(accounts):
+def test_a_permitted_account_that_offers_the_model_is_chosen_over_one_that_does_not(accounts):
+    """With no saved order, placement skips an account that lacks the model for a sibling that has it."""
     db, legacy, second, third = accounts
     _discover(db, legacy)
     _discover(db, second, models=("codex/other",))
@@ -298,19 +299,18 @@ def test_selected_account_without_the_model_rejects_despite_a_ready_sibling(acco
     _limit(db, legacy)
 
     with _client() as client:
-        rejected = _save(client)
+        saved = _save(client)
 
-    assert rejected.status_code == 400
-    assert rejected.json()["detail"] == (
-        f"{_name()} can't review requests right now "
-        f"(usage limit until {_until()}; the account doesn't offer this model). "
-        "Choose another model."
-    )
+    assert saved.status_code == 200
+    from infra.settings import get_agent_defaults
+
+    assert get_agent_defaults()["host_access_reviewer_model"] == MODEL
 
 
 def test_model_unavailable_everywhere_rejects(accounts):
     db, legacy, second, third = accounts
-    _discover(db, legacy)
+    for account in accounts[1:]:
+        _discover(db, account, models=())  # an account's own discovery decides what it offers: none lists it
     db.execute("UPDATE models SET available=0 WHERE id=?", (MODEL,))
     db.commit()
 

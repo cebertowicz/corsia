@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { onDestroy, tick } from 'svelte';
+	import { apiFetch } from '$lib/api/request';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import { get } from 'svelte/store';
 	import { token } from '$lib/stores/auth';
 	import { threads, activeThreadId, activeThread, messages, isStreaming, reasoningEffort } from '$lib/stores/threads';
@@ -11,12 +12,17 @@
 	import { clearWarmKeysForThread, warmActiveThread } from '$lib/chatWarm';
 	import { refreshVisibleThread, subscribeChatPanelEvents } from './chatPanelEvents';
 	import { watchChatCommentThreads } from '$lib/chatCommentRefresh';
+	import { quoteLabel } from './chatUnreadTargets';
 	import { beginChatReplyAttentionRead, setChatReplyAttention } from '$lib/stores/chatReplyAttention';
 	import { useChatReplyJumper } from './chatReplyJumper.svelte';
-	import { hydrateFetchedMessages, mergeFetchedHistoryRows } from '$lib/messageHistory';
+	import { hydrateFetchedMessages } from '$lib/messageHistory';
+	import { createTranscriptPagerPort } from '$lib/chatTranscriptPagerPort';
 	import { adoptThreadSnapshot, retainDisplayedRows } from '$lib/stores/displayedThreads';
 	import { beginThreadOpen, failThreadOpen, markFirstPageRendered, type ThreadOpenSource } from '$lib/openTimingRuntime';
+	import { trackFirstPage } from '$lib/chatFirstPage';
 	import MessageList from './MessageList.svelte';
+	import ChatMarginColumn from './ChatMarginColumn.svelte';
+	import { createChatCommentMargin } from './chatCommentMargin.svelte';
 	import { coreSettings } from '$lib/stores/settings';
 	import { adoptFirstPageRuns, adoptOlderPageRuns, type RunLoad, type RunStub } from '$lib/focusRuns';
 	import { loadRunRange } from '$lib/focusRunLoader';
@@ -26,7 +32,6 @@
 	import ChatWarmToast from './ChatWarmToast.svelte';
 	import HostAccessLeaseControl from './HostAccessLeaseControl.svelte';
 	import ChatScrollControl from './ChatScrollControl.svelte';
-	import AttentionDock from './attention/AttentionDock.svelte';
 	import ChatAttentionStack from './attention/ChatAttentionStack.svelte';
 	import HeldDocFeedbackControl from './attention/HeldDocFeedbackControl.svelte';
 	import ChatThreadBindings from './ChatThreadBindings.svelte';
@@ -34,9 +39,10 @@
 	import PlanDrawerControl from './plans/PlanDrawerControl.svelte';
 	import { isMobile } from '$lib/stores/viewport';
 	import { createPlanDestinations } from './chatPlanDestinations';
-	import { openDocumentOnReplies } from './chatReplyDestination';
 	import {
 		createPager,
+		refreshPager,
+		mergeTurnSummaries,
 		adoptFirstPage,
 		loadOlder,
 		makeGuardedPort,
@@ -44,36 +50,29 @@
 		PAGER_ABORT,
 		type MessagePage,
 		type TurnSummary,
-		type PagerPort,
 	} from '$lib/messagePager';
 	let {
 		isDraggingOver = false,
 		onOpenLightbox,
 		onAutoCreateThread,
-		onOpenDocuments = () => {},
 		visibleDocumentArtifactId = null,
+		artifactPaneOpen = false,
 	}: {
 		isDraggingOver?: boolean;
 		onOpenLightbox: (url: string) => void;
-		/** Where an external review in the attention dock hands off. */
-		onOpenDocuments?: (documentId?: string) => void;
 		/** The document whose own header Send is on screen, so this chat does not offer a second sender for it. */
 		visibleDocumentArtifactId?: string | null;
+		artifactPaneOpen?: boolean;
 		onAutoCreateThread?: () => Promise<void>;
 	} = $props();
 	let messagesEl = $state<HTMLDivElement | undefined>(undefined);
+	let chatCanvas = $state<HTMLDivElement | undefined>(undefined);
+	/** Whether this canvas has room for the comment margin beside its transcript, and which card is picked. */
+	const commentMargin = createChatCommentMargin(() => chatCanvas ?? null, () => artifactPaneOpen);
 	let userIsNearBottom = $state(true);
 	let ignoreScrollEvents = $state(false);
 	let messageListRef: MessageList;
 	let inputBarRef: InputBar;
-	/**
-	 * Precedence for the shared attention slot. `leaseAwaitingUser` is written
-	 * only by the mounted `HostAccessLeaseControl`; gating it on the thread too
-	 * means an unmounted control can never suppress the dock, and a new thread
-	 * never inherits the previous thread's pending lease.
-	 */
-	let leaseAwaitingUser = $state(false);
-	const attentionSuppressed = $derived(!!$activeThreadId && leaseAwaitingUser);
 
 	const MSG_PAGE_SIZE = 50;
 	let pager = $state(createPager());
@@ -89,11 +88,14 @@
 	let focusRuns = $state<RunStub[]>([]), runLoads = $state<Record<string, RunLoad>>({});
 	const focusOn = () => $coreSettings?.features?.focus_mode === true;
 	const focusParam = () => (focusOn() ? '&view=focus' : '');
-	function mergeTurnSummaries(value: unknown): void {
-		if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-		turnSummaries = { ...turnSummaries, ...(value as Record<string, TurnSummary>) };
-	}
+	const adoptTurnSummaries = (value: unknown) => { turnSummaries = mergeTurnSummaries(turnSummaries, value); };
 
+	/** Drop the shown thread's pages, load state, summaries and run stubs: an open replaces them, and a new chat has none. */
+	function clearThreadTranscript(): void {
+		pagerGeneration++; pager = createPager(); firstLoadPending = false; firstLoadFailed = false;
+		turnSummaries = {}; focusRuns = []; runLoads = {};
+	}
+	$effect(() => { if ($activeThreadId === null) untrack(clearThreadTranscript); });
 	const hasMoreMessages = $derived(!!$activeThreadId && pager.hasMore); // New chat has no history to page
 	const loadingOlderMessages = $derived(pager.loading);
 	const olderLoadFailed = $derived(pager.error);
@@ -115,11 +117,7 @@
 		// screen contributes a ~0 ms sample and would bias the percentiles this feeds.
 		// Idempotent: the route already began this open before its awaits (#2280).
 		if (get(activeThreadId) !== id) beginThreadOpen(id, source);
-		pagerGeneration++;
-		pager = createPager();
-		turnSummaries = {};
-		focusRuns = [];
-		runLoads = {};
+		clearThreadTranscript();
 
 		const myGen = pagerGeneration;
 		const ws = await import('$lib/ws');
@@ -138,7 +136,7 @@
 		// stdin channel and keeps Send live. A WS frame carries it on subscribe,
 		// but a socket that has not opened yet carries nothing — so read it.
 		const subagentRefresh = authToken
-			? hydrateSubagentThread(id, authToken).catch(() => null)
+			? hydrateSubagentThread(id).catch(() => null)
 			: Promise.resolve(null);
 		try {
 			await Promise.all([
@@ -154,11 +152,12 @@
 		if (thread) reasoningEffort.set(thread.reasoning_effort ?? null);
 	}
 	export async function fetchThreadMessages(threadId: string) {
-		pagerGeneration++;
-		pager = createPager();
-		// A same-thread refresh replaces the first page but retains older rows, so
-		// retain their keyed summaries until that page is actually unloaded.
-		if (lastFirstPageThreadId !== null && lastFirstPageThreadId !== threadId) turnSummaries = {};
+		// Another chat replaces the whole transcript, whichever path changed it. A
+		// same-thread refresh replaces only the first page: older rows, their
+		// summaries and run stubs stay until that page is actually unloaded, and so does what the window knows of older
+		// history, so nothing above the reader comes or goes while the page is read.
+		if (lastFirstPageThreadId !== null && lastFirstPageThreadId !== threadId) clearThreadTranscript();
+		else { pagerGeneration++; pager = refreshPager(pager); }
 		const myGen = pagerGeneration;
 		try {
 			await loadFirstPage(threadId, myGen);
@@ -169,29 +168,10 @@
 	export async function setAndSend(text: string, preserveDraft = false): Promise<SendOutcome> {
 		return await inputBarRef?.setAndSend(text, preserveDraft) ?? 'not_sent';
 	}
-	const pagerPort: PagerPort = {
-		async fetchPage(cursor: string): Promise<MessagePage | null> {
-			const t = $token;
-			const sid = $activeThreadId;
-			if (!t || !sid) return null;
-			try {
-				const res = await fetch(
-					`/api/threads/${sid}/messages?token=${t}&limit=${MSG_PAGE_SIZE}&before=${cursor}${focusParam()}`
-				);
-				if (!res.ok) return null;
-				const data = await res.json() as MessagePage;
-				return { ...data, messages: hydrateFetchedMessages(data.messages ?? []) };
-			} catch (e) {
-				console.error('loadOlderMessages fetch failed:', e);
-				return null;
-			}
-		},
-		prepend(older: any[]) {
-			messages.update(current => mergeFetchedHistoryRows(current, older));
-		},
-		getScrollEl: () => messagesEl ?? null,
-		afterRender: () => tick(),
-	};
+	const pagerPort = createTranscriptPagerPort({
+		token: () => $token, threadId: () => $activeThreadId, pageSize: MSG_PAGE_SIZE,
+		querySuffix: focusParam, scrollEl: () => messagesEl ?? null,
+	});
 	async function loadOlderMessages(needsMore?: () => boolean) {
 		const gen = pagerGeneration;
 		const guardedPort = makeGuardedPort(() => pagerGeneration, gen, pagerPort);
@@ -203,7 +183,7 @@
 				const page = await guardedPort.fetchPage(cursor);
 				if (page !== PAGER_ABORT && page) {
 					setChatReplyAttention(threadId, page.chat_reply_items ?? [], sequence);
-					mergeTurnSummaries((page as MessagePage).turn_summaries);
+					adoptTurnSummaries((page as MessagePage).turn_summaries);
 					focusRuns = adoptOlderPageRuns(focusRuns, page);
 				}
 				return page;
@@ -211,7 +191,7 @@
 		}, focusOn() ? 1 : undefined, needsMore); // a Focus page is one request, never a chain
 	}
 	const runLoader = {
-		pageSize: MSG_PAGE_SIZE, loads: () => runLoads, onSummaries: mergeTurnSummaries,
+		pageSize: MSG_PAGE_SIZE, loads: () => runLoads, onSummaries: adoptTurnSummaries,
 		setLoad: (key: string, load: RunLoad) => { runLoads = { ...runLoads, [key]: load }; },
 	};
 	const loadRun = (stub: RunStub) => void loadRunRange(stub, runLoader);
@@ -226,7 +206,7 @@
 		focusSeen = focusOn();
 		const id = get(activeThreadId);
 		if (!changed || !id) return;
-		[focusRuns, runLoads] = [[], {}];
+		clearThreadTranscript();
 		messages.update((current) => current.filter((row) => row.thread_id !== id));
 		void fetchThreadMessages(id);
 	});
@@ -236,14 +216,28 @@
 	// A newer first-page read makes the older one stale: abort it, never download both.
 	const firstPageRead = supersedingRead();
 	onDestroy(firstPageRead.abort);
-	$effect(() => watchChatCommentThreads(MSG_PAGE_SIZE));
+	let replyAnnouncements = $state<{ id: number; text: string }[]>([]);
+	// The live region announces what is added to it: keep the three newest, keyed so each reply adds a node, and clear them when the chat changes.
+	$effect(() => {
+		void $activeThreadId;
+		replyAnnouncements = [];
+		return watchChatCommentThreads(MSG_PAGE_SIZE, quote => { replyAnnouncements = [...replyAnnouncements.slice(-2), { id: (replyAnnouncements.at(-1)?.id ?? 0) + 1, text: `New reply on ${quoteLabel(quote)}` }]; });
+	});
 	/** Drop stale rows when the selected transcript's first page fails. */
 	function failFirstPage(threadId: string): void {
 		firstLoadFailed = true;
 		retainDisplayedRows(threadId);
 		failThreadOpen(threadId);
 	}
-	async function loadFirstPage(threadId: string, gen: number): Promise<void> {
+	/** The file list beside the chat waits for this read to settle (`chatFirstPage`). */
+	function loadFirstPage(threadId: string, gen: number): Promise<void> {
+		// Same check readFirstPage makes before it reads: a stale call must not stand in for the real read.
+		const reads = !!$token && isCurrentFirstPageRequest(threadId, gen);
+		const read = readFirstPage(threadId, gen);
+		if (reads) trackFirstPage(threadId, read);
+		return read;
+	}
+	async function readFirstPage(threadId: string, gen: number): Promise<void> {
 		const t = $token;
 		// A stale call's page is always discarded: it must not start, and so abort, the current read.
 		if (!t || !isCurrentFirstPageRequest(threadId, gen)) return;
@@ -253,7 +247,7 @@
 		const signal = firstPageRead.start();
 		const sequence = beginChatReplyAttentionRead();
 		try {
-			const res = await fetch(`/api/threads/${threadId}/messages?token=${t}&limit=${MSG_PAGE_SIZE}${focusParam()}`, { signal });
+			const res = await apiFetch(`/api/threads/${threadId}/messages?limit=${MSG_PAGE_SIZE}${focusParam()}`, { sessionInAddress: true, signal });
 			if (!res.ok) {
 				console.error(`loadFirstPage ${res.status} for thread ${threadId}`);
 				if (isCurrentFirstPageRequest(threadId, gen)) failFirstPage(threadId);
@@ -264,7 +258,7 @@
 			firstLoadFailed = false;
 			setChatReplyAttention(threadId, data.chat_reply_items ?? [], sequence);
 			const hydrated = hydrateFetchedMessages(data.messages ?? []);
-			mergeTurnSummaries(data.turn_summaries);
+			adoptTurnSummaries(data.turn_summaries);
 			adoptThreadSnapshot(threadId, hydrated);
 			adoptFirstPage(pager, data);
 			focusRuns = adoptFirstPageRuns(focusRuns, data, hydrated);
@@ -301,9 +295,9 @@
 			const sid = get(activeThreadId);
 			if (!sid) return;
 			pagerGeneration++;
-			pager = createPager();
+			pager = lastFirstPageThreadId === sid ? refreshPager(pager) : createPager();
 			const myGen = pagerGeneration;
-			await refreshVisibleThread(sid, get(token), loadFirstPage(sid, myGen));
+			await refreshVisibleThread(sid, loadFirstPage(sid, myGen));
 		};
 		document.addEventListener('visibilitychange', handleVisibilityChange);
 		return () => {
@@ -313,11 +307,14 @@
 	});
 </script>
 <div class="chat-shell">
+	<div class="reply-announcements" aria-live="polite" aria-relevant="additions">{#each replyAnnouncements as announcement (announcement.id)}<div>{announcement.text}</div>{/each}</div>
 	<ChatThreadBindings />
-	<div class="chat-content" use:toastAnchorSurface>
+	<div class="chat-content" bind:this={chatCanvas} use:toastAnchorSurface>
+		<div class="transcript-area">
 		<MessageList
 			bind:this={messageListRef}
 			bind:messagesEl
+			layoutRoot={chatCanvas}
 			bind:userIsNearBottom
 			bind:ignoreScrollEvents
 			hideScrollFab
@@ -334,6 +331,10 @@
 			onLoadRun={loadRun}
 			onRetryFirstLoad={retryFirstPage}
 		/>
+		{#if commentMargin.shown && $activeThreadId}
+			<ChatMarginColumn threadId={$activeThreadId} scroller={messagesEl ?? null} selectedId={commentMargin.selectedId} onSelect={(id) => commentMargin.selectedId = id} onSendReply={(reply) => inputBarRef ? inputBarRef.sendReply(reply) : Promise.reject(new Error('Cannot send reply: no composer'))} composer={commentMargin.composer} />
+		{/if}
+		</div>
 		{#if isDraggingOver}
 			<ChatDropOverlay />
 		{/if}
@@ -347,21 +348,9 @@
 				<ConductorSourcesPanel threadId={$activeThreadId} />
 			{/if}
 			{#if $activeThreadId}
-				<HostAccessLeaseControl
-					threadId={$activeThreadId}
-					stacked
-					bind:awaitingUser={leaseAwaitingUser}
-				/>
+				<HostAccessLeaseControl threadId={$activeThreadId} stacked />
 			{/if}
-			<AttentionDock
-				suppressed={attentionSuppressed}
-				onOpenDestination={(destination, threadId) => {
-					if (destination.pane === 'chat-replies') return void jumpToChatReply(destination);
-					if (destination.pane === 'document-replies') return openDocumentOnReplies(destination, $activeThreadId, threadId);
-					if (destination.pane === 'documents') onOpenDocuments(destination.id);
-				}}
-			/>
-			<ChatScrollControl threadId={$activeThreadId} {userIsNearBottom} onScrollToBottom={scrollToBottomFromUser} />
+			<ChatScrollControl threadId={$activeThreadId} {userIsNearBottom} onScrollToBottom={scrollToBottomFromUser} onJumpToReply={jumpToChatReply} scroller={messagesEl} />
 			{#if $isMobile && $activeThreadId}
 				<PlanDrawerControl
 					threadId={$activeThreadId}
@@ -375,6 +364,9 @@
 		</ChatAttentionStack>
 		<InputBar
 			bind:this={inputBarRef}
+			marginComments={commentMargin.shown}
+			bind:selectedCommentId={commentMargin.selectedId}
+			bind:marginComposer={commentMargin.composer}
 			onSend={scrollToBottom}
 			onTriggerWarm={triggerWarm}
 			{onAutoCreateThread}
@@ -382,10 +374,13 @@
 	</div>
 </div>
 <style>
+	.reply-announcements { position: absolute; inline-size: 0; block-size: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 	.chat-shell {
 		flex: 1; display: flex; min-height: 0; overflow: hidden;
 	}
 	.chat-content {
 		flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative;
 	}
+	/* The transcript and its comment margin column, side by side; the composer below spans the whole canvas. */
+	.transcript-area { flex: 1; display: flex; min-width: 0; min-height: 0; }
 </style>

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -13,8 +14,10 @@ import pytest
 
 from subagents.cc_runtime_helpers import CCWorkingDirMissing
 from tests.registry_helpers import artifact_rows_for_thread
+from tests.vendor_account_fixtures import point_default_home
 
 from tests.cc_main_mode_fixtures import (  # noqa: F401
+    RESUME_HOLD_SECONDS,
     fake_claude_crash,
     fake_claude_init_then_reject_resume,
     fake_claude_oneshot,
@@ -78,6 +81,8 @@ async def _feed_main(
 
     turn_id = kwargs.setdefault("turn_id", str(uuid.uuid4()))
     target = cc_target(model)
+    if kwargs.get("claude_dir"):
+        point_default_home("claude-code", kwargs["claude_dir"])
     admission = admit_input(
         thread_id,
         role="user",
@@ -91,6 +96,8 @@ async def _feed_main(
     if admission.batch is None:
         raise AssertionError(f"test input did not start Turn {turn_id}")
     kwargs.setdefault("preadmitted_turn", admission.batch.identity)
+    if kwargs.pop("fenced_write", False):
+        kwargs.update(_fenced_write(admission.batch))
     kwargs.setdefault("persist_input_once", _no_persist)
     kwargs.setdefault(
         "mark_accepted", lambda: settle_test_input(admission.batch),
@@ -118,6 +125,53 @@ async def _feed_main(
     return await rt.feed_main(thread_id, text, target=target, **kwargs)
 
 
+def _fenced_write(batch) -> dict:
+    """Wire the input's write evidence as production does: the attempt starts before the write."""
+    from infra.input_writes import begin_batch_write, settle_batch_write
+    from infra.provider_write_evidence import ProviderWriteEvidence
+    from infra.time import utc_now_iso
+
+    evidence = ProviderWriteEvidence()
+    attempt_id = f"test-write:{batch.turn_id}"
+
+    async def begin() -> None:
+        begin_batch_write(batch, attempt_id=attempt_id, started_at=utc_now_iso())
+
+    async def settle() -> None:
+        settle_batch_write(attempt_id, outcome="ambiguous" if evidence.ambiguous else "accepted")
+
+    return {
+        "persist_input_once": begin, "mark_accepted": evidence.mark_accepted,
+        "mark_ambiguous": evidence.mark_ambiguous, "settle_delivery": settle,
+        "transfer_delivery_to_turn": evidence.transfer_to_turn,
+    }
+
+
+def _record_terminals_over_unresolved_writes(monkeypatch) -> list[str]:
+    """Record each Turn terminal refused because its input's write had no outcome."""
+    from infra import thread_driver
+
+    original = thread_driver.settle_unwritten_turn_inputs
+    refused: list[str] = []
+
+    def recorded(connection, turn_id, **kwargs):
+        try:
+            return original(connection, turn_id, **kwargs)
+        except RuntimeError as error:
+            refused.append(str(error))
+            raise
+
+    monkeypatch.setattr(thread_driver, "settle_unwritten_turn_inputs", recorded)
+    return refused
+
+
+def _write_outcome(db, turn_id: str) -> str | None:
+    row = db.execute(
+        "SELECT write_outcome FROM messages WHERE delivery_attempt_id=?", (f"test-write:{turn_id}",),
+    ).fetchone()
+    return None if row is None else row["write_outcome"]
+
+
 async def _feed(
     thread_id: str, text: str, *, model: str = "opus", **kwargs,
 ):
@@ -128,6 +182,8 @@ async def _feed(
 
     turn_id = kwargs.setdefault("turn_id", str(uuid.uuid4()))
     target = cc_target(model)
+    if kwargs.get("claude_dir"):
+        point_default_home("claude-code", kwargs["claude_dir"])
     admission = admit_input(
         thread_id,
         role="user",
@@ -725,6 +781,7 @@ class TestModelSwitch:
         # Isolate attach lookup to this test's fixture home rather than the
         # developer's real ~/.claude.
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+        point_default_home("claude-code", home)
         from connections import models as cm
         import subagents.cc_runtime as _rt
         _rt._default_broadcast  # noqa: B018
@@ -808,11 +865,11 @@ class TestAttachedMainResume:
 
 class TestCCSessionId:
     @pytest.mark.asyncio
-    async def test_spawn_main_passes_uuid_not_slug_to_cc(self, main_db, fake_claude):
+    async def test_spawn_main_passes_uuid_not_slug_to_cc(self, main_db, fake_claude, tmp_path):
         import uuid as _uuid
         import subagents.cc_runtime as rt
         await _feed_main("main-1", "hi", binary=fake_claude,
-                           claude_dir="/nonexistent", broadcast=lambda s, m: None)
+                           claude_dir=str(tmp_path / "claude"), broadcast=lambda s, m: None)
         cc_sid = rt._LIVE.get("main-1").session.session_id
         assert cc_sid != "main-1"
         assert str(_uuid.UUID(cc_sid)) == cc_sid
@@ -847,11 +904,11 @@ class TestMainWorkingDir:
             _main_working_dir("nope", main_db)
 
     @pytest.mark.asyncio
-    async def test_spawned_main_chat_runs_in_workspace(self, main_db, fake_claude):
+    async def test_spawned_main_chat_runs_in_workspace(self, main_db, fake_claude, tmp_path):
         import subagents.cc_runtime as rt
         from infra.config import WORKSPACE
         await _feed_main("main-1", "hi", binary=fake_claude,
-                           claude_dir="/nonexistent", broadcast=lambda s, m: None)
+                           claude_dir=str(tmp_path / "claude"), broadcast=lambda s, m: None)
         assert rt._LIVE.get("main-1").session.working_dir == str(WORKSPACE)
         seed = main_db.execute(
             "SELECT content FROM messages WHERE thread_id='main-1' "
@@ -964,6 +1021,371 @@ class TestLoudFailure:
         assert live.session.session_id != cc_sid
         await rt.retire("main-1")
 
+    @pytest.mark.parametrize("failure", ["process_exited", "broken_pipe"])
+    @pytest.mark.parametrize("startup_delay", [False, True], ids=["normal", "delayed-start"])
+    @pytest.mark.asyncio
+    async def test_refused_resume_exits_before_write_still_rebuilds(
+        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch, failure, startup_delay
+    ):
+        """A refusal observed before the input write retains the same Turn."""
+        import subagents.cc_runtime as rt
+        from subagents.cc_stream import CCStreamSession
+
+        launches, cc_sid = _seed_native_resume(main_db, tmp_path, monkeypatch)
+        hold_path = tmp_path / "fake_claude_reject_resume_once.hold"
+        hold_path.touch()
+        if startup_delay:
+            start = CCStreamSession.start
+
+            async def delayed_start(session):
+                await start(session)
+                await asyncio.sleep(0.25)
+
+            monkeypatch.setattr(CCStreamSession, "start", delayed_start)
+        original = CCStreamSession.feed
+        exits = []
+
+        async def feed_after_exit(session, *args, **kwargs):
+            if not exits:
+                assert len(launches) == 1 and session.resume_session_id is not None
+                assert session._proc is not None
+                hold_path.unlink(missing_ok=True)
+                # Released fake: one process step, the same bound as the fake's hold.
+                exits.append(await asyncio.wait_for(session._proc.wait(), timeout=RESUME_HOLD_SECONDS))
+                if failure == "broken_pipe":
+                    raise BrokenPipeError("pipe closed before write")
+            return await original(session, *args, **kwargs)
+
+        monkeypatch.setattr(CCStreamSession, "feed", feed_after_exit)
+        casts: list[tuple[str, dict]] = []
+        turn_id = str(uuid.uuid4())
+        await asyncio.wait_for(_feed_main(
+            "main-1", "resume after exit", binary=fake_claude_reject_resume_once,
+            claude_dir=str(tmp_path / "claude"),
+            broadcast=lambda sid, m: casts.append((sid, m)),
+            turn_id=turn_id, fenced_write=True,
+        ), timeout=2 * RESUME_HOLD_SECONDS)  # Covers the fake's hold plus the hook's wait.
+        assert await _wait(lambda: any(
+            sid == "main-1" and m.get("type") == "step_text"
+            and (m.get("content") or "").startswith("echo:resume after exit")
+            for sid, m in casts
+        )), "turn did not retry after the refused resume exited before write"
+        assert exits == [1]
+        assert _write_outcome(main_db, turn_id) == "accepted"
+        live = rt._LIVE.get("main-1")
+        assert live.session.session_id != cc_sid
+        await rt.retire("main-1")
+
+    @pytest.mark.asyncio
+    async def test_non_refusal_exit_before_write_ends_the_turn(
+        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch
+    ):
+        """An ordinary process failure must not trigger resume reconstruction."""
+        from pathlib import Path
+        from subagents.cc_stream import CCStreamSession
+
+        launches, _ = _seed_native_resume(main_db, tmp_path, monkeypatch)
+        fake_claude = Path(fake_claude_reject_resume_once)
+        fake_claude.write_text(
+            f"#!{sys.executable}\nimport sys\nsys.stderr.write('provider crashed\\n')\nsys.exit(1)\n"
+        )
+        original = CCStreamSession.feed
+
+        async def feed_after_exit(session, *args, **kwargs):
+            assert session._proc is not None
+            await session._proc.wait()
+            return await original(session, *args, **kwargs)
+
+        monkeypatch.setattr(CCStreamSession, "feed", feed_after_exit)
+        turn_id = str(uuid.uuid4())
+        with pytest.raises(RuntimeError, match="feed to dead CC process"):
+            await _feed_main(
+                "main-1", "provider crash", binary=str(fake_claude),
+                claude_dir=str(tmp_path / "claude"),
+                broadcast=lambda *_: None, turn_id=turn_id, fenced_write=True,
+            )
+        assert self._turn_status(main_db, turn_id) == "error"
+        assert launches == [1]
+
+    @pytest.mark.parametrize("startup_delay", [False, True], ids=["normal", "delayed-start"])
+    @pytest.mark.asyncio
+    async def test_a_refused_resume_that_closes_stdin_before_the_drain_still_rebuilds(
+        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch, startup_delay
+    ):
+        """Claude exits on the refusal before the frame's drain: the verdict decides."""
+        import subagents.cc_runtime as rt
+        from subagents import cc_write_confirmation
+        from subagents.cc_stream import CCStreamSession
+
+        launches, cc_sid = _seed_native_resume(main_db, tmp_path, monkeypatch)
+        hold_path = tmp_path / "fake_claude_reject_resume_once.hold"
+        hold_path.touch()
+        start = CCStreamSession.start
+        first_session = None
+
+        async def capture_start(session):
+            nonlocal first_session
+            if first_session is None:
+                assert launches == [1] and session.resume_session_id is not None
+                first_session = session
+            await start(session)
+            if startup_delay and session is first_session:
+                await asyncio.sleep(0.25)
+
+        monkeypatch.setattr(CCStreamSession, "start", capture_start)
+        original_feed = CCStreamSession.feed
+        original = cc_write_confirmation.confirm_frame_drain
+        first_writer = None
+        drains: list[str] = []
+
+        async def capture_first_writer(session, *args, **kwargs):
+            nonlocal first_writer
+            if first_writer is None:
+                assert session is first_session
+                assert session._proc is not None
+                first_writer = session._proc.stdin
+            return await original_feed(session, *args, **kwargs)
+
+        async def drain_after_claude_closed_stdin(writer, on_accepted):
+            if not drains:
+                # Release the rejecting process only after this exact writer is in the drain.
+                assert writer is first_writer
+                hold_path.unlink(missing_ok=True)
+                with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                    await asyncio.wait_for(writer.wait_closed(), RESUME_HOLD_SECONDS)
+            drains.append("drain")
+            return await original(writer, on_accepted)
+
+        monkeypatch.setattr(CCStreamSession, "feed", capture_first_writer)
+        monkeypatch.setattr(
+            cc_write_confirmation, "confirm_frame_drain", drain_after_claude_closed_stdin,
+        )
+        casts: list[tuple[str, dict]] = []
+        turn_id = str(uuid.uuid4())
+        await _feed_main(
+            "main-1",
+            "resume after a closed pipe",
+            binary=fake_claude_reject_resume_once,
+            claude_dir=str(tmp_path / "claude"),
+            broadcast=lambda sid, m: casts.append((sid, m)),
+            turn_id=turn_id, fenced_write=True,
+        )
+
+        assert await _wait(lambda: any(
+            sid == "main-1"
+            and m.get("type") == "step_text"
+            and (m.get("content") or "").startswith("echo:resume after a closed pipe")
+            for sid, m in casts
+        )), "turn did not retry after the refused resume closed stdin"
+        assert len(drains) == 2
+        # Only the redelivery drained, so it alone proves the input's delivery.
+        assert _write_outcome(main_db, turn_id) == "accepted"
+        live = rt._LIVE.get("main-1")
+        assert live.session.session_id != cc_sid
+        await rt.retire("main-1")
+
+    @pytest.mark.asyncio
+    async def test_a_closed_pipe_with_no_resume_verdict_still_ends_the_turn_unverified(
+        self, main_db, fake_claude, tmp_path, monkeypatch
+    ):
+        """Without a native resume to wait on, a failed drain ends the Turn at once."""
+        import subagents.cc_runtime as rt
+        from subagents import cc_write_confirmation
+
+        async def drain_lost(writer, on_accepted):
+            raise ConnectionResetError("Connection lost")
+
+        monkeypatch.setattr(cc_write_confirmation, "confirm_frame_drain", drain_lost)
+        casts: list[tuple[str, dict]] = []
+        with pytest.raises(ConnectionResetError):
+            await _feed_main(
+                "main-1", "never drained", binary=fake_claude,
+                claude_dir=str(tmp_path / "empty-claude-home"),
+                broadcast=lambda sid, m: casts.append((sid, m)),
+            )
+        assert any(
+            sid == "main-1" and m.get("type") == "turn_complete" for sid, m in casts
+        )
+        live = rt._LIVE.get("main-1")
+        assert live is None or live.input_delivery_unproven
+        if live is not None:
+            await rt.retire("main-1")
+
+    async def _unread_write_awaiting_verdict(self, main_db, tmp_path, monkeypatch, binary):
+        """Feed a native resume whose drain loses the closed pipe, then park in the verdict wait."""
+        import subagents.cc_runtime as rt
+        from subagents import cc_write_confirmation
+
+        launches, cc_sid = _seed_native_resume(main_db, tmp_path, monkeypatch)
+
+        async def drain_lost(writer, on_accepted):
+            raise ConnectionResetError("Connection lost")
+
+        monkeypatch.setattr(cc_write_confirmation, "confirm_frame_drain", drain_lost)
+        self.refused_terminals = _record_terminals_over_unresolved_writes(monkeypatch)
+        waiting = _track_resume_verdict_wait(monkeypatch)
+        turn_id = str(uuid.uuid4())
+        casts: list[tuple[str, dict]] = []
+        feed = asyncio.create_task(_feed_main(
+            "main-1", "never drained", binary=binary, claude_dir=str(tmp_path / "claude"),
+            broadcast=lambda sid, m: casts.append((sid, m)), turn_id=turn_id, fenced_write=True,
+        ))
+        await asyncio.wait_for(waiting.wait(), timeout=15)
+        live = rt._LIVE.get("main-1")
+        return feed, live, turn_id, cc_sid, launches, casts
+
+    @staticmethod
+    def _turn_status(main_db, turn_id: str) -> str:
+        return main_db.execute(
+            "SELECT status FROM active_turns WHERE id=?", (turn_id,),
+        ).fetchone()["status"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("held_wake_drives")
+    async def test_an_unread_write_whose_exit_is_no_refusal_ends_the_turn_unverified(
+        self, main_db, fake_claude_resume_hangs, tmp_path, monkeypatch
+    ):
+        feed, live, turn_id, _, launches, _ = await self._unread_write_awaiting_verdict(
+            main_db, tmp_path, monkeypatch, fake_claude_resume_hangs,
+        )
+        try:
+            await live.session._on_exit(1, "Claude Code crashed\n")
+            with pytest.raises(ConnectionResetError):
+                await asyncio.wait_for(feed, timeout=15)
+            assert _write_outcome(main_db, turn_id) == "ambiguous"
+            assert not self.refused_terminals
+            assert self._turn_status(main_db, turn_id) == "error"
+            assert launches == [1]
+        finally:
+            if not feed.done():
+                feed.cancel()
+            await live.session.terminate()
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("held_wake_drives")
+    async def test_stop_while_an_unread_write_awaits_its_verdict_ends_the_turn(
+        self, main_db, fake_claude_resume_hangs, tmp_path, monkeypatch
+    ):
+        import subagents.cc_runtime as rt
+
+        feed, live, turn_id, _, launches, _ = await self._unread_write_awaiting_verdict(
+            main_db, tmp_path, monkeypatch, fake_claude_resume_hangs,
+        )
+        try:
+            await asyncio.wait_for(rt.stop("main-1", expected_turn_id=turn_id), timeout=15)
+            await asyncio.wait_for(feed, timeout=15)
+            assert _write_outcome(main_db, turn_id) == "ambiguous"
+            assert not self.refused_terminals
+            # A deliberate Stop ends the Turn cancelled, not as an unverified-delivery error.
+            assert self._turn_status(main_db, turn_id) == "cancelled"
+            assert not rt._LIVE.lock("main-1").locked()
+            assert launches == [1]
+        finally:
+            if not feed.done():
+                feed.cancel()
+            if live.session is not None:
+                await live.session.terminate()
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("held_wake_drives")
+    async def test_cancel_after_a_refusal_of_an_unread_write_still_ends_the_turn(
+        self, main_db, fake_claude_resume_hangs, tmp_path, monkeypatch
+    ):
+        import subagents.cc_runtime as rt
+        from subagents import cc_startup_process
+
+        tasks: list[asyncio.Task] = []
+        original_settle = cc_startup_process.settle_resume_verdict
+
+        def settle_then_cancel(live, verdict):
+            settled = original_settle(live, verdict)
+            if verdict is not None:  # cancel as the refusal hands over its terminal
+                tasks[0].cancel()
+            return settled
+
+        monkeypatch.setattr(cc_startup_process, "settle_resume_verdict", settle_then_cancel)
+        feed, live, turn_id, cc_sid, launches, casts = await self._unread_write_awaiting_verdict(
+            main_db, tmp_path, monkeypatch, fake_claude_resume_hangs,
+        )
+        tasks.append(feed)
+        try:
+            await live.session._on_exit(1, f"No conversation found with session ID: {cc_sid}\n")
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(feed, timeout=15)
+            assert await _wait(lambda: any(
+                (m.get("message", {}).get("metadata") or {}).get("type") == "cc_error"
+                for _, m in casts
+            )), "a cancelled feed must still end the refused Turn visibly"
+            assert _write_outcome(main_db, turn_id) == "ambiguous"
+            assert not self.refused_terminals
+            assert self._turn_status(main_db, turn_id) == "error"
+            assert not rt._LIVE.lock("main-1").locked()
+            assert launches == [1]
+        finally:
+            if not feed.done():
+                feed.cancel()
+            if live.session is not None:
+                await live.session.terminate()
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("held_wake_drives")
+    async def test_stop_after_a_refusal_of_an_unread_write_ends_without_rebuild(
+        self, main_db, fake_claude_resume_hangs, tmp_path, monkeypatch
+    ):
+        from subagents import cc_feed
+
+        original_wait = cc_feed._await_resume_verdict
+
+        async def stop_after_the_verdict(live, verdict):
+            finish = await original_wait(live, verdict)
+            live.checkpoint_wait_scope.request_stop()  # Stop lands before the redelivery
+            return finish
+
+        monkeypatch.setattr(cc_feed, "_await_resume_verdict", stop_after_the_verdict)
+        feed, live, turn_id, cc_sid, launches, _ = await self._unread_write_awaiting_verdict(
+            main_db, tmp_path, monkeypatch, fake_claude_resume_hangs,
+        )
+        try:
+            await live.session._on_exit(1, f"No conversation found with session ID: {cc_sid}\n")
+            await asyncio.wait_for(feed, timeout=15)
+            assert _write_outcome(main_db, turn_id) == "ambiguous"
+            assert not self.refused_terminals
+            assert self._turn_status(main_db, turn_id) != "running"
+            assert launches == [1], "Stop must not rebuild the refused resume"
+        finally:
+            if not feed.done():
+                feed.cancel()
+            if live.session is not None:
+                await live.session.terminate()
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("held_wake_drives")
+    async def test_a_failed_rebuild_after_a_refusal_of_an_unread_write_ends_the_turn(
+        self, main_db, fake_claude_resume_hangs, tmp_path, monkeypatch
+    ):
+        from subagents.cc_feed_transition import CCFeedTransition
+
+        async def rebuild_fails(self, live):
+            raise RuntimeError("rebuild failed")
+
+        monkeypatch.setattr(CCFeedTransition, "rebuild_rejected_resume", rebuild_fails)
+        feed, live, turn_id, cc_sid, launches, _ = await self._unread_write_awaiting_verdict(
+            main_db, tmp_path, monkeypatch, fake_claude_resume_hangs,
+        )
+        try:
+            await live.session._on_exit(1, f"No conversation found with session ID: {cc_sid}\n")
+            with pytest.raises(RuntimeError, match="rebuild failed"):
+                await asyncio.wait_for(feed, timeout=15)
+            assert _write_outcome(main_db, turn_id) == "ambiguous"
+            assert not self.refused_terminals
+            assert self._turn_status(main_db, turn_id) == "error"
+            assert launches == [1]
+        finally:
+            if not feed.done():
+                feed.cancel()
+            if live.session is not None:
+                await live.session.terminate()
+
     @pytest.mark.asyncio
     async def test_stop_during_resume_verdict_wait_ends_turn_without_rebuild(
         self, main_db, fake_claude_resume_hangs, tmp_path, monkeypatch
@@ -1004,6 +1426,7 @@ class TestLoudFailure:
         assert turn["status"] == "cancelled"
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("held_wake_drives")
     async def test_cancelled_resume_verdict_wait_releases_lock_and_later_refusal_ends_turn(
         self, main_db, fake_claude_resume_hangs, tmp_path, monkeypatch
     ):
@@ -1050,6 +1473,7 @@ class TestLoudFailure:
                 await live.session.terminate()
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("held_wake_drives")
     async def test_cancel_after_refusal_settled_the_verdict_still_ends_turn(
         self, main_db, fake_claude_resume_hangs, tmp_path, monkeypatch
     ):
@@ -1108,6 +1532,7 @@ class TestLoudFailure:
 
     @pytest.mark.parametrize("dropped_by", ["no_identity", "replaced_live", "accept_raises"])
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("held_wake_drives")
     async def test_refusal_during_accept_runs_its_terminal_once(
         self, main_db, fake_claude_resume_hangs, tmp_path, monkeypatch, dropped_by
     ):
@@ -1203,6 +1628,7 @@ class TestLoudFailure:
         assert launches == [1], "Claude may have read the input; never redeliver it"
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("held_wake_drives")
     async def test_empty_text_block_rejection_retires_only_the_poisoned_session(
         self, main_db, fake_claude_poisoned_resume, tmp_path, monkeypatch
     ):
@@ -1248,32 +1674,142 @@ class TestLoudFailure:
         if live is not None and live.session is not None:
             await live.session.terminate()
 
+    @pytest.mark.parametrize(
+        "exit_before_activation", [False, True], ids=["exit-after-admission", "exit-in-bind-window"],
+    )
     @pytest.mark.asyncio
     async def test_ready_but_toolless_corsia_bridge_never_runs_the_turn(
-        self, main_db, fake_claude_toolless_bridge, tmp_path
+        self, main_db, fake_claude_toolless_bridge, tmp_path, monkeypatch,
+        exit_before_activation,
     ):
-        """#1137: a ready CORSIA server with zero CORSIA tools is refused, never run toolless."""
-        import subagents.cc_runtime as rt
+        """#1137: a ready CORSIA server with zero CORSIA tools is refused, never run toolless.
 
+        exit-in-bind-window: Claude exits after the Turn is bound but before it
+        is active, so the exit observer defers to the feed holding the fence;
+        the feed must still retire the dead handle before it releases.
+        """
+        import subagents.cc_accept as cc_accept
+        import subagents.cc_runtime as rt
+        import subagents.cc_startup_process as startup
+
+        exited = asyncio.Event()
+        original_exit = startup._handle_process_exit
+        original_frame = cc_accept._feed_frame
+        original_bind = cc_accept.bind_preadmitted_turn
+
+        async def bind_then_wait_for_exit(*args, **kwargs):
+            await original_bind(*args, **kwargs)
+            # Hang ceiling, as below: the exit follows init within milliseconds.
+            await asyncio.wait_for(exited.wait(), 15)
+
+        if exit_before_activation:
+            monkeypatch.setattr(cc_accept, "bind_preadmitted_turn", bind_then_wait_for_exit)
+
+        async def mark_exit(*args, **kwargs):
+            try:
+                return await original_exit(*args, **kwargs)
+            finally:
+                exited.set()
+
+        async def frame_after_exit(*args, **kwargs):
+            # Hang ceiling, not a speed bound: on 3.14t with the GIL off at host
+            # load 22-45, this wait took at most 0.15 s (eight runs, Dec 3). 15 s
+            # still fails a hang before CI's 60 s faulthandler dump.
+            await asyncio.wait_for(exited.wait(), 15)
+            return await original_frame(*args, **kwargs)
+
+        monkeypatch.setattr(startup, "_handle_process_exit", mark_exit)
+        monkeypatch.setattr(cc_accept, "_feed_frame", frame_after_exit)
         casts: list[tuple[str, dict]] = []
-        identity = await _feed_main(
-            "main-1", "needs tools", binary=fake_claude_toolless_bridge,
-            claude_dir=str(tmp_path / "empty-claude-home"),
-            broadcast=lambda sid, m: casts.append((sid, m)),
-        )
+        try:
+            await _feed_main(
+                "main-1", "needs tools", binary=fake_claude_toolless_bridge,
+                claude_dir=str(tmp_path / "empty-claude-home"),
+                broadcast=lambda sid, m: casts.append((sid, m)),
+            )
+        except RuntimeError as exc:
+            assert "tool bridge is unavailable" in str(exc)
         assert await _wait(lambda: any(
-            (m.get("message", {}).get("metadata") or {}).get("type") == "cc_error"
+            (
+                (m.get("message", {}).get("metadata") or {}).get("type") == "cc_error"
+                and "tool bridge is unavailable" in m.get("message", {}).get("content", "")
+            ) or (
+                (m.get("message", {}).get("metadata") or {}).get("type") == "tool_bridge_unavailable"
+                and "did not report CORSIA tool bridge tools" in m.get("message", {}).get("content", "")
+            )
             for _, m in casts
-        )), "the refused Turn must end visibly"
+        )), "the refused Turn must end visibly with its cause"
         assert not any(
             m.get("type") == "step_text" and "toolless answer" in (m.get("content") or "")
             for _, m in casts
         ), "the Turn ran toolless"
         turn = main_db.execute(
-            "SELECT status FROM active_turns WHERE id=?", (identity.turn_id,),
+            "SELECT status FROM active_turns WHERE thread_id=?", ("main-1",),
         ).fetchone()
         assert turn["status"] == "error"
         assert await _wait(lambda: rt._LIVE.get("main-1") is None)
+
+    @pytest.mark.asyncio
+    async def test_toolless_refusal_before_feed_keeps_the_cause(
+        self, main_db, fake_claude_toolless_bridge, tmp_path, monkeypatch
+    ):
+        from subagents.cc_stream import CCStreamSession
+
+        import subagents.cc_accept as cc_accept
+        import subagents.cc_startup_process as startup
+
+        original_feed = CCStreamSession.feed
+        original_exit = startup._handle_process_exit
+        original_prewrite = cc_accept._report_prewrite_failure
+        prewrite_settled = asyncio.Event()
+        exit_settled = asyncio.Event()
+
+        async def ordered_exit(*args, **kwargs):
+            await prewrite_settled.wait()
+            try:
+                return await original_exit(*args, **kwargs)
+            finally:
+                exit_settled.set()
+
+        async def settle_prewrite(*args, **kwargs):
+            try:
+                return await original_prewrite(*args, **kwargs)
+            finally:
+                prewrite_settled.set()
+
+        monkeypatch.setattr(startup, "_handle_process_exit", ordered_exit)
+        monkeypatch.setattr(cc_accept, "_report_prewrite_failure", settle_prewrite)
+
+        async def feed_after_exit(session, *args, **kwargs):
+            await session._proc.wait()
+            return await original_feed(session, *args, **kwargs)
+
+        monkeypatch.setattr(CCStreamSession, "feed", feed_after_exit)
+        casts: list[tuple[str, dict]] = []
+        with pytest.raises(RuntimeError, match="tool bridge is unavailable"):
+            await _feed_main(
+                "main-1", "needs tools", binary=fake_claude_toolless_bridge,
+                claude_dir=str(tmp_path / "empty-claude-home"),
+                broadcast=lambda sid, m: casts.append((sid, m)),
+            )
+        # Hang ceiling: measured at most 0.03 s under the same conditions as above.
+        await asyncio.wait_for(exit_settled.wait(), 15)
+        assert await _wait(lambda: any(
+            (m.get("message", {}).get("metadata") or {}).get("type") == "tool_bridge_unavailable"
+            and "did not report CORSIA tool bridge tools" in m.get("message", {}).get("content", "")
+            for _, m in casts
+        ))
+        errors = [(m.get("message", {}).get("metadata") or {}).get("type") for _, m in casts]
+        assert errors.count("tool_bridge_unavailable") == 1
+        assert "cc_error" not in errors
+        assert not any(
+            m.get("type") == "step_text" and "toolless answer" in (m.get("content") or "")
+            for _, m in casts
+        )
+        turns = main_db.execute("SELECT id, status FROM active_turns WHERE thread_id=?", ("main-1",)).fetchall()
+        assert len(turns) == 1
+        assert turns[0]["id"]
+        assert turns[0]["status"] == "error"
 
     @pytest.mark.parametrize("model", ["fable", "opus"])
     @pytest.mark.asyncio
@@ -1285,6 +1821,7 @@ class TestLoudFailure:
 
         launches, _ = _seed_native_resume(main_db, tmp_path, monkeypatch)
         claude_dir = str(tmp_path / "claude")
+        point_default_home("claude-code", claude_dir)
         opus = cc_target("opus")
 
         async def refresh():
@@ -1343,12 +1880,12 @@ class TestLoudFailure:
         await rt.retire("main-1")
 
     @pytest.mark.asyncio
-    async def test_cc_crash_surfaces_error_to_canvas(self, main_db, fake_claude_crash):
+    async def test_cc_crash_surfaces_error_to_canvas(self, main_db, fake_claude_crash, tmp_path):
         import subagents.cc_runtime as rt
 
         casts: list[tuple[str, dict]] = []
         await _feed_main("main-1", "hi", binary=fake_claude_crash,
-                           claude_dir="/nonexistent",
+                           claude_dir=str(tmp_path / "claude"),
                            broadcast=lambda sid, m: casts.append((sid, m)))
         ok = await _wait(lambda: any(
             sid == "main-1" and m.get("type") == "message_added"
@@ -1369,11 +1906,11 @@ class TestLoudFailure:
         assert await _wait(lambda: not rt.is_live("main-1")), "live handle survived the crash"
 
     @pytest.mark.asyncio
-    async def test_clean_exit_surfaces_nothing(self, main_db, fake_claude_oneshot):
+    async def test_clean_exit_surfaces_nothing(self, main_db, fake_claude_oneshot, tmp_path):
         import subagents.cc_runtime as rt
         casts: list[tuple[str, dict]] = []
         await _feed_main("main-1", "once", binary=fake_claude_oneshot,
-                           claude_dir="/nonexistent",
+                           claude_dir=str(tmp_path / "claude"),
                            broadcast=lambda sid, m: casts.append((sid, m)))
         await _wait(lambda: not rt.is_live("main-1"))
         assert not any(m.get("type") == "message_added"

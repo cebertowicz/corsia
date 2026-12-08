@@ -51,7 +51,7 @@ def _allowed_result(
     }
 
 
-def test_configured_state_root_requires_elevation_under_protected_mode(
+def test_configured_state_root_is_blocked_under_protected_mode(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -63,11 +63,12 @@ def test_configured_state_root_requires_elevation_under_protected_mode(
     monkeypatch.setattr(config, "STATE_ROOT", state_root)
     monkeypatch.setattr(gate, "is_path_allowed", lambda *_a, **_k: True)
 
-    assert gate._path_requires_elevation(
-        lexical=state_path,
-        resolved=state_path,
-        for_write=False,
-    ) is True
+    with pytest.raises(gate.HostAccessBlocked, match="No host-access lease can open it"):
+        gate._path_requires_elevation(
+            lexical=state_path,
+            resolved=state_path,
+            for_write=False,
+        )
     stale_workspace_state = config.WORKSPACE / ".corsia" / "state.db"
     assert gate._path_requires_elevation(
         lexical=stale_workspace_state,
@@ -1580,7 +1581,9 @@ async def test_bash_cwd_swap_after_recompute_fails_before_permit_consumption(
 
     real_open = os.open
 
-    def swap_then_open(path, flags):
+    def swap_then_open(path, flags, **kwargs):
+        if kwargs:
+            return real_open(path, flags, **kwargs)
         reviewed.rename(displaced)
         reviewed.mkdir()
         descriptor = real_open(path, flags)
@@ -1696,9 +1699,10 @@ async def test_cancelled_bash_permit_consumption_closes_bound_cwd_fd(
 
     real_open = os.open
 
-    def record_open(path, flags):
-        descriptor = real_open(path, flags)
-        opened_fds.append(descriptor)
+    def record_open(path, flags, **kwargs):
+        descriptor = real_open(path, flags, **kwargs)
+        if not kwargs:
+            opened_fds.append(descriptor)
         return descriptor
 
     monkeypatch.setattr(gate, "_resolve_active_lease", active)

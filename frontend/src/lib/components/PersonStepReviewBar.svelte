@@ -5,13 +5,18 @@
 	import { token as authToken } from '$lib/stores/auth';
 	import { mutateUserTask } from '$lib/api/plans';
 	import type { PersonStepInstruction } from '$lib/api/reviewBar';
+	import { personStepAsk } from './comments/commentTask';
 
-	/** A person step whose instructions are this document: the agent's ask, answered Done or Won't do from the reading, through the review ask's shell. */
+	/**
+	 * A person step whose instructions are this document: the agent's ask, answered Done or Won't do from the reading, through the review ask's shell.
+	 * A document's comment task is not answered here: CommentTaskDismiss says what waits and offers Dismiss all.
+	 */
 	type Receipt = 'done' | 'wont_do';
 	let {
 		personStep,
 		receipt = $bindable<Receipt | null>(null),
 		suppressed = false,
+		docked = false,
 		capsuleClearance = $bindable(0),
 		onAnswered,
 		onConflict,
@@ -19,6 +24,8 @@
 		personStep: PersonStepInstruction | null;
 		receipt?: Receipt | null;
 		suppressed?: boolean;
+		/** Answered from the card docked to the document canvas's bottom edge (ReviewBarShell). */
+		docked?: boolean;
 		capsuleClearance?: number;
 		onAnswered?: () => void;
 		onConflict?: () => void;
@@ -27,6 +34,7 @@
 	let action = $state<'idle' | 'sending'>('idle');
 	let failure = $state('');
 	const busy = $derived(action === 'sending');
+	const asks = $derived(personStep ? personStepAsk(personStep) : '');
 
 	async function settle(operation: 'mark_done' | 'close_node') {
 		const step = personStep;
@@ -34,8 +42,7 @@
 		if (!step || !bearer || busy) return;
 		action = 'sending';
 		failure = '';
-		const outcome = await mutateUserTask(
-			bearer, step.plan_id, operation, step.node_id, step.node_revision,
+		const outcome = await mutateUserTask(step.plan_id, operation, step.node_id, step.node_revision,
 			`${operation}:${step.node_id}:${step.node_revision}`,
 		);
 		if (outcome.status === 'success') {
@@ -58,7 +65,7 @@
 <ReviewBarShell
 	view={receipt ? 'receipt' : 'ask'}
 	who={personStep ? { name: personStep.owner_name, id: personStep.owner_thread_id } : undefined}
-	full={personStep ? `Needs you to do this: ${personStep.node_title}` : ''}
+	full={asks} {docked}
 	askLabel="Task for you" {busy} status={busy ? 'Recording your answer…' : failure} {suppressed} bind:capsuleClearance
 	receipt={receipt ? { icon: receipt === 'done' ? 'check' : 'dash', label: 'Task answered', segments: [receipt === 'done' ? 'Done' : 'Won’t do'] } : null}
 >

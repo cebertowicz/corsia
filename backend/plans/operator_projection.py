@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 
 import infra.config as config
 import plans.decision_projection as decision_projection
@@ -13,6 +14,7 @@ import plans.operator_display_state as operator_display_state
 import plans.open_folds as open_folds
 import plans.open_rollup as open_rollup
 import plans.open_tree as open_tree
+import plans.open_titles as open_titles
 import plans.operator_node_state as operator_node_state
 import plans.operator_nodes as operator_nodes
 import plans.operator_owners as operator_owners
@@ -81,7 +83,7 @@ def _plan_for_thread(thread_id: str, actor: PlanActor, *, db):
 
 
 def _review_targets(
-    projected: list[rollup.PlanRollup],
+    projected: Sequence[rollup.PlanProjection],
     actor: PlanActor,
     *,
     db, open_nodes: bool = False,
@@ -147,7 +149,7 @@ def _review_targets(
     return targets
 
 
-def _child_plan_ids(projected: list[rollup.PlanRollup]) -> set[str]:
+def _child_plan_ids(projected: Sequence[rollup.PlanProjection]) -> set[str]:
     child_ids: set[str] = set()
     for item in projected:
         for node in item.nodes:
@@ -157,7 +159,7 @@ def _child_plan_ids(projected: list[rollup.PlanRollup]) -> set[str]:
     return child_ids
 
 
-def _child_waits(projected: list[rollup.PlanRollup], *, db) -> dict[str, dict]:
+def _child_waits(projected: Sequence[rollup.PlanProjection], *, db) -> dict[str, dict]:
     """EW4: what each waiting child plan waits for. Its state stays the child's liveness."""
     waiting = {
         node["child_plan"].plan["id"]
@@ -170,9 +172,9 @@ def _child_waits(projected: list[rollup.PlanRollup], *, db) -> dict[str, dict]:
 
 
 def presented_plans(
-    projected: list[rollup.PlanRollup], actor: PlanActor, *, db, include_archived: bool = False,
+    projected: Sequence[rollup.PlanProjection], actor: PlanActor, *, db, include_archived: bool = False,
     costs: bool = True, memo: dict | None = None, lean: bool = False,
-    detail_ids: frozenset[str] | None = None,
+    detail_ids: frozenset[str] | None = None, stable: bool = False,
 ) -> list[dict]:
     """Present each visible top-level plan; ``lean`` is ``operator_node_state.project``'s.
 
@@ -187,12 +189,12 @@ def presented_plans(
     opened = bool(projected) and all(item.tree is not None for item in projected)
     review_targets = _review_targets(projected, actor, db=db, open_nodes=opened)
     node_states = operator_node_state.project(
-        projected, review_targets, db=db, costs=costs, memo=memo, lean=lean,
+        projected, review_targets, db=db, costs=costs, memo=memo, lean=lean, stable=stable,
         detail_ids=(
             detail_ids if detail_ids is not None
             else frozenset(node["id"] for item in projected for node in item.nodes)
         ) if opened else None,
-        titles=open_tree.PlansTitles(db, [item.tree for item in projected]) if opened else None,
+        titles=open_titles.PlansTitles(db, [item.tree for item in projected]) if opened else None,
     )
     child_waits = _child_waits(projected, db=db)
     plans = []
@@ -220,7 +222,7 @@ def presented_plans(
 
 def _envelope(
     target: dict,
-    projected: list[rollup.PlanRollup],
+    projected: Sequence[rollup.PlanProjection],
     actor: PlanActor,
     *,
     db,
@@ -230,7 +232,7 @@ def _envelope(
     memo: dict | None = None,
 ):
     plans = presented_plans(
-        projected, actor, db=db, include_archived=include_archived, costs=costs, memo=memo,
+        projected, actor, db=db, include_archived=include_archived, costs=costs, memo=memo, stable=True,
     )
     attention = {
         # The plan's whole relationship to a decision: it can be waiting on one

@@ -640,7 +640,7 @@ async def test_failed_cc_start_cleans_early_live_and_config(
     monkeypatch.setattr(
         harness_tool_bridge,
         "dynamic_tool_definitions",
-        lambda _registry: (),
+        lambda _registry, _confined=False: (),
     )
     monkeypatch.setattr(harness_tool_bridge, "write_cc_mcp_config", write_config)
     monkeypatch.setattr(cc_startup_process, "CCStreamSession", FailingSession)
@@ -663,11 +663,14 @@ async def test_failed_cc_start_cleans_early_live_and_config(
 
 def _registered_transcript(monkeypatch, tmp_path) -> None:
     """Put registered session cc-1 where its launch resumes it, so Claude is what rejects it."""
+    from vendor_account_fixtures import point_default_home
+
     root = tmp_path / ".claude"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(root))
     transcript = root / "projects" / "-registered" / "cc-1.jsonl"
     transcript.parent.mkdir(parents=True)
     transcript.write_text("{}\n")
+    point_default_home("claude-code", root)  # the launch resumes from the account's own home
 
 
 @pytest.mark.asyncio
@@ -748,6 +751,7 @@ async def test_resume_rejection_immediately_revokes_tool_authority(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("held_wake_drives")
 async def test_post_acceptance_resume_rejection_finishes_the_admitted_turn(
     main_db, tmp_path, monkeypatch, caplog,
 ):
@@ -883,6 +887,7 @@ async def test_post_acceptance_resume_rejection_finishes_the_admitted_turn(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("held_wake_drives")
 async def test_post_acceptance_resume_rejection_settles_even_when_retirement_fails(
     main_db, tmp_path, monkeypatch, caplog,
 ):
@@ -1110,6 +1115,7 @@ async def test_exit_callback_failure_still_finalizes_tool_authority(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("held_wake_drives")
 async def test_process_exit_retains_guard_when_admitted_tool_does_not_quiesce(
     main_db,
     tmp_path,
@@ -1261,6 +1267,7 @@ async def test_resolved_natural_exit_already_removed_by_callback_is_settled():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("held_wake_drives")
 async def test_exit_settlement_failure_retains_exact_outcome_for_close_retry(
     main_db, tmp_path, monkeypatch,
 ):

@@ -60,7 +60,7 @@ def test_workflow_install_update_and_local_edits(library_skill):
     assert set(installed) == {"origin", "workflow"}
     assert installed["origin"]["source"] == "library/workflow"
     assert installed["workflow"] == {"steps": [{"id": "first"}]}
-    assert local_edits(target, installed["origin"]) == (False, [])
+    assert local_edits(target, installed["origin"]) == (False, [], True)
     current = {p.relative_to(target).as_posix(): p.read_bytes() for p in target.rglob("*") if p.is_file()}
     second = b"workflow:\n  steps:\n  - id: second\n"
     assert changed_paths(current, "workflow", skill, "test", {"corsia.yaml": second}) == ["corsia.yaml"]
@@ -72,10 +72,64 @@ def test_workflow_install_update_and_local_edits(library_skill):
     assert result["outcome"] == "updated"
     installed = yaml.safe_load((target / "corsia.yaml").read_text())
     assert installed["workflow"] == {"steps": [{"id": "second"}]}
-    assert local_edits(target, installed["origin"]) == (False, [])
+    assert local_edits(target, installed["origin"]) == (False, [], True)
     installed["workflow"]["steps"][0]["id"] = "edited"
     (target / "corsia.yaml").write_text(yaml.safe_dump(installed))
-    assert local_edits(target, installed["origin"])[0] is True
+    assert local_edits(target, installed["origin"]) == (True, ["corsia.yaml"], True)
+
+
+def test_local_edits_names_only_the_changed_files(library_skill):
+    from library.installed import local_edits
+
+    _, target = library_skill
+    origin = _origin(target)
+    assert set(origin["installed_files"]) == {"SKILL.md", "notes.md", "dropped.md", "scripts/lib/x.py"}
+    (target / "notes.md").write_bytes(b"my notes\n")
+    (target / "dropped.md").unlink()
+    (target / "added.md").write_bytes(b"mine\n")
+    assert local_edits(target, origin) == (True, ["added.md", "dropped.md", "notes.md"], True)
+
+
+def test_local_edits_without_a_file_map_lists_every_file_as_not_exact(library_skill):
+    from library.installed import local_edits
+
+    _, target = library_skill
+    origin = _origin(target)
+    (target / "notes.md").write_bytes(b"my notes\n")
+    legacy = {key: value for key, value in origin.items() if key != "installed_files"}
+    edited, paths, exact = local_edits(target, legacy)
+    assert (edited, exact) == (True, False)
+    assert paths == ["SKILL.md", "corsia.yaml", "dropped.md", "notes.md", "scripts/lib/x.py"]
+
+
+def test_a_wrong_file_map_never_hides_an_edit(library_skill):
+    from core.skill_sidecar import installed_file_digests
+    from library.installed import local_bundle, local_edits
+
+    _, target = library_skill
+    origin = _origin(target)
+    tampered = {**origin, "installed_files": {**origin["installed_files"], "SKILL.md": "0" * 64}}
+    assert local_edits(target, tampered) == (False, [], True)
+    (target / "notes.md").write_bytes(b"my notes\n")
+    files, _ = local_bundle(target)
+    rewritten = {**origin, "installed_files": installed_file_digests(files)}
+    edited, _paths, exact = local_edits(target, rewritten)
+    assert (edited, exact) == (True, False)
+
+
+def test_a_partly_rewritten_file_map_lists_every_file(library_skill):
+    from core.skill_sidecar import installed_file_digests
+    from library.installed import local_bundle, local_edits
+
+    _, target = library_skill
+    origin = _origin(target)
+    (target / "SKILL.md").write_bytes((target / "SKILL.md").read_bytes() + b"edited\n")
+    (target / "notes.md").write_bytes(b"my notes\n")
+    files, _ = local_bundle(target)
+    partial = {**origin, "installed_files": {**origin["installed_files"], "SKILL.md": installed_file_digests(files)["SKILL.md"]}}
+    edited, paths, exact = local_edits(target, partial)
+    assert (edited, exact) == (True, False)
+    assert {"SKILL.md", "notes.md"} <= set(paths)
 
 
 @pytest.mark.parametrize("sidecar, detail", [
@@ -151,13 +205,13 @@ def test_update_refuses_if_a_file_changed_after_the_writer_read_it(library_skill
     from infra.skill_install import origin_metadata, update_skill_bundle
 
     workspace, target = library_skill
-    original_save = skill_install.save_guidance
+    original_save = skill_install.save_with_history
 
     def save_after_local_edit(*args, **kwargs):
         (target / "notes.md").write_text("edited after read\n")
         return original_save(*args, **kwargs)
 
-    monkeypatch.setattr(skill_install, "save_guidance", save_after_local_edit)
+    monkeypatch.setattr(skill_install, "save_with_history", save_after_local_edit)
     result = update_skill_bundle(
         workspace,
         "example",
@@ -199,7 +253,7 @@ def test_mutations_report_history_off_without_writing(library_skill, monkeypatch
 
     workspace, target = library_skill
     before = {path.relative_to(target): path.read_bytes() for path in target.rglob("*") if path.is_file()}
-    monkeypatch.setattr(skill_install, "save_guidance", lambda *_args, **_kwargs: SaveResult("history-off"))
+    monkeypatch.setattr(skill_install, "save_with_history", lambda *_args, **_kwargs: SaveResult("history-off"))
     if writer == "update":
         result = update_skill_bundle(
             workspace,
@@ -243,13 +297,13 @@ def test_reviewed_binary_bundle_is_recorded_and_uses_raw_byte_cas(tmp_path, monk
     assert (updated["outcome"], updated["history_outcome"]) == ("updated", "written")
     assert (target / "assets" / "image.bin").read_bytes() == b"\x89PNG\x00new"
 
-    original_save = skill_install.save_guidance
+    original_save = skill_install.save_with_history
 
     def save_after_binary_edit(*args, **kwargs):
         (target / "assets" / "image.bin").write_bytes(b"\x89PNG\x00local")
         return original_save(*args, **kwargs)
 
-    monkeypatch.setattr(skill_install, "save_guidance", save_after_binary_edit)
+    monkeypatch.setattr(skill_install, "save_with_history", save_after_binary_edit)
     result = update_skill_bundle(
         workspace, "binary", b"---\nname: binary\ndescription: binary three\n---\nbody\n",
         {"assets/image.bin": b"\x89PNG\x00newer"}, "binary three",
@@ -272,17 +326,17 @@ def test_token_confirmed_snapshot_refuses_later_text_and_binary_edits(library_sk
     asset = target / "assets" / "image.bin"
     asset.parent.mkdir()
     asset.write_bytes(b"\x89PNG\x00original")
-    token = skill_library._local_edits_token("owner", "example", target)
+    token = skill_library._local_edits_digest("owner", "example", target)
     confirmed = skill_library._confirmed_bundle("owner", "example", target, token)
     assert confirmed is not None
-    original_save = skill_install.save_guidance
+    original_save = skill_install.save_with_history
 
     def save_after_late_edit(*args, **kwargs):
         (target / "notes.md").write_text("late text edit\n")
         asset.write_bytes(b"\x89PNG\x00late binary edit")
         return original_save(*args, **kwargs)
 
-    monkeypatch.setattr(skill_install, "save_guidance", save_after_late_edit)
+    monkeypatch.setattr(skill_install, "save_with_history", save_after_late_edit)
     if operation == "update":
         result = update_skill_bundle(
             workspace, "example", b"---\nname: example\ndescription: second version\n---\n# Second\n",

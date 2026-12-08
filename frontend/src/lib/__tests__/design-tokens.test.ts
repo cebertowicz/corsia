@@ -22,6 +22,8 @@ const RUNTIME_PROVIDED = new Set([
 	'--chat-attention-occupied-height',
 	'--floater-bottom-pad',
 	'--input-bar-height',
+	// DocViewerStatus.svelte writes the Details panel's horizontal correction.
+	'--panel-shift',
 	// BrowserLeaf assigns the shared session owner's colour with Svelte `style:--presence-color`.
 	'--presence-color',
 	// PaneShell writes it on the canvas: the pane's width while it overlays the canvas, else 0.
@@ -29,6 +31,8 @@ const RUNTIME_PROVIDED = new Set([
 	// ReviewBar measures it (its bindable `capsuleClearance`) and the image viewer writes it with `style:--x`: the room
 	// its canvas leaves for the phone review capsule.
 	'--capsule-clearance',
+	// ArtifactTabStrip's `style:--tab-floor` on .strip: the narrowest a tab may shrink to.
+	'--tab-floor',
 	// Set per-instance via Svelte `style:--x` or a parent inline style.
 	'--drawer-drag-y',
 	// AdaptiveDrawer's `within` sheet: the measured document column, written with `style:--drawer-*`.
@@ -37,11 +41,13 @@ const RUNTIME_PROVIDED = new Set([
 	'--drawer-bottom',
 	'--drawer-left',
 	'--drawer-h',
+	// documentHalfSheetRoom measures extra space and writes it on the drawer panel.
+	'--drawer-half-extra',
 	'--depth',
-	// The comment rail width: DocViewer's `style:--doc-rail` and the editor's rail, both from railWidth().
-	'--doc-rail',
 	// One image comment's author colour: each tag, box, dot and card number sets `style:--region-color` from regionColor().
 	'--region-color',
+	// The numbered disc's fill: that colour stepped lighter until its digit reads, from badgeFill().
+	'--disc-color',
 	// ToastContainer's `style:--toast-top` (the toastTop store: the lowest edge of the header and status banners), and the
 	// column it centres on (`style:--toast-anchor-x` and `--toast-anchor-width`, from the toastAnchor store).
 	'--toast-top',
@@ -53,6 +59,10 @@ const RUNTIME_PROVIDED = new Set([
 	'--header-right-controls-inset',
 	// HomeShell's `style:--status-banners-height` on main: the height the status banners add to the column's flow.
 	'--status-banners-height',
+	// DocViewerStatus's `style:--panel-max` on the Details panel: the height left below its top edge.
+	'--panel-max',
+	// DocTouchCommentBar measures its own height and writes it on the document column, so the end room can clear the bar.
+	'--document-comment-room',
 ]);
 
 /**
@@ -65,11 +75,11 @@ const RUNTIME_PROVIDED = new Set([
  */
 const KNOWN_UNRESOLVED_BASELINE_COUNT = 5;
 const KNOWN_UNRESOLVED = new Set([
-	'lib/components/ThreadAgentPanel.svelte:356 → var(--text-quaternary)',
-	'lib/components/v7/OmlxServerInfoPanel.svelte:137 → var(--surface-2)',
-	'lib/components/v7/OmlxServerInfoPanel.svelte:143 → var(--link)',
-	'lib/components/v7/OmlxServerInfoPanel.svelte:150 → var(--err)',
-	'lib/components/v7/OmlxServerInfoPanel.svelte:190 → var(--surface-2)',
+	'lib/components/ThreadAgentPanel.svelte:360 → var(--text-quaternary)',
+	'lib/components/v7/OmlxServerInfoPanel.svelte:138 → var(--surface-2)',
+	'lib/components/v7/OmlxServerInfoPanel.svelte:144 → var(--link)',
+	'lib/components/v7/OmlxServerInfoPanel.svelte:151 → var(--err)',
+	'lib/components/v7/OmlxServerInfoPanel.svelte:191 → var(--surface-2)',
 ]);
 
 function walk(dir: string, out: string[] = []): string[] {

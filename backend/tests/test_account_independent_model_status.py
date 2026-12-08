@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from connections import harness_usage
 from connections.account_policy import select_account, turn_account
-from vendor_account_fixtures import _ready, accounts, receipt_of, set_legacy_policy, vendors  # noqa: F401
+from vendor_account_fixtures import _ready, accounts, receipt_of, set_legacy_policy, signed_in_default, vendors  # noqa: F401
 
 LIMIT = dict(reason="usage_limit", resets_at="2099-01-01T00:00:00+00:00", source="rate_limit_update")
 USAGE_KEYS = ("usage", "usage_check", "usage_check_error", "status_resets_at", "accounts", "account_id")
@@ -24,6 +24,7 @@ USAGE_KEYS = ("usage", "usage_check", "usage_check_error", "status_resets_at", "
 def _spend_the_default(db, legacy, second):
     """Codex's Default is out of plan; an added account is signed in and usable."""
     db.execute("UPDATE models SET context_window=200000 WHERE id='codex/test'")
+    signed_in_default("codex", db=db, models=("codex/test",))
     _ready(db, second)
     harness_usage.record_allowed(provider="codex", source="discovery", db=db,
                                  receipt=receipt_of("codex", second["id"], db=db))
@@ -169,7 +170,7 @@ def test_a_spent_default_does_not_make_the_unscoped_row_unavailable(accounts):  
     assert (entries[legacy["id"]]["status"], entries[legacy["id"]]["status_reason"],
             entries[legacy["id"]]["resets_at"]) == ("unavailable", "usage_limited", LIMIT["resets_at"])
     assert entries[second["id"]]["status"] == "ready"
-    assert [entry["account_id"] for entry in row["runs_on"] if entry["selected"]] == [legacy["id"]]
+    assert [entry["account_id"] for entry in row["runs_on"] if entry["selected"]] == [second["id"]]
 
 
 def test_the_scoped_read_names_the_bound_account_and_every_permitted_one(accounts):  # noqa: F811
@@ -249,11 +250,13 @@ async def test_the_catalog_tool_reads_the_account_a_delegated_child_runs_on(acco
 
     db, legacy, second, third = accounts
     db.execute("UPDATE models SET context_window=200000 WHERE id='codex/test'")
+    signed_in_default("codex", db=db, models=("codex/test",))
     for account in (legacy, second, third):
         _ready(db, account)
     set_legacy_policy("actor-project", "codex", allowlist=None, default_account_id=third["id"], db=db)
     select_account("actor", "codex", account_id=second["id"], db=db)  # the parent's own binding
     harness_usage.record_limited(provider="codex", receipt=receipt_of("codex", third["id"], db=db), **LIMIT, db=db)
+    harness_usage.record_allowed(provider="codex", receipt=receipt_of("codex", legacy["id"], db=db), source="discovery", db=db)
     db.commit()
 
     payload = json.loads(await ModelCatalogTool().execute(_thread_id="actor"))
@@ -261,10 +264,11 @@ async def test_the_catalog_tool_reads_the_account_a_delegated_child_runs_on(acco
     (selected,) = [entry for entry in row["runs_on"] if entry["selected"]]
     model, refusal = eligible_delegation_model("codex/test", **dispatch_scope({}, "actor-project"))
 
-    assert selected["account_id"] == third["id"]  # the project's default, not the parent's second
-    assert (selected["status"], selected["status_reason"]) == ("unavailable", "usage_limited")
-    assert (model, refusal is not None) == (None, True)
-    assert "usage_limited" in refusal
+    assert selected["account_id"] == legacy["id"]  # the ready account, not the parent's second
+    assert (selected["status"], selected["status_reason"]) == ("ready", None)
+    assert (_by_account(row)[third["id"]]["status"], _by_account(row)[third["id"]]["status_reason"]) == (
+        "unavailable", "usage_limited")
+    assert (model, refusal) == ("codex/test", None)
 
 
 @pytest.fixture
@@ -280,7 +284,7 @@ def client(accounts):  # noqa: F811
 
 
 def test_vendor_accounts_carry_usage_and_a_label(vendors, client):  # noqa: F811
-    from connections.vendor_accounts import record_default_identity
+    from vendor_account_fixtures import record_default_identity
 
     db, added = vendors
     record_default_identity("claude-code", {"email": "me@example.com", "org_id": "org-1"}, db=db)
@@ -321,6 +325,7 @@ def test_account_usage_tags_every_window_with_its_model_scope(accounts):  # noqa
 def test_turn_account_moves_along_the_order_only_when_rollover_is_on_and_the_source_is_limited(accounts):  # noqa: F811
     db, legacy, second, third = accounts
     _spend_the_default(db, legacy, second)
+    select_account("destination", "codex", account_id=legacy["id"], db=db)
     for rollover in (False, True):
         set_legacy_policy("destination-project", "codex", allowlist=[legacy["id"], second["id"]],
                    default_account_id=legacy["id"], switch_on_limit=rollover, db=db)

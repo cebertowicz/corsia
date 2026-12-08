@@ -4,6 +4,7 @@
 	import { fade } from 'svelte/transition';
 	import { Button, RailRow, RailSection } from '$lib/components/ui';
 	import { peerFade } from '$lib/popoverMotion';
+	import { scrollCue } from '$lib/actions/scrollCue';
 	import { isSetupWide } from '$lib/stores/viewport';
 	import LivingMark from './LivingMark.svelte';
 
@@ -165,24 +166,6 @@
 		};
 	}
 
-	/**
-	 * Marks the body `data-more` while content sits under the dock edge and `data-above` while it sits under the title
-	 * and intro, so each edge fades its content out only on the side where there is more to scroll to.
-	 */
-	function scrollCue(node: HTMLElement) {
-		const sync = () => {
-			node.dataset.more = String(node.scrollTop + node.clientHeight < node.scrollHeight - 1);
-			node.dataset.above = String(node.scrollTop > 1);
-		};
-		node.addEventListener('scroll', sync, { passive: true });
-		const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
-		resize?.observe(node);
-		const mutate = typeof MutationObserver === 'undefined' ? null : new MutationObserver(sync);
-		mutate?.observe(node, { childList: true, subtree: true });
-		sync();
-		return { destroy() { node.removeEventListener('scroll', sync); resize?.disconnect(); mutate?.disconnect(); } };
-	}
-
 	function sceneMotion(node: HTMLElement, params: undefined, options: { direction: 'in' | 'out' | 'both' }) {
 		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
 			const tight = Number.parseFloat(getComputedStyle(node).getPropertyValue('--dur-tight')) || 0;
@@ -267,7 +250,9 @@
 	.body:global([data-above='true']) { --cue-top: var(--space-4); }
 	.body:global([data-more='true']) { --cue-bottom: var(--space-4); }
 	/* Bottom-aligned and as tall as the pill (--space-7 + --space-2) whether or not a primary or a note renders, so Back and Continue sit in the same place on every step. */
-	footer { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-4); min-height: calc(var(--space-7) + var(--space-2)); }
+	footer { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-4); min-height: calc(var(--space-7) + var(--space-2)); padding-top: var(--space-2); border-top: 1px solid transparent; }
+	/* Content cut off under the dock: the dock's top edge shows, so the cut reads as more below. The edge is always laid out, so showing it never moves anything. */
+	.pane:has(.body:global([data-more='true'])) footer { border-top-color: var(--border-subtle); }
 	footer > div { display: flex; align-items: center; gap: var(--space-1); min-height: calc(var(--space-7) + var(--space-2)); }
 	.primary-action { display: flex; align-items: center; gap: var(--space-3); }
 	.error-footer .secondary-actions { order: -1; }

@@ -66,6 +66,15 @@ class RunReport:
     # (workflow_ref, workflow_version) the runner resolved before settling; None when the
     # schedule names no workflow or its owner no longer owns it.
     workflow_stamp: tuple[str, str | None] | None = None
+    # Why the run had no GitHub login (``ScriptRun.github_locked``); a rule run's explain shows it.
+    github_locked: str | None = None
+    # Why the run got none of the saved items its approval names; a rule run's explain shows it.
+    withheld: str | None = None
+
+
+#: A rule run whose rule the approval doesn't name, or whose rule changed since, runs without saved items.
+ITEMS_WITHHELD = ("Saved items were withheld from this run: the rule that started it isn't one the person "
+                  "approved, or it changed since.")
 
 
 def classify(series: store.Series, value: float) -> str:
@@ -198,36 +207,47 @@ def _note(db: sqlite3.Connection, schedule: Schedule, key: str, summary: str) ->
     )
 
 
-def _wake(db: sqlite3.Connection, schedule: Schedule, signal: Signal, now: str) -> bool:
-    """Wake the owner once for this series today; a repeat becomes a note. True if woken."""
+def wake_owner(
+    db: sqlite3.Connection, owner: str, event: str, summary: str, payload: dict[str, Any],
+    *, message_id: str, chip: str, park_key: str,
+) -> bool:
+    """Wake a script's owner, or park the wake when the owner is gone. True if sent.
+
+    The one place a script's failure reaches its owner: ``summary`` is the agent's line and
+    ``chip`` the person's. The caller picks the message id, so it decides what repeats.
+    """
     from events import dead_letter
     from events.delivery import enqueue_event_wake
 
+    try:
+        enqueue_event_wake(owner, event, summary, payload, message_id=message_id, chip=chip, db=db)
+    except ValueError:
+        dead_letter.park(
+            event, {**payload, "summary": summary, "owner": owner},
+            "owner_inactive", park_key, db=db, code_named=True,
+        )
+        return False
+    return True
+
+
+def _wake(db: sqlite3.Connection, schedule: Schedule, signal: Signal, now: str) -> bool:
+    """Wake the owner once for this series today; a repeat becomes a note. True if woken."""
     message_id = wake_message_id(schedule.id, signal.series, local_day(now))
     if _wake_exists(db, message_id):
         _note(db, schedule, signal.series or "run", signal.summary)
         return False
-    payload = {**signal.details, "schedule_id": schedule.id, "next": _WAKE_NEXT}
-    try:
-        enqueue_event_wake(
-            schedule.thread_id, f"script.{signal.kind}", signal.summary,
-            payload,
-            message_id=message_id,
-            chip=f"Script {signal.kind.replace('_', ' ')}: {_script_name(schedule)}",
-            db=db,
-        )
-    except ValueError:
-        dead_letter.park(
-            f"script.{signal.kind}",
-            {**payload, "summary": signal.summary, "owner": schedule.thread_id},
-            "owner_inactive", schedule.id, db=db,
-        )
+    # A signal whose cause is not the script carries its own next step; the general one says to fix it.
+    payload = {**signal.details, "schedule_id": schedule.id, "next": signal.details.get("next", _WAKE_NEXT)}
+    sent = wake_owner(
+        db, schedule.thread_id, f"script.{signal.kind}", signal.summary, payload, message_id=message_id,
+        chip=f"Script {signal.kind.replace('_', ' ')}: {_script_name(schedule)}", park_key=schedule.id,
+    )
+    if not sent:
         logger.warning(
             "script schedule {} owner {} unavailable; {} not delivered",
             schedule.id, schedule.thread_id, signal.kind,
         )
-        return False
-    return True
+    return sent
 
 
 def _note_due(schedule: Schedule, now: str) -> bool:
@@ -261,11 +281,29 @@ def _note_readings(
     return noted
 
 
-def hash_mismatch_report(schedule: Schedule) -> RunReport:
-    """The report for a script file that is no longer the one registered."""
+def hash_mismatch_report(schedule: Schedule, *, folder: str | None = None) -> RunReport:
+    """The report for a script, or an approved script's folder, that is no longer the one registered.
+
+    ``folder`` says what is wrong with the folder, with its own fix where it has one.
+    """
+    if folder is not None:
+        return _failure(
+            schedule, "hash_mismatch",
+            f"its folder no longer matches its approval: {folder}. Its runs are stopped; "
+            "schedule it again with authenticated=true to have the folder reviewed",
+        )
     return _failure(
         schedule, "hash_mismatch",
         "changed on disk since it was registered, so its runs are stopped",
+    )
+
+
+def items_unavailable_report(schedule: Schedule) -> RunReport:
+    """The report for an approved script whose saved item is gone; it stops runs as a changed script does."""
+    return _failure(
+        schedule, "hash_mismatch",
+        "a saved item it uses was removed, its value was cleared, or it is no longer one this agent may use; "
+        "register the script again to ask the person",
     )
 
 

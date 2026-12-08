@@ -8,6 +8,7 @@ import sqlite3
 import pytest
 
 from core import thread_lifecycle as lifecycle
+from core import thread_lifecycle_paths as lifecycle_paths
 from core import thread_lifecycle_trims as lifecycle_trims
 from infra.database import TransactionOwnershipError
 from registry import service
@@ -99,13 +100,13 @@ def test_purge_filesystem_observes_committed_truth_and_a_free_writer(tmp_path, m
 
             monkeypatch.setattr(lifecycle, "_thread_dir", resolve)
         else:
-            original = lifecycle.shutil.rmtree
+            original = lifecycle_paths.shutil.rmtree
 
             def remove(*args, **kwargs):
                 observe()
                 return original(*args, **kwargs)
 
-            monkeypatch.setattr(lifecycle.shutil, "rmtree", remove)
+            monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", remove)
 
         assert _sweep(db, tmp_path).purged == ["owner"]
         assert observations == [stage]
@@ -209,7 +210,7 @@ def test_missing_reconciliation_revalidates_current_identity_and_owner(tmp_path,
 @pytest.mark.parametrize("interrupted", (False, True))
 def test_same_sweep_finishes_failed_purge_after_connection_restart(tmp_path, monkeypatch, interrupted):
     path = tmp_path / "lifecycle.sqlite"
-    original = lifecycle.shutil.rmtree
+    original = lifecycle_paths.shutil.rmtree
     with closing(_db(path)) as db:
         root = _purge_candidate(db, tmp_path)
         for name, retention, owner, backing in (
@@ -225,7 +226,7 @@ def test_same_sweep_finishes_failed_purge_after_connection_restart(tmp_path, mon
             if interrupted:
                 raise KeyboardInterrupt("interrupted after purge commit")
 
-        monkeypatch.setattr(lifecycle.shutil, "rmtree", stop_cleanup)
+        monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", stop_cleanup)
         if interrupted:
             with pytest.raises(KeyboardInterrupt):
                 _sweep(db, tmp_path)
@@ -236,7 +237,7 @@ def test_same_sweep_finishes_failed_purge_after_connection_restart(tmp_path, mon
         assert dict(db.execute("SELECT id,state FROM artifact_identities")) == {
             "owned": "archived", "pathless": "archived", "durable": "active", "foreign": "active",
         }
-    monkeypatch.setattr(lifecycle.shutil, "rmtree", original)
+    monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", original)
     with closing(_peer_db(path)) as reopened:
         assert _sweep(reopened, tmp_path).purged == []
         assert not root.exists()

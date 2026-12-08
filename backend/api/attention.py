@@ -1,38 +1,35 @@
-"""User-attention HTTP surface (coordination MVP S6b).
+"""User-attention queue, review, and lifecycle HTTP endpoints.
 
-Thin endpoints over the tested attention lifecycle (S6a), parent disposition
-(S5b), and review-profile execution (S5a):
-
-- ``GET  /api/attention/raised``            — raised rows, optionally scoped to a thread
-- ``GET  /api/attention/rollup``            — pull-only parent roll-up (no badge/wake)
-- ``GET  /api/attention/{id}/review``       — the review-profile result for a card
-- ``POST /api/attention/{id}/clear``        — clearing actions (S6a)
-- ``GET  /api/attention/queue``             — the one queue the user works through
-- ``POST /api/attention/{id}/dispose``      — parent disposition (S5b)
-
-``/raised`` and ``/dispose`` currently have no product consumer. Their lifecycle
-semantics remain covered by backend tests while #921 decides whether raised rows
-receive a typed surface or stop being raised.
+``/raised`` and ``/dispose`` currently have no product consumer. Their lifecycle semantics remain
+covered by backend tests while #921 decides whether raised rows receive a typed surface or stop being raised.
 """
 
 from __future__ import annotations
 
 from dataclasses import asdict
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Header, HTTPException
+from api.attention_action_models import ClearBody, DisposeBody
 
-from infra.auth import authenticate, may_access_artifact, owns_thread, require_user
+from host_access.decision_capability import INTERACTIVE_UI_HEADER, attach_user_decision_capability
+from infra.auth import authenticate, is_person_session, may_access_artifact, owns_thread, require_user
 from infra.database import get_db
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from parent_review import disposition as D
 from parent_review.profiles import ProfileExecutionError, run_review_profile
-from doceditor import reply_attention, review_bar
+from api.attention_notifications import router as notifications_router
+from api.attention_draft_ack import router as draft_ack_router, _acknowledge_draft as _acknowledge_draft
+from api.attention_review_bar import _review_bar
+from api.operator_annotations import mark_activity_browser_steps
+from doceditor import review_bar
 from plans import public
 from registry import artifact_record as AR
 from registry import attention
 
 router = APIRouter(prefix="/api/attention", tags=["attention"])
+router.include_router(notifications_router)
+router.include_router(draft_ack_router)
 
 
 def _require_user(token: str) -> dict:
@@ -42,7 +39,10 @@ def _require_user(token: str) -> dict:
     return user
 
 
-def _resolve_access(artifact_id: str, user_id: str, *, db=None) -> tuple[str | None, bool, bool]:
+_UNRESOLVED = object()
+
+
+def _resolve_access(artifact_id: str, user_id: str, *, db=None, row=_UNRESOLVED) -> tuple[str | None, bool, bool]:
     """Return (owner_thread, found, accessible) for an artifact by id/external_id.
 
     Reuses the project's per-artifact authz convention (``may_access_artifact``):
@@ -51,7 +51,8 @@ def _resolve_access(artifact_id: str, user_id: str, *, db=None) -> tuple[str | N
     """
     _db = db or get_db()
     try:
-        row = AR.identity_row_for(artifact_id, db=_db)
+        if row is _UNRESOLVED:
+            row = AR.identity_row_for(artifact_id, db=_db)
         if row is None:
             return None, False, False
         owner = AR.register_or_resolve(
@@ -68,31 +69,19 @@ def _resolve_access(artifact_id: str, user_id: str, *, db=None) -> tuple[str | N
             _db.close()
 
 
-async def _authorize(artifact_id: str, user: dict) -> None:
-    """404 if the artifact is absent, 403 if the caller may not act on it."""
-    _, found, accessible = await run_in_db(
-        lambda: _resolve_access(artifact_id, user["id"]))
+def _require_access(found: bool, accessible: bool) -> None:
+    """Map the shared access result to HTTP errors."""
     if not found:
         raise HTTPException(status_code=404, detail="artifact not found")
     if not accessible:
         raise HTTPException(status_code=403, detail="forbidden")
 
 
-def _review_bar(artifact_id: str) -> dict | None:
-    """The review bar's read for a document or image, or None for any other type."""
-    db = get_db()
-    try:
-        row = AR.identity_row_for(artifact_id, db=db)
-        if row is None or row["type"] not in public.ASKABLE_TYPES:
-            return None
-        person_step = public.person_step_instructions(str(row["id"]), db=db)
-        return {
-            "artifact_id": artifact_id, "artifact_type": row["type"],
-            **review_bar.round_state(db, str(row["id"])),
-            **({"person_step": person_step} if person_step is not None else {}),
-        }
-    finally:
-        db.close()
+async def _authorize(artifact_id: str, user: dict) -> None:
+    """404 if the artifact is absent, 403 if the caller may not act on it."""
+    _, found, accessible = await run_in_db(
+        lambda: _resolve_access(artifact_id, user["id"]))
+    _require_access(found, accessible)
 
 
 def _summarize(item: dict) -> dict:
@@ -151,11 +140,15 @@ def _summarize_raised(thread_id: str | None, user_id: str, *, db=None) -> list[d
             _db.close()
 
 
-# Upper bound on the ordered `items` the queue response carries.
-QUEUE_ITEMS_CAP = 50
+# Upper bound on the rows each list in the queue response carries (Your tasks, and Notifications).
+# The approved Activity design shows the whole list, not the first few. The scale budget is 300
+# items per list; 3,000 is ten times that (test_activity_queue_timing.py), so a list's count and
+# its rows agree everywhere inside the budget.
+# `count` stays uncapped, so anything past the cap is still counted.
+QUEUE_ITEMS_CAP = 3000
 
 
-def _queue_for(user_id: str, *, db=None) -> list[dict]:
+def _queue_for(user_id: str, *, db=None, raw: bool = False, annotated=None) -> list[dict]:
     """The one queue, user-global: it names no plan target, by design.
 
     A decision is listed only where Activity would count it, so the dock and
@@ -166,31 +159,24 @@ def _queue_for(user_id: str, *, db=None) -> list[dict]:
     """
     _db = db or get_db()
     try:
-        annotated = public.annotate_attention(
-            _authorized_raised(None, user_id, db=_db), db=_db,
-        )
-        ordered = public.attention_queue(annotated)
+        if annotated is None:
+            annotated = public.annotate_attention(
+                _authorized_raised(None, user_id, db=_db), db=_db,
+            )
+        ordered = public.attention_queue([*annotated, *public.held_reply_queue_rows(_db, user_id)])
         counted = public.activity_counted_plan_ids(
             {row["detail"]["plan_id"] for row in ordered if row["renderer"] == "decision"},
             actor=public.PlanActor(None, user_id, None, kind="user"), db=_db,
         )
-        return [
-            {"external_id": row["external_id"], "renderer": row["renderer"],
-             "detail": row["detail"]}
-            for row in ordered
-            if row["renderer"] != "decision" or row["detail"]["plan_id"] in counted
-        ]
+        rows = [row for row in ordered
+                if row["renderer"] != "decision" or row["detail"]["plan_id"] in counted]
+        if raw:
+            return rows
+        return [{"external_id": row["external_id"], "renderer": row["renderer"],
+                 "detail": row["detail"]} for row in rows]
     finally:
         if not db:
             _db.close()
-
-
-def _reply_items_for(user_id: str) -> list[dict]:
-    db = get_db()
-    try:
-        return reply_attention.unread_reply_items(db, user_id)
-    finally:
-        db.close()
 
 
 # ── Lists ────────────────────────────────────────────────────────────────────
@@ -205,24 +191,106 @@ async def get_raised(user: dict = Depends(require_user), thread_id: str | None =
     return {"items": rows}
 
 
-@router.get("/queue")
-async def get_queue(user: dict = Depends(require_user)):
-    """The one queue the user works through — head item plus how many wait.
+def activity_queue(db, user_id: str, *, project_id: str | None = None, view: str | None = None,
+                   draft_subjects: bool = True):
+    """Compose and rank one authorized view's tasks; return uncapped rows, ranker and scope.
 
-    User-global on purpose: it takes no plan id, so a decision raised by a
-    subagent two levels down is reachable from wherever the user already is.
-    One item at a time (PRD-PLANS E8). `items` is the same ordered read, capped,
-    so the user can choose which waiting item to answer next; `current` is
-    always `items[0]`.
+    Activity's Notifications list is never ranked, so the ranker and its wake see tasks only.
     """
-    rows = await run_in_db(lambda: _queue_for(user["id"]))
-    replies = await run_in_db(lambda: _reply_items_for(user["id"]))
-    return {
-        "current": rows[0] if rows else None,
-        "count": len(rows),
-        "items": rows[:QUEUE_ITEMS_CAP],
-        **({"reply_items": replies} if replies else {}),
-    }
+    rows, _, ranker, scope = activity_lists(db, user_id, project_id=project_id, view=view, draft_subjects=draft_subjects)
+    return rows, ranker, scope
+
+
+def activity_lists(db, user_id: str, *, project_id: str | None = None, view: str | None = None, draft_subjects: bool = True):
+    """Return (ranked tasks, notifications newest first, ranker, scope), both lists uncapped."""
+    from collections import Counter
+    from loguru import logger
+    from infra.activity_queue_base import shape
+    from infra.activity_rank_scope import ranker_for
+    from infra.activity_ranking import apply_ranks
+    from infra.activity_urgency import sort_key
+
+    if project_id:
+        public.check_operator_project(project_id, public.PlanActor(None, user_id, None, kind='user'), db=db)
+    annotated = public.annotate_attention(_authorized_raised(None, user_id, db=db), db=db)
+    rows = [shape(row) for row in _queue_for(user_id, db=db, raw=True, annotated=annotated)]
+    notifications: list[dict] = []
+    if view == 'activity':
+        from doceditor.activity_reply_rows import document_rows
+        from infra.activity_approval_rows import approval_rows
+        from infra.activity_draft_rows import draft_rows, merge_draft_reviews
+        projected = mark_activity_browser_steps(db, public.activity_plan_rows(db, user_id, annotated))
+        documents = document_rows(db, user_id)
+        rows.extend(public.dedupe_activity_comment_tasks(db, user_id, projected, documents))
+        rows.extend(approval_rows(db, user_id))
+        rows, draft_reviews = merge_draft_reviews(rows, draft_rows(db, user_id, subjects=draft_subjects, project_id=project_id))
+        # A reviewed document's replies ride on its review row; Approve ends the review and
+        # the next read lists the document in Notifications.
+        unread = {d['detail']['artifact_id']: d['detail']['unread'] for d in documents}
+        reviewed = set()
+        for row in rows:
+            if (row['kind'] == 'review' or (row['kind'] == 'draft' and row['detail']['artifact_id'] in draft_reviews)) and row['detail']['artifact_id'] in unread:
+                row['detail']['unread_replies'] = unread[row['detail']['artifact_id']]
+                reviewed.add(row['detail']['artifact_id'])
+        notifications = [d for d in documents if d['detail']['artifact_id'] not in reviewed]
+    if project_id:
+        rows = [r for r in rows if r['source'].get('project_id') == project_id]
+        notifications = [r for r in notifications if r['source'].get('project_id') == project_id]
+    notifications.sort(key=lambda r: r['key'])
+    notifications.sort(key=lambda r: r['raised_at'] or '', reverse=True)
+    for row in notifications:
+        row.pop('priority', None)
+    rows.sort(key=sort_key)
+    scope, ranker = ranker_for(db, user_id, project_id)
+    rows = apply_ranks(db, user_id, scope, rows)
+    for row in rows:
+        row.pop('priority', None)
+    counts = dict(Counter(row['kind'] for row in rows))
+    ranked = sum(row['rank'] is not None for row in rows)
+    logger.info('activity queue scope={} kinds={} ranked={} unranked={} notifications={}',
+                scope, counts, ranked, len(rows)-ranked, len(notifications))
+    return rows, notifications, ranker, scope
+
+
+def _queue_response(user_id: str, project_id: str | None, view: str | None, *, decidable: bool = False):
+    """``decidable``: the caller is the person's own app, so an approval row carries what its Approve needs."""
+    db = get_db()
+    try:
+        try:
+            rows, notifications, ranker, _ = activity_lists(db, user_id, project_id=project_id, view=view)
+        except public.OperatorNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if decidable:
+            for row in rows:
+                if row['kind'] == 'approval':
+                    row['detail'] = attach_user_decision_capability(row['detail'], user_id=user_id)
+        response = {'current': rows[0] if rows else None, 'count': len(rows),
+                    'items': rows[:QUEUE_ITEMS_CAP], 'ranker': ranker}
+        if view == 'activity':
+            page = notifications[:QUEUE_ITEMS_CAP]
+            # Document rows take the page's cut before their title read: a poll pays at
+            # most one bounded head read per returned row, none for rows the cut drops.
+            from doceditor.activity_reply_rows import resolve_row_titles
+            resolve_row_titles(page)
+            response['notifications'] = {'count': len(notifications), 'items': page}
+        return response
+    finally:
+        db.close()
+
+
+@router.get("/queue")
+async def get_queue(user: dict = Depends(require_user), project_id: str | None = None,
+                    view: Literal['activity'] | None = None,
+                    interactive_ui: str | None = Header(None, alias=INTERACTIVE_UI_HEADER)):
+    """Read the selected view of the person's ordered queue; no view is the dock's.
+
+    A fill approval row carries its decision capability only for the person's own app (the interactive
+    header on a person session), as the host-access list does; any other caller reads the row without it.
+
+    An unknown view is refused (422), never served as the dock's list. Read lane: it never holds a write-pool worker.
+    """
+    decidable = interactive_ui == '1' and is_person_session(user)
+    return await run_read(lambda: _queue_response(user['id'], project_id, view, decidable=decidable))
 
 
 @router.get("/rollup")
@@ -233,6 +301,18 @@ async def get_rollup(parent_thread_id: str, user: dict = Depends(require_user)):
     return {"parent_thread_id": parent_thread_id, "items": rows, "pull_only": True}
 
 
+def _authorized_review_bar(artifact_id: str, user_id: str):
+    """Authorize and render the bar using the same resolved identity."""
+    db = get_db()
+    try:
+        row = AR.identity_row_for(artifact_id, db=db)
+        _, found, accessible = _resolve_access(artifact_id, user_id, db=db, row=row)
+        _require_access(found, accessible)
+        return _review_bar(artifact_id, user_id, db=db, row=row)
+    finally:
+        db.close()
+
+
 @router.get("/{artifact_id}/review")
 async def get_review(artifact_id: str, user: dict = Depends(require_user),
                      profile_id: str | None = None):
@@ -241,8 +321,7 @@ async def get_review(artifact_id: str, user: dict = Depends(require_user),
     A document or image has no profile: its read is the review bar's, the newest
     raised ask and the round's feedback (DCOL-FR12.4).
     """
-    await _authorize(artifact_id, user)
-    bar = await run_in_db(lambda: _review_bar(artifact_id))
+    bar = await run_in_db(lambda: _authorized_review_bar(artifact_id, user["id"]))
     if bar is not None:
         return bar
     try:
@@ -254,16 +333,6 @@ async def get_review(artifact_id: str, user: dict = Depends(require_user),
 
 
 # ── Actions ──────────────────────────────────────────────────────────────────
-
-class ClearBody(BaseModel):
-    token: str
-    outcome: str
-    condition: dict | None = None
-    reason: str | None = None
-    verdict: str | None = None
-    note: str | None = None
-    hold_ids: list[str] | None = None
-
 
 @router.post("/{artifact_id}/clear")
 async def post_clear(artifact_id: str, body: ClearBody):
@@ -290,20 +359,6 @@ async def post_clear(artifact_id: str, body: ClearBody):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     await public.drive_threads(woken)
     return asdict(result)
-
-
-class DisposeBody(BaseModel):
-    token: str
-    outcome: str
-    reason: str | None = None
-    answer: str | None = None
-    authority: str | None = None
-    override_blocking: bool = False
-    new_owner: str | None = None
-    condition: dict | None = None
-    replacement_id: str | None = None
-    actor_thread: str | None = None
-    hold_ids: list[str] | None = None
 
 
 @router.post("/{artifact_id}/dispose")

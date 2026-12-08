@@ -2,7 +2,9 @@
 
 from typing import Any
 
+from host_access.browser_login_fill import MAX_MINUTES
 from tools.base import Tool
+from tools.browser_input import BrowserInputTool as BrowserInputTool
 from tools.browser_runtime import _declare_person_step, _execution_context, _run
 
 
@@ -108,7 +110,11 @@ class BrowserFillTool(Tool):
         "These actions work alongside the person; password pages are for the person to handle.\n\n"
         "USE THIS to:\n"
         "- Fill form fields, search boxes, text areas\n"
-        "- Enter credentials or test data\n\n"
+        "- Enter test data\n"
+        "- Sign in with a login the person saved: pass saved_login (and no selector or text) on the site's "
+        "sign-in page. CORSIA asks the person to approve, then types it; you never see the password.\n"
+        "- Fill another saved item (an API key, an account number): pass saved_item and the field's selector (no "
+        "text). CORSIA asks the person to approve it for that site, then fills it in; you never see it.\n\n"
         "Get element refs from browser_snapshot (e.g. @e5)."
     )
     parameters = {
@@ -122,12 +128,47 @@ class BrowserFillTool(Tool):
                 "type": "string",
                 "description": "Text to fill into the element"
             },
+            "saved_login": {
+                "type": "object",
+                "description": "A saved login to sign in with, instead of selector and text. If none matches, "
+                               "the result lists the usernames you may use on this page's site.",
+                "properties": {
+                    "site": {"type": "string", "description": "The site's https address, e.g. 'https://example.com'"},
+                    "username": {"type": "string"},
+                },
+                "required": ["site", "username"],
+            },
+            "saved_item": {
+                "type": "string",
+                "description": "The name of a saved item to fill into selector, instead of text. If none "
+                               "matches, the result lists the items you may ask for.",
+            },
+            "minutes": {
+                "type": "integer",
+                "description": "With saved_login or saved_item: how long your task needs it, 1-"
+                               f"{MAX_MINUTES} minutes. The person decides.",
+            },
         },
-        "required": ["selector", "text"],
+        "required": [],
     }
 
-    async def execute(self, selector: str, text: str, **kwargs: Any) -> str:
+    async def execute(self, selector: str | None = None, text: str | None = None, saved_login: Any = None,
+                      minutes: Any = None, saved_item: Any = None, **kwargs: Any) -> str:
         thread_id, _project_id = _execution_context(kwargs)
+        if saved_item is not None:
+            import tools.browser_saved_login as browser_saved_login
+
+            if not isinstance(selector, str) or not selector or text is not None or saved_login is not None:
+                return browser_saved_login.ITEM_EXCLUSIVE
+            return await browser_saved_login.fill_item(thread_id, saved_item, selector, minutes)
+        if saved_login is not None or minutes is not None:
+            import tools.browser_saved_login as browser_saved_login
+
+            if selector is not None or text is not None:
+                return browser_saved_login.EXCLUSIVE
+            return await browser_saved_login.fill(thread_id, saved_login, minutes)
+        if selector is None or text is None:
+            return "Error: browser_fill needs selector and text, saved_login, or selector and saved_item."
         return await _run(
             ["fill", selector, text],
             thread_id=thread_id,
@@ -174,8 +215,9 @@ class BrowserPersonStepTool(Tool):
 
     name = "browser_person_step"
     description = (
-        "Share the current browser page in the person's CORSIA pane and ask them to complete it, then end your turn. "
-        "CORSIA puts the step in their attention list and wakes you when the page changes. "
+        "Give the current browser page to the person to complete, then end your turn. "
+        "CORSIA puts the step in their Needs you list, which opens the page in their CORSIA pane, and wakes you "
+        "when the page changes. The reply says whether their pane is already showing the page. "
         "Use this for sign-in, account choice, verification, passkeys, or phone prompts; never ask for or "
         "read a password or code."
     )

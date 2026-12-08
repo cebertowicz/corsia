@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { replyField, showAllThreads } from '../support/commentDrawer';
+import { openResolved, replyField, showAllThreads, expectCommentsShown } from '../support/commentDrawer';
 import { createSession, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 
 test('@flow:document-second-canvas a reply and a resolve made in one canvas appear in a second open canvas', async ({ page, request }, testInfo) => {
@@ -40,8 +40,8 @@ test('@flow:document-second-canvas a reply and a resolve made in one canvas appe
 		await loginByUrl(canvas);
 		await canvas.getByText(title, { exact: true }).first().click();
 		await waitForWsConnected(canvas);
-		await canvas.getByRole('button', { name: /^1 open thread\b/ }).click();
-		await expect(canvas.getByRole('region', { name: 'Document comments', exact: true })).toBeVisible();
+		await canvas.getByRole('button', { name: /^1 comment\b/ }).click();
+		await expectCommentsShown(canvas.getByRole('region', { name: 'Document comments', exact: true }));
 		await showAllThreads(canvas.getByRole('region', { name: 'Document comments', exact: true }));
 		const comment = canvas.getByRole('region', { name: /^Comment by / });
 		await expect(comment).toContainText('Review this sentence.');
@@ -59,6 +59,9 @@ test('@flow:document-second-canvas a reply and a resolve made in one canvas appe
 	await expect(watched).toContainText('Reply from the other canvas.');
 
 	await written.getByRole('button', { name: 'Resolve', exact: true }).click();
+	// A resolved thread leaves the open cards for the Resolved list in both canvases.
+	await openResolved(writer.getByRole('region', { name: 'Document comments', exact: true }));
+	await openResolved(page.getByRole('region', { name: 'Document comments', exact: true }));
 	await expect(writer.getByRole('region', { name: /^Resolved comment by / })).toBeVisible();
 	await expect(page.getByRole('region', { name: /^Resolved comment by / })).toBeVisible();
 	await saveEvidenceScreenshot(page, testInfo, 'document-second-canvas-current', { fullPage: false });

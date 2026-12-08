@@ -10,11 +10,11 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime, timezone
-from typing import Iterable
+from typing import Any, Iterable
 
 from loguru import logger
 
-from core.workflow_verdict_read import PLANNED_EVENT, REACHED_EVENT
+from core.workflow_verdict_read import PLANNED_EVENT, REACHED_EVENT, json_ids
 from core.workflow_verdict_rules import Evaluation, Verdict
 from core.workflow_verdict_types import split_subject
 from infra.outcome_events import record_outcome_event
@@ -22,9 +22,6 @@ from infra.queries import thread_available_sql
 from infra.send_types import SendRejected
 from tools.workflow_task_fields import version_short_hash
 
-# Calibration enables this only in a later slice. A code constant keeps production evaluation
-# read-only until an explicit reviewed change.
-VERDICT_WRITES_ENABLED = False
 # Changed again, Collecting and Not enough data are computed on read: a replaced version can return to use.
 STORED = frozenset({"keep", "revert"})
 DETAIL_LIMIT = 2_000  # infra.outcome_event_attributes: measurement.verdict.reached detail
@@ -56,13 +53,40 @@ def detail_text(verdict: Verdict) -> str:
     raise AssertionError("unreachable: a look alone fits")
 
 
+def reached_detail(db: sqlite3.Connection, subjects: Iterable[str]) -> dict[str, dict[str, Any]]:
+    """Each reached verdict's own record: its word, its reason, and the look and inputs it decided on.
+
+    :func:`core.workflow_verdict_rules.compute` never recomputes a subject that has a reached verdict
+    (VR-3), so a read that shows where a comparison stands reads the record instead of deciding again.
+    The detail is :func:`detail_text`'s JSON: a look always, the deciding inputs and per-measure calls
+    while they fit the record's size limit, so a thin record yields a thin detail. An empty subject list
+    reads nothing, as :func:`core.workflow_verdict_read.recorded_verdicts` does: a caller with no subjects
+    of interest never gets the install's whole reached history.
+    """
+    encoded = json_ids(subjects)
+    if encoded == "[]":
+        return {}
+    where = " AND subject_key IN (SELECT value FROM json_each(:subjects))"
+    params = {"reached": REACHED_EVENT, "subjects": encoded}
+    found: dict[str, dict[str, Any]] = {}
+    for row in db.execute(f"""
+        SELECT subject_key, attributes FROM outcome_events
+        WHERE event_name=:reached AND retracted_at IS NULL AND subject_key IS NOT NULL{where}
+    """, params).fetchall():
+        recorded = json.loads(row["attributes"])
+        detail = recorded.get("detail")
+        found[row["subject_key"]] = {
+            "word": recorded["verdict"], "reason": recorded["reason"],
+            **(json.loads(detail) if isinstance(detail, str) else dict(detail or {})),
+        }
+    return found
+
+
 def write_verdicts(connection: sqlite3.Connection, evaluations: Iterable[Evaluation]) -> int:
     """Record new frozen plans and reached verdicts; :func:`wake_owners` tells their owners.
 
     Idempotent through each record's dedupe key, so a reached verdict is never replaced (VR-3).
     """
-    if not VERDICT_WRITES_ENABLED:
-        return 0
     now, recorded = datetime.now(timezone.utc).isoformat(), 0
     for evaluation in evaluations:
         plan, verdict = evaluation.plan, evaluation.verdict

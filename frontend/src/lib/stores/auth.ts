@@ -2,17 +2,29 @@ import { writable, derived, get } from 'svelte/store';
 
 import { toasts } from '$lib/stores/toast';
 import { coordinationThreads } from '$lib/stores/threads';
-
+import { apiFetch } from '$lib/api/request';
+import { token } from '$lib/stores/sessionToken';
 interface User {
 	id: string;
 	name: string;
 }
 
-export const token = writable<string | null>(
-	typeof localStorage !== 'undefined' ? localStorage.getItem('corsia_token') : null
-);
+export { token };
 export const user = writable<User | null>(null);
 export const isAuthenticated = derived(user, $u => $u !== null);
+
+/** What a person's own Sign out clears besides the session, by their id; an expired or server-ended session clears none of it. */
+const signOutHooks = new Set<(userId: string) => void>();
+export function onSignOut(hook: (userId: string) => void): () => void {
+	signOutHooks.add(hook);
+	return () => signOutHooks.delete(hook);
+}
+
+/** Clear the browser identity after its session is no longer valid. */
+export function clearExpiredSession(): void {
+	token.set(null);
+	user.set(null);
+}
 
 token.subscribe(t => {
 	if (!t) coordinationThreads.set([]);
@@ -33,11 +45,11 @@ function warnSessionNotRevoked() {
 
 export async function logout() {
 	const currentToken = get(token);
+	const signedOut = get(user)?.id;
 	if (currentToken) {
 		try {
-			const response = await fetch('/api/auth/logout', {
+			const response = await apiFetch('/api/auth/logout', {
 				method: 'POST',
-				headers: { Authorization: `Bearer ${currentToken}` },
 			});
 			// 401 means the session was already invalid, so nothing survives it.
 			if (!response.ok && response.status !== 401) {
@@ -49,6 +61,7 @@ export async function logout() {
 			warnSessionNotRevoked();
 		}
 	}
+	if (signedOut) for (const hook of signOutHooks) hook(signedOut);
 	token.set(null);
 	user.set(null);
 }

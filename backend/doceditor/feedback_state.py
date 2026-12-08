@@ -178,84 +178,151 @@ def user_feedback_for_document(db, artifact_id: str) -> dict[str, Any]:
     }
 
 
-def new_reply_rows(user_id: str, artifact_id: str | None, *, include_author_thread: bool = False) -> tuple[str, tuple]:
-    """The one definition of a new reply: the FROM/JOIN/WHERE every read of it shares.
+def _person_tagged(alias: str) -> str:
+    """SQL predicate for a comment that tags the viewing account; binds one user_id parameter."""
+    return f"{alias}.tagged_user_id=?"
 
-    A reply is new for a user when someone else wrote it, in an open root the
-    user touched (wrote it or replied in it), and it is newer than the user's
-    seen stamp on that root: by time, then by reply id.
+
+def _eligible_top_level(alias: str) -> str:
+    """SQL predicate for an eligible unread top-level comment; binds one user_id parameter.
+
+    A tag of the viewing account makes the comment eligible on its own: the noise rules that keep an
+    agent's suggestions and review notes out of the unread set decide what needs the person *without*
+    an ask. Alias is an internal SQL identifier. ``first_person`` is the document's earliest
+    comment by the person, joined once per document by ``unread_comment_rows``: a per-comment
+    EXISTS re-scanned every earlier comment of a document the person never commented in.
     """
-    # A document read binds both sides to its artifact so idx_doc_comments_artifact bounds the scan to that document.
+    return f"""{alias}.parent_id IS NULL AND {alias}.author_kind='agent'
+               AND ({_person_tagged(alias)}
+                    OR ({alias}.replacement IS NULL AND {alias}.review=0
+                        AND first_person.first_at<{alias}.created_at))"""
+
+
+def directed_sql(alias: str) -> str:
+    """SQL predicate for an agent's comment delivered to its own person; binds the person's author id, then user_id.
+
+    These are the comments the canonical recipients writer sent the person, and a suggestion
+    among them counts only until it is decided.
+    ``CROSS JOIN`` keeps the comment's own batch items first (idx_doc_feedback_batch_items_comment):
+    with no ANALYZE the planner otherwise starts from every batch sent to the person, for every comment.
+    """
+    return f"""({alias}.author_kind='agent'
+               AND ({alias}.replacement IS NULL OR {alias}.decision IS NULL)
+               AND EXISTS (SELECT 1 FROM doc_feedback_batch_items batch_item
+                           CROSS JOIN doc_feedback_batches batch ON batch.id=batch_item.batch_id
+                           WHERE batch_item.comment_id={alias}.id AND batch.artifact_id={alias}.artifact_id
+                             AND batch.recipient_id=?)
+               AND EXISTS (SELECT 1 FROM threads author
+                           WHERE author.id={alias}.author_thread_id AND author.user_id=?))"""
+
+
+def past_watermark_sql(item: str, view: str) -> str:
+    """SQL predicate: the item is past its thread's read watermark, ordered by creation time and id.
+
+    ``view`` is a LEFT-joined ``doc_comment_thread_views`` row; a thread never viewed has seen nothing.
+    Aliases are internal SQL identifiers.
+    """
+    return f"""({item}.created_at>COALESCE({view}.seen_at, '')
+                 OR ({view}.seen_at IS NOT NULL
+                     AND {item}.created_at={view}.seen_at
+                     AND {item}.id>{view}.seen_reply_id))"""
+
+
+def unread_comment_rows(
+    user_id: str, artifact_id: str | tuple[str, ...] | None,
+) -> tuple[str, tuple]:
+    """The one definition of unread rows for replies and eligible top-level comments.
+
+    Both use the same per-thread watermark, ordered by creation time and id. A tag of the
+    viewing account makes either kind eligible even where the ordinary rules would not; a tag of
+    another account does not. ``artifact_id`` is one document, several, or None for all of them.
+    """
+    # A document read binds both sides to its artifacts so idx_doc_comments_artifact bounds the scan to them.
+    scope: tuple[str, ...] = (artifact_id,) if isinstance(artifact_id, str) else (artifact_id or ())
     scoped = artifact_id is not None
-    sql = f"""FROM doc_comments reply
-           {"JOIN threads thread ON thread.id=reply.author_thread_id" if include_author_thread else ""}
-           JOIN doc_comments root ON root.id=reply.parent_id
+    within = f"IN ({','.join('?' * len(scope))})"
+    # The thread's watermark joins first so the read test runs before the per-comment ones: most
+    # comments are read, and SQLite tests a term at the first join that has all its tables.
+    # ``CROSS JOIN`` keeps ``item`` first and finds each root by its id. Left to choose, with no
+    # ANALYZE the planner starts from ``root`` for a short document list (a single document
+    # included) and then reads every comment of every listed document again for each root, which
+    # took tens of seconds for a file list of a few hundred commented documents.
+    sql = f"""FROM doc_comments item
+           CROSS JOIN doc_comments root ON root.id=COALESCE(item.parent_id, item.id)
+           LEFT JOIN doc_comment_thread_views thread_view
+             ON thread_view.user_id=? AND thread_view.root_id=root.id
            LEFT JOIN (
                SELECT DISTINCT parent_id FROM doc_comments
                WHERE author_kind='user' AND parent_id IS NOT NULL
-                 {"AND artifact_id=?" if scoped else ""}
+                 {f"AND artifact_id {within}" if scoped else ""}
            ) touched ON touched.parent_id=root.id
-           LEFT JOIN doc_comment_thread_views thread_view
-             ON thread_view.user_id=? AND thread_view.root_id=root.id
-           WHERE reply.author_kind<>'user' AND root.resolved=0
-             {"AND reply.artifact_id=? AND root.artifact_id=?" if scoped else ""}
-             AND (root.author_kind='user' OR touched.parent_id IS NOT NULL)
-             AND (
-                 reply.created_at>COALESCE(thread_view.seen_at, '')
-                 OR (
-                     thread_view.seen_at IS NOT NULL
-                     AND reply.created_at=thread_view.seen_at
-                     AND reply.id>thread_view.seen_reply_id
-                 )
-             )"""
-    return sql, ((artifact_id, user_id, artifact_id, artifact_id) if scoped else (user_id,))
+           LEFT JOIN (
+               SELECT artifact_id, MIN(created_at) AS first_at FROM doc_comments
+               WHERE author_kind='user' {f"AND artifact_id {within}" if scoped else ""}
+               GROUP BY artifact_id
+           ) first_person ON first_person.artifact_id=item.artifact_id
+           WHERE item.author_kind<>'user'
+             {f"AND item.artifact_id {within} AND root.artifact_id {within}" if scoped else ""}
+             AND ((item.parent_id IS NOT NULL
+                   AND (root.author_kind='user' OR touched.parent_id IS NOT NULL OR {_person_tagged('item')}))
+                  OR ({_eligible_top_level('item')})
+                  OR {directed_sql('item')})
+             AND {past_watermark_sql('item', 'thread_view')}"""
+    # Text order: thread_view, touched, first_person, the scope, the two person-tag tests, then the directed set.
+    directed = (USER_AUTHOR_ID, user_id)
+    return sql, ((user_id, *scope, *scope, *scope, *scope, user_id, user_id, *directed) if scoped
+                 else (user_id, user_id, user_id, *directed))
 
 
-def _new_replies(db, user_id: str, artifact_id: str) -> list[tuple[str, str]]:
-    """One document's new replies as (root id, reply id) in thread order, one row per reply."""
-    sql, params = new_reply_rows(user_id, artifact_id)
+def _unread_items(db, user_id: str, artifact_id: str) -> list[tuple[str, str]]:
+    """One document's unread items as (root id, item id), ordered by time and id.
+
+    The comments delivered to the person are among them, so the items that make their plan task
+    actionable get a read stamp when their comment card is read.
+    """
+    sql, params = unread_comment_rows(user_id, artifact_id)
     rows = db.execute(
-        f"SELECT root.id AS root_id, reply.id AS reply_id {sql} ORDER BY reply.created_at, reply.id",
+        f"SELECT root.id AS root_id, item.id AS item_id {sql} ORDER BY item.created_at, item.id",
         params,
     ).fetchall()
-    return [(str(row["root_id"]), str(row["reply_id"])) for row in rows]
+    return [(str(row["root_id"]), str(row["item_id"])) for row in rows]
 
 
-def reply_waiting_ids(db, user_id: str) -> set[str]:
-    """Return documents containing a thread with a new reply: one row per document, not per reply."""
-    sql, params = new_reply_rows(user_id, None)
-    rows = db.execute(f"SELECT DISTINCT root.artifact_id AS artifact_id {sql}", params).fetchall()
-    return {str(row["artifact_id"]) for row in rows}
+# Documents per unread query: four IN lists each bind 4*N + 5 values, under SQLite's oldest default limit of 999.
+_SCOPE_CHUNK = 240
+
+
+def unread_item_ids(db, user_id: str, artifact_ids: list[str] | None = None) -> set[str]:
+    """Return document IDs with unread replies or eligible top-level comments.
+
+    With ``artifact_ids`` only those documents are read, each through its own index range,
+    instead of every comment in the database.
+    """
+    scopes = [None] if artifact_ids is None else [
+        tuple(artifact_ids[start:start + _SCOPE_CHUNK])
+        for start in range(0, len(artifact_ids), _SCOPE_CHUNK)
+    ]
+    waiting: set[str] = set()
+    for scope in scopes:
+        sql, params = unread_comment_rows(user_id, scope)
+        rows = db.execute(f"SELECT DISTINCT root.artifact_id AS artifact_id {sql}", params).fetchall()
+        waiting.update(str(row["artifact_id"]) for row in rows)
+    return waiting
 
 
 def annotate_thread_attention(db, user_id: str, artifact_id: str, threads: list[dict]) -> None:
-    """Attach each thread's new reply ids to the comment-list projection."""
+    """Attach unread reply IDs and the separate top-level comment flag to each thread."""
     new_by_root: dict[str, list[str]] = {}
-    for root_id, reply_id in _new_replies(db, user_id, artifact_id):
-        new_by_root.setdefault(root_id, []).append(reply_id)
+    for root_id, item_id in _unread_items(db, user_id, artifact_id):
+        new_by_root.setdefault(root_id, []).append(item_id)
     for thread in threads:
-        thread["new_reply_ids"] = new_by_root.get(thread["id"], [])
+        unread = new_by_root.get(thread["id"], [])
+        thread["new_comment"] = thread["id"] in unread
+        thread["new_reply_ids"] = [item for item in unread if item != thread["id"]]
 
 
-def mark_thread_viewed(
-    db, user_id: str, artifact_id: str, root_id: str, seen_reply_id: str,
-) -> list[str]:
-    """Persist the newest rendered reply for one root, never moving its stamp back.
-
-    Returns the root's new reply ids that remain after the stamp.
-    """
-    root = db.execute(
-        "SELECT id FROM doc_comments WHERE id=? AND artifact_id=? AND parent_id IS NULL",
-        (root_id, artifact_id),
-    ).fetchone()
-    if root is None:
-        raise ValueError("root_not_found")
-    reply = db.execute(
-        "SELECT id,created_at FROM doc_comments WHERE id=? AND parent_id=?",
-        (seen_reply_id, root_id),
-    ).fetchone()
-    if reply is None:
-        raise ValueError("reply_not_found")
+def stamp_thread_view(db, user_id: str, root_id: str, seen_at: str, seen_item_id: str) -> None:
+    """Move one thread's read watermark forward to an item the caller has checked; never back."""
     db.execute(
         """INSERT INTO doc_comment_thread_views(user_id,root_id,seen_at,seen_reply_id)
            VALUES (?,?,?,?)
@@ -264,23 +331,49 @@ def mark_thread_viewed(
            WHERE excluded.seen_at>doc_comment_thread_views.seen_at
               OR (excluded.seen_at=doc_comment_thread_views.seen_at
                   AND excluded.seen_reply_id>doc_comment_thread_views.seen_reply_id)""",
-        (user_id, root_id, reply["created_at"], reply["id"]),
+        (user_id, root_id, seen_at, seen_item_id),
     )
-    return [reply_id for waiting_root, reply_id in _new_replies(db, user_id, artifact_id) if waiting_root == root_id]
+
+
+def mark_thread_viewed(
+    db, user_id: str, artifact_id: str, root_id: str, seen_item_id: str,
+) -> list[str]:
+    """Persist the newest rendered item for one root, never moving its stamp back.
+
+    Returns the root's new reply ids that remain after the stamp.
+    """
+    from doceditor.comments import thread_root_on  # comments imports this module through comment_acks
+
+    if thread_root_on(db, root_id, artifact_id) != root_id:  # absent, on another document, or a reply
+        raise ValueError("root_not_found")
+    item = db.execute(
+        """SELECT item.id,item.created_at FROM doc_comments item
+           WHERE item.id=? AND (item.parent_id=? OR (item.id=? AND item.author_kind='agent'))""",
+        (seen_item_id, root_id, root_id),
+    ).fetchone()
+    if item is None:
+        raise ValueError("reply_not_found")
+    stamp_thread_view(db, user_id, root_id, item["created_at"], item["id"])
+    return [item_id for waiting_root, item_id in _unread_items(db, user_id, artifact_id)
+            if waiting_root == root_id and item_id != root_id]
 
 
 def annotate_pane(pane: dict, user_id: str, *, db) -> dict:
     """Add the passive reply marker to every artifact row in a pane payload."""
-    waiting = reply_waiting_ids(db, user_id)
+    artifacts: list[dict] = []
 
-    def visit(nodes: list[dict]) -> None:
+    def collect(nodes: list[dict]) -> None:
         for node in nodes:
             if node.get("kind") == "artifact":
-                node["reply_waiting"] = node.get("id") in waiting
+                artifacts.append(node)
             else:
-                visit(node.get("children") or [])
+                collect(node.get("children") or [])
 
-    visit(pane.get("nodes") or [])
+    collect(pane.get("nodes") or [])
+    ids = sorted({str(node["id"]) for node in artifacts if node.get("id") is not None})
+    waiting = unread_item_ids(db, user_id, ids)
+    for node in artifacts:
+        node["reply_waiting"] = node.get("id") in waiting
     return pane
 
 

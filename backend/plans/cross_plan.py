@@ -11,11 +11,12 @@ one place that closes that gap, inside the prerequisite's write:
 - the dependent's owner gets one wake per dependent, prerequisite and outcome,
   through ``plan_wake.append``, the one writer of plan wakes.
 
-It is called from exactly two places: ``service._transition`` when a
+It is called from exactly three places: ``service._transition`` when a
 prerequisite is accepted or fails for good (a rejection hands its dependents
 to the revision instead, ``dependencies.move_dependents``, and they keep
-waiting), and ``dependencies.drop_edges_for_node`` when a prerequisite is
-closed or archived. A close drops the node's edges in the same write
+waiting), ``material_events.settle_phases_waited_on`` when a workflow run's
+recorded end settles its phase (#3145), and ``dependencies.drop_edges_for_node``
+when a prerequisite is closed or archived. A close drops the node's edges in the same write
 (``archival.release_closed``), so its news is the edge going, told once there.
 
 A dependent in the prerequisite's *own* plan hears only a failure or a close,
@@ -57,6 +58,7 @@ def conductor_task_settled(connection, node_id: str, *, outcome: str) -> None:
     """
     from plans import closure, review_evidence, service
     from plans.close_next_bounds import bounded
+    from plans.conductor_add import ADD_PROVENANCE
     from plans.operator_node_facts import executor_labels, revision_root
     from prompts import plan_wakes as text
 
@@ -65,8 +67,8 @@ def conductor_task_settled(connection, node_id: str, *, outcome: str) -> None:
     # it as a revision, so the receipt is read from the start of that chain.
     created = connection.execute(
         """SELECT actor_id FROM plan_node_events
-           WHERE node_id=? AND event='node_created' AND provenance='plan.conductor_add'""",
-        (revision_root(node_id, db=connection),),
+           WHERE node_id=? AND event='node_created' AND provenance=?""",
+        (revision_root(node_id, db=connection), ADD_PROVENANCE),
     ).fetchone()
     if created is None or created["actor_id"] is None or created["actor_id"] == node["owner_id"]:
         return
@@ -87,6 +89,9 @@ def conductor_task_settled(connection, node_id: str, *, outcome: str) -> None:
         outcome=text.CONDUCTOR_TASK_OUTCOMES.get(outcome, outcome),
         detail=bounded(detail, 480),
     )
+    from plans.withheld_projection import for_plan
+
+    line = for_plan(line, recipient=recipient, plan_id=node["plan_id"], db=connection)
     plan_wake.append(
         connection,
         recipient=recipient,
@@ -143,8 +148,11 @@ def prerequisite_removed(
 
 
 def _prerequisite(connection, node_id: str):
+    """The prerequisite as its dependents read it: a workflow run that ended reads as that end (#3145)."""
+    from plans.node_waits import prerequisite_state_sql
+
     return connection.execute(
-        """SELECT n.id,n.title,n.state,n.revision,n.requirements_revision,n.plan_id,pl.owner_kind,pl.owner_id
+        f"""SELECT n.id,n.title,{prerequisite_state_sql(connection, 'n')} AS state,n.revision,n.requirements_revision,n.plan_id,pl.owner_kind,pl.owner_id
            FROM plan_nodes n JOIN plans pl ON pl.id=n.plan_id WHERE n.id=?""",
         (node_id,),
     ).fetchone()
@@ -253,6 +261,9 @@ def _notify(
         owner=owner,
         outcome=meaning.format(dependent=str(dependent["title"]), how=outcome),
     )
+    from plans.withheld_projection import for_plan
+
+    line = for_plan(line, recipient=recipient, plan_id=prerequisite["plan_id"], db=db)
     return plan_wake.append(
         db,
         recipient=recipient,

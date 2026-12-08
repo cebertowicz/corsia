@@ -4,17 +4,24 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime
 import os
 from pathlib import Path
+from threading import Thread
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 
+from api.drain import log_restart_exit_failure, settle_restart_exit
 from api.restart_shell import spawn_restart_lifecycle
 from api.self_restart_response import emit_self_restart_audit as _emit_self_restart_audit
 from api.self_restart_response import self_restart_response as _self_restart_response
 from api.settings_restart import prelaunch_settings_restart
+from api.system_admin_helpers import own_backend_port as _own_backend_port
+from api.system_admin_helpers import restart_log_path as _restart_log_path
+from api.system_admin_helpers import update_status_details
 from infra.auth import authenticate, require_human_user, require_user
+from infra.log_files import nofollow_log_opener
+
 
 router = APIRouter(tags=["system"])
 
@@ -28,31 +35,8 @@ def _authenticated_user(request: Request) -> dict | None:
     return authenticate(request.query_params.get(_AUTH_QUERY_KEY))
 
 
-def _own_backend_port(request: Request) -> int:
-    server = request.scope.get("server")
-    if server and isinstance(server[1], int):
-        return server[1]
-    env_port = os.environ.get("BACKEND_PORT")
-    if env_port and env_port.isdigit():
-        return int(env_port)
-    raise HTTPException(500, "Cannot determine this backend's own port for restart")
-
-
-def _restart_log_path(name: str) -> Path:
-    """Return a service-owned log path for detached restart output."""
-    from infra.config import LOGS_DIR
-
-    LOGS_DIR.mkdir(parents=True, exist_ok=True)
-    return LOGS_DIR / name
-
-
 async def launch_update(
-    user: dict,
-    caller_token: str | None,
-    trigger: str,
-    target_version: str | None,
-    *,
-    port: int,
+    user: dict, caller_token: str | None, trigger: str, *, port: int,
     claim: Callable[[object], bool] | None = None,
 ) -> tuple[str, object] | None:
     """Launch the one Settings Update lifecycle from any approved trigger."""
@@ -80,11 +64,11 @@ async def launch_update(
         caller_token=caller_token,
         claim=claim,
         trigger=trigger,
-        target_version=target_version,
     )
     if prelaunch is None:
         return None
     operation_id, process = prelaunch
+    await _monitor_restart_process(process, operation_id)
     return operation_id, process
 
 
@@ -124,7 +108,6 @@ async def system_restart(
             user,
             token,
             "manual",
-            None,
             port=port,
         )
     else:
@@ -155,22 +138,37 @@ async def system_restart(
     return {"ok": True, "mode": mode, "operation_id": operation_id, "message": message}
 
 
+_RESTART_EXIT_TASKS: set[asyncio.Task] = set()
+
+
 async def _monitor_restart_process(process, operation_id: str) -> None:
-    """Compensate an immediate child exit without joining backend shutdown."""
+    """Own the detached child's exit without joining backend shutdown."""
     poll = getattr(process, "poll", None)
     if poll is None:
         return
     returncode = poll()
-    if not isinstance(returncode, int) or returncode == 0:
+    if isinstance(returncode, int):
+        await settle_restart_exit(process, operation_id, returncode)
         return
-    from automation.restart import abort_restart_control
+    loop = asyncio.get_running_loop()
 
-    await abort_restart_control(
-        operation_id,
-        error=f"restart script exited before restart: {returncode}",
-        failure_code="launch_failed",
-        failure_detail=f'{{"exit_code": {returncode}}}',
-    )
+    def wait_for_exit() -> None:
+        returncode = process.wait()
+        if not isinstance(returncode, int):
+            return
+
+        def schedule() -> None:
+            task = loop.create_task(settle_restart_exit(process, operation_id, returncode))
+            _RESTART_EXIT_TASKS.add(task)
+            task.add_done_callback(_RESTART_EXIT_TASKS.discard)
+            task.add_done_callback(log_restart_exit_failure(operation_id))
+
+        try:
+            loop.call_soon_threadsafe(schedule)
+        except RuntimeError:
+            pass  # Startup owns the operation after backend shutdown.
+
+    Thread(target=wait_for_exit, name="restart-child-exit", daemon=True).start()
 
 
 async def _spawn_self_restart_after_response(
@@ -219,7 +217,7 @@ def _spawn_self_restart(
         "CORSIA_RESTART_BACKEND_PORT": str(own_port),
         "CORSIA_RESTART_OPERATION_ID": operation_id,
     }
-    with _restart_log_path("self-restart.log").open("w") as log_fh:
+    with open(_restart_log_path("self-restart.log"), "w", opener=nofollow_log_opener) as log_fh:
         return spawn_restart_lifecycle(
             corsia_script,
             verb,
@@ -325,30 +323,14 @@ async def system_update_status(
     remote is contacted. ``available: null`` means the check could not be
     completed — the UI must not present that as up to date.
     """
-    from automation import self_restart
-    from automation.update_outcome import staged_update_activated
-    from core.turn_core import active_turn_count
     from infra import drain
-    from infra.db_async import run_in_db
-    from infra.update_operation import project_update_operation
+    from infra.db_async import run_read
     from infra.update_status import update_status
 
     status = await asyncio.to_thread(update_status, refresh)
     result = status.to_dict()
     result["drain_cap_seconds"] = drain.drain_wait_seconds()
-    result["usual_seconds"] = await run_in_db(self_restart.usual_update_seconds)
-    result["agents_working"] = await run_in_db(active_turn_count)
-    result["server_time"] = datetime.now(timezone.utc).isoformat()
-    from infra.settings import get_update_schedule
-
-    result["schedule"] = await run_in_db(get_update_schedule)
-    operation = await run_in_db(self_restart.latest_update_operation)
-    if operation is not None:
-        activated = await run_in_db(staged_update_activated, operation)
-        result["operation"] = await run_in_db(
-            lambda: project_update_operation(operation, activated_by_restart=activated)
-        )
-    return result
+    return await run_read(update_status_details, result)
 
 
 @router.put("/system/update-schedule")

@@ -7,7 +7,7 @@ climb through. It never reads a settled row except through those two indexes and
 ancestor walk, so its cost is the open work, the window and the plan's depth.
 
 What the missing settled children would have said comes from the stored aggregates
-(``plans.aggregates``), carried on every row: ``child_in_work`` for who is a parent,
+(``plans.aggregates``), carried on every row: ``node_states.stored_parent`` for who is a parent,
 ``folded`` for who folds, ``sub_done`` / ``sub_failed`` for the leaves beneath. The
 ``Shape`` derives from them the answers ``plans.node_states`` gives from a full row
 list (``parent_ids``, ``leaves``, ``folded_ids``, ``in_play``); the equivalence
@@ -168,56 +168,6 @@ class UnarchivedIds:
         ).fetchone() is not None
 
 
-class PlanTitles(Mapping):
-    """Titles of a plan's unarchived nodes: the listed rows', and any other asked by id.
-
-    Stands for the plan's whole title map where a reader names a few nodes (the target of
-    a dependency), so the question costs a lookup, not the plan.
-    """
-
-    def __init__(self, connection, plan_id: str, listed: Iterable[sqlite3.Row] = ()) -> None:
-        self._connection, self._plan_id = connection, plan_id
-        self._known = {str(row["id"]): row["title"] for row in listed}
-
-    def __getitem__(self, node_id: str) -> str:
-        if node_id not in self._known:
-            row = self._connection.execute(
-                f"SELECT title FROM plan_nodes WHERE id=? AND plan_id=? AND {_UNARCHIVED}",
-                (node_id, self._plan_id),
-            ).fetchone()
-            if row is None:
-                raise KeyError(node_id)
-            self._known[node_id] = row["title"]
-        return self._known[node_id]
-
-    def __iter__(self):
-        return iter(self._known)
-
-    def __len__(self) -> int:
-        return len(self._known)
-
-
-class PlansTitles(Mapping):
-    """The titles of several plans' nodes: each plan's own ``PlanTitles``, asked in turn."""
-
-    def __init__(self, connection, trees: Iterable["OpenTree"]) -> None:
-        self._by_plan = [PlanTitles(connection, str(tree.plan["id"]), tree.rows) for tree in trees]
-
-    def __getitem__(self, node_id: str) -> str:
-        for titles in self._by_plan:
-            try:
-                return titles[node_id]
-            except KeyError:
-                continue
-        raise KeyError(node_id)
-
-    def __iter__(self):
-        return (node_id for titles in self._by_plan for node_id in titles)
-
-    def __len__(self) -> int:
-        return sum(len(titles) for titles in self._by_plan)
-
-
 def _chunks(ids: list[str]) -> Iterable[list[str]]:
     for start in range(0, len(ids), _ID_CHUNK):
         yield ids[start:start + _ID_CHUNK]
@@ -287,7 +237,7 @@ def _order(rows: Mapping[str, sqlite3.Row]) -> list[tuple[sqlite3.Row, tuple[str
 
 def _shape(rows: Mapping[str, sqlite3.Row]) -> Shape:
     work = node_states.work_ids(rows.values())
-    parents = {node_id for node_id in work if rows[node_id]["child_in_work"] > 0}
+    parents = {node_id for node_id in work if node_states.stored_parent(rows[node_id])}
     return Shape(
         work=frozenset(work),
         parents=frozenset(parents),
@@ -366,7 +316,7 @@ def load(
         for row in candidates:
             node_id = str(row["id"])
             # Listed as a leaf: not a parent in the work (``status._facts``), and in no sent-back round.
-            if (node_id in work and row["child_in_work"] > 0) or _under_sent_back_round(row, known):
+            if (node_id in work and node_states.stored_parent(row)) or _under_sent_back_round(row, known):
                 continue
             found[str(row["id"])] = row
             cursor = row["parent_id"]

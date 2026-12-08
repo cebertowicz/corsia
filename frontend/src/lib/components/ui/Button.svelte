@@ -13,8 +13,6 @@
 		disabled?: boolean;
 		loading?: boolean;
 		ariaLabel?: string;
-		/** A compact visual label for a caller's narrow layout; the accessible name remains ariaLabel. */
-		dataShort?: string;
 		title?: string;
 		/** Extra help a screen reader reads after the name (`aria-description`). */
 		description?: string;
@@ -30,7 +28,7 @@
 	let {
 		variant = 'secondary', size = 'md', type = 'button',
 		disabled = false, loading = false,
-		ariaLabel, dataShort, title, description, ariaDisabled = false, describedby, el = $bindable(),
+		ariaLabel, title, description, ariaDisabled = false, describedby, el = $bindable(),
 		onclick, children,
 	}: Props = $props();
 
@@ -42,8 +40,8 @@
 	class="btn {variant} {size}"
 	class:loading
 	disabled={isDisabled}
+	aria-busy={loading ? 'true' : undefined}
 	aria-label={ariaLabel}
-	data-short={dataShort}
 	{...(description ? { 'aria-description': description } : {})}
 	aria-disabled={ariaDisabled ? 'true' : undefined}
 	aria-describedby={describedby}
@@ -76,11 +74,12 @@
 	@media (prefers-reduced-motion: reduce) { .btn:not(:disabled):active { transform: none; } }
 	@media (max-width: 768px) {
 		.btn::after { content: ''; position: absolute; border-radius: inherit; }
-		.btn.md::after { inset: -6px; }
-		.btn.sm::after { inset: -8px; }
+		/* The inset counts from inside the 1px border, so the area is height - 2 + 2 * inset: sm 28 - 2 + 18 = 44, md 32 - 2 + 14 = 44. */
+		.btn.md::after { inset: -7px; }
+		.btn.sm::after { inset: -9px; }
 	}
 
-	.btn.md { height: 32px; padding: 0 13px; font-size: var(--text-subhead); }
+	.btn.md { height: 32px; padding: 0 var(--button-pad-x-md); font-size: var(--text-subhead); }
 	.btn.sm { height: 28px; padding: 0 var(--button-pad-x-sm); font-size: var(--text-footnote); }
 
 	.btn.secondary {

@@ -27,7 +27,7 @@
 	let busy = $state(false);
 	let passwordError = $state('');
 	let formError = $state('');
-	const reaches = $derived(account.capabilities.map((capability) => ({ mail: 'Email', calendar: 'Calendar', files: 'Files' }[capability])).join(', '));
+	const reaches = $derived(account.capabilities.map((capability) => ({ mail: 'Email', calendar: 'Calendar', files: 'Files', messages: 'Texts' }[capability])).join(', '));
 	const manageUrl = $derived(account.mailhost?.manage_url ?? '');
 	const product = $derived(account.mailhost?.product_name ?? '');
 	/** The body is text, and `link` is the words that go to the host's page when it has one: where the person must go next. */
@@ -124,7 +124,7 @@
 			{:else if problem === 'refused' || problem === 'revoked'}<span class="account-action"><Button variant="primary" size="sm" disabled={offline} onclick={onSetKey}>Replace key</Button></span>
 			{:else if problem === 'imap_off'}<span class="account-action"><Button variant="primary" size="sm" loading={busy} disabled={offline} onclick={() => void tryAgain()}>Retry</Button></span>
 			{:else if problem === 'unreachable'}<span class="account-action"><Button variant="primary" size="sm" disabled={offline || busy} onclick={edit}>Edit server</Button></span><span class="account-action"><Button variant="ghost" size="sm" loading={busy} disabled={offline} onclick={() => void tryAgain()}>Retry</Button></span>{/if}
-			<span class="account-action"><Button variant="ghost" size="sm" disabled={offline || busy} onclick={onWhere}>Where it works…</Button></span>
+			<span class="account-action"><Button variant="ghost" size="sm" disabled={offline || busy} onclick={onWhere}>Access…</Button></span>
 			<span class="danger-text account-action"><Button variant="ghost" size="sm" disabled={offline || busy} onclick={onRemove}>Remove</Button></span>
 		{/if}
 	</div>

@@ -16,6 +16,8 @@ from infra.guidance_git import GitFault, file_version, workspace_repository
 from infra.guidance_history_paths import LOCAL_EDIT_MARK
 from infra.system_package import system_package_dir
 from plans.public import PlanInputError
+from tools.add_needs_workflow import validate as validate_add_needs_workflow
+from tools.workflow_run_parent import validate as validate_run_placement
 
 
 @dataclass(frozen=True)
@@ -111,6 +113,11 @@ def _run(name: str, workflows: dict[str, Workflow], trail: tuple[str, ...]) -> t
             "after": [value.strip() for value in step.get("after") or () if isinstance(value, str)],
             "difficulty": difficulty.get("default") if isinstance(difficulty, dict) else None,
         }
+        if step.get("gate") in {"acceptance", "alignment"}:
+            built["gate"] = step["gate"]
+        hard_if = difficulty.get("hard_if") if isinstance(difficulty, dict) else None
+        if isinstance(hard_if, str) and hard_if.strip():
+            built["hard_if"] = hard_if.strip()
         heading = step.get("instruction")
         if isinstance(heading, str):
             if body is None:
@@ -158,6 +165,22 @@ def validate_creation_reference(params: dict[str, Any], workflows: dict[str, Wor
             f"workflow_ref {reference!r} is not an effective workflow skill; "
             f"effective workflow refs: {available}"
         )
+
+
+def prepare_mutation(
+    operation: str, params: dict[str, Any], workflows: dict[str, Workflow], db, plan_id: str, actor,
+) -> tuple[str | None, tuple[dict[str, Any], ...]]:
+    """Check a mutation against the workflow rules: the reference an add or insert names,
+    where a run sits (``workflow_run_parent``), and whether hour-plus work says how it runs
+    (``add_needs_workflow``). Returns the version and steps an add builds."""
+
+    if operation in {"add", "insert"}:
+        validate_creation_reference(params, workflows)
+    validate_run_placement(operation, params, db, plan_id, actor)
+    validate_add_needs_workflow(operation, params, db, plan_id, actor, workflows)
+    if operation not in {"add", "insert"}:
+        return None, ()
+    return creation_version(params, workflows), creation_run(params, workflows)
 
 
 def creation_version(params: dict[str, Any], workflows: dict[str, Workflow]) -> str | None:
@@ -293,8 +316,10 @@ def _system_workflow_version(skill) -> str | None:
 
 START_NOTICE = (
     "[Workflow skill · When you apply it and any \"Applying these steps\" note covers this run, "
-    "start one run: plan_update add with kind \"phase\", workflow_ref \"{name}\", a difficulty "
-    "and a size. CORSIA builds the steps; don't add them yourself. More: skill task-discipline, "
+    "start one run: plan_update add with kind \"phase\", workflow_ref \"{name}\", a difficulty, "
+    "a size and parent_id: the plain phase (no workflow_ref) that holds this piece of work; add "
+    "that phase first if it has none. CORSIA builds the steps; don't add them yourself. More: "
+    "skill task-discipline, "
     "Declared workflows.]"
 )
 

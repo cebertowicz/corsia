@@ -707,8 +707,10 @@ def _startup_recovery_probe(
         return ("wake-thread",)
 
     def recover(**_kwargs):
+        from infra.thread_driver_types import StartupRecovery
+
         events.append("recover_turns")
-        return SimpleNamespace(
+        return StartupRecovery(
             settlements=(SimpleNamespace(thread_id="settled-thread"),),
             ended_turns=(),
             batches=batches,
@@ -759,6 +761,7 @@ async def test_startup_claims_fifo_before_release_and_drives_after_release(
         "adopt_restart",
         "materialize_wakes",
         "recover_turns",
+        "materialize_wakes",
         "release_ingress",
         "drive_settlement",
         "drive_batch",
@@ -828,6 +831,8 @@ async def test_startup_replay_failure_is_visible_without_holding_other_threads(m
 @pytest.mark.asyncio
 async def test_drive_phase_failure_is_not_reported_as_completion(monkeypatch) -> None:
     """A failed drive must fail its task, not look like finished recovery."""
+    from plans import public as plans
+
     events: list[str] = []
     startup = _startup_recovery_probe(
         monkeypatch,
@@ -841,6 +846,12 @@ async def test_drive_phase_failure_is_not_reported_as_completion(monkeypatch) ->
         error=lambda *args: errors.append(args),
         exception=lambda *_a: None,
     )
+
+    async def no_recovery() -> None:
+        return None
+
+    # The drive also starts the marker-gated comment-recovery pass; not this test's subject.
+    monkeypatch.setattr(plans, "recover_person_comments", no_recovery)
 
     recovered, wakes, _rolled_back = await startup.reconcile_startup_continuity(logger)
     with pytest.raises(ExceptionGroup) as caught:
@@ -883,10 +894,17 @@ async def test_hard_cap_is_ready_once_recovery_is_durable(
         "service stop",
         allow_hard_cap=True,
     )
+    # The hard cap answers an HTTP request: every write it makes must leave the loop.
+    from infra.db_loop_guard import LOOP_WRITE_STRICT_ENV
+
+    monkeypatch.setenv(LOOP_WRITE_STRICT_ENV, "1")
     result = await restart.enforce_restart_hard_cap(started["operation_id"])
 
     assert result["force_stop_ready"] is True
     assert result["failures"] == [f"{thread_id}:stop"]
+    from automation import self_restart
+
+    assert self_restart.in_flight_request()["phase"] == "ready"
 
     db = get_db()
     try:

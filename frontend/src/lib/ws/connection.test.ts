@@ -1,7 +1,7 @@
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const calls = vi.hoisted(() => ({ restore: 0, recover: 0 }));
+const calls = vi.hoisted(() => ({ restore: 0 }));
 vi.mock('./turnState', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('./turnState')>();
 	return {
@@ -9,16 +9,6 @@ vi.mock('./turnState', async (importOriginal) => {
 		restoreAuthTurns: (...args: Parameters<typeof actual.restoreAuthTurns>) => {
 			calls.restore += 1;
 			return actual.restoreAuthTurns(...args);
-		},
-	};
-});
-vi.mock('./pendingRecovery', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('./pendingRecovery')>();
-	return {
-		...actual,
-		recoverPendingInputs: (...args: Parameters<typeof actual.recoverPendingInputs>) => {
-			calls.recover += 1;
-			return actual.recoverPendingInputs(...args);
 		},
 	};
 });
@@ -65,8 +55,13 @@ const sockets = () => FakeSocket.instances;
 const live = () => sockets().filter(socket => socket.readyState !== FakeSocket.CLOSED);
 let connected = 0;
 let stopListening: () => void;
-let historyPage: (threadId: string) => Promise<unknown>;
 let drainBody: () => Promise<unknown>;
+
+/** The page comes back to the foreground. */
+function comeBack() {
+	Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+	document.dispatchEvent(new Event('visibilitychange'));
+}
 
 async function flush() {
 	for (let turn = 0; turn < 20; turn++) await Promise.resolve();
@@ -95,7 +90,6 @@ function authenticated(session: string, userId: string, activeTurns: Frame[] = [
 beforeEach(() => {
 	vi.useFakeTimers();
 	vi.stubGlobal('WebSocket', FakeSocket);
-	historyPage = async () => ({ messages: [], has_more: false });
 	drainBody = async () => ({ active: false });
 	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
 		const url = new URL(String(input), 'http://fixture.invalid');
@@ -104,11 +98,6 @@ beforeEach(() => {
 			return { ok: true, status: 200, json: async () => body };
 		}
 		if (url.pathname === '/api/auth/logout') return { ok: true, status: 200, json: async () => ({}) };
-		const history = url.pathname.match(/^\/api\/threads\/([^/]+)\/messages$/);
-		if (history) {
-			const body = await historyPage(history[1]);
-			return { ok: true, status: 200, json: async () => body };
-		}
 		return { ok: false, status: 404, json: async () => ({}) };
 	}));
 	// Start every case from a reset backoff with no owner.
@@ -119,7 +108,6 @@ beforeEach(() => {
 	user.set(null);
 	FakeSocket.instances = [];
 	calls.restore = 0;
-	calls.recover = 0;
 	connected = 0;
 	stopListening = on('connected', () => { connected += 1; });
 	_resetTurnStateForTests();
@@ -139,6 +127,7 @@ afterEach(() => {
 	user.set(null);
 	activeThreadId.set(null);
 	messages.set([]);
+	delete (document as { visibilityState?: unknown }).visibilityState;
 	vi.clearAllTimers();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
@@ -363,7 +352,7 @@ describe('stale frames and recovery (Turn & Delivery controls)', () => {
 		const a = sockets()[0];
 		const b = authenticated('session-b', 'user-b', [runningTurn]);
 		const before = {
-			restore: calls.restore, recover: calls.recover, connected,
+			restore: calls.restore, connected,
 			sent: b.sent.length, turn: getTurnState('main-1'),
 		};
 		expect(subscribedThreads.has('main-1')).toBe(true);
@@ -371,7 +360,6 @@ describe('stale frames and recovery (Turn & Delivery controls)', () => {
 		a.authOk('user-a', []);
 
 		expect(calls.restore).toBe(before.restore);
-		expect(calls.recover).toBe(before.recover);
 		expect(connected).toBe(before.connected);
 		expect(b.sent).toHaveLength(before.sent);
 		expect(getTurnState('main-1')).toEqual(before.turn);
@@ -379,7 +367,7 @@ describe('stale frames and recovery (Turn & Delivery controls)', () => {
 		expect(get(user)?.id).toBe('user-b');
 	});
 
-	it('TD-2: an input sent on A survives a dropped receipt and resolves from B without resend', async () => {
+	it('TD-2: an input whose receipt A dropped goes back on B first, unchanged, and B\'s duplicate receipt settles it', () => {
 		const a = authenticated('session-a', 'user-a');
 		const inputId = sendMessage('main-1', 'hello')!;
 		const inputFrame = a.sent.find(frame => frame.input_id === inputId)!;
@@ -387,21 +375,24 @@ describe('stale frames and recovery (Turn & Delivery controls)', () => {
 		a.receive({ type: 'input_accepted', thread_id: 'main-1', input_id: inputId });
 		expect(getTurnState('main-1').pendingInputIds).toEqual([inputId]);
 
-		historyPage = async () => ({
-			messages: [{
-				id: 'canonical-1', role: 'user', content: 'hello',
-				created_at: '2026-10-03T15:00:00Z', metadata: { input_id: inputId },
-			}],
-			has_more: false,
-		});
 		const b = sockets()[1];
 		b.open();
-		b.authOk('user-a');
-		await flush();
+		const later = sendMessage('main-1', 'sent after the reconnect')!;
+		expect(b.sent.map(frame => [frame.type, frame.input_id])).toEqual([
+			['auth', undefined],
+			['message', inputId],
+			['message', later],
+		]);
+		expect(b.sent[1]).toEqual(inputFrame);
 
-		expect(getTurnState('main-1').pendingInputIds).toEqual([]);
-		expect(b.types()).not.toContain(inputFrame.type);
-		expect(calls.recover).toBe(2);
+		b.authOk('user-a');
+		b.receive({
+			type: 'input_queued', queue_kind: 'messages', thread_id: 'main-1',
+			input_id: inputId, message_id: inputId, queue_order: 1,
+			created_at: '2026-10-03T15:00:00Z', delivery_state: 'queued',
+			delivery_error: null, delivery_revision: 1, duplicate: true,
+		});
+		expect(getTurnState('main-1').pendingInputIds).toEqual([later]);
 	});
 
 	it.each([
@@ -457,37 +448,34 @@ describe('stale frames and recovery (Turn & Delivery controls)', () => {
 		expect(b.types().filter(type => type === 'subscribe_session')).toHaveLength(bSubscribes);
 	});
 
-	it('TD-6: recovery started under A writes nothing and reads no further page after B replaces it', async () => {
+	it('TD-6: a duplicate receipt on A writes nothing after B replaces it, and the input goes to B', async () => {
 		signIn('session-a');
 		const a = sockets()[0];
 		a.open();
 		const inputId = sendMessage('main-1', 'hello')!;
-		const page = deferred<unknown>();
-		const historyCalls: string[] = [];
-		historyPage = (threadId) => { historyCalls.push(threadId); return page.promise; };
 		const drain = deferred<unknown>();
 		drainBody = () => drain.promise;
 		a.authOk('user-a');
 		await flush();
-		expect(historyCalls).toHaveLength(1);
 		const rowsBefore = get(messages);
 
 		signIn('session-b');
-		page.resolve({
-			messages: [{
-				id: 'canonical-a', role: 'user', content: 'hello',
-				created_at: '2026-10-03T15:00:00Z', metadata: { input_id: inputId },
-			}],
-			has_more: true,
-			oldest_id: 'canonical-a',
+		a.receive({
+			type: 'input_queued', queue_kind: 'messages', thread_id: 'main-1',
+			input_id: inputId, message_id: inputId, queue_order: 1,
+			created_at: '2026-10-03T15:00:00Z', delivery_state: 'queued', duplicate: true,
 		});
 		drain.resolve({ active: true, reason: 'restart', blockingTurns: [] });
 		await flush();
 
-		expect(historyCalls).toHaveLength(1);
 		expect(getTurnState('main-1').pendingInputIds).toEqual([inputId]);
 		expect(get(messages)).toEqual(rowsBefore);
 		expect(get(drainStatus)).toBeNull();
+		const b = sockets().at(-1)!;
+		b.open();
+		expect(b.sent.filter(frame => frame.input_id === inputId)).toEqual([
+			expect.objectContaining({ type: 'message', input_id: inputId }),
+		]);
 	});
 
 	it('TD-6: a drain read started under A is not applied after logout', async () => {
@@ -500,7 +488,7 @@ describe('stale frames and recovery (Turn & Delivery controls)', () => {
 		expect(get(drainStatus)).toBeNull();
 	});
 
-	it('TD-7: same-session reuse runs recovery and turn restore once per owner auth_ok', async () => {
+	it('TD-7: same-session reuse runs turn restore once per owner auth_ok', async () => {
 		signIn('session-a');
 		connect();
 		const a = sockets()[0];
@@ -509,7 +497,76 @@ describe('stale frames and recovery (Turn & Delivery controls)', () => {
 		a.authOk('user-a');
 		await flush();
 		expect(sockets()).toHaveLength(1);
-		expect(calls.recover).toBe(1);
 		expect(calls.restore).toBe(1);
+	});
+});
+
+describe('a socket that died unseen', () => {
+	it('back in the foreground, frames queued ahead of the answer keep the socket', () => {
+		const a = authenticated('session-a', 'user-a');
+		comeBack();
+		// The server's answer is still behind writes that queued while the page was away.
+		vi.advanceTimersByTime(2_500);
+		a.receive({ type: 'plans_changed' });
+		vi.advanceTimersByTime(2_500);
+		a.receive({ type: 'plans_changed' });
+		vi.advanceTimersByTime(2_500);
+		a.receive({ type: 'ping' });
+		vi.advanceTimersByTime(44_000);
+		expect(sockets()).toEqual([a]);
+		expect(a.closeCalls).toBe(0);
+		expect(get(connectionState)).toBe('connected');
+	});
+
+	it('a heartbeat timeout reconnects after its backoff even when the socket never reports closed', () => {
+		const a = authenticated('session-a', 'user-a');
+		vi.advanceTimersByTime(45_000);
+		expect(a.closeCalls).toBe(1);
+		expect(get(connectionState)).toBe('disconnected');
+		expect(sockets()).toHaveLength(1);
+		vi.advanceTimersByTime(1_500);
+		expect(sockets()).toHaveLength(2);
+		// The half-open socket's close arriving late changes nothing.
+		a.nativeClose();
+		vi.advanceTimersByTime(60_000);
+		expect(sockets()).toHaveLength(2);
+	});
+
+	it('back in the foreground, a socket the server answers is kept as it is', () => {
+		const a = authenticated('session-a', 'user-a');
+		comeBack();
+		expect(a.types().at(-1)).toBe('ping');
+		a.receive({ type: 'ping' });
+		vi.advanceTimersByTime(44_000);
+		expect(sockets()).toEqual([a]);
+		expect(a.closeCalls).toBe(0);
+		expect(get(connectionState)).toBe('connected');
+	});
+
+	it('back in the foreground, a socket the server does not answer is replaced within seconds', () => {
+		const a = authenticated('session-a', 'user-a');
+		comeBack();
+		vi.advanceTimersByTime(2_999);
+		expect(a.closeCalls).toBe(0);
+		vi.advanceTimersByTime(1);
+		expect(a.closeCalls).toBe(1);
+		vi.advanceTimersByTime(1_500);
+		expect(sockets()).toHaveLength(2);
+	});
+
+	it('the check never pushes back a heartbeat that is already due sooner', () => {
+		const a = authenticated('session-a', 'user-a');
+		vi.advanceTimersByTime(44_000);
+		comeBack();
+		vi.advanceTimersByTime(1_000);
+		expect(a.closeCalls).toBe(1);
+	});
+
+	it('back in the foreground before signing in, nothing is sent', () => {
+		signIn('session-a');
+		const a = sockets()[0];
+		a.open();
+		comeBack();
+		expect(a.types()).not.toContain('ping');
 	});
 });

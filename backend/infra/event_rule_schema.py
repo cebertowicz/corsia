@@ -39,7 +39,7 @@ EVENT_RULE_SCHEMA_SQL = f"""
         -- route: act on events. observe: register what a tool result names to its caller.
         kind TEXT NOT NULL DEFAULT 'route' CHECK (kind IN ('route', 'observe')),
         -- Only a shipped rule set's observe row applies to every project, as global.
-        scope TEXT NOT NULL CHECK (scope LIKE 'project:_%'
+        scope TEXT NOT NULL CHECK (scope LIKE 'project:_%' OR scope = 'workspace'
                                    OR (scope = 'global' AND kind = 'observe' AND origin LIKE 'rule_set:_%')),
         connector TEXT NOT NULL,
         event_type TEXT,
@@ -68,6 +68,8 @@ EVENT_RULE_SCHEMA_SQL = f"""
                                 AND json_type(argv_prefix) = 'array'
                                 AND json_array_length(argv_prefix) > 0)),
         item_type TEXT,
+        -- start_worker: the workflow profile its worker runs under (none: the workflow's base settings).
+        worker_profile TEXT CHECK (worker_profile IS NULL OR action = 'start_worker'),
         -- A route rule names its event type, action and recipient and an observe rule names its tool
         -- and artifact type, never both. (No semicolon in these comments: migration 139 runs this
         -- text statement by statement.)

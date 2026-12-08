@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { get } from 'svelte/store';
 	import { onDestroy } from 'svelte';
-	import AvatarStack from './ui/AvatarStack.svelte';
 	import type { CommentFeedback } from '$lib/api/docs';
 	import type { DocViewerTarget } from '$lib/docViewerTarget';
 	import {
@@ -19,15 +18,16 @@
 		type PreparedPresenceArrival,
 	} from '$lib/docPresenceRuntime';
 	import type { PresenceRange } from '$lib/cm/presence-marks';
+	import type { DocComment } from '$lib/stores/docComments';
 
-	type DocState = 'loading' | 'ready' | 'error';
-	type PresenceParticipant = {
+	export type PresenceParticipant = {
 		id: string;
 		name: string;
 		color: string;
 		detail?: string;
 		active?: boolean;
 	};
+	export type PresenceView = { artifactId: string | null; instanceId: string; participants: PresenceParticipant[] };
 	type CleanReload = () => void | Promise<void>;
 	type PresencePayload =
 		| { kind: 'edit'; reveal: CleanReload }
@@ -37,22 +37,27 @@
 	let {
 		target,
 		artifactId = null,
-		docState = 'loading',
 		root = null,
 		ranges = $bindable<PresenceRange[]>([]),
 		onPrepareCleanReload,
 		onFeedback,
 		onArrival,
+		projectComment = (comment: DocComment) => comment,
+		textCurrent = true,
+		presenceView = $bindable<PresenceView | null>(null),
 	}: {
 		target: DocViewerTarget;
 		artifactId?: string | null;
-		docState?: DocState;
 		/** The document canvas this status sits beside; its editor, when mounted, runs a comment's select. */
 		root?: HTMLElement | null;
 		ranges?: PresenceRange[];
 		onPrepareCleanReload: () => Promise<CleanReload | null>;
 		onFeedback: (artifactId: string, feedback: CommentFeedback) => void;
 		onArrival?: (frame: DocActivityFrame) => void;
+		projectComment?: (comment: DocComment) => DocComment;
+		/** False while the canvas's live text is away (opening or reconnecting), when an arrival cannot type in it. */
+		textCurrent?: boolean;
+		presenceView?: PresenceView | null;
 	} = $props();
 
 	let clock = $state(Date.now());
@@ -74,6 +79,8 @@
 		}));
 	});
 
+	$effect(() => { presenceView = { artifactId, instanceId: target.instanceId, participants }; });
+
 	$effect(() => {
 		ranges = recentAgents
 			.filter((agent) => agent.lastSpan !== null)
@@ -88,6 +95,10 @@
 				revealPending: artifactId ? () => revealPendingArrival(artifactId, agent.id) : undefined,
 			}));
 	});
+
+	function arrivalAnchor(comment: DocComment | null) {
+		return commentAnchor(comment ? projectComment(comment) : null);
+	}
 
 	function activityChars(frame: DocActivityFrame): number {
 		return frame.span ? Math.max(0, frame.span.to - frame.span.from) : 0;
@@ -104,7 +115,7 @@
 		if (frame.kind === 'comment' || frame.kind === 'suggestion') {
 			const arrival = await prepareCommentArrival(currentArtifactId, frame.comment_id);
 			const comment = arrival.comment;
-			const anchor = commentAnchor(comment);
+			const anchor = arrivalAnchor(comment);
 			// Select the anchor, hold while the agent writes, then the card: timings scale with the anchor and the body.
 			const delayMs = commentArrivalDelay(anchor ? anchor.to - anchor.from : activityChars(frame), comment?.text.length ?? 0);
 			return {
@@ -121,7 +132,7 @@
 	function select(frame: DocActivityFrame, prepared: PreparedPresenceArrival, currentArtifactId: string) {
 		const payload = prepared.payload as PresencePayload | undefined;
 		const comment = payload?.kind === 'comment' ? payload.arrival.comment : null;
-		const anchor = commentAnchor(comment);
+		const anchor = arrivalAnchor(comment);
 		if (!comment || !anchor) return null;
 		const agent = presenceFor(currentArtifactId, Date.now()).find((entry) => entry.id === frame.thread_id);
 		return arrivalSelectIn(root, {
@@ -142,7 +153,7 @@
 		if (prepared?.kind === 'comment') {
 			revealCommentArrival(currentArtifactId, prepared.arrival);
 			onFeedback(currentArtifactId, prepared.arrival.feedback);
-			onArrival?.({ ...frame, span: commentAnchor(prepared.arrival.comment) });
+			onArrival?.({ ...frame, span: arrivalAnchor(prepared.arrival.comment) });
 		}
 	}
 
@@ -173,24 +184,16 @@
 			prepare: (frame) => prepare(frame, currentArtifactId),
 			reveal: (frame, payload) => reveal(frame, payload, currentArtifactId),
 			select: (frame, prepared) => select(frame, prepared, currentArtifactId),
+			textCurrent: () => textCurrent,
 		});
 	});
 
 	$effect(() => {
 		$displayedDocument;
 		visibility;
+		textCurrent;
 		notifyDocPresenceViewingChanged(artifactId);
 	});
 
-	onDestroy(() => { ranges = []; });
+	onDestroy(() => { ranges = []; presenceView = null; });
 </script>
-
-{#if docState === 'ready' && participants.length}
-	<div class="presence-row" aria-label="Recent document activity">
-		<AvatarStack people={participants} max={3} />
-	</div>
-{/if}
-
-<style>
-	.presence-row { align-self: center; display: flex; align-items: center; gap: 8px; min-height: 28px; color: var(--text-tertiary); font-size: var(--text-caption); }
-</style>

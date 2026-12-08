@@ -28,15 +28,18 @@ from typing import Any
 from loguru import logger
 
 from core.workflow_result import ResultInvalid, check_result
-from events import worker_starts
+from events import rule_runs, worker_starts
 from events.connectors import worker as worker_events
-from events.rule_outcomes import INVALID, NO_RESULT, QUEUED, REFUSED, RETURNED
+from events.rule_outcomes import INVALID, NO_RESULT, REFUSED, RETURNED
 from infra.database import write_transaction
+from infra.github_pr_identity import GITHUB_INTEGRATION
 from infra.db_async import run_in_db
 from infra.product_events import emit_product_event
 
 #: The largest checked payload an event carries; intake's own limit for all facts is 64 KB.
 MAX_RESULT = 48 * 1024
+#: The most of a spawn refusal or invalid result a ``detail`` fact carries to the owner.
+MAX_DETAIL = 500
 #: How a refusal reads in the owner's ``worker.no_result`` reason.
 REFUSAL_PREFIX = "refused: "
 NO_RESULT_NEXT = "The run ends without a result; a later event starts a new one."
@@ -55,8 +58,6 @@ class Settle:
     event_type: str
     event_id: str
     facts: dict[str, Any]
-    trace: tuple[str, ...]
-    waited: bool = False  # whether the start waited for a free Claude Code slot
     staging_path: str | None = None
 
 
@@ -82,6 +83,11 @@ def final_message(db: sqlite3.Connection, worker: str, turn_id: str) -> str | No
     return None if row is None else str(row["content"])
 
 
+def detail(text: str | None) -> dict[str, str]:
+    """The ``detail`` fact for what went wrong, bounded; none when there is no text."""
+    return {"detail": text[:MAX_DETAIL]} if text else {}
+
+
 def verdict(turn: Mapping[str, Any], text: str | None, schema: dict[str, Any],
             check: Mapping[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
     """The start's outcome and the facts that say it, for one ended turn."""
@@ -89,6 +95,8 @@ def verdict(turn: Mapping[str, Any], text: str | None, schema: dict[str, Any],
         return NO_RESULT, {"reason": "the agent was stopped"}
     if turn["status"] != "completed":
         error = str(turn["error"] or "")
+        if error == "error_max_turns":  # the CLI's code for an exhausted turn cap
+            return NO_RESULT, {"reason": "the agent reached its turn limit"}
         if _ERROR_CODE.match(error):
             return NO_RESULT, {"reason": f"the agent's turn failed ({error})"}
         logger.warning("rule-started agent turn {} failed: {}", turn["id"], error)
@@ -104,7 +112,7 @@ def verdict(turn: Mapping[str, Any], text: str | None, schema: dict[str, Any],
             result = result["payload"]
         payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
     except ResultInvalid as exc:
-        return INVALID, {"reason": "invalid", "detail": str(exc)[:500]}
+        return INVALID, {"reason": "invalid", **detail(str(exc))}
     except Exception:  # noqa: BLE001 - a CORSIA defect must release, not consume, the identity
         logger.exception("CORSIA could not validate the worker result")
         return NO_RESULT, {"reason": f"Couldn’t validate the workflow result. {NO_RESULT_NEXT}"}
@@ -135,14 +143,14 @@ def ready(db: sqlite3.Connection, decision_ids: set[int] | None = None) -> list[
         check = json.loads(row["run_input"] or "{}")
         outcome, said = verdict(turn, final_message(db, row["worker_thread_id"], turn["id"]),
                                 check.get("schema") or {}, check)
-        settles.append(settlement(row, check, outcome, said))
+        settles.append(settlement(row, check, outcome, said, db))
     return settles
 
 
 def settlement(row: Mapping[str, Any], check: Mapping[str, Any], outcome: str,
-               said: Mapping[str, Any]) -> Settle:
+               said: Mapping[str, Any], db: sqlite3.Connection | None = None) -> Settle:
     """The event one start settles with: the envelope (source, item and version, workflow,
-    run, validity) around the payload or the reason."""
+    run, validity, the model its worker was spawned on) around the payload or the reason."""
     kind = worker_events.RESULT if outcome == RETURNED else worker_events.NO_RESULT
     context = check.get("result_context")
     facts = {
@@ -152,6 +160,12 @@ def settlement(row: Mapping[str, Any], check: Mapping[str, Any], outcome: str,
         "source": f"{row['connector']}.{row['event_type']}", "item": row["artifact_external_id"],
         "item_version": check.get("item_version"), "artifact_integration": row["artifact_integration"],
         "artifact_type": row["artifact_type"], "valid": outcome == RETURNED, **said,
+        # The start's own record of what it spawned; a start that never spawned has none.
+        "model": (check.get("settings") or {}).get("model"),
+        # The worker it ran, so a reader can price the run by its thread; a refused start has none.
+        "worker_thread": row["worker_thread_id"],
+        # The repository a script on this event may read (``script_github_channel``).
+        "repo": _artifact_repository(row),
     }
     if context:
         facts.update(source=context["source"], kind=context["kind"], **context["item"],
@@ -159,8 +173,17 @@ def settlement(row: Mapping[str, Any], check: Mapping[str, Any], outcome: str,
     clean_facts = {k: v for k, v in facts.items() if v is not None or (context and k == "injection_signs")}
     return Settle(row["id"], row["thread_id"], outcome, f"{worker_events.NAMESPACE}.{kind}",
                   f"worker:{row['id']}:{kind}", clean_facts,
-                  tuple(check.get("trace") or ()), bool(check.get("waited")),
                   context["staging_path"] if context else None)
+
+
+def _artifact_repository(row: Mapping[str, Any]) -> str | None:
+    """The ``owner/name`` of the start's GitHub artifact, or None for any other artifact."""
+    from events.connectors.github_pr_notice import parse_pr_external_id
+
+    if row["artifact_integration"] != GITHUB_INTEGRATION or not row["artifact_external_id"]:
+        return None
+    parsed = parse_pr_external_id(str(row["artifact_external_id"]))
+    return parsed[0] if parsed else None
 
 
 async def settle(item: Settle) -> None:
@@ -168,9 +191,10 @@ async def settle(item: Settle) -> None:
     nothing came back."""
     from events.intake import admit_event
 
+    # A worker's event starts a fresh rule chain, as an agent's does: the loop guard is for
+    # script emits (design §11 story 8), and a rule-started review legitimately retries.
     admitted = await admit_event(event_type=item.event_type, facts=item.facts, origin="platform",
-                                 producer=worker_events.NAMESPACE, event_id=item.event_id,
-                                 trace=item.trace)
+                                 producer=worker_events.NAMESPACE, event_id=item.event_id)
     reason = item.facts.get("reason")
     if admitted.refusal is not None:
         logger.error("worker start {}: its event was refused: {}", item.decision_id, admitted.refusal.code)
@@ -181,7 +205,7 @@ async def settle(item: Settle) -> None:
     outcome, woke = settled
     emit_product_event("event_rule", "start_settled", thread_id=item.owner, properties={
         "rule_id": item.facts.get("rule_id"), "workflow": item.facts.get("workflow"),
-        "outcome": outcome, "waited_for_capacity": item.waited,
+        "outcome": outcome,
     })
     if woke:
         from automation import script_runner
@@ -202,8 +226,16 @@ def _end(item: Settle, reason: str | None, event_refused: bool,
     with write_transaction(db, scope="worker_settle") as conn:
         if not worker_starts.end(conn, item.decision_id, outcome, stored):
             return None
-        if outcome == RETURNED or _owner_took(conn, item):
+        if outcome == RETURNED or rule_runs.took(conn, item.event_id, item.owner):
             return outcome, False
+        if outcome == NO_RESULT and item.facts.get("worker_thread"):
+            from infra.failed_wake_surface import failed_wake_reported_to
+
+            turn = last_turn(conn, str(item.facts["worker_thread"]))
+            if turn is not None and turn["status"] == "error" and failed_wake_reported_to(
+                conn, item.owner, turn_id=str(turn["id"]),
+            ):
+                return outcome, False
         workflow = item.facts.get("workflow") or "a workflow"
         said = (f"A rule couldn’t start {workflow}: {stored}" if outcome == REFUSED
                 else f"The agent a rule started for {workflow} returned no result: {reason}")
@@ -214,10 +246,3 @@ def _end(item: Settle, reason: str | None, event_refused: bool,
         )
         return outcome, True
 
-
-def _owner_took(conn: sqlite3.Connection, item: Settle) -> bool:
-    """Whether one of the owner's own rules queued a run with the event (R24)."""
-    return conn.execute(
-        "SELECT 1 FROM event_route_decisions WHERE event_id=? AND thread_id=? AND outcome=? LIMIT 1",
-        (item.event_id, item.owner, QUEUED),
-    ).fetchone() is not None

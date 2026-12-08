@@ -201,14 +201,14 @@ class TestSpawn:
                 assert child_count == 1
             return original_build(working_dir)
 
-        def definitions(registry):
+        def definitions(registry, confined=False):
             if events == ["registry_built", "registered"]:
                 events.append("bridge_configured")
             else:
                 assert events == [
                     "registry_built", "registered", "bridge_configured",
                 ]
-            return original_definitions(registry)
+            return original_definitions(registry, confined)
 
         monkeypatch.setattr(
             supervisor,
@@ -505,7 +505,11 @@ class TestSpawn:
         await rt.retire(
             child_id, broadcast=lambda sid, m: casts.append((sid, m)),
         )
-        # Retire's user-driving logical-close notice is unchanged by Wave F.
+        # Retire's user-driving logical-close notice is unchanged by Wave F; it
+        # is written off the event loop by a tracked task (#2913).
+        from human_usage_fixtures import drain_background
+
+        await drain_background()
         assert _done_count(casts) == 1
 
     @pytest.mark.asyncio
@@ -825,8 +829,9 @@ class TestDeadChildResume:
     ):
         import subagents.cc_runtime as rt
         import connections.models as cm
-        isolated_claude_dir = tmp_path / ".claude"
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(isolated_claude_dir))
+        isolated_claude_dir = Path(child_db.execute(
+            "SELECT source_home FROM vendor_accounts WHERE is_default=1 AND connection_id='test-cc'"
+        ).fetchone()[0])
         monkeypatch.setattr(cm, "get_connection",
                             lambda provider, db=None: {"config": {"binary": fake_claude}})
 
@@ -861,8 +866,8 @@ class TestDeadChildResume:
             None,
         )
         assert art is not None
-        from subagents.cc_sessions import resolve_claude_dir
-        installed_root = Path(resolve_claude_dir(None))
+        from connections.account_runtime import thread_claude_dir
+        installed_root = Path(thread_claude_dir(child_id, db=child_db))
         assert installed_root == isolated_claude_dir.resolve()
         assert any(installed_root.rglob(f"{art['external_id']}.jsonl")), (
             "resumed child's transcript was not installed under the isolated CC home"
@@ -1023,9 +1028,10 @@ class TestLockLifecycle:
         lock = rt._LIVE.lock(thread_id)
         await lock.acquire()  # hold the lock — simulates a wedged spawn
         try:
+            # Far above the patched bound so a starved loop can't trip it, far below the 30 s default.
             result = await asyncio.wait_for(
                 rt.stop(thread_id, expected_turn_id="turn-timeout"),
-                timeout=0.1,
+                timeout=5.0,
             )
             assert result is False
         finally:

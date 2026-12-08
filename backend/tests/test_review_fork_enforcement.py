@@ -65,23 +65,42 @@ async def test_review_refuses_send_spawn_and_file_write_before_dispatch(name):
         return "unexpected"
 
     result = await execute_fork_tool(
-        ARTIFACT_REVIEW_KIND, SimpleNamespace(thread_id="reviewer"),
+        ARTIFACT_REVIEW_KIND, SimpleNamespace(fork_id="review-1", thread_id="reviewer"),
         SimpleNamespace(execute=execute), asyncio.Event(), name, {},
     )
     assert result == ARTIFACT_REVIEW_KIND.tool_refusal
     assert calls == []
 
 
-def test_read_cannot_bypass_document_scope_with_an_owned_parent(review_env):
+def test_read_uses_request_ownership_without_document_path_restriction(review_env):
     from doceditor.review_fork_scope import authorize_tool
 
     db, aid = review_env
     row = request(db, aid)
     fork_comment(db, aid, row["id"])
     comment = db.execute("SELECT id FROM doc_comments WHERE artifact_id=?", (aid,)).fetchone()
-    with pytest.raises(PermissionError, match="only read its requested document"):
-        authorize_tool(SimpleNamespace(fork_id=row["fork_id"], thread_id="reviewer", working_dir="/workspace"),
-                       "read_file", {"path": "/workspace/shared/unrelated.md", "parent_id": comment["id"]})
+    assert authorize_tool(
+        SimpleNamespace(fork_id=row["fork_id"], thread_id="reviewer", working_dir="/workspace"),
+        "read_file", {"path": "/workspace/shared/unrelated.md", "parent_id": comment["id"]},
+    ) == row["id"]
+
+
+def test_a_fork_reply_must_name_a_parent_on_its_requested_document(review_env):
+    from doc_feedback_helpers import seed_document
+    from doceditor import comments
+    from doceditor.review_fork_scope import authorize_tool
+
+    db, aid = review_env
+    row = request(db, aid)
+    fork_comment(db, aid, row["id"])
+    own = db.execute("SELECT id FROM doc_comments WHERE artifact_id=?", (aid,)).fetchone()["id"]
+    elsewhere = comments.create(seed_document(db, "owner", name="Other.md"), body="Elsewhere", announce=False, db=db)
+    fork = SimpleNamespace(fork_id=row["fork_id"], thread_id="reviewer", working_dir="/workspace")
+
+    assert authorize_tool(fork, "doc_comment_create", {"parent_id": own, "body": "Reply"}) == row["id"]
+    for parent_id in (elsewhere["id"], "no-such-comment"):
+        with pytest.raises(PermissionError, match="requested document"):
+            authorize_tool(fork, "doc_comment_create", {"parent_id": parent_id, "body": "Reply"})
 
 
 @pytest.mark.asyncio
@@ -198,9 +217,10 @@ async def test_codex_missing_completed_identity_wakes_and_closes_waiting_session
         revoke_dynamic_tool_admission=lambda: None,
         _request_terminate=lambda: None,
     )
-    limit = CompletedItemLimit(ARTIFACT_REVIEW_KIND, None)
+    bounded = replace(ARTIFACT_REVIEW_KIND, step_limits={"native": 12, "claude-code": 12, "codex": 12})
+    limit = CompletedItemLimit(bounded, None)
     task = asyncio.create_task(run_session(
-        session, CodexForkCapture(kind=ARTIFACT_REVIEW_KIND), limit, asyncio.Event(),
+        session, CodexForkCapture(kind=bounded), limit, asyncio.Event(),
     ))
     await started.wait()
     await limit.observe(session, {"method": "item/completed", "params": {"item": {"type": "dynamicToolCall"}}})
@@ -301,11 +321,20 @@ def test_foreground_turn_end_delivers_fork_feedback_without_ending_the_fork(revi
     assert stored(db, row["id"])["state"] == "forked"
 
 
-def test_startup_escalates_each_orphaned_review_once(review_env):
+def test_startup_escalates_each_orphaned_review_once(review_env, monkeypatch):
     """R: a fork that died with the process escalates once; settled requests stay."""
     from core.artifact_review_capture import reconcile_startup_reviews
     from doc_feedback_helpers import seed_thread
     from doceditor import review_feedback, review_requests
+
+    # Record wakes instead of running them: a real reviewer turn would write to the plan
+    # tables whenever it finished, during or after this test. This test is about escalation.
+    woken: list[list[str]] = []
+
+    async def drive_threads(thread_ids):
+        woken.append(list(thread_ids))
+
+    monkeypatch.setattr("plans.public.drive_threads", drive_threads)
 
     db, aid = review_env
     seed_thread(db, "third", title="Third")
@@ -327,6 +356,7 @@ def test_startup_escalates_each_orphaned_review_once(review_env):
     escalated = stored(db, orphan["id"])
     assert escalated["node_id"] and escalated["fork_id"] is None
     assert escalated["state"] == "handed_back" and escalated["reason"] == "interrupted"
+    assert woken == [["reviewer"]]
     assert db.execute("SELECT COUNT(*) FROM plan_nodes").fetchone()[0] == 1
     assert {rid: stored(db, rid) for rid in before} == before
 

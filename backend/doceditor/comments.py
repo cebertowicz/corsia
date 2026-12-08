@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from doceditor import comment_notifications, feedback_reopens, feedback_settlement, live_events
+from doceditor import comment_acks, comment_notifications, comment_recipients, feedback_reopens, feedback_settlement, live_events
 from infra.database import get_db, write_transaction
 
 _CLIENT_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -22,6 +22,18 @@ def validate_client_id(v: str | None) -> str | None:
     if not _CLIENT_ID_RE.fullmatch(v):
         raise ValueError("client_id must contain only A-Z, a-z, 0-9, '-', '_'")
     return v
+
+
+class CommentAccessDenied(PermissionError):
+    """The validated target stopped being accessible before its DB create; routes answer it as not found."""
+
+
+class CommentTargetMoved(CommentAccessDenied):
+    """A promote retired the target document between the route's check and the write; its comments live on the successor."""
+
+
+class ReplyParentNotFound(CommentAccessDenied):
+    """A reply named a parent that is not a comment on the reply's document, answered like an unknown comment."""
 
 
 class CrossArtifactIdError(ValueError):
@@ -51,12 +63,15 @@ def _rows_to_threads(rows: list[dict]) -> list[dict]:
     return list(tops.values())
 
 
-def _thread_root_id(connection, comment_id: str | None) -> str | None:
-    """Normalize a reply parent to its top-level comment in one database hop."""
-    if not comment_id:
-        return comment_id
-    row = connection.execute("SELECT parent_id FROM doc_comments WHERE id=?", (comment_id,)).fetchone()
-    return row["parent_id"] if row is not None and row["parent_id"] else comment_id
+def thread_root_on(connection, comment_id: str, artifact_id: str) -> str | None:
+    """The top-level comment of ``comment_id``'s thread, or None when it is not a comment on ``artifact_id``.
+
+    The one check that a comment id a caller names belongs to the document it acts on.
+    """
+    row = connection.execute(
+        "SELECT id, parent_id FROM doc_comments WHERE id=? AND artifact_id=?", (comment_id, artifact_id),
+    ).fetchone()
+    return None if row is None else (row["parent_id"] or row["id"])
 
 
 def get_comment(comment_id: str, *, db=None) -> dict | None:
@@ -66,7 +81,12 @@ def get_comment(comment_id: str, *, db=None) -> dict | None:
         row = _db.execute(
             "SELECT * FROM doc_comments WHERE id=?", (comment_id,)
         ).fetchone()
-        return dict(row) if row else None
+        if row is None:
+            return None
+        comment = dict(row)
+        comment_recipients.tags_for_comments(_db, [comment])
+        comment_acks.attach(_db, [comment])
+        return comment
     finally:
         if not db:
             _db.close()
@@ -95,6 +115,8 @@ def list_for_artifact(artifact_id: str, *, db=None) -> list[dict]:
                 (artifact_id,),
             ).fetchall()
         ]
+        comment_recipients.tags_for_comments(_db, rows)
+        comment_acks.attach(_db, rows)
         return _rows_to_threads(rows)
     finally:
         if not db:
@@ -120,14 +142,24 @@ def is_accepted_insertion(row: dict) -> bool:
     return all(row.get(field) == value for field, value in _ACCEPTED_INSERTION.items())
 
 
-def accepted_insertions(artifact_id: str, anchor_text: str, *, db) -> list[dict]:
-    """Accepted insertion siblings for the same artifact and quoted text."""
+def accepted_insertions(artifact_id: str, anchor_texts: list[str], *, db) -> dict[str, list[dict]]:
+    """Accepted insertion siblings on one artifact for each quoted text, oldest first, read in one query.
+
+    One query for every quote keeps the read linear in the document's comments; a query per quote walks them once per quote.
+    Bound: SQLite allows 32,766 parameters, so up to 32,763 distinct quotes in one call.
+    """
+    found: dict[str, list[dict]] = {text: [] for text in anchor_texts}
+    if not found:
+        return found
     predicate = " AND ".join(f"{field}=?" for field in _ACCEPTED_INSERTION)
-    return [dict(row) for row in db.execute(
-        "SELECT * FROM doc_comments WHERE artifact_id=? AND anchor_text=? AND "
+    marks = ",".join("?" * len(found))
+    for row in db.execute(
+        f"SELECT * FROM doc_comments WHERE artifact_id=? AND anchor_text IN ({marks}) AND "
         + predicate + " ORDER BY created_at, id",
-        (artifact_id, anchor_text, *_ACCEPTED_INSERTION.values()),
-    ).fetchall()]
+        (artifact_id, *found, *_ACCEPTED_INSERTION.values()),
+    ).fetchall():
+        found[row["anchor_text"]].append(dict(row))
+    return found
 
 
 def _next_region_number(connection, cid: str, artifact_id: str, image_src: str | None, region) -> int | None:
@@ -140,6 +172,47 @@ def _next_region_number(connection, cid: str, artifact_id: str, image_src: str |
            WHERE artifact_id=? AND COALESCE(image_src, '')=COALESCE(?, '')""",
         (artifact_id, image_src),
     ).fetchone()[0]
+
+
+def closed_by_decision(connection, comment_id: str) -> bool:
+    """Whether a suggestion is resolved because its decision resolved it, not a person.
+
+    The decision sets ``closed_by_decision`` (``comment_actions._record_decision_row``); every other
+    change to ``resolved`` clears it (``update``).
+    """
+    root = connection.execute(
+        "SELECT decision, resolved, closed_by_decision FROM doc_comments WHERE id=?", (comment_id,)
+    ).fetchone()
+    return root is not None and bool(root["decision"] and root["resolved"] and root["closed_by_decision"])
+
+
+def closed_by_agreement(connection, comment_id: str) -> bool:
+    """Whether a thread is resolved because everyone in it agreed, not because someone resolved it.
+
+    The agreement sets ``closed_by_agreement`` (``comment_state_updates``); every other change to
+    ``resolved`` clears it (``update``).
+    """
+    row = connection.execute(
+        "SELECT resolved, closed_by_agreement FROM doc_comments WHERE id=?", (comment_id,)
+    ).fetchone()
+    return row is not None and bool(row["resolved"] and row["closed_by_agreement"])
+
+
+def reopen_unless_agreed(connection, root_id: str, *, replier: str | None = None) -> None:
+    """Re-open a thread that closed on agreement once someone in it has not agreed.
+
+    Checked wherever that can change: a reply (``replier``, here), a tag that adds a participant
+    (``comment_recipients.save_tags``), a delivered tag that asks an agent to agree again
+    (``comment_recipients.reinstate``), and an acknowledgement taken back
+    (``comment_state_updates.update_comment``).
+    """
+    from doceditor.feedback_comments import agreed
+
+    if not closed_by_agreement(connection, root_id):
+        return
+    if (replier is not None and replier not in comment_acks.acknowledgers(connection, root_id)) or not agreed(
+            connection, root_id):
+        update(root_id, {"resolved": False}, db=connection)
 
 
 def create_with_status(
@@ -158,6 +231,7 @@ def create_with_status(
     review: bool = False,
     replacement: str | None = None,
     insert_after: bool = False,
+    tagged_user_id: str | None = None,
     client_id: str | None = None,
     region: tuple[float, float, float, float] | None = None,
     image_rev: str | None = None,
@@ -174,19 +248,23 @@ def create_with_status(
     now = _now()
     x, y, w, h = region if region is not None else (None, None, None, None)
     with write_transaction(db, scope="create_doc_comment") as connection:
+        root_id = thread_root_on(connection, parent_id, artifact_id) if parent_id else parent_id
+        if parent_id and root_id is None:
+            raise ReplyParentNotFound("Comment not found")
         number = _next_region_number(connection, cid, artifact_id, image_src, region)
+        replier = author_thread_id if author_kind == "agent" else comment_acks.PERSON
         inserted = connection.execute(
             """INSERT INTO doc_comments
                (id, artifact_id, parent_id, author, author_kind, author_thread_id,
                 body, anchor_text, from_off, to_off, anchor_prefix, anchor_suffix,
-                review, resolved, acked, replacement, insert_after, created_at, updated_at,
+                review, resolved, replacement, insert_after, tagged_user_id, created_at, updated_at,
                 region_x, region_y, region_w, region_h, region_number, image_rev, image_src)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,?,?,?,?,?,?,?,?,?,?)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(id) DO NOTHING""",
             (
-                cid, artifact_id, _thread_root_id(connection, parent_id), author, author_kind, author_thread_id,
+                cid, artifact_id, root_id, author, author_kind, author_thread_id,
                 body, anchor_text, from_off, to_off, anchor_prefix, anchor_suffix,
-                1 if review else 0, replacement, int(insert_after), now, now,
+                1 if review else 0, replacement, int(insert_after), tagged_user_id, now, now,
                 x, y, w, h, number, image_rev, image_src,
             ),
         )
@@ -196,14 +274,17 @@ def create_with_status(
         r = dict(row)
         _check_existing_identity(r, artifact_id, author, cid)
         created = inserted.rowcount == 1
+        if created and parent_id and closed_by_decision(connection, r["parent_id"]):
+            update(r["parent_id"], {"resolved": False}, db=connection)  # the rule on comment_actions.reopen_fields
+        elif created and parent_id:
+            reopen_unless_agreed(connection, r["parent_id"], replier=replier)
         if created:
-            # Only a new top-level agent comment names itself; replies, suggestions and user comments do not.
-            named = author_kind == "agent" and author_thread_id and not parent_id and replacement is None
-            if announce:  # a person's comment is announced by its delivery instead
+            # Only a new top-level agent comment or suggestion names itself; replies and user comments do not.
+            named = author_kind == "agent" and author_thread_id and not parent_id
+            if announce:
                 comment_notifications.announce_after_commit(
                     connection, artifact_id, comment_id=cid if named else None,
-                    author_thread_id=author_thread_id if named else None,
-                    reply_attention_changed=bool(author_kind == 'agent' and parent_id))
+                    author_thread_id=author_thread_id if named else None)
             if region is not None:
                 live_events.region_after_commit(connection, "placed", artifact_id, w, h, author_kind=author_kind)
         return r, created
@@ -215,37 +296,50 @@ def create(*args: Any, **kwargs: Any) -> dict[str, Any]:
 
 
 def update(comment_id: str, fields: dict[str, Any], *, db=None) -> dict | None:
-    """Patch a comment (resolved / acked / body / offsets). Returns the row.
+    """Patch a comment (resolved / body / offsets). Returns the row.
 
-    Resolving drops any unsent re-opened item for the comment, whichever route resolved it.
+    Resolving drops any unsent re-opened item for the comment, whichever route resolved it;
+    resolving or deciding settles the delivered feedback that holds it. Re-opening a resolved
+    thread takes back its acknowledgements: they were for the thread as it was settled.
     """
-    allowed = {"resolved", "acked", "body", "from_off", "to_off", "anchor_text", "decision", "decided_by", "decided_by_thread_id", "decided_at", "decision_event_id", "decided_in_bulk",
-               "region_x", "region_y", "region_w", "region_h", "image_rev"}
+    allowed = {"resolved", "body", "from_off", "to_off", "anchor_text", "decision", "decided_by", "decided_by_thread_id", "decided_at", "decision_event_id", "decided_in_bulk",
+               "closed_by_decision", "closed_by_agreement", "region_x", "region_y", "region_w", "region_h", "image_rev"}
+    if "resolved" in fields:
+        # Only a decision closes a thread as decided, and only everyone's agreement as agreed.
+        fields = {"closed_by_decision": False, "closed_by_agreement": False, **fields}
     sets, params = [], []
     for k, v in fields.items():
         if k not in allowed:
             continue
         sets.append(f"{k}=?")
-        params.append(int(v) if k in ("resolved", "acked", "decided_in_bulk") and isinstance(v, bool) else v)
+        params.append(int(v) if k in ("resolved", "decided_in_bulk", "closed_by_decision", "closed_by_agreement") and isinstance(v, bool) else v)
     if not sets:
         return None
     now = _now()
     sets.append("updated_at=?")
     params.extend([now, comment_id])
     with write_transaction(db, scope="update_doc_comment") as connection:
+        if fields.get("resolved") is False:
+            was = connection.execute("SELECT parent_id,resolved FROM doc_comments WHERE id=?", (comment_id,)).fetchone()
+            if was is not None and was["resolved"] and not was["parent_id"]:
+                comment_acks.clear(connection, comment_id)
         cur = connection.execute(f"UPDATE doc_comments SET {', '.join(sets)} WHERE id=?", params)
         if cur.rowcount == 0:
             return None
         if fields.get("resolved"):
             feedback_reopens.discard_open_item(connection, comment_id, now)
+        # A decision settles its feedback item even while the thread stays open for its replies.
+        if fields.get("resolved") or fields.get("decision"):
             feedback_settlement.settle_batches_of(connection, comment_id)
         row = dict(connection.execute("SELECT * FROM doc_comments WHERE id=?", (comment_id,)).fetchone())
+        if "decision" in fields:  # deciding or re-opening a suggestion moves the person's count
+            from plans.public import comment_tasks_changed
+            comment_tasks_changed(connection, [row["artifact_id"]])
+        comment_recipients.tags_for_comments(connection, [row])
+        comment_acks.attach(connection, [row])
         if "region_x" in fields:
             live_events.region_after_commit(connection, "moved", row["artifact_id"], row["region_w"], row["region_h"])
-        comment_notifications.announce_after_commit(
-            connection, row["artifact_id"],
-            reply_attention_changed="resolved" in fields and row["parent_id"] is None,
-        )
+        comment_notifications.announce_after_commit(connection, row["artifact_id"])
         return row
 
 
@@ -259,7 +353,7 @@ def set_stranded_notice(comment_id: str, at: str | None, *, db=None) -> None:
 
 
 def update_positions(artifact_id: str, updates: list[dict], *, db=None) -> int:
-    """Batch-persist remapped anchor offsets and optionally refreshed context."""
+    """Batch-persist remapped anchor offsets and optionally refreshed context and quote."""
     now = _now()
     with write_transaction(db, scope="update_doc_comment_positions") as connection:
         n = 0
@@ -269,6 +363,9 @@ def update_positions(artifact_id: str, updates: list[dict], *, db=None) -> int:
             if "anchor_prefix" in u:
                 sets.extend(["anchor_prefix=?", "anchor_suffix=?"])
                 params.extend([u["anchor_prefix"], u["anchor_suffix"]])
+            if "anchor_text" in u:
+                sets.append("anchor_text=?")
+                params.append(u["anchor_text"])
             sets.append("updated_at=?")
             params.extend([now, u.get("id"), artifact_id])
             cur = connection.execute(
@@ -277,3 +374,24 @@ def update_positions(artifact_id: str, updates: list[dict], *, db=None) -> int:
             )
             n += cur.rowcount
         return n
+
+
+def holds_rows(db, artifact_id: str) -> bool:
+    """True when this document already has comments; a promote onto it is refused only if the promoted file has some too (`doceditor.comment_transfer`)."""
+    return db.execute(
+        "SELECT 1 FROM doc_comments WHERE artifact_id=? LIMIT 1", (artifact_id,)
+    ).fetchone() is not None
+
+
+def move_identity(db, *, from_artifact_id: str, to_artifact_id: str) -> int:
+    """Carry this document's comments to the identity that replaces it (`registry.models.retire`).
+
+    Comment ids do not change, so replies, tags, mentions, recipient state, acknowledgements and
+    thread read marks follow their threads by themselves, and anchors stay valid because the
+    promoted bytes are the file's own. Nothing is merged and no position is re-derived: the
+    successor holds no rows of its own, so a region number or a thread position the person has
+    already read comes through unchanged.
+    """
+    return db.execute(
+        "UPDATE doc_comments SET artifact_id=? WHERE artifact_id=?", (to_artifact_id, from_artifact_id)
+    ).rowcount

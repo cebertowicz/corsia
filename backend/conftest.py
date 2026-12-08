@@ -77,6 +77,41 @@ def pytest_runtest_call(item):
     return result
 
 
+@pytest.fixture(autouse=True)
+def _isolate_agent_pool():
+    """Reap test-owned workers without starting a loop for unrelated tests."""
+    from unittest.mock import patch
+    from infra import agent_pool
+
+    start = agent_pool.start
+
+    def start_with_loop_cleanup(*args, **kwargs):
+        pool = start(*args, **kwargs)
+        if pool is not None and not getattr(pool._loop, "_test_pool_cleanup", False):
+            loop = pool._loop
+            original_close = loop.close
+
+            def close_loop():
+                if agent_pool._pool is not None and agent_pool._pool._loop is loop:
+                    loop.run_until_complete(agent_pool.shutdown())
+                original_close()
+
+            loop.close = close_loop
+            loop._test_pool_cleanup = True
+        return pool
+
+    with patch.object(agent_pool, "start", start_with_loop_cleanup):
+        yield
+        pool = agent_pool._pool
+        try:
+            if pool is not None:
+                pool._loop.run_until_complete(agent_pool.shutdown())
+            assert agent_pool.live_children() == 0, "test left pool children alive"
+        finally:
+            if agent_pool._pool is None:
+                agent_pool.activate()
+
+
 @pytest.fixture(scope="session")
 def _browser_sweep_test_root(tmp_path_factory):
     """Keep startup recovery away from every real browser socket directory."""
@@ -86,10 +121,12 @@ def _browser_sweep_test_root(tmp_path_factory):
 @pytest.fixture(autouse=True)
 def _isolate_browser_startup_sweep(monkeypatch, _browser_sweep_test_root):
     from functools import partial
-    from host_access import browser_orphan
+    from host_access import browser_copy_sweep, browser_orphan
 
     monkeypatch.setattr(browser_orphan, "close_dead_sessions",
                         partial(browser_orphan.close_dead_sessions, root=_browser_sweep_test_root))
+    monkeypatch.setattr(browser_copy_sweep, "sweep",
+                        partial(browser_copy_sweep.sweep, socket_root=_browser_sweep_test_root))
 
 
 @pytest.fixture
@@ -169,10 +206,16 @@ def _init_isolated_db_schema():
     # and signed in, so a test reaching the Codex connection gate would pass or
     # fail with the host's login state (#2975). The session database instead
     # gets the same deterministic available rows the per-test databases seed.
+    from pathlib import Path
+
+    from tools import managed_runtime
+
     with pytest.MonkeyPatch.context() as seed_probe:
         seed_probe.setattr(shutil, "which", lambda name, *_a, **_k: name)
         seed_probe.setattr(connections, "_gh_status", lambda _binary: (True, None))
-        seed_probe.setattr(connections, "_codex_sign_in_state", lambda _binary: "ready")
+        # Claude Code and Codex resolve to CORSIA's pinned copies, not PATH.
+        seed_probe.setattr(managed_runtime, "installed_runtime_path",
+                           lambda kind, **_k: Path({"claude-code": "claude", "codex": "codex"}.get(kind, kind)))
         init_db()
     # A token authenticates only if it is a row, so the session database needs
     # the accounts the suite signs in as before any authenticated route is
@@ -183,19 +226,35 @@ def _init_isolated_db_schema():
 
 
 @pytest.fixture(autouse=True)
-def _no_host_harness_sign_in_check(monkeypatch):
-    """Startup's sign-in check never runs a host harness CLI in a unit test.
+def _no_host_pinned_harness(monkeypatch, tmp_path_factory):
+    """CORSIA's own Claude Code and Codex copies live in the host's cache; no test reads or writes them.
 
-    Its result would depend on whichever codex or claude the host has and is
-    signed in to. Tests of the check itself call ``connections.source_state``
-    directly with their own stubs. GitHub's ``gh auth status``, which the
-    seed and the model-source recheck run, reads signed in unless a test
-    patches it.
+    Their lookups default to a fresh empty folder per test, so one test's install never
+    reaches the next. No test downloads them: an install without the test's own root
+    fails as a download failure would. Other pinned runtimes keep their own tests' roots.
     """
-    async def _skip(_provider, *, rediscover=False):
-        return None
+    from connections import PINNED_HARNESSES
+    from tools import managed_runtime
 
-    monkeypatch.setattr("connections.startup.check_harness_source", _skip)
+    empty = tmp_path_factory.mktemp("no-host-pinned-harness")
+    for name in ("installed_runtime_path", "pinned_executable_path", "remove_other_versions", "ensure_runtime"):
+        real = getattr(managed_runtime, name)
+
+        def isolated(kind, *args, root=None, _real=real, _name=name, **kwargs):
+            if root is None and kind in PINNED_HARNESSES:
+                if _name == "ensure_runtime":
+                    raise managed_runtime.ManagedRuntimeDownloadError("tests never download CORSIA's CLI copies")
+                root = empty
+            return _real(kind, *args, root=root, **kwargs)
+
+        monkeypatch.setattr(managed_runtime, name, isolated)
+
+
+@pytest.fixture(autouse=True)
+def _no_host_github_sign_in_check(monkeypatch):
+    """GitHub's ``gh auth status``, which the seed and the model-source recheck run,
+    reads signed in unless a test patches it, so no unit test depends on the host's gh.
+    """
     monkeypatch.setattr("connections._gh_status", lambda _binary: (True, None))
 
 
@@ -230,6 +289,32 @@ def _application_loop_per_test(request, monkeypatch):
     if "integration_client" in request.fixturenames:
         loop = request.getfixturevalue("integration_client").application_loop
     monkeypatch.setattr(app_loop, "_LOOP", loop)
+
+
+@pytest.fixture(autouse=True)
+def _agent_tool_route_per_test(request, monkeypatch):
+    """A test sends agent tool bodies to the helper pool only when it uses the app that chose to.
+
+    The session's integration app runs the real startup, which turns the route on
+    for the whole process. Left on, a later unit test would start helpers on its
+    own event loop that outlive it. Tests of the route turn it on themselves.
+    """
+    if "integration_client" not in request.fixturenames:
+        from infra import agent_pool_route
+
+        monkeypatch.setattr(agent_pool_route, "_use_pool", False)
+
+
+@pytest.fixture(autouse=True)
+def _search_pool_route_per_test(request, monkeypatch):
+    """Only integration-app tests inherit its SearchHistory pool route.
+
+    Startup configures the route process-wide; unit tests choose it explicitly.
+    """
+    if "integration_client" not in request.fixturenames:
+        from infra import search_pool_route
+
+        monkeypatch.setattr(search_pool_route, "_use_pool", False)
 
 
 @pytest.fixture(autouse=True)
@@ -280,13 +365,15 @@ def integration_client(integration_workspace):
     import automation.restart_startup as restart_startup
     import connections
     import llm.network_discovery as network_discovery
+    import llm.live_cost_map as live_cost_map
     import ws.presence_control as presence_control
     import infra.bulletin_live as bulletin_live
+    import plans.public as plans
     from main import app
     from fastapi.testclient import TestClient
     from unittest.mock import patch
 
-    async def _skip_external_harness_discovery() -> list[dict]:
+    async def _skip_startup_network_refreshes() -> list[dict]:
         return []
 
     async def _suspend_forever(*_args) -> None:
@@ -302,6 +389,7 @@ def integration_client(integration_workspace):
     _BACKGROUND_LOOPS = (
         (plan_liveness, "plan_liveness_sweep_loop"),
         (restart_startup, "run_startup_drive"),
+        (plans, "recover_person_comments"),
         (network_discovery, "health_sweep_loop"),
         (app_startup_runtime, "nightly_job_loop"),
         (app_startup_runtime, "idle_retirement_loop"),
@@ -318,7 +406,12 @@ def integration_client(integration_workspace):
         suspended.enter_context(patch.object(
             app_lifecycle,
             "_startup_harness_discovery",
-            _skip_external_harness_discovery,
+            _skip_startup_network_refreshes,
+        ))
+        # A cloud discovery waiting on the startup map can otherwise resume
+        # after a per-test database reset has begun.
+        suspended.enter_context(patch.object(
+            app_lifecycle, "_startup_cloud_discovery", _skip_startup_network_refreshes,
         ))
         # Startup's init_db would re-seed the session database's CLI rows from
         # whatever this host has installed, undoing the deterministic rows
@@ -329,6 +422,7 @@ def integration_client(integration_workspace):
         # The session app cannot refresh mutable rollup caches while per-test
         # fixtures repeatedly replace the active isolated database.
         suspended.enter_context(patch.object(usage_rollup, "schedule_refresh", lambda: None))
+        suspended.enter_context(patch.object(live_cost_map, "_refresh", _skip_startup_network_refreshes))
         for module, loop_name in _BACKGROUND_LOOPS:
             suspended.enter_context(
                 patch.object(module, loop_name, _suspend_forever)

@@ -10,7 +10,7 @@ import asyncio
 import pytest
 import pytest_asyncio
 
-from host_access import browser_control, browser_steps, browser_step_lifecycle as lifecycle
+from host_access import browser_control, browser_session_commands, browser_steps, browser_step_lifecycle as lifecycle
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_session_state import BrowserSessionError
 from infra import state
@@ -29,14 +29,14 @@ class Page:
     """The one shared page that both the agent and the pane probe; a test moves it between visits."""
 
     def __init__(self):
-        self.now = PasswordProbe("visit-one", "accounts.example.test", frozenset(), PAGE, present_nodes=frozenset())
+        self.now = PasswordProbe("visit-one", "accounts.example.test", frozenset(), PAGE, present_nodes=frozenset(), shown_nodes=frozenset())
         self.pane_probes = 0
         self.probed = asyncio.Event()
 
     def show(self, visit: str, nodes: frozenset[int] = frozenset(), target: str = PAGE,
              *, present: frozenset[int] | None = None) -> None:
         self.now = PasswordProbe(visit, "accounts.example.test", nodes, target,
-                                 present_nodes=nodes if present is None else present)
+                                 present_nodes=nodes if present is None else present, shown_nodes=nodes)
 
     async def agent_probe(self, _known):
         return self.now
@@ -73,6 +73,8 @@ async def plan(isolated_db, monkeypatch):
     step = lifecycle._steps.get(THREAD)
     reprobe = step.reprobe if step is not None else None
     browser_control.pane_disconnected(THREAD, "pane")
+    # A step the agent's own probe opened keeps re-probing with no pane; end it as a closed session would.
+    lifecycle.discard_session(THREAD)
     if reprobe is not None:
         await asyncio.gather(reprobe, return_exceptions=True)
     for registry in (lifecycle._steps, lifecycle._answers, lifecycle._sessions,
@@ -121,6 +123,42 @@ async def test_a_person_step_stays_open_on_its_visit_settles_on_a_new_one_and_wa
     assert plan["events"] == ["person_step_opened", "person_step_settled"]
     # The agent's next command on the new page runs.
     await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",))
+
+
+@pytest.mark.asyncio
+async def test_a_person_step_with_no_pane_open_settles_on_a_new_visit_and_wakes_the_task(plan):
+    """The person finishes the page in the browser window itself; the agent's own probe ends the step."""
+    page, db = Page(), plan["db"]
+    await browser_control.declare_person_step(THREAD, page.agent_probe, "Choose your account")
+    [step] = _steps(db)
+    reprobe = lifecycle._steps[THREAD].reprobe
+    assert reprobe is not None
+    page.show("visit-two")
+    await asyncio.wait_for(reprobe, 1)
+    assert row(db, step["id"])["state"] == "accepted" and page.pane_probes == 0
+    mine = plan["task"]
+    wake = db.execute("SELECT content FROM messages WHERE id=?",
+                      (f"plan-wake:work_selected:{mine.id}:{row(db, mine.id)['revision']}",)).fetchone()
+    assert "Read the page is now your current task" in wake["content"]
+    assert plan["events"] == ["person_step_opened", "person_step_settled"]
+
+
+@pytest.mark.asyncio
+async def test_a_step_a_reprobe_opens_with_no_pane_open_keeps_reprobing_and_settles(plan):
+    """A username page that moves to a password page: the re-probe ends one step and opens the next on the
+    agent's own probe, so the person's sign-in still finishes with no pane open and no Mark done."""
+    page, db = Page(), plan["db"]
+    await browser_control.declare_person_step(THREAD, page.agent_probe, "Sign in")
+    first = lifecycle._steps[THREAD]
+    page.show("visit-two", frozenset({42}))
+    await asyncio.wait_for(first.reprobe, 1)
+    second = lifecycle._steps[THREAD]
+    assert isinstance(second, browser_steps.PasswordStep) and second.reprobe is not None
+    page.show("visit-three")
+    await asyncio.wait_for(second.reprobe, 1)
+    first_row, second_row = _steps(db)
+    assert first_row["state"] == "accepted" and second_row["state"] == "accepted" and page.pane_probes == 0
+    assert not browser_control.password_page(THREAD)
 
 
 @pytest.mark.asyncio
@@ -267,7 +305,7 @@ async def test_a_password_field_seen_during_a_person_step_keeps_the_visit_read_g
     [step] = _steps(db)
     plan_update(db, plan["plan"].id, "mark_done", close_params(db, "mark_done", step["id"]), actor=HUMAN)
     for command in (("eval", "document.body.innerText"), ("get", "value", "#password")):
-        with pytest.raises(BrowserSessionError, match="asks for a password"):
+        with pytest.raises(BrowserSessionError, match="has shown a password field"):
             await browser_control.require_page_access(THREAD, page.agent_probe, command)
     await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",))
 
@@ -382,13 +420,13 @@ async def test_a_password_hidden_between_probes_is_guarded_before_the_person_ste
     async def resolve(_selector):
         return 42
 
-    with pytest.raises(BrowserSessionError, match="asks for a password"):
+    with pytest.raises(BrowserSessionError, match="has shown a password field"):
         await browser_control.require_page_access(THREAD, page.agent_probe, command, resolve=resolve)
     await asyncio.gather(loop, return_exceptions=True)
     assert THREAD not in lifecycle._steps
     guard = browser_control._guarded_visits[THREAD]["visit-one"]
     assert guard.seen_nodes == frozenset({42})
-    assert set(vars(page.now)) == {"visit", "host", "target", "visible_nodes", "present_nodes"}
+    assert set(vars(page.now)) == {"visit", "host", "target", "visible_nodes", "present_nodes", "shown_nodes"}
     assert not any("value" in name or "text" in name for name in vars(guard))
     assert plan["events"] == ["person_step_opened"]
 
@@ -433,16 +471,39 @@ async def test_a_password_guard_outlives_leaving_its_tab_and_clears_when_the_bro
         return 42
 
     for command in (("eval", "document.title"), ("get", "value", "#password")):
-        with pytest.raises(BrowserSessionError, match="asks for a password"):
+        with pytest.raises(BrowserSessionError, match="has shown a password field"):
             await browser_control.require_page_access(THREAD, page.agent_probe, command, resolve=resolve)
     # A document the guard never covered is not over-refused.
     page.show("visit-c", present=frozenset({42}))
     await browser_control.require_page_access(THREAD, page.agent_probe, ("eval", "document.title"), resolve=resolve)
     assert set(browser_control._guarded_visits[THREAD]) == {"visit-a"}
-    browser_control.browser_closed(THREAD)
+    await browser_session_commands.end_session(THREAD, "session-one")
     assert THREAD not in browser_control._guarded_visits
+    assert not lifecycle.finished_visit(THREAD, "visit-a")
     page.show("visit-a", present=frozenset({42}))
     await browser_control.require_page_access(THREAD, page.agent_probe, ("eval", "document.title"), resolve=resolve)
+
+
+@pytest.mark.asyncio
+async def test_a_read_refused_after_the_step_ended_promises_no_notice_task_or_turn(plan):
+    """The guard outlives its step; its refusal names the guard, not a step that is over."""
+    page, db = Page(), plan["db"]
+    page.show("visit-a", frozenset({42}))
+    with pytest.raises(BrowserSessionError, match="asks for a password"):
+        await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",))
+    [step] = _steps(db)
+    page.show("visit-a", present=frozenset({42}))
+    await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",))
+    assert row(db, step["id"])["state"] == "accepted" and not browser_control.password_page(THREAD)
+
+    async def resolve(_selector):
+        return 42
+
+    for command in (("eval", "document.title"), ("get", "value", "#password")):
+        with pytest.raises(BrowserSessionError) as refused:
+            await browser_control.require_page_access(THREAD, page.agent_probe, command, resolve=resolve)
+        assert str(refused.value) == browser_control.PASSWORD_READ_REFUSED
+        assert "already see" not in str(refused.value) and "task" not in str(refused.value)
 
 
 @pytest.mark.parametrize("instruction", ["Choose your account.", "Your phone needs approval", "Sign in"])
@@ -475,10 +536,12 @@ async def test_failed_row_open_never_publishes_an_active_step_and_retry_can_open
         raise PlanError("fixture row failure")
 
     monkeypatch.setattr(lifecycle, "_plan_write", fail)
-    with pytest.raises(PlanError, match="fixture row failure"):
-        if kind == "person":
+    # Contained: a declaration says it may not have been recorded; a password page refuses the command.
+    if kind == "person":
+        with pytest.raises(BrowserSessionError, match="may not have been recorded"):
             await browser_control.declare_person_step(THREAD, page.agent_probe, "Choose your account")
-        else:
+    else:
+        with pytest.raises(BrowserSessionError, match="sign-in task couldn't be recorded"):
             await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",))
     assert THREAD not in lifecycle._steps
     assert _steps(plan["db"]) == []

@@ -4,9 +4,9 @@ import { token } from '$lib/stores/auth';
 import { toasts } from '$lib/stores/toast';
 import { clearStartupProgress, refreshStartupProgress, startupProgress } from './startupProgress';
 import { countUp, FLOOR_RATE, GAP_RATE } from './percentCountUp';
-import { CREEP_STALE_MS, REMOTE_ESTIMATE_CEILING } from './screenProgress';
-import { continueHandedOverScreen, dismissUpdateScreen, EXIT_HOLD_MS, handOverScreen, startUpdateScreen, stopUpdateScreen, tickUpdateScreen, updateScreenView } from './screenStore';
-import { loadUpdateStatus, resetUpdateStoreForTests, updateConfirmed, updateStatus, updateUnreachable, type UpdateStatus } from './store';
+import { CREEP_STALE_MS, PHASE_SECONDS, remoteCeiling } from './screenProgress';
+import { continueHandedOverScreen, dismissUpdateScreen, EXIT_HOLD_MS, handOverScreen, NO_HISTORY_LONGER_MS, startUpdateScreen, stopUpdateScreen, tickUpdateScreen, updateScreenView } from './screenStore';
+import { loadUpdateStatus, resetUpdateStoreForTests, updateConfirmed, updateFailureVerdict, updateStatus, updateUnreachable, type UpdateStatus } from './store';
 import type { UpdateOperation } from './model';
 
 type ShellWindow = Window & {
@@ -25,7 +25,7 @@ function inFlight(operationId = 'update-1'): UpdateOperation {
 function status(operation: UpdateOperation, usualSeconds: number | null = 45): UpdateStatus {
 	return {
 		branch: 'dev', current_sha: 'old', remote_sha: 'new', commits_behind: 1, available: true,
-		checked_at: 0, error: null, current_version: '2026.10.12', target_version: '2026.10.13', usual_seconds: usualSeconds,
+		checked_at: 0, error: null, current_version: '2026.10.12', running_version: '2026.10.12', target_version: '2026.10.13', usual_seconds: usualSeconds,
 		operation,
 	};
 }
@@ -64,6 +64,134 @@ afterEach(() => {
 });
 
 describe('update screen store', () => {
+	it.each(['local', 'remote'])('keeps the drain share during intermittent slow reads on %s', async (mode) => {
+		(window as ShellWindow).__CORSIA_SHELL__ = mode === 'remote' ? { mode, name: 'Paired computer' } : { mode };
+		const draining = status({ ...inFlight(), phase: 'draining', drain_total: 26, blocking: 25, hard_cap_remaining: 300 });
+		let reads = 0;
+		vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+			if (url.startsWith('/api/version')) return { ok: true, json: async () => ({}) };
+			reads++;
+			if (reads > 1 && reads % 2 === 0) {
+				await new Promise((resolve) => setTimeout(resolve, 8_000));
+				throw new Error('slow read');
+			}
+			return { ok: true, json: async () => draining };
+		}));
+		await loadUpdateStatus();
+		for (let seconds = 0; seconds < 180; seconds++) {
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(get(updateScreenView)).toMatchObject({ step: 'waiting', mode: 'progress' });
+			expect(get(updateScreenView)!.percent).toBeLessThan(90);
+		}
+		expect(reads).toBeGreaterThan(10);
+		expect(get(updateFailureVerdict)).toBeNull();
+	});
+	it('holds until the last drain cap expires, then estimates and confirms recovery', async () => {
+		(window as ShellWindow).__CORSIA_SHELL__ = { mode: 'remote', name: 'Paired computer' };
+		const operation = { ...inFlight(), phase: 'draining' as const, drain_total: 26, blocking: 25, hard_cap_remaining: 10 };
+		let online = true;
+		let complete = false;
+		const hash = 'a'.repeat(40);
+		vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+			if (!online) throw new Error('offline');
+			if (url.startsWith('/api/version')) return { ok: true, json: async () => ({ frontend: { full_hash: hash }, backend: { full_hash: hash, current_head: { full_hash: hash } } }) };
+			if (url.includes('/outcome-seen')) return { ok: true, json: async () => ({}) };
+			return { ok: true, json: async () => status(complete ? { ...operation, status: 'complete', phase: 'verifying' } : operation) };
+		}));
+		await loadUpdateStatus();
+		online = false;
+		await loadUpdateStatus();
+		const held = get(updateScreenView)!.percent;
+		await vi.advanceTimersByTimeAsync(9_000);
+		expect(get(updateScreenView)).toMatchObject({ step: 'waiting', percent: held, estimated: false });
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(get(updateScreenView)).toMatchObject({ step: 'restarting', estimated: true });
+		online = true;
+		complete = true;
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(get(updateScreenView)).toMatchObject({ mode: 'done', percent: 100 });
+	});
+
+	it.each([['local page', 300], ['shell handoff', 300], ['shell handoff', null]] as const)('follows validated startup phases during a hold on the %s (cap %s)', async (surface, cap) => {
+		updateStatus.set(status({ ...inFlight('hold-file'), phase: 'draining', hard_cap_remaining: cap }));
+		updateUnreachable.set(true);
+		progress = { schema: 1, pid: 90, seq: 500, phase: 'serving', done: null, total: null };
+		await refreshStartupProgress();
+		expect(get(updateScreenView)!.step).toBe('waiting');
+		if (surface === 'shell handoff') {
+			const handoff = handOverScreen('light', '/');
+			stopUpdateScreen();
+			updateStatus.set(null);
+			continueHandedOverScreen(handoff!, true);
+		}
+		progress = { schema: 1, pid: 91, seq: 1, phase: 'backing_up', done: 1, total: 3 };
+		await refreshStartupProgress();
+		tickUpdateScreen();
+		expect(get(updateScreenView)!.step).toBe('backing_up');
+		progress = { schema: 1, pid: 91, seq: 2, phase: 'migrating', done: 1, total: 3 };
+		await refreshStartupProgress();
+		tickUpdateScreen();
+		expect(get(updateScreenView)!.step).toBe('upgrading');
+	});
+
+	it.each(['local', 'remote'])('treats ready as the end of draining on %s even if status becomes unreachable', (mode) => {
+		(window as ShellWindow).__CORSIA_SHELL__ = mode === 'remote' ? { mode, name: 'Paired computer' } : { mode };
+		updateStatus.set(status({ ...inFlight('ready'), phase: 'draining', hard_cap_remaining: 300 }));
+		updateStatus.set(status({ ...inFlight('ready'), phase: 'ready' }));
+		updateUnreachable.set(true);
+		expect(get(updateScreenView)!.step).toBe('restarting');
+	});
+
+	it('keeps reader-unavailable feedback while the drain bar holds', async () => {
+		updateStatus.set(status({ ...inFlight('hold-reader'), phase: 'draining', hard_cap_remaining: 300 }));
+		updateUnreachable.set(true);
+		const held = get(updateScreenView)!.percent;
+		readerFails = true;
+		await refreshStartupProgress();
+		expect(get(updateScreenView)).toMatchObject({ step: 'waiting', percent: held, startupProgressUnavailable: true });
+	});
+
+	it('keeps taking-longer feedback on schedule while the drain bar holds', () => {
+		updateStatus.set(status({ ...inFlight('hold-longer'), phase: 'draining', hard_cap_remaining: 300 }));
+		updateUnreachable.set(true);
+		const held = get(updateScreenView)!.percent;
+		vi.advanceTimersByTime(29_000);
+		expect(get(updateScreenView)).toMatchObject({ mode: 'progress', step: 'waiting', percent: held });
+		vi.advanceTimersByTime(1_000);
+		expect(get(updateScreenView)).toMatchObject({ mode: 'longer', step: 'waiting', percent: held });
+	});
+
+	it('retains the last paused count during a hold and across shell handoff', () => {
+		updateStatus.set(status({ ...inFlight('held-count'), phase: 'draining', drain_total: 26, blocking: 25, hard_cap_remaining: 300 }));
+		updateUnreachable.set(true);
+		expect(get(updateScreenView)).toMatchObject({ step: 'waiting', paused: { safe: 1, total: 26 } });
+		const handoff = handOverScreen('light', '/');
+		stopUpdateScreen();
+		updateStatus.set(null);
+		continueHandedOverScreen(handoff!, true);
+		expect(get(updateScreenView)).toMatchObject({ step: 'waiting', paused: { safe: 1, total: 26 } });
+	});
+
+	it('holds preparation without a drain cap and retains the cap across a shell handoff', () => {
+		updateStatus.set(status({ ...inFlight('handoff-cap'), phase: 'steering' }));
+		updateUnreachable.set(true);
+		vi.advanceTimersByTime(180_000);
+		expect(get(updateScreenView)).toMatchObject({ step: 'waiting', percent: 0 });
+		updateUnreachable.set(false);
+		updateStatus.set(status({ ...inFlight('handoff-cap'), phase: 'draining', hard_cap_remaining: 10 }));
+		updateUnreachable.set(true);
+		const held = get(updateScreenView)!.percent;
+		const handoff = handOverScreen('light', '/');
+		stopUpdateScreen();
+		continueHandedOverScreen(handoff!, true);
+		vi.advanceTimersByTime(9_000);
+		tickUpdateScreen();
+		expect(get(updateScreenView)).toMatchObject({ step: 'waiting', percent: held });
+		vi.advanceTimersByTime(1_000);
+		tickUpdateScreen();
+		expect(get(updateScreenView)?.step).toBe('restarting');
+	});
+
 	it('keeps a replacement visible when the previous operation had finished', () => {
 		updateStatus.set(status(inFlight('a')));
 		updateConfirmed.set({ operationId: 'a', version: '2026.10.13' });
@@ -223,14 +351,23 @@ describe('update screen store', () => {
 		warning.mockRestore();
 	});
 
-	it('does not invent a remote estimate without history and retains a known usual time', () => {
+	it('does not invent a remote estimate without history, still says when it is taking longer, and retains a known usual time', () => {
 		const shell = window as ShellWindow;
 		shell.__CORSIA_SHELL__ = { mode: 'remote', name: 'Studio Mac' };
 		updateStatus.set(status(inFlight(), null));
 		tickUpdateScreen(0);
 		updateUnreachable.set(true);
-		tickUpdateScreen(120_000);
+		tickUpdateScreen(1_000);
 		expect(get(updateScreenView)).toMatchObject({ mode: 'progress', estimated: false });
+		// A normal restart and one with a data upgrade both stay in progress, with no instructions.
+		const plain = (PHASE_SECONDS.restarting + PHASE_SECONDS.starting + PHASE_SECONDS.verifying) * 1_000;
+		const upgrade = plain + (PHASE_SECONDS.backing_up + PHASE_SECONDS.upgrading + PHASE_SECONDS.checking_data) * 1_000;
+		tickUpdateScreen(1_000 + plain);
+		expect(get(updateScreenView)).toMatchObject({ mode: 'progress', estimated: false });
+		tickUpdateScreen(1_000 + upgrade);
+		expect(get(updateScreenView)).toMatchObject({ mode: 'progress', estimated: false });
+		tickUpdateScreen(1_000 + NO_HISTORY_LONGER_MS);
+		expect(get(updateScreenView)).toMatchObject({ mode: 'longer', estimated: false });
 
 		stopUpdateScreen();
 		updateScreenView.set(null);
@@ -243,6 +380,41 @@ describe('update screen store', () => {
 		expect(get(updateScreenView)).toMatchObject({ estimated: true });
 	});
 
+	for (const answer of ['verifying', 'resuming'] as const) it(`paired computer: the host is down for a real restart and answers in ${answer} with no jump`, () => {
+		const shell = window as ShellWindow;
+		shell.__CORSIA_SHELL__ = { mode: 'remote', name: 'Studio Mac' };
+		const op = (phase: UpdateOperation['phase']): UpdateOperation => ({ ...inFlight(`update-paired-${answer}`), phase });
+		const seen: number[] = [];
+		const read = (second: number) => {
+			vi.setSystemTime(second * 1_000);
+			tickUpdateScreen(second * 1_000);
+			const view = get(updateScreenView);
+			seen.push(view?.mode === 'done' ? 100 : view?.percent ?? 0);
+		};
+		updateStatus.set(status(op('draining'), 45));
+		for (let second = 0; second <= 8; second += 1) read(second);
+		vi.setSystemTime(9_000);
+		updateStatus.set(status(op('restarting'), 45));
+		read(9);
+		updateUnreachable.set(true);
+		// restart ~14 s, then ~17 s of startup, then the host answers
+		for (let second = 10; second <= 41; second += 1) read(second);
+		vi.setSystemTime(42_000);
+		updateUnreachable.set(false);
+		updateStatus.set(status(op(answer), 45));
+		for (let second = 42; second <= 45; second += 1) read(second);
+		vi.setSystemTime(46_000);
+		updateStatus.set(status(op('verifying'), 45));
+		for (let second = 46; second <= 49; second += 1) read(second);
+		updateConfirmed.set({ operationId: `update-paired-${answer}`, version: '2026.10.13' });
+		read(50);
+		expect(seen.at(-1)).toBe(100);
+		// Each reading is a second apart; the largest step the screen is asked to count up, reaching done included.
+		const steps = seen.slice(1).map((value, i) => value - seen[i]);
+		expect(Math.max(...steps)).toBeLessThanOrEqual(5);
+		for (let i = 1; i < seen.length; i += 1) expect(seen[i]).toBeGreaterThanOrEqual(seen[i - 1]);
+	});
+
 	it('counts a remote screen up across the restart and the handoff to real steps, never back and never in a jump', () => {
 		const shell = window as ShellWindow;
 		shell.__CORSIA_SHELL__ = { mode: 'remote', name: 'Studio Mac' };
@@ -252,7 +424,7 @@ describe('update screen store', () => {
 		const read = (at: number) => { tickUpdateScreen(at); seen.push(get(updateScreenView)?.mode === 'done' ? 100 : get(updateScreenView)?.percent ?? 0); };
 		updateUnreachable.set(true);
 		for (let at = 1_000; at <= 120_000; at += 1_000) read(at);
-		expect(Math.max(...seen)).toBeLessThanOrEqual(REMOTE_ESTIMATE_CEILING);
+		expect(Math.max(...seen)).toBeLessThanOrEqual(remoteCeiling(0));
 		updateUnreachable.set(false);
 		updateStatus.set(status({ ...inFlight('update-remote'), phase: 'resuming' }, 45));
 		for (let at = 121_000; at <= 131_000; at += 1_000) read(at);
@@ -307,6 +479,52 @@ describe('update screen store', () => {
 		vi.advanceTimersByTime(EXIT_HOLD_MS);
 		tickUpdateScreen(4_003);
 		expect(get(updateScreenView)).toBeNull();
+	});
+
+	/** A page that watched its update run, then slept while another device showed the outcome. */
+	async function wakeAfterOutcomeShownElsewhere(operationId: string, frontendHash: string): Promise<void> {
+		const hash = 'a'.repeat(40);
+		const versions = { frontend: { full_hash: frontendHash }, backend: { full_hash: hash, current_head: { full_hash: hash } } };
+		let row = status(inFlight(operationId));
+		vi.stubGlobal('fetch', vi.fn(async (url: string) => ({ ok: true, json: async () => (String(url).startsWith('/api/version') ? versions : row) })));
+		await loadUpdateStatus();
+		vi.advanceTimersByTime(60_000);
+		expect(get(updateScreenView)?.mode).not.toBe('done');
+		row = status({ ...inFlight(operationId), status: 'complete', phase: undefined, outcome_seen_at: '2026-10-13T00:00:05Z' });
+		await loadUpdateStatus();
+	}
+
+	it('leaves when its update finished and another device already showed the outcome', async () => {
+		await wakeAfterOutcomeShownElsewhere('update-seen', 'a'.repeat(40));
+		await vi.advanceTimersByTimeAsync(10);
+		expect(get(updateScreenView)).toMatchObject({ mode: 'done', percent: 100, toVersion: '2026.10.13' });
+		await vi.advanceTimersByTimeAsync(EXIT_HOLD_MS);
+		expect(get(updateScreenView)).toBeNull();
+		await loadUpdateStatus();
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(get(updateScreenView)).toBeNull();
+	});
+
+	it('fails rather than finishes when its own versions disagree after another device showed the outcome', async () => {
+		await wakeAfterOutcomeShownElsewhere('update-seen-mismatch', 'b'.repeat(40));
+		await vi.advanceTimersByTimeAsync(12_000);
+		expect(get(updateScreenView)?.mode).toBe('failed');
+	});
+
+	it('keeps its own version-mismatch failure when a later read finds the outcome seen', () => {
+		updateStatus.set(status(inFlight('update-mismatch')));
+		tickUpdateScreen(1_000);
+		updateStatus.set(status({ ...inFlight('update-mismatch'), status: 'complete', phase: undefined }));
+		updateFailureVerdict.set({ kind: 'version_mismatch', message: 'Versions differ.' });
+		tickUpdateScreen(2_000);
+		expect(get(updateScreenView)?.mode).toBe('failed');
+
+		updateStatus.set(status({ ...inFlight('update-mismatch'), status: 'complete', phase: undefined, outcome_seen_at: '2026-10-13T00:00:05Z' }));
+		tickUpdateScreen(32_000);
+		expect(get(updateScreenView)?.mode).toBe('failed');
+		vi.advanceTimersByTime(EXIT_HOLD_MS);
+		tickUpdateScreen(34_000);
+		expect(get(updateScreenView)?.mode).toBe('failed');
 	});
 
 	it('dismisses its matching terminal screen and toast together', async () => {
@@ -385,6 +603,28 @@ describe('update screen store', () => {
 			expect(get(updateScreenView)).toMatchObject({ mode: 'longer', percent: before.percent });
 		});
 
+		it.each([
+			[false, 'CORSIA is still on 2026.10.12.'],
+			[true, "CORSIA’s version didn’t change."],
+		])('words a failure from the running version only while the service answers (down=%s)', (down, body) => {
+			updateStatus.set(status(inFlight()));
+			tickUpdateScreen(1_000);
+			// The service is already down when the last status read it answered with is stale.
+			updateUnreachable.set(down);
+			// The update has already put 2026.10.13 on disk; the process that is running started on 2026.10.12.
+			updateStatus.set({ ...status({ ...inFlight(), status: 'failed', failure_code: 'launch_failed', settled_at: '2026-10-13T00:00:00Z' }), current_version: '2026.10.13', running_version: '2026.10.12' });
+			tickUpdateScreen(1_001);
+			expect(get(updateScreenView)).toMatchObject({ mode: 'failed', failure: { title: 'Update failed', body } });
+		});
+
+		it('never names the on-disk version when no running version was reported', () => {
+			updateStatus.set(status(inFlight()));
+			tickUpdateScreen(1_000);
+			updateStatus.set({ ...status({ ...inFlight(), status: 'failed', failure_code: 'launch_failed', settled_at: '2026-10-13T00:00:00Z' }), current_version: '2026.10.13', running_version: null });
+			tickUpdateScreen(1_001);
+			expect(get(updateScreenView)).toMatchObject({ mode: 'failed', failure: { body: "CORSIA’s version didn’t change." } });
+		});
+
 		it('keeps a latched launch failure across the shell handoff', () => {
 			updateStatus.set(status(inFlight()));
 			tickUpdateScreen(1_000);
@@ -395,7 +635,7 @@ describe('update screen store', () => {
 
 			freshPage(true);
 			continueHandedOverScreen(handoff!, true);
-			expect(get(updateScreenView)).toMatchObject({ mode: 'failed', failure: { title: "Update didn't finish" }, serviceDown: true });
+			expect(get(updateScreenView)).toMatchObject({ mode: 'failed', failure: { title: 'Update failed' }, serviceDown: true });
 		});
 
 		it('continues back on the service page only for the same operation, then confirms and leaves', async () => {

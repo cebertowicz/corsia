@@ -80,6 +80,22 @@ class TestDelegationDefaultCleanup:
         assert get_setting("corsia_agent_thread_id") is None
 
 class TestCreateThread:
+    def test_cloud_off_parent_creates_local_only_child(self, client, deleg_db, monkeypatch):
+        monkeypatch.setattr("infra.local_only._is_cloud", lambda *_args, **_kwargs: False)
+        monkeypatch.setattr("infra.state.broadcast_to_thread", lambda *a, **k: None)
+        deleg_db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('private','Private','t','t')")
+        deleg_db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('other','Other','t','t')")
+        deleg_db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('private',1)")
+        deleg_db.execute("INSERT INTO threads (id,user_id,project_id,title,created_at,updated_at) "
+                         "VALUES ('private-parent','u-test','private','Parent','t','t')")
+        deleg_db.commit()
+        response = client.post("/api/delegation/threads", params={"token": _TOKEN},
+                               json={"title": "Child", "model": "omlx@local/qwen", "project_id": "other",
+                                     "thread_kind": "subagent", "spawned_by": "private-parent"})
+        assert response.status_code == 200, response.text
+        child = deleg_db.execute("SELECT local_only FROM threads WHERE id=?", (response.json()["thread_id"],)).fetchone()
+        assert child[0] == 1
+
     def test_auth_required(self, client):
         r = client.post("/api/delegation/threads", params={"token": "bad"}, json={})
         assert r.status_code == 401
@@ -289,12 +305,11 @@ class TestDelegationSendConfirmation:
             "/api/delegation/threads/cloud-target/send", params={"token": _TOKEN},
             json={"message": "test", "from_thread_id": "sender-self"},
         )
-        assert response.status_code == (409 if cloud_off else 200)
+        assert response.status_code == 200
+        assert (response.json().get("status") == "held") is cloud_off
         assert delivered == ([] if cloud_off else [True])
-        if cloud_off:
-            assert "local_only_send_needs_confirm" in response.json()["detail"]
 
-    def test_local_only_sender_requires_confirmation_before_rest_delivery(
+    def test_local_only_sender_holds_a_cloud_bound_message_before_rest_delivery(
         self,
         client,
         deleg_db,
@@ -324,28 +339,25 @@ class TestDelegationSendConfirmation:
             lambda selector, **_kwargs: selector == "anthropic/claude-3-5-sonnet",
         )
         monkeypatch.setattr(delegation_api, "send_thread_input", deliver)
+        body = {
+            "message": "private material",
+            "from_thread_id": "sender-self",
+            "idempotency_key": "retry-key",
+        }
 
-        refused = client.post(
-            "/api/delegation/threads/cloud-target/send",
-            params={"token": _TOKEN},
-            json={"message": "private material", "from_thread_id": "sender-self"},
+        first = client.post(
+            "/api/delegation/threads/cloud-target/send", params={"token": _TOKEN}, json=body,
         )
-        assert refused.status_code == 409
-        assert "local_only_send_needs_confirm" in refused.json()["detail"]
+        again = client.post(
+            "/api/delegation/threads/cloud-target/send", params={"token": _TOKEN}, json=body,
+        )
+
+        assert first.status_code == 200
+        assert first.json()["status"] == "held"
+        assert again.json()["held_reply_id"] == first.json()["held_reply_id"]
         assert delivered == []
-
-        confirmed = client.post(
-            "/api/delegation/threads/cloud-target/send",
-            params={"token": _TOKEN},
-            json={
-                "message": "safe summary",
-                "from_thread_id": "sender-self",
-                "no_sensitive_content": True,
-            },
-        )
-
-        assert confirmed.status_code == 200
-        assert delivered == ["delivered"]
+        rows = deleg_db.execute("SELECT text, via, state FROM held_replies").fetchall()
+        assert [tuple(row) for row in rows] == [("private material", "api", "held")]
 
 
 class TestThreadStatus:

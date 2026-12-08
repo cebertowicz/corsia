@@ -366,10 +366,10 @@ async def test_registry_lets_project_repo_register_complete(registry_env, monkey
 
 @pytest.mark.parametrize("blocker", ["effect", "owned process"])
 @pytest.mark.asyncio
-async def test_registry_still_refuses_register_while_repo_access_is_active(
+async def test_registry_registers_while_repo_access_is_active(
     registry_env, monkeypatch, blocker,
 ):
-    """The exemption removes only self-collision, never real exclusion."""
+    """Through the registry too, a running call or process never holds a registration."""
     from infra.repo_policy_transition import admit_repo_effect
     from api import project_repos
 
@@ -389,16 +389,10 @@ async def test_registry_still_refuses_register_while_repo_access_is_active(
         if held is not None:
             held.__exit__(None, None, None)
 
-    expected = (
-        "Repository policy transition is blocked by an active tool effect."
-        if blocker == "effect"
-        else "Repository policy transition is blocked by an active owned process."
-    )
-    assert expected in result, result
+    assert "Registered repository 'app'" in result, result
     assert registry_env["db"].execute(
         "SELECT COUNT(*) FROM project_repo_policies"
-    ).fetchone()[0] == 0
-    assert not (registry_env["workspace"] / "source" / "app").exists()
+    ).fetchone()[0] == 1
 
 
 @pytest.mark.asyncio
@@ -417,4 +411,22 @@ async def test_registry_runs_non_git_refusal_before_the_transition(registry_env,
 
     assert result.startswith("Error:")
     assert "not a Git repository" in result, result
-    assert "Repository policy transition" not in result
+    assert "Repositories can't change" not in result
+
+
+@pytest.mark.asyncio
+async def test_register_refuses_a_repo_in_the_callers_fence_and_registers_nothing(wired, monkeypatch) -> None:
+    """The fence is checked before the shared procedure, so a fenced repo never becomes shared."""
+    from tools import project_fence
+
+    repo = wired["tmp"] / "external" / "app"
+    _git_repo(repo)
+    fence = project_fence.Fence((project_fence.FencedRoot(repo, "other", False),))
+    monkeypatch.setattr(project_fence, "fence_for_thread", lambda _thread_id: fence)
+
+    result = await ProjectRepoRegisterTool().execute(
+        repo_path=str(repo), _thread_id="thread-1", _thread_project_id="p1",
+    )
+
+    assert result.startswith("Error: `") and "is in project `other`, outside your scope." in result
+    assert wired["db"].execute("SELECT COUNT(*) FROM project_repo_policies").fetchone()[0] == 0

@@ -8,9 +8,13 @@ import pytest
 _MUTATION_REQUIRED = {
     "add": {"title", "acceptance_criteria"},
     "insert": {"title", "acceptance_criteria"},
-    "edit": {"node_id", "expected_revision"},
+    "edit": set(),
+    # Two bodies, so no key is required of both: the single one carries its
+    # revision, the bulk one its ids.
     "split": {"node_id", "title", "acceptance_criteria", "size", "expected_revision"},
     "reorder": {"node_id", "order_key", "expected_revision"},
+    "pause": {"expected_revision"},
+    "resume": {"expected_revision"},
     "activate": {"node_id", "expected_revision"},
     "start": {"node_id", "expected_revision"},
     "resume_node": {"node_id", "hold_id", "expected_revision"},
@@ -48,7 +52,7 @@ _MUTATION_REQUIRED = {
     # its revision, or node_ids alone. `plans.boundary_fields` enforces the
     # exclusive choice and `plan_operation_docs` publishes it.
     "archive_node": set(),
-    "close_node": {"node_id", "reason", "expected_revision"},
+    "close_node": set(),
 }
 
 _DECISION_REQUIRED = {
@@ -117,10 +121,10 @@ def test_identical_mutation_shapes_share_one_conditional_contract():
         for rule in schema["allOf"]
     ]
 
-    # Only the user pauses or resumes (pause contract rule 1), so agents are
-    # never offered either.
-    for human in ("resume", "pause", "pause_node"):
-        assert not any(human in (operations or ()) for operations in grouped)
+    # Coordinators can pause or resume foreign plans; task pauses remain human-only.
+    assert any({"pause", "resume"} <= set(operations or ()) for operations in grouped)
+    assert not any("pause_node" in (operations or ()) for operations in grouped)
+    assert "conductor or CORSIA agent on another agent's plan" in schema["properties"]["operation"]["description"]
     shared = {frozenset(operations) for operations in grouped if operations}
     # `next_node_id` is accepted only by closing operations, so the node/revision
     # shape splits into the selection pair and the closing pair.
@@ -177,6 +181,13 @@ def test_plan_decision_rationale_publishes_its_purpose_and_limit():
     assert rationale["description"].startswith("Why you recommend it")
 
 
+def test_plan_decision_options_publish_name_by_label():
+    from tools.plans import PlanDecisionTool
+
+    options = PlanDecisionTool().parameters["properties"]["params"]["properties"]["options"]
+    assert "name an option by its label" in options["description"]
+
+
 @pytest.mark.parametrize("operation", sorted(_MUTATION_REQUIRED))
 def test_plan_update_schema_accepts_operation_shape_and_rejects_cross_fields(operation):
     from tools.plans import PlanUpdateTool
@@ -219,7 +230,10 @@ def test_plan_update_schema_accepts_operation_shape_and_rejects_cross_fields(ope
     }
 
     assert PlanUpdateTool().validate_params(request) == []
-    cross_field = "expected_revision" if operation in {"add", "insert"} else "parent_id"
+    cross_field = next(
+        field for field in ("expected_revision", "parent_id", "kind", "title", "reason")
+        if field not in allowed
+    )
     request["params"][cross_field] = 0 if cross_field == "expected_revision" else "parent"
     assert any(
         f"unexpected params.{cross_field}" in error
@@ -231,7 +245,9 @@ def test_plan_update_schema_accepts_operation_shape_and_rejects_cross_fields(ope
 #: with the whole parameter vocabulary each accepts. The named next task carries
 #: no revision evidence of its own, so `next_node_id` is the one addition.
 _CLOSING_FIELDS = {
-    "request_review": {"node_id", "evidence", "artifact_ids", "expected_revision", "next_node_id"},
+    "request_review": {
+        "node_id", "evidence", "artifact_ids", "verdict", "expected_revision", "next_node_id",
+    },
     "mark_done": {
         "node_id", "evidence", "verification_result", "expected_revision", "next_node_id",
     },
@@ -241,7 +257,7 @@ _CLOSING_FIELDS = {
         "next_node_id",
     },
     "accept_with_follow_up": {
-        "node_id", "title", "acceptance_criteria", "size", "intent", "intent_words",
+        "node_id", "title", "acceptance_criteria", "size", "intent",
         "verification_result", "evidence", "expected_revision", "next_node_id",
     },
     # Bulk archive is the one closing body with no single node to describe, so
@@ -250,7 +266,7 @@ _CLOSING_FIELDS = {
         "node_id", "node_ids", "expected_revision", "next_node_id",
     },
     "close_node": {
-        "node_id", "reason", "expected_revision", "next_node_id",
+        "node_id", "node_ids", "reason", "expected_revision", "next_node_id",
     },
     "pause_node": {"node_id", "reason", "expected_revision", "next_node_id"},
     "block_node": {
@@ -351,17 +367,6 @@ def test_add_defaults_kind_and_activate_advertises_its_requirement():
     )
 
 
-def test_intent_words_publish_the_minimal_authority_quote_shape():
-    from tools.plans import PlanUpdateTool
-
-    words = PlanUpdateTool().parameters["properties"]["params"]["properties"]["intent_words"]
-
-    assert words["items"]["required"] == ["quote"]
-    assert words["items"]["properties"]["quote"] == {"type": "string"}
-    assert words["items"]["properties"]["author"]["enum"] == ["person", "agent"]
-    assert words["items"]["properties"]["role"]["enum"] == ["origin", "bears_on", "authority"]
-
-
 #: Published definition bytes (#1939). At bd4c5d3c the two tools measured
 #: 18,569 bytes together, half of it conditional rules no model was shown. Raise
 #: a budget only with the reason in the same change. plan_update 8,100 -> 8,300
@@ -389,7 +394,30 @@ def test_intent_words_publish_the_minimal_authority_quote_shape():
 # fields and add/insert wording; bounds and item shape remain enforced server-side.
 # 9,152 -> 9,372 (+220, AL1 AX): publish the minimal quote item shape and add/insert
 # wording so an agent can supply a prior person's authority without a blind retry.
-_PUBLISHED_BYTES = {"plan_update": 9_481, "plan_decision": 3_100}
+# plan_update 9,372 -> 9,487 (+115, Later S1): `later` publishes at the field for add, insert,
+# edit, arm_watch and block_node, and `reason` names where it becomes required and what to
+# write there; an agent never told of the cut cannot park work, so the words are the feature.
+# plan_update 9,487 -> 9,620 (+133): a conductor or the CORSIA agent pauses and resumes another
+# agent's plan, which needs the two operations listed and expected_revision to name the plan
+# revision for them; the pause-is-the-user's sentence they replace is gone. Later S2 publishes
+# two more bulk bodies inside that budget: the rule is trim, never raise, so `edit` and
+# `close_node` bought their shape lines by putting every bulk verb in one "one: …; many: …"
+# idiom, and by shortening the nested `affected_nodes` revision note to its own words.
+# plan_update 9,620 -> 9,680 (+60): `request_review` takes a reviewer's `verdict`, which
+# settles a review step. The field is a bare enum: only a reviewer handed a review step
+# uses it, so its instruction rides in that reviewer's hand-over brief, not in every turn.
+# plan_decision 3,100 -> 3,200: `options` says to name an option by its label in context, tradeoff
+# and rationale, because the person's screen shows labels only and agents wrote "A ... B ...".
+# plan_decision 3,200 -> 3,650 (measured 3,627): the description says when a choice is not a
+# card (background the options depend on, or a layout to see); in an old-vs-new test on a small
+# local model, the old text sent both kinds of choice as cards and the new text sent them as
+# briefs. It also corrects "the parent tier reviews before raise", which was wrong for an agent
+# with no parent: that agent calls parent_review itself.
+# plan_update 9,680 -> 10,160 (schema 9,650 -> 10,156 bytes, measured Dec 6): add and insert
+# publish `no_workflow_reason` (its approved text, word for word) and a short `deliverable`, because a task of an hour or
+# more (or sized unknown) outside a run is refused without them (`tools.add_needs_workflow`); an
+# agent told of them up front answers in the first call instead of paying a refused one.
+_PUBLISHED_BYTES = {"plan_update": 10_160, "plan_decision": 3_650}
 
 
 def test_the_operation_text_names_each_neighboring_settlement_choice():

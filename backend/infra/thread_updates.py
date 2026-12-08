@@ -24,12 +24,13 @@ while the dot is the mark a row shows, never under a Failed or owed word.
 from __future__ import annotations
 
 import logging
-import re
 import sqlite3
 from typing import Literal, get_args
 
 from infra import presence
-from infra.thread_update_asks import ask_sql, asks_user_sql
+from infra.chat_comment_answers import VISIBLE_CONTENT, VISIBLE_CONTENT_JOIN, chat_not_drawn_sql
+from infra.thread_update_asks import ask_sql, asks_user_joined_sql, asks_user_sql
+from infra.thread_update_summary import _summary
 from infra.presence_time import iso, parse, seen_boundary
 from infra.person_step_state import person_step_state
 from infra.visit_divider import divider_from_row
@@ -49,6 +50,18 @@ PAGE_LIMIT = 100
 CHANGED_EVENT = "thread_updates_changed"
 
 _COLUMNS = "id,thread_id,kind,source_kind,source_id,node_id,title,after_seq,created_at"
+
+
+# Which update a thread's sidebar preview shows: the newest one that is not a person's step. The aggregate and
+# the stamped-step fallback both build their SQL from these, so the rule has one definition. The key sorts as
+# ``created_at DESC, id DESC``; the fallback orders by those two columns so the thread index serves it.
+def _previewable(alias: str = "") -> str:
+    return f"{alias}kind != 'person_step'"
+
+
+def _newest_key(alias: str = "") -> str:
+    return f"{alias}created_at || '/' || printf('%019d', {alias}id)"
+
 
 def canonical_time(value: str) -> str:
     """One ordering shape for every source: naive UTC with microseconds."""
@@ -115,14 +128,16 @@ def record_plan_update(
 
     The caller decides qualification (owner, top-level or user-assigned node,
     outcome, block suppression) and calls this inside the plan mutation's
-    transaction. The node's current title is snapshotted here; a missing node
+    transaction. The node's current reader title (``plans.public.reader_titles``:
+    a workflow step names its run) is snapshotted here; a missing node
     or blank title raises rather than committing an unreadable card, and so
     does any kind that is not a card outcome (``hold_cleared``, a reply).
     """
     if kind not in PLAN_UPDATE_KINDS:
         raise ValueError(f"{kind!r} is not a plan update outcome")
-    row = db.execute("SELECT title FROM plan_nodes WHERE id=?", (node_id,)).fetchone()
-    title = str(row[0]).strip() if row is not None and row[0] is not None else ""
+    from plans.public import reader_titles  # lazy: plans imports infra
+
+    title = str(reader_titles(db, [node_id]).get(node_id) or "").strip()
     if not title:
         raise ValueError(f"plan node {node_id!r} has no readable title to snapshot")
     return _record(
@@ -147,69 +162,6 @@ def _public(row: sqlite3.Row | tuple) -> dict:
     }
 
 
-_INLINE_MARKDOWN = (
-    re.compile(r"!?\[([^\]]+)\]\([^)]+\)"),
-    re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"),
-    re.compile(r"__(?=\S)(.+?)(?<=\S)__"),
-    re.compile(r"~~(?=\S)(.+?)(?<=\S)~~"),
-    re.compile(r"(?<!\*)\*(?=\S)(.+?)(?<=\S)\*(?!\*)"),
-    re.compile(r"(?<![\w_])_(?=\S)(.+?)(?<=\S)_(?![\w_])"),
-    re.compile(r"`(?=\S)(.+?)(?<=\S)`"),
-)
-
-
-def _strip_inline_markdown(line: str) -> str:
-    """Remove bounded inline Markdown while preserving ordinary punctuation."""
-    previous = None
-    while line != previous:
-        previous = line
-        for pattern in _INLINE_MARKDOWN:
-            line = pattern.sub(r"\1", line)
-    return line
-
-
-def _first_readable_line(content: object) -> str | None:
-    """The first non-code line of a marked message, without common Markdown chrome."""
-    if not isinstance(content, str):
-        return None
-    in_fence = False
-    for raw_line in content.splitlines():
-        line = raw_line.strip()
-        if line.startswith(("```", "~~~")):
-            in_fence = not in_fence
-            continue
-        if in_fence or not line:
-            continue
-        line = re.sub(r"^(?:(?:#{1,6}|[-+*]|\d+[.)])\s+|>\s*)+", "", line)
-        line = re.sub(r"^\[[ xX]\]\s+", "", line)
-        line = _strip_inline_markdown(line).strip()
-        if line:
-            return line
-    return None
-
-
-
-def _summary(update: dict, message_content: object) -> str | None:
-    """A stored event's sidebar preview; lifecycle text comes only from its snapshot."""
-    if update["kind"] == "marked":
-        return _first_readable_line(message_content)
-    title = update["title"]
-    if not title:
-        return None
-    labels = {
-        "done": "Completed",
-        "done_follow_up": "Completed",
-        "closed": "Closed",
-        "failed": "Failed",
-        "blocked": "Blocked",
-    }
-    label = labels.get(update["kind"])
-    if label is None:
-        return None
-    suffix = " · Follow-up added" if update["kind"] == "done_follow_up" else ""
-    return f"{label}: {title}{suffix}"
-
-
 def latest_by_thread_with_attention(
     db: sqlite3.Connection, thread_ids: list[str],
 ) -> tuple[dict[str, dict], dict[str, dict]]:
@@ -223,8 +175,8 @@ def latest_by_thread_with_attention(
         raise ValueError(f"read at most {THREAD_LIMIT} threads at once; {len(ids)} were named")
     if not ids:
         return {}, {}
-    newest = "created_at || '/' || printf('%019d', id)"
-    row_key = "u.created_at || '/' || printf('%019d', u.id)"
+    newest = _newest_key()
+    row_key = _newest_key("u.")
     columns = ",".join(f"u.{column}" for column in _COLUMNS.split(","))
     rows = db.execute(
         f"""WITH selected AS (
@@ -234,33 +186,64 @@ def latest_by_thread_with_attention(
                                  AND (kind != 'failed' OR {asks_user_sql()})
                                 THEN {newest} END) AS attention_key
                   FROM thread_updates INDEXED BY idx_thread_updates_thread_time
-                 WHERE thread_id IN ({','.join('?' * len(ids))}) AND kind != 'person_step'
+                 WHERE thread_id IN ({','.join('?' * len(ids))}) AND {_previewable()}
                  GROUP BY thread_id
             )
-            SELECT {columns}, messages.content AS message_content,
+            SELECT {columns}, {VISIBLE_CONTENT} AS message_content,
                    selected.display_key, selected.attention_key,
-                   {row_key} AS row_key
+                   {row_key} AS row_key, {chat_not_drawn_sql('m.metadata')} AS not_drawn
               FROM selected
               CROSS JOIN thread_updates u INDEXED BY idx_thread_updates_thread_time
                 ON u.thread_id=selected.thread_id
                 AND ({row_key}=selected.display_key OR {row_key}=selected.attention_key)
-              LEFT JOIN messages ON messages.id=u.source_id AND u.source_kind='message'""",
+              LEFT JOIN messages m ON m.id=u.source_id AND u.source_kind='message'
+              {VISIBLE_CONTENT_JOIN}""",
         ids,
     ).fetchall()
     display: dict[str, dict] = {}
     attention: dict[str, dict] = {}
+    stamped: list[str] = []  # threads whose newest update is a step stamped `chat_drawn: false`
     width = len(_COLUMNS.split(","))
     for row in rows:
         update = _public(tuple(row)[:width])
         update["summary"] = _summary(update, row["message_content"])
-        if row["row_key"] == row["display_key"]:
+        if row["row_key"] == row["display_key"] and not row["not_drawn"]:
             display[update["thread_id"]] = update
+        elif row["row_key"] == row["display_key"]:
+            stamped.append(update["thread_id"])
         if row["row_key"] == row["attention_key"]:
             attention[update["thread_id"]] = update
+    for thread_id in stamped:
+        fallback = _latest_drawn(db, thread_id)
+        if fallback is not None:
+            display[thread_id] = fallback
     return (
         {thread_id: display[thread_id] for thread_id in ids if thread_id in display},
         {thread_id: attention[thread_id] for thread_id in ids if thread_id in attention},
     )
+
+
+def _latest_drawn(db: sqlite3.Connection, thread_id: str) -> dict | None:
+    """The newest update whose step chat draws: a step stamped `chat_drawn: false` shows no sidebar preview.
+
+    Read only for a thread whose newest update is such a step, and it stops at the first drawn row. The
+    update dot never reads this: attention keeps counting the stamped step.
+    """
+    columns = ",".join(f"u.{column}" for column in _COLUMNS.split(","))
+    row = db.execute(
+        f"""SELECT {columns}, {VISIBLE_CONTENT} AS message_content
+              FROM thread_updates u INDEXED BY idx_thread_updates_thread_time
+              LEFT JOIN messages m ON m.id=u.source_id AND u.source_kind='message'
+              {VISIBLE_CONTENT_JOIN}
+             WHERE u.thread_id=? AND {_previewable('u.')} AND NOT {chat_not_drawn_sql('m.metadata')}
+             ORDER BY u.created_at DESC, u.id DESC LIMIT 1""",
+        (thread_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    update = _public(tuple(row)[:len(_COLUMNS.split(","))])
+    update["summary"] = _summary(update, row["message_content"])
+    return update
 
 
 def latest_by_thread(db: sqlite3.Connection, thread_ids: list[str]) -> dict[str, dict]:
@@ -314,8 +297,6 @@ def seen_by_thread(
     return seen
 
 
-
-
 def read_newest_cards(
     db: sqlite3.Connection, thread_id: str, *, min_seq: int,
 ) -> tuple[list[dict], bool]:
@@ -325,21 +306,25 @@ def read_newest_cards(
     the extra row proves that an older card was omitted, while the retained
     cards return in normal ``(after_seq, id)`` order for transcript merging.
     """
+    # The update's node is joined once; every node-derived column reads that row.
+    # Only a person step whose node is gone needs its saved outcome.
+    columns = ",".join(f"thread_updates.{column}" for column in _COLUMNS.split(","))
     rows = db.execute(
-        f"""SELECT {_COLUMNS}, EXISTS (
-                SELECT 1 FROM plan_nodes n
-                 WHERE n.id = thread_updates.node_id AND n.archived_at IS NULL
-             ) AS node_exists, {asks_user_sql()} AS asks_user,
-             {asks_user_sql(blocked=True)} AS blocked_asks_user,
+        f"""SELECT {columns}, (n.id IS NOT NULL AND n.archived_at IS NULL) AS node_exists,
+             {asks_user_joined_sql()} AS asks_user,
+             {asks_user_joined_sql(blocked=True)} AS blocked_asks_user,
              {ask_sql('id')} AS ask_hold_id, {ask_sql('owner_id')} AS ask_artifact_id,
-             (SELECT n.state FROM plan_nodes n WHERE n.id=thread_updates.node_id) AS step_node_state,
-             (SELECT n.archived_at FROM plan_nodes n WHERE n.id=thread_updates.node_id) AS step_archived_at,
-             (SELECT u.kind FROM thread_updates u WHERE u.node_id=thread_updates.node_id
+             n.state AS step_node_state,
+             n.archived_at AS step_archived_at,
+             CASE WHEN thread_updates.kind='person_step' AND n.id IS NULL THEN
+               (SELECT u.kind FROM thread_updates u WHERE u.node_id=thread_updates.node_id
                 AND u.kind IN ('done', 'done_follow_up', 'closed', 'failed')
-                ORDER BY u.id DESC LIMIT 1) AS step_outcome
+                ORDER BY u.id DESC LIMIT 1) END AS step_outcome
              FROM thread_updates
-             WHERE thread_id=? AND after_seq >= ? AND kind != 'marked'
-             ORDER BY after_seq DESC, id DESC LIMIT ?""",
+             LEFT JOIN plan_nodes n ON n.id = thread_updates.node_id
+             WHERE thread_updates.thread_id=? AND thread_updates.after_seq >= ?
+               AND thread_updates.kind != 'marked'
+             ORDER BY thread_updates.after_seq DESC, thread_updates.id DESC LIMIT ?""",
         (thread_id, min_seq, CARD_WINDOW_LIMIT + 1),
     ).fetchall()
     has_more = len(rows) > CARD_WINDOW_LIMIT
@@ -382,6 +367,9 @@ def delete_thread_updates(db: sqlite3.Connection, thread_id: str) -> None:
     SQLite foreign keys are off at runtime, so thread deletion calls this
     explicitly, inside its transaction, before the thread row goes.
     """
+    from infra.message_update_state import delete_thread
+
+    delete_thread(db, thread_id)
     db.execute("DELETE FROM thread_updates WHERE thread_id=?", (thread_id,))
 
 

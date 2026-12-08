@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 from infra.default_port import DEFAULT_BACKEND_PORT
+from tests.install_script_fixtures import PYTHON_311_PROBE
 from tools.managed_runtime import RUNTIME_PINS
 
 REPO = Path(__file__).resolve().parents[2]
@@ -37,6 +38,9 @@ def test_installer_probe_uses_renderer_namespace_flags():
 
 NODE_VERSION = RUNTIME_PINS["node"]["arm64"].version
 UV_VERSION = RUNTIME_PINS["uv"]["arm64"].version
+GWS_URL = {
+    arch: RUNTIME_PINS["gws"]["linux-" + ("arm64" if arch == "aarch64" else "x86_64")].url for arch in ("aarch64", "x86_64")
+}
 NODE_URL = {
     "aarch64": f"https://nodejs.org/dist/v{NODE_VERSION}/node-v{NODE_VERSION}-linux-arm64.tar.xz",
     "x86_64": f"https://nodejs.org/dist/v{NODE_VERSION}/node-v{NODE_VERSION}-linux-x64.tar.xz",
@@ -49,7 +53,7 @@ UV_URL = {
 # The real commands the script and its fixtures need; nothing else leaks in.
 REAL_TOOLS = (
     "bash sh env mkdir rm ln cp mv cat tar xz gzip install mktemp dirname basename readlink "
-    "grep head tail sed awk tr sort chmod touch ls cut sha256sum"
+    "grep head tail sed awk tr sort chmod touch ls cut sha256sum lockf flock"
 ).split()
 
 APT_BASE = "build-essential curl ca-certificates xz-utils unzip jq sqlite3 python3 lsof"
@@ -57,13 +61,13 @@ APT_ENV = "env DEBIAN_FRONTEND=noninteractive apt-get"
 
 GIT = (
     'case "$*" in *--version*) echo "git version ${STUB_GIT_VERSION:-2.43.0}" ;; '
+    '*--absolute-git-dir*) echo "$HOME/.corsia/.git" ;; '
     '*describe*) echo test-version ;; *rev-parse*) echo test-sha ;; esac'
 )
 GH = 'echo gh version 2.45.0'
 PYTHON = (
-    'if [ "$1" = -c ]; then exec "$STUB_PYTHON" -c "import sqlite3\n'
-    'sqlite3.sqlite_version_info = ${STUB_SQLITE_INFO:-(3, 50, 4)}\n$2"; fi; '
-    'if [ "$1" = -m ] && [ "$2" = venv ]; then mkdir -p "$3/bin"; '
+    PYTHON_311_PROBE
+    + 'if [ "$1" = -m ] && [ "$2" = venv ]; then mkdir -p "$3/bin"; '
     "printf '#!/bin/bash\\nexit 0\\n' > \"$3/bin/python\"; chmod +x \"$3/bin/python\"; fi"
 )
 NODE = 'echo v${STUB_NODE_VERSION:-26.12.0}'
@@ -73,6 +77,7 @@ UV = (
 )
 
 STUBS = {
+    "ps": '[ "${STUB_PS_FAIL:-0}" = 0 ] || exit 1; printf "/usr/bin/ps\\n%s\\n" "${STUB_PROCESS_COMMAND:-}"',
     "agent-browser": 'echo "agent-browser 0.31.2"',
     "bwrap": 'if [ "$1" = --version ]; then echo "bubblewrap 0.9.0"; fi',
     "uname": 'case "$1" in -s) echo "${STUB_OS:-Linux}" ;; -m) echo "${STUB_ARCH:-aarch64}" ;; esac',
@@ -160,18 +165,25 @@ def env(tmp_path: Path) -> dict[str, str]:
             {f"uv-{arch}-unknown-linux-gnu/uv": UV, f"uv-{arch}-unknown-linux-gnu/uvx": "exit 0"},
         )
 
+    for arch, url in GWS_URL.items():
+        shas[("gws", arch)] = _tarball(downloads / url.rsplit("/", 1)[1], "w:gz", {"gws": "echo gws 0.22.5"})
+
     home = tmp_path / "home"
     checkout = home / ".corsia"
-    (checkout / "scripts").mkdir(parents=True)
+    (checkout / "scripts" / "corsia.d").mkdir(parents=True)
+    (checkout / ".git").mkdir()
+    shutil.copy2(REPO / "scripts" / "corsia.d" / "git_lock_recovery.sh", checkout / "scripts" / "corsia.d")
     (checkout / "backend").mkdir()
     shutil.copytree(REPO / "backend" / "infra", checkout / "backend" / "infra")
     (checkout / "backend" / "tools").mkdir()
+    for module in ("gws_release.py", "runtime_download.py"):
+        shutil.copy2(REPO / "backend" / "tools" / module, checkout / "backend" / "tools" / module)
     runtime = checkout / "backend" / "tools" / "managed_runtime.py"
     shutil.copy2(REPO / "backend" / "tools" / "managed_runtime.py", runtime)
     with runtime.open("a") as file:
         file.write('''\n# Test-only local archive transport; the real verifier and extractor remain in use.
 from dataclasses import replace
-for _kind in ("node", "uv"):
+for _kind in ("node", "uv", "gws"):
     for _arch in ("arm64", "x86_64"):
         _key = "linux-" + _arch
         _pin_value = RUNTIME_PINS[_kind][_key]
@@ -179,7 +191,7 @@ for _kind in ("node", "uv"):
         if os.environ.get("STUB_BAD_CHECKSUM") == _kind:
             _digest = "0" * 64
         RUNTIME_PINS[_kind][_key] = replace(_pin_value, sha256=_digest)
-def _download(url, destination):
+def _download(url, destination, should_stop=None):
     with open(os.environ["STUB_LOG"], "a") as log:
         log.write("curl " + url + "\\n")
     source = Path(os.environ["STUB_DOWNLOADS"]) / url.rsplit("/", 1)[-1]
@@ -227,6 +239,8 @@ def _download(url, destination):
         "STUB_SHA_NODE_X86_64": shas[("node", "x86_64")],
         "STUB_SHA_UV_ARM64": shas[("uv", "aarch64")],
         "STUB_SHA_UV_X86_64": shas[("uv", "x86_64")],
+        "STUB_SHA_GWS_ARM64": shas[("gws", "aarch64")],
+        "STUB_SHA_GWS_X86_64": shas[("gws", "x86_64")],
     }
 
 
@@ -271,6 +285,7 @@ FRESH_CALLS = [
     "uv python install 3.11",
     "uv python find 3.11",
     f"curl {NODE_URL['aarch64']}",
+    f"curl {GWS_URL['aarch64']}",
     "corsia start stdin=terminal-answer",
     "corsia sources --install-summary stdin=none",
 ]
@@ -345,7 +360,15 @@ def test_x86_64_downloads_the_x86_64_builds(env):
 
     assert result.returncode == 0, result.stderr
     curls = [call for call in _calls(env) if call.startswith("curl ")]
-    assert curls == [f"curl {UV_URL['x86_64']}", f"curl {NODE_URL['x86_64']}"]
+    assert curls == [f"curl {UV_URL['x86_64']}", f"curl {NODE_URL['x86_64']}", f"curl {GWS_URL['x86_64']}"]
+
+
+def test_a_failed_gws_download_warns_and_the_install_finishes(env):
+    result = _run(env, STUB_BAD_CHECKSUM="gws")
+
+    assert result.returncode == 0, result.stderr
+    assert "Couldn’t install Google Workspace support. Run this again." in result.stdout
+    assert _calls(env)[-2:] == ["corsia start stdin=terminal-answer", "corsia sources --install-summary stdin=none"]
 
 
 def test_a_second_run_changes_nothing_and_never_asks_for_sudo(env):
@@ -367,8 +390,10 @@ def test_supported_tools_already_present_are_left_alone(env):
     result = _run(_everything_installed(env))
 
     assert result.returncode == 0, result.stderr
-    assert not any(call.startswith(("curl", "uv", "sudo", "apt-get")) for call in _calls(env))
-    assert not (_local_bin(env) / "uv").exists()
+    assert not any(call.startswith(("uv", "sudo", "apt-get")) for call in _calls(env))
+    # Only gws is fetched: it is never a person's own install.
+    assert [call for call in _calls(env) if call.startswith("curl")] == [f"curl {GWS_URL['aarch64']}"]
+    assert not (_local_bin(env) / "uv").exists() and not (_local_bin(env) / "gws").exists()
 
 
 def test_a_python_with_an_old_sqlite_is_replaced_by_the_managed_one(env):
@@ -469,7 +494,35 @@ def test_the_local_model_flag_is_refused_on_linux(env):
     assert _calls(env) == []
 
 
+def test_running_service_prevents_rebuilding_python(env):
+    python = Path(env["HOME"]) / ".corsia" / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/bash\nexit 1\n")
+    python.chmod(0o755)
+    result = _run(_everything_installed(env), STUB_RUNNING="1")
+    assert result.returncode == 1
+    assert "Stop CORSIA" in result.stderr
+    assert python.read_text() == "#!/bin/bash\nexit 1\n"
+    assert not python.parents[1].with_name(".venv.prev").exists()
+
+
+def test_unhealthy_venv_process_prevents_rebuilding_python(env):
+    python = Path(env["HOME"]) / ".corsia" / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/bash\nexit 1\n")
+    python.chmod(0o755)
+    result = _run(_everything_installed(env), STUB_PROCESS_COMMAND=f"{python} -m uvicorn main:app")
+    assert result.returncode == 1
+    assert "stop" in result.stderr.lower()
+    assert python.read_text() == "#!/bin/bash\nexit 1\n"
+    assert not python.parents[1].with_name(".venv.prev").exists()
+
+
 def test_a_running_install_shows_the_update_hint_without_restarting(env):
+    python = Path(env["HOME"]) / ".corsia" / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/bash\nexit 0\n")
+    python.chmod(0o755)
     result = _run(_everything_installed(env), STUB_RUNNING="1")
 
     assert result.returncode == 0, result.stderr

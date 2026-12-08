@@ -36,6 +36,20 @@ afterEach(() => {
 
 const TABLE = ['| Feature | Status |', '|---------|--------|', '| Login   | Done   |'].join('\n');
 
+describe('markdown live preview — escapes', () => {
+	it('shows an escaped character without its backslash', () => {
+		const view = mount('Progress \\| status \\*kept\\*\n');
+		expect(view.dom.textContent, 'the characters stay, the backslashes are syntax').toContain('Progress | status *kept*');
+		expect(view.dom.textContent).not.toContain('\\');
+	});
+
+	it('renders a pipe escaped inside a table cell as a pipe', () => {
+		const source = ['| Feature | Status |', '| --- | --- |', '| a \\| b | Done |'].join('\n');
+		const view = mount(`${source}\n`);
+		expect(view.dom.querySelector('table')!.textContent).toContain('a | b');
+	});
+});
+
 describe('markdown live preview — table rendering', () => {
 	it('renders a GFM table as an HTML table (not raw pipe source)', () => {
 		const view = mount(`# Doc\n\n${TABLE}\n`);
@@ -107,5 +121,33 @@ describe('markdown live preview — marks never reveal raw source on focus', () 
 		const text = view.contentDOM.textContent ?? '';
 		expect(text).toContain('bold');
 		expect(text).not.toContain('**bold**');
+	});
+
+	it('hides a code fence and its language name, even with the cursor on the fence line', () => {
+		const doc = '# Doc\n\n```ts\nconst a = 1;\n```\n';
+		const view = mount(doc, doc.indexOf('ts') + 1); // cursor inside "ts"
+		const lines = [...view.contentDOM.querySelectorAll('.cm-md-code')].map((line) => line.textContent);
+		expect(lines).toEqual(['', 'const a = 1;', '']);
+		expect(view.state.doc.toString()).toBe(doc);
+	});
+});
+
+describe('markdown live preview — addresses written in the text', () => {
+	it('shows a bare email address and a bare web address', () => {
+		const view = mount('From: pat.lee@example.com\n\nThe reply will go to pat.lee@example.com, see https://example.org/help.\n');
+		const text = view.contentDOM.textContent ?? '';
+		expect(text).toContain('From: pat.lee@example.com');
+		expect(text).toContain('The reply will go to pat.lee@example.com, see https://example.org/help.');
+	});
+
+	it('shows an autolink address without its angle brackets', () => {
+		const text = mount('Write to <pat.lee@example.com> or <https://example.org>.\n').contentDOM.textContent ?? '';
+		expect(text).toContain('Write to pat.lee@example.com or https://example.org.');
+	});
+
+	it('still hides the target of a link and of an image', () => {
+		const text = mount('Read [the guide](https://example.org/guide) and ![chart](https://example.org/c.png).\n').contentDOM.textContent ?? '';
+		expect(text).toContain('Read the guide and chart.');
+		expect(text).not.toContain('example.org');
 	});
 });

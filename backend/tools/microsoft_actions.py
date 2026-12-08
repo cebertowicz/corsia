@@ -11,7 +11,9 @@ from connections.microsoft.mail import thread_key
 from connections.microsoft.provider import MICROSOFT
 from connections.microsoft.errors import MicrosoftError
 from connections.mail import email_screen
-from connections.mail.email_document import DraftRefused, addresses, compose_document, parse_document, text_arg
+from connections.mail.email_document import (
+    EMAIL_DRAFT_FOLDER, DraftRefused, addresses, compose_document, parse_document, text_arg,
+)
 from infra.db_async import run_in_db
 from tools.action_delivery import deliver_claimed
 from tools.action_drafts import DraftError
@@ -188,13 +190,13 @@ class MicrosoftMailDraftTool(Tool):
             address = str((await run_in_db(_visible_account, account, thread_id))["address"])
             text = compose_document(address, to, cc, subject, body, "")
             saved = await save_draft(
-                thread_id=thread_id, kind="email", extension=".md", prefix="email-drafts",
+                thread_id=thread_id, kind="email", extension=".md", prefix=EMAIL_DRAFT_FOLDER,
                 account_id=account, target={"account_id": account, "account": address}, text=text,
                 draft_id=kwargs.get("draft_id"), context=kwargs,
                 description="Microsoft email draft; the person reviews it before anything is sent.",
             )
             row = await run_in_db(open_draft, thread_id, saved["draft_id"], "email")
-            return json.dumps({"draft_id": saved["draft_id"], "revision": saved["revision"], "path": row["path"], "account_id": account, "next": "Show the person this draft and wait for their reply before calling microsoft_mail_send."})
+            return json.dumps({"draft_id": saved["draft_id"], "revision": saved["revision"], "path": row["path"], "account_id": account, "next": "Show the person this draft and call microsoft_mail_send when they want it sent."})
         except (MicrosoftError, ConnectedAccountError, DraftRefused, DraftStorageRefused, DraftError) as exc:
             return _error(exc)
 
@@ -207,14 +209,14 @@ class MicrosoftMailSendTool(Tool):
     """Send only the person-reviewed draft revision that action_gate approves."""
     self_describing_errors = True
     name = "microsoft_mail_send"
-    description = "Send a reviewed Microsoft mail draft only after the person's later reply."
+    description = "Send a reviewed Microsoft mail draft, when the person wants it sent."
     parameters = {"type": "object", "additionalProperties": False, "required": ["account_id", "draft_id", "revision"], "properties": {"account_id": ACCOUNT_PARAM, "draft_id": {"type": "string"}, "revision": {"type": "string"}}}
 
     async def execute(self, **kwargs: Any) -> str:
         draft_id, revision = kwargs.get("draft_id"), kwargs.get("revision")
         if not isinstance(draft_id, str) or not isinstance(revision, str):
             return "Error: Pass the draft_id and revision microsoft_mail_draft returned."
-        verdict = await check_action("email", draft_id, revision)
+        verdict = await check_action("email", draft_id, revision, draft_tool="microsoft_mail_draft")
         if not isinstance(verdict, Approved):
             return f"Error: {verdict.text}"
         try:

@@ -13,8 +13,10 @@ import fcntl
 import json
 import os
 import shutil
+import signal
 import subprocess
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -22,6 +24,7 @@ import pytest
 
 from infra.platform_paths import WorkspaceSelection
 from tests.registry_helpers import make_session
+from tests.test_project_repo_lock_recovery import _lock as _index_lock, _set_lsof as _fake_lsof
 
 SKILL_BODY = """---
 name: demo-skill
@@ -110,12 +113,12 @@ def _enable_history_context() -> None:
 
 
 def _save(workspace: Path, path: Path, text: str, **kwargs):
-    from infra.guidance_git import save_guidance
+    from infra.guidance_git import save_with_history
     from infra.guidance_targets import guidance_target
 
     target = guidance_target(path, workspace)
     assert target is not None
-    return save_guidance(
+    return save_with_history(
         {path: text.encode()}, workspace=workspace, target=target,
         author="Tester <t@agents.corsia.local>", **kwargs,
     )
@@ -201,6 +204,24 @@ def test_a_symlink_to_a_file_outside_the_workspace_is_never_guidance_or_committe
     assert "PRIVATE KEY BYTES" not in _git(["log", "--all", "-p"], cwd=workspace)
 
 
+def test_the_sweep_never_records_a_credential_shaped_file_in_a_skills_evals(history_scope):
+    from infra.guidance_git import startup_sweep
+
+    workspace, _ = history_scope
+    evals = workspace / "skills" / "demo" / "evals"
+    (evals / "fixtures").mkdir(parents=True)
+    # A workspace made before the scaffold carried credential lines has no ignore rule for these.
+    (evals / ".env").write_text("API_TOKEN=PRIVATE-ENV-BYTES\n")
+    (evals / "fixtures" / "server.key").write_text("PRIVATE KEY BYTES\n")
+    (evals / "cases.md").write_text("# cases\n")
+    startup_sweep(workspace)
+    recorded = _git(["ls-files", "skills"], cwd=workspace).split()
+    assert "skills/demo/evals/cases.md" in recorded
+    assert not any(path.endswith((".env", ".key")) for path in recorded)
+    log = _git(["log", "--all", "-p"], cwd=workspace)
+    assert "PRIVATE-ENV-BYTES" not in log and "PRIVATE KEY BYTES" not in log
+
+
 # --- Commit message -------------------------------------------------------
 
 
@@ -250,15 +271,15 @@ async def test_write_file_commits_the_saved_bytes_as_the_saver(history_scope):
 
 
 def test_save_guidance_delete_requires_the_expected_prior_hash(history_scope):
-    from infra.guidance_git import digest, save_guidance
-    from infra.guidance_targets import GuidanceTarget
+    from infra.guidance_git import digest, save_with_history
+    from infra.guidance_targets import HistoryTarget
 
     workspace, _thread_id = history_scope
     path = workspace / "context" / "demo.md"
     path.parent.mkdir()
     path.write_text("before\n")
-    result = save_guidance(
-        {}, workspace=workspace, target=GuidanceTarget("context, workspace scope"),
+    result = save_with_history(
+        {}, workspace=workspace, target=HistoryTarget("context, workspace scope"),
         author="Tester <t@agents.corsia.local>", reason="Remove obsolete guidance",
         deletes={path: digest("before\n")}, atomic=True,
     )
@@ -269,15 +290,15 @@ def test_save_guidance_delete_requires_the_expected_prior_hash(history_scope):
 
 
 def test_save_guidance_delete_refuses_a_changed_destination(history_scope):
-    from infra.guidance_git import digest, save_guidance
-    from infra.guidance_targets import GuidanceTarget
+    from infra.guidance_git import digest, save_with_history
+    from infra.guidance_targets import HistoryTarget
 
     workspace, _thread_id = history_scope
     path = workspace / "context" / "demo.md"
     path.parent.mkdir()
     path.write_text("newer\n")
-    result = save_guidance(
-        {}, workspace=workspace, target=GuidanceTarget("context, workspace scope"),
+    result = save_with_history(
+        {}, workspace=workspace, target=HistoryTarget("context, workspace scope"),
         author="Tester <t@agents.corsia.local>", reason="Remove obsolete guidance",
         deletes={path: digest("before\n")}, atomic=True,
     )
@@ -288,17 +309,17 @@ def test_save_guidance_delete_refuses_a_changed_destination(history_scope):
 
 def test_atomic_delete_without_history_writes_nothing(history_scope, monkeypatch):
     from infra import guidance_git
-    from infra.guidance_git import digest, save_guidance
-    from infra.guidance_targets import GuidanceTarget
+    from infra.guidance_git import digest, save_with_history
+    from infra.guidance_targets import HistoryTarget
 
     workspace, _thread_id = history_scope
     path = workspace / "context" / "demo.md"
     path.parent.mkdir()
     path.write_text("keep\n")
-    monkeypatch.setattr(guidance_git, "workspace_repository", lambda *_args, **_kwargs: (None, "off"))
+    monkeypatch.setattr(guidance_git, "workspace_repository", lambda *_args, **_kwargs: (None, guidance_git.HistoryOff("off")))
 
-    result = save_guidance(
-        {}, workspace=workspace, target=GuidanceTarget("context, workspace scope"),
+    result = save_with_history(
+        {}, workspace=workspace, target=HistoryTarget("context, workspace scope"),
         author="Tester <t@agents.corsia.local>", deletes={path: digest("keep\n")}, atomic=True,
     )
 
@@ -307,15 +328,15 @@ def test_atomic_delete_without_history_writes_nothing(history_scope, monkeypatch
 
 
 def test_atomic_delete_with_a_target_fault_says_nothing_changed(history_scope):
-    from infra.guidance_git import digest, save_guidance
-    from infra.guidance_targets import GuidanceTarget
+    from infra.guidance_git import digest, save_with_history
+    from infra.guidance_targets import HistoryTarget
 
     workspace, _thread_id = history_scope
     path = workspace / "context" / "demo.md"
     path.parent.mkdir()
     path.write_text("keep\n")
-    result = save_guidance(
-        {}, workspace=workspace, target=GuidanceTarget("unknown", "classifier fault"),
+    result = save_with_history(
+        {}, workspace=workspace, target=HistoryTarget("unknown", "classifier fault"),
         author="Tester <t@agents.corsia.local>", deletes={path: digest("keep\n")}, atomic=True,
     )
 
@@ -324,14 +345,14 @@ def test_atomic_delete_with_a_target_fault_says_nothing_changed(history_scope):
 
 
 def test_binary_safe_history_refuses_an_oversized_file_without_writing(history_scope):
-    from infra.guidance_git import save_guidance
-    from infra.guidance_targets import GuidanceTarget
+    from infra.guidance_git import save_with_history
+    from infra.guidance_targets import HistoryTarget
 
     workspace, _thread_id = history_scope
     path = workspace / "context" / "large.bin"
-    result = save_guidance(
+    result = save_with_history(
         {path: b"\0" * (1024 * 1024 + 1)}, workspace=workspace,
-        target=GuidanceTarget("context, workspace scope"), author="Tester <t@agents.corsia.local>",
+        target=HistoryTarget("context, workspace scope"), author="Tester <t@agents.corsia.local>",
         binary_safe_history=True,
     )
 
@@ -340,14 +361,14 @@ def test_binary_safe_history_refuses_an_oversized_file_without_writing(history_s
 
 
 def test_binary_safe_history_refuses_an_oversized_file_before_a_non_atomic_target_fault(history_scope):
-    from infra.guidance_git import save_guidance
-    from infra.guidance_targets import GuidanceTarget
+    from infra.guidance_git import save_with_history
+    from infra.guidance_targets import HistoryTarget
 
     workspace, _thread_id = history_scope
     path = workspace / "context" / "large.bin"
-    result = save_guidance(
+    result = save_with_history(
         {path: b"\0" * (1024 * 1024 + 1)}, workspace=workspace,
-        target=GuidanceTarget("unknown", "classifier fault"), author="Tester <t@agents.corsia.local>",
+        target=HistoryTarget("unknown", "classifier fault"), author="Tester <t@agents.corsia.local>",
         binary_safe_history=True,
     )
 
@@ -403,6 +424,49 @@ def test_stale_edit_writes_nothing_and_says_so(history_scope):
     assert skill.read_text() == "moved\n"
 
 
+def test_a_crlf_destination_matches_the_revision_its_reader_read(history_scope):
+    """Every expectation is the destination's own bytes, so a guidance file with CRLF endings saves the
+    way an LF one does and a change under the save is still the only thing refused."""
+    from infra.guidance_git import digest
+
+    workspace, _ = history_scope
+    guide = _history(workspace)
+    guide.parent.mkdir()
+    guide.write_bytes(b"one\r\ntwo\r\n")
+
+    result = _save(workspace, guide, "one\r\nthree\r\n", expected={guide: digest(b"one\r\ntwo\r\n")})
+
+    assert result.outcome == "written", result.line
+    assert guide.read_bytes() == b"one\r\nthree\r\n"
+
+    moved = _save(workspace, guide, "four\r\n", expected={guide: digest(b"one\r\ntwo\r\n")})
+
+    assert moved.outcome == "stale"
+    assert guide.read_bytes() == b"one\r\nthree\r\n"
+
+
+@pytest.mark.asyncio
+async def test_edit_and_multi_edit_still_match_a_file_with_crlf_endings(history_scope):
+    """The file tools match the text they have always matched and hand their save the bytes behind it."""
+    from tools.filesystem_edit import EditFileTool, MultiEditTool
+
+    workspace, thread_id = history_scope
+    skill = workspace / ".threads" / thread_id / "skills" / "demo" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(SKILL_BODY.replace("\n", "\r\n").encode())
+
+    edited = await EditFileTool(workspace=workspace).execute(
+        str(skill), "Body text.", "Body text, edited.", reason="Clarify", _thread_id=thread_id,
+    )
+    multi = await MultiEditTool(workspace=workspace).execute(
+        str(skill), [{"old_string": "edited.", "new_string": "edited twice."}], _thread_id=thread_id,
+    )
+
+    assert "Saved and committed" in edited, edited
+    assert "Saved and committed" in multi, multi
+    assert "Body text, edited twice." in skill.read_text()
+
+
 @pytest.mark.parametrize("fallback", ["busy-lock", "history-off", "classifier-fault"])
 def test_a_stale_edit_is_refused_on_every_fallback_path(history_scope, monkeypatch, fallback):
     from infra import guidance_git
@@ -416,7 +480,7 @@ def test_a_stale_edit_is_refused_on_every_fallback_path(history_scope, monkeypat
         monkeypatch.setattr(guidance_git, "_LOCK_WAIT_SECONDS", 0.05)
         fcntl.flock(holder, fcntl.LOCK_EX)
     elif fallback == "history-off":
-        monkeypatch.setattr(guidance_git, "workspace_repository", lambda *_args, **_kwargs: (None, "off"))
+        monkeypatch.setattr(guidance_git, "workspace_repository", lambda *_args, **_kwargs: (None, guidance_git.HistoryOff("off")))
     else:
         monkeypatch.setattr("core.guidance_paths.classify_guidance_path", lambda *_args, **_kwargs: 1 / 0)
     try:
@@ -438,7 +502,7 @@ def test_identical_save_adds_no_commit(history_scope):
 
 
 def test_outside_write_after_the_write_stays_dirty_and_out_of_the_commit(history_scope):
-    from infra.guidance_git import save_guidance
+    from infra.guidance_git import save_with_history
     from infra.guidance_targets import guidance_target
 
     workspace, _ = history_scope
@@ -449,7 +513,7 @@ def test_outside_write_after_the_write_stays_dirty_and_out_of_the_commit(history
         path.write_bytes(data)
         path.write_text("outside\n")  # lands before the commit
 
-    result = save_guidance(
+    result = save_with_history(
         {skill: b"saver\n"}, workspace=workspace, target=guidance_target(skill, workspace),
         author="Tester <t@a>", write=write_then_outside_edit,
     )
@@ -502,6 +566,32 @@ def test_a_busy_lock_still_saves_and_shows_the_failure(history_scope, monkeypatc
     assert _count(workspace) == 1
 
 
+def test_busy_lock_outside_edit_is_refused_at_publication(history_scope, monkeypatch):
+    import hashlib
+    from doceditor.document_save import FileChangedOutside, write_atomic_plain
+    from infra import guidance_git
+
+    workspace, _ = history_scope
+    path = _history(workspace)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('original')
+    expected = hashlib.sha256(b'original').hexdigest()
+    monkeypatch.setattr(guidance_git, '_LOCK_WAIT_SECONDS', 0.05)
+    holder = os.open(workspace / '.git' / 'corsia-guidance.lock', os.O_RDWR | os.O_CREAT)
+    fcntl.flock(holder, fcntl.LOCK_EX)
+
+    def outside_then_write(target, data):
+        target.write_text('outside edit')
+        write_atomic_plain(target, data.decode(), expected)
+
+    try:
+        with pytest.raises(FileChangedOutside):
+            _save(workspace, path, 'replacement', expected={path: expected}, write=outside_then_write)
+        assert path.read_text() == 'outside edit'
+    finally:
+        os.close(holder)
+
+
 def test_a_commit_fault_retries_once_then_saves_with_the_failure(history_scope, monkeypatch):
     from infra import guidance_git
 
@@ -524,8 +614,8 @@ def test_a_commit_fault_retries_once_then_saves_with_the_failure(history_scope, 
 
 def test_commit_fault_restores_a_deleted_file(history_scope, monkeypatch):
     from infra import guidance_git
-    from infra.guidance_git import digest, save_guidance
-    from infra.guidance_targets import GuidanceTarget
+    from infra.guidance_git import digest, save_with_history
+    from infra.guidance_targets import HistoryTarget
 
     workspace, _thread_id = history_scope
     path = workspace / "context" / "demo.md"
@@ -535,8 +625,8 @@ def test_commit_fault_restores_a_deleted_file(history_scope, monkeypatch):
         guidance_git, "_commit", lambda *_args, **_kwargs: (_ for _ in ()).throw(guidance_git.GitFault("disk full")),
     )
 
-    result = save_guidance(
-        {}, workspace=workspace, target=GuidanceTarget("context, workspace scope"),
+    result = save_with_history(
+        {}, workspace=workspace, target=HistoryTarget("context, workspace scope"),
         author="Tester <t@agents.corsia.local>", deletes={path: digest("restore me\n")}, atomic=True,
     )
 
@@ -557,7 +647,10 @@ def test_a_status_fault_is_visible_never_clean(history_scope, monkeypatch):
 
     monkeypatch.setattr(guidance_git, "_git", failing)
     result = _save(workspace, _history(workspace), "text\n")
-    assert result.outcome == "failed" and "corrupt index" in result.line
+    # The save reads what history holds from HEAD, not from status, so it is recorded; the sweep of
+    # other guidance, which needs status, says it failed.
+    assert result.outcome == "written"
+    assert "Guidance sweep failed: git status failed: corrupt index" in result.line
     assert _history(workspace).read_text() == "text\n"
 
 
@@ -585,6 +678,55 @@ def test_an_index_sync_fault_keeps_the_commit_and_reports_a_partial_save(history
     assert events[-1]["index_unsynced"] == [rel]
 
 
+def _status(workspace: Path, rel: str) -> str:
+    return _git(["status", "--porcelain", "--", rel], cwd=workspace).strip()
+
+
+def _staged_behind_head(workspace: Path) -> list[str]:
+    return _git(["diff", "--cached", "--name-only", "HEAD"], cwd=workspace).split()
+
+
+def test_a_stale_index_lock_is_recovered_so_the_real_index_matches_head(history_scope, monkeypatch, tmp_path):
+    workspace, _ = history_scope
+    _fake_lsof(monkeypatch, tmp_path, "exit 1")  # nothing holds it: an orphan left by a crashed Git
+    lock = _index_lock(workspace / ".git")
+
+    result = _save(workspace, _history(workspace), "text\n")
+    rel = _history(workspace).relative_to(workspace).as_posix()
+
+    assert (result.outcome, result.reason, result.unsynced) == ("written", "", ())
+    assert not lock.exists()
+    assert _count(workspace) == 2
+    assert _status(workspace, rel) == "" and _staged_behind_head(workspace) == []
+
+
+def test_a_live_index_lock_is_left_in_place_and_the_save_reports_a_partial_save(history_scope, monkeypatch, tmp_path):
+    workspace, _ = history_scope
+    lock = _index_lock(workspace / ".git")
+    ready = tmp_path / "holder-ready"
+    holder = subprocess.Popen(
+        ["bash", "-c", 'exec 9> "$1"; touch "$2"; sleep 30', "_", str(lock), str(ready)],
+        text=True, start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 3
+        while not ready.exists() and holder.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert ready.exists()
+        _fake_lsof(monkeypatch, tmp_path, f"printf '%s\\n' {holder.pid}")
+
+        result = _save(workspace, _history(workspace), "text\n")
+        rel = _history(workspace).relative_to(workspace).as_posix()
+
+        assert result.outcome == "written" and result.unsynced == (rel,)  # the commit still landed
+        assert _count(workspace) == 2
+        assert lock.exists()  # a live lock is never removed
+        assert "preserved" in result.line and rel in result.line
+    finally:
+        os.killpg(holder.pid, signal.SIGTERM)
+        holder.wait(timeout=3)
+
+
 def test_file_version_reads_a_status_fault_as_a_fault_never_clean(history_scope, monkeypatch):
     from infra import guidance_git
 
@@ -609,7 +751,7 @@ def test_file_version_reads_a_status_fault_as_a_fault_never_clean(history_scope,
 
 
 def test_a_classifier_fault_saves_and_says_history_may_be_missing(history_scope, monkeypatch):
-    from infra.guidance_git import save_guidance
+    from infra.guidance_git import save_with_history
     from infra.guidance_targets import guidance_target
 
     workspace, _ = history_scope
@@ -619,7 +761,7 @@ def test_a_classifier_fault_saves_and_says_history_may_be_missing(history_scope,
 
     monkeypatch.setattr("core.guidance_paths.classify_guidance_path", broken)
     target = guidance_target(_history(workspace), workspace)
-    result = save_guidance({_history(workspace): b"x\n"}, workspace=workspace, target=target, author="a <a@a>")
+    result = save_with_history({_history(workspace): b"x\n"}, workspace=workspace, target=target, author="a <a@a>")
     assert result.outcome == "failed" and "History may be missing" in result.line
     assert _history(workspace).read_text() == "x\n"
 
@@ -752,25 +894,6 @@ def test_an_outside_edit_on_an_unborn_repository_is_recorded_unrecorded_at_start
     result = _save(workspace, _history(workspace), "saved\n")
     assert result.outcome == "written" and _count(workspace) == 2
     assert _git(["show", "HEAD:context/demo.md"], cwd=workspace) == "saved\n"
-
-
-def test_a_guidance_save_works_with_the_control_placeholders(isolated_db, tmp_path):
-    """A save on the repository a Linux shell launch prepares records its bytes with the ``.`` commondir in place."""
-    from tools.linux_workspace_git import prepare_workspace_git
-
-    workspace = _unborn_workspace(tmp_path, "placeholder", "demo")
-    assert prepare_workspace_git(workspace)
-    git_dir = workspace / ".git"
-    assert (git_dir / "commondir").read_text() == ".\n"
-    assert (git_dir / "config.worktree").read_bytes() == b""
-    assert _git(["rev-parse", "--show-toplevel"], cwd=workspace).strip() == str(workspace.resolve())
-    assert _git(["rev-parse", "--git-common-dir"], cwd=workspace).strip() == str(git_dir)
-
-    result = _save(workspace, _history(workspace), "saved\n")
-
-    assert result.outcome == "written" and _count(workspace) == 1
-    assert _git(["show", "HEAD:context/demo.md"], cwd=workspace) == "saved\n"
-    assert _git(["status", "--porcelain"], cwd=workspace).strip() == ""
 
 
 def test_an_ignored_guidance_path_reports_history_off(history_scope):

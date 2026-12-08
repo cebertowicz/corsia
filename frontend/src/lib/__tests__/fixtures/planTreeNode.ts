@@ -4,8 +4,8 @@ const EMPTY_AMOUNT: OperatorCostAmount = {
 	tokens: { known: null, unknown_rows: 0 },
 	model_cost_usd: { known: null, unknown_rows: 0 },
 	usage_recording_failures: 0,
-	execution: { seconds: 0, unknown_turns: 0, turns: { completed: 0, error: 0, cancelled: 0, running: 0, waiting_retry: 0 } },
-	waiting: { seconds: 0 },
+	execution: { settled_seconds: 0, open_starts: [], unknown_turns: 0, turns: { completed: 0, error: 0, cancelled: 0, running: 0, waiting_retry: 0 } },
+	waiting: { settled_seconds: 0, open_starts: [] },
 };
 
 /**
@@ -41,6 +41,7 @@ export function node(over: Partial<OperatorNode>): OperatorNode {
 	return {
 		id, parent_id: null, depth: 0, kind: 'task', title: 'Task',
 		description: null, waiting_on: [], acceptance_criteria: 'DOD', state, unmet_dependencies: [], held_by: null, assignee: null,
+		intent: null, intent_is_person_comment: false, intent_parent_title: null, intent_owner_name: null, intent_run_title: null,
 		revision: 1, requirements_revision: 1, commitment_id: id,
 		updated_at: 'now', last_transition_at: 'now', folded: false, container: false, requires_user_action: false,
 		executor: { thread_id: 'agent', label: 'Agent' },
@@ -56,9 +57,11 @@ export function node(over: Partial<OperatorNode>): OperatorNode {
 		status_reason: null,
 		branch_progress: null,
 		scheduled_until: null,
+		later: false,
+		later_reason: null,
 		attention_path: [], completion: null, child: null, review,
 		discussion_artifact_id: null, artifacts: [], user_actions: [], ...over,
 	};
 }
 
-export const CHILD_AVAILABLE = { available: true as const, plan_id: 'cp1', thread_id: 'child-thread', progress: { done: 1, total: 2, open: 1, liveness: 'advancing' as const } };
+export const CHILD_AVAILABLE = { available: true as const, plan_id: 'cp1', thread_id: 'child-thread', progress: { done: 1, total: 2, open: 1, open_above: 1, liveness: 'advancing' as const } };

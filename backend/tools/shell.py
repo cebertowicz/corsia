@@ -7,15 +7,10 @@ import logging
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
-from host_access.processes import (
-    BackgroundProcessResult,
-    ForegroundProcessResult,
-    PROCESS_OWNER,
-)
+from host_access.processes import ForegroundProcessResult, PROCESS_OWNER
 from connections import github_agent
 from infra.db_async import run_in_db, run_off_db
 from infra.project_repo_policy import (
@@ -39,10 +34,7 @@ from tools.shell_cwd import (
     _resolve_execution_cwd,
     _thread_has_live_lease,
 )
-from tools.shell_envelope import (
-    execution_envelope_for_consumed_action,
-    prepare_execution_envelope,
-)
+from tools.shell_host_run import spawn_command
 from tools.shell_environment import (
     bind_agent_account,
     shell_execution_context,
@@ -254,15 +246,11 @@ class BashTool(Tool):
         if long_call.refusal:
             return long_call.refusal
         agent_account = await bind_agent_account(env)
-        profile_path: Path | None = None
         cwd_fd: int | None = None
 
         try:
-            from tools.host_access_gate import (
-                consume_current_action_permit,
-                protected_scope_denial,
-            )
-            from tools.host_path_policy import denial_guidance_prefix
+            from tools.host_access_gate import consume_current_action_permit
+            from tools.repo_worktree_guidance import shell_denial_guidance
 
             consumed = await consume_current_action_permit(
                 thread_id=thread_id,
@@ -402,48 +390,20 @@ class BashTool(Tool):
             if cwd_denial is not None:
                 return cwd_denial
             await agent_shell_tools.wait_for_prefetch()
-            envelope = execution_envelope_for_consumed_action(
-                consumed,
-                leased=leased, thread_id=thread_id,
-                grant_policies=grant_policies,
-                policies=policies,
-                agent_account=agent_account,
-                env=env,
-                build_profile=execution_envelope_profile,
-                build_argv=safehouse_argv,
+            ran = await spawn_command(
+                command, canonical_cwd, consumed, owner=PROCESS_OWNER, leased=leased, thread_id=thread_id,
+                turn_id=authoritative_turn_id, grant_policies=grant_policies, policies=policies,
+                agent_account=agent_account, env=env, cwd_fd=cwd_fd, timeout_seconds=effective_timeout,
+                background=background, long_call=long_call,
+                build_profile=execution_envelope_profile, build_argv=safehouse_argv,
             )
-            profile_path, argv = await prepare_execution_envelope(
-                command, canonical_cwd, envelope,
-            )
-            shared_write_started_at_ns = time.time_ns()
-            owned = await PROCESS_OWNER.spawn(
-                argv,
-                thread_id=thread_id,
-                turn_id=authoritative_turn_id,
-                lease_id=getattr(consumed, "lease_id", None),
-                lease_revision=getattr(consumed, "lease_revision", None),
-                permit_id=getattr(consumed, "permit_id", None),
-                cwd=canonical_cwd,
-                cwd_fd=cwd_fd,
-                env=env,
-                timeout_seconds=effective_timeout,
-                background=background,
-                cleanup_paths=(profile_path,) if background and profile_path is not None else (),
-                **long_call.spawn_options,
-            )
-            if isinstance(owned, BackgroundProcessResult):
-                # ProcessOwner now owns the profile through terminal cleanup.
-                profile_path = None
-                return long_call.started_message(owned.handle)
-            if not isinstance(owned, ForegroundProcessResult):
-                raise RuntimeError("process owner returned an invalid result")
-            await shell_sandbox.recheck_after(owned, leased=leased)
-            if owned.timed_out:
-                return f"Error: Command timed out after {effective_timeout} seconds"
+            if isinstance(ran, str):
+                return ran
+            owned, shared_write_started_at_ns = ran
 
             output_parts, stdout_text, stderr_text = foreground_output_parts(owned)
             combined_output = stdout_text + stderr_text
-            if owned.returncode != 0 and not leased and is_sandbox_denial(
+            if owned.returncode != 0 and is_sandbox_denial(
                 combined_output,
                 lambda: shell_sandbox.available_for_denial(is_safehouse_available),
             ):
@@ -455,16 +415,9 @@ class BashTool(Tool):
                     output_parts.append('\nIf the sandbox restricted the path, this guidance may help:')
                 append_denial_guidance(output_parts, thread_id, repo_guidance, chained_guidance)
                 if not repo_guidance and not chained_guidance:
-                    output_parts.append(
-                        "\n"
-                        + denial_guidance_prefix(combined_output)
-                        + protected_scope_denial(
-                            ("the sandbox may restrict access to the path" if linux else
-                             "this command was blocked by the protected-mode sandbox"),
-                            lease_active=await _thread_has_live_lease(thread_id),
-                            conditional=linux,
-                        )
-                    )
+                    output_parts.append("\n" + await shell_denial_guidance(
+                        combined_output, canonical_cwd, policies, thread_id, leased, linux,
+                    ))
 
             result = "\n".join(output_parts) if output_parts else "(no output)"
             told, registration_warning = await run_in_db(
@@ -491,8 +444,6 @@ class BashTool(Tool):
                     os.close(cwd_fd)
                 except OSError:
                     pass
-            if profile_path is not None:
-                profile_path.unlink(missing_ok=True)
 
     def _guard_command(self, command: str, cwd: str) -> str | None:
         """Apply protected-mode terminal and literal-Git repository guards."""

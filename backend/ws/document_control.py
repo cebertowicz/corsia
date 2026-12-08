@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import logging
 
-from fastapi import HTTPException, WebSocketDisconnect
+from fastapi import HTTPException
 
 from api.files_load import read_document
 from doceditor.document_scope import MAX_TEXT_BYTES, UI_THREAD
@@ -16,9 +16,12 @@ from doceditor.live_lane import Operation
 from doceditor.live_publication_record import WriteActor
 from doceditor.live_runtime import LiveEntry, get_documents
 from doceditor.live_store import BrowserMessage, StoreRefused
+from doceditor.live_text import utf16_length
 from infra.db_async import run_in_db
 from infra.state import send_to_client
+from ws import document_email, section_turn
 from ws.document_failures import failure_state
+from ws.document_send import closed_socket_error, observe_send
 
 FRAME_TYPES = {"doc_open", "doc_update", "doc_sync", "doc_flush", "doc_replace", "doc_choice", "doc_close", "doc_positions",
                "doc_release"}
@@ -43,40 +46,18 @@ def _encoded(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
 
-_CLOSED_SOCKET_SEND_ERRORS = {
-    "Unexpected ASGI message 'websocket.send', after sending 'websocket.close'",
-    "Unexpected ASGI message 'websocket.send', after sending 'websocket.close' or response already completed.",
-    'Cannot call "send" once a close message has been sent.',
-}
-
-
-def _closed_socket_error(error: BaseException) -> bool:
-    """Whether document delivery lost a socket after its work already completed."""
-    return isinstance(error, (WebSocketDisconnect, ConnectionError)) or (
-        isinstance(error, RuntimeError) and str(error) in _CLOSED_SOCKET_SEND_ERRORS)
-
-
-def _observe_send(task: asyncio.Task) -> None:
-    """Retrieve a broadcast write's outcome; a socket that closed first is expected."""
-    if task.cancelled() or (error := task.exception()) is None:
-        return
-    if _closed_socket_error(error):
-        log.debug("Live-document frame not delivered to a closed socket: %s", error)
-    else:
-        log.warning("Live-document frame not delivered", exc_info=error)
-
-
 def _broadcast(artifact_id: str, frame: dict, *, exclude=None) -> None:
     for socket, subscriptions in tuple(_subscriptions.items()):
         if socket is not exclude and artifact_id in subscriptions:
-            send_to_client(socket, {"artifact_id": artifact_id, **frame}).add_done_callback(_observe_send)
+            send_to_client(socket, {"artifact_id": artifact_id, **frame}).add_done_callback(observe_send)
 
 
 def _changed(artifact_id: str, entry: LiveEntry, update: bytes, sender, author: dict | None = None) -> None:
     frame = {"type": "doc_update", "store_id": entry.live.store.store_id,
              "update": _encoded(update), "digest": entry.live.digest,
              "ranges": [{"id": identifier, "from_off": start, "to_off": end}
-                        for identifier, (start, end) in entry.live.ranges.items()]}
+                        for identifier, (start, end) in entry.live.ranges.items()],
+             **document_email.header(entry)}
     if author is not None:
         frame["author"] = author
     _broadcast(artifact_id, frame, exclude=sender)
@@ -102,7 +83,8 @@ async def _open(socket, user: dict, data: dict) -> None:
     if manager is None:
         raise OpenRefused("service_unavailable", "Live document service is unavailable")
     path, project_id, thread_id = data["path"], data.get("project_id"), data.get("thread_id")
-    loaded = await run_in_db(read_document, path, user["id"], project_id, thread_id, live_open=True)
+    loaded = await run_in_db(read_document, path, user["id"], project_id, thread_id, live_open=True,
+                             registered_artifact_id=data.get("registered_artifact_id"))
     artifact = loaded["artifact"]
     if artifact is None:
         await send_to_client(socket, {"type": "doc_opened", "live": False, "request_id": data.get("request_id")})
@@ -125,6 +107,7 @@ async def _open(socket, user: dict, data: dict) -> None:
         await send_to_client(socket, {"type": "doc_opened", "live": False, "request_id": data.get("request_id")})
         return
     artifact_id = artifact["id"]
+    entry.email_draft_id = (loaded.get("email_draft") or {}).get("id")
     _subscriptions.setdefault(socket, {})[artifact_id] = Subscription(entry, actor, loaded["writable"], user["id"])
     entry.live.acknowledge = lambda ids: _broadcast(artifact_id, {
         "type": "doc_ack", "store_id": entry.live.store.store_id, "message_ids": list(ids)})
@@ -150,8 +133,9 @@ async def _open(socket, user: dict, data: dict) -> None:
                                 "store_id": entry.live.store.store_id, "update": _encoded(entry.live.doc.get_update()),
                                 "vector": _encoded(entry.live.doc.get_state()), "digest": entry.live.digest,
                                 "writable": loaded["writable"], "request_id": data.get("request_id"),
-                                "ranges": anchors["ranges"], **state,
-                                "setup_incarnation": manager.setup_incarnation, **failures})
+                                "ranges": anchors["ranges"], "states": anchors["states"], **state,
+                                "setup_incarnation": manager.setup_incarnation, **failures,
+                                **document_email.header(entry)})
     for failure in failures["blocking"]:
         provenance = {key: value for key, value in failure.items() if key not in {"kind", "message"}}
         failure_changed(failure["kind"], failure["message"], provenance)
@@ -216,7 +200,7 @@ def _offset(value) -> int:
 
 
 def _reserved(live, socket, user_id: str, ask) -> bool:
-    """Track the capture's selection under its comment's client id when the browser's state is the live one.
+    """Track the capture's selection under its comment's client id, made in the live state or a recent one.
 
     Everything is read and decided without yielding.
     """
@@ -224,10 +208,17 @@ def _reserved(live, socket, user_id: str, ask) -> bool:
         raise ValueError("A comment range request must be an object")
     identifier, start, end = _client_id(ask.get("client_id")), _offset(ask.get("from_off")), _offset(ask.get("to_off"))
     digest, length = ask.get("digest"), _offset(ask.get("text_length_utf16"))
+    quote = ask.get("quote")
     if start >= end or not isinstance(digest, str) or not isinstance(ask.get("vector"), str):
         raise ValueError("A comment range needs a selection and the browser's state")
+    if quote is not None and not isinstance(quote, str):
+        raise ValueError("A comment range's quote must be text")
+    # A quote is the selection's own text, so it is never longer than the span. The character count, never
+    # more than the UTF-16 count, refuses an oversized quote before it is encoded or compared.
+    if quote is not None and (len(quote) > end - start or utf16_length(quote) > end - start):
+        raise ValueError("A comment range's quote is longer than its selection")
     return live.reserve(identifier, start, end, user_id, socket, vector=base64.b64decode(ask["vector"], validate=True),
-                        digest=digest, length=length)
+                        digest=digest, length=length, quote=quote)
 
 
 async def _operate(socket, user: dict, data: dict) -> None:
@@ -282,10 +273,14 @@ async def _operate(socket, user: dict, data: dict) -> None:
         if not isinstance(identifier, str) or not identifier or len(identifier) > 128:
             raise ValueError("Document update needs a message id")
         message = BrowserMessage(identifier, base64.b64decode(encoded, validate=True))
+        before = live.snapshot[0]
         if not live.receive(message, sender=socket):
             raise StoreRefused("The server backlog is full; keep this update on the device and retry")
+        live.typist = subscription.actor
+        section_turn.note_edit(socket, user, artifact_id, live, before)
         await send_to_client(socket, {"type": "doc_received", "artifact_id": artifact_id,
-                                    "store_id": live.store.store_id, "message_ids": [identifier]})
+                                    "store_id": live.store.store_id, "message_ids": [identifier],
+                                    **document_email.header(entry)})
         _schedule_commit(artifact_id, entry)
         return
     if kind == "doc_flush" and data.get("retry") is True:
@@ -314,15 +309,20 @@ async def handle_frame(socket, user: dict, data: dict) -> None:
         else:
             await _operate(socket, user, data)
     except (HTTPException, ValueError, PermissionError, StoreRefused, OSError) as exc:
+        from doceditor.document_save_errors import MISSING_SAVE_MESSAGE
+
         title = getattr(exc, "title", None)
+        message = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        if data["type"] == "doc_flush" and getattr(exc, "kind", None) == "no_such_file":
+            message = MISSING_SAVE_MESSAGE
         await send_to_client(socket, {"type": "doc_error", "artifact_id": data.get("artifact_id"),
                                     "request_id": data.get("request_id"),
                                     "kind": getattr(exc, "kind", "store_refused" if isinstance(exc, StoreRefused) else "refused"),
                                     "blocking": isinstance(exc, StoreRefused) or getattr(exc, "blocking", False),
                                     **({"title": title} if title else {}),
-                                    "message": str(exc.detail) if isinstance(exc, HTTPException) else str(exc)})
+                                    "message": message})
     except Exception as error:
-        if _closed_socket_error(error):
+        if closed_socket_error(error):
             log.debug("Live-document frame not delivered to a closed socket: %s", error)
             return
         log.exception("Live document frame failed")
@@ -331,8 +331,11 @@ async def handle_frame(socket, user: dict, data: dict) -> None:
                                     "message": "The document operation failed; keep your device copy and retry"})
 
 
-def schedule_frame(socket, user: dict, data: dict) -> None:
-    """Keep file/store waits off the receiver so turn and Stop frames still flow."""
+def schedule_frame(socket, user: dict, data: dict, handle=None) -> None:
+    """Keep file/store waits off the receiver so turn and Stop frames still flow.
+
+    ``handle`` runs another control frame (a comment turn) the same way; disconnect joins it too.
+    """
     owned = _tasks.setdefault(socket, set())
     # Updates following an open wait only for admission, never for a file flush.
     opening_tasks = _openings.setdefault(socket, set())
@@ -340,7 +343,7 @@ def schedule_frame(socket, user: dict, data: dict) -> None:
     async def dispatch():
         if openings:
             await asyncio.gather(*openings)
-        await handle_frame(socket, user, data)
+        await (handle or handle_frame)(socket, user, data)
     task = asyncio.create_task(dispatch())
     owned.add(task)
     if data["type"] == "doc_open":
@@ -352,6 +355,7 @@ def schedule_frame(socket, user: dict, data: dict) -> None:
 async def _leave(socket, artifact_id: str) -> None:
     subscriptions = _subscriptions.get(socket, {})
     subscription = subscriptions.pop(artifact_id, None)
+    section_turn.leave(socket, artifact_id)
     if subscription is not None:
         subscription.entry.live.release_holder(socket)
     if subscription is None or any(artifact_id in rows for rows in _subscriptions.values()):
@@ -385,5 +389,6 @@ async def disconnect(socket) -> None:
             except Exception:
                 log.exception("Document disconnect failed for %s", artifact_id)
     finally:
+        section_turn.disconnect(socket)
         _subscriptions.pop(socket, None)
         _openings.pop(socket, None)

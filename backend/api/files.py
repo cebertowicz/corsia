@@ -11,47 +11,59 @@ from pydantic import BaseModel
 from api.files_roots import (
     annotate,
     artifact_index,
-    resolve_project,
     scope_bases,
     shared_projector,
+    tree_roots,
     walk,
 )
 from doceditor.document_save import DocumentSave, DocumentSaveError, save_document_text
+from doceditor.document_save_errors import EDITOR_STALE_CODE, EDITOR_STALE_MESSAGE
 from doceditor.document_scope import UI_THREAD
 from infra import config
 from infra.auth import authenticate, owns_thread
 from infra.database import get_db
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_off_db
 from registry import service as registry_service
 from registry.path_access import path_allowed
 
 router = APIRouter(prefix="/api/files", tags=["files"])
 
 
+class ImageFileResponse(FileResponse):
+    """Stream images with fewer worker handoffs while retaining FileResponse semantics."""
+
+    # Basis: paired in-process timing against Starlette's 64 KiB default, four
+    # competing threads at a 20 us switch interval: 1 MiB won 5/5 pairs, median
+    # elapsed ratio 0.177 (one 4.7 MB image) and 0.166 (three at once). Method,
+    # host load and numbers: cebertowicz/corsia#3639 description.
+    chunk_size = 1024 * 1024
+
+
 @router.get("/tree")
-async def tree(token: str, project_id: str | None = None):
-    """The scope's doc roots, each a flat (pruned, capped) node list."""
-    if not authenticate(token):
+async def tree(token: str, project_id: str | None = None, nodes: bool = True):
+    """The scope's doc roots, each a flat (pruned, capped) node list.
+
+    With ``nodes=false`` the answer is the roots alone — id, label, kind, path.
+    A chat link only resolves its target against the root paths, so it asks for
+    these and the walk, the artifact index and the annotation never run.
+    """
+    user = authenticate(token)
+    if not user:
         raise HTTPException(401)
 
     def _tree():
         db = get_db()
         try:
-            roots: list[dict] = []
+            roots = tree_roots(project_id, db)
+            if not nodes:
+                return {"roots": roots}
             by_path = artifact_index(db)
-            project = shared_projector(db)
-            if project_id:
-                planning, repos = resolve_project(project_id, db)
-                if planning:
-                    roots.append({"id": "planning", "label": "Project", "kind": "workspace", "path": str(planning)})
-                for name, p in repos:
-                    roots.append({"id": f"repo:{name}", "label": name, "kind": "repo", "path": str(p)})
-            else:
-                roots.append({"id": "ws", "label": "Workspace", "kind": "workspace", "path": str(config.WORKSPACE.resolve())})
+            project = shared_projector(db, user_id=user["id"])
             for r in roots:
-                nodes, capped = walk(Path(r["path"]))
-                annotate(nodes, Path(r["path"]), by_path, project)
-                r["nodes"] = nodes
+                path = Path(r["path"])
+                walked, capped = walk(path)
+                annotate(walked, path, by_path, project)
+                r["nodes"] = walked
                 r["capped"] = capped
             return {"roots": roots}
         finally:
@@ -76,7 +88,7 @@ async def content(token: str, path: str, project_id: str | None = None, thread_i
         image, media_type = await run_in_db(read_image_file, path, project_id)
         # nosniff keeps the declared type authoritative; the sandboxed policy makes
         # a scripted SVG inert even if someone navigates to this URL directly.
-        return FileResponse(image, media_type=media_type, headers={
+        return ImageFileResponse(image, media_type=media_type, headers={
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
             "Cache-Control": "private, no-cache",
@@ -85,11 +97,51 @@ async def content(token: str, path: str, project_id: str | None = None, thread_i
     from api.files_load import read_document
 
     result = await run_in_db(read_document, path, user["id"], project_id, thread_id)
+    document = result.pop("_document")
+    if result.pop("_recorded"):
+        from infra.document_history import history_offered
+
+        # The repository is read from Git once per workspace; a document's open asks whether HEAD holds
+        # it (one lookup, whatever the history's length), any other file asks Git nothing.
+        result["history"] = await run_off_db(history_offered, Path(config.WORKSPACE), document)
+    else:
+        result["history"] = False
     notification = result.pop("_notification")
     if thread_id:
         # Outside the db worker: the WS nudge needs the running event loop.
         registry_service.notify_changed(notification)
     return result
+
+
+@router.get("/history")
+async def document_history(token: str, path: str, project_id: str | None = None,
+                           thread_id: str | None = None, commit: str | None = None):
+    """Recorded versions or the text of one version, without changing the workspace."""
+    user = authenticate(token)
+    if not user:
+        raise HTTPException(401)
+    from api.files_history import history
+
+    return await run_off_db(history, path, user["id"], project_id, thread_id, commit)
+
+
+class RestoreBody(BaseModel):
+    path: str
+    version: str
+    base_sha256: str
+    project_id: str | None = None
+    thread_id: str | None = None
+
+
+@router.post("/history/restore")
+async def restore_version(token: str, body: RestoreBody):
+    """Record an earlier version as the newest one, if the document is still what the person saw."""
+    user = authenticate(token)
+    if not user:
+        raise HTTPException(401)
+    from api.files_history import restore
+
+    return await restore(body.path, body.version, body.base_sha256, user["id"], body.project_id, body.thread_id)
 
 
 class WriteBody(BaseModel):
@@ -99,6 +151,9 @@ class WriteBody(BaseModel):
     project_id: str | None = None
     thread_id: str | None = None
     create: bool = False  # allow creating a new file (New document)
+    #: SHA-256 of the bytes the editor's tab started from. Optional: an
+    #: older client omits it and keeps the plain-overwrite behavior it always had.
+    expected_sha256: str | None = None
 
 
 DOCUMENT_SAVE_HTTP_STATUS = {
@@ -109,9 +164,12 @@ DOCUMENT_SAVE_HTTP_STATUS = {
     "outside_scope": 400,
     "too_large": 413,
     "already_exists": 409,
+    "moved": 409,
     "not_a_file": 400,
     "invalid_skill": 422,
     "stale": 409,
+    "history_off": 409,
+    "save_failed": 503,
     "document_live": 409,
     "store_damaged": 409,
     "store_unavailable": 409,
@@ -128,15 +186,28 @@ def document_save_http_exception(exc: DocumentSaveError) -> HTTPException:
 
 @router.put("/content")
 async def write_content(token: str, body: WriteBody):
-    """Persist the editor's autosave (plain overwrite — CRDT merge is a later
-    layer; the doc editor is single-writer today). Registers the write to the
-    session when one is in scope (register-on-write, registry §0.0 1.4)."""
+    """Persist the editor's autosave. With ``expected_sha256`` the save is refused
+    (409 ``stale_base``) unless the file still holds those bytes, so an outside edit
+    is never overwritten; without it (an older client, or a base the client cannot
+    hash) the write is a plain overwrite, as it always was. Registers the write to the
+    session when one is in scope (register-on-write, registry §0.0 1.4).
+    """
     user = authenticate(token)
     if not user:
         raise HTTPException(401)
+    fields = body.model_dump()
+    expected_sha256 = fields.pop("expected_sha256")
     try:
-        return await save_document_text(DocumentSave(**body.model_dump()), user["id"])
+        return await save_document_text(DocumentSave(**fields), user["id"], expected_sha256=expected_sha256)
     except DocumentSaveError as exc:
+        if exc.kind == "no_such_file":
+            from doceditor.document_save_errors import MISSING_SAVE_MESSAGE
+
+            raise HTTPException(404, MISSING_SAVE_MESSAGE) from exc
+        if exc.kind == "stale":
+            # The writer's own stale lines are worded for suggestion batches and live writes.
+            # Typed text is different: nothing retries, the tab keeps it, and the person decides.
+            raise HTTPException(409, {"code": EDITOR_STALE_CODE, "message": EDITOR_STALE_MESSAGE}) from exc
         raise document_save_http_exception(exc) from exc
 
 

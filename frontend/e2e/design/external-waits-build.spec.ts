@@ -4,6 +4,7 @@
  * The real app on the disposable mock E2E instance. Real threads, agents and one real document come from
  * the API; the plan-state reads (chat list thread states, the open thread's plan) are supplied by intercepting
  * them with the server's wire shape at the branch head. Run through `scripts/e2e-local` in mock mode.
+ * Frames go to WAITS_OUT; without it the spec only asserts and writes nothing into the checkout.
  */
 import { test, expect } from '../support/test';
 import { createDocument } from '../support/documentOpen';
@@ -19,8 +20,7 @@ import path from 'node:path';
 
 process.env.TZ = 'America/Los_Angeles';
 
-const OUT = process.env.WAITS_OUT
-	?? path.resolve(process.cwd(), '../shared/planning/renders/plans-external-waits-build');
+const OUT = process.env.WAITS_OUT;
 const AFTER = true;
 
 test.use({ timezoneId: 'America/Los_Angeles', locale: 'en-US', seedPerTest: true });
@@ -143,7 +143,7 @@ function planNodesFor(tpl: any, m: Made, childWaitAt: number): any[] | null {
 			execution: timed('Waiting for the delegated child to return', 'thread', childWaitAt),
 			child: {
 				available: true, plan_id: 'plan-child-release-notes', thread_id: 'child-release-notes',
-				progress: { done: 1, total: 3, open: 2, liveness: 'waiting' }, wait: wait('CI on PR #1193', childWaitAt),
+				progress: { done: 1, total: 3, open: 2, open_above: 2, liveness: 'waiting' }, wait: wait('CI on PR #1193', childWaitAt),
 			},
 		})];
 	}
@@ -234,6 +234,7 @@ async function view(page: Page, width: number, height: number, scheme: 'light' |
 }
 
 async function shot(page: Page, name: string) {
+	if (!OUT) return;
 	await page.waitForTimeout(400);
 	await page.screenshot({ path: path.join(OUT, `${name}.png`), animations: 'disabled' });
 }
@@ -265,12 +266,6 @@ async function holdTurn(page: Page, request: APIRequestContext, m: Made, user: s
 	await sendChatMessage(page, user);
 	await expect.poll(() => readMockCallCount(request)).toBeGreaterThan(before);
 	await expect(page.getByRole('button', { name: 'Stop turn' })).toBeVisible({ timeout: 10_000 });
-}
-
-async function openActivity(page: Page) {
-	await page.locator('aside.sidebar').getByText('Activity', { exact: true }).click();
-	await expect(page.getByRole('heading', { name: /Waiting \(\d+\)/ })).toBeVisible({ timeout: 15_000 });
-	await page.getByRole('button', { name: /Waiting \(\d+\)/ }).click();
 }
 
 async function drawer(page: Page, open: boolean) {
@@ -366,12 +361,16 @@ test('frame 3: Focus chip at 393 with a long label', async ({ page, request }) =
 	far.setDate(far.getDate() + 2);
 	far.setHours(9, 0, 0, 0);
 	const weekday = far.toLocaleDateString('en-US', { weekday: 'long' });
-	await page.clock.install({ time: Date.now() });
+	// The elapsed time is the server's open time. The plan reads are intercepted, so the real server sees
+	// nothing open; it answers here for a wait that has been open exactly 2 h 14 min, so the chip reads that
+	// for the minute after the answer arrives.
+	await page.route('**/api/open-time', async (route) => {
+		const { items } = route.request().postDataJSON() as { items: { id: string }[] };
+		const answer = { seconds: 134 * 60, open_now: true, as_of: new Date().toISOString() };
+		await route.fulfill({ json: { items: Object.fromEntries(items.map((item) => [item.id, answer])) } });
+	});
 	const { by } = await boot(page, request, [{ ...r2Wait('waiting', far.getTime(), LONG_LABEL), waitSince: 134 }]);
 	const chip = await r2Chat(page, request, by('Release watcher'));
-	// The agent has now waited 2 h 14 min since its turn ended; the clock moves, nothing else does.
-	await page.clock.fastForward(133 * 60_000);
-	await page.clock.runFor(61_000);
 	await view(page, 393, 852, 'light');
 	const face = chip.locator('.wait-face');
 	await expect(face).toHaveAttribute('title', /2\s?h 14\s?min? so far/);
@@ -392,33 +391,6 @@ test('frame 4: the non-Focus face', async ({ page, request }) => {
 	await expect(page.getByText(RW_CHAT[1])).toBeVisible({ timeout: 20_000 });
 	await expect(page.locator('.wait-line')).toContainText(/Waiting · .*CI on PR #1193 · back 11:46 PM/);
 	await shot(page, '4-non-focus-face');
-});
-
-test('frame 5: Activity Waiting, expanded', async ({ page, request }) => {
-	test.setTimeout(150_000);
-	await boot(page, request, [
-		{ title: 'Quality review', agent: true, kind: 'waiting', label: 'CI on PR #1194', until: atToday(23, 59) },
-		r2Wait('waiting', atToday(23, 46)),
-		{ title: 'Weekly digest', agent: true, kind: 'aside' },
-	]);
-	await openActivity(page);
-	await expect(page.locator('.owner-copy .wait')).toHaveCount(2);
-	await expect(page.locator('.owner-copy').filter({ hasText: /Set aside until/ })).toHaveCount(1);
-	await shot(page, '5-activity-waiting-expanded');
-});
-
-test('frame 8: Activity Waiting at 393, set-aside subline visible', async ({ page, request }) => {
-	test.setTimeout(150_000);
-	await boot(page, request, [
-		{ title: 'Quality review', agent: true, kind: 'waiting', label: 'CI on PR #1194', until: atToday(23, 59) },
-		r2Wait('waiting', atToday(23, 46)),
-		{ title: 'Weekly digest', agent: true, kind: 'aside' },
-	]);
-	await openActivity(page);
-	await view(page, 393, 852, 'light');
-	await expect(page.locator('.owner-copy > .set-aside')).toBeVisible();
-	await expect(page.locator('.owner-copy > .set-aside')).toContainText(/Set aside until/);
-	await shot(page, '8-activity-waiting-393');
 });
 
 test('frame 9: the static chip when the thread has no run to open', async ({ page, request }) => {
@@ -456,7 +428,7 @@ test('frame 7: a parent child chip', async ({ page, request }) => {
 });
 
 // Frame names (`copy-<n>-<width>`) are the evidence index's names; each test title says what its frames show.
-test('plan copy: open-agent control, missing-task and closed-decision notices', async ({ page, request }, info) => {
+test('plan copy: open-agent control and missing-task notice', async ({ page, request }, info) => {
 	test.skip(info.project.name !== 'chromium-desktop', 'Both viewport widths are captured with a pointer.');
 	test.setTimeout(150_000);
 	const { by } = await boot(page, request, [{ ...DR, label: 'CI on PR #1193', until: atToday(23, 46) }]);
@@ -475,13 +447,6 @@ test('plan copy: open-agent control, missing-task and closed-decision notices', 
 		}, by('Docs refresh').id);
 		await expect(page.getByText('That task isn’t in this plan.')).toBeVisible();
 		await shot(page, `copy-2-${width}`);
-		await page.evaluate(async () => {
-			const path = '/src/lib/stores/attentionDock.svelte.ts';
-			const { reportOpenDecision } = await import(/* @vite-ignore */ path);
-			reportOpenDecision('empty');
-		});
-		await expect(page.getByText('That decision is closed.').last()).toBeVisible();
-		await shot(page, `copy-3-${width}`);
 	}
 });
 
@@ -513,14 +478,14 @@ test('plan copy: oversize count and resolved decision', async ({ page, request }
 });
 
 
-test('plan copy: task details, read-only discussion, task menu, empty pane, activity row', async ({ page }, info) => {
+test('plan copy: task details, read-only discussion, task menu, empty pane', async ({ page }, info) => {
 	test.skip(info.project.name !== 'chromium-desktop', 'Both viewport widths are captured in this project.');
 	test.setTimeout(150_000);
 	for (const width of [1920, 393]) {
-		for (const row of [6, 7, 8, 10, 15, 17]) {
-			if ((row === 15 || row === 17) && width === 393) continue; // These labels are hidden on phones.
+		for (const row of [6, 7, 8, 10, 15]) {
+			if (row === 15 && width === 393) continue; // This label is hidden on phones.
 			await view(page, width, width === 393 ? 852 : 1080, 'light');
-			await page.goto('/_design?frame=attention-dock&scenario=empty');
+			await page.goto('/_design');
 			await page.evaluate(async (selected) => {
 				const load = (path: string) => import(/* @vite-ignore */ path);
 				const { mount, flushSync } = await load('/node_modules/.vite/deps/svelte.js');
@@ -534,28 +499,24 @@ test('plan copy: task details, read-only discussion, task menu, empty pane, acti
 					mount(Component, { target: host, props: { artifactId: 'example', title: 'Discussion' } });
 				} else if (selected === 8) {
 					const { default: Component } = await load('/src/lib/components/plans/PlanTaskMenu.svelte');
-					const item = node({ user_actions: ['mark_done', 'close_node'], child: { available: true, plan_id: 'p', thread_id: 't', progress: { done: 0, total: 1 } } });
+					const item = node({ user_actions: ['mark_done', 'close_node'], child: { available: true, plan_id: 'p', thread_id: 't', progress: { done: 0, total: 1, open: 1, open_above: 1, liveness: 'idle' } } });
 					mount(Component, { target: host, props: { node: item, x: 24, y: 24, onAction: () => {}, onClose: () => {} } });
 				} else if (selected === 15) {
 					const { default: Component } = await load('/src/lib/components/Pane.svelte');
 					const { activeThreadId } = await load('/src/lib/stores/threads.ts');
 					activeThreadId.set(null);
 					mount(Component, { target: host, props: { sections: [{ title: 'Plan', kind: 'plan' }] } });
-				} else if (selected === 17) {
-					const { default: Component } = await load('/src/lib/components/activity/ActivityPlanRow.svelte');
-					const row = { entry: { plan: { id: 'p', revision: 1 }, owner: { thread_id: 't', label: 'Example chat', type: 'thread' }, progress: { open: 1, liveness: 'waiting' }, has_nodes: false, display: { label_key: 'waiting', tone_key: 'waiting' }, priority_at: new Date().toISOString() }, thread: null, ownerType: 'thread', state: 'waiting' };
-					mount(Component, { target: host, props: { row, onSelectThread: () => {} } });
 				} else {
 					const { default: Component } = await load('/src/lib/components/plans/PlanNodeDetails.svelte');
 					const item = node({ title: 'Review task' });
 					if (selected === 6) item.execution = { ...item.execution, attempt_count: 1, attempts: [{ id: 'a', ordinal: 1, executor: { thread_id: 'agent', label: 'Agent' }, requirements_revision: 1, selected_at: 'earlier', released_at: 'later', release_reason: 'executor_changed' }] };
-					item.node_cost = { own: { ...item.node_cost.own, waiting: { seconds: 600 } }, rolled: { ...item.node_cost.rolled, waiting: { seconds: 18180 } } };
+					item.node_cost = { own: { ...item.node_cost.own, waiting: { settled_seconds: 600, open_starts: [] } }, rolled: { ...item.node_cost.rolled, waiting: { settled_seconds: 18180, open_starts: [] } } };
 					mount(Component, { target: host, props: { node: item, id: 'details' } });
 				}
 				flushSync();
 			}, row);
-			const text = row === 6 ? 'reassigned to another agent' : row === 7 ? 'Read-only.' : row === 8 ? 'Marking this done or Won’t do also stops the agent working on it.' : row === 15 ? 'Open a chat to see its plan' : row === 17 ? 'Chat' : 'Waiting, this task alone:';
-			await expect(page.getByText(text, { exact: row === 17 })).toBeVisible();
+			const text = row === 6 ? 'reassigned to another agent' : row === 7 ? 'Read-only.' : row === 8 ? 'Marking this done or Won’t do also stops the agent working on it.' : row === 15 ? 'Open a chat to see its plan' : 'Waiting, this task alone:';
+			await expect(page.getByText(text)).toBeVisible();
 			await shot(page, `copy-${row}-${width}`);
 		}
 	}
@@ -573,7 +534,7 @@ test('plan copy: the plan pane when its plan is forbidden', async ({ page }, inf
 			await page.unroute('**/api/plans/operator/threads/**');
 			await page.route('**/api/plans/operator/threads/**', route => route.fulfill({ status: state.status, json: state.json }));
 			await view(page, width, width === 393 ? 852 : 1080, 'light');
-			await page.goto('/_design?frame=attention-dock&scenario=empty');
+			await page.goto('/_design');
 			// The pane alone, at the plan drawer's width on desktop and full width on a phone.
 			await page.evaluate(async (paneWidth) => {
 				const load = (path: string) => import(/* @vite-ignore */ path);

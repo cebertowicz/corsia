@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Callable
 
 import websockets
@@ -9,6 +10,8 @@ import websockets
 from host_access.browser_cdp import CdpClient
 from host_access.browser_clipboard import PRELOAD, WORLD
 from host_access.browser_session_state import BrowserSessionError
+
+logger = logging.getLogger(__name__)
 
 
 class PaneScreencast:
@@ -25,10 +28,17 @@ class PaneScreencast:
     This session captures the window's whole view. Chrome will not make a window narrower than its
     minimum, so a page emulated narrower than that sits at the frame's left with the page's overflow
     beside it. Each start measures the page's layout viewport first, and frames report that size,
-    so the pane draws and maps input to the page alone. While a metrics command runs, and until
-    the following start's measurement answers, frames may be at a size that no longer holds, such as
-    a screenshot's temporary capture size: they are acknowledged but not shown, and the start's own
-    frame follows at once.
+    so the pane draws and maps input to the page alone. While a metrics command runs, frames may be
+    at a size that no longer holds, such as a screenshot's temporary capture size: they are
+    acknowledged but not shown. The capture starts only once its measurement answers, so every
+    frame of a start arrives measured; a frame before that answer is the replaced capture's and is
+    not shown. A frame's size is never matched against the measurement: Chrome reports the whole
+    view, which includes a classic scrollbar the layout viewport leaves out.
+
+    Chrome sends a screencast frame only when it draws, and a still page can be visible, focused and
+    measured yet draw nothing after a start, which left the pane blank. So every start asks Chrome
+    for one screenshot right after it, which makes Chrome draw once; the screencast sends that
+    drawing as the start's frame. The screenshot's own reply is not shown.
     """
 
     QUALITY = 80
@@ -43,11 +53,13 @@ class PaneScreencast:
         self._compact = False
         self._page: tuple[int, int] | None = None
         self._scroll_max: tuple[float, float] | None = None
-        self._unmeasured = 0  # Measurements sent and not yet answered.
+        self._unmeasured = 0  # Measurements sent and not yet answered; the capture starts at zero.
         self._held = False
         self._cdp: CdpClient | None = None
         self._starts: set[int] = set()
         self._measures: set[int] = set()
+        self._draws: set[int] = set()
+        self.received = 0  # Frames Chrome has sent, shown or not: tells a missing frame from a held one.
 
     async def run(self) -> None:
         """Relay frames until the pane leaves or Chrome closes the page target."""
@@ -65,12 +77,19 @@ class PaneScreencast:
                     elif message.get("method") == "Page.loadEventFired" and not self._held:
                         # A held capture restarts when its metrics command finishes.
                         await self.restart()
-                    elif (answered := message.get("id")) in self._starts | self._measures:
+                    elif (answered := message.get("id")) in self._draws:
+                        self._draws.discard(answered)
+                        if "error" in message:
+                            # The capture still runs and shows the page's next drawing, so the pane stays open.
+                            logger.warning("Chrome refused the draw after a screencast start: %s", message["error"])
+                    elif answered in self._starts | self._measures:
                         if "error" in message:
                             raise BrowserSessionError("This page couldn't be shown")
                         if answered in self._measures:
                             self._measures.discard(answered)
                             self._measured(message.get("result"))
+                            if not self._unmeasured:
+                                await self._capture(cdp)
                         self._starts.discard(answered)
             finally:
                 self._cdp = None
@@ -88,24 +107,38 @@ class PaneScreencast:
         """Restart capture, which makes Chrome send the current picture at once."""
         if (cdp := self._cdp) is None:
             return  # run() has not started capturing yet, or has ended.
+        # Counted before the stop is sent: an earlier measurement answered while it is sent must not start a
+        # capture between this stop and this restart's own measurement.
+        self._expect_measurement()
         try:
             await cdp.send("Page.stopScreencast")
-            await self._start(cdp)
+            await self._measure(cdp)
         except websockets.ConnectionClosed:
             pass  # The pane is leaving; run() ends with the closed socket.
 
     async def _start(self, cdp: CdpClient) -> None:
-        # Chrome answers in order, so the measurement arrives before this start's first frame.
-        # Recorded before sending: the reader may take the answer before send returns.
+        self._expect_measurement()
+        await self._measure(cdp)
+
+    def _expect_measurement(self) -> None:
+        # The reader starts the capture once every expected measurement answers, so no frame of it arrives unmeasured.
         self._unmeasured += 1
         self._held = False  # The measurement now holds frames until it answers.
+
+    async def _measure(self, cdp: CdpClient) -> None:
+        # Recorded before sending: the reader may take the answer before send returns.
         self._measures.add(cdp.next_request())
         await cdp.send("Page.getLayoutMetrics")
+
+    async def _capture(self, cdp: CdpClient) -> None:
         params: dict[str, object] = {"format": "jpeg", "quality": self._quality()}
         if self._size is not None:
             params.update(maxWidth=self._size[0], maxHeight=self._size[1])
         self._starts.add(cdp.next_request())
         await cdp.send("Page.startScreencast", **params)
+        # Chrome answers in order, so this draw comes after the capture has started and reaches it as a frame.
+        self._draws.add(cdp.next_request())
+        await cdp.send("Page.captureScreenshot", format="jpeg", quality=10)
 
     def _quality(self) -> int:
         return self.COMPACT_QUALITY if self._compact else self.QUALITY
@@ -132,8 +165,11 @@ class PaneScreencast:
             # Without its session id the frame cannot be acknowledged, and Chrome would send no other.
             raise BrowserSessionError("This page couldn't be shown")
         await cdp.send("Page.screencastFrameAck", sessionId=session)
-        if self._held or self._unmeasured:
-            return
+        self.received += 1
+        if not self._held and not self._unmeasured:
+            self._show(params)
+
+    def _show(self, params: dict) -> None:
         data, metadata = params.get("data"), params.get("metadata")
         if isinstance(data, str) and isinstance(metadata, dict):
             width, height = metadata.get("deviceWidth"), metadata.get("deviceHeight")

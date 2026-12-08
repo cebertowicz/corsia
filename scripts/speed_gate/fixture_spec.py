@@ -31,7 +31,7 @@ PRODUCTION_ROWS: dict[str, int] = {
     "thread_vendor_accounts": 3_741, "managed_process_handles": 3_310, "plans": 2_913,
     "plan_node_artifact_links": 2_518, "host_access_leases": 2_484,
     "plan_node_dependencies": 2_056, "thread_updates": 1_926, "presence_visits": 1_480,
-    "reviewer_gate_state": 1_417, "restart_wake_registrations": 1_286,
+    "restart_wake_registrations": 1_286,
     "doc_comments": 1_142, "plan_node_holds": 1_017,
 }
 
@@ -45,6 +45,27 @@ SMALL_ROWS: dict[str, int] = {
     "projects": 20, "model_profiles": 18, "network_server_endpoints": 12,
     "system_bulletins": 11, "doc_review_requests": 9, "project_repo_policies": 7,
 }
+
+#: Schema 177 postdates the census. Synthetic stress shape: one tag, mention and
+#: recipient state per fixture comment; these are assumptions, not production counts.
+SYNTHETIC_ROWS = {name: max(1, round(PRODUCTION_ROWS["doc_comments"] * SCALE)) for name in (
+    "doc_comment_tags", "doc_comment_mentions", "doc_comment_recipient_state",
+)}
+
+#: Schemas 181 and 184 postdate the census too. Synthetic stress shape, built by the generic pass: one
+#: saved agent write and one acknowledgement per fixture comment; assumptions, not production counts.
+GENERIC_SYNTHETIC_ROWS = {name: max(1, round(PRODUCTION_ROWS["doc_comments"] * SCALE)) for name in (
+    "doc_comment_writer_line", "doc_comment_acks",
+)}
+# Fixture comments share one synthetic source version; deduplication stores it once.
+GENERIC_SYNTHETIC_ROWS["doc_comment_snapshots"] = 1
+
+#: Message update provenance postdates the census too. Synthetic stress shape, built by the generic pass on
+#: real assistant messages: one state row and one plan-node link per agent update the census counts
+#: (``thread_updates``); assumptions, not production counts.
+GENERIC_SYNTHETIC_ROWS.update({name: max(1, round(PRODUCTION_ROWS["thread_updates"] * SCALE)) for name in (
+    "message_update_state", "message_update_nodes",
+)})
 
 #: The one thread at the largest production parent, and its sibling relations.
 MAX_THREAD_MESSAGES = 100_639
@@ -61,7 +82,7 @@ def target_rows(table: str) -> int | None:
     """Rows this fixture builds for ``table``; None when the census has no figure."""
     if table in PRODUCTION_ROWS:
         return max(1, round(PRODUCTION_ROWS[table] * SCALE))
-    return SMALL_ROWS.get(table)
+    return SMALL_ROWS.get(table, SYNTHETIC_ROWS.get(table, GENERIC_SYNTHETIC_ROWS.get(table)))
 
 
 def quantile_rows(knots: tuple[tuple[float, int], ...], count: int) -> list[int]:

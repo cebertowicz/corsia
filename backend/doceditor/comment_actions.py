@@ -9,17 +9,19 @@ document save lives in the API layer, which this module does not import.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
+from weakref import WeakValueDictionary
 
-from doceditor import comments as store, feedback_suggestion_decisions
+from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
 from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_validation import validate_create
-from doceditor.doc_text import read_doc_text
+from doceditor.doc_text import read_suggestion_text
 from doceditor.quote_anchor import _cp_at_u16, reanchor
 from doceditor.comment_permissions import check_agent_update, check_decider, owner_row
 from infra.database import get_db, write_transaction
@@ -39,11 +41,26 @@ INSERT_STALE_MESSAGE = (
     "Reject it, or ask its author to suggest again against the current text."
 )
 
-# Writes ``text`` to the document at ``path`` in scope ``project_id``, recording ``reason``
-# where the save keeps history; raises when refused.
+# Writes ``text`` to the document at ``path`` in scope ``project_id``, recording ``reason`` and the
+# accepted suggestion ids (the last argument) where the save keeps history; raises when refused.
 DocumentWriter = Callable[
-    [str, str, str | None, str, str | None, str | None], Awaitable[dict[str, Any] | None]
+    [str, str, str | None, str, str | None, str | None, tuple[str, ...]], Awaitable[dict[str, Any] | None]
 ]
+
+_accept_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+def accept_lock(artifact_id: str) -> asyncio.Lock:
+    """Serialize one document's suggestion decisions from loading through recording.
+
+    An insertion's place depends on its accepted siblings, so the next Accept must read every earlier
+    one's recorded decision. Callers hold a strong reference while waiting or working, so an idle
+    document leaves no lock behind. The lock lives in this server process.
+    """
+    lock = _accept_locks.get(artifact_id)
+    if lock is None:
+        lock = _accept_locks[artifact_id] = asyncio.Lock()
+    return lock
 
 
 
@@ -113,6 +130,8 @@ def _record_decision_row(
     connection, comment_id: str, *, decision: str, decided_by: str,
     decided_by_thread_id: str | None, decision_event_id: str, decided_at: str, bulk: bool = False,
 ) -> dict[str, Any]:
+    # A suggestion that already has replies stays open after it is decided, so the discussion can go on.
+    replied = connection.execute("SELECT 1 FROM doc_comments WHERE parent_id=? LIMIT 1", (comment_id,)).fetchone() is not None
     row = store.update(comment_id, {
         "decision": DECISIONS[decision],
         "decided_by": decided_by,
@@ -120,11 +139,17 @@ def _record_decision_row(
         "decided_at": decided_at,
         "decision_event_id": decision_event_id,
         "decided_in_bulk": bulk,
-        "resolved": True,
-        "acked": True,
+        "resolved": not replied,
+        "closed_by_decision": not replied,
     }, db=connection)
     if row is None:
         raise CommentActionError("not_found", "Comment not found")
+    if decided_by_thread_id:
+        from doceditor import writer_line
+        from doceditor.comment_recipients import reset_action
+        reset_action(connection, row, decided_by_thread_id)
+        # A decision made holding the thread's writer turn settles the agent's saved row in this write.
+        writer_line.landed(connection, str(row.get("parent_id") or row["id"]), decided_by_thread_id)
     return row
 
 
@@ -141,6 +166,7 @@ def validate_decision_reason(reason: str | None) -> str | None:
 def record_decision(
     comment_id: str, *, decision: str, decided_by: str,
     decided_by_thread_id: str | None, reason: str | None = None, db=None,
+    hashes: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     """Record one decision and return the decided row."""
     reason = validate_decision_reason(reason)
@@ -152,6 +178,8 @@ def record_decision(
             decided_by_thread_id=decided_by_thread_id, decision_event_id=decision_event_id,
             decided_at=decided_at,
         )
+        if hashes is not None:
+            suggestion_history.record_history(connection, decision_event_id, row["artifact_id"], [row], *hashes)
         feedback_suggestion_decisions.record_suggestion_decisions(
             connection, [row], decision=DECISIONS[decision], decided_by=decided_by,
             decided_by_thread_id=decided_by_thread_id, decision_event_id=decision_event_id,
@@ -176,8 +204,13 @@ def check_user_text_edit(comment: dict[str, Any], fields: dict[str, Any]) -> Non
 def reopen_fields(comment: dict[str, Any], fields: dict[str, Any]) -> dict[str, Any]:
     """Apply the re-open rule to a comment patch.
 
-    Re-opening a rejected suggestion clears its decision. An accepted one
-    cannot re-open, because its edit is already in the text.
+    The two ways a decided suggestion re-opens:
+
+    - Re-open (this patch): re-opening a rejected suggestion clears its decision. An
+      accepted one cannot re-open, because its edit is already in the text.
+    - Reply (``comments.create_with_status``): the first reply to a suggestion its
+      decision closed re-opens it and keeps the decision (``comments.closed_by_decision``). A
+      thread a person resolved stays resolved whatever replies follow, as for any comment.
     """
     if fields.get("resolved") is True:
         if comment.get("replacement") is not None and not comment.get("decision"):
@@ -185,7 +218,6 @@ def reopen_fields(comment: dict[str, Any], fields: dict[str, Any]) -> dict[str, 
                 "suggestion_decision_required",
                 "Accept or reject this suggestion instead of resolving it.",
             )
-        fields = {**fields, "acked": True}
     if fields.get("resolved") is not False or not comment.get("decision"):
         return fields
     if comment["decision"] == DECISIONS["accept"]:
@@ -213,6 +245,20 @@ async def decide_suggestion(
     if decision not in DECISIONS:
         raise CommentActionError("decision", "decision must be accept or reject")
     reason = validate_decision_reason(reason)
+    artifact_id = await run_in_db(store.get_artifact_id_for_comment, comment_id)
+    if artifact_id is None:
+        raise CommentActionError("not_found", "Comment not found")
+    async with accept_lock(artifact_id):
+        return await _decide_suggestion(
+            comment_id, decision, user_id=user_id, decided_by=decided_by, actor_thread_id=actor_thread_id,
+            write=write, include_document=include_document, reason=reason)
+
+
+async def _decide_suggestion(
+    comment_id: str, decision: str, *, user_id: str, decided_by: str,
+    actor_thread_id: str | None, write: DocumentWriter, include_document: bool, reason: str | None,
+) -> dict[str, Any]:
+    """An Accept runs this whole body under its document's ``accept_lock``."""
 
     def _load():
         db = get_db()
@@ -225,7 +271,7 @@ async def decide_suggestion(
             check_decider(user_id=user_id, actor_thread_id=actor_thread_id, artifact=artifact, db=db)
             if decision == "accept" and comment.get("insert_after"):
                 comment["_accepted_insertions"] = store.accepted_insertions(
-                    comment["artifact_id"], comment["anchor_text"], db=db)
+                    comment["artifact_id"], [comment["anchor_text"]], db=db)[comment["anchor_text"]]
             return comment, artifact, owner[1] if owner else None
         finally:
             db.close()
@@ -240,24 +286,27 @@ async def decide_suggestion(
             "before deciding it again.",
         )
     live_receipt = None
+    hashes = None
     if decision == "accept":
         from doceditor.live_suggestions import accept_live
         live_receipt = await accept_live(artifact, project_id, [comment], actor_thread_id, user_id=user_id, single=True)
         if live_receipt is None:
-            document_text = await run_off_db(read_doc_text, artifact["path"])
+            document_text = await run_off_db(read_suggestion_text, artifact["path"])
+            updated_text = applied_text(comment, document_text)
             await write(
-                artifact["path"], applied_text(comment, document_text), project_id,
+                artifact["path"], updated_text, project_id,
                 f"Accepted suggestion {comment_id} from {comment['author']}",
                 hashlib.sha256(document_text.encode()).hexdigest(),
-                str(comment["author"]) if comment["author_kind"] == "user" else None,
+                str(comment["author"]) if comment["author_kind"] == "user" else None, (comment_id,),
             )
+            hashes = (hashlib.sha256(document_text.encode()).hexdigest(), hashlib.sha256(updated_text.encode()).hexdigest())
 
     def _record():
         db = get_db()
         try:
             return record_decision(
                 comment_id, decision=decision, decided_by=decided_by,
-                decided_by_thread_id=actor_thread_id, reason=reason, db=db,
+                decided_by_thread_id=actor_thread_id, reason=reason, db=db, hashes=hashes,
             )
         finally:
             db.close()

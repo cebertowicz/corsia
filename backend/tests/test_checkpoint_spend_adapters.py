@@ -7,6 +7,9 @@ from types import SimpleNamespace
 import pytest
 from core.checkpoint_fork_kind import CHECKPOINT_KIND
 
+# These calls report both cache counts as zero; an omitted count would be unknown.
+_CACHE_MEASURED_ZERO = {"cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+
 
 @pytest.mark.asyncio
 async def test_native_reports_paid_call_before_tool_failure(monkeypatch):
@@ -41,6 +44,45 @@ async def test_native_reports_paid_call_before_tool_failure(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("error_kind, usage_body, observed_calls", [
+    ("provider_stream_truncated", {}, 1),
+    ("provider_server_unreachable", {}, 0),
+    ("provider_model_not_loaded", {}, 0),
+    ("provider_server_unreachable", {"total_tokens": 40}, 1),
+])
+async def test_native_failed_call_skips_usage_only_when_never_sent(
+    monkeypatch, error_kind, usage_body, observed_calls,
+):
+    """A call that reached the provider records usage, unknown or not; only a
+    call refused before it connected has nothing to record."""
+    from core import fork_native as native
+    from llm.router import LLMResponse
+    from test_checkpoint_provider_adapters import _request, _source
+
+    observed = []
+
+    async def usage(key, model, measured):
+        observed.append(measured)
+
+    async def completion(**_kwargs):
+        return LLMResponse(
+            content="stream truncated", usage=usage_body, finish_reason="error",
+            error_kind=error_kind,
+        )
+
+    async def agent():
+        return SimpleNamespace(max_iterations=2, tools=SimpleNamespace(execute=None))
+
+    monkeypatch.setattr(native, "_get_agent", agent)
+    monkeypatch.setattr(native, "_chat_completion", completion)
+    monkeypatch.setattr(native, "_provider_params", lambda model: {"model": model})
+    request = replace(_request(_source(native)), on_usage=usage)
+    with pytest.raises(Exception, match="stream truncated"):
+        await native.invoke_fork(request, asyncio.Event(), kind=CHECKPOINT_KIND)
+    assert len(observed) == observed_calls
+
+
+@pytest.mark.asyncio
 async def test_cc_complete_usage_precedes_tool_and_excludes_aggregate():
     from core.fork_cc_io import _ToolBoundary
     from core.fork_cc_context import CCForkContext
@@ -57,7 +99,7 @@ async def test_cc_complete_usage_precedes_tool_and_excludes_aggregate():
     await boundary.observe({"type": "assistant", "message": {
         "id": "response-1", "stop_reason": "tool_use", "content": [
             {"type": "tool_use", "id": "edit", "name": "edit", "input": {}},
-        ], "usage": {"input_tokens": 100, "output_tokens": 20},
+        ], "usage": {"input_tokens": 100, "output_tokens": 20, **_CACHE_MEASURED_ZERO},
     }})
 
     async def edit():
@@ -65,7 +107,7 @@ async def test_cc_complete_usage_precedes_tool_and_excludes_aggregate():
         return "done"
 
     assert await boundary.execute(edit, "edit", "edit", {}) == "done"
-    await boundary.observe({"type": "result", "usage": {"input_tokens": 100, "output_tokens": 20}})
+    await boundary.observe({"type": "result", "usage": {"input_tokens": 100, "output_tokens": 20, **_CACHE_MEASURED_ZERO}})
     assert len(observed) == 1
 
 
@@ -76,7 +118,7 @@ async def test_cc_complete_usage_precedes_tool_and_excludes_aggregate():
         ({"type": "stream_event", "event": {"type": "message_stop"}}, None, "response-1", "claude-sonnet-5-5"),
         # The aggregate is no one call, so it names no vendor model and the
         # ledger owner keys the target's expected one.
-        ({"type": "result"}, {"input_tokens": 100, "output_tokens": 20}, "aggregate", None),
+        ({"type": "result"}, {"input_tokens": 100, "output_tokens": 20, **_CACHE_MEASURED_ZERO}, "aggregate", None),
     ],
 )
 async def test_cc_terminal_usage_keeps_the_vendor_reported_model(terminal, terminal_usage, expected_key, expected_model):
@@ -94,7 +136,7 @@ async def test_cc_terminal_usage_keeps_the_vendor_reported_model(terminal, termi
                              on_usage=usage)
     await boundary.observe({"type": "stream_event", "event": {"type": "message_start", "message": {
         "id": "response-1", "model": "claude-sonnet-5-5",
-        "usage": {"input_tokens": 100},
+        "usage": {"input_tokens": 100, **_CACHE_MEASURED_ZERO},
     }}})
     if terminal_usage is None:
         await boundary.observe({"type": "stream_event", "event": {

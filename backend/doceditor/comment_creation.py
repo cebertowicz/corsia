@@ -6,16 +6,15 @@ from pathlib import Path
 from uuid import uuid4
 
 from doceditor import comments
-from doceditor.doc_images import check_image_quote, widen_to_image
+from doceditor.comment_action_errors import CommentSelectionChanged, identity_settling, passage_gone
+from doceditor.doc_images import widen_to_image
 from doceditor.image_regions import check_region_target
 from doceditor.live_document import IdentityInUse
-from doceditor.quote_anchor import anchor_context, resolve_quote
-from infra import app_loop, write_effects
+from doceditor.live_text import utf16_slice
+from doceditor.quote_anchor import anchor_context, kept_place, resolve_quote
+import infra.app_loop as app_loop
+from infra import write_effects
 from infra.db_async import run_in_db
-
-
-class CommentSelectionChanged(ValueError):
-    """The selection a browser captured can no longer be anchored; its draft is kept and it selects again."""
 
 
 @dataclass(frozen=True)
@@ -25,6 +24,7 @@ class Anchor:
     end: int
     prefix: str | None
     suffix: str | None
+    text: str
 
 
 @dataclass
@@ -50,26 +50,51 @@ class CreateReceipt:
                 self.rolled_back = True
 
 
-def browser_anchor(live, identifier: str | None, quote: str) -> Anchor:
-    """The span this comment's own capture reserved, which the live text has carried since."""
+def kept_sides(request) -> bool:
+    """A person's new comment sent with its kept draft's sides, which place it when no capture is held for it."""
+    return (request.browser and bool(request.quote) and not request.parent_id and not request.review
+            and request.kept_prefix is not None and request.kept_suffix is not None)
+
+
+def kept_anchor(text: str, request) -> Anchor:
+    """The kept draft's passage in ``text``, found by its quote with both kept sides, or a refusal."""
+    place = kept_place(text, request.quote, prefix=request.kept_prefix, suffix=request.kept_suffix)
+    if place is None:
+        raise passage_gone()
+    return Anchor(request.quote, place[0], place[1], request.kept_prefix, request.kept_suffix, text)
+
+
+def browser_anchor(live, identifier: str | None, request=None) -> Anchor:
+    """The span this comment's own capture reserved, anchored on the text the live document holds there now.
+
+    With no capture held (the page that made it reloaded or went), a ``request`` carrying its kept draft's
+    sides is placed by them instead (`kept_anchor`).
+    """
+    text = live.text
     span = live.held_span(identifier)
-    context = anchor_context(live.text, *span, quote) if span is not None else None
-    if context is None:
+    if span is None and request is not None and kept_sides(request):
+        return kept_anchor(text, request)
+    quote = utf16_slice(text, *span) if span is not None else None
+    context = anchor_context(text, *span, quote) if span is not None and quote else None
+    if span is None or not quote or context is None:
         live.release(identifier)
         raise CommentSelectionChanged("The text you selected changed or was removed. Select it again; your draft is kept.")
-    return Anchor(quote, *span, *context)
+    return Anchor(quote, span[0], span[1], context[0], context[1], text)
 
 
 def quote_anchor(live, quote: str, near: str | None) -> Anchor:
     text = live.text
     start, end = resolve_quote(text, quote, near)
-    return Anchor(quote, start, end, *(anchor_context(text, start, end, quote) or (None, None)))
+    prefix, suffix = anchor_context(text, start, end, quote) or (None, None)
+    return Anchor(quote, start, end, prefix, suffix, text)
 
 
 def image_anchor(live, quote: str, near: str | None) -> Anchor:
     """An agent's region in a document: the whole markdown of the image its quote is inside."""
-    start, end = resolve_quote(live.text, quote, near)
-    return Anchor(*widen_to_image(live.text, start, end))
+    text = live.text
+    start, end = resolve_quote(text, quote, near)
+    image_quote, image_start, image_end, prefix, suffix = widen_to_image(text, start, end)
+    return Anchor(image_quote, image_start, image_end, prefix, suffix, text)
 
 
 async def create_comment_owned(*, path: str | None, artifact_id: str | None,
@@ -125,7 +150,7 @@ async def _reserve_and_create(manager, path, artifact_id, identifier, author, us
             raise comments.CrossArtifactIdError("client_id belongs to another artifact or author") from exc
         anchor = prepare(live)
         if identifier in live.ranges:
-            raise CommentSelectionChanged("Comment identity is still settling; try again.")
+            raise identity_settling()
         # The capture's reserved span becomes the comment's own range.
         live.adopt(identifier, anchor.start, anchor.end)
         receipt = CreateReceipt()
@@ -145,12 +170,10 @@ async def create_validated_comment(request, client_id):
 
     if request.region is not None:
         check_region_target(request.path, request.quote)
-        if request.browser and request.quote:
-            check_image_quote(request.quote)
     prepare = None
     if request.quote and not request.parent_id and not request.review:
         if request.browser:
-            prepare = lambda live: browser_anchor(live, client_id, request.quote)
+            prepare = lambda live: browser_anchor(live, client_id, request)
         elif request.region is not None:
             prepare = lambda live: image_anchor(live, request.quote, request.near)
         else:

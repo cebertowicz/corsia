@@ -5,13 +5,14 @@ import { expect, type APIRequestContext, type Page, type TestInfo } from '@playw
 import { createSession, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
 import { syntheticPng } from '../support/syntheticImages';
 import { drag, settled, shoot } from '../support/imageRegionComments';
-import { headerSend, holdPersonBatches, leaveUserCommentsUnsent, sendByKeyboard, watchSendRequests, turnOffDocumentComments } from '../support/heldComments';
+import { openComments } from '../support/commentDrawer';
+import { headerSend, shownHeaderSend, holdPersonBatches, leaveUserCommentsUnsent, sendByKeyboard, watchSendRequests, turnOffDocumentComments } from '../support/heldComments';
 import { beginComment, submitButton } from '../support/liveCommentProof';
 import { installPaintedFrames, type EachPaintedFrame } from '../support/paintedFrames';
-import { expectBarFits } from '../support/docImageComments';
+import { clickDocImage, expectBarFits } from '../support/docImageComments';
 
 // Comments on parts of an image inside a document (DCOL-FR13.3, 13.5, 13.6, 13.12): the viewer over the document,
-// the margin marker and drawer group back in it, and the one feedback batch both show and send.
+// the comments pill, the drawer group and the image itself back in it, and the one feedback batch both show and send.
 
 const NATURAL = { width: 1600, height: 1000 };
 const REPLACED_NATURAL = { width: 1200, height: 800 };
@@ -32,7 +33,7 @@ async function holdOneDocumentComment(page: Page) {
 	try {
 		await beginComment(page, 'Paragraph 2:', 'Reword this paragraph');
 		await submitButton(page).click();
-		await expect(page.getByPlaceholder('Comment…')).toHaveCount(0);
+		await expect(page.getByPlaceholder('Comment, or @ to tag an agent')).toHaveCount(0);
 		await putSheetAway(page);
 	} finally {
 		holdPersonBatches(false);
@@ -76,23 +77,24 @@ async function seedDocument(page: Page, request: APIRequestContext, label: strin
 const overlay = (page: Page) => page.locator('.image-overlay');
 const bar = (page: Page) => overlay(page).locator('.bar');
 const docImage = (page: Page) => page.locator('.cm-md-image img').first();
-const marker = (page: Page) => page.locator('.cm-comment-marker').first();
+/** The document's header pill names the thread the image carries: no margin icon stands beside the image any more. */
+const imageThread = (page: Page) => page.locator('[data-comments-entry]');
 const drawer = (page: Page) => page.locator('.canvas-comment-drawer, .drawer-panel[role="dialog"]');
 const tag = (page: Page, number: number) => overlay(page).locator(`[data-region-tag="${number}"]:not([inert])`);
 const viewerSend = (page: Page) => bar(page).getByRole('button', { name: /^Send/ });
-const docComments = (page: Page) => page.locator('.document-header .comment-status');
+const docComments = (page: Page) => page.locator('[data-comments-entry]');
 /** The document's pending batch, as its header pill names it; its Send is the document header's. */
-const unsentName = (count: number) => new RegExp(`, ${count} messages? not sent yet$`);
+const unsentName = (count: number) => new RegExp(`, ${count} waiting for Send$`);
 const drawerThumb = (page: Page) => drawer(page).locator('[data-region-thumb]').first();
-/** The document's own delivery row: what was sent, or not delivered with Retry. */
-const docDelivery = (page: Page) => page.locator('.document-header .feedback-controls');
+/** The document's own delivery row, in Details' Comments section: what was sent, or not delivered with Retry. */
+const docDelivery = (page: Page) => page.locator('[data-doc-comments-drawer] .drawer-foot');
 /** Back from the viewer to the document, then its comments drawer opened from the header pill. */
 async function backToDocumentDrawer(page: Page) {
 	await bar(page).getByRole('button', { name: 'Back to walkthrough.md' }).click();
 	await expect(overlay(page)).toHaveCount(0);
-	await docComments(page).click();
+	await openComments(page);
 	await expect(drawer(page)).toBeVisible();
-	await expect(page.locator('[data-drawer-unsent]'), 'the drawer has no send footer').toHaveCount(0);
+	await expect(drawer(page).locator('.drawer-foot'), 'the drawer has its delivery footer').toHaveCount(1);
 }
 /** The document's comments drawer closed with its own Close button. */
 async function closeDocumentDrawer(page: Page) {
@@ -110,7 +112,8 @@ async function cardOpensViewerAndReturns(page: Page, testInfo: TestInfo, text: s
 	const card = drawer(page).locator('.ct').filter({ hasText: text });
 	await card.scrollIntoViewIfNeeded();
 	const scrolled = await drawerList(page).evaluate((list) => list.scrollTop);
-	await card.click();
+	// The comment's own text: the middle of the card is now the reply field, which a click focuses and does not open the viewer from.
+	await card.locator('.ct-original').click();
 	await expect(overlay(page)).toBeVisible();
 	await expect(overlay(page).locator('[data-region-tag][aria-pressed="true"]:not([inert])')).toHaveCount(1);
 	await expect(page.locator('[data-doc-comments-drawer]')).toBeHidden();
@@ -154,7 +157,7 @@ async function reopenDocument(page: Page) {
 }
 /** Opens the document's image in the viewer and waits until it has drawn and fitted. */
 async function openImage(page: Page, which = 0) {
-	await page.locator('.cm-md-image img').nth(which).click();
+	await clickDocImage(page, which);
 	await expect(overlay(page)).toBeVisible();
 	const img = overlay(page).locator('.frame img');
 	await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(NATURAL.width);
@@ -176,31 +179,30 @@ async function commentOnRegion(page: Page, text: string, at = { x: 0.2, y: 0.25 
 	const under = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('.tag')?.getAttribute('aria-label') ?? null, from);
 	expect(under, `the drag for "${text}" starts on bare image`).toBeNull();
 	await drag(page, from, to);
-	const composer = page.locator('textarea[placeholder="Comment…"]');
+	const composer = page.locator('textarea[placeholder="Comment, or @ to tag an agent"]');
 	await expect(composer).toBeVisible();
 	await composer.fill(text);
 	await page.keyboard.press('ControlOrMeta+Enter');
 	await expect(composer).toHaveCount(0);
 }
-/** On a phone the posted comment stays open in a sheet over the bar; Done puts it away, as before a user's next tap. */
+/** On a phone the posted comment stays open in a sheet over the bar; Close puts it away, as before a user's next tap. */
 async function putSheetAway(page: Page) {
 	if ((page.viewportSize()?.width ?? 1440) > 768) return;
 	const backdrop = page.locator('[data-adaptive-drawer].drawer-backdrop');
 	await expect(backdrop).toBeVisible();
 	const layer = () => page.evaluate(() => (history.state as { backLayer?: number } | null)?.backLayer ?? null);
 	const open = await layer();
-	await page.getByRole('button', { name: 'Done', exact: true }).click();
+	await page.getByRole('button', { name: 'Close', exact: true }).click();
 	await expect(backdrop).toHaveCount(0);
 	// The sheet pops its history entry asynchronously; a tap before that pop would be undone by it.
 	if (open !== null) await expect.poll(layer, { message: 'the sheet\'s history entry is gone' }).not.toBe(open);
 }
 const nextFrames = (page: Page) => page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 /**
- * Each margin marker sits at the top of its own image, in either theme, two frames after the theme changes: the rail
- * follows an image's size and place as it draws, with no waiting for things to settle. Leaving the viewer re-lays the
- * document out at its column's width first; that settles before the theme changes, so each switch is measured alone.
+ * The document, once its images have stopped moving, in both themes: evidence of the image and its comments after leaving the viewer.
+ * Leaving the viewer re-lays the document out at its column's width first; that settles before the theme changes.
  */
-async function expectMarkersBesideImages(page: Page, testInfo: TestInfo, name: string) {
+async function expectImagesSettled(page: Page, testInfo: TestInfo, name: string) {
 	let last = '';
 	await expect.poll(async () => {
 		const now = JSON.stringify(await page.locator('.cm-md-image').evaluateAll((images) => images.map((image) => image.getBoundingClientRect().toJSON())));
@@ -213,12 +215,7 @@ async function expectMarkersBesideImages(page: Page, testInfo: TestInfo, name: s
 		await page.emulateMedia({ colorScheme: scheme });
 		await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
 		await nextFrames(page);
-		const markers = page.locator('.cm-comment-marker');
-		for (let index = 0; index < await markers.count(); index++) {
-			const image = (await page.locator('.cm-md-image').nth(index).boundingBox())!;
-			const mark = (await markers.nth(index).boundingBox())!;
-			expect(Math.abs(mark.y - image.y), `${scheme}: marker ${index + 1} at ${mark.y}, its image's top at ${image.y}`).toBeLessThanOrEqual(2);
-		}
+		expect(await page.locator('.cm-comment-marker').count(), 'no margin icon stands beside an image').toBe(0);
 		await saveEvidenceScreenshot(page, testInfo, `${name}-${scheme}`, { fullPage: false });
 	}
 }
@@ -235,7 +232,7 @@ async function startSampling(page: Page) {
 		(window as unknown as { __sender: typeof state }).__sender = state;
 		const start = performance.now();
 		const measure = (): Sample => {
-			const slot = document.querySelector<HTMLElement>('.document-header .sending-now');
+			const slot = document.querySelector<HTMLElement>('[data-doc-comments-drawer] .sending-now');
 			const button = slot?.querySelector('.btn');
 			const status = !slot ? 'gone' : !button ? 'sent' : button.classList.contains('loading') ? 'sending' : 'pending';
 			return [Math.round(performance.now() - start), status, Math.round((document.querySelector('.cm-content')?.getBoundingClientRect().top ?? 0) * 10) / 10];
@@ -281,14 +278,14 @@ test.describe('@flow:image-region-comments @surface:documents comments on images
 		await page.keyboard.press('Escape');
 		await bar(page).getByRole('button', { name: 'Back to walkthrough.md' }).click();
 		await expect(overlay(page)).toHaveCount(0);
-		await expect(marker(page)).toBeVisible();
+		await expect(imageThread(page)).toHaveAttribute('aria-label', /^1 comments?\b/);
 
 		const replaced = await request.put(`/api/files/content${query}`, {
 			data: { path: imagePath, text: svgImage(REPLACED_NATURAL), thread_id: seeded.sessionId },
 		});
 		expect(replaced.ok(), `image replace failed: ${replaced.status()}`).toBeTruthy();
 		await expect.poll(() => docImage(page).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(REPLACED_NATURAL.width);
-		await expect(marker(page)).toBeVisible();
+		await expect(imageThread(page)).toHaveAttribute('aria-label', /^1 comments?\b/);
 	});
 
 	test('reopens a replaced image and keeps its region comment on the fresh image', async ({ page, request }, testInfo) => {
@@ -302,16 +299,16 @@ test.describe('@flow:image-region-comments @surface:documents comments on images
 		await page.keyboard.press('Escape');
 		await bar(page).getByRole('button', { name: 'Back to walkthrough.md' }).click();
 		await expect(overlay(page)).toHaveCount(0);
-		await expect(marker(page)).toBeVisible();
+		await expect(imageThread(page)).toHaveAttribute('aria-label', /^1 comments?\b/);
 
 		fs.writeFileSync(seeded.imagePath, syntheticPng(REPLACED_NATURAL.width, REPLACED_NATURAL.height));
 		await page.getByRole('button', { name: 'Close walkthrough.md' }).click();
 		await expect(page.getByRole('button', { name: 'Close walkthrough.md' })).toHaveCount(0);
 		await reopenDocument(page);
 		await expect.poll(() => docImage(page).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(REPLACED_NATURAL.width);
-		await expect(marker(page)).toBeVisible();
+		await expect(imageThread(page)).toHaveAttribute('aria-label', /^1 comments?\b/);
 
-		await marker(page).click();
+		await docImage(page).click();
 		await expect(overlay(page)).toBeVisible();
 		await expect.poll(() => overlay(page).locator('.frame img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(REPLACED_NATURAL.width);
 		await expect(tag(page, 1)).toBeVisible();
@@ -334,7 +331,7 @@ test.describe('@flow:image-region-comments @surface:documents comments on images
 		await commentOnRegion(page, 'The header crowds the logo');
 		await expect(tag(page, 1)).toBeVisible();
 		// The comment is held for the image: the bar's Send is its one sender, and the document's header has none for it.
-		await expect(viewerSend(page)).toHaveText('Send 1 comment');
+		await expect(viewerSend(page).locator('.send-full')).toHaveText('Send 1 comment');
 		await page.keyboard.press('Escape');
 		await expectBarFits(page);
 		await shoot(page, testInfo, 'doc-1440-03-viewer-pending', true);
@@ -345,27 +342,28 @@ test.describe('@flow:image-region-comments @surface:documents comments on images
 		await expect(overlay(page)).toHaveCount(0);
 		await expect.poll(() => sends.document).toHaveLength(1);
 		expect(JSON.parse(sends.document[0]).delivery_policy).toBe('image-held');
-		await expect(docComments(page)).not.toHaveAttribute('aria-label', /not sent yet/);
+		await expect(docComments(page)).not.toHaveAttribute('aria-label', /waiting for Send/);
+		await openComments(page);
 		await expect(headerSend(page)).toHaveCount(0);
-		await expect(marker(page)).toBeVisible();
-		await expectMarkersBesideImages(page, testInfo, 'doc-1440-04-document-marker');
+		await closeDocumentDrawer(page);
+		await expect(imageThread(page)).toHaveAttribute('aria-label', /^1 comments?\b/);
+		await expectImagesSettled(page, testInfo, 'doc-1440-04-document');
 
-		// J3: the marker opens the viewer on its comment, its card at its tag.
-		await marker(page).click();
+		// J3: pressing the image opens the viewer with the comment's tag on it (no margin icon stands by the image; the drawer below opens one comment).
+		await docImage(page).click();
 		await expect(overlay(page)).toBeVisible();
-		await expect(tag(page, 1)).toHaveAttribute('aria-pressed', 'true');
-		await expect(page.locator('[data-popover]')).toContainText('The header crowds the logo');
-		await shoot(page, testInfo, 'doc-1440-05-marker-opens-card', true);
-		await page.keyboard.press('Escape');
+		await expect(tag(page, 1)).toBeVisible();
+		await shoot(page, testInfo, 'doc-1440-05-image-opens-viewer', true);
 		await bar(page).getByRole('button', { name: 'Back to walkthrough.md' }).click();
 		await expect(overlay(page)).toHaveCount(0);
 
 		// FR13.6: the document's drawer groups the image's comments under its thumbnail; a card opens the viewer at its tag.
-		await docComments(page).click();
+		await openComments(page);
 		const card = page.locator('.canvas-comment-drawer .ct').filter({ hasText: 'The header crowds the logo' });
 		await expect(card).toBeVisible();
 		await expect(drawerThumb(page)).toBeVisible();
-		await expect(drawer(page).locator('[data-drawer-unsent]')).toHaveCount(0);
+		await expect(drawer(page).locator('.drawer-foot')).toHaveCount(1);
+		await expect(headerSend(page)).toHaveCount(0);
 		await shoot(page, testInfo, 'doc-1440-06-drawer-image-group', true);
 		await cardOpensViewerAndReturns(page, testInfo, 'The header crowds the logo', 'back', 'doc-1440-06b-drawer-card');
 
@@ -373,8 +371,8 @@ test.describe('@flow:image-region-comments @surface:documents comments on images
 		await closeDocumentDrawer(page);
 		await holdOneDocumentComment(page);
 		await expect(docComments(page)).toHaveAttribute('aria-label', unsentName(1));
-		await expect(headerSend(page)).toHaveText('Send 1 comment');
-		await expect(headerSend(page)).toBeInViewport({ ratio: 1 });
+		await expect(await shownHeaderSend(page)).toBeInViewport({ ratio: 1 });
+		await expect(headerSend(page).locator('.send-full')).toHaveText('Send 1 comment');
 		await shoot(page, testInfo, 'doc-1440-06c-header-send', true);
 		const sent = await sendByKeyboard(page, headerSend(page), async () => {
 			// The document's row says what was sent, and says it for 1.5 s only: check it as the Send goes.
@@ -384,7 +382,7 @@ test.describe('@flow:image-region-comments @surface:documents comments on images
 		const body = sent.postDataJSON() as { artifact_id?: string; delivery_policy?: string } | null;
 		if (body?.artifact_id) expect(body.artifact_id).toBe(seeded.artifactId);
 		expect(body?.delivery_policy).toBe('document-held');
-		await expect(docComments(page)).not.toHaveAttribute('aria-label', /not sent yet/);
+		await expect(docComments(page)).not.toHaveAttribute('aria-label', /waiting for Send/);
 		await shoot(page, testInfo, 'doc-1440-08-document-sent', true);
 	});
 
@@ -398,7 +396,7 @@ test.describe('@flow:image-region-comments @surface:documents comments on images
 		await openImage(page);
 		await expect(viewerSend(page)).toHaveCount(0);
 		// On a phone Back shows only "Back"; its name still says where it goes.
-		await expect(bar(page).getByRole('button', { name: 'Back to walkthrough.md' })).toHaveText(/^\s*Back\s*$/);
+		await expect(bar(page).getByRole('button', { name: 'Back to walkthrough.md' })).toHaveText('Back', { useInnerText: true });
 		await expect(bar(page).getByRole('button', { name: 'Fit', exact: true })).toBeVisible();
 		await expect(bar(page).locator('[data-image-comment]')).toBeVisible();
 		await expect(bar(page).locator('[data-image-comments-pill]')).toBeVisible();
@@ -406,7 +404,7 @@ test.describe('@flow:image-region-comments @surface:documents comments on images
 
 		await commentOnRegion(page, 'Tap target too small');
 		// The comment is held for the image: the bar's Send is its one sender.
-		await expect(viewerSend(page)).toHaveText('Send 1 comment');
+		await expect(viewerSend(page).locator('.send-full')).toHaveText('Send 1 comment');
 		await page.keyboard.press('Escape');
 		// Every bar control keeps a 44 px target; the comments pill can reflow inside the screen.
 		for (const control of await bar(page).locator('button').all()) {
@@ -418,27 +416,28 @@ test.describe('@flow:image-region-comments @surface:documents comments on images
 
 		await bar(page).getByRole('button', { name: 'Back to walkthrough.md' }).click();
 		await expect(overlay(page)).toHaveCount(0);
-		await expect(docComments(page)).not.toHaveAttribute('aria-label', /not sent yet/);
-		await expectMarkersBesideImages(page, testInfo, 'doc-393-04-document-marker');
-		await docComments(page).click();
+		await expect(docComments(page)).not.toHaveAttribute('aria-label', /waiting for Send/);
+		await expectImagesSettled(page, testInfo, 'doc-393-04-document');
+		await openComments(page);
 		await expect(page.locator('.drawer-panel[role="dialog"], .canvas-comment-drawer').getByText('Tap target too small')).toBeVisible();
 		await expect(drawerThumb(page)).toBeVisible();
-		await expect(drawer(page).locator('[data-drawer-unsent]')).toHaveCount(0);
+		await expect(drawer(page).locator('.drawer-foot')).toHaveCount(1);
+		await expect(headerSend(page)).toHaveCount(0);
 		await shoot(page, testInfo, 'doc-393-05-drawer-image-group', true);
 		await cardOpensViewerAndReturns(page, testInfo, 'Tap target too small', 'escape', 'doc-393-05b-drawer-card');
 
 		// A comment made in the document is held for its owner: the header's Send, whole inside the screen, sends it.
 		await closeDocumentDrawer(page);
 		await holdOneDocumentComment(page);
-		await expect(headerSend(page)).toHaveText('Send 1 comment');
-		await expect(headerSend(page)).toBeInViewport({ ratio: 1 });
+		await expect(await shownHeaderSend(page)).toBeInViewport({ ratio: 1 });
+		await expect(headerSend(page).locator('.send-full')).toHaveText('Send 1 comment');
 		await shoot(page, testInfo, 'doc-393-05c-header-send', true);
 		await sendByKeyboard(page, headerSend(page));
-		await expect(docComments(page)).not.toHaveAttribute('aria-label', /not sent yet/);
+		await expect(docComments(page)).not.toHaveAttribute('aria-label', /waiting for Send/);
 		await shoot(page, testInfo, 'doc-393-06-document-sent', true);
 	});
 
-	for (const width of [1440, 393]) test(`many comments on two images: tags in the viewer, a marker per image, a drawer group per image (${width})`, async ({ page, request }, testInfo) => {
+	for (const width of [1440, 393]) test(`many comments on two images: tags in the viewer, a drawer group per image (${width})`, async ({ page, request }, testInfo) => {
 		mockOnly(testInfo);
 		test.setTimeout(240_000);
 		await page.setViewportSize({ width, height: width > 768 ? 900 : 852 });
@@ -466,14 +465,13 @@ test.describe('@flow:image-region-comments @surface:documents comments on images
 		if (width > 768) await page.keyboard.press('Escape');
 		await bar(page).getByRole('button', { name: 'Back to walkthrough.md' }).click();
 		await expect(overlay(page)).toHaveCount(0);
-		// A marker beside each image, and the document's row counting all six.
-		await expect(page.locator('.cm-comment-marker')).toHaveCount(2);
+		// The document's row counts all six.
 		await leaveUserCommentsUnsent(request, seeded.artifactId);
 		await expect(docComments(page)).toHaveAttribute('aria-label', unsentName(6));
-		await expectMarkersBesideImages(page, testInfo, `doc-${width}-many-02-document-two-markers`);
+		await expectImagesSettled(page, testInfo, `doc-${width}-many-02-document-two-images`);
 
 		// The drawer: one group per image, each under one thumbnail, comments in number order; scrolled to the second.
-		await docComments(page).click();
+		await openComments(page);
 		const thumbs = drawer(page).locator('[data-region-thumb]');
 		await expect(thumbs).toHaveCount(2);
 		await shoot(page, testInfo, `doc-${width}-many-03-drawer-two-groups`, true);
@@ -505,13 +503,13 @@ test.describe('@flow:image-region-comments @surface:documents comments on images
 		await commentOnRegion(page, 'The header crowds the logo');
 		await page.keyboard.press('Escape');
 		// The image's own Send sits in the viewer bar; the document's header shows none for it.
-		await expect(viewerSend(page)).toHaveText('Send 1 comment');
+		await expect(viewerSend(page).locator('.send-full')).toHaveText('Send 1 comment');
 		await expectBarFits(page);
 		await bar(page).getByRole('button', { name: 'Back to walkthrough.md' }).click();
 		await expect(overlay(page)).toHaveCount(0);
 		await holdOneDocumentComment(page);
-		await expect(headerSend(page)).toHaveText('Send 1 comment');
-		await expect(headerSend(page)).toBeInViewport({ ratio: 1 });
+		await expect(await shownHeaderSend(page)).toBeInViewport({ ratio: 1 });
+		await expect(headerSend(page).locator('.send-full')).toHaveText('Send 1 comment');
 		await shoot(page, testInfo, `doc-${width}-09-header-send`, true);
 
 		inject.undelivered = [{ id: 'batch-1', item_count: 1, undelivered_reason: 'owner_unavailable', attempts: 1, delivery_policy: 'document-held' }];
@@ -528,6 +526,7 @@ test.describe('@flow:image-region-comments @surface:documents comments on images
 		await expect(retry).toBeInViewport({ ratio: 1 });
 		if (width <= 768) expect((await retry.boundingBox())!.height, 'Retry keeps a 44 px target').toBeGreaterThanOrEqual(44);
 		await shoot(page, testInfo, `doc-${width}-10-document-undelivered-retry`, true);
+		await closeDocumentDrawer(page);
 		await openImage(page);
 		await expect(bar(page).getByRole('button', { name: /Retry/ })).toHaveCount(0);
 	});
@@ -547,7 +546,7 @@ test.describe('@flow:image-region-comments @surface:documents comments on images
 				if (!output || width !== 393) return;
 				// Still frames show the normal painted state, not the recording's deliberately slowed entrance.
 				await cdp.send('Animation.setPlaybackRate', { playbackRate: 1 });
-				await page.locator('.document-header').evaluate(async (element) => {
+				await page.locator('[data-doc-comments-drawer]').evaluate(async (element) => {
 					await Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => undefined)));
 				});
 				for (const colorScheme of ['light', 'dark'] as const) {
@@ -571,10 +570,10 @@ test.describe('@flow:image-region-comments @surface:documents comments on images
 				await bar(page).getByRole('button', { name: 'Back to walkthrough.md' }).click();
 				await expect(overlay(page)).toHaveCount(0);
 				await holdOneDocumentComment(page);
-				await expect(headerSend(page)).toBeVisible();
+				await expect(await shownHeaderSend(page)).toBeVisible();
 				await page.route('**/api/doc-feedback/send', async (route) => { await new Promise((resolve) => setTimeout(resolve, 800)); await route.fallback(); });
 				// Finish the setup's Send entrance before slowing and filming this send's lifecycle.
-				await page.locator('.document-header').evaluate(async (element) => {
+				await page.locator('[data-doc-comments-drawer]').evaluate(async (element) => {
 					await Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => undefined)));
 				});
 				await slow();

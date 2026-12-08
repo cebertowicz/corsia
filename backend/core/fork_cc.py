@@ -14,10 +14,11 @@ from history.types import HistoryBoundary
 from llm.resolution import ExecutionTarget
 from core import fork_cc_commands
 from subagents.cc_invocation import CONFINEMENT_NONE, ClaudeInvocation
-from subagents.cc_sessions import resolve_claude_dir
+
 from core.fork_runtime import ForkKind
 from core.fork_failures import ForkBinaryResolutionError
 from core.fork_types import (
+    ProviderForkRejected,
     ProviderForkRequest,
     ProviderForkResult,
 )
@@ -60,8 +61,7 @@ def _identity_from_live(live: Any):
     claude_dir = getattr(live, "claude_dir", None) or getattr(
         session, "claude_dir", None
     )
-    # Only a Default-account process carries no root: admission binds every other.
-    transcript = _transcript_path(provider_id, claude_dir or resolve_claude_dir()) if provider_id else None
+    transcript = _transcript_path(provider_id, claude_dir) if provider_id and claude_dir else None
     if transcript is None:
         return None
     definitions = getattr(live, "tool_definitions", None)
@@ -143,10 +143,13 @@ async def capture_warm_source(
     if not prefix:
         return warm_capture_refused(thread_id, "claude-code", "empty_prefix")
     if identity[6] != CONFINEMENT_NONE:
-        # A confined launch has no CORSIA tools a fork could use, and resuming
+        # A confined launch has only CORSIA's confined read tools, and resuming
         # its session must never widen what it may read.
         return warm_capture_refused(thread_id, "claude-code", "confined_launch")
-    invocation = replace(invocation, binary=binary)
+    from subagents.cc_git_snapshot import ensure_registered_git_snapshot
+
+    disabled = await ensure_registered_git_snapshot(thread_id, provider_id, invocation)
+    invocation = replace(invocation, binary=binary, disable_git_snapshot=disabled)
     launch_files = invocation.seed_file, invocation.mcp_config
     if not all(path and Path(path).is_file() for path in launch_files):
         return warm_capture_refused(thread_id, "claude-code", "launch_files_missing")
@@ -266,7 +269,10 @@ async def _invoke_fork(
     restored_seed = None
     try:
         if source is None:
-            argv = fork_cc_commands.cold_command(request, kind)
+            from subagents.managed_launch import workspace_git_snapshot_disabled
+
+            disabled = await asyncio.to_thread(workspace_git_snapshot_disabled, request.working_dir)
+            argv = fork_cc_commands.cold_command(request, kind, disable_git_snapshot=disabled)
             cwd = request.working_dir
         else:
             if source.restored_seed_text is not None:
@@ -296,12 +302,21 @@ async def _invoke_fork(
             on_tool_executor=on_tool_executor,
             spawned_at=spawned_at,
         )
-        if output.truncated:
-            return fork_cc_result.result(output.stdout, truncated=True, kind=kind)
-        diagnostic = output.failure or fork_cc_result.process_diagnostic(output.stderr, process.returncode, kind=kind)
-        return fork_cc_result.result_after_process(
-            output.stdout, diagnostic, process.returncode, kind=kind, input_note=output.input_note,
-        )
+        from core.fork_cc_limit import record_fork_limit
+
+        # Recorded before the outcome is decided, so a held input finds its verdict.
+        unrecorded = await record_fork_limit(output.stdout, request.vendor_account_receipt)
+        try:
+            if output.truncated:
+                return fork_cc_result.result(output.stdout, truncated=True, kind=kind)
+            diagnostic = output.failure or fork_cc_result.process_diagnostic(output.stderr, process.returncode, kind=kind)
+            return fork_cc_result.result_after_process(
+                output.stdout, diagnostic, process.returncode, kind=kind, input_note=output.input_note,
+            )
+        except ProviderForkRejected as error:
+            if unrecorded is None or type(error) is not ProviderForkRejected:
+                raise
+            raise ProviderForkRejected(f"{error} ({unrecorded})") from error
     finally:
         if snapshot is not None:
             snapshot.unlink(missing_ok=True)

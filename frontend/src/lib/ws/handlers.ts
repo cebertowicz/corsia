@@ -1,4 +1,6 @@
 import { get } from 'svelte/store';
+import { pruneReplacedRows } from '../messageReplacements';
+import { handleReplacementFrame } from './replacementFrame';
 import {
 	messages,
 	upsertVisibleThread,
@@ -11,6 +13,7 @@ import { emit } from './events';
 import { registerSubagent, setSubagentStatus, setSubagentInit } from '../stores/subagents';
 import { handleAuthOk, handleSystemDraining, handleWsError } from './handlersConnection';
 import { compareMessageOrder } from '../messageHistory';
+import { readMessageDeliveryState } from '../messageDelivery';
 import { startTypewriter } from './typewriter';
 import { consumeFirstRunOpening } from './firstRunOpeningReveal';
 import {
@@ -49,10 +52,10 @@ function reconcileCorrelatedMessage(
 		: existing
 			? { ...mergeMessageDelivery(existing, incoming), typewriterPos: existing.typewriterPos }
 			: incoming;
-	return [
+	return pruneReplacedRows([
 		...current.filter(message => message !== existing && message.id !== incoming.id),
 		reconciled,
-	];
+	]);
 }
 
 function reconcileQueuedInputReceipt(data: any): void {
@@ -73,7 +76,8 @@ function reconcileQueuedInputReceipt(data: any): void {
 			id: messageId,
 			created_at: queuedAt ?? correlated.created_at,
 			_optimistic: false,
-			delivery_state: 'queued',
+			// A resent input the server already stored reports where delivery has it.
+			delivery_state: readMessageDeliveryState(data?.delivery_state) ?? 'queued',
 			delivery_error: null,
 			...(revision !== undefined ? { delivery_revision: revision } : {}),
 		};
@@ -88,6 +92,7 @@ function reconcileQueuedInputReceipt(data: any): void {
 export function handleMessage(data: any, resetHeartbeat: () => void, isCurrentOwner = () => true) {
 	if (FORWARDED_TYPES.has(data.type)) { emit(data.type, data); return; }
 	switch (data.type) {
+		case 'messages_replaced': handleReplacementFrame(data); break;
 		case 'subagent_spawned': {
 			if (data.child_thread_id) {
 				registerSubagent(data.thread_id, data.child_thread_id, data.name || 'subagent', data.provider || 'cc', 'running');

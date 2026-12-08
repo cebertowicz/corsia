@@ -20,6 +20,11 @@ import infra.thread_execution as thread_execution
 from tests.child_parent_notice_helpers import delegated, wakes
 from tests.test_plan_wake_drive import lineage  # noqa: F401  (fixture)
 
+pytestmark = pytest.mark.usefixtures('signed_in_defaults')
+
+#: A worker's input is its parent's, as ``delegate_send`` stamps it: an agent's, not a person's.
+BRIEF = {"sender_kind": "agent"}
+
 
 @pytest.fixture
 def order(lineage, monkeypatch):
@@ -31,6 +36,15 @@ def order(lineage, monkeypatch):
 
     monkeypatch.setattr(thread_execution, "drive_thread", drive)
     return events
+
+
+async def _deliver_codex_terminal_and_drive(handler, event: dict, live) -> None:
+    """Deliver one Codex terminal, then let its detached terminal drive finish."""
+    from subagents.codex_runtime_state import drain_detached_drives
+    from tests.test_external_harness_plan_liveness import _deliver_codex_terminal
+
+    await _deliver_codex_terminal(handler, event, live)
+    await drain_detached_drives()
 
 
 @pytest.mark.parametrize(
@@ -45,11 +59,8 @@ def test_a_codex_childs_parent_is_driven_after_its_terminal_release(
     lineage, order, monkeypatch, event, kind,
 ):
     from codex_runtime_fixtures import _reset_runtime, _run
-    from subagents import codex_runtime, codex_runtime_events
-    from tests.test_external_harness_plan_liveness import (
-        _bind_active_turn,
-        _deliver_codex_terminal,
-    )
+    from subagents import codex_runtime, codex_runtime_state
+    from tests.test_external_harness_plan_liveness import _bind_active_turn
 
     _reset_runtime()
     delegated(lineage, with_worker_node=kind == "child_turn_errored")
@@ -57,17 +68,18 @@ def test_a_codex_childs_parent_is_driven_after_its_terminal_release(
         codex_thread_id="codex-thread", session=None,
         parent_thread_id="parent", name="codex",
     )
-    _bind_active_turn(live, "worker")
-    release = codex_runtime_events.release_and_drive_terminal
+    _bind_active_turn(live, "worker", metadata=BRIEF)
+    settle = codex_runtime_state.drive_turn_settlement
 
-    async def recorded_release(ctx, settlement) -> None:
+    async def recorded_settlement(settlement):
         order.append("release:start")
-        await release(ctx, settlement)
+        result = await settle(settlement)
         order.append("release:done")
+        return result
 
-    monkeypatch.setattr(codex_runtime_events, "release_and_drive_terminal", recorded_release)
+    monkeypatch.setattr(codex_runtime_state, "drive_turn_settlement", recorded_settlement)
 
-    _run(_deliver_codex_terminal(
+    _run(_deliver_codex_terminal_and_drive(
         codex_runtime._make_on_event(live, "worker", MagicMock()), event, live,
     ))
 
@@ -76,15 +88,12 @@ def test_a_codex_childs_parent_is_driven_after_its_terminal_release(
 
 
 def test_a_codex_release_failure_still_drives_the_parent_it_woke(
-    lineage, order, monkeypatch,
+    lineage, order, monkeypatch, caplog,
 ):
     """The woken parent is durable work: a release that raises must not strand it."""
     from codex_runtime_fixtures import _reset_runtime, _run
-    from subagents import codex_runtime, codex_runtime_events
-    from tests.test_external_harness_plan_liveness import (
-        _bind_active_turn,
-        _deliver_codex_terminal,
-    )
+    from subagents import codex_runtime, codex_runtime_state
+    from tests.test_external_harness_plan_liveness import _bind_active_turn
 
     _reset_runtime()
     delegated(lineage)
@@ -92,21 +101,22 @@ def test_a_codex_release_failure_still_drives_the_parent_it_woke(
         codex_thread_id="codex-thread", session=None,
         parent_thread_id="parent", name="codex",
     )
-    _bind_active_turn(live, "worker")
+    _bind_active_turn(live, "worker", metadata=BRIEF)
 
-    async def failing_release(ctx, settlement) -> None:
+    async def failing_settlement(settlement):
         order.append("release:start")
         raise RuntimeError("release failed")
 
-    monkeypatch.setattr(codex_runtime_events, "release_and_drive_terminal", failing_release)
+    monkeypatch.setattr(codex_runtime_state, "drive_turn_settlement", failing_settlement)
 
-    with pytest.raises(RuntimeError, match="release failed"):
-        _run(_deliver_codex_terminal(
-            codex_runtime._make_on_event(live, "worker", MagicMock()),
-            {"kind": "turn_failed", "cause": "process_exited"}, live,
-        ))
+    caplog.set_level(logging.ERROR, logger="subagents.codex_runtime_state")
+    _run(_deliver_codex_terminal_and_drive(
+        codex_runtime._make_on_event(live, "worker", MagicMock()),
+        {"kind": "turn_failed", "cause": "process_exited"}, live,
+    ))
 
     assert order == ["release:start", "drive:parent"]
+    assert any("terminal drive for worker failed" in message for message in caplog.messages)
 
 
 async def test_cc_result_keeps_event_db_but_uses_canonical_terminal_owner(
@@ -123,7 +133,7 @@ async def test_cc_result_keeps_event_db_but_uses_canonical_terminal_owner(
     from subagents.cc_runtime_events import _make_on_event
     from tests.test_cc_turn_preempt import _admit_active_turn
 
-    identity = _admit_active_turn(lineage, "worker", "turn-worker")
+    identity = _admit_active_turn(lineage, "worker", "turn-worker", metadata=BRIEF)
     live = cc_runtime._Live(
         session=None, parent_thread_id="parent", name="cc",
         corsia_turn=identity, turn_active=True,
@@ -161,7 +171,7 @@ async def test_cc_non_owner_returns_no_terminal_carrier(lineage, monkeypatch):
     from subagents.cc_runtime_events import _make_on_event
     from tests.test_cc_turn_preempt import _admit_active_turn
 
-    identity = _admit_active_turn(lineage, "worker", "turn-worker")
+    identity = _admit_active_turn(lineage, "worker", "turn-worker", metadata=BRIEF)
     live = cc_runtime._Live(
         session=None, parent_thread_id="parent", name="cc",
         corsia_turn=identity, turn_active=True,
@@ -196,7 +206,7 @@ async def test_a_claude_code_childs_parent_is_driven_after_its_settlement(
     from tests.test_cc_turn_preempt import _admit_active_turn
 
     delegated(lineage)
-    identity = _admit_active_turn(lineage, "worker", "turn-worker")
+    identity = _admit_active_turn(lineage, "worker", "turn-worker", metadata=BRIEF)
     live = cc_runtime._Live(
         session=None, parent_thread_id="parent", name="cc",
         corsia_turn=identity, turn_active=True,
@@ -238,7 +248,7 @@ async def test_cc_broadcast_failure_is_recoverable_after_commit(
     _step, _plan, node = delegated(lineage)
     service.transition_node(node.id, "active", actor_id="worker", db=lineage)
     submit_review_evidence(node.id, db=lineage, actor_id="worker")
-    identity = _admit_active_turn(lineage, "worker", "turn-worker")
+    identity = _admit_active_turn(lineage, "worker", "turn-worker", metadata=BRIEF)
     lineage.execute(
         "UPDATE active_turns SET started_at=? WHERE id=?",
         ("2026-09-22T00:00:00+00:00", identity.turn_id),
@@ -395,3 +405,24 @@ async def test_failed_invalidation_broadcast_does_not_strand_the_parent(
         "Post-commit plans_changed delivery failed" in message
         for message in caplog.messages
     )
+
+
+async def test_a_claude_code_process_exit_drives_the_parent_it_woke(lineage, order) -> None:
+    """A worker's process exit records its Turn end, which wakes and drives the parent."""
+    from core.turn_core import drive_turn_settlement
+    from subagents import cc_runtime as rt
+    from tests.test_cc_turn_preempt import _admit_active_turn
+
+    delegated(lineage)
+    identity = _admit_active_turn(lineage, "worker", "turn-worker", metadata=BRIEF)
+    live = rt._Live(session=None, parent_thread_id="parent", name="cc",
+                    corsia_turn=identity, turn_active=True)
+
+    settlement = await rt._finish_process_exit(
+        "worker", live, 1, "provider died", lambda *_a: None, None, defer_drive=True,
+    )
+
+    assert len(wakes(lineage)) == 1
+    assert order == []
+    await drive_turn_settlement(settlement)
+    assert "drive:parent" in order

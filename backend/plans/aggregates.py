@@ -37,8 +37,12 @@ NO_FOLDED: Folded = (0, 0, 0)
 WORK_NAMES = ("done", "failed", "closed", "in_work")
 TONES = ("done", "failed", "closed")
 
-#: ``touch_node`` columns that are aggregate inputs (with row insert, delete,
-#: ``parent_id`` and ``plan_id``, which no runtime code rewrites).
+#: ``touch_node`` columns that are aggregate inputs (with row insert, delete and
+#: ``plan_id``, which no runtime code rewrites). ``parent_id`` is an input too,
+#: and is deliberately absent: a move changes no figure of the moved row, so
+#: ``apply`` measures zero and pushes nothing, and ``plans.aggregates_move`` is
+#: what re-derives the two branches instead. See the gate in
+#: ``tests/test_plan_aggregate_input_writers.py``.
 INPUT_COLUMNS = frozenset({"state", "archived_at", "spawned_thread_id", "sent_back"})
 
 _CHAIN_SQL = """
@@ -77,8 +81,10 @@ class Own(NamedTuple):
     work: Work
 
 
-def contribution(row: Mapping, child_in_work: int) -> Own:
+def contribution(row: Mapping, parent: bool) -> Own:
     """Restate today's classification for one row; the only place it lives.
+
+    ``parent`` is ``node_states.stored_parent``: the row has a child that counts.
 
     An archived row contributes zero to every field. ``open`` is the row-local
     fold answer; the all-descendants rule joins it with ``sub_open``.
@@ -86,10 +92,10 @@ def contribution(row: Mapping, child_in_work: int) -> Own:
     if row["archived_at"] is not None:
         return Own(0, False, False, NO_WORK)
     state = row["state"]
-    container = node_states.is_container(row, child_in_work > 0)
+    container = node_states.is_container(row, parent)
     folded = node_states.folded(state, None, container=container)
     retired = state == node_states.CLOSED
-    leaf = child_in_work == 0 and not retired
+    leaf = not parent and not retired
     return Own(
         open=int(not folded),
         folded=folded,
@@ -150,7 +156,7 @@ def refresh(node: dict, stamp: str) -> tuple[int, Work, Folded, int]:
     delta, the change in the node's tone and the change in its own ``in_work``.
     The delta is new minus stored, never a recomputation of the old value.
     """
-    own = contribution(node, node["child_in_work"])
+    own = contribution(node, node_states.stored_parent(node))
     child_delta = own.work[3] - node["own_in_work"]
     node["own_in_work"] = own.work[3]
     passed_open = own.open + node["sub_open"]
@@ -192,7 +198,11 @@ def ready(connection: sqlite3.Connection) -> bool:
         return True
     # The statement form: a table-valued ``pragma_table_info(...)`` traces as ``PRAGMA table_info='...'``,
     # which a lane's write classifier reads as a PRAGMA assignment.
-    found = any(row[1] == "sub_open" for row in connection.execute("PRAGMA table_info(plan_nodes)"))
+    # Read every row: ``any`` stops early, and a statement left stepping pins this
+    # connection's read snapshot for as long as anything (a traceback, a stack sampler)
+    # keeps the cursor alive, so the job's next BEGIN IMMEDIATE fails with BUSY_SNAPSHOT.
+    columns = connection.execute("PRAGMA table_info(plan_nodes)").fetchall()
+    found = any(row[1] == "sub_open" for row in columns)
     if found:
         _READY[connection] = version
     return found
@@ -210,6 +220,18 @@ def open_siblings_sql(connection: sqlite3.Connection, alias: str = "plan_nodes")
     return node_states.unarchived_sql(alias)
 
 
+def ancestors(connection: sqlite3.Connection, node_id: str) -> list[dict]:
+    """One node and its ancestors, nearest first, cut where the next ancestor is archived.
+
+    ``apply`` walks this chain to push a row's change upward, and
+    ``plans.aggregates_move`` walks it twice for the two branches a regroup hangs
+    a node between.
+    """
+    return node_states.live_chain(
+        [dict(row) for row in connection.execute(_CHAIN_SQL, (node_id,))]
+    )
+
+
 def apply(connection: sqlite3.Connection, node_id: str, *, at: str) -> None:
     """Re-derive ``node_id`` and push what changed to every ancestor and the plan.
 
@@ -221,10 +243,9 @@ def apply(connection: sqlite3.Connection, node_id: str, *, at: str) -> None:
     """
     if not ready(connection):
         return
-    chain = [dict(row) for row in connection.execute(_CHAIN_SQL, (node_id,))]
+    chain = ancestors(connection, node_id)
     if not chain:
         return
-    chain = node_states.live_chain(chain)
     head = chain[0]
     d_open, d_work, d_folded, child_delta = refresh(head, at)
     listed = int(head["archived_at"] is None)
@@ -250,16 +271,21 @@ def apply(connection: sqlite3.Connection, node_id: str, *, at: str) -> None:
         d_open, d_work, d_folded, _ = refresh(parent, at)
         visited.append(parent)
     if reached_top:
-        _push_to_plan(connection, head["plan_id"], d_open, d_work, d_folded, roots)
+        push_to_plan(connection, head["plan_id"], d_open, d_work, d_folded, roots)
     else:
-        _push_to_plan(connection, head["plan_id"], 0, NO_WORK, NO_FOLDED, roots)
+        push_to_plan(connection, head["plan_id"], 0, NO_WORK, NO_FOLDED, roots)
     persist(connection, visited)
 
 
-def _push_to_plan(
+def push_to_plan(
     connection: sqlite3.Connection, plan_id: str, d_open: int, d_work: Work, d_folded: Folded, roots: int,
 ) -> None:
-    """Add the top-level deltas to the plan's counters; no statement when nothing moved."""
+    """Add the top-level deltas to the plan's counters; no statement when nothing moved.
+
+    The one writer of ``plans.top_*``, shared by the row hook and by
+    ``plans.aggregates_move``, so a node that joins or leaves the plan's top
+    level moves the plan's figures through the same statement.
+    """
     deltas = (d_open, *d_work, roots, *d_folded)
     if not any(deltas):
         return

@@ -1,11 +1,11 @@
-import { get } from 'svelte/store';
-import { token } from './auth';
 import { plainErrorText, SERVER_UNREACHABLE } from '../plainError';
 import { checkpointsBelowProvider, humanCtx } from './providerModelUtils';
 import { type Model } from './models';
 import { readWorkspaceModels } from './modelsLoad';
 import { HARNESSES, settingsHarnessModelIds } from './harnessMembership';
+import { modelAvailability } from './modelTurn';
 import type { ModelState, ProviderModel } from './providerModels';
+import { apiFetch } from '$lib/api/request';
 
 // Claude Code and Codex run on the user's own CLI sign-in: nothing to configure,
 // so their cards choose which discovered models the picker offers and, per
@@ -17,17 +17,16 @@ export interface HarnessSummary {
 	name: string;
 	label: string;
 	total: number;
-	/** Rows the chat picker can offer now: public catalog status `ready`, the picker's own rule. */
+	/** Rows that can run now on an account: `modelAvailability` ready, the picker's own rule. */
 	ready: number;
 }
 
 type CatalogRow = Record<string, any>;
 
-const t = () => get(token) || '';
 
 /** The settings inventory, including unavailable rows kept for existing thread resolution. */
 export async function fetchCatalogInventory(): Promise<CatalogRow[]> {
-	const res = await fetch(`/api/settings/models?token=${t()}`);
+	const res = await apiFetch(`/api/settings/models`, { sessionInAddress: true });
 	if (!res.ok) throw new Error(`HTTP ${res.status}`);
 	return (await res.json()).models ?? [];
 }
@@ -36,7 +35,7 @@ export function harnessSummaries(settingsRows: CatalogRow[], catalog: Model[]): 
 	const catalogById = new Map(catalog.map((model) => [model.id, model]));
 	return HARNESSES.map(({ name, label }) => {
 		const ids = settingsHarnessModelIds(settingsRows, name, catalog);
-		return { name, label, total: ids.length, ready: ids.filter((id) => catalogById.get(id)?.status === 'ready').length };
+		return { name, label, total: ids.length, ready: ids.filter((id) => { const model = catalogById.get(id); return !!model && modelAvailability(model).status === 'ready'; }).length };
 	}).filter((summary) => summary.total > 0);
 }
 
@@ -81,7 +80,8 @@ export async function harnessModels(harness: string): Promise<ProviderModel[]> {
 /** Save the name the picker shows for a model; an empty label restores the discovered one. */
 export async function setModelLabel(dbId: string, label: string): Promise<{ ok: boolean; message?: string }> {
 	try {
-		const res = await fetch(`/api/settings/models/${encodeURIComponent(dbId)}?token=${t()}`, {
+		const res = await apiFetch(`/api/settings/models/${encodeURIComponent(dbId)}`, {
+			sessionInAddress: true,
 			method: 'PATCH',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ alias: label.trim() || null }),

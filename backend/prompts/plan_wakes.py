@@ -32,12 +32,18 @@ WAKE_CHILD_NEEDS_INPUT = (
 WAKE_REVISION_REQUESTED = (
     "[CORSIA plan] Your returned work on {title} was rejected; the revision is now yours."
 )
+WAKE_REVIEW_PASSED = "[CORSIA plan] The review of {title} passed."
+WAKE_REVIEW_FAILED = ("[CORSIA plan] The review of {title} failed; the findings are on revision {revision_id}, "
+    "now yours. Weigh them with skill apply-feedback, then restart the review with delegate_send(thread_id="
+    "{reviewer}, plan_node_id={revision_id}, message=what changed and which findings you rejected, and why).")
 WAKE_INTENT_REVISED = (
     "[CORSIA plan] Intent on {title} is now revision {requirements_revision}. "
     "Re-check your work against this revision before continuing."
 )
 WAKE_INTENT_INPUT = ("[CORSIA plan] New words from the person may bear on {title} (revision {requirements_revision}). "
                      "If they change the task, revise its intent and add these words; if not, carry on.")
+#: Added to ``WAKE_INTENT_INPUT`` once per reply that joined a task its owner is working (``plans.feedback_join``).
+INTENT_INPUT_ANSWER_REPLY = "Answer comment {comment_id} in its thread before you finish this task."
 #: The revision_requested text for a delegated worker, which works a step seeded in its own plan.
 REVISION_WORKER_STEP = (
     "[CORSIA plan] Your returned work on {title} was rejected. Work step {worker_step_id} "
@@ -96,7 +102,7 @@ WAKE_CHILD_ROUND_RETURNED = (
     "[CORSIA plan] The child delegated for {title} worked again after it"
     " returned and has now stopped with nothing left open, so it is waiting"
     " on you. Its step still awaits your verdict: read its reply with"
-    " delegate_status, then accept, reject with feedback, or fail the step."
+    " delegate_status, then accept it or reject it with feedback."
 )
 #: A step failed during the worker's Turn and the worker stopped with other
 #: work still open, so no return is coming yet (decided at Turn end, #2216).
@@ -109,9 +115,8 @@ WAKE_CHILD_STEP_FAILED = (
     " step a new brief replaces."
 )
 WAKE_CHILD_PAUSED_ITSELF = (
-    "[CORSIA plan] The child delegated for {title} is paused on the user's"
-    " word, so the work has stopped and no return is coming until the user"
-    " resumes it. Only the user resumes; tell them if this step is needed now."
+    "[CORSIA plan] The child delegated for {title} is paused, so no return is"
+    " coming until the person or their conductor resumes it. Tell them if needed now."
 )
 #: Rule 1 (#1970): a Turn running when its plan is paused is told, not killed.
 #: ``{how}`` names the pause that reached a worker from the agent above it.
@@ -124,9 +129,9 @@ PAUSED_WITH_PARENT = " together with the agent that started you"
 #: Rule 5 (#1973): every input a paused agent receives opens with this line,
 #: the same for every harness and model. Rule 4 (#1975) will enforce it.
 PAUSED_LINE = (
-    "[Paused by the user since {since}. In this Turn do only what the user's own "
+    "[Paused since {since}. In this Turn do only what the user's own "
     "message here asks; otherwise read, reply and update your plan, and change "
-    "nothing else. Only the user resumes.]"
+    "nothing else. The person or their conductor resumes.]"
 )
 
 
@@ -158,13 +163,13 @@ WAKE_CHILD_FRICTION_THRESHOLD = (
     " stop it."
 )
 #: A child's Turn itself failed (no A-row event says so) for a reason other
-#: than a provider limit, and work is still open. A model switch would not
-#: help, so the wake does not suggest one.
+#: than a provider limit, and work is still open. It does not retry on its own
+#: and a model switch would not help, so the parent decides with no such hint.
 WAKE_CHILD_TURN_ERRORED = (
     "[CORSIA plan] The child delegated for {title} ended its Turn in error:"
-    " {error} Its work is still open. Read what it last did with"
-    " delegate_status, then tell it how to continue with delegate_send,"
-    " re-brief it, or stop it."
+    " {error} It has stopped and will not retry on its own; its work is"
+    " still open. Read what it last did with delegate_status, then re-run it"
+    " with delegate_send, re-brief it, or stop it."
 )
 #: The child cannot run on its model: the provider refused it (usage, session,
 #: quota or credit limit, #2148) or the model is unavailable and its input is
@@ -227,12 +232,12 @@ WAKE_CHILD_THREAD_ENDED = (
 #: each saying what became of that worker (#2647: delete means delete).
 WAKE_STRANDED_GRANDCHILDREN = " It had delegated to other workers: {workers}."
 STRANDED_TOP_LEVEL = "{thread} is now a top-level agent and keeps its own work"
-STRANDED_ORPHANED = "{thread} still exists with no parent; stop it if it is running"
+STRANDED_ORPHANED = "{thread} still exists with no parent; stop it with delegate_stop if it is running (the CORSIA agent can if you cannot)"
 #: Replacing a worker closed steps it had delegated; those workers still run.
 REPLACE_OLD_WORKER = (
     "{thread} was replaced: its open steps were closed as replaced and it can no"
     " longer report on this step, but it may still be running. Stop it with"
-    " delegate tools if it is."
+    " delegate_stop if it is."
 )
 REPLACE_STRANDED = (
     " It had delegated to {threads}, whose steps were closed the same way. To"
@@ -278,9 +283,12 @@ WAKE_CHIPS = {
     "plan.ask_released": "Artifact ask released work",
     "plan.child_returned": "Delegated work returned for your review",
     "plan.revision_requested": "Returned work was rejected",
+    "plan.review_passed": "A review passed",
+    "plan.review_failed": "A review failed; its revision is yours",
     "plan.intent_revised": "A task’s goal changed",
     "plan.intent_input": "What you said may affect a running task",
     "plan.prerequisite_settled": "A task you depend on settled",
+    "plan.later_review": "Your Later tasks are due for review",
     "plan.conductor_task_settled": "A task you added settled",
     "plan.child_returned_nothing": "Delegated worker returned nothing",
     "plan.child_round_returned": "Delegated worker stopped and is waiting on you",
@@ -307,26 +315,22 @@ WAKE_CHIPS = {
 ACCOUNT_HELD_CHIP = 'Delegated worker is waiting for its account'
 ACCOUNT_PENDING_RESUME_CHIP = 'Delegated worker is waiting to resume'
 ACCOUNT_READINESS_UNREAD = 'Its account readiness could not be read. Inspect the held work before taking action.'
-ACCOUNT_PENDING_DETAIL = 'Its account is ready; the input is waiting for its claim to resume.'
-# Who can take each action: the user through a control ('user'), a provider
-# source check ('source'), or the agent as written ('agent').
-AccountActor = Literal['user', 'source', 'agent']
-ACCOUNT_HOLD_COPY: dict[str | tuple[str, bool], tuple[str, str, AccountActor]] = {
-    ('account_signed_out', False): ('it is signed out', 'Sign in to the permitted account through the account controls.', 'user'),
-    ('account_signed_out', True): ('it is signed out', "Sign in through the vendor's own CLI, then check the provider source or request its canonical refresh.", 'user'),
+ACCOUNT_PENDING_DETAIL = 'Its account is signed in; the input is waiting for its claim to resume.'
+# Who can take each action: the user through a control ('user'), or the agent
+# as written ('agent').
+AccountActor = Literal['user', 'agent']
+ACCOUNT_HOLD_COPY: dict[str, tuple[str, str, AccountActor]] = {
+    'account_signed_out': ('it is signed out', 'Sign in to the permitted account through the account controls.', 'user'),
+    'account_not_configured': ('no account is signed in for this vendor', 'Sign one in under Settings > Providers.', 'user'),
     'account_removed': ('the account was removed', 'Choose another permitted account if one is available; otherwise switch model.', 'user'),
     'account_project_denied': ('project policy does not permit the account', 'Restore the permitted project policy through an authorized control, or ask the user to restore it; otherwise the user can choose another permitted account if one is available, or switch model.', 'agent'),
     'project_policy_missing': ("the thread's project policy is missing", 'Restore the project or move the thread to a permitted project through an authorized control, or ask the user to do so.', 'agent'),
-    ('account_model_not_discovered', False): ('the selected model has not been discovered for this account', 'Verify the signed-in account through the account controls to discover its models.', 'user'),
-    ('account_model_not_discovered', True): ('the selected model has not been discovered for this account', 'Check the provider source or request its canonical refresh to discover its models.', 'source'),
+    'account_model_not_discovered': ('the selected model has not been discovered for this account', 'Verify the signed-in account through the account controls to discover its models.', 'user'),
     'account_runtime_pending': ("this account's runtime is not yet available", 'Inspect the held work and report the missing runtime capability; signing in again will not enable it.', 'agent'),
-    ('account_login_unverified', False): ("the account's current sign-in could not be verified", 'Verify the signed-in account through the account controls to obtain fresh account evidence.', 'user'),
-    ('account_login_unverified', True): ("the account's current sign-in could not be verified", 'Check the provider source or request its canonical refresh to obtain fresh account evidence.', 'source'),
+    'account_login_unverified': ("the account's current sign-in could not be verified", 'Verify the signed-in account through the account controls to obtain fresh account evidence.', 'user'),
     'codex_auth_projection_changed': ('the managed authentication link changed', 'Sign in again through the account controls so the old managed link can be cleaned up and fresh account evidence obtained.', 'user'),
     'codex_auth_source_missing': ('the authentication source is missing', 'Sign in again through the account controls to restore the source and obtain fresh account evidence.', 'user'),
 }
-ACCOUNT_SOURCE_CHECK_ACTION = ('Check the provider source or request its canonical refresh through an available scoped tool'
-                               ' with prior authority, or tell the user that this check is needed.')
 ACCOUNT_HELD_WAKE_TEMPLATE = (
     '[CORSIA plan] The child delegated for {title} has input held for its account on'
     ' {model}: {phrase} ({cause}). Its plan and history are intact. Read delegate_status'
@@ -334,7 +338,7 @@ ACCOUNT_HELD_WAKE_TEMPLATE = (
     ' The user can cancel the held input in the inbox. Tell the user exactly what is needed,'
     " or return that need as review evidence from your own assigned plan task to your parent if you have no user route;"
     ' continue your other authorized work, and retain this same queued brief.'
-    ' Do not resend it or re-delegate it. Policy or source-check actions require an available'
+    ' Do not resend it or re-delegate it. Policy actions require an available'
     ' scoped tool and prior authority; otherwise ask the user to act. If changing this same'
     " own child's model is already authorized, delegate_set_model to an exact permitted ready"
     ' and usage-usable selector is supported only when its current account and policy are usable.'
@@ -345,7 +349,7 @@ ACCOUNT_HELD_WAKE_TEMPLATE = (
 )
 ACCOUNT_PENDING_RESUME_WAKE_TEMPLATE = (
     '[CORSIA plan] The child delegated for {title} still has account-held input on {model}.'
-    ' Its account is ready; the input is waiting for its claim to resume. Its plan and history'
+    ' Its account is signed in; the input is waiting for its claim to resume. Its plan and history'
     ' are intact. Read delegate_status and its current plan to inspect the held work. Continue'
     ' your other authorized work and retain this same queued brief; canonical recovery must claim it.'
     ' Do not resend it, re-delegate it or change its model merely because the claim has not run.'
@@ -371,9 +375,7 @@ def account_wake_chip(event_type, state) -> str:
 def _account_copy(readiness):
     if not readiness:
         return None
-    cause, default = readiness['cause'], readiness['is_default']
-    return ACCOUNT_HOLD_COPY.get((cause, default)) if default is not None and (
-        cause, default) in ACCOUNT_HOLD_COPY else ACCOUNT_HOLD_COPY.get(cause)
+    return ACCOUNT_HOLD_COPY.get(readiness['cause'])
 
 
 def account_readiness_detail(readiness) -> str:
@@ -395,6 +397,4 @@ def account_wake_fields(readiness):
     phrase, action, actor = copy
     if actor == 'user':
         action = 'The user can ' + action[0].lower() + action[1:]
-    elif actor == 'source':
-        action = ACCOUNT_SOURCE_CHECK_ACTION
     return 'unready', {'phrase': phrase, 'cause': readiness['cause'], 'action': action}

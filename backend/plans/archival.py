@@ -77,6 +77,17 @@ _DELEGATION_REFUSED_UNREACHABLE = (
     "thread is retired, so its result can never be harvested — fail or "
     "reject this node instead, then archive"
 )
+#: The same two refusals to an agent on a review step, which no agent fails.
+_REVIEW_DELEGATION_REFUSED = (
+    "archive requires this review step's delegation to be settled first: harvest "
+    "the reviewer's result, then accept or reject this node"
+)
+_REVIEW_DELEGATION_REFUSED_UNREACHABLE = (
+    "archive requires this review step's delegation to be settled first: the "
+    "reviewer's thread is retired, so hand the step to a new worker: start one "
+    "with delegate_task (plan_node_id='none'), then plan_update "
+    "replace_spawned_thread on this step"
+)
 
 
 def archive_node(node_id: str, *, actor_id: str | None = None,
@@ -92,20 +103,26 @@ def archive_node(node_id: str, *, actor_id: str | None = None,
         if expected_revision is not None:
             errors.require_node_revision(node, expected_revision)
         _require_no_children(connection, node_id)
+        from plans.boundary import is_user_audit_id
         from plans.workflow_fields import refuse_required_skip
 
-        refuse_required_skip(connection, node_id)
+        by_agent = not is_user_audit_id(actor_id)
+        refuse_required_skip(connection, node_id, by_agent=by_agent)
         # Order is load-bearing: when the child is still working, that is the
         # actionable message. The delegation refusal is reserved for the case
         # where the child is genuinely finished and only the verdict is missing.
         _require_settled_spawned_work(connection, node)
-        _require_settled_delegation(connection, node)
+        _require_settled_delegation(connection, node, by_agent=by_agent)
         # After every refusal, so a refused archive leaves the graph untouched.
         from plans import user_ask
 
         user_ask.withdraw_node_asks(
             connection, node_id, actor_id=actor_id, provenance=provenance,
         )
+        from plans import material_events
+
+        # Archiving a run's last open optional step ends the run for what waits on it (#3145).
+        phases = material_events.phases_waited_on(connection, node["parent_id"], skip=(node_id,))
         dependencies.drop_edges_for_node(
             connection, node_id, actor_id=actor_id, provenance=provenance,
             plan_id=node["plan_id"],
@@ -131,6 +148,13 @@ def archive_node(node_id: str, *, actor_id: str | None = None,
             causal_event_id=event_id,
         )
         settle_watches(connection, node_id)
+        from plans import run_end
+
+        # Archiving an open optional step skips it (a required one is refused above).
+        run_end.record_if_ended(connection, node_id, "archived")
+        material_events.settle_phases_waited_on(
+            connection, phases, actor_id=actor_id, provenance=provenance, causal_event_id=event_id,
+        )
         return service._node_from_row(
             connection, service._node_row(connection, node_id),
         )
@@ -168,40 +192,6 @@ def release_held(connection, node, *, actor_id: str | None,
         plan_id=node["plan_id"],
     )
     settle_watches(connection, node["id"])
-
-
-def archive_nodes(node_ids, *, actor_id: str | None = None,
-                  provenance: str = "plan_service", db=None) -> dict:
-    """Archive many nodes in one write, reporting each outcome separately.
-
-    One refusal must not discard the rest of the work: a plan cleanup names the
-    nodes an owner believes are done, and a single live child somewhere in that
-    list is a fact about one node, not a reason to keep the other forty. So each
-    id is archived or refused on its own and both lists come back.
-
-    The ids are applied in the caller's order, which is what makes the obvious
-    retry work: naming a child before its parent cleans the whole branch in one
-    call, because the child is already archived when the parent's guard runs.
-
-    Returns:
-        ``{"archived": [{"node_id": ...}], "refused": [{"node_id", "reason"}]}``.
-    """
-    archived: list[dict] = []
-    refused: list[dict] = []
-    with service._connection(db) as connection, service._write(connection):
-        for node_id in node_ids:
-            try:
-                # Each node gets the identical guards and audit trail as the
-                # single-node call; nothing is relaxed for being in a list.
-                archive_node(
-                    node_id, actor_id=actor_id, provenance=provenance,
-                    db=connection,
-                )
-            except (service.PlanError, service.PlanInputError) as refusal:
-                refused.append({"node_id": node_id, "reason": str(refusal)})
-            else:
-                archived.append({"node_id": node_id})
-    return {"archived": archived, "refused": refused}
 
 
 def _naming(refusal: str, ids) -> str:
@@ -312,7 +302,7 @@ def _child_thread_reachable(connection, thread_id: str) -> bool:
     )
 
 
-def _require_settled_delegation(connection, node) -> None:
+def _require_settled_delegation(connection, node, *, by_agent: bool = True) -> None:
     """Refuse to end a delegation the node's own state still owns.
 
     The message must not lead with harvest when the child is unreachable:
@@ -322,15 +312,18 @@ def _require_settled_delegation(connection, node) -> None:
     differs, so ``fail_node``/``reject_review`` (unconditional transitions)
     are named instead when the child cannot be harvested from.
     """
-    from plans import delegation
+    from plans import delegation, workflow_fields
 
     spawned = node["spawned_thread_id"]
     if spawned is None:
         return
     if delegation._is_live_attachment(node):
+        # An agent can't fail a review step, so it is given the review routes; the person can.
+        review = by_agent and workflow_fields.reviewer_step(connection, node["id"])
         if _child_thread_reachable(connection, spawned):
-            raise service.PlanError(_DELEGATION_REFUSED)
-        raise service.PlanError(_DELEGATION_REFUSED_UNREACHABLE)
+            raise service.PlanError(_REVIEW_DELEGATION_REFUSED if review else _DELEGATION_REFUSED)
+        raise service.PlanError(
+            _REVIEW_DELEGATION_REFUSED_UNREACHABLE if review else _DELEGATION_REFUSED_UNREACHABLE)
 
 
 def settle_watches(connection, node_id: str) -> None:

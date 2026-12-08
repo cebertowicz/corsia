@@ -17,8 +17,8 @@ def save_placement(
     from core.context_source_paths import append_context_source_change
     from core.placement_proposal import marker
     from infra.config import WORKSPACE
-    from infra.guidance_git import find_commit, save_guidance, workspace_repository
-    from infra.guidance_targets import GuidanceTarget
+    from infra.guidance_git import find_commit, save_with_history, workspace_repository
+    from infra.guidance_targets import HistoryTarget
     from infra.skill_save_validation import REFUSED, invalid_skill_write
 
     encoded = {target: text.encode() for target, text in writes.items()}
@@ -30,11 +30,12 @@ def save_placement(
     if repo is None:
         settle(entry, "unplaced", "history-off", destination=relative)
         return None
-    sha = find_commit(repo, trailer, path)
+    # A commit an earlier save of this revision made before it could settle; none predates the revision.
+    sha = find_commit(repo, trailer, path, since=entry.get("revised_at"))
     if sha is not None:
         return sha
-    result = save_guidance(
-        encoded, workspace=Path(WORKSPACE), target=GuidanceTarget("placement"), expected=expected,
+    result = save_with_history(
+        encoded, workspace=Path(WORKSPACE), target=HistoryTarget("placement"), expected=expected,
         atomic=True, author=author(place), message=message(entry, decision, relative, trailer, operations),
         lesson_gate=False,  # the writer behind ``place``
     )

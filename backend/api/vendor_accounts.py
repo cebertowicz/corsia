@@ -1,6 +1,8 @@
 """Authenticated subscription metadata, ordered policy and explicit binding controls."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictBool, StrictInt
@@ -69,8 +71,8 @@ class SigninStart(BaseModel):
 def _safe(account):
     facts = profile_for(account["provider"]).identity_facts
     identity = {key: value for key, value in account["identity"].items()
-                if key in facts and key not in ("account_fp", accounts.DEFAULT_COMPARISON) and isinstance(value, str)}
-    return public_account(account) | {"identity": identity}
+                if key in facts and key != "account_fp" and isinstance(value, str)}
+    return public_account(account) | {"identity": identity, "upgrade_reason": account["identity"].get("upgrade_reason")}
 
 
 def _allow_overage(account) -> bool:
@@ -89,11 +91,17 @@ async def _read(fn, *args, **kwargs):
     return await _account_errors(run_read(fn, *args, **kwargs))
 
 
-async def _account_errors(job):
+@contextmanager
+def _account_conflicts():
     try:
-        return await job
+        yield
     except accounts.AccountError as error:
         raise HTTPException(409, str(error)) from error
+
+
+async def _account_errors(job):
+    with _account_conflicts():
+        return await job
 
 
 def _usage(account) -> dict:
@@ -118,9 +126,13 @@ def _billing_views() -> dict[str, dict]:
         db.close()
 
 
+def _known_vendors(providers) -> set[str]:
+    return {provider for provider in providers if provider in accounts.VENDORS}
+
+
 async def _no_usable_model(providers, rows=None) -> set[str]:
     """The accounts, across these vendors, that signed in but have no model CORSIA can run."""
-    wanted = {provider for provider in providers if provider in accounts.VENDORS}
+    wanted = _known_vendors(providers)
     return await run_read(accounts_without_usable_model, wanted, rows) if wanted else set()
 
 
@@ -134,24 +146,39 @@ async def _shown(account, rows=None, numbered_rows=None, billing_views=None, no_
         rows = await _read(accounts.list_accounts, provider=account["provider"])
     if numbered_rows is None:
         numbered_rows = await _read(accounts.list_accounts, provider=account["provider"], include_removed=True)
-    return _safe(account) | {"duplicate_of": await _read(accounts.duplicate_of, account, rows=rows),
-                             "allow_overage": await run_read(_allow_overage, account),
-                             "no_usable_model": account["id"] in no_model,
-                             "default_signed_out": bool(account["is_default"] and
-                                 (account["identity"].get(accounts.DEFAULT_COMPARISON) or {}).get("definitely_signed_out")),
-                             "label": account_label(account, rows=numbered_rows),
-                             **billing_views.get(account["id"], {"billing": None, "billing_revision": 0}),
-                             "usage": await run_read(_usage, account)}
+    return await run_read(_account_view, account, rows, numbered_rows, billing_views, no_model)
+
+
+def _account_operation(fn, *args, **kwargs):
+    """Translate account lookup conflicts inside a list or single-account read job."""
+    with _account_conflicts():
+        return fn(*args, **kwargs)
+
+
+def _account_view(row, rows, numbered_rows, billing_views, no_model):
+    """Compose the shared account view on the read lane."""
+    return _safe(row) | {"duplicate_of": _account_operation(accounts.duplicate_of, row, rows=rows),
+                         "allow_overage": _allow_overage(row),
+                         "no_usable_model": row["id"] in no_model,
+                         "label": account_label(row, rows=numbered_rows),
+                         **billing_views.get(row["id"], {"billing": None, "billing_revision": 0}),
+                         "usage": _usage(row)}
+
+
+def _list_vendor_accounts(provider: str | None, include_removed: bool):
+    """Build the list on the read lane without a separate worker handoff per field."""
+    rows = _account_operation(accounts.list_accounts, provider=provider, include_removed=include_removed)
+    numbered_rows = rows if include_removed else _account_operation(
+        accounts.list_accounts, provider=provider, include_removed=True)
+    billing_views = _billing_views()
+    wanted = _known_vendors(row["provider"] for row in rows)
+    no_model = accounts_without_usable_model(wanted, rows) if wanted else set()
+    return {"accounts": [_account_view(row, rows, numbered_rows, billing_views, no_model) for row in rows]}
 
 
 @router.get("/vendor-accounts")
 async def list_vendor_accounts(provider: str | None = None, include_removed: bool = False):
-    rows = await _read(accounts.list_accounts, provider=provider, include_removed=include_removed)
-    numbered_rows = rows if include_removed else await _read(
-        accounts.list_accounts, provider=provider, include_removed=True)
-    billing_views = await run_read(_billing_views)
-    no_model = await _no_usable_model((row["provider"] for row in rows), rows)
-    return {"accounts": [await _shown(row, rows, numbered_rows, billing_views, no_model) for row in rows]}
+    return await run_read(_list_vendor_accounts, provider, include_removed)
 
 
 @router.post("/vendor-accounts")
@@ -239,10 +266,7 @@ async def update_vendor_account_usage(account_id: str, body: AccountUsage):
 
 
 async def _control(fn, *args, **kwargs):
-    try:
-        return await fn(*args, **kwargs)
-    except accounts.AccountError as error:
-        raise HTTPException(409, str(error)) from error
+    return await _account_errors(fn(*args, **kwargs))
 
 
 async def _left(result):
@@ -294,8 +318,13 @@ def _thread_accounts(thread_id, user_id):
         rows = db.execute("SELECT b.provider,b.account_id,h.reason FROM thread_vendor_accounts b "
                           "LEFT JOIN thread_vendor_account_holds h ON h.thread_id=b.thread_id AND h.provider=b.provider "
                           "WHERE b.thread_id=? ORDER BY b.provider", (thread_id,)).fetchall()
-        return {"accounts": [_safe(accounts.get_account(row["account_id"], db=db)) | {"hold_reason": row["reason"]}
-                             for row in rows]}
+        bound = [(row, accounts.get_account(row["account_id"], db=db)) for row in rows]
+        # Number each label among the account's own provider rows, as Settings does.
+        numbered = {provider: accounts.list_accounts(provider=provider, include_removed=True, db=db)
+                    for provider in {account["provider"] for _row, account in bound}}
+        return {"accounts": [_safe(account) | {"hold_reason": row["reason"],
+                                               "label": account_label(account, rows=numbered[account["provider"]], db=db)}
+                             for row, account in bound]}
     finally:
         db.close()
 

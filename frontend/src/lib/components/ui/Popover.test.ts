@@ -1,17 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushSync, mount, unmount } from 'svelte';
-import Popover from './Popover.svelte';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
+import Popover, { ANCHOR_MOVED } from './Popover.svelte';
 
 let host: HTMLElement;
 let component: Record<string, unknown> | null = null;
 function anchor(left = 8, top = 8): DOMRect { return new DOMRect(left, top, 10, 10); }
-function render(options: { open?: boolean; anchor?: DOMRect; fill?: boolean; width?: string; onPlace?: (card: HTMLElement) => void } = {}) {
+function render(options: { open?: boolean; anchor?: DOMRect; fill?: boolean; width?: string; ariaLabel?: string; onPlace?: (card: HTMLElement) => void } = {}) {
 	host = document.createElement('div'); document.body.appendChild(host);
 	const onClose = vi.fn(); const restoreFocus = vi.fn();
 	const children = (() => {}) as any;
-	component = mount(Popover, { target: host, props: { anchor: options.anchor ?? anchor(), open: options.open ?? true, fill: options.fill, width: options.width, onPlace: options.onPlace, onClose, restoreFocus, children } });
+	component = mount(Popover, { target: host, props: { anchor: options.anchor ?? anchor(), open: options.open ?? true, fill: options.fill, width: options.width, ariaLabel: options.ariaLabel, onPlace: options.onPlace, onClose, restoreFocus, children } });
 	flushSync(); return { onClose, restoreFocus };
 }
 beforeEach(() => {
@@ -37,6 +37,13 @@ describe('Popover', () => {
 		unmount(component!); host.remove();
 		render();
 		expect(document.body.querySelector<HTMLElement>('.popover')!.style.width).toBe('');
+	});
+	it('names its dialog when given a label, and leaves it unnamed otherwise', () => {
+		render({ ariaLabel: 'Owner and supervisor' });
+		expect(document.body.querySelector('.popover')!.getAttribute('aria-label')).toBe('Owner and supervisor');
+		unmount(component!); host.remove();
+		render();
+		expect(document.body.querySelector('.popover')!.hasAttribute('aria-label')).toBe(false);
 	});
 	it('uses the subtle border token on the elevated surface', () => {
 		const source = readFileSync(join(process.cwd(), 'src/lib/components/ui/Popover.svelte'), 'utf8');
@@ -93,10 +100,75 @@ describe('Popover', () => {
 			HTMLElement.prototype.getBoundingClientRect = original;
 		}
 	});
+	describe('pointer placement', () => {
+		const original = HTMLElement.prototype.getBoundingClientRect;
+		afterEach(() => { HTMLElement.prototype.getBoundingClientRect = original; });
+		const cardAt = async (line: DOMRect) => {
+			HTMLElement.prototype.getBoundingClientRect = function () { return this.classList.contains('popover') ? new DOMRect(0, 0, 300, 120) : original.call(this); };
+			host = document.createElement('div'); document.body.appendChild(host);
+			component = mount(Popover, { target: host, props: { anchor: line, open: true, onClose: vi.fn(), placement: 'pointer', children: (() => {}) as any } });
+			flushSync();
+			const surface = document.body.querySelector<HTMLElement>('.popover')!;
+			return surface;
+		};
+		it('opens just under the clicked line and to the right of the pointer, wherever the line is', async () => {
+			// The clicked line sits at the top of the screen: the card follows it up there instead of going to the bottom.
+			const surface = await cardAt(new DOMRect(200, 100, 0, 20));
+			await vi.waitFor(() => expect([surface.style.left, surface.style.top]).toEqual(['212px', '124px']));
+		});
+		it('flips to the left of the pointer at the right edge and above the line at the bottom', async () => {
+			const x = window.innerWidth - 40, y = window.innerHeight - 40;
+			const surface = await cardAt(new DOMRect(x, y, 0, 20));
+			await vi.waitFor(() => expect([surface.style.left, surface.style.top]).toEqual([`${x - 12 - 300}px`, `${y - 4 - 120}px`]));
+		});
+	});
 	it('closes on an outside pointerdown', () => {
 		const { onClose } = render();
 		document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
 		expect(onClose).toHaveBeenCalledOnce();
+	});
+	describe('a press on the card\'s own text', () => {
+		/** What a browser does with a press: focus moves to the nearest focusable element holding the target, else off any element. */
+		function press(target: Element) {
+			target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+			const focusable = target.closest<HTMLElement>('button, input, textarea, select, a[href], [tabindex]');
+			if (focusable) focusable.focus(); else (document.activeElement as HTMLElement | null)?.blur();
+		}
+		const card = createRawSnippet(() => ({ render: () => '<div><p class="card-text">Agreed, ship it.</p><textarea aria-label="Reply"></textarea></div>' }));
+		let closeDocument: Mock<() => void>;
+		const documentEscape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented) closeDocument(); };
+		beforeEach(() => { closeDocument = vi.fn(); window.addEventListener('keydown', documentEscape); });
+		afterEach(() => window.removeEventListener('keydown', documentEscape));
+		const open = async () => {
+			host = document.createElement('div'); document.body.appendChild(host);
+			const onClose = vi.fn();
+			component = mount(Popover, { target: host, props: { anchor: anchor(), open: true, onClose, takeFocus: false, children: card } });
+			flushSync();
+			const surface = document.body.querySelector<HTMLElement>('.popover')!;
+			await vi.waitFor(() => expect(surface.style.clipPath).toBe(''));
+			return { surface, onClose };
+		};
+		it('puts the focus on the card, so Escape closes the card and not the page beneath it', async () => {
+			const { surface, onClose } = await open();
+			press(surface.querySelector('.card-text')!);
+			expect(document.activeElement).toBe(surface);
+			document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+			expect(onClose).toHaveBeenCalledOnce();
+			expect(closeDocument).not.toHaveBeenCalled();
+		});
+		it('moves the focus from a reply field to the card, as a press on text blurs a field, and Escape still closes only the card', async () => {
+			const { surface, onClose } = await open();
+			surface.querySelector<HTMLTextAreaElement>('textarea')!.focus();
+			press(surface.querySelector('.card-text')!);
+			expect(document.activeElement).toBe(surface);
+			document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+			expect(onClose).toHaveBeenCalledOnce();
+			expect(closeDocument).not.toHaveBeenCalled();
+		});
+		it('shows no focus ring on the card itself', () => {
+			const source = readFileSync(join(process.cwd(), 'src/lib/components/ui/Popover.svelte'), 'utf8');
+			expect(source).toMatch(/\.popover:focus \{ outline: none; \}/);
+		});
 	});
 	it('repositions on resize and closes when the anchor leaves the viewport', async () => {
 		const { onClose } = render({ anchor: anchor(-50, -50) });
@@ -207,6 +279,99 @@ describe('Popover', () => {
 			mountIn(new DOMRect(500, 0, 900, 700), new DOMRect(520, 2000, 20, 20), fixed);
 			await vi.waitFor(() => expect(fixed).toHaveBeenCalled());
 		});
+		it('leaves a card the person is typing in alone when the document scrolls under it, and still hides it for their own wheel scroll', async () => {
+			let reading: DOMRect | null = new DOMRect(520, 100, 20, 20);
+			const surface = mountIn(new DOMRect(500, 0, 900, 700), () => reading);
+			await vi.waitFor(() => expect(surface.style.top).toBe('100px'));
+			const box = surface.appendChild(document.createElement('textarea'));
+			box.focus();
+			reading = new DOMRect(520, 2000, 20, 20);
+			window.dispatchEvent(new Event('scroll'));
+			await Promise.resolve();
+			expect(surface.inert).toBe(false);
+			expect(surface.style.clipPath).toBe('');
+			expect(document.activeElement).toBe(box);
+			reading = null;
+			window.dispatchEvent(new Event('scroll'));
+			await Promise.resolve();
+			expect(surface.inert).toBe(false);
+			expect(document.activeElement).toBe(box);
+			// A wheel over the card itself (a long comment) is not a scroll of the document.
+			box.dispatchEvent(new Event('wheel', { bubbles: true }));
+			reading = new DOMRect(520, 2500, 20, 20);
+			window.dispatchEvent(new Event('scroll'));
+			await Promise.resolve();
+			expect(surface.inert).toBe(false);
+			reading = new DOMRect(520, 2000, 20, 20);
+			window.dispatchEvent(new Event('wheel'));
+			window.dispatchEvent(new Event('scroll'));
+			await vi.waitFor(() => expect(surface.style.clipPath).toBe('inset(100%)'));
+			expect(surface.inert).toBe(true);
+		});
+		it('keeps the focused editor visible when a viewport resize moves its anchor out of view', async () => {
+			let reading = new DOMRect(520, 100, 20, 20);
+			const surface = mountIn(new DOMRect(500, 0, 900, 700), () => reading);
+			await vi.waitFor(() => expect(surface.style.top).toBe('100px'));
+			const box = surface.appendChild(document.createElement('textarea'));
+			box.focus();
+			reading = new DOMRect(520, 2000, 20, 20);
+			window.dispatchEvent(new Event('resize'));
+			await Promise.resolve();
+			expect(surface.inert).toBe(false);
+			expect(surface.style.clipPath).toBe('');
+			expect(document.activeElement).toBe(box);
+		});
+		it('keeps an anchor-clearing editor in its canvas when the anchor moves out during typing', async () => {
+			let reading = new DOMRect(520, 100, 20, 20);
+			measure(new DOMRect(500, 0, 520, 700));
+			host = document.createElement('div'); document.body.appendChild(host);
+			const bounds = document.createElement('div'); bounds.setAttribute('data-canvas', ''); host.appendChild(bounds);
+			component = mount(Popover, { target: host, props: { anchor: () => reading, bounds, open: true, onClose: vi.fn(), placement: 'bottom', clearAnchor: true, children: (() => {}) as any } });
+			flushSync();
+			const surface = document.body.querySelector<HTMLElement>('.popover')!;
+			await vi.waitFor(() => expect(surface.style.top).toBe('128px'));
+			const box = surface.appendChild(document.createElement('textarea')); box.focus();
+			reading = new DOMRect(520, 2000, 20, 20);
+			window.dispatchEvent(new Event('scroll'));
+			await vi.waitFor(() => {
+				expect(parseFloat(surface.style.top)).toBeLessThan(700);
+				expect(surface.style.maxHeight).not.toMatch(/, 0px\)$/);
+			});
+		});
+		it('keeps a typing composer its own height when the anchor leaves it less room than it needs', async () => {
+			let reading = new DOMRect(520, 150, 20, 20);
+			measure(new DOMRect(500, 0, 520, 300));
+			host = document.createElement('div'); document.body.appendChild(host);
+			const bounds = document.createElement('div'); bounds.setAttribute('data-canvas', ''); host.appendChild(bounds);
+			component = mount(Popover, { target: host, props: { anchor: () => reading, bounds, open: true, onClose: vi.fn(), placement: 'bottom', clearAnchor: true, children: (() => {}) as any } });
+			flushSync();
+			const surface = document.body.querySelector<HTMLElement>('.popover')!;
+			// The card is 170 tall and its composer ends 150 into it; the anchor bands are 134 and 114, so clamping to
+			// the anchor would cut the card below the composer and push Send out of it.
+			const pinned = surface.appendChild(document.createElement('div'));
+			pinned.setAttribute('data-reply-composer', '');
+			pinned.getBoundingClientRect = () => new DOMRect(0, 0, 300, 150);
+			const box = surface.appendChild(document.createElement('textarea')); box.focus();
+			window.dispatchEvent(new Event('resize'));
+			await vi.waitFor(() => {
+				expect(parseFloat(surface.style.maxHeight)).toBeGreaterThanOrEqual(150 + 16);
+				expect(parseFloat(surface.style.top) + 170).toBeLessThanOrEqual(300);
+			});
+			expect(document.activeElement).toBe(box);
+		});
+		it('still follows a scroll the document caused when focus is on a button in the card, as a jump or step does', async () => {
+			let reading: DOMRect | null = new DOMRect(520, 100, 20, 20);
+			const surface = mountIn(new DOMRect(500, 0, 900, 700), () => reading);
+			await vi.waitFor(() => expect(surface.style.top).toBe('100px'));
+			const step = surface.appendChild(document.createElement('button'));
+			step.focus();
+			reading = new DOMRect(520, 300, 20, 20);
+			window.dispatchEvent(new Event('scroll'));
+			await vi.waitFor(() => expect(surface.style.top).toBe('300px'));
+			reading = new DOMRect(520, 2000, 20, 20);
+			window.dispatchEvent(new Event('scroll'));
+			await vi.waitFor(() => expect(surface.style.clipPath).toBe('inset(100%)'));
+		});
 	});
 
 	it('places the surface at once when its anchor is replaced, without a scroll or an edit', async () => {
@@ -220,5 +385,56 @@ describe('Popover', () => {
 		await vi.waitFor(() => expect(surface().style.top).toBe('100px'));
 		current.set(new DOMRect(520, 300, 20, 20)); flushSync();
 		await vi.waitFor(() => expect(surface().style.top).toBe('300px'));
+	});
+	it('keeps the card scrolled where it was when it re-measures, so a caret scrolled into view stays in view', async () => {
+		render();
+		const surface = document.body.querySelector<HTMLElement>('.popover')!;
+		await vi.waitFor(() => expect(surface.style.top).not.toBe('12px'));
+		// A browser clamps the scroll of a card measured at full height to 0; jsdom has no layout, so do it here.
+		let scrollTop = 0;
+		Object.defineProperty(surface, 'scrollTop', { configurable: true, get: () => scrollTop, set: (value: number) => { scrollTop = value; } });
+		vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { if (this === surface && this.style.maxHeight === '') scrollTop = 0; return this.getBoundingClientRect().height; });
+		scrollTop = 120;
+		window.dispatchEvent(new Event(ANCHOR_MOVED));
+		expect(scrollTop).toBe(120);
+	});
+	it('watches content swapped in while it stays open, and re-places the card when that content grows', async () => {
+		const watching: Element[] = []; let resized: () => void = () => {};
+		vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { resized = callback; } observe(el: Element) { watching.push(el); } unobserve(el: Element) { watching.splice(watching.indexOf(el), 1); } disconnect() {} });
+		const onPlace = vi.fn();
+		render({ onPlace });
+		const surface = document.body.querySelector<HTMLElement>('.popover')!;
+		const draft = document.createElement('div'); surface.append(draft);
+		await vi.waitFor(() => expect(watching).toContain(draft));
+		// The draft is replaced by the thread inside the same open card.
+		const thread = document.createElement('div'); draft.replaceWith(thread);
+		await vi.waitFor(() => expect(watching).toContain(thread));
+		expect(watching).not.toContain(draft);
+		await vi.waitFor(() => expect(onPlace).toHaveBeenCalled());
+		await new Promise((resolve) => setTimeout(resolve, 50)); // let the swap's own placement finish
+		const settled = onPlace.mock.calls.length;
+		resized();
+		await vi.waitFor(() => expect(onPlace.mock.calls.length).toBeGreaterThan(settled));
+		vi.unstubAllGlobals();
+	});
+	it('stays open out of sight and reach while covered, leaving the cover its clicks and Escape', async () => {
+		const { fromStore, writable } = await import('svelte/store');
+		const cover = writable(false);
+		const covered = fromStore(cover);
+		const onClose = vi.fn();
+		host = document.createElement('div'); document.body.appendChild(host);
+		component = mount(Popover, { target: host, props: { anchor: anchor(), open: true, get covered() { return covered.current; }, onClose, children: (() => {}) as any } });
+		flushSync();
+		const surface = () => document.body.querySelector<HTMLElement>('.popover')!;
+		await vi.waitFor(() => expect(surface().inert).toBe(false));
+		cover.set(true); flushSync();
+		expect(surface().inert).toBe(true);
+		expect(surface().style.visibility).toBe('hidden');
+		document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+		expect(onClose).not.toHaveBeenCalled();
+		cover.set(false); flushSync();
+		await vi.waitFor(() => expect(surface().inert).toBe(false));
+		expect(surface().style.visibility).toBe('');
 	});
 });

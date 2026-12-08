@@ -7,7 +7,7 @@ or ``skipped: queue full`` once its rule already has ``QUEUE_CAP`` runs waiting;
 the script runner claims it (``running``, input cleared) and settles it
 (``ran`` or ``failed``, the failure's text as the reason). ``explain`` and
 ``list`` read that same row. A run the backend lost before it settled ends
-``failed`` and is never replayed. A run that can't start (a paused writer, a
+``failed``, is never replayed, and its claim wakes the rule's owner with it. A run that can't start (a paused writer, a
 rule turned off, a script or owner gone) is ``skipped`` with the reason when it
 would start, and nothing replays on resume.
 
@@ -37,6 +37,7 @@ LOOP = "loop"
 QUEUE_FULL = "queue full"
 #: Runs or worker starts one rule may have waiting; a match past it is skipped, so a
 #: looping script or a burst of requests stays bounded.
+# No reading yet: needs the peak number of waiting runs per rule.
 QUEUE_CAP = 50
 INTERRUPTED = "the run stopped before it settled; it is not replayed"
 TURNED_OFF = "the rule was turned off before its run started"
@@ -51,6 +52,15 @@ def waiting(db: sqlite3.Connection, rule_id: str, writer: str) -> int:
         "WHERE rule_id=? AND thread_id=? AND outcome=? LIMIT ?)",
         (rule_id, writer, QUEUED, QUEUE_CAP),
     ).fetchone()[0]
+
+
+def took(db: sqlite3.Connection, event_id: str, owner: str) -> bool:
+    """Whether one of ``owner``'s own rules queued a run with the event (R24); read it once
+    the event's outcomes are recorded."""
+    return db.execute(
+        "SELECT 1 FROM event_route_decisions WHERE event_id=? AND thread_id=? AND outcome=? LIMIT 1",
+        (event_id, owner, QUEUED),
+    ).fetchone() is not None
 
 
 def queue(
@@ -109,18 +119,30 @@ def start(db: sqlite3.Connection, decision_id: int) -> dict[str, Any] | None:
 
 
 def finish(db: sqlite3.Connection, decision_id: int, *, failed: str | None = None,
-           skipped: str | None = None) -> None:
-    """Settle one queued or running run: ran, failed (the reason says why) or skipped."""
+           skipped: str | None = None, note: str | None = None) -> None:
+    """Settle one queued or running run: ran, failed (the reason says why) or skipped.
+
+    ``note`` is a fact about a failed run, such as a login it lacked; it follows the
+    reason, which is cut so both fit the limit."""
     outcome, reason = (SKIPPED, skipped) if skipped else (FAILED, failed) if failed else (RAN, None)
+    if reason and note:
+        reason = f"{reason[:max(_REASON_LIMIT - len(note) - 2, 0)]}; {note}"[:_REASON_LIMIT]
+    elif reason:
+        reason = reason[:_REASON_LIMIT]
     db.execute(
         "UPDATE event_route_decisions SET outcome=?, reason=?, run_input=NULL "
         "WHERE id=? AND outcome IN (?, ?)",
-        (outcome, reason[:_REASON_LIMIT] if reason else None, decision_id, QUEUED, RUNNING),
+        (outcome, reason, decision_id, QUEUED, RUNNING),
     )
 
 
-def interrupt(db: sqlite3.Connection, live: set[int]) -> None:
-    """End each run its row says is in flight but no task of this process holds."""
-    for row in db.execute("SELECT id FROM event_route_decisions WHERE outcome=?", (RUNNING,)).fetchall():
-        if row["id"] not in live:
-            finish(db, row["id"], failed=INTERRUPTED)
+def interrupt(db: sqlite3.Connection, live: set[int]) -> list[sqlite3.Row]:
+    """End each run its row says is in flight but no task of this process holds, and
+    return those rows: the run's rule, owner, event and item, for whoever tells the owner."""
+    ended = [row for row in db.execute(
+        "SELECT id, rule_id, thread_id, event_id, connector, event_type, artifact_external_id "
+        "FROM event_route_decisions WHERE outcome=? ORDER BY id", (RUNNING,),
+    ).fetchall() if row["id"] not in live]
+    for row in ended:
+        finish(db, row["id"], failed=INTERRUPTED)
+    return ended

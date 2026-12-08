@@ -11,9 +11,10 @@ import json
 import logging
 from pathlib import Path
 
-from infra.guidance_git import digest, save_guidance
+from infra.guidance_git import digest, save_with_history
 from infra.guidance_targets import guidance_target
 from infra.guidance_messages import saver_author
+from tools.file_write_receipt import BANNER_DROPPED_NOTE, write_success_path
 
 
 _NOTICE_FAILURE = (
@@ -90,6 +91,19 @@ def _with_line(result: str, key: str, line: str) -> str:
     return f"{result}\n\n{line}"
 
 
+def note_dropped_banner(result: str) -> str:
+    """Say line 1 was left out, on the receipt of a write that landed; any other result is returned as is."""
+    try:
+        receipt = json.loads(result)
+    except (TypeError, ValueError):
+        receipt = None
+    if isinstance(receipt, dict):
+        landed = receipt.get("registry_managed") is True and receipt.get("outcome") not in ("pending", "not_started")
+    else:
+        landed = write_success_path(result) is not None
+    return _with_line(result, "note", BANNER_DROPPED_NOTE) if landed else result
+
+
 def managed_write(
     path: Path, text: str, kwargs: dict, *, reviewed: bool, producer: str, success: str,
     description: str | None = None, owner: str | None = None,
@@ -104,7 +118,7 @@ def managed_write(
     from infra.config import WORKSPACE
     from registry.durable_writes import write_text
     from registry.registration_writer import origin_from_tool_context
-    from tools.filesystem_effects import write_bound_text
+    from tools.filesystem_effects import write_bound_bytes
 
     thread_id = kwargs.get("_thread_id")
     decision = write_text(
@@ -119,13 +133,15 @@ def managed_write(
     else:
         # An ordinary path: the registry decided ownership before this write and the owner hears of it after.
         before = path.read_bytes() if decision is not None and decision.reaches_owner else None
+        from doceditor.comment_snapshots import adopt_before_write
+        adopt_before_write(path, before=before, artifact_id=decision.artifact_id if decision else None)
         if handle is not None:
             handle.seek(0)
             handle.write(text)
             handle.truncate()
             handle.flush()
         else:
-            write_bound_text(path, text)
+            write_bound_bytes(path, text.encode("utf-8"))
         reported = (decision, before)
     result = complete_file_write(path, success, thread_id=thread_id, workspace=WORKSPACE) if thread_id else success
     if reported is not None:
@@ -177,14 +193,17 @@ def save_guided_write(
     text: str,
     target,
     kwargs: dict,
-    expected: str | None = None,
+    expected: bytes | None = None,
     **write_args,
 ) -> str:
-    """Blocking. Save an agent tool's guidance write through the history primitive."""
+    """Blocking. Save an agent tool's guidance write through the history primitive.
+
+    ``expected`` is the file's bytes as the caller read them before its text read (``read_regular``);
+    never the text, which loses CRLF and lone CR and so would refuse an unchanged file."""
     from infra.config import WORKSPACE
 
     results: list[str] = []
-    saved = save_guidance(
+    saved = save_with_history(
         {path: text.encode()}, workspace=WORKSPACE, target=target,
         author=saver_author(thread_id=kwargs.get("_thread_id")), reason=kwargs.get("reason"),
         evidence=kwargs.get("evidence"), expected=None if expected is None else {path: digest(expected)},
@@ -194,7 +213,7 @@ def save_guided_write(
     )
     receipt = results[0] if results else None
     result = (
-        _with_line(receipt, "guidance_history", saved.line)
+        _with_line(receipt, f"{target.kind}_history", saved.line)
         if receipt is not None and saved.line
         else receipt or saved.line or ""
     )

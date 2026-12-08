@@ -1,6 +1,7 @@
 import { test } from '../support/test';
 import { expect, type APIRequestContext } from '@playwright/test';
 import { TEST_TOKEN } from '../support/corsia';
+import { inResolved, resolvedList, openComments } from '../support/commentDrawer';
 import { createComment, openLiveDocument, renderedCount, seedLiveDocument, serverText, typeAtDocumentEnd, type LiveDocument } from '../support/liveDocument';
 import { liveFaultEvidence, liveFaultsEnabled, refuseLiveFaultOnce } from '../support/liveFault';
 import {
@@ -45,7 +46,7 @@ for (const [width, height, project] of layouts) {
 				// Select the line's first word, as a reader commenting on it would (document-comment-scroll.spec.ts).
 				await target.dblclick({ position: { x: 12, y: 8 } });
 				await reader.locator('.sel-comment').click();
-				const composer = reader.getByPlaceholder('Comment…');
+				const composer = reader.getByPlaceholder('Comment, or @ to tag an agent');
 				const draft = `Draft ${stamp}`;
 				await composer.fill(draft);
 				await reader.getByRole('button', { name: 'Comment', exact: true }).last().click();
@@ -74,13 +75,13 @@ for (const [width, height, project] of layouts) {
 				lost.release();
 
 				if (loss === 'request') {
-					await expect(reader.getByText("Couldn't post the comment — try again")).toBeVisible();
+					await expect(reader.getByText('Couldn’t post the comment. Your draft is kept. Try again.')).toBeVisible();
 					await expect(composer, 'a failed create keeps the draft').toHaveValue(draft);
 					expect(await storedWithBody(request, document, draft)).toEqual([]);
-					if (width <= 768) {
-						await reader.getByRole('status').filter({ hasText: "Couldn't post the comment" }).getByRole('button', { name: 'Dismiss' }).click();
-					}
-					await reader.getByRole('button', { name: 'Comment', exact: true }).last().click();
+					// The composer is on screen as the create fails, so it says why there and no toast says it again (or covers Comment).
+					await expect(reader.getByRole('status').filter({ hasText: /Couldn.t post the comment/ })).toHaveCount(0);
+					// The box that says why offers Retry in place of Comment.
+					await reader.getByRole('button', { name: 'Retry', exact: true }).last().click();
 				}
 				await expect.poll(() => storedWithBody(request, document, draft), { message: 'exactly one stored comment carries the draft' }).toHaveLength(1);
 				const [created] = await storedWithBody(request, document, draft);
@@ -88,7 +89,7 @@ for (const [width, height, project] of layouts) {
 					// The client reconciles by its own id; the real server's row is the one shown, never a second.
 					expect(lost.committed()).toBe(created);
 					expect(lost.clientId()).toBe(created);
-					await expect(reader.getByText("Couldn't post the comment — try again")).toHaveCount(0);
+					await expect(reader.getByText('Couldn’t post the comment. Your draft is kept. Try again.')).toHaveCount(0);
 				}
 				// Save opens the single thread; data-comment-id decorates only whole-document list cards.
 				await expect(reader.getByRole('region', { name: /^Comment by / }).filter({
@@ -123,7 +124,7 @@ for (const [width, height, project] of layouts) {
 			const reports = watchPlacementReports(reader);
 			const foreignSeen = await countReceived(reader, '"store_id":"foreign-');
 			await expect.poll(() => markTexts(reader)).toEqual([placed]);
-			await reader.getByRole('button', { name: /^1 open thread\b/ }).click();
+			await openComments(reader, /^1 comment\b/);
 			const drawer = reader.getByRole('region', { name: 'Document comments', exact: true });
 			fault.arm();
 			await agentComment(request, document, agent.id, fresh, `Fresh ${stamp}`);
@@ -164,15 +165,15 @@ for (const [width, height, project] of layouts) {
 			const typed = `typed ${stamp}`;
 			await typeAtDocumentEnd(page, typed);
 			await expect.poll(() => serverText(request, document), { timeout: 20_000 }).toContain(typed);
-			await page.getByRole('button', { name: /^1 open thread\b/ }).click();
+			await openComments(page, /^1 comment\b/);
 			const row = page.getByRole('region', { name: 'Document comments', exact: true }).locator(`[data-comment-id="${loose}"]`);
 			let decisions = 0;
 			page.on('request', outgoing => { if (outgoing.url().includes(`/api/comments/${loose}/decision`)) decisions += 1; });
 
 			// Accept flushes the live draft first (DocCommentSurface); that flush's file rename is refused once.
 			await refuseLiveFaultOnce(request, document.artifactId, 'rename');
-			await row.getByRole('button', { name: 'Accept', exact: true }).click();
-			await expect(row.getByRole('alert')).toHaveText("Couldn't save the document before accepting this suggestion");
+			await row.getByRole('button', { name: /^Accept(:|$)/ }).click();
+			await expect(row.getByRole('alert')).toHaveText('Couldn’t save the document before accepting. Try again.');
 			expect(decisions, 'a refused flush never sends the decision').toBe(0);
 			await expect(page.getByText(/^Not saved to the file:/)).toBeVisible();
 			await expect(page.getByRole('button', { name: 'Copy text', exact: true })).toBeVisible();
@@ -191,8 +192,8 @@ for (const [width, height, project] of layouts) {
 			await page.screenshot({ path: testInfo.outputPath(`live-accept-flush-refused-${width}.png`) });
 
 			// The one refusal is spent: the same Accept now flushes, applies once and keeps the typed text.
-			await row.getByRole('button', { name: 'Accept', exact: true }).click();
-			await expect(row.getByRole('region', { name: /^accepted suggestion by / })).toBeVisible();
+			await row.getByRole('button', { name: /^Accept(:|$)/ }).click();
+			await inResolved(page.getByRole('region', { name: 'Document comments', exact: true }), () => expect(resolvedList(page).locator(`[data-comment-id="${loose}"]`).getByRole('region', { name: /^accepted suggestion by / })).toBeVisible());
 			expect(decisions).toBe(1);
 			await expect.poll(() => renderedCount(page, 'tight line')).toBe(1);
 			expect(await renderedCount(page, typed)).toBe(1);

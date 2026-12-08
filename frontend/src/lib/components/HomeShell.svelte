@@ -10,10 +10,10 @@
 	import { paneDragging } from '$lib/stores/paneOpen';
 	import { threadSettingsOpen } from '$lib/stores/threadSettings';
 	import { createMainDrawerController } from '$lib/mainDrawerController';
+	import { closesPhoneNav, phoneNavOver } from '$lib/stores/phoneNav.svelte';
 	import { get } from 'svelte/store';
 	import {
-		threadWorkspaces, emptyWorkspace, openSubagentConversationTab,
-		openLegacyDiscussionArchiveTab,
+		threadWorkspaces, emptyWorkspace,
 	} from '$lib/stores/artifactWorkspace';
 	import { docPickerTarget } from '$lib/stores/docPickerTarget';
 	import { toasts } from '$lib/stores/toast';
@@ -103,6 +103,7 @@
 	let artifactHeaderInset = $state<number | null>(null);
 	let headerRightControlsInset = $state(0);
 	let statusBannersHeight = $state(0);
+	let sidebarDragging = $state(false);
 	const mainDrawer = createMainDrawerController({
 		getMainEl: () => mainEl,
 		getSidebarOpen: () => sidebarOpen,
@@ -110,7 +111,14 @@
 		getPaneOpen: () => get(paneOpen) && viewHasPane,
 		setPaneOpen: (open) => paneOpen.set(open),
 		setPaneDragging: (dragging) => paneDragging.set(dragging),
+		setSidebarDragging: (dragging) => { sidebarDragging = dragging; },
 	});
+	// On a phone the navigation slides in over the app: a drawer it comes over is covered until it goes (AdaptiveDrawer).
+	$effect(() => {
+		phoneNavOver.set($isMobile && (sidebarOpen || sidebarDragging));
+		return () => phoneNavOver.set(false);
+	});
+	$effect(() => closesPhoneNav(() => { sidebarOpen = false; }));
 	const workspace = $derived($activeThreadId ? ($threadWorkspaces[$activeThreadId] ?? emptyWorkspace()) : emptyWorkspace());
 	// Only a composed chat surface with a visible leaf may protect split minima.
 	const protectArtifactSplit = $derived(activeView === 'chat' && workspace.tabs.length > 0 && workspace.visible);
@@ -122,10 +130,14 @@
 	// On phones an open rail covers the Settings content; the System Updates row is then not visible.
 	const settingsSurfaceVisible = $derived(!$isMobile || !sidebarOpen);
 
-	function browseDocumentsForThread(threadId: string) {
-		docPickerTarget.set({ threadId });
+	function browseDocuments() {
 		paneOpen.set(false);
 		onDocuments('all');
+	}
+
+	function browseDocumentsForThread(threadId: string) {
+		docPickerTarget.set({ threadId });
+		browseDocuments();
 	}
 
 	$effect(() => {
@@ -157,32 +169,6 @@
 	function openSkillDocumentsFromThreadSettings() {
 		threadSettingsOpen.set(false);
 		openDocumentsForSkills();
-	}
-
-	async function openActivityChild(
-		parentThreadId: string,
-		nodeId: string | null,
-		childThreadId: string,
-		title: string,
-		stepId?: string,
-	) {
-		await onSelectThread(parentThreadId);
-		openSubagentConversationTab(parentThreadId, {
-			threadId: childThreadId,
-			title,
-			// A rolled subagent has no plan step, so no return point to remember.
-			sourceNodeId: nodeId ?? undefined,
-			sourceStepId: stepId,
-		});
-	}
-
-	async function openActivityDiscussion(
-		parentThreadId: string,
-		artifactId: string,
-		title: string,
-	) {
-		await onSelectThread(parentThreadId);
-		openLegacyDiscussionArchiveTab(parentThreadId, { artifactId, title });
 	}
 
 	function attachmentInputForDrop(target: EventTarget | null, app: HTMLElement): HTMLInputElement | null {
@@ -261,15 +247,7 @@
 				onBrowseSkills={openSkillDocumentsFromThreadSettings}
 			/>
 		{:else if activeView === 'activity'}
-			<ActivityView
-				projectId={$uiScope?.id ?? null}
-				scopeName={$uiScope?.name ?? 'Workspace'}
-				onMeasurement={onMeasurement}
-				onSelectThread={onSelectThread}
-				onOpenChild={openActivityChild}
-				onOpenLegacyDiscussion={openActivityDiscussion}
-					{onGoWorkspace}
-			/>
+			<ActivityView projectId={$uiScope?.id ?? null} {onSelectThread} onHeaderInset={(width) => (artifactHeaderInset = width)} />
 		{:else if activeView === 'chat'}
 			<ChatArtifactSplit
 				bind:chatPanelRef
@@ -277,7 +255,6 @@
 				{isDraggingOver}
 				onOpenLightbox={onOpenLightbox}
 				onAutoCreateThread={onAutoCreateThread}
-				onOpenDocuments={(documentId) => onDocuments('all', documentId)}
 				onArtifactHeaderInset={(width) => (artifactHeaderInset = width)}
 			/>
 		{:else if activeView === 'settings'}
@@ -312,6 +289,7 @@
 			{protectArtifactSplit}
 			onPickProject={onPickProjectAndClosePane}
 			onBrowseDocuments={browseDocumentsForThread}
+			onBrowseProjectDocuments={browseDocuments}
 		/>
 	{/if}
 	</div>

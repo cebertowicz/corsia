@@ -9,7 +9,8 @@ vi.mock('$lib/api/docs', () => ({
 	persistPositions: mocks.persistPositions, markCommentThreadViewed: vi.fn(),
 }));
 
-import { docComments, commentLoads, flushPositions, loadComments, reloadPlacements, remapComments, retryPlacement, type DocComment } from './docComments';
+import { ChangeSet } from '@codemirror/state';
+import { docComments, commentLoads, flushPositions, loadComments, remapComments, retryPlacement, type DocComment } from './docComments';
 import { liveDocumentBindings } from './liveDocuments';
 import { LiveDocumentSession } from './liveDocumentSession';
 import { decodeUpdate, encodeUpdate } from './documentWire';
@@ -61,6 +62,8 @@ function live(text: string, storeId = 'store') {
 
 const rows = (): DocComment[] => get(docComments).artifact ?? [];
 const row = (id = 'c1') => rows().find(comment => comment.id === id)!;
+// An editor edit that would move every offset by 100.
+const shift100 = ChangeSet.of({ from: 0, insert: 'x'.repeat(100) }, 1000);
 
 async function opened(text = 'alpha beta gamma', comments = [serverRow('c1', 'beta', 6)]) {
 	const doc = live(text);
@@ -70,7 +73,13 @@ async function opened(text = 'alpha beta gamma', comments = [serverRow('c1', 'be
 	return doc;
 }
 
+async function loadLost() {
+	mocks.fetchComments.mockResolvedValue({ comments: [serverRow('c1', 'beta', 6), { ...serverRow('lost', 'alpha', 0), orphaned: true }], feedback: {} });
+	await loadComments('artifact');
+}
+
 afterEach(() => {
+	vi.unstubAllGlobals();
 	liveDocumentBindings.set({});
 	docComments.set({});
 	commentLoads.set({});
@@ -94,6 +103,13 @@ describe('comment placement in a live document (4.2)', () => {
 		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'placed', from: 6, to: 10 }));
 	});
 
+	it('places a row from a matching answer by software hash when the browser has no WebCrypto', async () => {
+		const doc = await opened('älpha beta 🙂 gamma');
+		vi.stubGlobal('crypto', {});
+		doc.answer(doc.asks()[0]);
+		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'placed', from: 6, to: 10 }));
+	});
+
 	it('asks over the document socket and places a row from a matching answer, then moves it by its own positions', async () => {
 		const doc = await opened();
 		expect(row()).toMatchObject({ placement: 'placing', drawn: false });
@@ -106,14 +122,138 @@ describe('comment placement in a live document (4.2)', () => {
 		doc.remote(text => text.insert(8, '>')); // exactly at the start: outside the range
 		expect(row()).toMatchObject({ from: 9, to: 13 });
 		expect(doc.session.text.toString().slice(9, 13)).toBe('beta');
-		remapComments('artifact', position => position + 100); // the editor's mapping never moves a live row
+		remapComments('artifact', shift100); // the editor's mapping never moves a live row
 		expect(row()).toMatchObject({ from: 9, to: 13 });
+	});
+
+	it('moves a placed row onto text typed over all of it, and leaves it empty when the text is only deleted', async () => {
+		const doc = await opened('alpha beta gamma', [serverRow('c1', 'beta', 6), serverRow('c2', 'gamma', 11)]);
+		doc.answer(doc.asks()[0], { ranges: [{ id: 'c1', from_off: 6, to_off: 10 }, { id: 'c2', from_off: 11, to_off: 16 }] });
+		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'placed', from: 6, to: 10 }));
+		doc.remote(text => { text.delete(6, 4); text.insert(6, 'BETA!'); });
+		expect(row()).toMatchObject({ from: 6, to: 11 });
+		doc.remote(text => text.insert(11, '?')); // typed right after what replaced it: joins it
+		expect(row()).toMatchObject({ from: 6, to: 12 });
+		doc.remote(text => text.delete(13, 5));
+		expect(row('c2')).toMatchObject({ from: 13, to: 13 });
+		doc.remote(text => text.insert(12, '.')); // an edit elsewhere came first: outside
+		expect(row()).toMatchObject({ from: 6, to: 12 });
+	});
+
+	// The editor's cases (`cm/comment-range.test.ts`), with the same text and the same results.
+	const typeOver = (doc: ReturnType<typeof live>) => {
+		doc.remote(text => { text.delete(4, 5); text.insert(4, 'H'); });
+		[...'andoff'].forEach((ch, i) => doc.remote(text => text.insert(5 + i, ch)));
+	};
+	const placedQuote = async () => {
+		const doc = await opened('one quote two', [serverRow('c1', 'quote', 4)]);
+		doc.answer(doc.asks()[0], { ranges: [{ id: 'c1', from_off: 4, to_off: 9 }] });
+		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'placed', from: 4, to: 9 }));
+		return doc;
+	};
+
+	it('covers a word typed over a placed row a key at a time', async () => {
+		const doc = await placedQuote();
+		typeOver(doc);
+		expect(row()).toMatchObject({ from: 4, to: 11 });
+		expect(doc.session.text.toString().slice(4, 11)).toBe('Handoff');
+	});
+
+	it('closes the open end at the first edit elsewhere, and keeps typing at an untouched end outside', async () => {
+		const doc = await placedQuote();
+		doc.remote(text => text.insert(9, 'A'));
+		expect(row()).toMatchObject({ from: 4, to: 9 });
+		doc.remote(text => text.delete(9, 1));
+		typeOver(doc);
+		doc.remote(text => text.insert(0, 'X'));
+		doc.remote(text => text.insert(12, '!'));
+		expect(row()).toMatchObject({ from: 5, to: 12 });
+	});
+
+	it.each([[0, 13, 1], [2, 11, 3], [4, 11, 5], [3, 9, 4]])('leaves a placed row empty when %i..%i, past an edge, is replaced, and keeps the next key outside', async (from, to, at) => {
+		const doc = await placedQuote();
+		doc.remote(text => { text.delete(from, to - from); text.insert(from, 'X'); });
+		doc.remote(text => text.insert(at, 'y'));
+		expect(row().from).toBe(row().to);
+	});
+
+	it('keeps the open end through an answer that agrees with the row', async () => {
+		const doc = await placedQuote();
+		doc.remote(text => { text.delete(4, 5); text.insert(4, 'H'); });
+		expect(doc.asks()).toHaveLength(2); // the edit inside the row asks for its flags
+		// The row already agrees with the answer; its next placement write proves the digest finished.
+		const placementWrite = vi.spyOn(docComments, 'update');
+		doc.answer(doc.asks()[1], { ranges: [{ id: 'c1', from_off: 4, to_off: 5 }] });
+		await vi.waitFor(() => expect(placementWrite).toHaveBeenCalledTimes(1));
+		doc.remote(text => text.insert(5, 'a'));
+		expect(row()).toMatchObject({ from: 4, to: 6 });
+	});
+
+	it('uses server flags from the matching live snapshot after an edit', async () => {
+		const doc = await opened();
+		doc.answer(doc.asks()[0], { states: [{ id: 'c1', orphaned: false, text_changed: false }] });
+		await vi.waitFor(() => expect(row().placement).toBe('placed'));
+		doc.remote(text => text.insert(8, 'X'));
+		await vi.waitFor(() => expect(doc.asks()).toHaveLength(2));
+		doc.answer(doc.asks()[1], { ranges: [{ id: 'c1', from_off: 6, to_off: 11 }],
+			states: [{ id: 'c1', orphaned: false, text_changed: true }] });
+		await vi.waitFor(() => expect(row()).toMatchObject({ orphaned: false, textChanged: true }));
+	});
+
+	it('settles a row the first answer reports orphaned, so the count and recovery see it', async () => {
+		const doc = await opened();
+		expect(row()).toMatchObject({ placement: 'placing', drawn: false });
+		doc.answer(doc.asks()[0], { ranges: [], states: [{ id: 'c1', orphaned: true, text_changed: false }] });
+		await vi.waitFor(() => expect(row()).toMatchObject({ orphaned: true, placement: undefined, drawn: false }));
+	});
+
+	it('settles a row an answer orphans while a newer ask is marked, once that newer answer lands', async () => {
+		const doc = await opened();
+		mocks.fetchComments.mockResolvedValue({ comments: [serverRow('c1', 'beta', 6), serverRow('c2', 'gamma', 11)], feedback: {} });
+		await loadComments('artifact');
+		const orphaned = { ranges: [], states: [{ id: 'c1', orphaned: true, text_changed: false }] };
+		doc.answer(doc.asks()[0], orphaned);
+		await vi.waitFor(() => expect(doc.asks()).toHaveLength(2));
+		expect(row()).toMatchObject({ orphaned: true, placement: 'placing' });
+		doc.answer(doc.asks()[1], orphaned);
+		await vi.waitFor(() => expect(row()).toMatchObject({ orphaned: true, placement: undefined, drawn: false }));
+		await settled();
+		expect(doc.asks()).toHaveLength(2);
+	});
+
+	it('asks nothing for edits outside every comment, including at its edges', async () => {
+		const doc = await opened();
+		doc.answer(doc.asks()[0], { states: [{ id: 'c1', orphaned: false, text_changed: false }] });
+		await vi.waitFor(() => expect(row().placement).toBe('placed'));
+		for (const at of [() => 0, () => row().from!, () => row().to!, () => row().to! + 2]) {
+			doc.session.text.insert(at(), 'X');
+			const update = doc.updates().at(-1)!;
+			doc.merge(update);
+			doc.ack(update);
+		}
+		doc.remote(text => text.delete(0, 2));
+		await settled();
+		expect(doc.asks()).toHaveLength(1);
+	});
+
+	it('refreshes server flags after a local edit is acknowledged', async () => {
+		const doc = await opened();
+		doc.answer(doc.asks()[0], { states: [{ id: 'c1', orphaned: false, text_changed: false }] });
+		await vi.waitFor(() => expect(row().placement).toBe('placed'));
+		doc.session.text.insert(8, 'X');
+		const update = doc.updates().at(-1)!;
+		doc.merge(update);
+		doc.ack(update);
+		await vi.waitFor(() => expect(doc.asks()).toHaveLength(2));
+		doc.answer(doc.asks()[1], { ranges: [{ id: 'c1', from_off: 6, to_off: 11 }],
+			states: [{ id: 'c1', orphaned: false, text_changed: true }] });
+		await vi.waitFor(() => expect(row()).toMatchObject({ orphaned: false, textChanged: true }));
 	});
 
 	it('never remaps or queues for saving a live row that is still being placed', async () => {
 		await opened();
 		expect(row()).toMatchObject({ placement: 'placing', drawn: false, from: 6, to: 10 });
-		remapComments('artifact', position => position + 100);
+		remapComments('artifact', shift100);
 		expect(row()).toMatchObject({ from: 6, to: 10 });
 		await flushPositions('artifact');
 		expect(mocks.persistPositions).not.toHaveBeenCalled();
@@ -131,13 +271,15 @@ describe('comment placement in a live document (4.2)', () => {
 		doc.answer(older);
 		await vi.waitFor(() => expect(release).toBeTypeOf('function'));
 
-		expect(reloadPlacements('artifact')).toBe(true);
+		await loadLost();
 		const newer = doc.asks()[1];
 		doc.answer(newer, { ranges: [{ id: 'c1', from_off: 0, to_off: 5 }] });
-		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'placed', from: 0, to: 5, placementReloading: false }));
+		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'placed', from: 0, to: 5 }));
 		release();
 		await settled();
-		expect(row()).toMatchObject({ placement: 'placed', from: 0, to: 5, placementReloading: false });
+		expect(row()).toMatchObject({ placement: 'placed', from: 0, to: 5 });
+		await loadLost(); // the reload settled
+		expect(doc.asks()).toHaveLength(3);
 	});
 
 	it('places only the rows a Reload answer names; a row the server left orphaned keeps no place', async () => {
@@ -145,21 +287,23 @@ describe('comment placement in a live document (4.2)', () => {
 		const doc = await opened('alpha beta gamma', [serverRow('c1', 'beta', 6), orphan]);
 		doc.answer(doc.asks()[0]);
 		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'placed', drawn: true }));
-		expect(reloadPlacements('artifact')).toBe(true);
+		mocks.fetchComments.mockResolvedValue({ comments: [serverRow('c1', 'beta', 6), orphan, { ...serverRow('lost', 'alpha', 0), orphaned: true }], feedback: {} });
+		await loadComments('artifact');
 		// The server's answer for an unresolved quote names only the rows its resolution placed.
 		doc.answer(doc.asks()[1]);
-		await vi.waitFor(() => expect(row('c2').placementReloading).toBe(false));
-		expect(row()).toMatchObject({ placement: 'placed', drawn: true, from: 6, to: 10 });
-		expect(row('c2')).toMatchObject({ placement: undefined, drawn: false, orphaned: true });
-		expect(commentsInDocumentOrder(rows(), doc.session.text.toString()).filter(comment => comment.orphaned).map(comment => comment.id))
-			.toEqual(['c2']);
+		await vi.waitFor(() => {
+			expect(row()).toMatchObject({ placement: 'placed', drawn: true, from: 6, to: 10 });
+			expect(row('c2')).toMatchObject({ placement: undefined, drawn: false, orphaned: true });
+			expect(commentsInDocumentOrder(rows(), doc.session.text.toString()).filter(comment => comment.orphaned).map(comment => comment.id))
+				.toEqual(['c2', 'lost']);
+		});
 	});
 
 	it('re-queues an older Reload after a newer refresh completes while its digest is delayed', async () => {
 		const doc = await opened();
 		doc.answer(doc.asks()[0]);
 		await vi.waitFor(() => expect(row().placement).toBe('placed'));
-		expect(reloadPlacements('artifact')).toBe(true);
+		await loadLost();
 		const older = doc.asks()[1];
 		const digest = crypto.subtle.digest.bind(crypto.subtle);
 		let release!: () => void;
@@ -170,15 +314,24 @@ describe('comment placement in a live document (4.2)', () => {
 		doc.answer(older);
 		await vi.waitFor(() => expect(release).toBeTypeOf('function'));
 
+		mocks.fetchComments.mockResolvedValue({ comments: [serverRow('c1', 'beta', 7)], feedback: {} });
 		await loadComments('artifact');
 		const newer = doc.asks()[2];
 		doc.answer(newer, { ranges: [{ id: 'c1', from_off: 0, to_off: 5 }] });
-		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'placed', from: 0, to: 5, placementReloading: true }));
+		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'placed', from: 0, to: 5 }));
+		expect(doc.asks()).toHaveLength(3); // the older reload is still owed
 		release();
 		await vi.waitFor(() => expect(doc.asks()).toHaveLength(4));
 		expect(doc.asks()[3]).toMatchObject({ reload: true });
+		// The newer refresh already put the row here; wait for this Reload's own placement write.
+		const placementWrite = vi.spyOn(docComments, 'update');
 		doc.answer(doc.asks()[3], { ranges: [{ id: 'c1', from_off: 0, to_off: 5 }] });
-		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'placed', from: 0, to: 5, placementReloading: false }));
+		await vi.waitFor(() => {
+			expect(placementWrite).toHaveBeenCalledTimes(1);
+			expect(row()).toMatchObject({ placement: 'placed', from: 0, to: 5 });
+		});
+		await loadLost(); // the re-queued reload settled
+		expect(doc.asks()).toHaveLength(5);
 	});
 
 	it('keeps one request in flight plus one marked ask, and an older answer releases nothing', async () => {
@@ -241,10 +394,9 @@ describe('comment placement in a live document (4.2)', () => {
 
 	it('preserves a queued Reload through a comment refresh and disconnect, then retries it on reconnect', async () => {
 		const doc = await opened();
-		expect(reloadPlacements('artifact')).toBe(true);
+		await loadLost();
 		doc.session.disconnected();
 		await loadComments('artifact');
-		expect(row().placementReloading).toBeFalsy();
 		doc.session.opened(Y.encodeStateAsUpdate(doc.server), Y.encodeStateVector(doc.server));
 		doc.frame({ type: 'doc_opened', live: true });
 		expect(doc.asks()).toHaveLength(2);
@@ -308,41 +460,53 @@ describe('comment placement in a live document (4.2)', () => {
 		doc.answer(doc.asks()[0]);
 		await vi.waitFor(() => expect(row().placement).toBe('placed'));
 
-		expect(reloadPlacements('artifact')).toBe(true);
-		expect(reloadPlacements('artifact')).toBe(false);
+		await loadLost();
+		await loadLost();
 		expect(doc.asks()).toHaveLength(2);
-		expect(row().placementReloading).toBe(true);
 		doc.answer(doc.asks()[1]);
-		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'placed', placementReloading: false }));
-		expect(doc.asks()).toHaveLength(2);
+		await vi.waitFor(() => expect(doc.asks()).toHaveLength(3));
+		doc.answer(doc.asks()[2]);
+		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'placed' }));
+		await loadLost();
+		expect(doc.asks()).toHaveLength(4);
 	});
 
-	it('settles a refused Reload without leaving its control busy', async () => {
+	it('settles a refused Reload without leaving its control busy, and records the failure once', async () => {
+		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const doc = await opened();
 		doc.answer(doc.asks()[0]);
 		await vi.waitFor(() => expect(row().placement).toBe('placed'));
-		expect(reloadPlacements('artifact')).toBe(true);
+		await loadLost();
 		const reload = doc.asks()[1];
 		doc.frame({ type: 'doc_error', kind: 'refused', request_id: reload.request_id, message: 'positions refused' });
-		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'not_placed', placementReloading: false, placementReloadError: true }));
+		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'not_placed' }));
+		expect(errors).toHaveBeenCalledTimes(1);
+		expect(errors).toHaveBeenCalledWith('Comment placement: placing lost comments again failed', { artifactId: 'artifact', kind: 'refused' });
+		await loadLost();
+		expect(doc.asks()).toHaveLength(3);
 	});
 
 	it('keeps a never-drawn orphan eligible after a refused Reload and through a reconnect retry', async () => {
+		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const doc = await opened('alpha gamma', [{ ...serverRow('c1', 'beta', 6), orphaned: true }]);
 		const projectedOrphans = () => commentsInDocumentOrder(rows(), doc.session.text.toString())
 			.filter(comment => comment.orphaned).map(comment => comment.id);
 		expect(doc.asks()).toHaveLength(0);
 		expect(projectedOrphans()).toEqual(['c1']);
 
-		expect(reloadPlacements('artifact')).toBe(true);
+		doc.remote(text => text.insert(6, 'beta '));
+		await loadComments('artifact');
 		const refused = doc.asks()[0];
+		doc.remote(text => text.delete(6, 5));
 		doc.frame({ type: 'doc_error', kind: 'refused', request_id: refused.request_id, message: 'positions refused' });
-		await vi.waitFor(() => expect(row()).toMatchObject({ placement: undefined, placementReloading: false, placementReloadError: true }));
+		await vi.waitFor(() => expect(row()).toMatchObject({ placement: undefined }));
 		expect(row().drawn).toBeFalsy();
 		expect(projectedOrphans()).toEqual(['c1']);
 
-		expect(reloadPlacements('artifact')).toBe(true);
+		doc.remote(text => text.insert(6, 'beta '));
+		await loadComments('artifact');
 		const interrupted = doc.asks()[1];
+		doc.remote(text => text.delete(6, 5));
 		doc.session.disconnected();
 		doc.session.opened(Y.encodeStateAsUpdate(doc.server), Y.encodeStateVector(doc.server));
 		doc.frame({ type: 'doc_opened', live: true });
@@ -352,9 +516,10 @@ describe('comment placement in a live document (4.2)', () => {
 		await settled();
 		expect(projectedOrphans()).toEqual(['c1']);
 		doc.frame({ type: 'doc_error', kind: 'refused', request_id: retried.request_id, message: 'positions refused again' });
-		await vi.waitFor(() => expect(row()).toMatchObject({ placement: undefined, placementReloading: false, placementReloadError: true }));
+		await vi.waitFor(() => expect(row()).toMatchObject({ placement: undefined }));
 		expect(row().drawn).toBeFalsy();
 		expect(projectedOrphans()).toEqual(['c1']);
+		expect(errors).toHaveBeenCalledTimes(2);
 	});
 
 	it('leaves a row the matching answer does not name unplaced, with no place to draw', async () => {
@@ -500,9 +665,146 @@ describe('placement classification by cleanliness (4.2 revision 13)', () => {
 		await vi.waitFor(() => expect(release).toBeTypeOf('function'));
 		overtake(doc);
 		release();
+		await vi.waitFor(() => {
+			expect(row()).toMatchObject({ placement: 'placing', drawn: false });
+			expect(errors).not.toHaveBeenCalled();
+			expect(doc.asks()).toHaveLength(2);
+		});
+	});
+});
+
+describe('lost comments are placed again on comments load', () => {
+	const lostRow = (id: string, anchor: string) => ({ ...serverRow(id, anchor, 0, 0), orphaned: true });
+	const reloads = (doc: ReturnType<typeof live>) => doc.asks().filter(ask => ask.reload);
+	/** Holds the next answer's hash until `release()`, so a load lands while that answer is still being checked. */
+	function holdDigest() {
+		const digest = crypto.subtle.digest.bind(crypto.subtle);
+		let release: (() => void) | undefined;
+		let finish!: () => void;
+		const finished = new Promise<void>(resolve => { finish = resolve; });
+		vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(async (algorithm, data) => {
+			await new Promise<void>(resolve => { release = resolve; });
+			const result = await digest(algorithm, data);
+			finish();
+			return result;
+		});
+		return {
+			held: () => release !== undefined,
+			release: () => release!(),
+			/** Releases the hash and returns once the store has taken that answer's result: the hash is done, then its follow-up work runs before the next event-loop turn. */
+			async releaseAndTake() {
+				release!();
+				await finished;
+				await new Promise<void>(resolve => setTimeout(resolve, 0));
+			},
+		};
+	}
+
+	it('places a lost comment whose words are present on load', async () => {
+		const doc = await opened('alpha beta gamma', [lostRow('c2', 'gamma')]);
+		expect(reloads(doc)).toHaveLength(1);
+		doc.answer(reloads(doc)[0], { ranges: [{ id: 'c2', from_off: 11, to_off: 16 }],
+			states: [{ id: 'c2', orphaned: false, text_changed: false }] });
+		await vi.waitFor(() => expect(row('c2')).toMatchObject({ orphaned: false, placement: 'placed', drawn: true, from: 11, to: 16 }));
+	});
+
+	it('asks for a new anchored row shown while a reload is in flight', async () => {
+		const doc = await opened('alpha beta gamma', [lostRow('c2', 'gamma')]);
+		const reload = doc.asks()[0];
+		mocks.fetchComments.mockResolvedValue({ comments: [lostRow('c2', 'gamma'), serverRow('c1', 'beta', 6)], feedback: {} });
+		await loadComments('artifact');
+		expect(doc.asks()).toHaveLength(1);
+		doc.answer(reload, { ranges: [{ id: 'c2', from_off: 11, to_off: 16 }],
+			states: [{ id: 'c2', orphaned: false, text_changed: false }] });
+		await vi.waitFor(() => expect(doc.asks()).toHaveLength(2));
+		doc.answer(doc.asks()[1]);
+		await vi.waitFor(() => expect(row('c1')).toMatchObject({ placement: 'placed', from: 6, to: 10 }));
+	});
+
+	it('does not reload on a load when lost words are absent', async () => {
+		const doc = await opened('alpha beta', [lostRow('c2', 'gamma')]);
+		expect(reloads(doc)).toHaveLength(0);
+		await loadComments('artifact');
+		expect(reloads(doc)).toHaveLength(0);
+	});
+
+	it('asks on each load for a lost comment whose words are in the text', async () => {
+		const doc = await opened('alpha beta gamma', [serverRow('c1', 'beta', 6), lostRow('c2', 'gamma')]);
+		doc.answer(doc.asks()[0]);
+		await vi.waitFor(() => expect(reloads(doc)).toHaveLength(1));
+		doc.answer(reloads(doc)[0]); // names only c1: the reload can't place c2
+		await vi.waitFor(() => {
+			expect(row()).toMatchObject({ placement: 'placed' });
+			expect(row('c2')).toMatchObject({ orphaned: true, drawn: false });
+		});
+		await loadComments('artifact');
+		await vi.waitFor(() => expect(reloads(doc)).toHaveLength(2));
+	});
+
+	it('asks on a later load when more comments are lost, even while the last answer is still being checked', async () => {
+		const doc = await opened('alpha beta gamma', [serverRow('c1', 'beta', 6), lostRow('c2', 'gamma')]);
+		expect(reloads(doc)).toHaveLength(1);
+		const hash = holdDigest();
+		doc.answer(reloads(doc)[0]);
+		await vi.waitFor(() => expect(hash.held()).toBe(true));
+		mocks.fetchComments.mockResolvedValue({ comments: [serverRow('c1', 'beta', 6), lostRow('c2', 'gamma'), lostRow('c3', 'alpha')], feedback: {} });
+		await loadComments('artifact');
+		await hash.releaseAndTake(); // the superseded answer is discarded before the newer one arrives
+		expect(reloads(doc)).toHaveLength(2);
+		doc.answer(reloads(doc)[1]);
+		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'placed' }));
+		await loadComments('artifact');
+		await vi.waitFor(() => expect(reloads(doc)).toHaveLength(3));
+	});
+
+	it.each([
+		['its answer is still being checked', true],
+		['it is still in flight', false],
+	])('asks again for a comment lost on a later load while the last reload %s', async (_name, answered) => {
+		const doc = await opened('alpha beta gamma', [lostRow('c2', 'gamma')]);
+		expect(reloads(doc)).toHaveLength(1);
+		const hash = holdDigest();
+		if (answered) {
+			doc.answer(reloads(doc)[0]);
+			await vi.waitFor(() => expect(hash.held()).toBe(true));
+		}
+		mocks.fetchComments.mockResolvedValue({ comments: [lostRow('c2', 'gamma'), lostRow('c3', 'alpha')], feedback: {} });
+		await loadComments('artifact');
+		if (answered) await hash.releaseAndTake(); // the superseded answer is discarded before the newer one arrives
+		else {
+			doc.answer(reloads(doc)[0]);
+			await vi.waitFor(() => expect(hash.held()).toBe(true));
+			hash.release();
+		}
+		await vi.waitFor(() => expect(reloads(doc)).toHaveLength(2));
+		doc.answer(reloads(doc)[1], { ranges: [{ id: 'c3', from_off: 0, to_off: 5 }], states: [{ id: 'c3', orphaned: false, text_changed: false }] });
+		await vi.waitFor(() => expect(row('c3')).toMatchObject({ orphaned: false, placement: 'placed', from: 0, to: 5 }));
+	});
+
+	it('does not reload when edits bring lost words back', async () => {
+		const doc = await opened('alpha beta', [serverRow('c1', 'beta', 6), lostRow('c2', 'gamma')]);
+		doc.answer(doc.asks()[0]);
+		await vi.waitFor(() => expect(row()).toMatchObject({ placement: 'placed' }));
+		expect(reloads(doc)).toHaveLength(0);
+		doc.remote(text => text.insert(10, ' gamma'));
 		await settled();
-		expect(row()).toMatchObject({ placement: 'placing', drawn: false });
-		expect(errors).not.toHaveBeenCalled();
-		expect(doc.asks()).toHaveLength(2);
+		expect(reloads(doc)).toHaveLength(0);
+	});
+
+	it('asks again on the next load after the server refuses the reload, and places the comment then', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const doc = await opened('alpha beta gamma', [serverRow('c1', 'beta', 6), lostRow('c2', 'gamma')]);
+		doc.answer(doc.asks()[0]);
+		await vi.waitFor(() => expect(reloads(doc)).toHaveLength(1));
+		doc.frame({ type: 'doc_error', kind: 'refused', request_id: reloads(doc)[0].request_id, message: 'positions refused' });
+		await settled();
+		expect(row('c2')).toMatchObject({ orphaned: true });
+		doc.remote(text => text.insert(0, 'X'));
+		await settled();
+		expect(reloads(doc)).toHaveLength(1);
+		await loadComments('artifact');
+		await vi.waitFor(() => expect(reloads(doc)).toHaveLength(2));
+		doc.answer(reloads(doc)[1], { ranges: [{ id: 'c1', from_off: 7, to_off: 11 }, { id: 'c2', from_off: 12, to_off: 17 }] });
+		await vi.waitFor(() => expect(row('c2')).toMatchObject({ placement: 'placed', drawn: true, from: 12, to: 17 }));
 	});
 });

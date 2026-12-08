@@ -29,6 +29,8 @@ import json
 from pathlib import Path
 
 from api.files_roots import scope_roots
+from infra import config
+from infra.chat_comment_answers import chat_not_drawn_sql, saved_answer_fields
 from infra.queries import get_thread_for_user
 from registry.chat_cards import ask_cards
 from registry.path_access import FileLookup
@@ -90,11 +92,11 @@ def _page_updates(db, thread_id: str, rows: list[dict]) -> list:
 
 
 def _turn_step(db, thread_id: str, turn_id: str, placed_at: str) -> str | None:
-    """The latest assistant step of a Turn that existed when a hold was placed."""
+    """The latest assistant step of a Turn that existed when a hold was placed and that chat draws."""
     row = db.execute(
         "SELECT id FROM messages WHERE thread_id=? AND role='assistant'"
         " AND json_extract(metadata, '$.turn_id')=? AND julianday(created_at)<=julianday(?)"
-        " ORDER BY seq DESC LIMIT 1",
+        f" AND NOT {chat_not_drawn_sql()} ORDER BY seq DESC LIMIT 1",
         (thread_id, turn_id, placed_at),
     ).fetchone()
     return row["id"] if row else None
@@ -149,32 +151,47 @@ def attach_cards(db, thread_id: str, user_id: str, thread_row, messages: list[di
     if not messages:
         return
     asks, asked_in_turn = _ask_cards_by_message(db, thread_id, messages)
+    # Cards follow the text chat draws: the chat text saved for a row that placed answers, else its content.
+    # One read for the page (the reader attach_comments uses), never one per row.
+    saved = saved_answer_fields(db, thread_id, [r["id"] for r in messages if r.get("role") == "assistant"])
     bases: list[Path] | None = None
     lookup_memo: dict[str, FileLookup] = {}
     origin: Path | None = None
+    fallback: Path | None = None
     for row in messages:
         if row.get("role") != "assistant":
             continue
         cards = list(asks.get(row["id"], []))
-        text = row.get("content")
+        text = saved[row["id"]]["chat_visible_content"] if row["id"] in saved else row.get("content")
         if isinstance(text, str) and text:
             if bases is None:
                 origin, bases = scope_roots(thread_row["project_id"], db)
+                # A project thread's path written from the workspace root names the same file.
+                fallback = config.WORKSPACE.resolve() if thread_row["project_id"] else None
             # An artifact asked in a Turn is covered by that ask: the reference is marked, never dropped.
             turn_id = _loads(row.get("metadata")).get("turn_id")
             asked_here = asked_in_turn.get(turn_id, {}) if isinstance(turn_id, str) else {}
             covered = {artifact: set(holds) for artifact, holds in asked_here.items()}
             for card in cards:
                 covered.setdefault(card["artifact_id"], set()).add(card["hold_id"])
-            refs = reference_cards(db, text, bases, user_id, covered=covered, lookup_memo=lookup_memo, origin=origin)
+            refs = reference_cards(
+                db, text, bases, user_id, covered=covered, lookup_memo=lookup_memo,
+                origin=origin, fallback_origin=fallback,
+            )
             cards.extend(refs)
         if cards:
             row["cards"] = cards
 
 
-def attach_result_cards(db, thread_id: str, user_id: str, result) -> None:
-    """``attach_cards`` for a page read's result, whichever shape the read returned."""
+def attach_result_cards(db, thread_id: str, user_id: str, result, thread=None) -> None:
+    """``attach_cards`` for a page read's result, whichever shape the read returned.
+
+    ``thread`` is a caller's own read of the thread row: a batch that authorized once
+    passes it, so N pages cost no more ownership reads than one page does.
+    """
     if result is None:
         return
     page = result["messages"] if isinstance(result, dict) else result[0]
-    attach_cards(db, thread_id, user_id, get_thread_for_user(thread_id, user_id, db=db), page)
+    if thread is None:
+        thread = get_thread_for_user(thread_id, user_id, db=db)
+    attach_cards(db, thread_id, user_id, thread, page)

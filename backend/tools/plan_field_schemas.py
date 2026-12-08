@@ -30,10 +30,14 @@ _DECISION_REVISION = {
 TEXT = {"type": "string", "minLength": 1}
 NULLABLE_TEXT = {"type": ["string", "null"]}
 
+# The kinds an agent may create. 'track' was never given behavior apart from 'phase';
+# stored tracks stay valid (public.NODE_KINDS keeps it) and read as containers.
+OFFERED_NODE_KINDS = ("phase", "task")
+
 MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
     "kind": {
         "type": "string",
-        "enum": sorted(public.NODE_KINDS),
+        "enum": list(OFFERED_NODE_KINDS),
         "description": "The plan node kind.",
     },
     # The plan pane already renders state and counts. A title only names the
@@ -51,7 +55,9 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
     },
     "parent_id": {
         **NULLABLE_TEXT,
-        "description": "Optional parent node id in this plan.",
+        "description": (
+            "Optional parent node id in this plan; null for top level."
+        ),
     },
     "description": {
         **NULLABLE_TEXT,
@@ -61,17 +67,28 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
         **TEXT,
         "description": "Owned document with a person step's how-to.",
     },
-    # Runtime validation owns byte limits; publish the reusable quote item shape
-    # once so agents can construct an authority citation for an earlier source.
+    # Runtime validation owns the intent byte limit.
     "intent": {"type": "string"},
-    "intent_words": {"type": "array", "items": {"type": "object", "properties": {
-        "quote": {"type": "string"}, "author": {"enum": ["person", "agent"]},
-        "role": {"enum": ["origin", "bears_on", "authority"]},
-    }, "required": ["quote"]}},
     # Runtime validation owns the 200-character bound; repeating it in each
     # operation schema spends the published contract budget without teaching.
     "workflow_ref": {"type": "string"},
     "workflow_step": {"type": "string"},
+    # When each is required: ``tools.add_needs_workflow``.
+    "no_workflow_reason": {
+        **TEXT,
+        "description": (
+            "Required on a task sized M or larger (or sized unknown) that is not inside a "
+            "workflow run: why no workflow fits. To run the work under a workflow instead, "
+            "add a run (a phase with workflow_ref) under the plain phase that holds the work."
+        ),
+    },
+    "deliverable": {
+        **TEXT,
+        "description": (
+            "Required with no_workflow_reason or workflow_ref on work sized M or larger (or "
+            "sized unknown): what it hands over when done."
+        ),
+    },
     # `workflow_fields` owns the rubric and rejects invalid levels with its
     # agent-facing refusal; keep the published contract to the stored shape.
     "difficulty": {"type": ["string", "null"]},
@@ -107,11 +124,20 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
             "Optional delegated-worker relationship kind."
         ),
     },
+    "later": {
+        "type": "boolean",
+        "description": (
+            "Not now: never auto-picked; only a date you armed wakes you. "
+            "Startable; false brings it back."
+        ),
+    },
     "reason": {
         **TEXT,
         "description": (
             "Why work cannot advance or will not be done; on arm_watch, "
-            "schedules the task until the deadline (never with artifact_id)."
+            "schedules the task until the deadline (never with artifact_id); "
+            "on edit with later, why it's in Later, shown on its row — name the "
+            "person's cut if it's their ask."
         ),
     },
     "reason_key": {
@@ -145,14 +171,14 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
     "node_ids": {
         "type": "array",
         "minItems": 1,
-        "maxItems": public.MAX_ARCHIVE_NODES,
+        "maxItems": public.MAX_BULK_NODES,
         "uniqueItems": True,
         "items": TEXT,
-        "description": (
-            "archive_node: several node ids at once."
-        ),
+        "description": "Several node ids at once.",
     },
-    "expected_revision": _NODE_REVISION,
+    "expected_revision": {**_NODE_REVISION, "description": (
+        "The target node revision from plan_read; for pause or resume, the plan revision."
+    )},
     "order_key": {
         "type": "integer",
         "minimum": 0,
@@ -165,6 +191,7 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
             "Concrete evidence against the current requirements."
         ),
     },
+    "verdict": {"type": "string", "enum": ["pass", "fail"]},
     "artifact_ids": {
         "type": "array",
         "uniqueItems": True,
@@ -181,7 +208,11 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
             "additionalProperties": False,
             "properties": {
                 "node_id": TEXT,
-                "expected_revision": _NODE_REVISION,
+                # Its own words: these are the other nodes a correction waits on,
+                # not the one its call targets.
+                "expected_revision": {
+                    **_NODE_REVISION, "description": "That node's revision.",
+                },
             },
             "required": ["node_id", "expected_revision"],
         },
@@ -311,6 +342,7 @@ DECISION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
         "minItems": public.DECISION_MIN_OPTIONS,
         "maxItems": public.DECISION_MAX_OPTIONS,
         "items": _OPTION_SCHEMA,
+        "description": "In context, tradeoff and rationale, name an option by its label: the person never sees ids (A, B).",
     },
     "other_enabled": {
         "type": "boolean",

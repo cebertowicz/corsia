@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Collection
 
 from core.workspace_layout import resolve_project_root
 from infra.conductor import WORKSPACE_SCOPE, get_scope_coordinator
+from infra.queries import thread_available_sql
 from infra.workspace_paths import WorkspaceReference, workspace_selection_for_root
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 
@@ -101,8 +103,8 @@ def may_edit_document(
     """Decide whether this actor may change a document ``owner`` owns.
 
     The one decision for every write path. The owner, the owner's temporary
-    subagents, the conductor of the scope that holds the document and its
-    temporary subagents, and the user may edit; every other agent suggests.
+    subagents, and the user may edit. The scope conductor and its temporary
+    subagents may edit unless the document is person-owned; other agents suggest.
     One ``acting_owner`` walk serves both subagent exceptions. ``conductor`` is
     the document's scope conductor, never the actor's. A mechanical
     ``INDEX.md`` entry is allowed to anyone, and an unowned document is
@@ -118,12 +120,12 @@ def may_edit_document(
         return decide("unowned", thread_id)
     if thread_id == owner:
         return decide("owner", thread_id)
-    if thread_id == conductor:
+    if thread_id == conductor and owner != UI_PRINCIPAL:
         return decide("conductor", thread_id)
     principal = acting_owner(thread_id, False, db=db)
     if principal is not None and principal == owner:
         return decide("owner_subagent", principal)
-    if principal is not None and principal == conductor:
+    if principal is not None and principal == conductor and owner != UI_PRINCIPAL:
         return decide("conductor_subagent", principal)
     if mechanical_index:
         return decide("index_entry", principal or thread_id)
@@ -133,8 +135,8 @@ def may_edit_document(
     return decide("refused", principal or thread_id)
 
 
-def document_scope(path: Path | str, *, workspace: Path, db) -> tuple[Path, str | None]:
-    """Return the root and conductor of the scope that holds ``path``, in one lookup.
+def document_project(path: Path | str, *, workspace: Path, db) -> tuple[Path, str | None]:
+    """Return the root and project id of the scope that holds ``path`` (``None`` for the workspace).
 
     The project that holds ``path`` is the one whose root, resolved the way
     every other caller resolves it (``core.project_context``, so a legacy row
@@ -153,14 +155,42 @@ def document_scope(path: Path | str, *, workspace: Path, db) -> tuple[Path, str 
             if project_root is not None and resolved.is_relative_to(project_root):
                 if holder is None or len(project_root.parts) > len(holder[0].parts):
                     holder = (project_root, str(row["id"]))
-    if holder is not None:
-        return holder[0], scope_conductor(holder[1], db=db)
-    return root, scope_conductor(None, db=db)
+    return (holder[0], holder[1]) if holder is not None else (root, None)
+
+
+def document_scope(path: Path | str, *, workspace: Path, db) -> tuple[Path, str | None]:
+    """Return the root and conductor of the scope that holds ``path``, in one lookup."""
+    root, project_id = document_project(path, workspace=workspace, db=db)
+    return root, scope_conductor(project_id, db=db)
 
 
 def scope_relative(path: Path, scope_root: Path) -> str:
     """Return ``path`` relative to its scope root, as events and refusals show it."""
     return path.relative_to(scope_root).as_posix() if path.is_relative_to(scope_root) else str(path)
+
+
+def pickable_agents(project_id: str | None, user_id: str, *, db, name: str | None = None) -> list:
+    """The agents one person may pick as an owner or supervisor in one scope, by title; with ``name``, those whose id or title match.
+
+    The one home of that rule: this person's persistent agents in this scope
+    that are still available (not archived by the person, not purged).
+    ``resolve_explicit_owner``, the document picker's choices and the ownership
+    PUT all read it, so what is offered, accepted and resolved is one list.
+    """
+    scope_sql = "project_id IS NULL" if project_id is None else "project_id=?"
+    params: list[object] = [user_id]
+    if project_id is not None:
+        params.append(project_id)
+    match_sql = ""
+    if name is not None:
+        match_sql = "AND (id=? OR title=?)"
+        params.extend((name, name))
+    return db.execute(
+        f"""SELECT id,title,project_id,user_id,agent_enabled,lifecycle_state,archived_reason,agent_responsibility FROM threads
+            WHERE user_id=? AND {scope_sql} AND COALESCE(agent_enabled,0)=1 AND {thread_available_sql()} {match_sql}
+            ORDER BY title COLLATE NOCASE, id""",
+        params,
+    ).fetchall()
 
 
 def resolve_explicit_owner(
@@ -181,19 +211,7 @@ def resolve_explicit_owner(
             return conductor
         raise ValueError("This scope has no designated conductor.")
 
-    scope_sql = "project_id IS NULL" if project_id is None else "project_id=?"
-    params: list[object] = [user_id]
-    if project_id is not None:
-        params.append(project_id)
-    params.extend((requested, requested))
-    rows = db.execute(
-        f"""SELECT id FROM threads
-            WHERE user_id=? AND {scope_sql}
-              AND COALESCE(agent_enabled,0)=1
-              AND (id=? OR title=?)
-            ORDER BY id""",
-        params,
-    ).fetchall()
+    rows = pickable_agents(project_id, user_id, db=db, name=requested)
     if len(rows) != 1:
         raise ValueError(
             "owner must resolve to one persistent agent name or ID, "
@@ -219,12 +237,24 @@ def owner_label(owner_thread_id: str, *, db) -> str:
     """Return a product-facing label for an owner principal."""
     if owner_thread_id == UI_PRINCIPAL:
         return "the user"
+    if owner_thread_id.startswith("project:"):
+        conductor = scope_conductor(owner_thread_id.removeprefix("project:"), db=db)
+        return owner_label(conductor, db=db) if conductor else "None"
     row = db.execute(
         "SELECT title FROM threads WHERE id=?",
         (owner_thread_id,),
     ).fetchone()
     title = str(row["title"] or "").strip() if row else ""
     return title or owner_thread_id
+
+
+def person_owner_label(owner: str | None, *, db, user_id: str | None = None, owner_user_id: str | None = None) -> str:
+    """Show the recorded person's account name to other people, or You to the owner."""
+    if owner is None:
+        return "None"
+    if owner == UI_PRINCIPAL:
+        return str(owner_user_id) if owner_user_id and user_id and owner_user_id != user_id else "You"
+    return owner_label(owner, db=db)
 
 
 def shared_roots(*, workspace: Path, db) -> list[Path]:
@@ -238,9 +268,35 @@ def shared_roots(*, workspace: Path, db) -> list[Path]:
     return [root / "shared" for root in roots]
 
 
-def is_under_shared_roots(path: str | Path, roots: list[Path]) -> bool:
-    """Return whether ``path`` is below one of the precomputed ``roots``."""
-    candidate = Path(path).expanduser().resolve(strict=False)
+def _resolved(path: str | Path, parents: dict[Path, Path] | None) -> Path:
+    """Resolve ``path`` as ``Path.resolve(strict=False)`` does.
+
+    With ``parents``, each distinct parent directory is resolved once per
+    caller and the leaf is appended: a realpath walks components left to
+    right, so it equals the resolved parent plus the leaf unless the leaf is
+    itself a symlink, which is followed. Relative paths and ``.``/``..``
+    leaves take the plain resolve.
+    """
+    plain = Path(path).expanduser()
+    if parents is None or not plain.is_absolute() or plain.name in ("", ".", ".."):
+        return plain.resolve(strict=False)
+    parent = parents.get(plain.parent)
+    if parent is None:
+        parent = parents[plain.parent] = plain.parent.resolve(strict=False)
+    leaf = parent / plain.name
+    return leaf.resolve(strict=False) if os.path.islink(leaf) else leaf
+
+
+def is_under_shared_roots(
+    path: str | Path, roots: list[Path], *, parents: dict[Path, Path] | None = None,
+) -> bool:
+    """Return whether ``path`` is below one of the precomputed ``roots``.
+
+    A caller checking many paths passes one ``parents`` dict for the batch, so
+    sibling files share their directory's resolve instead of each re-walking
+    every directory above it.
+    """
+    candidate = _resolved(path, parents)
     return any(
         candidate != root and candidate.is_relative_to(root) for root in roots
     )

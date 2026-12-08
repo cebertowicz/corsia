@@ -7,6 +7,12 @@ import { CHILD_AVAILABLE, node } from './fixtures/planTreeNode';
 import { blockedPlanTree } from './fixtures/blockedPlanTree';
 import { withFolds } from './fixtures/planFolds';
 import { childState } from './fixtures/planFolds';
+import { openPlanBrowser } from '$lib/planLeafReturn';
+
+vi.mock('$lib/planLeafReturn', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/planLeafReturn')>()),
+	openPlanBrowser: vi.fn(),
+}));
 
 let host: HTMLElement;
 let component: Record<string, unknown> | null = null;
@@ -143,6 +149,30 @@ describe('PlanTree — same renderer contract', () => {
 		expect(rowTitled('Set up workspace')!.querySelector('.node-details')).toBeNull();
 	});
 
+	it('opens a sign-in step’s shared browser from its row instead of details', async () => {
+		const onOpenArtifact = vi.fn();
+		component = mount(PlanTree, {
+			target: host,
+			props: withFolds({
+				nodes: [node({ id: 'sign-in', title: 'Enter your password', assignee: 'user', browser_thread_id: 'worker', user_actions: ['mark_done', 'close_node'] })],
+				onOpenArtifact,
+				onUserAction: vi.fn(),
+			}),
+		});
+		flushSync();
+
+		const rowButton = rowTitled('Enter your password')!.querySelector('.row-body') as HTMLButtonElement;
+		expect(rowButton.title).toBe('Open browser');
+		expect(rowButton.hasAttribute('aria-expanded')).toBe(false);
+		rowButton.click();
+		await settle();
+
+		// The row names no pane: the browser opens where the person is looking.
+		expect(openPlanBrowser).toHaveBeenCalledWith('worker', null);
+		expect(onOpenArtifact).not.toHaveBeenCalled();
+		expect(rowTitled('Enter your password')!.querySelector('.node-details')).toBeNull();
+	});
+
 	it('still offers Open on a paused ask that left Needs you', () => {
 		const artifact: OperatorArtifactLink = {
 			id: 'ask-1', role: 'attention', integration: 'workspace', type: 'document',
@@ -176,7 +206,7 @@ describe('PlanTree — same renderer contract', () => {
 			id: 'a', title: 'Delegated step', state: 'active',
 			child: {
 				available: true as const, plan_id: 'cp0', thread_id: 'child-thread',
-				progress: { done: 0, total: 0, open: 0, liveness: 'idle' as const },
+				progress: { done: 0, total: 0, open: 0, open_above: 0, liveness: 'idle' as const },
 			},
 		})];
 		component = mount(PlanTree, { target: host, props: withFolds({ nodes }) });
@@ -184,16 +214,27 @@ describe('PlanTree — same renderer contract', () => {
 		const chip = host.querySelector('.spawn-chip') as HTMLButtonElement;
 		expect(chip).toBeTruthy();
 		expect(chip.textContent).not.toContain('0/0');
-		expect(chip.getAttribute('aria-label')).toContain('no open subtasks');
+		expect(chip.getAttribute('aria-label')).toBe('idle subagent, no open subtasks');
 		expect(chip.getAttribute('aria-label')).not.toContain('0 of 0');
 	});
+
+	it.each([[2, '2 left', 'active subagent, 2 subtasks left'], [0, '', 'active subagent, 0 subtasks left']])(
+		'counts only %i child subtasks above Later', (above, text, label) => {
+			const child = { ...CHILD_AVAILABLE, progress: { ...CHILD_AVAILABLE.progress, total: 4, open: 4, open_above: above } };
+			component = mount(PlanTree, { target: host, props: withFolds({ nodes: [node({ id: 'a', title: 'Delegated', child })] }) });
+			flushSync();
+			const chip = host.querySelector('.spawn-chip') as HTMLButtonElement;
+			expect(chip.textContent?.trim()).toBe(text);
+			expect(chip.getAttribute('aria-label')).toBe(label);
+		},
+	);
 
 	it('does not announce a subagent awaiting review as idle', () => {
 		const nodes = [node({
 			id: 'a', title: 'Delegated step', state: 'active',
 			child: {
 				available: true as const, plan_id: 'cp1', thread_id: 'child-thread',
-				progress: { done: 1, total: 3, open: 2, liveness: 'needs-review' as const },
+				progress: { done: 1, total: 3, open: 2, open_above: 2, liveness: 'needs-review' as const },
 			},
 		})];
 		component = mount(PlanTree, { target: host, props: withFolds({ nodes }) });

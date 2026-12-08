@@ -16,6 +16,10 @@ key is fixed in code: :func:`resolve_builtin`, :func:`resolve_provider`,
 built-in, a cloud-provider, a connected account or a server entry has one. An entry an agent adds does nothing until code
 that uses it ships, and cannot claim a name code owns (``RESERVED_PREFIXES``).
 
+A saved website login's password is an entry too, but none of this module's
+routes or readers reach it: it is never listed, set, cleared, removed or
+resolved here. ``infra.saved_logins`` owns it alone.
+
 Errors raised here carry fixed text and never a value.
 """
 
@@ -30,11 +34,10 @@ from infra import key_store_values
 from infra.database import get_db, write_transaction
 from infra.key_store_mcp import OAUTH_VALUE_MAX, PREFIX as MCP_PREFIX, is_mcp_entry_name, is_oauth_entry_name
 # VALUES_FILE and keys_dir are re-exported: callers find the values file through this module.
+from infra.key_store_names import NAME_PATTERN as NAME_PATTERN
 from infra.key_store_values import VALUES_FILE as VALUES_FILE, KeyStoreError, keys_dir as keys_dir
 from infra.time import utc_now_iso
 
-#: Lowercase letters, digits and hyphens, up to 40 characters.
-NAME_PATTERN = re.compile(r"^[a-z0-9-]{1,40}$")
 LABEL_MAX = 80
 DESCRIPTION_MAX = 280
 #: Longest value accepted. Generous for any API key, and bounds the file.
@@ -54,7 +57,13 @@ GOOGLE_PREFIX = "google-"
 CONNECTED_ACCOUNT_PREFIX = "connected-account--google--"
 #: A mail-host account's app password; the suffix is the account's id.
 MAILHOST_PREFIX = "connected-account--mailhost--"
-RESERVED_PREFIXES = (PROVIDER_PREFIX, SERVER_PREFIX, MCP_PREFIX, GOOGLE_PREFIX, CONNECTED_ACCOUNT_PREFIX, MAILHOST_PREFIX)
+#: A saved website login's password; the suffix is the login's id (``infra.saved_logins``).
+LOGIN_PREFIX = "saved-login-"
+RESERVED_PREFIXES = (
+    PROVIDER_PREFIX, SERVER_PREFIX, MCP_PREFIX, GOOGLE_PREFIX, CONNECTED_ACCOUNT_PREFIX, MAILHOST_PREFIX, LOGIN_PREFIX,
+)
+#: A login entry's full name. Longer than ``NAME_PATTERN`` allows, so no added entry can ever match it.
+_LOGIN_ENTRY_PATTERN = re.compile(rf"{re.escape(LOGIN_PREFIX)}[0-9a-f]{{32}}")
 ACCOUNT_ID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 #: The platform-held Google sign-in: the person's OAuth client and the refresh token it earned.
 GOOGLE_CLIENT_ID = f"{GOOGLE_PREFIX}client-id"
@@ -77,7 +86,7 @@ class BuiltinKey:
     name: str
     label: str
     used_by: str
-    #: Whether Settings › Keys can run a live check of it.
+    #: Whether Settings › Credentials can run a live check of it.
     checkable: bool = False
 
 
@@ -112,6 +121,11 @@ def is_managed_name(name: str) -> bool:
     )
 
 
+def is_login_entry_name(name: str) -> bool:
+    """Whether this entry holds a saved website login's password, which only ``infra.saved_logins`` touches."""
+    return bool(_LOGIN_ENTRY_PATTERN.fullmatch(name))
+
+
 def _row(name: str, db: sqlite3.Connection) -> sqlite3.Row | None:
     return db.execute(
         "SELECT name, label, description, added_by_thread_id, added_by_name,"
@@ -123,6 +137,8 @@ def _row(name: str, db: sqlite3.Connection) -> sqlite3.Row | None:
 def _require_entry(name: str, db: sqlite3.Connection) -> None:
     if name in BUILTINS:
         return
+    if is_login_entry_name(name):
+        raise KeyStoreError("No key has that name.")
     row = _row(name, db)
     if row is None or row["label"] is None:
         raise KeyStoreError("No key has that name.")
@@ -176,6 +192,8 @@ def add_entry(
             " added_by_thread_id, added_by_name, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (name, label, description, added_by_thread_id, added_by_name, utc_now_iso()),
         )
+        from infra import credential_generations
+        credential_generations.ensure(conn, 'item', name)
     return entry_metadata(name, db=db)
 
 
@@ -224,6 +242,9 @@ def set_managed_value(name: str, value: object, *, db: sqlite3.Connection | None
 def _store(name: str, cleaned: str, db: sqlite3.Connection | None) -> None:
     now = utc_now_iso()
     with write_transaction(db, scope="key_store_set") as conn:
+        from infra import credential_generations, saved_items
+        if name in BUILTINS or saved_items._added(name):
+            credential_generations.ensure(conn, 'item', name)
         ref = key_store_values.put(conn, name, cleaned)
         conn.execute(
             "INSERT INTO key_store_entries (name, created_at, set_at, value_ref) VALUES (?, ?, ?, ?)"
@@ -234,8 +255,15 @@ def _store(name: str, cleaned: str, db: sqlite3.Connection | None) -> None:
 
 def _delete_row(name: str, db: sqlite3.Connection | None, scope: str) -> None:
     """Delete an entry's row; its value goes in the sweep after the commit."""
+    from infra.saved_item_fills import stage_end_for_item
+
     with write_transaction(db, scope=scope) as conn:
+        stage_end_for_item(conn, name)
         conn.execute("DELETE FROM key_store_entries WHERE name = ?", (name,))
+        conn.execute("DELETE FROM credential_item_sites WHERE credential_id = ?", (name,))
+        conn.execute("DELETE FROM credential_scopes WHERE kind = 'item' AND credential_id = ?", (name,))
+        from infra import credential_generations
+        credential_generations.remove(conn, 'item', name)
         key_store_values.sweep_after_commit(conn)
 
 
@@ -248,8 +276,14 @@ def drop_managed_entry(name: str, *, db: sqlite3.Connection | None = None) -> No
 
 def clear_value(name: str, *, db: sqlite3.Connection | None = None) -> None:
     """Remove an entry's stored value, keeping the entry."""
+    from infra.saved_item_fills import stage_end_for_item
+
     _require_entry(name, _db(db))
     with write_transaction(db, scope="key_store_clear") as conn:
+        from infra import credential_generations, saved_items
+        if name in BUILTINS or saved_items._added(name):
+            credential_generations.advance(conn, 'item', name)
+        stage_end_for_item(conn, name)
         conn.execute("UPDATE key_store_entries SET set_at = NULL, value_ref = NULL WHERE name = ?", (name,))
         key_store_values.sweep_after_commit(conn)
 
@@ -298,9 +332,10 @@ def resolve_provider(name: str, *, db: sqlite3.Connection | None = None) -> str 
 def resolve_names(names: Iterable[str], *, db: sqlite3.Connection | None = None) -> dict[str, str]:
     """The value each named entry's committed row references, for those that have one. Server code only.
 
-    Inside a transaction on ``db`` it reads that transaction's own rows.
+    Inside a transaction on ``db`` it reads that transaction's own rows. A saved
+    login's password is never among them: ``infra.saved_logins`` is its one reader.
     """
-    return key_store_values.resolve(_db(db), names)
+    return key_store_values.resolve(_db(db), [name for name in names if not is_login_entry_name(name)])
 
 
 def _metadata(name: str, row: sqlite3.Row | None, is_set: bool) -> dict:
@@ -334,6 +369,7 @@ def list_entries(db: sqlite3.Connection | None = None) -> list[dict]:
             "SELECT name, label, description, added_by_thread_id, added_by_name,"
             " created_at, set_at FROM key_store_entries ORDER BY created_at, name"
         ).fetchall()
+        if not is_login_entry_name(row["name"])
     }
     stored_names = set(key_store_values.resolve(conn, [*BUILTINS, *rows]))
     entries = [

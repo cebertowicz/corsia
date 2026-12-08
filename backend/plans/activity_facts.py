@@ -7,16 +7,16 @@ import json
 
 from infra.packed_rows import fetch_all
 from plans import (
-    admission_attempts, admission_projection, artifact_links, decision_projection, delegation,
-    hierarchy,
+    admission_attempts, admission_projection, artifact_links, decision_projection,
+    decision_waits, delegation, hierarchy,
     node_states, node_waits, not_moving, operator_display_state, operator_stopped,
-    user_steering, wait_causes,
+    user_steering,
 )
 
 
-_COMPACT_NODE_COLUMNS = """n.id,n.plan_id,n.parent_id,n.order_key,n.kind,n.state,
+_COMPACT_NODE_COLUMNS = """n.id,n.plan_id,n.parent_id,n.commitment_id,n.order_key,n.kind,n.workflow_step,n.state,
     n.assignee,n.spawned_thread_id,n.executor_thread_id,n.owner_thread_id,
-    n.requirements_revision,n.updated_at,p.owner_kind,p.owner_id"""
+    n.requirements_revision,n.updated_at,n.later,p.owner_kind,p.owner_id"""
 
 
 def _apply_owner_facts(by_plan: dict[str, list[dict]], *, db) -> None:
@@ -26,7 +26,7 @@ def _apply_owner_facts(by_plan: dict[str, list[dict]], *, db) -> None:
     dependencies = node_waits.unmet_prerequisites(db, ids, compact=True)
     watches = node_waits.armed_watches(db, ids, compact=True)
     attempts = admission_attempts.open_attempts(ids, db=db, compact=True)
-    attention = artifact_links.raised_attention_nodes(ids, db=db)
+    attention = artifact_links.asking_attention_nodes(ids, db=db)
     for row in nodes:
         node_id = str(row["id"])
         placed = [dict(hold) | {"placed": True} for hold in holds.get(node_id, [])]
@@ -60,8 +60,8 @@ def compact_nodes(plan_ids: list[str], *, db) -> dict[str, list[dict]]:
 
     The open rows (``idx_plan_nodes_open``), whose ancestors are open too, never the settled
     history (#731 S2-2): a settled leaf is counted by the plan's stored counters
-    (``plans.top_done``, ``top_failed``), and a row with a child in work says so in
-    ``has_child_in_work``, which ``node_states`` reads for a parent whose children are not
+    (``plans.top_done``, ``top_failed``), and a row that is a parent says so in
+    ``is_parent`` (``node_states.stored_parent``), which ``node_states`` reads for a parent whose children are not
     loaded. A sent-back round and what is beneath it is history, never a row.
     """
     by_plan: dict[str, list[dict]] = defaultdict(list)
@@ -71,7 +71,7 @@ def compact_nodes(plan_ids: list[str], *, db) -> dict[str, list[dict]]:
         rows = [
             dict(row) for row in fetch_all(
                 db,
-                f"""SELECT {_COMPACT_NODE_COLUMNS},n.sent_back,n.child_in_work FROM plan_nodes n
+                f"""SELECT {_COMPACT_NODE_COLUMNS},n.sent_back,n.child_in_work,n.sub_open FROM plan_nodes n
                     JOIN plans p ON p.id=n.plan_id
                     WHERE n.plan_id IN ({marks}) AND {node_states.unarchived_sql('n')} AND n.folded=0
                     ORDER BY n.plan_id,n.order_key,n.id""",
@@ -79,7 +79,8 @@ def compact_nodes(plan_ids: list[str], *, db) -> dict[str, list[dict]]:
             )
         ]
         for row in _without_rounds(rows):
-            row["has_child_in_work"] = row.pop("child_in_work") > 0
+            row["is_parent"] = node_states.stored_parent(row)
+            del row["child_in_work"], row["sub_open"]
             del row["sent_back"]
             by_plan[str(row["plan_id"])].append(row)
     _apply_owner_facts(by_plan, db=db)
@@ -153,10 +154,15 @@ def decision_indexes(plan_ids: list[str], *, db) -> tuple[list[dict], set[str], 
     waits = {
         str(item["source_node_id"])
         for item in facts
-        if wait_causes.decision_wait_kind(
+        if decision_waits.decision_wait_kind(
             item["decision_state"], author=item["owner_id"], reviewer=item["spawned_by"],
             answerable=item["answerable"],
         ) is not None
+    }
+    # A decision's own review task waits on the agent tier until the raise
+    # (``decision_waits.not_raised_cause``), so it never reads as an ask (#3401).
+    waits |= {
+        str(item["node_id"]) for item in facts if decision_waits.awaits_raise(item["decision_state"])
     }
     return facts, human_decisions, waits
 

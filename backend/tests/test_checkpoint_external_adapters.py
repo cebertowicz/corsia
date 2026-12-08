@@ -18,8 +18,11 @@ from core import fork_cc_commands
 from core.checkpoint_types import CheckpointProviderForkRequest
 from history.types import HistoryBoundary
 from llm.resolution import ExecutionTarget
-from vendor_account_fixtures import default_receipt, seed_turn_on_default
+from vendor_account_fixtures import default_home, default_receipt, seed_turn_on_default
 from native_checkpoint_fixtures import cold_source, seed_vendor_checkpoint_thread
+
+pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
+DISCOVERED_MODELS = {'claude-code': ('catalog-claude-code',), 'codex': ('catalog-codex',)}
 
 
 def _target(harness: str) -> ExecutionTarget:
@@ -451,7 +454,7 @@ async def test_cc_durable_capture_survives_process_eviction(tmp_path, monkeypatc
     assert (
         source.transcript_sha256 == hashlib.sha256(transcript.read_bytes()).hexdigest()
     )
-    assert source.invocation == invocation
+    assert source.invocation == replace(invocation, disable_git_snapshot=False)
 
 
 @pytest.mark.asyncio
@@ -723,7 +726,7 @@ async def test_cc_tool_boundary_capture_freezes_matching_row_and_live_launch(
         assert source is not None
         assert reasons == []
         assert source.boundary == boundary
-        assert source.invocation == invocation
+        assert source.invocation == replace(invocation, disable_git_snapshot=False)
         assert source.transcript_bytes == len(
             json.dumps(previous, separators=(",", ":")).encode() + b"\n"
         )
@@ -763,7 +766,11 @@ async def test_cc_tool_boundary_capture_freezes_matching_row_and_live_launch(
 async def test_cc_preserves_launch_and_accepts_error_envelope_body(
     tmp_path, monkeypatch, vendor_thread
 ):
-    """CC keeps cwd/model/effort/tools and returns a body even on is_error."""
+    """CC keeps cwd/model/effort/tools and returns its assistant body even on is_error.
+
+    Changed on purpose: the error result's own text is never a body, so the
+    usable body is the assistant output written before the error.
+    """
     from core import fork_cc as cc
     from subagents.cc_invocation import ClaudeInvocation
 
@@ -788,16 +795,19 @@ async def test_cc_preserves_launch_and_accepts_error_envelope_body(
         transcript.stat().st_size,
         hashlib.sha256(transcript.read_bytes()).hexdigest(),
         invocation,
-        None,
+        default_home("claude-code"),
         vendor_account_receipt=default_receipt("claude-code"),
     )
+    assistant = {"type": "assistant", "message": {"content": [{"type": "text", "text": "usable checkpoint"}]}}
     record = {
         "type": "result",
         "is_error": True,
-        "result": "usable checkpoint",
+        "result": "API Error: upstream overloaded",
         "usage": {"input_tokens": 80, "output_tokens": 20},
     }
-    process = FakeProcess((json.dumps(record) + "\n").encode(), returncode=1)
+    process = FakeProcess(
+        (json.dumps(assistant) + "\n" + json.dumps(record) + "\n").encode(), returncode=1,
+    )
     observed = {}
 
     async def spawn(argv, *, cwd, env):
@@ -811,7 +821,8 @@ async def test_cc_preserves_launch_and_accepts_error_envelope_body(
     result = await cc.invoke_fork(
         _request(_target("claude-code"), source, binary="claude"), asyncio.Event(), kind=CHECKPOINT_KIND
     )
-    assert result.raw_body == "usable checkpoint"
+    assert result.raw_body == "usable checkpoint\n"
+    assert "upstream overloaded" not in result.raw_body
     assert observed["snapshot"] == transcript.read_bytes()
     assert observed["cwd"] == str(tmp_path)
     assert "--max-turns" not in observed["argv"]
@@ -1333,7 +1344,7 @@ async def test_codex_durable_capture_and_exact_rollout_resume(tmp_path, monkeypa
     """Codex resumes a frozen durable rollout after its process was evicted."""
     from core import fork_codex as codex
 
-    home = tmp_path / "codex-home"
+    home = Path(default_home("codex"))  # a session resumes from its own account home
     monkeypatch.setattr("llm.codex_rollout_files.default_codex_sessions_root", lambda: home / "sessions")
     rollout = home / "sessions" / "2026" / "08" / "26" / "rollout-source.jsonl"
     rollout.parent.mkdir(parents=True)
@@ -1553,7 +1564,7 @@ async def test_codex_checkpoint_uses_callback_capable_app_server(
     from core import fork_codex as codex
     from infra.provider_usage import TokenUsage
 
-    home = tmp_path / "home"
+    home = Path(default_home("codex"))
     monkeypatch.setattr("llm.codex_rollout_files.default_codex_sessions_root", lambda: home / "sessions")
     rollout = home / "sessions" / "rollout.jsonl"
     rollout.parent.mkdir(parents=True)
@@ -1707,7 +1718,7 @@ async def test_checkpoint_cancel_terminates_exact_provider_handle(
             transcript.stat().st_size,
             hashlib.sha256(transcript.read_bytes()).hexdigest(),
             invocation,
-            None,
+            default_home("claude-code"),
             vendor_account_receipt=default_receipt("claude-code"),
         )
         request = _request(_target("claude-code"), source, binary="harness")
@@ -1721,7 +1732,7 @@ async def test_checkpoint_cancel_terminates_exact_provider_handle(
     else:
         from core import fork_codex as module
 
-        home = tmp_path / "home"
+        home = Path(default_home("codex"))
         monkeypatch.setattr("llm.codex_rollout_files.default_codex_sessions_root", lambda: home / "sessions")
         rollout = home / "sessions" / "rollout.jsonl"
         rollout.parent.mkdir(parents=True)

@@ -7,7 +7,7 @@ import asyncio
 from loguru import logger
 
 from infra import state
-from llm import chat_completion
+from llm.router import chat_completion
 from llm.tool_input_stream import tool_input_sink
 
 from core.turns_instrument import llm_span, set_attrs
@@ -109,6 +109,7 @@ def _start_provider_call(
         api_key=provider_params.get("api_key"),
         api_base=provider_params.get("api_base"),
         omlx_server_id=provider_params.get("omlx_server_id"),
+        external_model_identity=provider_params.get("external_model_identity"),
         on_reasoning_chunk=(
             callbacks.on_reasoning_chunk if use_streaming else None
         ),

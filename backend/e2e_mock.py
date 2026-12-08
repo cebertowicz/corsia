@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import os
 from contextlib import contextmanager
 from typing import Any
 from unittest.mock import patch
@@ -14,7 +12,7 @@ from loguru import logger
 
 import e2e_mock_calls as mock_calls
 import e2e_pressure_fixture as pressure_fixture
-from e2e_mock_responses import _make_chunk, _make_non_streaming
+from e2e_mock_responses import _make_chunk, _make_non_streaming, _stream_tool_calls
 
 _mock_replies: list[dict] = []
 _mock_gates: dict[str, asyncio.Event] = {}
@@ -22,6 +20,8 @@ _call_count: int = 0
 _consumed_targeted_replies: set[int] = set()
 _last_targeted_replies: dict[bool, dict] = {}
 _last_thread_replies: dict[str, dict] = {}
+_delivery_delay: float = 0.0
+_prepare_batch_original: Any = None
 
 _DEFAULT_REPLY: dict = {
     "role": "assistant",
@@ -31,7 +31,7 @@ _DEFAULT_REPLY: dict = {
 
 
 def _reset_mock_state(replies: list[dict] | None = None) -> None:
-    """Replace the mock response queue and its response and completion gates."""
+    """Replace the mock response queue and its response, content and completion gates."""
     global _mock_replies, _mock_gates, _call_count
     global _consumed_targeted_replies, _last_targeted_replies, _last_thread_replies
     for event in _mock_gates.values():
@@ -39,7 +39,7 @@ def _reset_mock_state(replies: list[dict] | None = None) -> None:
     _mock_replies = replies or []
     _mock_gates = {
         gate_name: asyncio.Event()
-        for reply in _mock_replies for key in ("response_gate", "completion_gate")
+        for reply in _mock_replies for key in ("response_gate", "content_gate", "completion_gate")
         if isinstance((gate_name := reply.get(key)), str) and gate_name
     }
     _call_count = 0
@@ -47,6 +47,8 @@ def _reset_mock_state(replies: list[dict] | None = None) -> None:
     _last_targeted_replies = {}
     _last_thread_replies = {}
     mock_calls.reset()
+    if _prepare_batch_original is not None:
+        _set_delivery_delay(0.0)
 
 
 def _thread_reply(thread_id: str) -> dict:
@@ -149,11 +151,13 @@ async def _streaming_iter(reply: dict):
     if content:
         mid = len(content) // 2
         yield _make_chunk(content=content[:mid] or content)
+        # A content gate holds the reply half-written, as a slow model leaves it mid-stream.
+        await _wait_for_gate(reply, "content_gate")
         if mid > 0:
             yield _make_chunk(content=content[mid:])
 
-    if reply.get("tool_calls"):
-        yield _make_chunk(tool_calls=reply["tool_calls"])
+    async for chunk in _stream_tool_calls(reply):
+        yield chunk
 
     yield _make_chunk(finish_reason=reply.get("finish_reason", "stop"))
 
@@ -162,6 +166,8 @@ async def _mock_acompletion(**kwargs: Any) -> Any:
     """Drop-in replacement for ``llm.base.acompletion``."""
     reply = _next_reply(stream=bool(kwargs.get("stream")))
     await _wait_for_gate(reply, "response_gate")
+    if reply.get("raise"):  # a provider call that fails outright, with this text
+        raise RuntimeError(str(reply["raise"]))
     if kwargs.get("stream"):
         return _streaming_iter(reply)
     delay_ms = reply.get("delay_ms", 0) or 0
@@ -202,132 +208,21 @@ def mock_engine():
         yield
 
 
-def seed_mock_catalog() -> None:
-    """Insert a synthetic model row for mock-mode UI tests."""
-    from infra.database import get_db
-    from infra import state as _state
-
-    db = get_db()
-    now = "2026-01-01T00:00:00Z"
-    db.execute(
-        """INSERT OR REPLACE INTO models
-           (id, provider, provider_model_id, litellm_model, display_name,
-            backend, source, enabled, available, context_window,
-            supports_vision, supports_tools, supports_reasoning,
-            default_temperature, default_max_tokens,
-            discovered_at, last_seen_at, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,1,1,128000,1,1,1,NULL,8192,?,?,?,?)""",
-        ("mock-test-model", "mock", "test-model", "mock/test-model",
-         "Mock Test Model", "api", "mock", now, now, now, now),
-    )
-    db.execute(
-        """INSERT OR REPLACE INTO models
-           (id, provider, provider_model_id, litellm_model, display_name,
-            backend, source, enabled, available, context_window,
-            supports_vision, supports_tools, supports_reasoning,
-            default_temperature, default_max_tokens,
-            discovered_at, last_seen_at, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,1,1,?,1,1,1,NULL,8192,?,?,?,?)""",
-        (pressure_fixture.PRESSURE_MODEL_BY_HARNESS["native"], "mock", "pressure-model", "mock/pressure-model",
-         "Mock Pressure Model", "api", "mock", pressure_fixture.PRESSURE_CONTEXT_WINDOW,
-        now, now, now, now),
-    )
-    fixture_binaries = {
-        harness: os.environ.get(env_name)
-        for harness, env_name in (
-            ("claude-code", "CORSIA_E2E_CC_BINARY"),
-            ("codex", "CORSIA_E2E_CODEX_BINARY"),
-        )
-    }
-    if any(fixture_binaries.values()) and not all(fixture_binaries.values()):
-        raise RuntimeError("matrix fixture binaries must be configured together")
-    harness_rows = (
-        (
-            "claude-code/fixture-cc", "claude-code", "fixture-cc",
-            "claude-code/fixture-cc", "Mock Claude Code", "cc", 393_216,
-        ),
-        (
-            pressure_fixture.PRESSURE_MODEL_BY_HARNESS["claude-code"], "claude-code",
-            "fixture-cc-pressure", pressure_fixture.PRESSURE_MODEL_BY_HARNESS["claude-code"],
-            "Mock Claude Code Pressure", "cc", pressure_fixture.PRESSURE_CONTEXT_WINDOW,
-        ),
-        (
-            "codex/fixture-codex", "codex", "fixture-codex",
-            "codex/fixture-codex", "Mock Codex", "codex", 393_216,
-        ),
-        (
-            pressure_fixture.PRESSURE_MODEL_BY_HARNESS["codex"], "codex",
-            "fixture-codex-pressure", pressure_fixture.PRESSURE_MODEL_BY_HARNESS["codex"],
-            "Mock Codex Pressure", "codex", pressure_fixture.PRESSURE_CONTEXT_WINDOW,
-        ),
-    )
-    if all(fixture_binaries.values()):
-        db.executemany(
-            """INSERT OR REPLACE INTO models
-               (id,harness,provider,provider_model_id,litellm_model,display_name,
-                backend,source,enabled,available,context_window,supports_vision,
-                supports_tools,supports_reasoning,default_temperature,
-                default_max_tokens,metadata_json,discovered_at,last_seen_at,
-                created_at,updated_at)
-               VALUES (?,?,?,?,?,?,?,'mock',1,1,?,1,1,1,NULL,8192,?,?,?,?,?)""",
-            (
-                (
-                    model_id, harness, harness, provider_model_id, litellm_model,
-                    display_name, backend, context_window,
-                    json.dumps({"resolved_identity": provider_model_id}),
-                    now, now, now, now,
-                )
-                for (
-                    model_id, harness, provider_model_id, litellm_model,
-                    display_name, backend, context_window,
-                ) in harness_rows
-            ),
-        )
-    for harness, binary in fixture_binaries.items():
-        if binary is None:
-            continue
-        config = {"binary": binary}
-        if harness == "codex":
-            config["app_server"] = True
-        db.execute(
-            """INSERT OR REPLACE INTO connections
-               (id,type,provider,config,status,scope,created_at,updated_at)
-               VALUES (?, 'cli', ?, ?, 'available', 'global', ?, ?)""",
-            (f"mock-{harness}", harness, json.dumps(config), now, now),
-        )
-    db.commit()
-    db.close()
-
-    logger.info("Mock catalog seeded: mock/test-model")
-
-
 router = APIRouter(prefix="/api/test", tags=["test"])
 router.include_router(pressure_fixture.router)
 
 
-@router.post("/inject-message")
-async def inject_message(token: str, body: dict) -> dict:
-    """Inject a pre-built message row directly into a session for E2E testing."""
-    import uuid
-    from fastapi import HTTPException
+async def _require_owned_thread(token: str, thread_id: str) -> None:
+    """Any valid token must not be able to reach another user's session."""
     from infra.auth import authenticate
-    from infra.database import get_db, write_transaction
+    from infra.database import get_db
     from infra.db_async import run_in_db
-    from infra.queries import insert_message
-    from infra.time import utc_now_iso
-    from infra import state
 
     user = authenticate(token)
     if not user:
         raise HTTPException(401)
 
-    thread_id = body.get("thread_id") or ""
-    msg = body.get("message") or {}
-    if not thread_id or not msg:
-        raise HTTPException(400, "thread_id and message are required")
-
-    # Any valid token must not be able to inject into another user's session.
-    def _check_ownership():
+    def _owned():
         db = get_db()
         try:
             return db.execute(
@@ -337,8 +232,25 @@ async def inject_message(token: str, body: dict) -> dict:
         finally:
             db.close()
 
-    if not await run_in_db(_check_ownership):
+    if not await run_in_db(_owned):
         raise HTTPException(404, "Thread not found")
+
+
+@router.post("/inject-message")
+async def inject_message(token: str, body: dict) -> dict:
+    """Inject a pre-built message row directly into a session for E2E testing."""
+    import uuid
+    from infra.database import write_transaction
+    from infra.db_async import run_in_db
+    from infra.queries import insert_message
+    from infra.time import utc_now_iso
+    from infra import state
+
+    thread_id = body.get("thread_id") or ""
+    msg = body.get("message") or {}
+    if not thread_id or not msg:
+        raise HTTPException(400, "thread_id and message are required")
+    await _require_owned_thread(token, thread_id)
 
     mid = str(uuid.uuid4())
     now = utc_now_iso()
@@ -363,12 +275,81 @@ async def inject_message(token: str, body: dict) -> dict:
     return {"ok": True, "message_id": mid}
 
 
+@router.post("/fail-queued-input")
+async def fail_queued_input(token: str, body: dict) -> dict:
+    """End one queued input no Turn has claimed as failed, through the writer a fail-closed admission uses.
+
+    The row is left as production leaves it: failed with its reason, visible and retryable, broadcast to
+    the thread, and its failure reported to its owner.
+    """
+    from infra.database import write_transaction
+    from infra.db_async import run_in_db
+    from infra.failed_wake_surface import drive_failed_wake_owners
+    from infra.queued_input_settlement import fail_queued
+    from infra.send_broadcast import broadcast_message_rows
+
+    thread_id = body.get("thread_id") or ""
+    message_id = body.get("message_id") or ""
+    error = body.get("error") or ""
+    if not thread_id or not message_id or not error:
+        raise HTTPException(400, "thread_id, message_id and error are required")
+    await _require_owned_thread(token, thread_id)
+
+    def _fail() -> tuple[str, ...]:
+        with write_transaction(None, scope="e2e_mock_fail_queued") as db:
+            row = db.execute(
+                "SELECT id,delivery_revision FROM messages WHERE id=? AND thread_id=? "
+                "AND delivery_state='queued' AND active_turn_id IS NULL",
+                (message_id, thread_id),
+            ).fetchone()
+            return fail_queued(db, thread_id, [row], error=error) if row is not None else ()
+
+    failed = await run_in_db(_fail)
+    if not failed:
+        raise HTTPException(409, "The input is not queued, or a Turn has claimed it")
+    await broadcast_message_rows(thread_id, failed)
+    await drive_failed_wake_owners(failed)
+    return {"ok": True, "message_ids": list(failed)}
+
+
 @router.post("/mock-gates/{gate_name}/release")
 async def release_mock_gate(gate_name: str) -> dict:
     """Release one response or completion gate seeded for the current E2E mock queue."""
     if not _release_mock_gate(gate_name):
         raise HTTPException(404, f"Unknown mock gate: {gate_name}")
     return {"ok": True, "gate": gate_name}
+
+
+def _set_delivery_delay(seconds: float) -> None:
+    """Slow the step between an input's admission and its provider start, as a slow start does."""
+    global _delivery_delay, _prepare_batch_original
+    import infra.thread_execution as thread_execution
+
+    _delivery_delay = seconds
+    if _prepare_batch_original is not None:
+        return
+    _prepare_batch_original = thread_execution._prepare_batch
+
+    async def delayed(batch, **kwargs):
+        if _delivery_delay > 0:
+            await asyncio.sleep(_delivery_delay)
+        return await _prepare_batch_original(batch, **kwargs)
+
+    thread_execution._prepare_batch = delayed
+
+
+@router.post("/mock-delivery-delay")
+async def set_mock_delivery_delay(body: dict) -> dict:
+    """Delay every later input's delivery by ``seconds`` after it is stored; 0 clears it.
+
+    ``response_gate`` holds the model's reply, not the send that precedes it, so it cannot
+    show what a slow start does to a request that waits for it.
+    """
+    seconds = body.get("seconds", 0)
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 <= seconds <= 30:
+        raise HTTPException(400, "seconds must be a number from 0 to 30")
+    _set_delivery_delay(float(seconds))
+    return {"ok": True, "seconds": float(seconds)}
 
 
 @router.get("/mock-gates/{gate_name}/wait")

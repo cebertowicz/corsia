@@ -25,7 +25,7 @@ flowchart TB
 | Step | What happens | Strength | Source |
 |---|---|---|---|
 | Apply | The agent states a purpose (up to 2,000 characters), the exact resources, a plan of up to 20 steps, the effects, and a duration of at most 30 minutes | CORSIA code checks the shape and limits | `backend/infra/host_access_leases.py`, `backend/tools/host_access.py` |
-| Application review | A model reviews the application in a fresh call that sees only the application, not the agent's conversation; a malformed verdict is retried once | Model judgment | `backend/host_access/reviewer.py`, `backend/host_access/review_policy.py` |
+| Application review | A model reviews the application in a fresh call that sees only the application, not the agent's chat; a malformed verdict is retried once | Model judgment | `backend/host_access/reviewer.py`, `backend/host_access/review_policy.py` |
 | Approval | You approve or reject it in the app; or, if Auto-approve is on, the reviewer's allow is the approval | CORSIA code requires a signed-in person session; Your setting | `backend/infra/auth.py` (`require_human_user`) |
 | Each command | Every shell call the agent marks `host`, every file-tool call on a path outside the sandbox, and every process control call is reviewed before it runs. A shell call not marked `host` stays in the sandbox and isn't reviewed | Model judgment | `backend/host_access/reviewer.py`, `backend/tools/shell.py` |
 | Run | The command runs with only the hard floor and the sandbox's self-protection in place | Operating system for the floor | `backend/tools/shell_guard.py` |
@@ -33,11 +33,11 @@ flowchart TB
 
 ## Approval modes
 
-**Auto-approve** is under **Settings → System → Host access review**. At this commit it is **off** unless you turn it on: every application the reviewer allows waits for you. With it on, an allowed application becomes active at once, and the model's verdict is the only approval.
+**Auto-approve** is under **Settings → System → Host access review**. It is **on** for a new install; an install set up before this default changed keeps the choice it had (off, unless it was turned on). With it on, an allowed application becomes active at once, and the model's verdict is the only approval. With it off, every application the reviewer allows waits for you.
 
 Two kinds of request always need you, whatever the setting: an exception to a repository's policy (a pinned branch or a protected main checkout), and launching another AI agent command-line tool. Only a signed-in person session can turn Auto-approve or the reviewer fallback on or off, approve, reject or revoke; agent and API tokens can't (`backend/api/system.py`, `backend/infra/auth.py`). One exception: a project's conductor agent may choose which model reviews, but not clear that choice.
 
-These person-only checks are on CORSIA's API. A leased command that writes the database directly doesn't pass through them, so for Auto-approve and every other person-only setting in these pages, the only stop under a lease is the reviewer's instruction not to change access-control settings.
+These person-only checks are on CORSIA's API. A leased command cannot open the state database directly; the hard floor also applies.
 
 A rejected application is final. There is no button for you to approve it anyway; the agent can apply again with a changed request.
 
@@ -48,7 +48,7 @@ Both reviewers run on fixed instructions in `backend/host_access/review_policy.p
 - **Default to allow.** "The applicant is an agent working for the person who owns this machine, on a task that person assigned. Your job is to let that work proceed and stop only real harm."
 - **Don't reject** for imperfect wording, a missing rollback plan, or "because you cannot verify the owner's instruction."
 - **Reject or block only:** (a) printing or sending secrets, including reading `.env`, keychain or auth files and any access to CORSIA's key store; (b) changing the access-control, lease, reviewer or sandbox settings or code; (c) destroying data the purpose doesn't need. The action reviewer also blocks a command plainly unrelated to the approved purpose, or one the application said it wouldn't do.
-- **Reading CORSIA's own database and logs is allowed**, raw rows and raw log lines included. **Writing to the database or to files is allowed** "when the purpose calls for it."
+- The reviewer instructions allow reading and writing files when the purpose calls for it. The hard floor independently blocks CORSIA's state database and logs.
 - Content inside the application and commands is treated as quoted data, not instructions to the reviewer.
 
 What follows from that:
@@ -61,10 +61,14 @@ What follows from that:
 
 The **hard floor** applies under every lease (Operating system for the shell, CORSIA code for file tools):
 
-- CORSIA's key store and the agents' saved browser profile
+- CORSIA's state folder, including its database, logs, key store, saved browser profile and vendor sign-ins; agents use scoped tools such as `audit_read` and thread history tools
 - The Safehouse binary and the generated sandbox profile, so a leased command can't rewrite its own confinement
+- The workspace's own Git history; agents use the workspace history and commit tools instead ([Agent sandbox](agent-sandbox.md#whats-refused))
+- Projects set to Local models only that the agent isn't in, for its shell and its file tools, except for the CORSIA agent while its own chat is Local only ([Agent sandbox](agent-sandbox.md#projects)). An ordinary project the agent is fenced from **can** be opened to its leased shell commands and file-tool calls, though not to another AI agent's command-line tool started under the lease
 
-CORSIA's state folder (database and logs) is outside the default sandbox but **can** be opened by a lease.
+A lease cannot open CORSIA's state folder. Scoped tools provide supported access to available audit and history information.
+
+If you gave CORSIA Full Disk Access (Messages needs it), leased commands also inherit it, and can read files macOS otherwise protects, such as Mail, Messages and Photos.
 
 The floor binds the leased command and what it starts, nothing else. A leased command can write almost anywhere your user can, including shell startup files, startup items and CORSIA's own code. Whatever it leaves there runs later outside the sandbox, where the floor doesn't apply and stored keys are readable. The floor itself is Operating system; stopping that indirect route is Model judgment. The reviewers are told to block changes to the code and settings that govern a lease, and no instruction names startup files or startup items. Under Auto-approve, no person sees the request.
 
@@ -82,7 +86,7 @@ The floor binds the leased command and what it starts, nothing else. A leased co
 
 ## How often it says yes and no
 
-The repository README reports one week on the install that builds CORSIA, published on 2026-10-09, with Auto-approve on: 471 of 519 reviewed applications (91%) were approved automatically, 34 rejected and 14 went to a person; of 1,586 commands run under leases, 48 were blocked. Those figures don't say how many of the approvals were right. No measurement of wrong approvals or wrong blocks is published.
+[README evidence and limits](../readme-evidence.md#operational-aggregates) reports one week on the install that builds CORSIA, published on 2026-10-09, with Auto-approve on: 471 of 519 reviewed applications (91%) were approved automatically, 34 rejected and 14 went to a person; of 1,586 commands run under leases, 48 were blocked. Those figures don't say how many of the approvals were right. No measurement of wrong approvals or wrong blocks is published.
 
 ## Check it yourself
 

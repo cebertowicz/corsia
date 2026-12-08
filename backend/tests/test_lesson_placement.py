@@ -31,7 +31,7 @@ from core import lesson_files
 from core.skills_registry import skill_context_sources
 from tests.project_ref_helpers import select_workspace
 from tests.test_checkpoint_placement import _add, _drain, _log, _mark, _raw, _repo
-from tests.test_continuity_staging import _connect, _db, _seed_thread, _tool_db
+from tests.test_continuity_staging import _db, _seed_thread, _tool_db
 
 THREAD = "owner"
 PROVENANCE = "lesson.trial_review"
@@ -51,6 +51,7 @@ class Env:
 
 @pytest.fixture
 def env(tmp_path, monkeypatch) -> Env:
+    import infra.database as database
     from core import placement_worker
 
     workspace = _repo(tmp_path)
@@ -61,7 +62,19 @@ def env(tmp_path, monkeypatch) -> Env:
     _seed_thread(db, THREAD)
     db.execute("UPDATE threads SET title='Lane', agent_enabled=1 WHERE id=?", (THREAD,))
     db.commit()
-    monkeypatch.setattr("infra.database.get_db", lambda: _connect(str(path)))
+    # As the shared test database does: a running server's file is already in write-ahead
+    # logging, and the switch cannot happen inside a tool's write.
+    db.execute("PRAGMA journal_mode=WAL")
+
+    def reconfigure() -> None:
+        # Point the real opener at this database; never replace infra.database.get_db.
+        # A module first imported during a test binds whatever get_db is then and keeps
+        # it after the patch is undone: a replacement that opens this test's temporary
+        # file fails every later test in the process that reaches that module (#2695).
+        monkeypatch.setattr("infra.config.DB_PATH", path)
+        monkeypatch.setattr("infra.database.DB_PATH", path)
+
+    database.shutdown_pool(reconfigure)
     return Env(
         workspace, workspace / ".threads" / THREAD, db, _tool_db(path, monkeypatch),
         placement_worker, monkeypatch,
@@ -106,6 +119,81 @@ def _place(env: Env, entry: int, answer: dict | None = None) -> str:
         THREAD, "place",
         {"entry_id": entry, "verdict": "trial", "placement": answer or _answer(), **GATE_FIELDS},
     )
+
+
+def test_empty_decisive_action_for_required_param_is_refused_at_save(env: Env) -> None:
+    action = {"tool": "read_file", "params": {}}
+    case = {"what_happened": "A call.", "right_call": "Read it.", "does_not_apply": "Never.",
+            "actions": {"required_actions": [action], "forbidden_actions": [], "decisive_action": action}}
+    from subagents.harness_tool_bridge import build_tool_registry
+
+    result = env.continuity._run(THREAD, "place", {
+        "entry_id": _entry(env), "verdict": "trial", "placement": _answer(case=case), **GATE_FIELDS,
+    }, registry=build_tool_registry())
+    assert "param that separates" in result and "$contains" in result
+    assert not _skill(env).exists()
+
+
+@pytest.mark.parametrize("tool, refused", [("read_file", True), ("grep", True), ("bash", True),
+                                           ("model_catalog", False), ("no_such_tool", False)])
+def test_empty_decisive_action_uses_tool_schema(tool, refused) -> None:
+    from infra.carry_in_action import unparameterized
+    from subagents.harness_tool_bridge import build_tool_registry
+
+    action = {"tool": tool, "params": {}}
+    assert unparameterized({"decisive_action": action}, build_tool_registry()) is refused
+
+
+def test_tool_uses_its_existing_registry_and_external_schemas_are_allowed() -> None:
+    from infra.carry_in_action import unparameterized
+    from subagents.harness_tool_bridge import build_tool_registry
+    from types import SimpleNamespace
+
+    registry = build_tool_registry()
+    assert registry.get("continuity_edit")._registry is registry
+    registry.register(SimpleNamespace(name="external_example", user_configured=True,
+                                      parameters={"required": ["value"]}))
+    assert not unparameterized({"decisive_action": {"tool": "external_example", "params": {}}}, registry)
+
+
+def test_failed_schema_lookup_allows_save() -> None:
+    from infra.carry_in_action import unparameterized
+
+    class BrokenRegistry:
+        def get(self, _name):
+            raise RuntimeError("schema unavailable")
+
+    assert not unparameterized({"decisive_action": {"tool": "read_file", "params": {}}}, BrokenRegistry())
+
+
+@pytest.mark.parametrize("value", ["", None, 4])
+def test_invalid_contains_is_refused(value) -> None:
+    from core.lesson_case import validate_metadata
+
+    action = {"tool": "read_file", "params": {"path": {"$contains": value}}}
+    case = {"what_happened": "x", "right_call": "y", "does_not_apply": "z",
+            "actions": {"required_actions": [action], "forbidden_actions": [], "decisive_action": action}}
+    with pytest.raises(ValueError):
+        validate_metadata({"case": case})
+
+
+def test_multiline_case_survives_metadata_and_prompt() -> None:
+    from core.lesson_case import validate_metadata
+    from core.lesson_files import read_trial, render_trial
+    from core.lesson_trials import Trial
+    from infra.carry_in_arm import sample_prompt
+
+    case = {"what_happened": "\n  first  \nsecond  \n\n", "right_call": "do\nthis", "does_not_apply": "no\ncase"}
+    cleaned = validate_metadata({"case": case})["case"]
+    assert cleaned == {"what_happened": "  first\nsecond", "right_call": "do this", "does_not_apply": "no case"}
+    text = render_trial(lesson_id="6f1c2a9e-3b7d-4c2e-9a1f-0d5e8b7c4a21", owner=THREAD,
+                        name="example", description="Use when testing.", text="Do it.",
+                        trial=Trial(kind="hypothesis", review_after="2099-01-01", state="trial"),
+                        source_refs=TURN, case_metadata={"case": cleaned})
+    loaded = read_trial(text)
+    assert loaded is not None
+    assert loaded.lesson.case_metadata["case"] == cleaned
+    assert sample_prompt(cleaned, "target", None).startswith("  first\nsecond\n")
 
 
 def test_trial_with_existing_target_section_is_refused_at_admission(env: Env) -> None:
@@ -281,11 +369,11 @@ async def test_a_hypothesis_becomes_a_reviewed_trial_the_next_install_offers(env
 
 
 FAULTS = {
-    "the file write": ("infra.guidance_git.save_guidance", 0, False, 0),
+    "the file write": ("infra.guidance_git.save_with_history", 0, False, 0),
     "the artifact registration": ("registry.service.register_write_strict", 0, True, 0),
     "the artifact link": ("plans.artifact_links.link", 0, True, 0),
     "the schedule": ("plans.scheduled_wait.schedule_task", 0, True, 0),
-    "the review reference write": ("infra.guidance_git.save_guidance", 1, True, 1),
+    "the review reference write": ("infra.guidance_git.save_with_history", 1, True, 1),
 }
 
 
@@ -527,13 +615,8 @@ async def test_a_retired_lesson_tried_again_is_a_new_lesson_naming_its_origin(en
 async def test_a_checkpoint_stages_a_trial_and_its_install_hands_it_to_the_worker(
     env: Env,
 ) -> None:
-    import infra.database as database
-    from infra import checkpoint_install_preflight, checkpoint_queries
     from infra.checkpoints import create_running
     from tests.test_continuity_staging import _capture_install, _request
-
-    assert checkpoint_install_preflight.get_db is not database.get_db
-    assert checkpoint_queries.get_db is not database.get_db
 
     complete = _entry(env)
     held = _entry(env, SAID, "always search the history first")
@@ -988,6 +1071,30 @@ async def test_a_trial_placed_again_after_its_review_was_settled_is_offered_agai
     )
     env.db.commit()
     assert _offered(env) == []
+    again = _entry(env, [{"kind": "turn", "reference": "turn-30"}], "it did help after all")
+
+    _place(env, again)
+    await _drain(env.worker)
+
+    assert [row["state"] for row in _reviews(env)] == ["closed", "pending"]
+    _one_open_review_offers(env)
+    assert _state(env, again) == ("retired", "written")
+
+
+async def test_an_unchanged_trial_saved_with_crlf_endings_still_takes_its_new_review(env: Env) -> None:
+    """The file's text already matches, so only the review reference is written, compared against the
+    bytes on disk rather than their translated text."""
+    from plans import closure
+
+    _place(env, _entry(env))
+    await _drain(env.worker)
+    [review] = _reviews(env)
+    closure.close_node(
+        review["id"], reason="closed early", actor_id=None, provenance="test", db=env.db,
+    )
+    env.db.commit()
+    path = _skill(env)
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
     again = _entry(env, [{"kind": "turn", "reference": "turn-30"}], "it did help after all")
 
     _place(env, again)

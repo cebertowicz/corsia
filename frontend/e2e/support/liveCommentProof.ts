@@ -1,5 +1,6 @@
 import { expect, type APIRequestContext, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { loginByUrl, TEST_TOKEN } from './corsia';
+import { openFilesButton } from './documentBar';
 import { markTexts } from './liveConcurrency';
 import { type LiveDocument } from './liveDocument';
 
@@ -114,8 +115,8 @@ export async function selectLine(page: Page, quote: string): Promise<void> {
 export async function beginComment(page: Page, quote: string, body?: string): Promise<void> {
 	await selectLine(page, quote);
 	await page.locator('.sel-comment').click();
-	await expect(page.getByPlaceholder('Comment…')).toBeVisible();
-	if (body !== undefined) await page.getByPlaceholder('Comment…').fill(body);
+	await expect(page.getByPlaceholder('Comment, or @ to tag an agent')).toBeVisible();
+	if (body !== undefined) await page.getByPlaceholder('Comment, or @ to tag an agent').fill(body);
 }
 export function submitButton(page: Page): Locator { return page.locator('.composer').getByRole('button', { name: 'Comment', exact: true }); }
 export async function insertPrefix(page: Page, prefix: string): Promise<void> {
@@ -189,7 +190,7 @@ export async function outsideClose(page: Page): Promise<void> {
 		expect(point, 'No inert point outside the popover and editor to click').not.toBeNull();
 		await page.mouse.click(point!.x, point!.y);
 	}
-	await expect(page.getByPlaceholder('Comment…')).toHaveCount(0);
+	await expect(page.getByPlaceholder('Comment, or @ to tag an agent')).toHaveCount(0);
 }
 
 export async function expectToastLayout(page: Page, toast: Locator): Promise<void> {
@@ -233,7 +234,7 @@ export async function openTwoDocuments(page: Page, first: LiveDocument, second: 
 }
 export async function switchDocument(page: Page, document: LiveDocument, waitForText = true): Promise<void> {
 	if (page.viewportSize()!.width <= 768) {
-		await page.getByRole('button', { name: /^Files \(/ }).click();
+		await openFilesButton(page).click();
 		await page.getByRole('dialog', { name: 'Open side panel items' }).getByRole('button', { name: document.fileName, exact: true }).click();
 	} else await page.getByRole('tab', { name: document.fileName }).click();
 	if (waitForText) await expect(page.locator('.cm-content')).toContainText(document.body.trim());

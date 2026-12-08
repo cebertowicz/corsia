@@ -66,19 +66,61 @@ def _kpi_summary(result: dict[str, Any]) -> list[dict[str, Any]]:
             for item in result["kpis"]]
 
 
-async def _own_kpis(user_id: str, project: str | None, thread_id: str) -> list[dict[str, Any]] | str:
+def _own_kpis_read(user_id: str, thread_id: str, grain) -> list[dict[str, Any]]:
+    """The read and its trim. The bulk lane here and a helper process both run this."""
+    from api.measurement_agent_kpis import read_own
+
+    return _kpi_summary(read_own(user_id, thread_id, grain))
+
+
+async def _own_kpis(user_id: str, thread_id: str) -> list[dict[str, Any]] | str:
     from fastapi import HTTPException
 
-    from api.measurement_agent_kpis import _read
     from api.measurement_scope import resolve_grain
 
     try:
         weeks = resolve_grain("weeks", "UTC")
         # Only the two periods the summary keeps are read: the last complete week and the current one.
         grain = replace(weeks, periods=weeks.periods[-1:], starts=weeks.starts[-2:])
-        return _kpi_summary(await run_bulk(_read, user_id, project or "all", thread_id, grain))
+        pooled = await _own_kpis_in_helper(user_id, thread_id, grain)
+        if pooled is not None:
+            return pooled
+        return await run_bulk(_own_kpis_read, user_id, thread_id, grain)
     except HTTPException as exc:
         return f"Error: {exc.detail}"
+
+
+async def _own_kpis_in_helper(user_id: str, thread_id: str, grain) -> list[dict[str, Any]] | None:
+    """The same read in a helper process when one is free; None runs it on the bulk lane here."""
+    from dataclasses import asdict
+
+    from fastapi import HTTPException
+
+    from infra import agent_pool_route
+
+    if not agent_pool_route.enabled():
+        return None
+    payload = agent_pool_route.target_payload(user_id=user_id, thread_id=thread_id, grain=asdict(grain))
+    answer = await agent_pool_route.call("agent_kpis", payload, agent_id=thread_id, thread_id=thread_id)
+    if answer is agent_pool_route.FALLBACK:
+        return None
+    if "http_error" in answer:
+        raise HTTPException(answer["http_error"]["status_code"], answer["http_error"]["detail"])
+    return answer["ok"]
+
+
+def own_kpis_in_worker(payload: dict[str, Any]) -> dict[str, Any]:
+    """Helper side of :func:`_own_kpis_in_helper`: the same :func:`_own_kpis_read`."""
+    from fastapi import HTTPException
+
+    from core.measurement_scope import Grain
+
+    grain = Grain(**{key: tuple(value) if isinstance(value, list) else value
+                     for key, value in payload["grain"].items()})
+    try:
+        return {"ok": _own_kpis_read(payload["user_id"], payload["thread_id"], grain)}
+    except HTTPException as exc:
+        return {"http_error": {"status_code": exc.status_code, "detail": exc.detail}}
 
 
 class MeasureSyncTool(Tool):
@@ -141,7 +183,7 @@ class MeasureStatusTool(Tool):
             return status(get_db(), thread_id)
         result = await run_in_db(read)
         if kwargs.get("kpis"):
-            kpis = await _own_kpis(actor_row["user_id"], actor_row.get("project_id"), thread_id)
+            kpis = await _own_kpis(actor_row["user_id"], thread_id)
             if isinstance(kpis, str):
                 return kpis
             result["kpis"] = kpis

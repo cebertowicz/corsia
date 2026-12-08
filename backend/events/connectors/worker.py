@@ -23,7 +23,7 @@ REQUESTER_FACT = "requester"
 _FACTS = (
     REQUESTER_FACT, "rule_id", "request_event", "request_identity", "workflow", "source",
     "item", "item_version", "artifact_integration", "artifact_type", "valid", "result",
-    "reason", "detail", "kind", "injection_signs",
+    "reason", "detail", "kind", "injection_signs", "model", "worker_thread", "repo",
 )
 
 
@@ -57,4 +57,6 @@ MANIFEST = register(ConnectorManifest(
     extract_facts=_extract_facts,
     build_artifact_ref=_artifact_ref,
     requester_fact=REQUESTER_FACT,
+    label="Agent started by a trigger",
+    event_labels={RESULT: "the agent finishes with a result", NO_RESULT: "the agent stops without a result"},
 ))

@@ -1,51 +1,36 @@
-import { get } from 'svelte/store';
 import { documentCommentDeliveryPolicy } from '$lib/commentDeliveryPreference';
 import { docOpenFailure } from '$lib/docOpenRefusal';
-import { token } from '$lib/stores/auth';
 import type { PaneData } from './artifactPane';
 import type { ArtifactRow, DocContent, DocRevision } from './docTypes';
 import type { DocumentFreshness } from '$lib/docFreshness';
 import type { CommentList, ImageRegion, ServerComment } from './docCommentTypes';
+import { apiFetch } from './request';
+import { COMMENT_POST_TIMEOUT_MS, readWithin } from './boundedRequest';
+import { noteServerTiming, timed, timingHeaders } from '$lib/stores/commentPostTiming';
+
+export { COMMENT_POST_TIMEOUT_MS, fetchWithTimeout, PostTimeoutError } from './boundedRequest';
 
 export type { ArtifactRow, DocContent, DocRevision } from './docTypes';
-export type { CommentFeedback, CommentList, ImageRegion, ServerComment } from './docCommentTypes';
+export type { Acknowledger, CommentFeedback, CommentList, ImageRegion, ServerComment } from './docCommentTypes';
 
-function tok(): string {
-	return encodeURIComponent(get(token) ?? '');
+/** A refused request. Its message stays "<status> <body>"; `kind` is the server's stable reason when it names one. */
+export class RequestRefused extends Error {
+	constructor(message: string, readonly kind: string | null) {
+		super(message);
+	}
 }
 
 export async function ok(res: Response) {
 	if (!res.ok) {
 		const detail = await res.text().catch(() => '');
-		let parsed: unknown;
-		try { parsed = JSON.parse(detail)?.detail; } catch { /* Non-JSON failures keep the HTTP status below. */ }
+		let parsed: unknown, kind: unknown, wellFormed = false;
+		try { ({ detail: parsed, kind } = JSON.parse(detail) ?? {}); wellFormed = true; } catch { /* Non-JSON failures keep the HTTP status below. */ }
 		const refusal = docOpenFailure(parsed);
 		if (refusal) throw refusal;
-		throw new Error(`${res.status} ${detail.slice(0, 200)}`);
+		// A JSON body stays whole so readers can parse it; only raw text (an HTML error page) is cut.
+		throw new RequestRefused(`${res.status} ${wellFormed ? detail : detail.slice(0, 200)}`, typeof kind === 'string' ? kind : null);
 	}
 	return res.json();
-}
-
-export class PostTimeoutError extends Error {
-	constructor(ms: number) {
-		super(`request timed out after ${ms}ms (may have committed server-side)`);
-		this.name = 'PostTimeoutError';
-	}
-}
-
-export const COMMENT_POST_TIMEOUT_MS = 12_000;
-
-export async function fetchWithTimeout(input: string, init: RequestInit, ms: number): Promise<Response> {
-	const ctrl = new AbortController();
-	const timer = setTimeout(() => ctrl.abort(), ms);
-	try {
-		return await fetch(input, { ...init, signal: ctrl.signal });
-	} catch (e) {
-		if (e instanceof DOMException && e.name === 'AbortError') throw new PostTimeoutError(ms);
-		throw e;
-	} finally {
-		clearTimeout(timer);
-	}
 }
 
 export interface TreeNode {
@@ -64,18 +49,35 @@ export interface TreeNode {
 	owner_name?: string;
 	freshness?: Pick<DocumentFreshness, 'state'>;
 }
-export interface TreeRoot {
+/** A doc root as listed: enough to tell where a path sits, without its files. */
+export interface ScopeRoot {
 	id: string;
 	label: string;
 	kind: 'workspace' | 'repo';
 	path: string;
+}
+
+/** A root with its walked files, as the Files panel lists them. */
+export interface TreeRoot extends ScopeRoot {
 	nodes: TreeNode[];
 	capped: boolean;
 }
 
 export async function fetchTree(projectId?: string | null): Promise<TreeRoot[]> {
-	const q = projectId ? `&project_id=${encodeURIComponent(projectId)}` : '';
-	const data = await ok(await fetch(`/api/files/tree?token=${tok()}${q}`));
+	const q = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
+	const data = await ok(await apiFetch(`/api/files/tree${q}`, { sessionInAddress: true }));
+	return data.roots;
+}
+
+/**
+ * The scope's doc roots with no file listing.
+ *
+ * A link target only resolves against the root paths, so opening a document from
+ * chat asks for these and leaves the server walking nothing.
+ */
+export async function fetchRoots(projectId?: string | null): Promise<ScopeRoot[]> {
+	const q = `?nodes=false${projectId ? `&project_id=${encodeURIComponent(projectId)}` : ''}`;
+	const data = await ok(await apiFetch(`/api/files/tree${q}`, { sessionInAddress: true }));
 	return data.roots;
 }
 
@@ -84,25 +86,29 @@ export async function fetchTree(projectId?: string | null): Promise<TreeRoot[]> 
  *
  * Never registers the read to a thread and never emits a change notification,
  * so it is safe to call on a change nudge or when the window regains focus.
+ * With `within`, the answer and its body must arrive inside that many ms or the
+ * probe ends with `PostTimeoutError`.
  */
 export async function fetchRevision(
 	path: string,
 	projectId?: string | null,
 	artifactId?: string | null,
+	within?: number,
 ): Promise<DocRevision> {
-	const q = `&path=${encodeURIComponent(path)}`
+	const q = `?path=${encodeURIComponent(path)}`
 		+ (projectId ? `&project_id=${encodeURIComponent(projectId)}` : '')
 		+ (artifactId ? `&artifact_id=${encodeURIComponent(artifactId)}` : '');
-	return ok(await fetch(`/api/files/revision?token=${tok()}${q}`));
+	const init = { sessionInAddress: true };
+	return within ? readWithin(`/api/files/revision${q}`, init, within, ok) : ok(await apiFetch(`/api/files/revision${q}`, init));
 }
 
 export async function fetchContent(path: string, opts: { projectId?: string | null; threadId?: string | null; liveOpen?: boolean } = {}): Promise<DocContent> {
 	const q =
-		`&path=${encodeURIComponent(path)}` +
+		`?path=${encodeURIComponent(path)}` +
 		(opts.projectId ? `&project_id=${encodeURIComponent(opts.projectId)}` : '') +
 		(opts.threadId ? `&thread_id=${encodeURIComponent(opts.threadId)}` : '') +
 		(opts.liveOpen ? '&live_open=true' : '');
-	return ok(await fetch(`/api/files/content?token=${tok()}${q}`));
+	return ok(await apiFetch(`/api/files/content${q}`, { sessionInAddress: true }));
 }
 
 export interface DocWriteResult {
@@ -116,25 +122,33 @@ export interface DocWriteResult {
 	context_notice_error?: string | null;
 }
 
-export async function writeContent(path: string, text: string, opts: { projectId?: string | null; threadId?: string | null; create?: boolean; description?: string | null } = {}): Promise<DocWriteResult> {
-	return ok(await fetch(`/api/files/content?token=${tok()}`, {
+export async function writeContent(path: string, text: string, opts: { projectId?: string | null; threadId?: string | null; create?: boolean; description?: string | null; expectedSha256?: string | null } = {}): Promise<DocWriteResult> {
+	return ok(await apiFetch(`/api/files/content`, {
+		sessionInAddress: true,
 		method: 'PUT',
 		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ path, text, description: opts.description ?? null, project_id: opts.projectId ?? null, thread_id: opts.threadId ?? null, create: opts.create ?? false })
+		// expected_sha256 is the text this tab started from: the save is refused
+		// unless the file still holds it, so an outside edit is never overwritten. Null = the
+		// plain overwrite this endpoint always did.
+		body: JSON.stringify({ path, text, description: opts.description ?? null, project_id: opts.projectId ?? null, thread_id: opts.threadId ?? null, create: opts.create ?? false, expected_sha256: opts.expectedSha256 ?? null })
 	}));
 }
 
-export async function registerArtifact(path: string, opts: { projectId?: string | null; threadId?: string | null } = {}): Promise<ArtifactRow> {
-	const data = await ok(await fetch(`/api/files/register?token=${tok()}`, {
+/** With `within`, the answer and its body come inside that many milliseconds or it fails with `PostTimeoutError`. */
+export async function registerArtifact(path: string, opts: { projectId?: string | null; threadId?: string | null; within?: number } = {}): Promise<ArtifactRow> {
+	const init = {
+		sessionInAddress: true,
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({ path, project_id: opts.projectId ?? null, thread_id: opts.threadId ?? null })
-	}));
+	};
+	const data = opts.within ? await readWithin(`/api/files/register`, init, opts.within, ok) : await ok(await apiFetch(`/api/files/register`, init));
 	return data.artifact;
 }
 
 export async function patchDescription(artifactId: string, description: string): Promise<ArtifactRow> {
-	const data = await ok(await fetch(`/api/artifacts/${artifactId}?token=${tok()}`, {
+	const data = await ok(await apiFetch(`/api/artifacts/${artifactId}`, {
+		sessionInAddress: true,
 		method: 'PATCH',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({ description })
@@ -143,7 +157,7 @@ export async function patchDescription(artifactId: string, description: string):
 }
 
 export async function markArtifactVerified(artifactId: string): Promise<ArtifactRow> {
-	const response = await fetch(`/api/artifacts/${artifactId}/verify?token=${tok()}`, { method: 'POST' });
+	const response = await apiFetch(`/api/artifacts/${artifactId}/verify`, { sessionInAddress: true, method: 'POST' });
 	if (!response.ok) {
 		const body = await response.json().catch(() => null);
 		throw new Error(typeof body?.detail === 'string' ? body.detail : 'Could not mark this document verified.');
@@ -151,25 +165,32 @@ export async function markArtifactVerified(artifactId: string): Promise<Artifact
 	return (await response.json()).artifact;
 }
 
-export async function fetchComments(artifactId: string): Promise<CommentList> {
-	const data = await ok(await fetch(`/api/artifacts/${artifactId}/comments?token=${tok()}`));
-	return data;
+/** With `within`, the answer and its body come inside that many milliseconds or it fails with `PostTimeoutError`. */
+export async function fetchComments(artifactId: string, within?: number): Promise<CommentList> {
+	const timing = timingHeaders();
+	const init = { sessionInAddress: true, headers: timing.headers };
+	const read = (response: Response) => { timing.answered(response); return ok(response); };
+	return within ? readWithin(`/api/artifacts/${artifactId}/comments`, init, within, read) : read(await apiFetch(`/api/artifacts/${artifactId}/comments`, init));
 }
 
 export async function postComment(
 	artifactId: string,
-	c: { body: string; parent_id?: string; anchor_text?: string; from_off?: number; to_off?: number; review?: boolean; author?: string; author_kind?: 'user' | 'agent'; client_id?: string; live_capture?: boolean; region?: ImageRegion; delivery_policy?: 'immediate' | 'document-held' }
+	c: { body: string; parent_id?: string; anchor_text?: string; from_off?: number; to_off?: number; anchor_prefix?: string; anchor_suffix?: string; review?: boolean; author?: string; author_kind?: 'user' | 'agent'; client_id?: string; live_capture?: boolean; region?: ImageRegion; diagram_source?: string; delivery_policy?: 'immediate' | 'document-held'; tagged_agent_ids?: string[]; tagged_agent_mentions?: import('$lib/components/comments/mentionSelection').MentionOccurrence[]; thread_id?: string | null }
 ): Promise<ServerComment> {
-	const data = await ok(await fetchWithTimeout(
-		`/api/artifacts/${artifactId}/comments?token=${tok()}`,
-		{ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...c, delivery_policy: c.delivery_policy ?? documentCommentDeliveryPolicy() }) },
-		COMMENT_POST_TIMEOUT_MS
+	// The answer and its body share one deadline: a post never waits on either without end.
+	const timing = timingHeaders(c.client_id);
+	const data = await timed(c.client_id, 'post', () => readWithin(
+		`/api/artifacts/${artifactId}/comments`,
+		{ sessionInAddress: true, method: 'POST', headers: { 'Content-Type': 'application/json', ...timing.headers }, body: JSON.stringify({ ...c, delivery_policy: c.delivery_policy ?? documentCommentDeliveryPolicy() }) },
+		COMMENT_POST_TIMEOUT_MS,
+		(response) => { timing.answered(response); noteServerTiming(c.client_id, response.headers.get('server-timing')); return ok(response); }
 	));
 	return data.comment;
 }
 
-export async function patchComment(commentId: string, fields: Partial<{ resolved: boolean; acked: boolean; body: string; from_off: number; to_off: number; anchor_text: string; region: ImageRegion }>): Promise<ServerComment> {
-	const data = await ok(await fetch(`/api/comments/${commentId}?token=${tok()}`, {
+export async function patchComment(commentId: string, fields: Partial<{ resolved: boolean; acked: boolean; body: string; from_off: number; to_off: number; anchor_text: string; region: ImageRegion; diagram_source: string }>): Promise<ServerComment> {
+	const data = await ok(await apiFetch(`/api/comments/${commentId}`, {
+		sessionInAddress: true,
 		method: 'PATCH',
 		headers: { 'Content-Type': 'application/json' },
 		// A reopen queues feedback in the lane the person's preference names, as a new comment does.
@@ -178,16 +199,21 @@ export async function patchComment(commentId: string, fields: Partial<{ resolved
 	return data.comment;
 }
 
+export async function dismissCommentAttention(artifactId: string): Promise<void> {
+	await ok(await apiFetch(`/api/artifacts/${encodeURIComponent(artifactId)}/comments/dismiss-all`, { method: 'POST' }));
+}
+
 export async function markCommentThreadViewed(artifactId: string, rootId: string, seenReplyId: string): Promise<{ root_id: string; new_reply_ids: string[] }> {
-	return ok(await fetch(`/api/artifacts/${artifactId}/comments/${rootId}/viewed`, {
-		method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${get(token) ?? ''}` },
+	return ok(await apiFetch(`/api/artifacts/${artifactId}/comments/${rootId}/viewed`, {
+		method: 'POST', headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({ seen_reply_id: seenReplyId })
 	}));
 }
 
 export async function persistPositions(artifactId: string, updates: { id: string; from_off: number; to_off: number }[]) {
 	if (!updates.length) return;
-	await ok(await fetch(`/api/artifacts/${artifactId}/comments/positions?token=${tok()}`, {
+	await ok(await apiFetch(`/api/artifacts/${artifactId}/comments/positions`, {
+		sessionInAddress: true,
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({ updates })
@@ -195,7 +221,8 @@ export async function persistPositions(artifactId: string, updates: { id: string
 }
 
 export async function linkRepo(projectId: string, path: string) {
-	return ok(await fetch(`/api/projects/${projectId}/repos?token=${tok()}`, {
+	return ok(await apiFetch(`/api/projects/${projectId}/repos`, {
+		sessionInAddress: true,
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({ mode: 'link', path })
@@ -208,7 +235,8 @@ export async function setArtifactDisplay(
 	threadId: string,
 	hidden: boolean
 ): Promise<ArtifactRow> {
-	const data = await ok(await fetch(`/api/artifacts/${artifactId}/display?token=${tok()}`, {
+	const data = await ok(await apiFetch(`/api/artifacts/${artifactId}/display`, {
+		sessionInAddress: true,
 		method: 'PATCH',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({ thread_id: threadId, hidden })
@@ -231,7 +259,8 @@ export async function setArtifactPinned(
 	threadId: string,
 	pinned: boolean
 ): Promise<ArtifactRow> {
-	const data = await ok(await fetch(`/api/artifacts/${artifactId}/pinned?token=${tok()}`, {
+	const data = await ok(await apiFetch(`/api/artifacts/${artifactId}/pinned`, {
+		sessionInAddress: true,
 		method: 'PATCH',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({ thread_id: threadId, pinned })
@@ -240,8 +269,8 @@ export async function setArtifactPinned(
 }
 
 /** Read one thread's artifact pane. Read-only: the server repairs after responding. */
-export async function fetchArtifactPane(threadId: string): Promise<PaneData> {
-	return ok(await fetch(`/api/threads/${threadId}/artifacts?token=${tok()}`));
+export async function fetchArtifactPane(threadId: string, signal?: AbortSignal): Promise<PaneData> {
+	return ok(await apiFetch(`/api/threads/${threadId}/artifacts`, { sessionInAddress: true, signal }));
 }
 
 export interface ReconcileReceipt {
@@ -261,7 +290,8 @@ export interface ReconcileApplyResult {
 
 /** Idempotently retry known artifact repairs for one thread (explicit apply, not a GET side effect). */
 export async function reconcileArtifactsApply(threadId: string): Promise<ReconcileApplyResult> {
-	return ok(await fetch(`/api/threads/${threadId}/artifacts/reconcile?token=${tok()}`, {
+	return ok(await apiFetch(`/api/threads/${threadId}/artifacts/reconcile`, {
+		sessionInAddress: true,
 		method: 'POST'
 	}));
 }

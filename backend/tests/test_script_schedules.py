@@ -41,7 +41,7 @@ def _script(tmp_path: Path, body: str = "print('x')") -> Path:
     return path
 
 
-def _register(db, tmp_path, *, series=None, cadence=600, now=T0, thread="owner"):
+def _register(db, tmp_path, *, series=None, cadence=600, now=T0, thread="owner", timeout=30):
     path = _script(tmp_path)
     return store.create_script(
         thread,
@@ -51,7 +51,7 @@ def _register(db, tmp_path, *, series=None, cadence=600, now=T0, thread="owner")
         cadence_seconds=cadence,
         series=series
         or [store.Series("cost", "usd", 0.0, 10.0)],
-        timeout_seconds=30,
+        timeout_seconds=timeout,
         now=now,
         db=db,
     )
@@ -118,8 +118,10 @@ def _wakes(db):
 
 def test_registration_bounds_and_series_validation(tmp_path):
     db = _db()
-    with pytest.raises(ValueError, match="cadence_seconds"):
-        _register(db, tmp_path, cadence=60)
+    with pytest.raises(ValueError, match="cadence_seconds must be at least"):
+        _register(db, tmp_path, cadence=store.MIN_CADENCE_SECONDS - 1)
+    with pytest.raises(ValueError, match="calendar"):
+        _register(db, tmp_path, cadence=10**12)
     with pytest.raises(ValueError, match="min must not exceed max"):
         store.parse_series([{"key": "a", "min": 5, "max": 1}])
     with pytest.raises(ValueError, match="unique"):
@@ -331,6 +333,117 @@ async def test_changed_script_file_stops_runs_and_wakes_owner(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_changed_approved_script_never_executes(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    db = _db()
+    schedule = replace(_register(db, tmp_path), payload={"authentication": {"state": "approved"}})
+    calls = _use_run(monkeypatch, _run())
+    Path(schedule.script_path).write_text("print('changed')")
+    report = await script_runner._execute(schedule)
+    assert report.status == "hash_mismatch"
+    assert calls == []
+
+
+def _approved(db, tmp_path, *, tree_sha256: str | None = None):
+    from dataclasses import replace
+
+    auth = {"state": "approved", **({"tree_sha256": tree_sha256} if tree_sha256 else {})}
+    schedule = _register(db, tmp_path)
+    return replace(schedule, payload={**(schedule.payload or {}), "authentication": auth})
+
+
+def _use_authenticated_run(monkeypatch) -> list[Path]:
+    calls: list[Path] = []
+
+    async def fake(thread_id, project_id, path, *, run_id, timeout_seconds, authenticated=False, saved_items=None):
+        assert authenticated
+        calls.append(path)
+        return _run('{"series":"cost","value":1}\n')
+
+    monkeypatch.setattr(script_runner, "run_script", fake)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_approved_script_stops_when_a_file_in_its_folder_changes(tmp_path, monkeypatch):
+    from automation import script_tree
+
+    (tmp_path / "helper.py").write_text("VALUE = 1\n")
+    db = _db()
+    entry = _script(tmp_path)
+    schedule = _approved(db, tmp_path, tree_sha256=script_tree.tree_sha256(script_tree.read_tree(entry)))
+    calls = _use_authenticated_run(monkeypatch)
+    assert (await script_runner._execute(schedule)).status == "ok"
+    (tmp_path / "helper.py").write_text("VALUE = 2\n")
+    report = await script_runner._execute(schedule)
+    assert report.status == "hash_mismatch"
+    assert "keep what it writes elsewhere" in (report.error or "")
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_approval_without_a_folder_hash_never_runs(tmp_path, monkeypatch):
+    db = _db()
+    schedule = _approved(db, tmp_path)
+    calls = _use_authenticated_run(monkeypatch)
+    report = await script_runner._execute(schedule)
+    assert report.status == "hash_mismatch"
+    assert "its approval covers only the script file, not the other files in its folder" in (report.error or "")
+    assert "changed, appeared or went away" not in (report.error or "")
+    assert "schedule it again with authenticated=true" in (report.error or "")
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_approved_script_keeps_running_when_finder_adds_its_metadata(tmp_path, monkeypatch):
+    from automation import script_tree
+
+    db = _db()
+    entry = _script(tmp_path)
+    schedule = _approved(db, tmp_path, tree_sha256=script_tree.tree_sha256(script_tree.read_tree(entry)))
+    calls = _use_authenticated_run(monkeypatch)
+    (tmp_path / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+    assert (await script_runner._execute(schedule)).status == "ok"
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_folder_names_the_file_and_its_fix(tmp_path, monkeypatch):
+    from automation import script_tree
+
+    db = _db()
+    entry = _script(tmp_path)
+    schedule = _approved(db, tmp_path, tree_sha256=script_tree.tree_sha256(script_tree.read_tree(entry)))
+    calls = _use_authenticated_run(monkeypatch)
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "helper.py").write_text("X = 1\n")
+    (tmp_path / "lib" / "helper.py").chmod(0)
+    report = await script_runner._execute(schedule)
+    assert report.status == "hash_mismatch"
+    assert "lib/helper.py in the script's folder can't be read; make it readable" in (report.error or "")
+    assert "Errno" not in (report.error or "")
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_folder_the_tree_refuses_names_its_own_fix(tmp_path, monkeypatch):
+    from automation import script_tree
+
+    db = _db()
+    entry = _script(tmp_path)
+    schedule = _approved(db, tmp_path, tree_sha256=script_tree.tree_sha256(script_tree.read_tree(entry)))
+    calls = _use_authenticated_run(monkeypatch)
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.py"
+    outside.write_text("X = 1\n")
+    (tmp_path / "linked.py").symlink_to(outside)
+    report = await script_runner._execute(schedule)
+    assert report.status == "hash_mismatch"
+    assert "linked.py in the script's folder is a link" in (report.error or "")
+    assert calls == []
+
+
+@pytest.mark.asyncio
 async def test_restart_marks_in_flight_run_interrupted_without_replay(
     tmp_path, monkeypatch,
 ):
@@ -450,9 +563,13 @@ def test_script_command_reads_its_input_file_on_stdin_and_nothing_without_one(tm
 def test_deleting_the_owner_removes_its_schedules_and_the_thread(tmp_path):
     from core.thread_family import delete_thread_family
 
+    from infra.database import write_transaction
+
     db = _db()
     _register(db, tmp_path)
-    delete_thread_family(db, ["owner"])
+    db.commit()
+    with write_transaction(db, scope="test_delete_owner") as conn:
+        delete_thread_family(conn, ["owner"])
     assert db.execute("SELECT COUNT(*) FROM automation_schedules").fetchone()[0] == 0
     assert db.execute("SELECT COUNT(*) FROM threads").fetchone()[0] == 0
 
@@ -540,3 +657,26 @@ async def test_run_is_recorded_at_its_finish_time_not_its_start(tmp_path, monkey
     row = schedules.get(schedule.id, db=db)
     assert (row.last_run_at, row.noted_at) == (finish, finish)
     assert row.next_run_at > T0  # the claimed slot still came from the start
+
+
+def test_the_cadence_floor_is_the_sweep_interval_and_has_no_ceiling(tmp_path):
+    """Script runs are claimed by the continuation sweep, so its interval is the shortest
+    cadence that can be kept; any longer one, a month included, is accepted."""
+    from automation.continuation.loop import CONTINUATION_SWEEP_INTERVAL
+
+    assert store.MIN_CADENCE_SECONDS == CONTINUATION_SWEEP_INTERVAL
+    db = _db()
+    _register(db, tmp_path, cadence=store.MIN_CADENCE_SECONDS)
+    _register(db, tmp_path, cadence=31 * 24 * 60 * 60, thread="owner")
+
+
+def test_a_timed_out_run_states_its_limit_and_offers_no_reschedule(tmp_path):
+    """Event rules start a script by its id, so a timeout report never tells the owner to
+    cancel and schedule it again: the new id would be one no rule starts. The ceiling holds."""
+    db = _db()
+    below = _register(db, tmp_path, timeout=30)
+    report = build_report(below, _run(timed_out=True), run_id="r")
+    assert report.error.endswith("did not finish within 30 s and was stopped")
+    assert "schedule it again" not in report.error
+    with pytest.raises(ValueError, match="between 1 and"):
+        _register(db, tmp_path, timeout=store.MAX_TIMEOUT_SECONDS + 1)

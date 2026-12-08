@@ -20,7 +20,7 @@
 	let pendingMeasure: number | null = null;
 	const identity = (frame: DocActivityFrame) => JSON.stringify([frame.artifact_id, frame.thread_id, frame.kind, frame.at, frame.comment_id, frame.revision]);
 	function editor() {
-		const element = root?.querySelector<HTMLElement>('.cm-content');
+		const element = root?.querySelector<HTMLElement>('.cm-editor');
 		return element ? EditorView.findFromDOM(element) : null;
 	}
 	function locate(from: number, to: number) {
@@ -58,6 +58,13 @@
 		artifactId; threadId;
 		unseen.clear(); eligible.clear(); pill = null;
 	});
+	// A below pill stands over the text's foot: the canvas keeps a line brought into view above it while it shows (DocViewer.css).
+	$effect(() => {
+		const canvas = root;
+		if (!canvas || !viewing || pill?.direction !== 'below') return;
+		canvas.setAttribute('data-notice-below', '');
+		return () => canvas.removeAttribute('data-notice-below');
+	});
 	$effect(() => {
 		viewing;
 		if (!viewing) { unseen.clear(); eligible.clear(); pill = null; }
@@ -88,7 +95,7 @@
 </script>
 
 {#if viewing && pill}
-	<div class="activity-pill" data-doc-activity-pill style:top="{top}px" style:right="{right}px">
+	<div class="activity-pill" data-doc-activity-pill data-direction={pill.direction} style:top="{top}px" style:right="{right}px">
 		<Button size="sm" ariaLabel={`${pill.count} new ${pill.direction}, go to nearest`} onclick={() => { if (pill) onJump(pill.span); }}>
 			{pill.count} new {pill.direction}
 			<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d={pill.direction === 'above' ? 'M12 19V5m-6 6 6-6 6 6' : 'M12 5v14m-6-6 6 6 6-6'} /></svg>

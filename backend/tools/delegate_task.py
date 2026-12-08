@@ -138,21 +138,25 @@ class DelegateTaskTool(Tool):
 
 
 def with_task_line(message: str, step, parent_thread_id: str) -> str:
-    """Append the line naming the handed plan task, or return ``message`` unchanged.
+    """Add the line naming the handed plan task, or return ``message`` unchanged.
 
-    The task is named by reference, never copied: its intent can be revised
-    after dispatch, so a copy goes stale and a read stays current. The task is
-    in the parent's plan, so the worker reads it with the parent's ``thread_id``
-    (same user and project is the whole access rule), and that read does not
-    depend on the attach, so a failed attach leaves the line true.
+    The task is named by reference: its intent can be revised after dispatch,
+    so the line points to a live read. One exception is copied: a reviewer
+    step's brief states the run's intent and the step's check as of hand-over,
+    so the reviewer judges against the step and not the author's framing; the
+    task line follows the brief, outside the author's text, and the live read it
+    names wins if the step changed. The task is in the parent's plan, so the
+    worker reads it with the parent's ``thread_id`` (same user and project is
+    the whole access rule), and that read does not depend on the attach, so a
+    failed attach leaves the line true.
     """
     if step is None:
         return message
-    return (
-        f'{message}\n\nYour plan task: "{step.title}" ({step.node_id}). Read its intent and '
+    return step.lead(message, (
+        f'Your plan task: "{step.title}" ({step.node_id}). Read its intent and '
         f"acceptance criteria with plan_read(thread_id='{parent_thread_id}', "
         f"node_id='{step.node_id}') before you start, and again if you're told it changed."
-    )
+    ))
 
 
 async def _spawn(
@@ -162,8 +166,7 @@ async def _spawn(
     """Start the worker; its receipt, or an error string with nothing started.
 
     ``rule_start`` is a rule-started worker's (R23), never a caller's: it records the
-    worker before its first turn, and a full Claude Code cap raises
-    ``LiveSpawnCapExceeded`` so the rule's runner can queue the start again.
+    worker before its first turn.
     """
     from infra.delegation import DelegationModelRequired, require_explicit_thread_model
 
@@ -194,6 +197,7 @@ async def _spawn(
             title=kwargs.get("title"),
             model_id=model, account_id=kwargs.get("account_id"),
             confinement=confinement, read_paths=read_paths, rule_start=rule_start,
+            effort=kwargs.get("effort"), max_turns=kwargs.get("max_turns"),
         )
     if confinement == CONFINEMENT_UNTRUSTED and rule_start is None:
         from llm.resolution import resolve_execution_target
@@ -246,6 +250,7 @@ async def _spawn_native_child(
                 "from_title": parent.get("title") or "",
             },
             native_mode="delegation",
+            reasoning_effort=kwargs.get("effort"),
         )
     except Exception as e:
         return f"Error delegating task: {e}"
@@ -274,7 +279,7 @@ async def _native_read_dirs(
         return ()
     working_dir, _project = await run_in_db(resolve_spawn_working_dir, parent_thread_id)
     try:
-        return await asyncio.to_thread(require_readable_dirs, read_paths, working_dir)
+        return await asyncio.to_thread(require_readable_dirs, read_paths, working_dir, thread_id=parent_thread_id)
     except ConfinementRefused as e:
         return f"Error: {e}"
 
@@ -336,10 +341,12 @@ async def _spawn_claude_code_child(
     confinement: str = CONFINEMENT_NONE,
     read_paths: list[str] | None = None,
     rule_start: RuleStart | None = None,
+    effort: str | None = None,
+    max_turns: int | None = None,
 ) -> dict[str, Any] | str:
+    """Spawn a Claude Code child."""
     from connections.models import get_connection
     from subagents.cc_confinement import ConfinementRefused, require_readable_dirs
-    from infra.subagent_caps import LiveSpawnCapExceeded
     from subagents import cc_runtime
     from subagents.cc_runtime_helpers import CCWorkingDirMissing
     from infra.fresh_threads import resolve_spawn_working_dir
@@ -362,10 +369,12 @@ async def _spawn_claude_code_child(
             f"{target.catalog_id} is unavailable ({target.availability_reason})"
         )
     working_dir, project_id = resolve_spawn_working_dir(parent_thread_id)
-    add_dirs: tuple[str, ...] = ()
+    read_dirs: tuple[str, ...] = ()
     if confinement != CONFINEMENT_NONE:
         try:
-            add_dirs = await asyncio.to_thread(require_readable_dirs, read_paths or [], working_dir)
+            read_dirs = await asyncio.to_thread(
+                require_readable_dirs, read_paths or [], working_dir, thread_id=parent_thread_id,
+            )
         except ConfinementRefused as e:
             return f"Error: {e}"
     try:
@@ -377,12 +386,9 @@ async def _spawn_claude_code_child(
             working_dir=working_dir,
             title=title,
             project_id=project_id, account_id=account_id,
-            confinement=confinement, add_dirs=add_dirs, rule_start=rule_start,
+            confinement=confinement, read_dirs=read_dirs, rule_start=rule_start,
+            effort=effort, max_turns=max_turns,
         )
-    except LiveSpawnCapExceeded as e:
-        if rule_start is not None:
-            raise
-        return str(e)
     except CCWorkingDirMissing as e:
         return f"Cannot delegate to Claude Code: {e}"
     except Exception as e:

@@ -4,11 +4,12 @@ Select with CORSIA_NATIVE_BROWSER_TEST=1 and absolute binary/Chrome paths.
 Generic integration suites do not install or launch this optional native dependency.
 """
 import asyncio
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 from threading import Thread
 from types import SimpleNamespace
@@ -21,7 +22,7 @@ from host_access import browser_identity as identity
 from host_access.browser_sessions import BrowserSessionError, BrowserSessionOwner
 from ws import browser_clipboard, browser_stream
 from ws.browser_frames import PaneFrames
-from tests.browser_native_window import wait_for_headed_window
+from tests.browser_native_window import PHASE_SECONDS, wait_for_headed_window, wait_for_window_map
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
     os.environ.get('CORSIA_NATIVE_BROWSER_TEST') != '1', reason='explicit native-browser job only',
@@ -184,6 +185,50 @@ async def test_native_browser_success_failure_close_and_reopen(native_owner, tmp
     await owner.shutdown()
 
 
+async def test_native_launch_gives_pages_fake_capture_devices(native_owner):
+    """The launched Chrome carries the switch and pages see its fake camera and microphone, with no permission asked.
+
+    The hosted runner has no camera or microphone, so a video or audio input a page can list is Chrome's fake one.
+    """
+    async def serve(reader, writer):
+        try:
+            await reader.readuntil(b'\r\n\r\n')
+        except asyncio.IncompleteReadError:
+            writer.close()  # Chrome's speculative preconnect closes without sending a request.
+            return
+        writer.write(b'HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nMedia test')
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(serve, '127.0.0.1', 0)
+    origin = f'http://127.0.0.1:{server.sockets[0].getsockname()[1]}'
+    thread = 'native-media'
+    try:
+        assert not (await native_owner.run(thread, ['open', f'{origin}/'])).startswith('Error:')
+        record = native_owner._sessions[thread].record
+        children = await asyncio.to_thread(psutil.Process(record.pid).children, recursive=True)
+        command_lines = []
+        for child in children:
+            try:
+                command_lines.append(child.cmdline())
+            except psutil.NoSuchProcess:
+                continue
+        assert any('--use-fake-device-for-media-stream' in line for line in command_lines), command_lines
+        # Listing devices asks for no permission; a granted getUserMedia would need a prompt or grant
+        # this headless runner refuses, so the check stays on what the switch itself provides.
+        async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread)) as cdp:
+            result = await cdp.call('Runtime.evaluate', awaitPromise=True, returnByValue=True, expression="""
+              navigator.mediaDevices.enumerateDevices().then(devices => devices.map(device => device.kind),
+                                                             error => 'error: ' + error.name)""")
+        kinds = result['result']['value']
+        assert isinstance(kinds, list) and {'videoinput', 'audioinput'} <= set(kinds), kinds
+    finally:
+        await native_owner.close_thread(thread)
+        server.close()
+        await server.wait_closed()
+
+
 async def test_native_pane_fits_both_shapes_on_each_tab(native_owner, monkeypatch):
     thread, connection = 'native-fit', 'pane'
     monkeypatch.setattr(browser_pane.PROCESS_OWNER, 'browser_sessions', lambda: native_owner)
@@ -217,6 +262,108 @@ async def test_native_pane_fits_both_shapes_on_each_tab(native_owner, monkeypatc
                     await asyncio.gather(running, return_exceptions=True)
     finally:
         browser_pane.clear_page_endpoint(thread, connection)
+
+
+async def test_native_pane_open_writes_reach_targets_a_smooth_scroll_brings_into_view(native_owner, monkeypatch):
+    """With the pane open at DPR 2, writes on off-screen targets wait for the smooth scroll to stop."""
+    from host_access import browser_control
+    thread = 'native-smooth'
+    monkeypatch.setattr(browser_pane.PROCESS_OWNER, 'browser_sessions', lambda: native_owner)
+    with popup_fixture() as base:
+        assert not (await native_owner.run(thread, ('open', f'{base}/smooth'))).startswith('Error:')
+        await browser_pane.match_pane(thread, browser_pane.PaneAppearance(700, 900, 2, 'light'))
+        browser_control.pane_connected(thread, 'pane')
+        try:
+            async def page(expected, expression):
+                # Mark the value so it is found in eval's rendered output whatever its framing.
+                rendered = await native_owner.run(thread, ('eval', f"'value=' + {expression} + ';'"), session='existing')
+                return f'value={expected};' in rendered
+
+            # An in-flow link whose hit lands on its own child (#1612), then a field further down.
+            assert await native_owner.run(thread, ('click', '#far'), session='existing') == 'ok'
+            assert await page('far', 'document.title')
+            await native_owner.run(thread, ('eval', 'scrollTo(0, 0)'), session='existing')
+            assert await native_owner.run(thread, ('fill', '#search', 'appointments'), session='existing') == 'ok'
+            assert await page('appointments', "document.querySelector('#search').value")
+            # A target that is really covered is still refused.
+            with pytest.raises(BrowserSessionError, match='another element covers it'):
+                await native_owner.run(thread, ('click', '#under'), session='existing')
+            assert await page('far', 'document.title')
+        finally:
+            browser_control.pane_disconnected(thread, 'pane')
+            browser_pane.clear_page_endpoint(thread, 'pane')
+
+
+async def test_native_pane_open_writes_on_a_stale_or_off_page_ref_say_why(native_owner, monkeypatch):
+    """A re-rendered ref says to take a new snapshot; a hidden element has no box; an off-page link never comes into view."""
+    from host_access import browser_control
+    thread = 'native-stale-ref'
+    monkeypatch.setattr(browser_pane.PROCESS_OWNER, 'browser_sessions', lambda: native_owner)
+
+    async def ref(name):
+        snapshot = await native_owner.run(thread, ('snapshot', '-i'), session='existing')
+        return '@' + re.search(rf'"{name}" \[ref=(e\d+)\]', snapshot).group(1)
+
+    with popup_fixture() as base:
+        assert not (await native_owner.run(thread, ('open', f'{base}/rerender'))).startswith('Error:')
+        await browser_pane.match_pane(thread, browser_pane.PaneAppearance(700, 900, 2, 'light'))
+        browser_control.pane_connected(thread, 'pane')
+        try:
+            stale = await ref('Results')
+            await native_owner.run(thread, ('eval', 'rerender()'), session='existing')
+            with pytest.raises(BrowserSessionError, match='the page may have changed since your snapshot, '
+                               'so take a new snapshot and use its refs'):
+                await native_owner.run(thread, ('click', stale), session='existing')
+            with pytest.raises(BrowserSessionError, match='the element has no box on the page') as hidden:
+                await native_owner.run(thread, ('click', '#gone'), session='existing')
+            assert 'snapshot' not in str(hidden.value)
+            assert await native_owner.run(thread, ('click', await ref('Results')), session='existing') == 'ok'
+            assert 'results' in await native_owner.run(thread, ('get', 'title'), session='existing')
+            with pytest.raises(BrowserSessionError, match='it never came into view'):
+                await native_owner.run(thread, ('click', await ref('Menu copy')), session='existing')
+        finally:
+            browser_control.pane_disconnected(thread, 'pane')
+            browser_pane.clear_page_endpoint(thread, 'pane')
+
+
+@pytest.mark.parametrize('second_client', [False, True])
+async def test_headed_still_page_sends_first_frame_on_each_start(native_owner, second_client):
+    thread = 'native-still-first-frame'
+    assert not (await native_owner.run(thread, ('open', 'about:blank'), show_window=True)).startswith('Error:')
+    endpoint = await native_owner.page_endpoint(thread)
+    async with browser_cdp.CdpClient(endpoint) as setup:
+        await setup.call('Runtime.evaluate', expression="document.body.innerHTML = '<p>Still page</p>'")
+    await wait_for_window_map(native_owner.socket_dir)
+    async with AsyncExitStack() as stack:
+        if second_client:
+            preload = await stack.enter_async_context(browser_cdp.CdpClient(endpoint))
+            await preload.call('Page.enable')
+            await preload.call('Page.addScriptToEvaluateOnNewDocument', source=browser_screencast.PRELOAD,
+                               worldName=browser_screencast.WORLD, runImmediately=True)
+        # The page is still once it has painted: two animation frames after the change, it has drawn and
+        # has nothing left to draw, so only the start's own draw can produce the first frame.
+        async with asyncio.timeout(PHASE_SECONDS), browser_cdp.CdpClient(endpoint) as paint:
+            await paint.call('Runtime.evaluate', awaitPromise=True, expression=(
+                'new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))'))
+        # Decision: five starts on one still page, so a start that draws only some of the time is likely
+        # caught; a failing run still ends within five times the fixture's frame bound.
+        for iteration in range(1, 6):
+            frames = asyncio.Queue()
+            cast = browser_screencast.PaneScreencast(endpoint, lambda message: frames.put_nowait(json.loads(message)))
+            running = asyncio.create_task(cast.run())
+            arrived = asyncio.create_task(frames.get())
+            try:
+                # The same bound the headed fixture gives a first frame: this test checks that a frame
+                # comes, not how fast.
+                done, _ = await asyncio.wait({arrived, running}, timeout=PHASE_SECONDS,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                detail = f'iteration {iteration}; frames received {cast.received}'
+                assert arrived in done, f'{detail}; screencast ended: {running.exception() if running.done() else None!r}'
+                assert arrived.result()['data'], detail
+            finally:
+                arrived.cancel()
+                running.cancel()
+                await asyncio.gather(arrived, running, return_exceptions=True)
 
 
 @pytest.mark.parametrize('headed', [False, True])
@@ -295,18 +442,52 @@ async def _select_text(thread, connection, endpoint, selector, text, frame=None)
     assert result['result']['value'] == text
 
 
-async def _select_cross_origin_field(thread, connection, cdp):
+async def _reach_cross_origin_field(thread, connection, cdp, point):
+    """Hover the frame's field until the child sees it; return the moves sent and the ms since 'ready'.
+
+    'ready' says the child loaded, not that Chrome routes pointer input into the cross-origin frame:
+    until it does, input at these points can reach this page instead. Only moves are sent, never a
+    press or a key, so the frame's state is unchanged when the drag starts.
+    """
+    loop = asyncio.get_running_loop()
+    deadline, moves = loop.time() + 5, 0
+    while loop.time() < deadline:
+        moves += 1
+        # Alternate between two points in the field: a move to the pointer's current point may not be dispatched.
+        await browser_pane.mouse_event(thread, {
+            'type': 'input_mouse', 'eventType': 'mouseMoved', 'x': point[0] + moves % 2, 'y': point[1],
+            'button': 'none', 'clickCount': 0,
+        }, connection)
+        result = await cdp.call('Runtime.evaluate', expression="""new Promise(resolve => {
+          const poll = () => 'hover' in messageTimes ? resolve(messageTimes.hover - messageTimes.ready) : setTimeout(poll, 10);
+          poll(); setTimeout(() => resolve(null), 100); })""", awaitPromise=True, returnByValue=True)
+        if (ms := result['result'].get('value')) is not None:
+            return moves, ms
+    events = (await cdp.call('Runtime.evaluate', expression='clipboardEvents', returnByValue=True))['result']['value']
+    pytest.fail(f'pane input never reached the cross-origin frame: {moves} hover moves in 5 s; frame messages {events!r}')
+
+
+async def _select_cross_origin_field(thread, connection, cdp, capsys):
     # Child fixture has zero body margin and a 2px border/padding on its input.
     result = await cdp.call('Runtime.evaluate', expression="""(() => {
       const frame = document.querySelector('iframe'); const r = frame.getBoundingClientRect();
       const x = r.left + frame.clientLeft + 4; const y = r.top + frame.clientTop + 15;
       return {start: [x + 0.2, y], end: [x + 160, y]}; })()""", returnByValue=True)
     points = result['result']['value']
+    moves, ms = await _reach_cross_origin_field(thread, connection, cdp, points['start'])
+    reached = f'cross-origin frame saw a hover after {moves} move(s), {ms:.0f} ms after ready'
+    with capsys.disabled():
+        print(f'\n{reached}', flush=True)
     await _drag_selection(thread, connection, points['start'], points['end'])
     result = await cdp.call('Runtime.evaluate', expression="""new Promise(resolve => {
       const poll = () => clipboardEvents.includes('selection:Cross origin') ? resolve(true) : setTimeout(poll, 20);
       poll(); setTimeout(() => resolve(false), 5000); })""", awaitPromise=True, returnByValue=True)
-    assert result['result']['value'] is True
+    events = (await cdp.call('Runtime.evaluate', expression='clipboardEvents', returnByValue=True))['result']['value']
+    # Whether the field got the drag's press and release, and when: a missing 'up' means the release went elsewhere.
+    arrivals = (await cdp.call('Runtime.evaluate', expression="""['down', 'up'].map(kind => kind in messageTimes
+      ? `${kind} ${Math.round(messageTimes[kind] - messageTimes.ready)} ms after ready` : `no ${kind}`).join(', ')""",
+      returnByValue=True))['result']['value']
+    assert result['result']['value'] is True, f'{reached}; {arrivals}; frame messages {events!r}'
 
 
 async def _exercise_clipboard(thread, connection, endpoint):
@@ -408,12 +589,32 @@ def popup_fixture():
             window.addEventListener('message', event => {
               if (event.data === 'focus') parent.postMessage('ready', '*');
             });
+            field.addEventListener('mousemove', () => parent.postMessage('hover', '*'), {once: true});
+            field.addEventListener('mousedown', () => parent.postMessage('down', '*'));
+            field.addEventListener('mouseup', () => parent.postMessage('up', '*'));
             field.addEventListener('mouseup', () => parent.postMessage('selection:' + field.value.slice(field.selectionStart, field.selectionEnd), '*'));
             field.addEventListener('input', () => parent.postMessage('input:' + field.value, '*'));
             </script>''',
         '/popup': b'''<!doctype html><title>Popup</title><label>Account<input id="account"></label>
                        <button id="finish" onclick="window.opener.postMessage(document.querySelector('#account').value, '*');
                        setTimeout(() => window.close())">Finish</button>''',
+        # A smooth-scrolling page: scrollintoview returns before its targets stop moving.
+        '/smooth': b'''<!doctype html><title>Smooth</title><style>html { scroll-behavior: smooth }
+            li { height: 40px } #cover { position: fixed; top: 0; right: 0; width: 160px; height: 60px;
+            background: #ccc; z-index: 2 } #under { position: fixed; top: 10px; right: 10px }</style>
+            <button id="under" onclick="document.title = 'under'">Under</button><div id="cover"></div>
+            <ul>''' + b''.join(b'<li>Row %d</li>' % row for row in range(60)) + b'''
+            <li><a id="far" href="#" onclick="document.title = 'far'; return false"><span>Far link</span></a></li>'''
+            + b''.join(b'<li>Row %d</li>' % row for row in range(60, 120)) + b'''
+            <li><input id="search" placeholder="Search"></li></ul>''',
+        # A list the page re-renders on demand, a copy of a link parked off the page (a hidden menu),
+        # and a button that is not displayed at all.
+        '/rerender': b'''<!doctype html><title>Rerender</title>
+            <nav style="position: absolute; left: -9999px"><a href="#">Menu copy</a></nav>
+            <button id="gone" style="display: none">Gone</button>
+            <ul id="list"><li><a href="#" onclick="document.title = 'results'; return false">Results</a></li></ul>
+            <script>const html = document.querySelector('#list').innerHTML;
+            function rerender() { document.querySelector('#list').innerHTML = html; return 'done'; }</script>''',
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -440,7 +641,7 @@ def popup_fixture():
 
 
 @pytest.mark.parametrize('headed', [False, True])
-async def test_native_cross_origin_clipboard_and_page_read_denial(native_owner, monkeypatch, headed):
+async def test_native_cross_origin_clipboard_and_page_read_denial(native_owner, monkeypatch, capsys, headed):
     thread, connection = 'native-clipboard-oopif', 'pane'
     monkeypatch.setattr(browser_pane.PROCESS_OWNER, 'browser_sessions', lambda: native_owner)
     with popup_fixture() as base:
@@ -468,9 +669,10 @@ async def test_native_cross_origin_clipboard_and_page_read_denial(native_owner, 
                 assert await read_probe() in not_read
                 child = base.replace('127.0.0.1', 'localhost') + '/clipboard-child'
                 setup = """new Promise((resolve, reject) => {
-                    window.clipboardEvents = [];
+                    window.clipboardEvents = []; window.messageTimes = {};
                     window.addEventListener('message', e => { if (typeof e.data !== 'string') return;
-                        clipboardEvents.push(e.data); if (e.data === 'ready') resolve(true); });
+                        clipboardEvents.push(e.data); messageTimes[e.data] ??= performance.now();
+                        if (e.data === 'ready') resolve(true); });
                     const frame = document.createElement('iframe'); frame.src = %s;
                     frame.onload = () => frame.contentWindow.postMessage('focus', '*'); document.body.append(frame);
                     setTimeout(() => reject(Error('frame not ready')), 5000);
@@ -478,7 +680,7 @@ async def test_native_cross_origin_clipboard_and_page_read_denial(native_owner, 
                 result = await cdp.call('Runtime.evaluate', expression=setup, awaitPromise=True, returnByValue=True)
                 assert result['result']['value'] is True
                 # Root-target pointer coordinates include the iframe border and child body margin.
-                await _select_cross_origin_field(thread, connection, cdp)
+                await _select_cross_origin_field(thread, connection, cdp, capsys)
                 replies = []
                 await browser_clipboard.handle(thread, connection, {'type': 'clipboard_selection', 'id': 1}, replies.append)
                 assert replies[0].get('text') == '', f'cross-origin copy replies: {replies!r}'

@@ -31,10 +31,25 @@ USER_TASKS_DESCRIPTION = (
     "for choices. You may close or settle user tasks."
 )
 
+#: The plan decision tool's description.
+DECISION_DESCRIPTION = (
+    "Author structured plan decisions for the user, with 2-4 A/B/C/D "
+    "options; a delegated worker's parent reviews its decision before raise; "
+    "an agent with no parent calls parent_review, then raise, itself. "
+    "pick \"any\" is for independent items; tradeoffs get their own decision. "
+    "Decisions are for choices someone switching in cold could make from the "
+    "card alone. If the context has to explain background first (terms, figures "
+    "or side effects the options depend on), or they need to see something laid "
+    "out (a layout, a design, a draft), it is not a card: write a brief and put it "
+    "in front of them (plan_update block_node, owner_kind user, ask_artifact_id). "
+    "A step only the person's hands can take (sign in, pay) is never one, even "
+    "with a 'drop it' option; plan_update says where it goes."
+)
+
 #: The next steps after a thread cannot mutate another agent's plan.
 FOREIGN_PLAN_MUTATION = (
-    "Only the CORSIA agent or a project conductor may append a top-level task to another agent's "
-    "plan. Instead, depend on the lane's node (plan_update add_dependency after "
+    "Only the CORSIA agent or a project conductor may add, insert or reorder top-level tasks "
+    "in another agent's plan, or pause or resume it. Otherwise, depend on the lane's node (plan_update add_dependency after "
     "plan_read(thread_id=...)), ask the lane for a review, or file it to the "
     "backlog under the lane's label."
 )
@@ -111,6 +126,8 @@ TASK_STATE = "task is {state}"
 NODE_KIND = "node is a {kind}"
 DECISION_OWNED = "owned by an open user decision"
 USER_ASSIGNED = "assigned to the user"
+#: A person's gate step named to start next; sent whole, as every fixed refusal reason is.
+PERSON_GATE_NAMED = "the person's review: ask with block_node (owner_kind user, ask_artifact_id: what they review)"
 OTHER_EXECUTOR = "run by a different executor"
 
 HAS_CHILDREN = "task has child nodes"
@@ -154,6 +171,30 @@ UPKEEP_ADD_ROUTE = (
     f"{UPKEEP_LABEL} No plan task is selected and none can be started. Add the "
     "work with plan_update add, then start it."
 )
+#: The cut's count, one wording for both places that still has to say the work
+#: exists: the upkeep line and an idle listing. A leading separator keeps it off
+#: the label a round-trip reader recognises (``_label``).
+_IN_LATER = " · {later} in Later"
+_LATER_MARK = " · "
+
+
+def in_later(later: int) -> str:
+    """Return the Later count, or nothing when nothing is below the cut."""
+    return _IN_LATER.format(later=later) if later else ""
+
+
+def _label(value: str) -> str:
+    """The listing label alone, with any Later count taken off its tail.
+
+    ``listed_counts`` reads the counts back out of a label a result already
+    carries, and that label may end in the Later count.
+    """
+    return value.partition(_LATER_MARK)[0]
+
+
+def upkeep_add_route(later: int = 0) -> str:
+    """The no-selection add route, naming the Later pile when it is all that is left."""
+    return UPKEEP_ADD_ROUTE + in_later(later)
 
 
 def _named_tasks(tasks: list[tuple[str, str]]) -> str:
@@ -227,8 +268,8 @@ VERDICT_OWED = (
 WORKER_STEP_TO_USER = (
     "A delegated worker cannot assign a step to the user: your parent judges "
     "your work and decides what reaches the user. Put the step up for review "
-    "with request_review, or draft a decision with plan_decision, which goes "
-    "to your parent first."
+    "with request_review, saying what the person must do; only a choice is a "
+    "decision (plan_decision, which goes to your parent first)."
 )
 
 
@@ -249,52 +290,30 @@ def mark_done_slot_held(holder_title: str, holder_id: str, node_id: str) -> str:
     )
 
 
-#: ``rank`` on an ``add`` that lands below ready top-level work (T1): where the
-#: new task sits, and what runs first. Guidance only; nothing is refused.
-TRIAGE_RANK = (
-    "{rank} of {total} open. Ready above it: {above}. Work runs in plan order; "
-    "reorder it to order_key={key} only if it outranks them."
-)
-#: ``jumped`` on a named start that passes ready top-level work (T2).
-TRIAGE_JUMPED = (
-    "Started ahead of ready '{title}' ({node}), ranked {rank} of {total}. If this "
-    "outranks it, reorder node_id={top} order_key={key} so the plan says so."
-)
+def listed_text(shown: int, total: int, *, later: int = 0) -> str:
+    """Return how many of the executor's other open tasks a block lists, then the Later count."""
+    return _LISTED.format(shown=shown, total=total) + in_later(later)
 
 
-def triage_rank(rank: int, total: int, above: list[tuple[str, str]], key: int) -> str:
-    """Return the ``rank`` line; ``above`` holds up to two (title, id), topmost first."""
-    names = ", ".join(f"'{title}' ({node})" for title, node in above)
-    return TRIAGE_RANK.format(rank=rank, total=total, above=names, key=key)
+def idle_listed_text(shown: int, total: int, *, set_aside: int = 0, later: int = 0) -> str:
+    """Return how many of an idle executor's open tasks a block lists.
 
-
-def triage_jumped(
-    title: str, node_id: str, rank: int, total: int, top_id: str, key: int,
-) -> str:
-    """Return the ``jumped`` line for the ready task a start passed over."""
-    return TRIAGE_JUMPED.format(
-        title=title, node=node_id, rank=rank, total=total, top=top_id, key=key,
-    )
-
-
-def listed_text(shown: int, total: int) -> str:
-    """Return how many of the executor's other open tasks a block lists."""
-    return _LISTED.format(shown=shown, total=total)
-
-
-def idle_listed_text(shown: int, total: int, *, set_aside: int = 0) -> str:
-    """Return how many of an idle executor's open tasks a block lists."""
+    ``later`` is the count below the cut, which the listing itself leaves out:
+    the executor still has that work, and silence about it would read as an
+    empty plan.
+    """
     label = _IDLE_LISTED_SET_ASIDE if set_aside else _IDLE_LISTED
-    return label.format(shown=shown, total=total)
+    return label.format(shown=shown, total=total) + in_later(later)
 
 
 def is_idle_listed_text(value: str) -> bool:
     """Whether a listing label names either idle-listing order."""
+    label = _label(value)
     try:
-        shown, total = listed_counts(value)
+        shown, total = listed_counts(label)
     except ValueError:
         return False
-    return value in (
+    return label in (
         idle_listed_text(shown, total), idle_listed_text(shown, total, set_aside=1),
     )
 
@@ -313,9 +332,10 @@ def listed_counts(text: str) -> tuple[int, int]:
     Raises:
         ValueError: ``text`` is not a label either produced.
     """
-    shown, _of, rest = text.partition(" of ")
+    label = _label(text)
+    shown, _of, rest = label.partition(" of ")
     counts = int(shown), int(rest.partition(" ")[0])
-    if text not in (
+    if label not in (
         listed_text(*counts), idle_listed_text(*counts), idle_listed_text(*counts, set_aside=1),
     ):
         raise ValueError("not an open-task listing label")

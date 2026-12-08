@@ -1,9 +1,9 @@
 import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createReviewBarState } from './reviewBarState.svelte';
+import { createReviewBarState, documentAskOf } from './reviewBarState.svelte';
 import { answerSubmitted, submittedAnswers } from './stores/cardAnswers';
-import type { ReviewBarRead } from './api/reviewBar';
+import { ReviewRefusal, type ReviewBarRead } from './api/reviewBar';
 
 const api = vi.hoisted(() => ({ fetchReviewBar: vi.fn(), answerReview: vi.fn() }));
 vi.mock('./api/reviewBar', async (importOriginal) => ({ ...(await importOriginal<object>()), ...api }));
@@ -32,7 +32,7 @@ describe('review-bar submission outcomes', () => {
 	it('reconciles the original hold with the server verdict when an artifact switch happens before a successful send resolves', async () => {
 		api.fetchReviewBar.mockResolvedValue(read);
 		const feedback_counts = { comments: 1, suggestions: 2, edits: 3 };
-		let succeed!: (value: { verdict: 'approved_with_changes'; note: null; feedback_counts: typeof feedback_counts }) => void;
+		let succeed!: (value: { verdict: 'approved'; note: null; feedback_counts: typeof feedback_counts }) => void;
 		api.answerReview.mockReturnValue(new Promise((resolve) => { succeed = resolve; }));
 		const state = createReviewBarState();
 		state.setTarget('doc-1');
@@ -41,9 +41,45 @@ describe('review-bar submission outcomes', () => {
 		const outcome = startAnswer(state);
 		expect(get(submittedAnswers)).toEqual({ h1: { state: 'approved', feedback: read.round_feedback_counts } });
 		state.setTarget('doc-2');
-		succeed({ verdict: 'approved_with_changes', note: null, feedback_counts });
+		succeed({ verdict: 'approved', note: null, feedback_counts });
 
 		expect(await outcome).toBe('sent');
-		expect(get(submittedAnswers)).toEqual({ h1: { state: 'approved_with_changes', feedback: feedback_counts } });
+		expect(get(submittedAnswers)).toEqual({ h1: { state: 'approved', feedback: feedback_counts } });
+	});
+
+	it('keeps the note required after the server refuses one, until the document changes', async () => {
+		api.fetchReviewBar.mockResolvedValue({ ...read, round_feedback_count: 1, round_feedback_counts: { comments: 1, suggestions: 0, edits: 0 } });
+		api.answerReview.mockRejectedValue(new ReviewRefusal('note_required', 'Add a note'));
+		const state = createReviewBarState();
+		state.setTarget('doc-1');
+		await state.load();
+		expect(state.noteRequired).toBe(false);
+
+		await state.answer('changes_requested');
+		expect(state.noteRequired).toBe(true);
+		expect(await state.answer('changes_requested')).toBe('ignored');
+		expect(api.answerReview).toHaveBeenCalledTimes(1);
+
+		state.setTarget('doc-2');
+		expect(state.noteRequired).toBe(true);
+		api.fetchReviewBar.mockResolvedValue({ ...read, round_feedback_count: 1 });
+		await state.load();
+		expect(state.noteRequired).toBe(false);
+	});
+
+});
+
+describe('documentAskOf', () => {
+	const step = { node_id: 'n1', node_title: 'Check the figures', node_revision: 1, plan_id: 'p1', owner_thread_id: 't1', owner_name: 'Finance' };
+	it('summarises a raised ask, with the other asks, and says whether the card is on screen', () => {
+		const others = [{ name: 'Research', reason: 'Check the links.' }];
+		expect(documentAskOf({ read: { ...read, other_asks: others }, phase: 'ask' }, false)).toEqual({ who: 'Docs agent', text: 'Is this ready?', others, onCard: true });
+		expect(documentAskOf({ read, phase: 'noting' }, true)?.onCard).toBe(false);
+	});
+	it('names a person step by its owner, and has no ask once answered, stale, unread or not raised', () => {
+		expect(documentAskOf({ read: { ...read, ask_raised: false, person_step: step }, phase: 'ask' }, false)).toEqual({ who: 'Finance', text: 'Needs you to do this: Check the figures', others: [], onCard: true });
+		for (const phase of ['answered', 'stale'] as const) expect(documentAskOf({ read, phase }, false)).toBeNull();
+		expect(documentAskOf({ read: null, phase: 'ask' }, false)).toBeNull();
+		expect(documentAskOf({ read: { ...read, ask_raised: false }, phase: 'ask' }, false)).toBeNull();
 	});
 });

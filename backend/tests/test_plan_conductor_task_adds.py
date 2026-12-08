@@ -67,7 +67,7 @@ def db():
         connection.close()
 
 
-def _add(db, plan_id: str, actor: PlanActor, **params):
+def _add(db, plan_id: str, actor: PlanActor, operation="add", **params):
     intent = "Keep lane context current"
     plan_row = db.execute("SELECT owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
     if plan_row is None:
@@ -87,9 +87,9 @@ def _add(db, plan_id: str, actor: PlanActor, **params):
     )
     db.execute("UPDATE messages SET active_turn_id=? WHERE thread_id=? AND content=?", (turn_id, thread_id, intent))
     return mutate(
-        plan_id, "add", {"kind": "task", "title": "Refresh lane context",
+        plan_id, operation, {"kind": "task", "title": "Refresh lane context",
         "acceptance_criteria": "Current", "size": "unknown", "intent": intent,
-        "intent_words": [{"quote": intent, "role": "authority"}], **params}, actor=replace(actor, turn_id=turn_id),
+        **params}, actor=replace(actor, turn_id=turn_id),
         provenance="test.conductor_add", mutation_id=uuid.uuid4().hex, db=db,
     ).result["node"]
 
@@ -107,6 +107,154 @@ def _mutate(db, plan_id: str, operation: str, params: dict, actor=LANE):
         plan_id, operation, params, actor=actor, provenance="test.settle",
         mutation_id=uuid.uuid4().hex, db=db,
     ).result
+
+
+@pytest.mark.parametrize("actor", [PROJECT_CONDUCTOR, WORKSPACE_CONDUCTOR])
+def test_coordinator_pauses_and_resumes_lane_with_provenance(db, actor):
+    plan = service.ensure_plan("thread", "lane", db=db)
+    db.commit()
+    _mutate(db, plan.id, "pause", {"expected_revision": plan.revision}, actor)
+    paused = service._plan_row(db, plan.id)
+    assert paused["state"] == "paused"
+    _mutate(db, plan.id, "resume", {"expected_revision": paused["revision"]}, actor)
+    assert service._plan_row(db, plan.id)["state"] == "active"
+    events = db.execute("SELECT actor_id, provenance FROM plan_events WHERE plan_id=? AND event='state_transition' ORDER BY rowid", (plan.id,)).fetchall()
+    assert [(row["actor_id"], row["provenance"]) for row in events[-2:]] == [(actor.thread_id, "plan.coordinator_steer")] * 2
+
+
+def test_coordinator_resumes_a_pause_the_person_set_and_never_its_own_plan(db):
+    """The person may ask their conductor to lift their pause; the template
+    holds the conductor to their word. A coordinator still cannot pause or
+    resume its own plan."""
+    plan = service.ensure_plan("thread", "lane", db=db)
+    db.commit()
+    person = PlanActor(None, "user", None, kind="user")
+    _mutate(db, plan.id, "pause", {"expected_revision": plan.revision}, person)
+    paused = service._plan_row(db, plan.id)
+    _mutate(db, plan.id, "resume", {"expected_revision": paused["revision"]}, PROJECT_CONDUCTOR)
+    assert service._plan_row(db, plan.id)["state"] == "active"
+    own = service.ensure_plan("thread", PROJECT_CONDUCTOR.thread_id, db=db)
+    db.commit()
+    with pytest.raises(PlanRefusal):
+        _mutate(db, own.id, "pause", {"expected_revision": own.revision}, PROJECT_CONDUCTOR)
+
+
+@pytest.mark.parametrize("actor,expected", [
+    (PROJECT_CONDUCTOR, "project"), (WORKSPACE_CONDUCTOR, "workspace"),
+])
+def test_conductor_add_records_kind_at_creation(db, actor, expected):
+    plan = service.ensure_plan("thread", "lane", db=db)
+    db.commit()
+    node = _add(db, plan.id, actor)
+    event = db.execute(
+        "SELECT payload_json FROM plan_node_events WHERE node_id=? AND event='node_created'",
+        (node["id"],),
+    ).fetchone()
+    assert json.loads(event["payload_json"])["conductor_kind"] == expected
+
+
+def test_plan_activity_counts_real_conductor_adds_and_unique_receipts(db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import sys
+    from infra.audit_plan_activity import plan_activity as _plan_activity
+
+    plan = service.ensure_plan("thread", "lane", db=db)
+    db.commit()
+    _add(db, plan.id, PROJECT_CONDUCTOR)
+    monkeypatch.setattr(sys.modules[__name__], "_init_messages_fts", lambda _db: None)
+    _add(db, plan.id, WORKSPACE_CONDUCTOR)
+    now = datetime.now(timezone.utc)
+    db.executemany(
+        "INSERT INTO plan_mutation_receipts "
+        "(plan_id,mutation_id,actor_id,operation,request_fingerprint,result_json,created_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        [(plan.id, key, "lane", operation, "x" * 64, "{}", now.isoformat())
+         for operation, key in (
+             ("attach_spawned_thread", "delegate_task-attach-child-node"),
+             ("attach_spawned_thread", "delegate_send-attach-child-node"),
+             ("start", "first-run-start:lane"),
+             ("archive_node", "first-run-app-reconcile:lane:node"),
+             ("reorder", "first-run-app-order:lane:node:1"),
+             ("decision_draft", "decision-draft-key"),
+             ("answer_worker_needs", "answer-needs-key"),
+         )],
+    )
+    row = _plan_activity(db, "user", (now - timedelta(hours=1)).isoformat(),
+                         (now + timedelta(hours=1)).isoformat())[0]
+    assert {(a["conductor_kind_as_of_read"], a["kind_basis"], a["outcome"], a["n"])
+            for a in row["conductor_adds"]} == {
+        ("project", "recorded", "open_7_days_or_less", 1),
+        ("workspace", "recorded", "open_7_days_or_less", 1),
+    }
+    assert row["plan_update_calls"] == 2
+
+
+def test_plan_activity_reports_archived_conductor_add_separately(db):
+    from datetime import datetime, timedelta, timezone
+    from infra.audit_plan_activity import plan_activity as _plan_activity
+
+    plan = service.ensure_plan("thread", "lane", db=db)
+    db.commit()
+    node = _add(db, plan.id, PROJECT_CONDUCTOR)
+    _mutate(db, plan.id, "archive_node", {"node_id": node["id"], "expected_revision": node["revision"]})
+    now = datetime.now(timezone.utc)
+    row = _plan_activity(db, "user", (now - timedelta(hours=1)).isoformat(),
+                         (now + timedelta(hours=1)).isoformat())[0]
+    assert [(item["outcome"], item["n"]) for item in row["conductor_adds"]] == [("archived", 1)]
+
+
+def test_plan_activity_counts_stale_watched_and_archived_owner(db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from infra.audit_plan_activity import plan_activity as _plan_activity
+
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(days=9)).isoformat()
+    monkeypatch.setattr(service, "_now", lambda: old)
+    plan = service.ensure_plan("thread", "lane", db=db)
+    node = service.add_node(plan.id, kind="task", title="wait", acceptance_criteria="done", db=db)
+    db.commit()
+    _mutate(db, plan.id, "arm_watch", {
+        "node_id": node.id, "condition": {"type": "deadline", "value": "2099-01-01T00:00:00+00:00"},
+        "expected_event": "ready", "expected_revision": node.revision,
+    })
+    from core.thread_lifecycle import set_user_archive_state
+    from infra.database import write_transaction
+    db.commit()
+    with write_transaction(db, scope="test_archive_owner"):
+        set_user_archive_state(db, "lane", archived=True)
+    row = _plan_activity(db, "user", (now - timedelta(days=1)).isoformat(),
+                         now.isoformat())[0]
+    assert row["stale_open_tasks"] == [{"archived": 1, "armed_watch": 1, "n": 1}]
+
+
+def test_coordinator_inserts_and_reorders_only_top_level(db):
+    plan = service.ensure_plan("thread", "lane", db=db)
+    first = service.add_node(plan.id, kind="phase", title="First", acceptance_criteria="Done", db=db)
+    child = service.add_node(plan.id, kind="task", title="Child", acceptance_criteria="Done", parent_id=first.id, db=db)
+    db.commit()
+    inserted = _add(db, plan.id, PROJECT_CONDUCTOR, operation="insert", before_node_id=first.id)
+    first_row = service._node_row(db, first.id)
+    assert inserted["order_key"] < first_row["order_key"]
+    assert _node_created(db, inserted["id"]) == (PROJECT_CONDUCTOR.thread_id, "plan.conductor_add")
+    moved = _mutate(db, plan.id, "reorder", {"node_id": first.id, "order_key": 0, "expected_revision": first_row["revision"]}, PROJECT_CONDUCTOR)["node"]
+    assert moved["order_key"] < service._node_row(db, inserted["id"])["order_key"]
+    event = db.execute("SELECT actor_id, provenance FROM plan_node_events WHERE node_id=? AND event='node_reordered'", (first.id,)).fetchone()
+    assert tuple(event) == (PROJECT_CONDUCTOR.thread_id, "plan.coordinator_steer")
+    for operation, params in [("insert", {"before_node_id": child.id}), ("reorder", {"node_id": child.id, "order_key": 0, "expected_revision": child.revision}), ("pause_node", {"node_id": first.id, "expected_revision": moved["revision"]})]:
+        with pytest.raises(PlanRefusal):
+            if operation == "insert":
+                params = {"title": "Denied", "acceptance_criteria": "Never", "size": "S", **params}
+            _mutate(db, plan.id, operation, params, PROJECT_CONDUCTOR)
+
+
+def test_other_agent_and_own_plan_cannot_be_paused_or_resumed(db):
+    plan = service.ensure_plan("thread", "lane", db=db)
+    db.commit()
+    for operation in ("pause", "resume"):
+        with pytest.raises(PermissionError):
+            _mutate(db, plan.id, operation, {"expected_revision": plan.revision}, PLAIN_AGENT)
+        with pytest.raises(PlanRefusal):
+            _mutate(db, plan.id, operation, {"expected_revision": plan.revision}, LANE)
 
 
 def test_project_conductor_appends_a_pending_top_level_task_without_waking_lane(db):
@@ -132,7 +280,7 @@ _OUT_OF_SCOPE = PermissionError, "^plan is outside the current project scope$"
         (PLAIN_AGENT, "add", {}, _ROUTES),
         # Another project's conductor cannot even see the plan.
         (OTHER_CONDUCTOR, "add", {}, _OUT_OF_SCOPE),
-        (PROJECT_CONDUCTOR, "insert", {}, _ROUTES),
+        (PROJECT_CONDUCTOR, "insert", {"parent_id": "placeholder"}, _ROUTES),
         (PROJECT_CONDUCTOR, "add", {"parent_id": "placeholder"}, _ROUTES),
         (PROJECT_CONDUCTOR, "add", {"depends_on_node_id": "placeholder"}, _ROUTES),
     ],

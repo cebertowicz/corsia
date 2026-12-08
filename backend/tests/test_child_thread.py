@@ -81,7 +81,14 @@ def child_db(tmp_path, monkeypatch):
             local_only INTEGER NOT NULL DEFAULT 0,
             history_epoch INTEGER NOT NULL DEFAULT 0,
             next_message_seq INTEGER NOT NULL DEFAULT 1,
-            last_context_change_seq INTEGER NOT NULL DEFAULT 0
+            last_context_change_seq INTEGER NOT NULL DEFAULT 0,
+            -- A child's first account is placed by the assignments counted on these columns.
+            lifecycle_state TEXT DEFAULT 'active',
+            dormant_at TEXT,
+            archived_at TEXT,
+            purged_at TEXT,
+            agent_enabled INTEGER DEFAULT 0,
+            agent_status TEXT DEFAULT 'active'
         );
         CREATE TABLE IF NOT EXISTS messages (
             id TEXT PRIMARY KEY,
@@ -127,7 +134,25 @@ def child_db(tmp_path, monkeypatch):
             context_window INTEGER,
             metadata_json TEXT,
             created_at TEXT,
-            updated_at TEXT
+            updated_at TEXT,
+            -- A child's first account is placed on its model's catalog row, which reads these columns.
+            alias TEXT,
+            description TEXT,
+            supports_vision INTEGER DEFAULT 0,
+            supports_tools INTEGER DEFAULT 1,
+            supports_reasoning INTEGER DEFAULT 0,
+            default_temperature REAL DEFAULT 0.3,
+            default_max_tokens INTEGER DEFAULT 8192,
+            last_used_at TEXT,
+            runtime_state TEXT DEFAULT 'idle',
+            last_error TEXT,
+            load_started_at TEXT,
+            load_completed_at TEXT,
+            inference_overrides TEXT,
+            load_overrides TEXT,
+            estimated_memory_gb REAL,
+            discovered_at TEXT,
+            last_seen_at TEXT
         );
         CREATE TABLE IF NOT EXISTS active_turns (
             id TEXT PRIMARY KEY,
@@ -141,8 +166,13 @@ def child_db(tmp_path, monkeypatch):
         );
         """
     )
+    from infra.chat_comment_schema import CHAT_VISIBLE_CONTENT_SQL
+    from infra.message_update_schema import MESSAGE_UPDATE_SCHEMA_SQL
+    from infra.presence_schema import PRESENCE_SCHEMA_SQL
     from infra.vendor_policy_schema import VENDOR_SUBSCRIPTION_SCHEMA_SQL
 
+    conn.executescript(CHAT_VISIBLE_CONTENT_SQL)
+    conn.executescript(PRESENCE_SCHEMA_SQL + MESSAGE_UPDATE_SCHEMA_SQL)
     conn.executescript(VENDOR_SUBSCRIPTION_SCHEMA_SQL)
     _add_canonical_message_columns(conn, _ACCOUNT_HOLD_MESSAGE_COLUMNS)
     # Every row below is persisted BY a Turn that is still running. A declared
@@ -179,6 +209,10 @@ def child_db(tmp_path, monkeypatch):
     factory = lambda: wrapper  # noqa: E731
     monkeypatch.setattr(database, "get_db", factory)
     monkeypatch.setattr(child_thread, "get_db", factory)
+    # A child's launch is admitted on a signed-in account that lists its model.
+    from vendor_account_fixtures import signed_in_default
+
+    signed_in_default("claude-code", db=wrapper, models=("claude-code/sonnet",))
 
     yield wrapper
     conn.close()
@@ -438,7 +472,7 @@ class TestCanonicalPersistence:
         assert meta["tool_invocation_id"] == "provider:toolu_1"
 
     def test_oversized_tool_result_is_byte_exact_with_integrity_stamp(
-        self, isolated_db,
+        self, signed_in_defaults,
     ):
         from infra.database import get_db
         from subagents.child_thread import persist_tool_result
@@ -461,7 +495,7 @@ class TestCanonicalPersistence:
         ).hexdigest()
 
     def test_tool_result_at_former_cap_is_byte_identical(
-        self, isolated_db,
+        self, signed_in_defaults,
     ):
         from infra.database import get_db
         from subagents.child_thread import persist_tool_result
@@ -477,7 +511,7 @@ class TestCanonicalPersistence:
 
         assert _tool_rows(db, cid)[0]["content"] == content
 
-    def test_normal_tool_result_is_byte_identical(self, isolated_db):
+    def test_normal_tool_result_is_byte_identical(self, signed_in_defaults):
         from infra.database import get_db
         from subagents.child_thread import persist_tool_result
 

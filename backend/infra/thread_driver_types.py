@@ -4,10 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import TYPE_CHECKING
 
 from infra.idle_checkpoints import IdleCheckpointDue
 from infra.input_admission import AcceptedInput
 from infra.thread_input_types import TurnAdmission
+
+if TYPE_CHECKING:
+    from automation.turn_end_effects import TurnEndEffects
 
 
 class TerminalResult(str, Enum):
@@ -32,6 +36,10 @@ class TerminalSettlement:
     idle_checkpoint: IdleCheckpointDue | None = None
     failed_message_ids: tuple[str, ...] = ()
     probe_outcome: str | None = None
+    # Set only by a process-exit terminal, which has no result event to record
+    # it; driven with the settlement by ``turn_core.drive_turn_settlement``.
+    turn_end_effects: TurnEndEffects | None = None
+    admission_failure_notice: tuple[tuple[str, ...], bool] = ((), False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +51,8 @@ class StartupRecovery:
     # (thread_id, turn_id) of each Turn recovery ended; those Turns never saw
     # the canonical turn-end hook, so the drive phase records it for them.
     ended_turns: tuple[tuple[str, str], ...] = ()
+    recovered_wake_threads: tuple[str, ...] = ()
+    registered_recovery_turns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

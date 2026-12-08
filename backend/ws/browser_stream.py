@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import logging
 import secrets
+import time
 from functools import partial
 from typing import Awaitable, Callable
 
@@ -19,7 +20,7 @@ from infra.auth import authenticate, narrow_to_listener
 from infra.database import get_db
 from infra.product_events import emit_product_event
 from infra.queries import get_thread_for_user
-from ws import browser_clipboard, browser_pane_input
+from ws import browser_clipboard, browser_pane_input, browser_pane_stats, browser_touch_fields
 from ws.browser_frames import PaneFrames
 
 log = logging.getLogger(__name__)
@@ -110,9 +111,12 @@ async def _retry_pane_connection(thread_id: str, connection_token: str, kind: st
         await asyncio.sleep(PANE_RETRY_DELAYS[failures - 1])
 
 
-async def _screencast_events(thread_id: str, connection_token: str, frames: PaneFrames) -> None:
+async def _screencast_events(thread_id: str, connection_token: str, frames: PaneFrames,
+                             touch_fields: browser_touch_fields.TouchFields | None = None) -> None:
     """Reconnect the pane frame stream after a transient CDP failure."""
     def deliver(frame: str) -> object:
+        if touch_fields is not None:
+            touch_fields.frame(frame)
         return frames.offer(frame)
 
     await _retry_pane_connection(
@@ -148,7 +152,7 @@ async def _watch_targets(thread_id: str, connection_token: str, changed: asyncio
 
 
 async def _follow_page(thread_id: str, connection_token: str, frames: PaneFrames,
-                       report: Callable[[dict], None]) -> None:
+                       report: Callable[[dict], None], touch_fields: browser_touch_fields.TouchFields | None = None) -> None:
     """Restart both page streams on a target change without reconnecting the pane."""
     changed = asyncio.Event()
     browser_pane_state.watch_target_changes(thread_id, connection_token, changed.set)
@@ -159,7 +163,7 @@ async def _follow_page(thread_id: str, connection_token: str, frames: PaneFrames
         while True:
             change_wait = asyncio.create_task(changed.wait())
             streams = {
-                asyncio.create_task(_screencast_events(thread_id, connection_token, frames)),
+                asyncio.create_task(_screencast_events(thread_id, connection_token, frames, touch_fields)),
                 asyncio.create_task(_metadata_events(thread_id, connection_token, report)),
                 change_wait,
             }
@@ -179,6 +183,8 @@ async def _follow_page(thread_id: str, connection_token: str, frames: PaneFrames
                     task.cancel()
             await asyncio.gather(*streams, return_exceptions=True)
             browser_pane.clear_page_endpoint(thread_id, connection_token)
+            if touch_fields is not None:
+                touch_fields.reset()
             report({"type": "browser_target_changed"})  # Device metrics belong to each page target.
     finally:
         browser_pane_state.unwatch_target_changes(thread_id, connection_token)
@@ -193,7 +199,8 @@ async def _relay(pane: WebSocket, thread_id: str, user_id: str) -> None:
     """Relay shared page frames and pane input for one authenticated connection."""
     connection_token = secrets.token_urlsafe(18)
 
-    frames = PaneFrames()
+    stats = browser_pane_stats.PaneStats(thread_id, browser_pane_stats.viewer_kind(pane))
+    frames = PaneFrames(stats)
     overflow = asyncio.Event()
 
     def report(message: dict) -> None:
@@ -201,38 +208,52 @@ async def _relay(pane: WebSocket, thread_id: str, user_id: str) -> None:
         if not frames.control(message):
             overflow.set()
 
+    touch_fields = browser_touch_fields.TouchFields(thread_id, partial(browser_pane.text_fields, thread_id, connection_token), report)
+
     browser_control.pane_connected(thread_id, connection_token, report,
                                    partial(browser_pane.password_probe, thread_id, connection_token),
                                    session=partial(browser_pane.session_identity, thread_id))
 
     async def from_pane() -> None:
-        async with contextlib.aclosing(browser_pane_input.pane_messages(pane)) as messages:
+        async with contextlib.aclosing(browser_pane_input.pane_messages(pane, stats)) as messages:
             async for data in messages:
                 kind = data.get("type")
+                await browser_pane.before_person_input(thread_id, kind, data, connection_token)  # Before a submit lands.
                 if kind == "navigate":
                     _request_navigate(thread_id, connection_token, data, report)
                 elif kind == "appearance":
+                    touch_fields.appearance(data)
+                    stats.appearance(browser_pane.PaneAppearance.parse(data))
                     _request_match(thread_id, connection_token, data, report)
                 elif kind == "input_mouse":
+                    touch_fields.pointer_event(data.get("eventType"))
                     # CDP serializes pointer and key delivery on the page target, so typing cannot
                     # overtake the click that focuses its field.
+                    started = time.perf_counter()
                     await browser_pane.mouse_event(thread_id, data, connection_token)
+                    stats.input_handled(data, time.perf_counter() - started)
                     browser_control.person_input(thread_id)
                     if data.get("eventType") == "mousePressed":
                         report({"type": "pane_error", "source": "clipboard", "error": None})
                 elif kind == "input_keyboard":
+                    started = time.perf_counter()
                     await browser_pane.key_event(thread_id, data, connection_token)
+                    stats.input_handled(data, time.perf_counter() - started)
                     browser_control.person_input(thread_id)
                     if data.get("eventType") in {"keyDown", "rawKeyDown"}:
                         report({"type": "pane_error", "source": "clipboard", "error": None})
+                elif kind == "pane_stats":
+                    stats.client_report(data)
                 elif kind in {"clipboard_selection", "clipboard_paste", "clipboard_undo"}:
                     await browser_clipboard.handle(thread_id, connection_token, data, report)
 
     tasks: set[asyncio.Task] = set()
     try:
+        browser_pane_stats.start(stats)
         # Shared panes have no control-holder state.
         tasks = {
-            asyncio.create_task(_follow_page(thread_id, connection_token, frames, report)),
+            asyncio.create_task(_follow_page(thread_id, connection_token, frames, report, touch_fields)),
+            asyncio.create_task(touch_fields.run()),
             asyncio.create_task(from_pane()),
             asyncio.create_task(frames.send(pane.send_text)),
             asyncio.create_task(browser_pane_input.close_on_overflow(pane, overflow)),
@@ -244,6 +265,7 @@ async def _relay(pane: WebSocket, thread_id: str, user_id: str) -> None:
         for task in done:
             task.result()
     finally:
+        browser_pane_stats.stop(stats)
         for task in tasks:
             if not task.done():
                 task.cancel()

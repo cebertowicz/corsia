@@ -266,6 +266,27 @@ async def test_completion_gate_blocks_until_released():
 
 
 @pytest.mark.asyncio
+async def test_content_gate_holds_the_reply_half_written():
+    from e2e_mock import (
+        _next_reply,
+        _release_mock_gate,
+        _reset_mock_state,
+        _streaming_iter,
+    )
+
+    _reset_mock_state([{"role": "assistant", "content": "gone", "content_gate": "mid"}])
+    stream = _streaming_iter(_next_reply())
+
+    assert (await anext(stream)).choices[0].delta.content == "go"
+    second_half = asyncio.create_task(anext(stream))
+    await asyncio.sleep(0)
+    assert not second_half.done()
+
+    assert _release_mock_gate("mid")
+    assert (await second_half).choices[0].delta.content == "ne"
+
+
+@pytest.mark.asyncio
 async def test_response_gate_holds_the_stream_until_released():
     """The call is counted (the write was sent) but no stream opens, so the
     caller cannot reach response-started acceptance before the release."""
@@ -291,6 +312,31 @@ def test_reset_removes_completion_gates():
 
     _reset_mock_state()
     assert not _release_mock_gate("old-gate")
+
+
+@pytest.mark.asyncio
+async def test_delivery_delay_slows_the_start_after_admission_until_reset(monkeypatch):
+    import e2e_mock
+    import infra.thread_execution as thread_execution
+
+    calls = []
+
+    async def prepared(batch, **kwargs):
+        calls.append(batch)
+        return "prepared"
+
+    monkeypatch.setattr(thread_execution, "_prepare_batch", prepared)
+    monkeypatch.setattr(e2e_mock, "_prepare_batch_original", None)
+    monkeypatch.setattr(e2e_mock, "_delivery_delay", 0.0)
+
+    e2e_mock._set_delivery_delay(0.3)
+    pending = asyncio.ensure_future(thread_execution._prepare_batch("batch"))
+    await asyncio.sleep(0.05)
+    assert calls == [] and not pending.done()
+    assert await pending == "prepared" and calls == ["batch"]
+
+    e2e_mock._reset_mock_state()
+    assert await asyncio.wait_for(thread_execution._prepare_batch("again"), 0.1) == "prepared"
 
 
 @pytest.mark.asyncio
@@ -356,3 +402,48 @@ async def test_inject_message_binds_a_fixture_assistant_row_to_no_turn(
         "SELECT metadata FROM messages WHERE id=?", (result["message_id"],)
     ).fetchone()
     assert json.loads(row["metadata"]) == {"turn_unbound_reason": "legacy_import"}
+
+
+@pytest.mark.asyncio
+async def test_fail_queued_input_ends_an_unclaimed_input_as_production_does(deleg_db, monkeypatch):
+    from fastapi import HTTPException
+
+    from e2e_mock import fail_queued_input
+    from infra import auth
+    import infra.failed_wake_surface as failed_wake_surface
+    import infra.send_broadcast as send_broadcast
+
+    broadcast: list[tuple[str, tuple[str, ...]]] = []
+    driven: list[tuple[str, ...]] = []
+
+    async def record_broadcast(thread_id, message_ids, **_kwargs):
+        broadcast.append((thread_id, tuple(message_ids)))
+
+    async def record_driven(message_ids):
+        driven.append(tuple(message_ids))
+
+    monkeypatch.setattr(auth, "authenticate", lambda _arg: {"id": "u-test"})
+    monkeypatch.setattr(send_broadcast, "broadcast_message_rows", record_broadcast)
+    monkeypatch.setattr(failed_wake_surface, "drive_failed_wake_owners", record_driven)
+    deleg_db.execute(
+        "INSERT INTO threads (id,user_id,model,title,created_at,updated_at) "
+        "VALUES ('fail-1','u-test','claude-code/opus','T','t','t')"
+    )
+    deleg_db.execute(
+        "INSERT INTO messages(id,thread_id,role,content,metadata,created_at,delivery_state) "
+        "VALUES ('queued-1','fail-1','user','','{}','t','queued')"
+    )
+    deleg_db.commit()
+    body = {"thread_id": "fail-1", "message_id": "queued-1", "error": "Not delivered in this test."}
+
+    assert await fail_queued_input("x", body) == {"ok": True, "message_ids": ["queued-1"]}
+
+    row = deleg_db.execute(
+        "SELECT delivery_state,delivery_error,write_outcome FROM messages WHERE id='queued-1'"
+    ).fetchone()
+    assert tuple(row) == ("failed", "Not delivered in this test.", "proved_no_write")
+    assert broadcast == [("fail-1", ("queued-1",))]
+    assert driven == [("queued-1",)]
+    with pytest.raises(HTTPException) as refused:
+        await fail_queued_input("x", body)
+    assert refused.value.status_code == 409

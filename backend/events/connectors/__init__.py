@@ -12,7 +12,7 @@ Adding a new integration = register a new manifest here. No release.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -45,6 +45,8 @@ class EventTypeDecl:
     # The name the platform's own router gives this event (a webhook's internal
     # event), when one routes it; agent-written rules on that path read this type.
     routed_event: str | None = None
+    # "none": rule 0 adds no owner target; only the declaring rule set's rules deliver it.
+    default_delivery: str = "owner"
 
 
 @dataclass(frozen=True)
@@ -93,19 +95,33 @@ class ConnectorManifest:
     resolve_relationships: Callable[[str, dict, dict], tuple[dict, ...]] = (
         lambda event_type, facts, raw: ()
     )
-    # The fact naming the repository an event comes from, the repositories a
-    # project tracks, and its inverse, the projects tracking one repository
-    # (``None`` when they can't be read). Declared together: a rule's test on
-    # that fact must name one the writer's project tracks, and an event routing
-    # gave no thread reaches the self-rules of the projects tracking its repository.
+    # The fact naming the repository an event comes from and the repositories a
+    # project tracks (``None`` when they can't be read). Declared together: a rule's
+    # test on that fact must name one the writer's project tracks, and a self-rule
+    # on an event routing gave no thread must name it (``rules.reaches_unrouted``).
     repository_fact: str | None = None
     project_repositories: Callable[[str], frozenset[str] | None] | None = None
-    repository_projects: Callable[[str], frozenset[str] | None] | None = None
+    # Rule scopes whose writers' rules to themselves may fire on an event routing gave no thread.
+    # None means the scopes could not be read; no resolver means such an event reaches no rule.
+    unrouted_scope: Callable[[Mapping[str, Any]], frozenset[str] | None] | None = None
     # A CORSIA-produced (platform) event's fact naming the agent that asked for it: with no
     # artifact owner, the event still reaches that agent's own rules (``events.rules``).
     requester_fact: str | None = None
+    # How a rule's eq, not_eq and in tests compare a fact, when not exactly: ``"caseless"``
+    # ignores case; ``"domain"`` ignores case and also matches subdomains on a dot boundary
+    # (``acme.com`` matches ``em.acme.com``, never ``notacme.com``). Read by ``events.rule_match``.
+    fact_comparison: Mapping[str, str] = field(default_factory=dict)
     # How the connector receives webhooks under ``/webhooks/<connector>/``; ``None`` mounts none.
     receiver: ReceiverDecl | None = None
+    # What a person reads for this source, its events and its facts where a rule is shown to them
+    # (a script approval's rule list, ``readable``). Anything without one shows its own name.
+    label: str | None = None
+    event_labels: Mapping[str, str] = field(default_factory=dict)
+    fact_labels: Mapping[str, str] = field(default_factory=dict)
+    # A true/false fact read as a phrase for each value ("it’s a draft", "it isn’t a draft").
+    fact_phrases: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+    # Resolve the source's tested values together; missing labels leave values as stored.
+    value_labels: Callable[[Mapping[str, list[Any]], Any], Mapping[str, Mapping[str, str]]] | None = None
 
     def routed_type(self, routed_event: str) -> str | None:
         """The declared type the router's ``routed_event`` is, if one declares it."""
@@ -154,6 +170,47 @@ def get_manifest(connector: str) -> ConnectorManifest:
 def registered_connectors() -> tuple[str, ...]:
     """All registered connector names."""
     return tuple(sorted(_REGISTRY))
+
+
+def readable(connector: str, event_type: str, facts: Iterable[str],
+             values: Mapping[str, Iterable[Any]] | None = None, db: Any = None) -> dict[str, Any]:
+    """A rule's source, event and tested facts as a person reads them; None or left out when undeclared.
+
+    ``values`` are the values the rule tests each fact against; those the source names in words come back
+    in ``value_labels``, keyed by the value as text.
+    """
+    return readable_many([(connector, event_type, facts, values or {})], db)[0]
+
+
+def readable_many(rules: Iterable[tuple[str, str, Iterable[str], Mapping[str, Iterable[Any]]]],
+                  db: Any = None) -> list[dict[str, Any]]:
+    """Name all rules together, calling each source's value resolver once."""
+    items = [(source, event, tuple(facts), {k: list(v) for k, v in values.items()})
+             for source, event, facts, values in rules]
+    grouped: dict[str, dict[str, list[Any]]] = {}
+    for source, _, _, values in items:
+        for fact, tested in values.items():
+            grouped.setdefault(source, {}).setdefault(fact, []).extend(tested)
+    labels = {source: manifest.value_labels(values, db)
+              for source, values in grouped.items()
+              if (manifest := _REGISTRY.get(source)) is not None and manifest.value_labels is not None}
+    result: list[dict[str, Any]] = []
+    for source, event, facts, values in items:
+        manifest = _REGISTRY.get(source)
+        if manifest is None:
+            result.append({"source_label": None, "event_label": None, "field_labels": {}, "field_phrases": {}, "value_labels": {}})
+            continue
+        named = {}
+        for fact, tested in values.items():
+            available = labels.get(source, {}).get(fact, {})
+            words = {str(value): available[str(value)] for value in tested if str(value) in available}
+            if words:
+                named[fact] = words
+        result.append({"source_label": manifest.label, "event_label": manifest.event_labels.get(event),
+                       "field_labels": {fact: manifest.fact_labels[fact] for fact in facts if fact in manifest.fact_labels},
+                       "field_phrases": {fact: list(manifest.fact_phrases[fact]) for fact in facts if fact in manifest.fact_phrases},
+                       "value_labels": named})
+    return result
 
 
 def artifact_extractor(

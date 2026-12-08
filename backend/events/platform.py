@@ -25,9 +25,9 @@ from typing import Any, Callable
 
 from loguru import logger
 
-from events import dead_letter, rules
-from events.connectors import EventTypeDecl, get_manifest
-from events.delivery import enqueue_event_wake
+from events import dead_letter, rule_zero, rules
+from events.connectors import EventTypeDecl, get_manifest, registered_connectors
+from events.delivery import enqueue_event_wake, start_idle_after_commit
 from events.disposition import delivery_disposition
 from events.envelope import EventEnvelope, normalize
 from events.resolve import Target, lifecycle, resolve_targets
@@ -141,7 +141,7 @@ def _deliver_target(
             envelope.type,
             {"event_id": event_id, "connector": envelope.connector,
              "facts": envelope.facts},
-            reason, event_id, db=db,
+            reason, event_id, db=db, code_named=envelope.connector in registered_connectors(),
         )
         return PlatformDelivery(event_id, None, DEAD_LETTERED, reason)
     if disposition == "owner_wake":
@@ -157,6 +157,7 @@ def _deliver_target(
             thread, envelope.type, _summary(envelope), wake_details,
             message_id=message_id, db=db,
         )
+        start_idle_after_commit(db, thread)
         return PlatformDelivery(event_id, thread, WOKE)
     if _digest_seen(db, thread, event_id):
         return PlatformDelivery(event_id, thread, DUPLICATE)
@@ -171,13 +172,12 @@ def _deliver_target(
     return PlatformDelivery(event_id, thread, DIGESTED)
 
 
-def rule_event(
-    envelope: EventEnvelope, watch_event: str | None = None, *, ends_artifact: bool = False,
-) -> rules.RuleEvent:
+def rule_event(envelope: EventEnvelope, watch_event: str | None = None, *, ends_artifact: bool = False) -> rules.RuleEvent:
     """The envelope as rules see it; ``watch_event`` is the name watches use for it."""
     return rules.RuleEvent(
         envelope.event_id, envelope.connector or "", envelope.type,
-        watch_event or envelope.type, envelope.facts, envelope.artifact_ref, ends_artifact,
+        watch_event or (f"{envelope.connector}.{envelope.type}" if envelope.origin in ("emitter", "agent")
+                        else envelope.type), envelope.facts, envelope.artifact_ref, ends_artifact,
         trace=tuple(envelope.provenance.get("rule_trace") or ()), requester=_requester(envelope),
         origin=envelope.origin,
     )
@@ -214,7 +214,7 @@ def _rule_target(
         routed.relationship, event_class, state, rule_wake=True))
 
 
-def _resolve_watches(db: sqlite3.Connection, event: rules.RuleEvent, thread: str) -> None:
+def resolve_watches(db: sqlite3.Connection, event: rules.RuleEvent, thread: str) -> None:
     """A watch on this event ends once a rule delivered it; Plans owns the settlement."""
     ref = event.artifact_ref
     if not ref:
@@ -236,7 +236,7 @@ def settle_rule_delivery(
     added ends that recipient's watches; routing ends them for one it rode."""
     outcome = _RULE_OUTCOMES.get(made, rules.DEAD_LETTERED)
     if not ride and outcome in (rules.WOKE, rules.DIGESTED):
-        _resolve_watches(db, plan.event, thread)
+        resolve_watches(db, plan.event, thread)
     return delivery.outcomes(thread, outcome, ride=ride)
 
 
@@ -294,7 +294,7 @@ def deliver_platform_event_sync(
     event_type: str | None = None,
     *,
     repair_owner: str | None = None,
-    target_filter: Filter | None = None,
+    target_filter: Filter | None = None, unrouted_scopes: frozenset[str] | None = frozenset(),
     db: sqlite3.Connection | None = None,
 ) -> list[PlatformDelivery]:
     """Normalize, resolve and deliver one connector event in one write transaction.
@@ -306,7 +306,7 @@ def deliver_platform_event_sync(
     deliveries, _ = deliver_envelope_sync(
         envelope, get_manifest(connector).decl(envelope.type),
         lambda conn: resolve_targets(envelope, repair_owner=repair_owner, db=conn),
-        target_filter=target_filter, db=db,
+        target_filter=target_filter, unrouted_scopes=unrouted_scopes, db=db,
     )
     return deliveries
 
@@ -315,13 +315,13 @@ def deliver_envelope_sync(
     envelope: EventEnvelope, decl: EventTypeDecl,
     resolve: Callable[[sqlite3.Connection], list[Target]], *,
     target_filter: Filter | None = None,
-    repository_projects: frozenset[str] | None = frozenset(),
+    unrouted_scopes: frozenset[str] | None = frozenset(),
     db: sqlite3.Connection | None = None,
 ) -> tuple[list[PlatformDelivery], rules.RulePlan | None]:
     """Deliver one normalized event to the targets ``resolve`` picks, then apply rules.
 
     One write transaction; the plan is returned so intake can say which rules acted.
-    ``repository_projects`` (``rule_reads.unrouted_projects``, read before the
+    ``unrouted_scopes`` (``rule_reads.unrouted_scopes``, read before the
     transaction) scope the rules when ``resolve`` routes the event to no thread;
     ``None``, that lookup failed, and no rule fires there (``rules.lookup_failed``).
     """
@@ -329,13 +329,13 @@ def deliver_envelope_sync(
         targets = resolve(conn)
         filtered = [target_filter(target, conn) if target_filter is not None else None for target in targets]
         skipped = [target.thread for target, reason in zip(targets, filtered) if reason is not None]
-        event = rule_event(envelope)
-        plan = None
-        if repository_projects is None and rules.routed(targets, skipped)[2] is None:
+        event, plan = rule_event(envelope), None
+        if unrouted_scopes is None and rules.routed(targets, skipped)[2] is None:
             rules.record(conn, event, rules.lookup_failed(conn, event))
         else:
-            event = replace(event, repository_projects=repository_projects or frozenset())
+            event = replace(event, unrouted_scopes=unrouted_scopes or frozenset())
             plan = rules.evaluate(conn, event, targets, skipped=skipped)
+            rules.record(conn, event, plan.settled if plan else ())  # rule_zero reads a script's claim
 
         def deliver(pairs: Iterable[tuple[Target, str | None]]) -> list[PlatformDelivery]:
             return [_deliver_routed(conn, envelope, target, decl, plan) if reason is None
@@ -343,11 +343,11 @@ def deliver_envelope_sync(
                     for target, reason in pairs]
 
         # The no-owner fallback waits until rules' own deliveries say whether one took the event.
-        pairs = list(zip(targets, filtered))
+        pairs = rule_zero.hold(conn, decl, event, plan, list(zip(targets, filtered)))
         fallback = [pair for pair in pairs if pair[0].no_owner]
         deliveries = deliver(pair for pair in pairs if not pair[0].no_owner)
         if plan is not None:
-            outcomes = list(plan.settled)
+            outcomes = []
             for made in deliveries:
                 if (made.thread_id is not None and made.thread_id in plan.rides
                         and made.outcome != FILTERED):

@@ -319,7 +319,7 @@ async def _lane(scope, tmp_path, path, actor, *, direct_user=False):
     async def valid(text, actor=None):
         pass
 
-    async def writer(text, prior_hash):
+    async def writer(text, prior_hash, *_operation):
         await asyncio.to_thread(write_atomic_plain, path, text, prior_hash)
 
     lane = DocumentLane(live, validate_actor=valid, write=writer, policy=policy.decide)
@@ -409,7 +409,7 @@ async def _suggestion(scope, path, author="other"):
 async def _accept(scope, comment_id, actor, *, writes):
     from doceditor.comment_actions import decide_suggestion
 
-    async def write(path, text, project_id, reason, expected_sha256, _suggestion_author):
+    async def write(path, text, project_id, reason, expected_sha256, _suggestion_author, _accepted):
         writes.append(text)
 
     user_id = scope["db"].execute("SELECT user_id FROM threads WHERE id=?", (scope["owner"],)).fetchone()[0]

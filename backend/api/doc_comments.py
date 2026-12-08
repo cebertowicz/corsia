@@ -16,17 +16,24 @@ resolve to 404 so foreign ids stay non-enumerable.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
-from api.doc_comment_delivery import deliver_person_comment_after_response
+from api.comment_post_timing import COMMENT_TIMING_HEADER, log_comment_timing
 from api.doc_comment_models import CommentCreate
 
-from doceditor import comments as store, doc_images, feedback_batches, feedback_state, image_regions
+from doceditor import (
+    comment_audience, comments as store, doc_images, feedback_batches, feedback_state,
+    image_regions, snapshot_reanchor,
+)
 from doceditor.comment_anchoring import anchored_threads
-from doceditor.comment_creation import CommentSelectionChanged, create_validated_comment
+from doceditor.comment_action_errors import CLIENT_ID_CLASH_KIND, CommentSelectionChanged
+from doceditor.comment_creation import create_validated_comment
 from doceditor.comment_create_db import CommentAccessDenied, CommentInput
+from doceditor.comment_recipients import TagValidationError, trim_mentions
 from doceditor.feedback_batch_core import PersonDocumentLane
 from infra.app_loop import AppLoopUnavailable
 from doceditor.comment_feedback_transitions import apply_user_transition
@@ -36,12 +43,12 @@ from doceditor.comment_actions import (
     decide_suggestion, reopen_fields, validate_create,
 )
 from doceditor.comment_batch_actions import accept_all_open, decide_all_from_author
-from doceditor.comments import CrossArtifactIdError
+from doceditor.comments import CommentTargetMoved, CrossArtifactIdError
 from doceditor.doc_text import read_doc_text
-from doceditor.quote_anchor import anchor_context
-from infra.auth import authenticate, may_access_artifact, require_user_header_only
+from infra.auth import authenticate, require_user_header_only
 from infra.database import get_db, write_transaction
-from api.doc_comment_decisions import comment_action_status, decision_refusal
+from api.doc_comment_access import NotCommentable, _artifact_for_read, _artifact_for_write, _assert_owns_artifact, not_commentable_response
+from api.doc_comment_decisions import comment_action_status, decision_refusal, selection_refusal
 from api.files import document_save_http_exception
 from doceditor.document_save import DocumentSave, DocumentSaveError, save_document_text
 from infra.db_async import run_in_db
@@ -50,36 +57,27 @@ from registry import models as registry_models
 router = APIRouter(prefix="/api", tags=["doc-comments"])
 
 
-def _assert_owns_artifact(artifact_id: str, user_id: str, db) -> None:
-    """Raise 404 unless ``user_id`` may access ``artifact_id``'s comments.
-
-    The single ownership gate the comment routes share: artifact →
-    ``parent_thread_id`` → ``threads.user_id``. Allowed when the caller owns
-    the owning thread or the owner is a workspace/project sentinel (shared
-    substrate). A real OTHER user's thread, or an absent artifact, is a 404 —
-    foreign ids stay non-enumerable.
-    """
-    art = registry_models.get_artifact(artifact_id, db=db)
-    if art is None or not may_access_artifact(art["parent_thread_id"], user_id, db=db):
-        raise HTTPException(404, "Artifact not found")
-
-
 @router.get("/artifacts/{artifact_id}/comments")
-async def list_comments(artifact_id: str, token: str):
+async def list_comments(
+    artifact_id: str, token: str,
+    timing: Annotated[str | None, Header(alias=COMMENT_TIMING_HEADER)] = None,
+):
     user = authenticate(token)
     if not user:
         raise HTTPException(401)
+    log_comment_timing(timing, "GET", artifact_id)
 
     def _list():
         db = get_db()
         try:
-            _assert_owns_artifact(artifact_id, user["id"], db)
-            artifact = registry_models.get_artifact(artifact_id, db=db)
+            read_id = _artifact_for_read(artifact_id, user["id"], db)
+            artifact = registry_models.get_artifact(read_id, db=db)
             path = artifact["path"] if artifact else None
-            comments, anchors_checked = anchored_threads(artifact_id, path, db)
+            comments, anchors_checked = anchored_threads(read_id, path, db)
             image_regions.annotate_stale(db, comments, path, artifact["parent_thread_id"] if artifact else None)
-            feedback_state.annotate_thread_attention(db, user["id"], artifact_id, comments)
-            feedback = feedback_batches.user_feedback_for_document(db, artifact_id)
+            feedback_state.annotate_thread_attention(db, user["id"], read_id, comments)
+            goes_to = comment_audience.annotate(db, artifact, comments)
+            feedback = {**feedback_batches.user_feedback_for_document(db, read_id), "goes_to": goes_to}
             return comments, anchors_checked, feedback
         finally:
             db.close()
@@ -90,12 +88,14 @@ async def list_comments(artifact_id: str, token: str):
 
 @router.post("/artifacts/{artifact_id}/comments")
 async def create_comment(
-    artifact_id: str, token: str, body: CommentCreate, background: BackgroundTasks,
+    artifact_id: str, token: str, body: CommentCreate,
+    timing: Annotated[str | None, Header(alias=COMMENT_TIMING_HEADER)] = None,
 ):
     """Create a comment. Idempotent on ``client_id``."""
     user = authenticate(token)
     if not user:
         raise HTTPException(401)
+    log_comment_timing(timing, "POST", artifact_id)
     if body.replacement is None:
         text = body.body.strip()
         if not text:
@@ -119,49 +119,57 @@ async def create_comment(
     def _access():
         db = get_db()
         try:
-            _assert_owns_artifact(artifact_id, user["id"], db)
-            artifact = registry_models.get_artifact(artifact_id, db=db)
-            return artifact["path"] if artifact else None
+            live_id = _artifact_for_write(artifact_id, user["id"], db)
+            artifact = registry_models.get_artifact(live_id, db=db)
+            return live_id, artifact["path"] if artifact else None
         finally:
             db.close()
 
-    path = await run_in_db(_access)
+    try:
+        artifact_id, path = await run_in_db(_access)
+    except NotCommentable:
+        return not_commentable_response()
 
     if body.anchor_text and not body.parent_id and not body.review and (body.from_off is None or body.to_off is None):
         raise HTTPException(400, "Anchored comments require selection offsets")
+    try:
+        mentions = trim_mentions(body.body, body.tagged_agent_ids, [mention.model_dump() for mention in body.tagged_agent_mentions])
+    except TagValidationError as exc:
+        return decision_refusal(exc)
     request = CommentInput(
         artifact_id=artifact_id, path=path, body=text, author=user["name"], author_kind="user", user_id=user["id"],
         parent_id=body.parent_id, review=body.review, replacement=body.replacement,
         quote=body.anchor_text, start=body.from_off, end=body.to_off, browser=True, live_capture=body.live_capture,
-        region=region,
-        delivery_policy=body.delivery_policy,
+        region=region, diagram_source=body.diagram_source, kept_prefix=body.anchor_prefix, kept_suffix=body.anchor_suffix,
+        delivery_policy=body.delivery_policy, tagged_agent_ids=body.tagged_agent_ids, viewing_thread_id=body.thread_id,
+        tagged_agent_mentions=mentions,
     )
     try:
-        row, _registered, feedback, created = await create_validated_comment(request, body.client_id)
+        row, _registered, feedback, _created = await create_validated_comment(request, body.client_id)
+    except CommentTargetMoved:
+        return not_commentable_response()
     except CommentAccessDenied as exc:
         raise HTTPException(404, str(exc)) from exc
+    except TagValidationError as exc:
+        # Its kind tells the browser which of the known causes to name.
+        return decision_refusal(exc)
     except CommentActionError as exc:
-        raise HTTPException(400, exc.message) from exc
-    except (CommentSelectionChanged, AppLoopUnavailable) as exc:
+        # Its kind rides along (as it does on a selection refusal) so the browser's timing report can name the refusal.
+        return JSONResponse({"detail": exc.message, "kind": exc.kind}, status_code=400)
+    except CommentSelectionChanged as exc:
+        return selection_refusal(exc)
+    except AppLoopUnavailable as exc:
         raise HTTPException(409, str(exc)) from exc
-    except CrossArtifactIdError as exc:
-        raise HTTPException(
-            409,
-            "client_id collides with another artifact's comment — re-mint and retry",
-        ) from exc
-    if created:
-        background.add_task(
-            deliver_person_comment_after_response,
-            feedback["batch_ids"],
-            artifact_id,
-            feedback["delivery_policy"],
-        )
+    except CrossArtifactIdError:
+        # Its kind tells a draft sent again on its own to go once more under a new id.
+        return JSONResponse({"detail": "client_id collides with another artifact's comment — re-mint and retry",
+                             "kind": CLIENT_ID_CLASH_KIND}, status_code=409)
     return {"comment": row, **feedback}
 
 
 from api.doc_feedback_routes import add_feedback_routes
 
-add_feedback_routes(router, _assert_owns_artifact)
+add_feedback_routes(router, _artifact_for_write)
 
 
 class PositionUpdates(BaseModel):
@@ -178,8 +186,8 @@ async def update_positions(artifact_id: str, token: str, body: PositionUpdates):
     def _update():
         db = get_db()
         try:
-            _assert_owns_artifact(artifact_id, user["id"], db)
-            artifact = registry_models.get_artifact(artifact_id, db=db)
+            live_id = _artifact_for_write(artifact_id, user["id"], db)
+            artifact = registry_models.get_artifact(live_id, db=db)
             from doceditor.live_tools import find_live
             if artifact and artifact.get("path") and find_live(Path(artifact["path"])) is not None:
                 raise HTTPException(409, "Live comment positions are saved by the server")
@@ -187,21 +195,21 @@ async def update_positions(artifact_id: str, token: str, body: PositionUpdates):
                 text = read_doc_text(artifact["path"] if artifact else None)
             except (OSError, ValueError):
                 text = None
-            updates = []
-            for update in body.updates:
-                prepared = dict(update)
-                comment = store.get_comment(str(update.get("id", "")), db=db)
-                if text is not None and comment and comment.get("anchor_text"):
-                    context = anchor_context(
-                        text,
-                        update.get("from_off"),
-                        update.get("to_off"),
-                        comment["anchor_text"],
-                    )
-                    if context is not None:
-                        prepared["anchor_prefix"], prepared["anchor_suffix"] = context
-                updates.append(prepared)
-            return store.update_positions(artifact_id, updates, db=db)
+            def verify_text():
+                current_artifact = registry_models.get_artifact(live_id, db=db)
+                current_path = current_artifact.get('path') if current_artifact else None
+                if current_path and find_live(Path(current_path)) is not None:
+                    raise HTTPException(409, 'Live comment positions are saved by the server')
+                try:
+                    current_text = read_doc_text(current_path)
+                except (OSError, ValueError):
+                    current_text = None
+                if current_path != (artifact.get('path') if artifact else None) or current_text != text:
+                    raise HTTPException(409, 'Document changed while saving comment positions')
+            try:
+                return snapshot_reanchor.persist_client_positions(db, live_id, text, body.updates, verify_text=verify_text)
+            except snapshot_reanchor.AnchorConflict as exc:
+                raise HTTPException(409, 'Comment changed while saving positions') from exc
         finally:
             db.close()
 
@@ -223,18 +231,41 @@ def _person_writer(user: dict, saved: dict):
     """The document writer a person's accept uses; it notes the text and revision it saved."""
     async def write(
         path: str, text: str, project_id: str | None, reason: str, expected_sha256: str | None,
-        _suggestion_author: str | None,
+        _suggestion_author: str | None, accepted: tuple[str, ...], *, suppress_feedback: bool = False,
     ) -> dict:
-        try:
-            receipt = await save_document_text(
-                DocumentSave(path=path, text=text, project_id=project_id), user["id"], reason=reason,
-                expected_sha256=expected_sha256,
-            )
-        except DocumentSaveError as exc:
-            raise document_save_http_exception(exc) from exc
+        receipt = await save_document_text(
+            DocumentSave(path=path, text=text, project_id=project_id), user["id"], reason=reason,
+            expected_sha256=expected_sha256, accepted=accepted, suppress_feedback=suppress_feedback,
+        )
         saved.update(text=text, revision=receipt["revision"])
         return receipt
     return write
+
+
+class SuggestionHistoryTransition(BaseModel):
+    event_id: str
+    ids: list[str]
+    direction: str
+    expected_sha256: str
+    text: str
+
+
+@router.post("/artifacts/{artifact_id}/suggestions/history")
+async def suggestion_history_transition(artifact_id: str, token: str, body: SuggestionHistoryTransition):
+    user = authenticate(token)
+    if not user:
+        raise HTTPException(401)
+    from doceditor.suggestion_history_actions import transition_suggestion_history
+
+    saved: dict = {}
+    try:
+        return await transition_suggestion_history(
+            artifact_id, body.event_id, body.ids, body.direction, body.expected_sha256, body.text,
+            user_id=user['id'], write=_person_writer(user, saved))
+    except CommentActionError as exc:
+        return decision_refusal(exc)
+    except DocumentSaveError as exc:
+        raise document_save_http_exception(exc) from exc
 
 
 @router.post("/artifacts/{artifact_id}/suggestions/accept-all")
@@ -243,6 +274,15 @@ async def accept_all_suggestions(artifact_id: str, token: str):
     user = authenticate(token)
     if not user:
         raise HTTPException(401)
+
+    def _live():
+        db = get_db()
+        try:
+            return _artifact_for_write(artifact_id, user["id"], db)
+        finally:
+            db.close()
+
+    artifact_id = await run_in_db(_live)
     saved: dict = {}
     try:
         result = await accept_all_open(
@@ -273,6 +313,8 @@ async def decide_comment(comment_id: str, token: str, body: CommentDecision):
     except CommentActionError as exc:
         return decision_refusal(exc)
     except DocumentSaveError as exc:
+        if exc.kind == "no_such_file":
+            return JSONResponse({"detail": exc.message, "kind": exc.kind}, status_code=404)
         raise document_save_http_exception(exc) from exc
     if body.all_from_author:
         return {**row, **saved}
@@ -293,6 +335,7 @@ class CommentPatch(BaseModel):
     delivery_policy: PersonDocumentLane | None = None
     # Moves an image comment's pin; the pin then counts as placed on the current image.
     region: dict | None = None
+    diagram_source: str | None = None
 
     @model_validator(mode="after")
     def _reopen_names_its_lane(self) -> "CommentPatch":
@@ -323,7 +366,8 @@ async def patch_comment(comment_id: str, token: str, body: CommentPatch):
                 check_user_text_edit(comment, fields)
                 artifact = registry_models.get_artifact(artifact_id, db=db) or {}
                 moved = doc_images.region_patch(
-                    db, comment, fields, doc_path=artifact.get("path"), owner_thread_id=artifact.get("parent_thread_id"))
+                    db, comment, fields, doc_path=artifact.get("path"), owner_thread_id=artifact.get("parent_thread_id"),
+                    require_diagram_source=True)
                 patch = reopen_fields(comment, moved)
             except CommentActionError as exc:
                 raise HTTPException(comment_action_status(exc), exc.message) from exc
@@ -334,7 +378,10 @@ async def patch_comment(comment_id: str, token: str, body: CommentPatch):
         finally:
             db.close()
 
-    row = await run_in_db(_patch)
+    try:
+        row = await run_in_db(_patch)
+    except CommentSelectionChanged as exc:
+        return selection_refusal(exc)
     if row is None:
         raise HTTPException(404, "Comment not found")
     return {"comment": row}

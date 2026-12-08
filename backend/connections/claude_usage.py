@@ -117,7 +117,9 @@ def usage_verdict(response: object) -> dict[str, Any]:
     }
     if not windows:
         return {"verdict": "unknown", "error": "Claude Code reported no plan usage windows"}
-    exhausted = [name for name, window in windows.items() if window["utilization"] >= 100]
+    # The vendor's own refusal spends a window whatever its percentage reads.
+    exhausted = [name for name, window in windows.items()
+                 if window["utilization"] >= 100 or window.get("status") == "rejected"]
     if not exhausted:
         return {"verdict": "allowed"}
     extra = _extra_usable(limits.get("extra_usage"))
@@ -149,6 +151,24 @@ def apply_usage_response(response: object, *, receipt: ReceiptFence | None, db=N
             "resets_at": verdict.get("resets_at"), "source": "discovery",
         }, receipt=receipt, db=db)
     return verdict
+
+
+def refuses(info: object) -> bool:
+    """Whether a ``rate_limit_event`` refuses the call: rejected, with no overage to spend."""
+    return (
+        isinstance(info, dict) and info.get("status") == "rejected"
+        and info.get("overageStatus") not in _ALLOWED
+    )
+
+
+def names_plan_window(info: object) -> bool:
+    """Whether a refusing event names a plan window, so ``apply_rate_limit_event`` records it limited."""
+    return isinstance(info, dict) and refuses(info) and window_scope(info.get("rateLimitType")) is not None
+
+
+def refused_reset_at(info: object) -> str | None:
+    """The ISO reset time a refusing event carries, if it carries one."""
+    return _iso(info.get("resetsAt")) if isinstance(info, dict) and refuses(info) else None
 
 
 def apply_rate_limit_event(info: object, *, receipt: ReceiptFence | None, db=None) -> bool:
@@ -189,6 +209,9 @@ def apply_rate_limit_event(info: object, *, receipt: ReceiptFence | None, db=Non
         verdict: dict[str, Any] | None = (
             {"state": "allowed", "source": "rate_limit_event"} if plan_meter else None
         )
+        if verdict is not None and scope is not None:
+            # A named window speaks only for itself, never for another window's refusal.
+            verdict["window"] = kind
     elif status == "rejected" and scope is not None:
         verdict = {
             "state": "limited", "reason": f"{kind}_limit",

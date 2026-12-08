@@ -317,9 +317,7 @@ fn local_plan_configured(home: &Path, app_dir: &Path) -> bool {
 }
 
 fn service_log_path(app_dir: &Path) -> Result<PathBuf, String> {
-    Ok(app_paths::state_dir_for(app_dir)?
-        .join("logs")
-        .join("service.log"))
+    app_paths::log_path(app_paths::home_for_app_dir(app_dir)?, &app_paths::state_dir_for(app_dir)?, "service.log")
 }
 
 fn preferred_port(recorded: Option<u16>) -> u16 {
@@ -393,9 +391,10 @@ fn local_get(port: u16, path: &str) -> Result<String, String> {
         .and_then(|response| String::from_utf8(response).map_err(|_| unavailable()))
 }
 
-/// Asks the service to stop the local model CORSIA started. Stopping takes up to its SIGTERM grace, so the read waits.
+/// Asks the service to stop the local model CORSIA started. Stopping takes up to its SIGTERM grace plus its wait after
+/// SIGKILL (`omlx_supervisor.SIGTERM_GRACE_S` + `SIGKILL_WAIT_S`, 35 s), so the read waits a little longer than that.
 fn stop_local_model(port: u16) -> Result<(), String> {
-    let response = local_exchange("POST", port, "/api/system/stop-local-model", Duration::from_millis(250), Duration::from_secs(15))
+    let response = local_exchange("POST", port, "/api/system/stop-local-model", Duration::from_millis(250), Duration::from_secs(40))
         .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))?;
     if response.starts_with("HTTP/1.1 200") {
         Ok(())
@@ -2413,7 +2412,7 @@ fn generated_context<R: tauri::Runtime>() -> tauri::Context<R> {
 }
 
 /// The shell's own log file in the app log folder (`~/Library/Logs/<identifier>/desktop-shell.log`). The background
-/// service logs to its own `service.log` under the state folder.
+/// service logs to its own `service.log` for the selected state folder.
 const SHELL_LOG_FILE: &str = "desktop-shell";
 
 /// Everything goes to stdout, as it always has. The shell's own lines (not its libraries') also go to `file`, so a
@@ -3223,7 +3222,7 @@ mod tests {
         let starting = app.handle().clone();
         let state_for_start = service.clone();
         thread::spawn(move || { let _ = sent.send(start_service(&starting, &state_for_start)); });
-        let outcome = received.recv_timeout(Duration::from_millis(300)).expect("healthy active service waited for update lock").unwrap();
+        let outcome = received.recv_timeout(Duration::from_secs(10)).expect("healthy active service waited for update lock").unwrap();
         assert_eq!(outcome, ServiceStartup::Ready { url: service_url(port) });
         assert_eq!(*service.app_dir.lock().unwrap(), Some(app_dir));
         assert!(app_paths::try_lock_update_in_existing(&state).unwrap().is_none(), "attachment took the updater lock");

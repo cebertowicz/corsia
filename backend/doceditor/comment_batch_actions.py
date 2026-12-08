@@ -11,25 +11,26 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
 
-from doceditor import comments as store, feedback_suggestion_decisions
+from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
 from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_actions import (
-    DECISIONS, DocumentWriter, _record_decision_row, insertion_position, splice_suggestion, suggestion_span, suggestion_edit_span,
-    validate_decision_reason,
+    DECISIONS, DocumentWriter, _record_decision_row, accept_lock, insertion_position, splice_suggestion, suggestion_span,
+    suggestion_edit_span, validate_decision_reason,
 )
 from doceditor.comment_permissions import check_decider, owner_row
-from doceditor.doc_text import read_doc_text
+from doceditor.doc_text import read_suggestion_text
 from doceditor.feedback_edit_discard import discard_new_edit_item
-from doceditor.suggestion_overlap import is_open_suggestion, suggestions_overlap
+from doceditor.suggestion_overlap import is_pending_suggestion, suggestions_overlap
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_off_db
 from registry import models as registry_models
 
 
-def _open_author_suggestions(comment_id: str, user_id: str, actor_thread_id: str | None, decision: str):
+def _open_author_suggestions(comment_id: str, user_id: str, actor_thread_id: str | None):
     """Load the authorized author's open suggestions on this document once."""
     db = get_db()
     try:
@@ -40,10 +41,8 @@ def _open_author_suggestions(comment_id: str, user_id: str, actor_thread_id: str
         owner = owner_row(db, artifact["parent_thread_id"])
         check_decider(user_id=user_id, actor_thread_id=actor_thread_id, artifact=artifact, db=db)
         rows = store.list_for_artifact(comment["artifact_id"], db=db)
-        open_rows = [row for row in rows if is_open_suggestion(row)
+        open_rows = [row for row in rows if is_pending_suggestion(row)
                      and row.get("author_thread_id") == comment.get("author_thread_id")]
-        if decision == "accept":
-            _attach_accepted_insertions(open_rows, rows)
         if not open_rows:
             raise CommentActionError(
                 "no_open_suggestions", f"No open suggestions from {comment['author']} on this document."
@@ -63,21 +62,42 @@ def _open_suggestions(artifact_id: str, user_id: str, actor_thread_id: str | Non
         owner = owner_row(db, artifact["parent_thread_id"])
         check_decider(user_id=user_id, actor_thread_id=actor_thread_id, artifact=artifact, db=db)
         all_rows = store.list_for_artifact(artifact_id, db=db)
-        rows = [row for row in all_rows if is_open_suggestion(row)]
-        _attach_accepted_insertions(rows, all_rows)
+        rows = [row for row in all_rows if is_pending_suggestion(row)]
         return artifact, owner[1] if owner else None, rows
     finally:
         db.close()
 
 
-def _attach_accepted_insertions(rows: list[dict], all_rows: list[dict]) -> None:
-    siblings: dict[tuple, list[dict]] = {}
-    for row in all_rows:
-        if store.is_accepted_insertion(row):
-            siblings.setdefault((row["artifact_id"], row["anchor_text"]), []).append(row)
-    for row in rows:
-        if row.get("insert_after"):
-            row["_accepted_insertions"] = siblings.get((row["artifact_id"], row["anchor_text"]), [])
+def _still_open_with_siblings(artifact_id: str, rows: list[dict]) -> list[dict]:
+    """Re-read the chosen rows under the accept lock: drop any decided meanwhile, attach accepted siblings."""
+    db = get_db()
+    try:
+        return _reread_open(db, artifact_id, rows)
+    finally:
+        db.close()
+
+
+def _reread_open(db, artifact_id: str, rows: list[dict]) -> list[dict]:
+    """Read only the chosen rows, then every insertion quote's accepted siblings in one query, never the whole document.
+
+    Two queries whatever the batch; each binds one parameter per id or quote, within SQLite's 32,766.
+    """
+    if not rows:
+        return []
+    ids = [row["id"] for row in rows]
+    marks = ",".join("?" * len(ids))
+    current = {
+        found["id"]: dict(found) for found in db.execute(
+            f"SELECT * FROM doc_comments WHERE artifact_id=? AND id IN ({marks})", (artifact_id, *ids),
+        ).fetchall()
+    }
+    fresh = [{**row, **current[row["id"]]} for row in rows if row["id"] in current]
+    fresh = [row for row in fresh if is_pending_suggestion(row)]
+    insertions = [row for row in fresh if row.get("insert_after")]
+    siblings = store.accepted_insertions(artifact_id, list(dict.fromkeys(row["anchor_text"] for row in insertions)), db=db)
+    for row in insertions:
+        row["_accepted_insertions"] = siblings[row["anchor_text"]]
+    return fresh
 
 
 def _batch_text(rows: list[dict[str, Any]], document_text: str) -> tuple[str, list[str], list[dict[str, str]]]:
@@ -139,7 +159,7 @@ def _accepted_user_author(rows: list[dict[str, Any]], accepted_ids: list[str]) -
 async def _accept_batch(
     artifact: dict[str, Any], project_id: str | None, rows: list[dict[str, Any]],
     actor_thread_id: str | None, *, user_id: str, write: DocumentWriter, suggestion_accept: bool = False,
-) -> tuple[str, list[str], list[dict[str, str]], dict[str, Any] | None]:
+) -> tuple[str, list[str], list[dict[str, str]], dict[str, Any] | None, tuple[str, str] | None]:
     """Apply a batch through the live lane, or write it to disk when none is open.
 
     With ``suggestion_accept`` the write is not the person's own edit, so no edit feedback of
@@ -149,26 +169,30 @@ async def _accept_batch(
     receipt = await accept_live(
         artifact, project_id, rows, actor_thread_id, user_id=user_id, suggestion_accept=suggestion_accept)
     if receipt is not None:
-        return receipt["text"], receipt["accepted"], receipt["skipped"], receipt
-    source = await run_off_db(read_doc_text, artifact["path"])
+        return receipt["text"], receipt["accepted"], receipt["skipped"], receipt, None
+    source = await run_off_db(read_suggestion_text, artifact["path"])
     text, accepted, skipped = _batch_text(rows, source)
     if accepted:
         authors = ", ".join(dict.fromkeys(row["author"] for row in rows))
         suggestion_author = _accepted_user_author(rows, accepted)
         receipt = await write(
             artifact["path"], text, project_id, f"Accepted {len(accepted)} suggestions from {authors}",
-            hashlib.sha256(source.encode()).hexdigest(), suggestion_author,
+            hashlib.sha256(source.encode()).hexdigest(), suggestion_author, tuple(accepted),
         )
         if suggestion_accept:
             await run_in_db(_drop_edit_feedback, artifact["id"], text)
-    return text, accepted, skipped, receipt
+    return text, accepted, skipped, receipt, (
+        hashlib.sha256(source.encode()).hexdigest(), hashlib.sha256(text.encode()).hexdigest()
+    ) if accepted else None
 
 
 def _record_batch(
     comment_ids: list[str], decision: str, *, decided_by: str, actor_thread_id: str | None, reason: str | None,
-) -> None:
-    """Record one decision on every id in one transaction, telling each agent author once."""
-    db = get_db()
+    hashes: tuple[str, str] | None = None, db=None,
+) -> str:
+    """Record one decision on every id in one transaction, returning its shared event id."""
+    owns_db = db is None
+    db = db or get_db()
     try:
         with write_transaction(db, scope="record_suggestion_decisions") as connection:
             decided_at = datetime.now(timezone.utc).isoformat()
@@ -181,6 +205,9 @@ def _record_batch(
                 )
                 for comment_id in comment_ids
             ]
+            if hashes is not None:
+                suggestion_history.record_history(
+                    connection, decision_event_id, decided_rows[0]["artifact_id"], decided_rows, *hashes)
             by_author: dict[str | None, list[dict[str, Any]]] = {}
             for row in decided_rows:
                 by_author.setdefault(row.get("author_thread_id"), []).append(row)
@@ -190,8 +217,10 @@ def _record_batch(
                     decided_by_thread_id=actor_thread_id, decision_event_id=decision_event_id,
                     reason=reason,
                 )
+        return decision_event_id
     finally:
-        db.close()
+        if owns_db:
+            db.close()
 
 
 async def _decide_batch(
@@ -200,21 +229,35 @@ async def _decide_batch(
     suggestion_accept: bool = False,
 ) -> dict[str, Any]:
     """Accept or reject loaded suggestions: apply the accepted ones first, then record the decisions."""
-    if decision == "reject":
-        await run_in_db(
-            _record_batch, [row["id"] for row in rows], decision,
-            decided_by=decided_by, actor_thread_id=actor_thread_id, reason=reason)
-        return {"accepted": [], "skipped": [], "text": None, "revision": None}
+    async with accept_lock(artifact["id"]):
+        current = await run_in_db(_still_open_with_siblings, artifact["id"], rows)
+        if decision == "reject":
+            if current:
+                await run_in_db(
+                    _record_batch, [row["id"] for row in current], decision,
+                    decided_by=decided_by, actor_thread_id=actor_thread_id, reason=reason)
+            return {"accepted": [], "skipped": [], "text": None, "revision": None}
+        return await _accept_and_record(
+            artifact, project_id, current, decision, user_id=user_id, decided_by=decided_by,
+            actor_thread_id=actor_thread_id, write=write, reason=reason, suggestion_accept=suggestion_accept)
+
+
+async def _accept_and_record(
+    artifact: dict[str, Any], project_id: str | None, rows: list[dict[str, Any]], decision: str, *,
+    user_id: str, decided_by: str, actor_thread_id: str | None, write: DocumentWriter, reason: str | None,
+    suggestion_accept: bool,
+) -> dict[str, Any]:
     if not rows:
         return {"accepted": [], "skipped": [], "text": None, "revision": None}
-    text, accepted, skipped, receipt = await _accept_batch(
+    text, accepted, skipped, receipt, hashes = await _accept_batch(
         artifact, project_id, rows, actor_thread_id, user_id=user_id, write=write,
         suggestion_accept=suggestion_accept)
+    event_id = None
     if accepted:
         try:
-            await run_in_db(
+            event_id = await run_in_db(
                 _record_batch, accepted, decision,
-                decided_by=decided_by, actor_thread_id=actor_thread_id, reason=reason)
+                decided_by=decided_by, actor_thread_id=actor_thread_id, reason=reason, hashes=hashes)
         except sqlite3.Error as exc:
             raise CommentActionError(
                 "unrecorded", f"The edit was applied to the document, but the decision could not be recorded ({exc}). "
@@ -225,18 +268,25 @@ async def _decide_batch(
         "skipped": skipped,
         "text": text,
         "revision": receipt.get("revision") if receipt else None,
+        **({"decision_event_id": event_id} if event_id else {}),
     }
 
 
 async def decide_all_from_author(
     comment_id: str, decision: str, *, user_id: str, decided_by: str,
     actor_thread_id: str | None, write: DocumentWriter, reason: str | None = None,
+    select: Callable[[list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]] | None = None,
 ) -> dict[str, Any]:
-    """Accept or reject every open suggestion by the selected comment's author."""
+    """Accept or reject every open suggestion by the selected comment's author.
+
+    ``select`` narrows the loaded suggestions to those this caller may decide now (an agent's writer turn).
+    """
     if decision not in DECISIONS:
         raise CommentActionError("decision", "decision must be accept or reject")
     reason = validate_decision_reason(reason)
-    artifact, project_id, rows = await run_in_db(_open_author_suggestions, comment_id, user_id, actor_thread_id, decision)
+    artifact, project_id, rows = await run_in_db(_open_author_suggestions, comment_id, user_id, actor_thread_id)
+    if select is not None:
+        rows = await select(rows)
     return await _decide_batch(
         artifact, project_id, rows, decision, user_id=user_id, decided_by=decided_by,
         actor_thread_id=actor_thread_id, write=write, reason=reason)

@@ -16,7 +16,8 @@ from __future__ import annotations
 from functools import partial
 
 from plans import (
-    boundary_dispatch, delegate_attach, holds, intent_words, service, status_cursor, system_user_steps,
+    boundary_dispatch, delegate_attach, dependencies, holds, intent_creation, review_settle_script, service,
+    status_cursor, system_user_steps,
 )
 from plans.boundary import PlanActor, mutate
 from plans.current import read_current_plan, read_current_status
@@ -40,13 +41,62 @@ from tests.plan_scene import (  # noqa: F401 - shared plan fixtures
 from tests.plan_writer_authorizer import raw_plan_seed
 
 
+def _later_with_live_helper(db, scene):
+    """Attach a child with open work through the real delegation producer."""
+    from plans import mutations
+
+    child_plan = service.ensure_plan("thread", "child", db=db)
+    mutations.attach_spawned_thread(scene.pending, "child", actor_id="root", db=db)
+    service.add_node(child_plan.id, kind="task", title="Child work", acceptance_criteria="Done", db=db)
+    db.commit()
+    return _operation("edit", {"node_id": NODE, "expected_revision": REV, "later": True})(db, scene)
+
+
 def _workflow_fields_before_migration(db, scene):
     """A mid-ladder database cannot persist the v51 workflow columns yet."""
+    db.execute("DROP INDEX idx_plan_nodes_workflow_ref")
     db.execute("ALTER TABLE plan_nodes DROP COLUMN workflow_ref")
     db.commit()
     return partial(
         service.add_node, scene.plan_id, kind="task", title="T",
         acceptance_criteria="DOD", workflow_ref="sample", db=db,
+    )
+
+
+def _child_of_non_agent_step(db, scene, *, by):
+    step = service._create_node(
+        db, scene.plan_id, kind="task", title="Other step", acceptance_criteria="Answered",
+        parent_id=None, order_key=None, description=None, workflow_ref=None,
+        workflow_version=None, workflow_step=by, difficulty="routine", size="S",
+        checkpoint_exception=False, assignee="user" if by == "person" else None, spawn_kind=None,
+        watchdog_budget_seconds=None, follow_up_of=None, actor_id=None, provenance="test",
+        node_id=service._id(), workflow_by=by,
+    )
+    db.commit()
+    return partial(
+        _mutate, db, scene.plan_id, "add", {
+            "kind": "task", "title": "Child", "acceptance_criteria": "Done",
+            "size": "S", "intent": "Do the work", "parent_id": step.id,
+        }, _mid(),
+    )
+
+
+def _phase_under_agent_step(db, scene):
+    """An agent step holds tasks only: a phase under it is refused."""
+    step = service._create_node(
+        db, scene.plan_id, kind="task", title="Build step", acceptance_criteria="Built",
+        parent_id=None, order_key=None, description=None, workflow_ref=None,
+        workflow_version=None, workflow_step="build", difficulty="routine", size="S",
+        checkpoint_exception=False, assignee=None, spawn_kind=None,
+        watchdog_budget_seconds=None, follow_up_of=None, actor_id=None, provenance="test",
+        node_id=service._id(), workflow_by="agent",
+    )
+    db.commit()
+    return partial(
+        _mutate, db, scene.plan_id, "add", {
+            "kind": "phase", "title": "Inner", "acceptance_criteria": "Done",
+            "size": "S", "intent": "Do the work", "parent_id": step.id,
+        }, _mid(),
     )
 
 
@@ -59,8 +109,94 @@ def _negative_order_key(db, scene):
     )
 
 
+def _regroup_into_own_branch(depth: int):
+    """Move a branch inside itself, `depth` levels down from it.
+
+    Depth one is the direct child; depth two proves the walk up the tree, not one
+    comparison against the node's own id.
+    """
+
+    def build(db, scene):
+        outer = service.add_node(
+            scene.plan_id, kind="phase", title="Outer", acceptance_criteria="O",
+            intent="Hold the branch.", db=db,
+        )
+        parent = outer
+        for index in range(depth):
+            parent = service.add_node(
+                scene.plan_id, kind="phase", title=f"Level {index}",
+                acceptance_criteria="L", intent="Hold the branch.",
+                parent_id=parent.id, db=db,
+            )
+        db.commit()
+        return partial(
+            _mutate, db, scene.plan_id, "edit", {
+                "node_id": outer.id, "expected_revision": _revision(db, outer.id),
+                "parent_id": parent.id,
+            }, _mid(),
+        )
+
+    return build
+
+
+def _regroup_a_run_step(db, scene):
+    """Move a workflow step to another branch: a run's step stays in its run."""
+    branch = service.add_node(
+        scene.plan_id, kind="phase", title="Elsewhere", acceptance_criteria="E",
+        intent="Hold the branch.", db=db,
+    )
+    step = service.add_node(
+        scene.plan_id, kind="task", title="Build", acceptance_criteria="B",
+        intent="Build it.", size="S", workflow_step="build", difficulty="routine", db=db,
+    )
+    db.commit()
+    return partial(
+        _mutate, db, scene.plan_id, "edit", {
+            "node_id": step.id, "expected_revision": _revision(db, step.id),
+            "parent_id": branch.id,
+        }, _mid(),
+    )
+
+
+def _regroup_under_its_prerequisite(db, scene):
+    """Move a task under the branch it waits on: the branch would then wait on it."""
+    branch = service.add_node(
+        scene.plan_id, kind="phase", title="Release", acceptance_criteria="R",
+        intent="Hold the branch.", db=db,
+    )
+    task = service.add_node(
+        scene.plan_id, kind="task", title="Announce", acceptance_criteria="A", db=db,
+    )
+    dependencies.add_dependency(task.id, branch.id, db=db)
+    db.commit()
+    return partial(
+        _mutate, db, scene.plan_id, "edit", {
+            "node_id": task.id, "expected_revision": _revision(db, task.id),
+            "parent_id": branch.id,
+        }, _mid(),
+    )
+
+
+def _step_off_its_items_side(db, scene):
+    """Add a step in Later under an item that is not: a step goes where its item is."""
+    branch = service.add_node(
+        scene.plan_id, kind="phase", title="Launch", acceptance_criteria="L",
+        intent="Hold the branch.", db=db,
+    )
+    service.add_node(
+        scene.plan_id, kind="task", title="Draft", acceptance_criteria="D",
+        intent="Draft it.", size="S", parent_id=branch.id, db=db,
+    )
+    db.commit()
+    return _operation("add", {
+        "kind": "task", "title": "T", "acceptance_criteria": "DOD", "size": "S",
+        "intent": "Do the work", "parent_id": branch.id, "later": True,
+    })(db, scene)
+
+
 def _size_before_migration(db, scene):
     """A pre-v51 plan-node table cannot persist a declared size yet."""
+    db.execute("DROP INDEX idx_plan_nodes_workflow_ref")
     for column in ("size", "workflow_ref", "workflow_version", "workflow_step", "difficulty"):
         db.execute(f"ALTER TABLE plan_nodes DROP COLUMN {column}")
     db.commit()
@@ -505,21 +641,12 @@ def _user_block_on_non_document(db, scene):
     return _user_block(db, scene, ask_artifact_id=ask)
 
 
-def _missing_intent_word(_db, _scene):
-    return partial(intent_words.validate_intent, "")
+def _missing_intent(_db, _scene):
+    return partial(intent_creation.validate_intent, "")
 
 
-def _too_many_intent_words(db, scene):
-    words = [{"quote": f"Word {index}", "author": "agent"} for index in range(intent_words.MAX_WORDS_PER_CALL + 1)]
-    return partial(intent_words.resolve_words, db, words, actor_id=None)
-
-
-def _person_quote_without_thread(db, _scene):
-    return partial(intent_words.resolve_words, db, [{"quote": "Build it", "role": "authority"}], actor_id=None)
-
-
-def _oversized_intent_word(_db, _scene):
-    return partial(intent_words.validate_intent, "x" * (intent_words.MAX_INTENT_BYTES + 1))
+def _oversized_intent(_db, _scene):
+    return partial(intent_creation.validate_intent, "x" * (intent_creation.MAX_INTENT_BYTES + 1))
 
 
 def _missing_task_intent(db, scene):
@@ -531,13 +658,6 @@ def _missing_task_intent(db, scene):
 def _missing_task_size_and_intent(db, scene):
     return partial(_mutate, db, scene.plan_id, "add", {
         "title": "Intent", "acceptance_criteria": "Recorded",
-    }, _mid())
-
-
-def _missing_authority_quote(db, scene):
-    return partial(_mutate, db, scene.plan_id, "add", {
-        "title": "Intent", "acceptance_criteria": "Recorded", "size": "unknown",
-        "intent": "Keep the request aligned",
     }, _mid())
 
 
@@ -602,18 +722,10 @@ _CASES = {
             "acceptance_criteria": "DOD",
         },
     ),
-    # --- plans/intent_words.py ---
-    ("intent_words.py", 'f"{field} is required"'): _missing_intent_word,
-    ("intent_words.py", 'f"{field} exceeds the {limit}-byte limit"'): _oversized_intent_word,
-    ("intent_words.py", '"intent_words must be a nonempty array"'): _missing_intent_word,
-    ("intent_words.py", 'f"intent_words takes at most {MAX_WORDS_PER_CALL} quotes per call; keep the strongest {MAX_WORDS_PER_CALL}"'): _too_many_intent_words,
-    ("intent_words.py", '"intent_words items require quote, author?, and role?"'): _missing_intent_word,
-    ("intent_words.py", '"intent word author must be person or agent"'): _missing_intent_word,
-    ("intent_words.py", '"intent word role must be origin, bears_on, or authority"'): _missing_intent_word,
-    ("intent_words.py", "QUOTE_NOT_FOUND"): _missing_intent_word,
-    ("intent_words.py", '"person quotes must be recorded from the agent\'s own thread"'): _person_quote_without_thread,
+    # --- plans/intent_creation.py ---
+    ("intent_creation.py", '"intent is required"'): _missing_intent,
+    ("intent_creation.py", 'f"intent exceeds the {MAX_INTENT_BYTES}-byte limit"'): _oversized_intent,
     # --- plans/boundary_dispatch.py ---
-    ("intent_creation.py", '"task creation needs intent_words with an exact person quote and role: authority"'): _missing_authority_quote,
     # --- plans/boundary_fields.py ---
     ("boundary_fields.py", '"task creation requires size and intent"'): _missing_task_size_and_intent,
     ("boundary_fields.py", '"task creation requires intent"'): _missing_task_intent,
@@ -643,10 +755,51 @@ _CASES = {
     ): _operation(
         "add", {"kind": "task", "title": "T", "acceptance_criteria": "DOD", "size": "large"},
     ),
+    # --- plans/later_fields.py ---
+    ("later_fields.py", 'HELPER_STILL_ON_TASK.format( thread=cause["child_thread_id"], title=node["title"], )'): _later_with_live_helper,
+    ("later_fields.py", '"later must be true or false"'): _operation(
+        "edit", {"node_id": NODE, "expected_revision": REV, "later": "yes"},
+    ),
+    ("later_fields.py", 'LATER_NOT_ITEM.format( title=root["title"], side="in Later" if value else "not in Later", )'): _step_off_its_items_side,
+    ("later_fields.py", "LATER_WITHOUT_TASKS"): _operation(
+        "add", {"kind": "phase", "title": "T", "acceptance_criteria": "DOD", "later": True},
+    ),
+    ("boundary_fields.py", "later_fields.REASON_WITHOUT_LATER"): _operation(
+        "edit", {"node_id": NODE, "expected_revision": REV, "reason": "Not this week"},
+    ),
     # --- plans/mutations.py ---
     ("mutations.py", "TASK_SIZE_REQUIRED"): _operation(
         "edit", {"node_id": NODE, "expected_revision": REV, "size": None},
     ),
+    # --- plans/regroup.py ---
+    ("regroup.py", "SELF_PARENT"): _operation(
+        "edit", {"node_id": NODE, "expected_revision": REV, "parent_id": NODE},
+    ),
+    ("regroup.py", "NOT_IN_PLAN"): _operation(
+        # The same rule for a node that was never in this plan as for one in
+        # another: a regroup cannot move a task to a branch it cannot see.
+        "edit", {"node_id": NODE, "expected_revision": REV, "parent_id": "no-such-node"},
+    ),
+    ("regroup.py", "UNDER_TASK"): _operation(
+        "edit", {"node_id": NODE, "expected_revision": REV, "parent_id": OWN},
+    ),
+    ("regroup.py", 'CYCLE.format(title=node["title"], parent=parent["title"])'):
+        _regroup_into_own_branch(2),
+    ("regroup.py", 'RUN_STEP.format(title=node["title"])'): _regroup_a_run_step,
+    ("regroup.py", 'WAIT_CYCLE.format(title=before["title"], parent=parent["title"])'):
+        _regroup_under_its_prerequisite,
+    # --- plans/bulk_fields.py ---
+    ("bulk_fields.py", "_alone(operation, extras)"): _operation(
+        "edit", {"node_ids": [OWN], "node_id": NODE, "later": True},
+    ),
+    ("bulk_fields.py", "_IDS"): _operation("edit", {"node_ids": [], "later": True}),
+    ("bulk_fields.py", "_NEEDS[operation]"): _operation(
+        # Naming ids is not a change. The bulk close's own version of this site
+        # asks for its reason; both are the one raise, reached here by `edit`.
+        "edit", {"node_ids": [OWN]},
+    ),
+    ("bulk_fields.py", '"parent_id must be a node id, or null to move to top level"'):
+        _operation("edit", {"node_id": OWN, "expected_revision": REV, "parent_id": 47}),
     # --- plans/user_ask.py ---
     ("user_ask.py", "DECISION_HOLDS"): _user_block_on_open_decision,
     (
@@ -662,12 +815,13 @@ _CASES = {
     ): partial(_user_block, owner_id="someone-else"),
     ("user_ask.py", "NO_ASK"): _user_block,
     (
-        "user_ask.py",
-        'f"ask_artifact_id {ask!r} names no registered artifact"',
+        "artifact_links.py",
+        'f"ask_artifact_id {artifact_id!r} names no registered artifact"',
     ): partial(_user_block, ask_artifact_id="missing-artifact"),
     (
-        "user_ask.py",
-        '"ask_artifact_id must name an artifact this thread owns"',
+        "artifact_links.py",
+        '"ask_artifact_id must name an artifact this thread owns, or a person-owned document this thread supervises, " '
+        '"or a project-owned document whose conductor is this thread"',
     ): _user_block_on_foreign_document,
     (
         "user_ask.py",
@@ -691,11 +845,17 @@ _CASES = {
             "watchdog_budget_seconds": 0,
         }),
     ("node_creation.py", '"order key must be non-negative"'): _negative_order_key,
-    ("node_creation.py", '"task nodes are leaves and cannot contain children"'):
+    ("node_creation.py", '"task nodes are leaves and cannot contain children unless they are workflow steps"'):
         _operation("add", {
             "kind": "task", "title": "T", "acceptance_criteria": "DOD",
             "parent_id": NODE,
         }),
+    ("node_creation.py", '"The person does that step, so the agent\'s work goes in its own step or task."'):
+        partial(_child_of_non_agent_step, by="person"),
+    ("node_creation.py", '"A reviewer does that step independently, so it cannot contain author subtasks."'):
+        partial(_child_of_non_agent_step, by="reviewer"),
+    ("node_creation.py", 'f"A workflow step holds tasks only, not a {kind}: add its smaller pieces as tasks."'):
+        _phase_under_agent_step,
     ("node_creation.py", '"workflow fields require schema version 51"'):
         _workflow_fields_before_migration,
     ("node_creation.py", '"task intent requires schema version 138"'): _intent_before_migration,
@@ -755,6 +915,14 @@ _CASES = {
         "add", {"kind": "task", "title": "Run command", "acceptance_criteria": "Done",
                 "assignee": "user"},
     ),
+    ("boundary_fields.py", 'f"{name} must be non-blank text"'): _operation(
+        "add", {"kind": "task", "title": "Write it", "acceptance_criteria": "Done",
+                "deliverable": "   "},
+    ),
+    ("boundary_fields.py", 'f"{name} exceeds the {MAX_INTENT_BYTES}-byte limit"'): _operation(
+        "add", {"kind": "task", "title": "Write it", "acceptance_criteria": "Done",
+                "no_workflow_reason": "x" * 601},
+    ),
     ("boundary_fields.py", '"edit requires at least one changed field"'):
         _operation("edit", {"node_id": NODE, "expected_revision": REV}),
     ("boundary_fields.py", '"verification_result must be \'passed\' when supplied"'):
@@ -770,13 +938,10 @@ _CASES = {
         "reorder", {"node_id": NODE, "expected_revision": REV, "order_key": "3"},
     ),
     ("boundary_fields.py", "_ARCHIVE_TARGET"): _operation("archive_node", {}),
-    ("boundary_fields.py", "_ARCHIVE_BULK_ALONE"): _operation(
+    ("bulk_fields.py", '"archive_node with node_ids takes no node_id, expected_revision or " "next_node_id: a bulk archive has no single node those describe"'): _operation(
         # The shape is refused before any id is read, so literal values do;
         # `_resolved` substitutes only top-level scalars and needs a node_id.
         "archive_node", {"node_ids": ["node-1"], "expected_revision": 1},
-    ),
-    ("boundary_fields.py", "_ARCHIVE_IDS"): _operation(
-        "archive_node", {"node_ids": []},
     ),
     # --- plans/closure.py ---
     ("closure.py", "REASON_REQUIRED"): _blank_close_reason,
@@ -788,6 +953,10 @@ _CASES = {
         ' f" to hand it to {spawned_thread_id}"',
     ): _attach_over_another_worker,
     # --- plans/boundary.py ---
+    ("boundary.py", '"user cannot bulk close nodes; close one node at a time"'): lambda db, scene: partial(
+        mutate, scene.plan_id, "close_node", {"node_ids": [scene.pending], "reason": "Skip"},
+        actor=_USER, provenance="test", mutation_id=_mid(), db=db,
+    ),
     ("boundary.py", '"mutation_id is required"'): _operation(
         "activate", {"node_id": NODE, "expected_revision": REV},
         mutation_id="   ",
@@ -984,9 +1153,20 @@ _CASES = {
     ),
     (
         "system_user_steps.py",
-        '"settle_user_step settles only a step open_user_step opened"',
+        'f"{caller} ends only a step open_user_step opened"',
     ): lambda db, scene: partial(
         system_user_steps.settle_user_step, db, scene.own,
         evidence="E", provenance="test",
+    ),
+    ("system_user_steps.py", '"close_user_step needs a reason"'): lambda db, scene: partial(
+        system_user_steps.close_user_step, db, scene.own, reason=" ", provenance="test",
+    ),
+    # --- plans/review_settle.py and review_settle_script.py (a review's verdict) ---
+    ("review_settle.py", '"verdict must be \'pass\' or \'fail\'"'): _operation(
+        "request_review", {"node_id": OWN, "expected_revision": REV, "evidence": "E", "verdict": "maybe"},
+    ),
+    ("review_settle_script.py", '"verdict must be \'pass\', \'fail\' or None"'): lambda db, scene: partial(
+        review_settle_script.settle_step_from_script, db, node_id=scene.own, attempt_id="a1",
+        run_id="r1", verdict="maybe", findings=None, version="v1",
     ),
 }

@@ -39,10 +39,10 @@ APP_SERVICE_LABEL=ai.corsia.service
 # over service.json, as it does for the launcher.
 app_mode_checkout() {
     local resolved line config_error=""
-    PYTHON="$CORSIA_DIR/python/bin/python3"
+    PYTHON="$CORSIA_DIR/python314t/bin/python3"
     ENV_FILE=""
     BOOTSTRAP_CONFIG=""
-    export PYTHONPATH="$CORSIA_DIR/python/backend-packages"
+    export PYTHONPATH="$CORSIA_DIR/python314t/backend-packages"
     export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
     if ! resolved="$("$PYTHON" -I -B -c '
 import sys
@@ -107,7 +107,10 @@ app_mode_runtime_identity() {
     CORSIA_STATE_DIR="${CORSIA_STATE_DIR:-$_corsia_app_state_root}"
     export CORSIA_WORKSPACE CORSIA_STATE_DIR
     # The launcher sends the service's output here.
-    BACKEND_LOG="${BACKEND_LOG:-$CORSIA_STATE_DIR/logs/service.log}"
+    if [ -z "${BACKEND_LOG:-}" ]; then
+        LOGS_DIR="$(corsia_logs_dir)" || return 1
+        BACKEND_LOG="$LOGS_DIR/service.log"
+    fi
 }
 
 # CFBundleShortVersionString+CFBundleVersion of the bundle at $1.
@@ -269,7 +272,7 @@ app_mode_service_restart() {
     fi
     require_owned_service_definition || return 1
     if [ "$FORCE" = "false" ] \
-        && { is_backend_running || [ -n "$(backend_pids)" ]; }; then
+        && { is_backend_running "$DRAIN_HEALTH_WINDOW_SECONDS" || [ -n "$(backend_pids)" ]; }; then
         require_loaded_service_owns_port || return 1
         drain_attempted=true
         DRAIN_FAILURE_ACTION=hold drain_and_wait "restart" "$BACKEND_PORT" \
@@ -368,7 +371,7 @@ app_mode_swap_staged_update() {
         return 1
     fi
     if [ "$FORCE" = "false" ]; then
-        if ! is_backend_running; then
+        if ! is_backend_running "$DRAIN_HEALTH_WINDOW_SECONDS"; then
             reason="Safe update refused: the current backend is not healthy, so drain ownership cannot be proven. The staged update was kept at $staged; recover the running service, or explicitly use --force if interruption is intended."
             fail "$reason"
             return 1
