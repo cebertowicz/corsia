@@ -11,8 +11,9 @@ from typing import Callable
 from loguru import logger
 
 from core.step_standards import (
-    RECEIPT_ERROR, StepStandards, _recorded, _workflow_ref, listing, may_owe, resolve_files,
+    RECEIPT_ERROR, StepStandards, _recorded, _workflow_ref, may_owe, resolve_files,
 )
+from core.step_standards_reply import listing
 
 
 def attach_listing(db: sqlite3.Connection, facts: dict, *, node_id: str) -> None:
