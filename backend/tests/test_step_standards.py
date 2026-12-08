@@ -121,8 +121,9 @@ def test_unreadable_file_is_reported_and_receipted_named(db, env):
     sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert facts["standards"]["errors"]
     assert _receipts(db) == [("named", 1)]
-    sa.deliver_alone(db, {}, thread_id="doer", node_id=node)
-    assert len(_receipts(db)) == 1
+    again: dict = {}
+    sa.deliver_alone(db, again, thread_id="doer", node_id=node)
+    assert again == {} and len(_receipts(db)) == 1   # the receipted error is not repeated on later reads
 
 
 def test_oversized_file_is_named_not_cut(db, env):
@@ -131,6 +132,14 @@ def test_oversized_file_is_named_not_cut(db, env):
     facts: dict = {}
     sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert facts["standards"]["named"] and "files" not in facts["standards"]
+    assert _receipts(db) == [("named", 0)]
+    again: dict = {}
+    sa.deliver_alone(db, again, thread_id="doer", node_id=node, only_due=True)
+    assert again == {}                               # the receipted note is not repeated on later calls
+    listed: dict = {}
+    sa.deliver_alone(db, listed, thread_id="doer", node_id=node)
+    [entry] = listed["standards"]["files"]           # a named read of the step lists the path only
+    assert entry["path"].endswith("ship.md") and "note" not in entry and "text" not in entry
     assert _receipts(db) == [("named", 0)]
 
 

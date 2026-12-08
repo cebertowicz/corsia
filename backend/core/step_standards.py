@@ -250,8 +250,11 @@ def _plan(files: list[StandardsFile], keys: set[_Key], delivered: dict[str, str]
         standards: dict = {}
         shown = [*fresh, *sent]
         if shown:
-            standards["notice"] = NOTICE_FIRST if fresh else NOTICE_LATER
             standards["files"] = shown
+            if fresh:
+                standards["notice"] = NOTICE_FIRST
+            elif any("revision_sent" in entry for entry in sent):
+                standards["notice"] = NOTICE_LATER
         for key, value in (("named", named), ("errors", errors), ("not_attached", not_attached)):
             if value:
                 standards[key] = value
@@ -261,11 +264,14 @@ def _plan(files: list[StandardsFile], keys: set[_Key], delivered: dict[str, str]
         if not file.attached:
             not_attached.append(_entry(file, reason=NOT_ATTACHED))
         elif file.error is not None:
+            if (file.path, None, "named") in keys:
+                continue  # the error was reported and receipted: later reads list nothing, as the listing never listed it
             errors.append(_entry(file, error=file.error))
-            if (file.path, None, "named") not in keys:
-                rows.append((file, "named", file.error))
+            rows.append((file, "named", file.error))
         elif file.path in delivered:
             sent.append(_sent_entry(file, delivered[file.path]))
+        elif (file.path, file.sha256, "named") in keys:
+            sent.append(_entry(file))  # the named note was sent and receipted at this revision: the path only now
         else:
             whole = _entry(file, revision=str(file.revision), text=str(file.text))
             fresh.append(whole)
@@ -309,7 +315,11 @@ def _turn_id() -> str | None:
 
 
 def _due(plan: _Plan) -> bool:
-    """Whether a delivery still owes the doer text or news: whole text now, a named file or a read error."""
+    """Whether a delivery still owes the doer text or news: whole text now, or news whose receipt is unwritten.
+
+    ``_plan`` only puts a file into ``named``/``errors`` while its news is still owed, so counting those
+    entries is enough: once the receipt is written the news counts as delivered at that revision.
+    """
     standards = plan.standards or {}
     return bool(standards.get("named") or standards.get("errors")
                 or any("text" in entry for entry in standards.get("files", ())))
