@@ -13,6 +13,7 @@ from infra.queries import get_thread_for_user
 from registry import models, service
 from registry.ownership_authority import AUTHORITY_PARAMETER
 from registry.removal_events import broadcast_artifact_removal_event
+from tools.artifact_person_handover import handover_to_person
 from tools.artifact_tool_helpers import causal_turn_id, to_json
 from tools.base import Tool
 from tools.delegation import _require_context, _tool_schema
@@ -34,16 +35,23 @@ def _rehome_to_thread(db, integration, type_, external_id, new_owner_thread_id, 
 
 
 def _owner_check(integration: str, type_: str, external_id: str, new_owner: str):
-    """Whether ``new_owner`` may own this instruction or standards file, judged before the write transaction."""
+    """Whether ``new_owner`` may own this instruction or standards file, judged before the write transaction.
+
+    Also returns, for a hand-over to the person, the refusal that applies when the file's holder is not
+    one of its allowed agents; who holds it is read inside the transaction.
+    """
     from infra import config
     from infra.database import get_db
-    from registry.instruction_owners import check_owner_change
+    from registry.instruction_owners import check_owner_change, unchosen_owner_refusal
 
     db = get_db()
-    identity = models.routing_registrations(integration, type_, external_id, db=db).get("identity") or {}
-    # The person may own any document, so a handover to them is not judged.
-    return check_owner_change(
-        identity.get("path"), None if new_owner == "user" else new_owner, workspace=config.WORKSPACE, db=db)
+    path = (models.routing_registrations(integration, type_, external_id, db=db).get("identity") or {}).get("path")
+    if new_owner != "user":
+        return check_owner_change(path, new_owner, workspace=config.WORKSPACE, db=db), None
+    # The person may own any document; only an agent that may not own the file may not give it to them.
+    unchosen = unchosen_owner_refusal(
+        path, "Handing it to the person from an agent that may not own it", workspace=config.WORKSPACE, db=db)
+    return check_owner_change(path, None, workspace=config.WORKSPACE, db=db), unchosen
 
 
 class ArtifactRehomeTool(Tool):
@@ -90,7 +98,7 @@ class ArtifactRehomeTool(Tool):
 
         def _rehome():
             try:
-                check = _owner_check(integration, type_, external_id, new_owner_thread_id)
+                check, unchosen = _owner_check(integration, type_, external_id, new_owner_thread_id)
                 with write_transaction(None, scope="tool_rehome_artifact") as db:
                     routing = models.routing_registrations(integration, type_, external_id, db=db)
                     owner = routing.get("owner")
@@ -98,9 +106,9 @@ class ArtifactRehomeTool(Tool):
                         return "not_found", None
                     current_owner = owner["parent_thread_id"] if owner else None
                     if new_owner_thread_id == "user":
-                        from tools.artifact_person_handover import handover_to_person
-
-                        return handover_to_person(db, routing, actor_thread_id, reason=reason, causal_event_id=causal_event_id, metadata=kwargs.get("metadata"))
+                        return handover_to_person(
+                            db, routing, actor_thread_id, reason=reason, causal_event_id=causal_event_id,
+                            metadata=kwargs.get("metadata"), owners=check.owners, unchosen=unchosen)
                     source_thread_id = rehome_source_thread_id(routing, db)
                     source_thread_row = (
                         get_thread_for_user(source_thread_id, actor["user_id"], db=db)

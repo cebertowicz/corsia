@@ -360,15 +360,11 @@ def check_owner_change(
     return OwnerChangeCheck(judged, refusal, owners)
 
 
-def unchosen_owner_refusal(
-    path: str | Path | None, what: str, *, workspace: str | Path, db,
-    owner: str | None = None, holder: str | None = None,
-) -> str | None:
-    """The sentence that refuses a route which would own an instruction file with nobody having chosen it, or None.
+def unchosen_owner_refusal(path: str | Path | None, what: str, *, workspace: str | Path, db) -> str | None:
+    """The sentence refusing ``what`` for a shared `context/` or `shared/standards/` file, or None for any other file.
 
-    ``what`` names the refused act. With ``owner``, only an owner the file may have is refused (an
-    owner it may not have is refused by :func:`check_owner_change`). With ``holder``, only a file whose
-    current owner may not own it is refused: an allowed holder acting is a choice. An agent's own files are never refused.
+    The caller decides when the act lacks the owner's choice. An agent's own files are never refused.
+    Reads a standards file's workflow from disk, so no caller asks inside a write transaction.
     """
     from registry.document_supervisor import UNCHOSEN_OWNER_REFUSAL
 
@@ -376,10 +372,6 @@ def unchosen_owner_refusal(
     if file is None or file.scope == "agent":
         return None
     owners = _agent_owners(file, workflow_owner(file, db=db), db=db)
-    if owner is not None and owner != UI_PRINCIPAL and owner not in owners:
-        return None
-    if holder is not None and (holder == UI_PRINCIPAL or holder in owners):
-        return None
     return UNCHOSEN_OWNER_REFUSAL.format(
         path=display_path(file, workspace=workspace, db=db), what=what,
         who=principal_label(owners[0] if owners else None, db=db))

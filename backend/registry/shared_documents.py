@@ -101,35 +101,41 @@ def _creation_owner(
     persistent = acting_owner(thread_id, False, db=db)
     if direct_user:
         return persistent or UI_PRINCIPAL
-    if persistent:
-        return persistent
-    if not requested_owner or not requested_owner.strip():
-        raise DurableWritePolicyError(
-            "Creating a shared file without a persistent caller requires `owner`: "
-            "an agent name or ID, `conductor`, or `user`."
-        )
-    caller = db.execute(
-        "SELECT user_id FROM threads WHERE id=?",
-        (thread_id,),
-    ).fetchone()
-    if caller is None:
-        raise ThreadUnavailableError("The current CORSIA thread is unavailable.")
-    try:
-        owner = resolve_explicit_owner(
-            requested_owner,
-            project_id=project_id,
-            user_id=str(caller["user_id"]),
-            db=db,
-        )
-    except ValueError as exc:
-        raise DurableWritePolicyError(str(exc)) from exc
     from infra import config
-    from registry.instruction_owners import unchosen_owner_refusal
+    from registry.instruction_owners import check_owner_change, unchosen_owner_refusal
 
-    refusal = unchosen_owner_refusal(
-        path, "Creating it with an owner you named", workspace=config.WORKSPACE, db=db, owner=owner)
+    if persistent:
+        owner = persistent
+    else:
+        if not requested_owner or not requested_owner.strip():
+            raise DurableWritePolicyError(
+                "Creating a shared file without a persistent caller requires `owner`: "
+                "an agent name or ID, `conductor`, or `user`."
+            )
+        caller = db.execute(
+            "SELECT user_id FROM threads WHERE id=?",
+            (thread_id,),
+        ).fetchone()
+        if caller is None:
+            raise ThreadUnavailableError("The current CORSIA thread is unavailable.")
+        try:
+            owner = resolve_explicit_owner(
+                requested_owner,
+                project_id=project_id,
+                user_id=str(caller["user_id"]),
+                db=db,
+            )
+        except ValueError as exc:
+            raise DurableWritePolicyError(str(exc)) from exc
+        # Nobody who may own a shared instruction file chose this owner.
+        refusal = unchosen_owner_refusal(
+            path, "Creating it with an owner you named", workspace=config.WORKSPACE, db=db)
+        if refusal:
+            raise DurableWritePolicyError(refusal)
+    refusal = check_owner_change(path, owner, workspace=config.WORKSPACE, db=db).refusal
     if refusal:
-        raise DurableWritePolicyError(refusal)
+        raise DurableWritePolicyError(unchosen_owner_refusal(
+            path, "Creating it with an owner it may not have", workspace=config.WORKSPACE, db=db) or refusal)
     return owner
 
 

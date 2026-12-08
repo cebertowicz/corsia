@@ -1,8 +1,10 @@
-"""Three routes may not own an instruction or standards file that nobody chose an owner for.
+"""Three routes may not give an instruction or standards file an owner nobody who may own it chose.
 
 A file in a scope's `context/` or `shared/standards/` is an instruction file agents load, so it needs
-an owner the person or the scope's lead chose. Hand-over to the person, creation naming an owner, and the
-conductor adopting an unowned file are each refused there, and unchanged for every other file.
+an owner the person or the scope's lead (for a standards file, its workflow's owner) chose. An agent that
+may not own the file cannot hand it to the person; a caller with no persistent agent cannot name its owner,
+and a persistent agent that may not own it cannot create it; writing to an unowned one gives it the owner
+the start pass would, whoever writes. Every other file is unchanged.
 Real registry and ownership code on a fresh workspace; expected texts are written out in full.
 """
 from __future__ import annotations
@@ -24,7 +26,7 @@ from tests.project_ref_helpers import project_ref, select_workspace, write_proje
 
 HAND = "Handing it to the person from an agent that may not own it"
 CREATE = "Creating it with an owner you named"
-ADOPT = "Taking over an unowned file by writing to it"
+CREATE_OWN = "Creating it with an owner it may not have"
 
 
 def _text(path: str, who: str, what: str) -> str:
@@ -94,12 +96,19 @@ REFUSED = [
     ("shared/standards/ship.md", "shared/standards/ship.md", "Lead agent", None, "lead"),
     ("projects/alpha/shared/standards/ship.md", "shared/standards/ship.md", "Alpha conductor", "alpha", "cond"),
 ]
-ALLOWED = [
+DOCS = [
     ("shared/docs/note.md", None, "lead"),
     ("projects/alpha/shared/docs/note.md", "alpha", "cond"),
+]
+OWN = [
     (".threads/agent-a/context/RESPONSIBILITY.md", None, "agent-a"),
     ("projects/alpha/.threads/agent-a/context/RESPONSIBILITY.md", "alpha", "agent-a"),
 ]
+ALLOWED = DOCS + OWN
+OWN_TEXT = (
+    "`.threads/agent-a/context/RESPONSIBILITY.md` is Agent A's own instructions, so only Agent A or the person "
+    "may own it. Ownership was not changed."
+)
 
 
 # --- route 1: hand-over to the person ---------------------------------------------------------
@@ -164,6 +173,24 @@ async def test_another_agent_holding_a_standards_file_is_refused_naming_the_work
 
 
 @pytest.mark.asyncio
+async def test_the_hand_over_reads_no_workflow_inside_its_write_transaction(world, monkeypatch):
+    from registry import instruction_owners
+
+    seen = []
+    real = instruction_owners.workflow_owner
+
+    def recording(file, db):
+        seen.append(db.in_transaction)
+        return real(file, db=db)
+
+    monkeypatch.setattr("registry.instruction_owners.workflow_owner", recording)
+    for holder in ("agent-a", "lead"):
+        _, artifact = _make(world, f"shared/standards/{holder}.md", holder)
+        await _hand_over(artifact, holder)
+    assert seen and not any(seen)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("relative", "_project", "owner"), ALLOWED)
 async def test_handing_any_other_file_to_the_person_still_works(world, relative, _project, owner):
     path, artifact = _make(world, relative, owner)
@@ -200,7 +227,30 @@ def test_a_persistent_agent_or_the_person_creating_a_loading_file_is_unchanged(w
     assert _create(world / relative, thread=plain, project=project, direct_user=True) == "ui"
 
 
-@pytest.mark.parametrize(("relative", "project", "_owner_thread"), ALLOWED)
+@pytest.mark.parametrize("named", ["agent-a", "ship-owner"])
+def test_naming_any_agent_for_a_standards_file_is_refused(world, monkeypatch, named):
+    _ship_owned_by(monkeypatch, "ship-owner")
+    with pytest.raises(DurableWritePolicyError) as refused:
+        _create(world / "shared/standards/ship.md", thread="plain", project=None, owner=named)
+    assert str(refused.value) == _text("shared/standards/ship.md", "Ship owner", CREATE)
+
+
+@pytest.mark.parametrize(("relative", "shown", "who", "project", "_lead"), REFUSED)
+def test_a_persistent_agent_that_may_not_own_a_loading_file_cannot_create_it(world, relative, shown, who, project, _lead):
+    with pytest.raises(DurableWritePolicyError) as refused:
+        _create(world / relative, thread="agent-a", project=project)
+    assert str(refused.value) == _text(shown, who, CREATE_OWN)
+
+
+def test_a_workflow_owner_creates_its_standards_file_and_a_lead_may_not(world, monkeypatch):
+    _ship_owned_by(monkeypatch, "ship-owner")
+    assert _create(world / "shared/standards/ship.md", thread="ship-owner", project=None) == "ship-owner"
+    with pytest.raises(DurableWritePolicyError) as refused:
+        _create(world / "shared/standards/ship.md", thread="lead", project=None)
+    assert str(refused.value) == _text("shared/standards/ship.md", "Ship owner", CREATE_OWN)
+
+
+@pytest.mark.parametrize(("relative", "project", "_owner_thread"), DOCS)
 @pytest.mark.parametrize("named", ["user", "conductor"])
 def test_naming_an_owner_for_any_other_file_still_works(world, relative, project, _owner_thread, named):
     plain = "plain-p" if project else "plain"
@@ -208,7 +258,17 @@ def test_naming_an_owner_for_any_other_file_still_works(world, relative, project
     assert _create(world / relative, thread=plain, project=project, owner=named) == expected
 
 
-# --- route 3: the conductor adopting an unowned file ------------------------------------------
+@pytest.mark.parametrize(("relative", "project", "_owner_thread"), OWN)
+def test_an_agents_own_file_may_be_created_for_the_person_but_not_for_the_conductor(
+        world, relative, project, _owner_thread):
+    plain = "plain-p" if project else "plain"
+    assert _create(world / relative, thread=plain, project=project, owner="user") == "ui"
+    with pytest.raises(DurableWritePolicyError) as refused:
+        _create(world / relative, thread=plain, project=project, owner="conductor")
+    assert str(refused.value) == OWN_TEXT
+
+
+# --- route 3: writing to an unowned file ------------------------------------------------------
 
 def _gate(path: Path, *, thread: str, scope_root: Path, project: str | None, direct_user: bool = False):
     db = get_db()
@@ -230,13 +290,22 @@ def _root(world: Path, project: str | None) -> Path:
     return world / "projects" / "alpha" if project else world
 
 
-@pytest.mark.parametrize(("relative", "shown", "who", "project", "lead"), REFUSED)
-def test_an_other_writer_does_not_adopt_an_unowned_loading_file(world, relative, shown, who, project, lead):
+@pytest.mark.parametrize(("relative", "_shown", "_who", "project", "lead"), REFUSED)
+def test_an_other_writer_gives_an_unowned_loading_file_its_default_owner_and_is_refused(
+        world, relative, _shown, _who, project, lead):
     path, _ = _make(world, relative)
-    with pytest.raises(DurableWritePolicyError) as refused:
+    with pytest.raises(DocumentOwnershipRefused):
         _gate(path, thread="agent-a", scope_root=_root(world, project), project=project)
-    assert str(refused.value) == _text(shown, who, ADOPT)
-    assert _owner(path) is None
+    assert _owner(path) == lead
+
+
+@pytest.mark.parametrize("writer", ["ship-owner", "lead"])
+def test_an_unowned_standards_file_goes_to_its_workflow_owner_whoever_writes(world, monkeypatch, writer):
+    _ship_owned_by(monkeypatch, "ship-owner")
+    path, _ = _make(world, "shared/standards/ship.md")
+    _actor, owner, *_ = _gate(path, thread=writer, scope_root=world, project=None)
+    assert owner == "ship-owner"
+    assert _owner(path) == "ship-owner"
 
 
 @pytest.mark.parametrize(("relative", "_shown", "_who", "project", "lead"), REFUSED)
@@ -250,10 +319,18 @@ def test_the_lead_or_the_person_writing_adopts_it(world, relative, _shown, _who,
     assert _owner(other) == lead
 
 
-@pytest.mark.parametrize(("relative", "project", "_owner_thread"), ALLOWED)
+@pytest.mark.parametrize(("relative", "project", "_owner_thread"), DOCS)
 def test_any_other_writer_still_adopts_any_other_unowned_file(world, relative, project, _owner_thread):
     path, _ = _make(world, relative)
     # Adopted to the conductor as before; the ordinary non-owner refusal that follows is not ours.
     with pytest.raises(DocumentOwnershipRefused):
         _gate(path, thread="agent-a", scope_root=_root(world, project), project=project)
     assert _owner(path) == ("cond" if project else "lead")
+
+
+@pytest.mark.parametrize(("relative", "project", "_owner_thread"), OWN)
+def test_an_unowned_agents_own_file_goes_to_that_agent_not_the_conductor(world, relative, project, _owner_thread):
+    path, _ = _make(world, relative)
+    _actor, owner, *_ = _gate(path, thread="agent-a", scope_root=_root(world, project), project=project)
+    assert owner == "agent-a"
+    assert _owner(path) == "agent-a"
