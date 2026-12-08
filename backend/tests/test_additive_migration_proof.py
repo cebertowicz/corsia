@@ -95,6 +95,11 @@ _PINNED_BODIES = {
         conn.execute(CREDENTIAL_REMOVALS_SQL)
         conn.execute(CREDENTIAL_THREAD_REMOVALS_SQL)
     ''',
+    217: '''
+    def step(conn):
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='doc_comments'").fetchone():
+            conn.execute(USER_COMMENTS_BY_ARTIFACT_INDEX_SQL.strip().rstrip(';'))
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
@@ -244,6 +249,11 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
     assert ' '.join(EXTERNAL_ID_INDEX_SQL.split()) == (
         'CREATE INDEX IF NOT EXISTS idx_artifact_identities_external_id '
         'ON artifact_identities(external_id);'
+    )
+    from infra.doc_comments_schema import USER_COMMENTS_BY_ARTIFACT_INDEX_SQL
+    assert ' '.join(USER_COMMENTS_BY_ARTIFACT_INDEX_SQL.split()) == (
+        'CREATE INDEX IF NOT EXISTS idx_doc_comments_user_artifact '
+        "ON doc_comments(artifact_id) WHERE author_kind='user';"
     )
     from infra.activity_draft_ack_schema import ACTIVITY_DRAFT_ACK_SCHEMA_SQL
     from infra.migration_212_to_213_saved_item_fill_audit import ITEM_COLUMN_DDL
