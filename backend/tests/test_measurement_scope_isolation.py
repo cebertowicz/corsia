@@ -22,6 +22,7 @@ SECTIONS = {
     "limits": "/api/measurement/limits?grain=weeks&timezone=UTC",
     "key_figures": "/api/measurement/key-figures?grain=weeks&timezone=UTC",
     "workflows": "/api/measurement/workflows?grain=weeks&timezone=UTC",
+    "no_task_calls": "/api/measurement/no-task-calls?timezone=UTC",
     "lessons": "/api/measurement/lessons?range=26w&preview=true",
 }
 
@@ -56,6 +57,10 @@ def _seed() -> None:
             db.execute(
                 "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,ended_at,error,boot_epoch) "
                 "VALUES (?,?,0,?,'error',?,?,'usage limit','test')", (f"t-{agent}", agent, model, stamp, stamp),
+            )
+            db.execute(
+                "INSERT INTO plan_unattributed_dispatches (turn_id,thread_id,call_count,plan_state,created_at) "
+                "VALUES (?,?,2,'none',?)", (f"t-{agent}", agent, stamp),
             )
         db.commit()
     finally:
@@ -113,7 +118,7 @@ def test_the_workspace_rule_lives_once_on_the_scope():
         assert not MeasurementScope(project, agent).is_workspace
 
 
-@pytest.mark.parametrize("section", ["cost", "limits", "models", "agents", "key_figures", "workflows"])
+@pytest.mark.parametrize("section", ["cost", "limits", "models", "agents", "key_figures", "workflows", "no_task_calls"])
 def test_a_project_with_no_threads_yet_is_an_empty_scope_not_an_error(seeded, section):
     from infra.database import get_db
 

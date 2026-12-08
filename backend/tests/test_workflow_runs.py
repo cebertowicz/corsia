@@ -92,10 +92,13 @@ class Run:
         return self.work_id
 
     async def start(self, workflow: str, mutation_id: str | None = None, **params):
+        """Add a run; a param given as None is left out (``deliverable=None`` omits it)."""
         parent = {} if "parent_id" in params else {"parent_id": await self.work()}
+        fields = {"size": "M", "deliverable": "Run recorded", **params}
         return await self.update("add", {
             "kind": "phase", "title": f"Run {workflow}", "acceptance_criteria": "Run recorded",
-            "workflow_ref": workflow, **parent, **{"size": "M", **params},
+            "workflow_ref": workflow, **parent,
+            **{name: value for name, value in fields.items() if value is not None},
         }, mutation_id)
 
     def rows(self, sql: str, *args):
@@ -275,7 +278,7 @@ async def test_an_insert_refuses_a_top_level_run_and_takes_one_beside_a_nested_s
     first = (await run.start("ship"))["node"]
     params = {
         "kind": "phase", "title": "Run again", "acceptance_criteria": "Run recorded",
-        "workflow_ref": "ship", "size": "M",
+        "workflow_ref": "ship", "size": "M", "deliverable": "Run recorded",
     }
 
     refused = await run.update("insert", {**params, "before_node_id": work})

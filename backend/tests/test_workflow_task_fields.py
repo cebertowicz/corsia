@@ -353,6 +353,7 @@ async def test_registered_plan_tools_round_trip_effective_workflow_fields(
             "params": {
                 "kind": "phase", "title": "Run sample", "acceptance_criteria": "Run recorded",
                 "workflow_ref": "sample", "size": "M", "parent_id": work["id"],
+                "deliverable": "The sample run's record",
             },
         },
     ))
@@ -391,6 +392,7 @@ async def test_registered_plan_tools_round_trip_effective_workflow_fields(
             "params": {
                 "kind": "phase", "title": "Run unversioned",
                 "acceptance_criteria": "Run recorded", "workflow_ref": "unversioned", "size": "M",
+                "deliverable": "The unversioned run's record",
                 "parent_id": work["id"],
             },
         },
@@ -471,12 +473,18 @@ async def test_only_a_referenced_workflow_version_runs_git_and_a_fault_records_n
     plain = await add("no-workflow")
     assert calls == [] and plain["node"]["workflow_version"] is None
 
-    referenced = await add("referenced", workflow_ref="sample", parent_id=plain["node"]["id"])
+    referenced = await add(
+        "referenced", workflow_ref="sample", parent_id=plain["node"]["id"],
+        deliverable="The run's record",
+    )
     assert {"log", "status"} <= set(calls)
     assert len(referenced["node"]["workflow_version"]) == 40 + 1 + 40
 
     fail_status = True
-    faulted = await add("faulted", workflow_ref="sample", parent_id=plain["node"]["id"])
+    faulted = await add(
+        "faulted", workflow_ref="sample", parent_id=plain["node"]["id"],
+        deliverable="The run's record",
+    )
     assert faulted["node"]["workflow_version"] is None
     assert faulted["notice"] == f"{STEPS_CREATED}\nWorkflow version unavailable; recorded null."
 
@@ -528,6 +536,7 @@ async def test_registered_plan_tools_record_system_workflow_version(isolated_db,
                 "kind": "phase", "title": "Run system",
                 "acceptance_criteria": "System run recorded",
                 "workflow_ref": "task-discipline", "size": "M", "parent_id": work["id"],
+                "deliverable": "The system run's record",
             },
         },
     ))

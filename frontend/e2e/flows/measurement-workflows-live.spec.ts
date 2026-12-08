@@ -32,17 +32,41 @@ test('workflow records reach the Measurement section and its plan', async ({ pag
  const thread = await createAgent(request, 'Workflow proof agent', project.id);
  const second = await createAgent(request, 'Workflow second agent', project.id);
  const created = seed(thread, second);
- const response = await request.get(`/api/measurement/workflows?project=${project.id}&agent=none&grain=days&timezone=UTC&token=${encodeURIComponent(TEST_TOKEN)}`);
+ const query = `project=${project.id}&agent=none&grain=days&timezone=UTC&token=${encodeURIComponent(TEST_TOKEN)}`;
+ const table = await request.get(`/api/measurement/workflows?${query}`);
+ expect(table.ok()).toBeTruthy();
+ const row = (await table.json()).workflows.find((item: { ref: string }) => item.ref === 'e2e-close');
+ // One page holds the seed's whole history; the window's runs are the rows that say so.
+ const response = await request.get(`/api/measurement/workflows?${query}&workflow=e2e-close&limit=500`);
  expect(response.ok()).toBeTruthy();
  const body = await response.json();
+ expect(body.next_offset).toBeNull();
  const entry = body.workflows.find((item: { ref: string }) => item.ref === 'e2e-close');
  expect(entry).toBeTruthy();
+ entry.runs = entry.history.filter((run: { in_window: boolean }) => run.in_window);
  const closeRuns = created.detail.filter((run) => run.ref === 'e2e-close').map((run) => run.phase);
+ expect(row.history_runs).toBe(closeRuns.length);
+ expect(row.runs).toBe(entry.runs.length);
  expect(entry.history.map((run: { run_id: string }) => run.run_id).sort()).toEqual(closeRuns.sort());
  expect(new Set(entry.history.map((run: { version_id: string }) => run.version_id)).size).toBe(2);
  expect(entry.history.some((run: { caught: string }) => run.caught === 'agent_closed')).toBeTruthy();
  expect(entry.history.some((run: { caught: string }) => run.caught === 'sent_back')).toBeTruthy();
  expect(entry.weekly.length).toBeGreaterThan(0);
+ // The screen reads an opened workflow whole, in one request sized from its table row, because every page
+ // re-reads the whole history. The row here claims more runs than a table page so the request's size shows it.
+ const claimed = 5000;
+ await page.route('**/api/measurement/workflows?**', async (route) => {
+  if (new URL(route.request().url()).searchParams.has('workflow')) return route.continue();
+  const fetched = await route.fetch();
+  const json = await fetched.json();
+  for (const item of json.workflows ?? []) if (item.ref === 'e2e-close') item.history_runs = claimed;
+  await route.fulfill({ response: fetched, json });
+ });
+ const detailReads: URL[] = [];
+ page.on('request', (sent) => {
+  const url = new URL(sent.url());
+  if (url.pathname === '/api/measurement/workflows' && url.searchParams.get('workflow') === 'e2e-close') detailReads.push(url);
+ });
  await page.setViewportSize({ width: 1440, height: 1000 });
  await loginByUrl(page, { waitForComposer: false });
  await openSettings(page);
@@ -53,6 +77,8 @@ test('workflow records reach the Measurement section and its plan', async ({ pag
  await section.getByRole('button', { name: 'e2e-close', exact: true }).click();
  const detail = page.getByTestId('workflow-detail');
  await expect(detail).toBeVisible();
+ expect(detailReads.map((url) => [url.searchParams.get('offset'), url.searchParams.get('limit')])).toEqual([['0', String(claimed)]]);
+ await page.unroute('**/api/measurement/workflows?**');
  await expect(detail).toContainText('Which step fails');
  await expect(page.getByRole('img', { name: /First-try success by week/ }).first()).toBeVisible();
  for (const version of entry.versions.slice(-2)) {

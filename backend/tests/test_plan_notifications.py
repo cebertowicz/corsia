@@ -346,7 +346,7 @@ async def test_tool_mutation_via_real_db_worker_reaches_registered_socket(
         params={
             "kind": "task",
             "title": "Deliver",
-            "acceptance_criteria": "Socket receives the nudge", "size": "unknown", "intent": "Deliver the plan change to its socket",
+            "acceptance_criteria": "Socket receives the nudge", "size": "S", "intent": "Deliver the plan change to its socket",
         },
     )
     await asyncio.sleep(0)

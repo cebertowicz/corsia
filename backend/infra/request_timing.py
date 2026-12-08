@@ -17,6 +17,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Callable
 
 from infra.analytics_db import cursor_connection as connection
+import infra.proc_rusage as proc_rusage
 from infra.product_events import analytics_disabled
 from infra.request_timing_storage import write_batch
 
@@ -47,6 +48,8 @@ class DbTiming:
 
     ``queue_ms`` and ``execution_ms`` total every executor lane. The read and
     bulk lanes are also kept apart, so a slow request shows which lane it waited on.
+    ``rows_fetched`` and ``cpu_ns`` say what that window was doing instead: rows
+    handed back, and the CPU those lanes' threads spent.
     """
 
     queue_ms: float = 0.0
@@ -55,6 +58,8 @@ class DbTiming:
     read_execution_ms: float = 0.0
     bulk_queue_ms: float = 0.0
     bulk_execution_ms: float = 0.0
+    rows_fetched: int = 0
+    cpu_ns: int = 0
 
 
 @dataclass
@@ -112,7 +117,7 @@ _slow_requests: list[SlowRequest] = []
 flush_failures = 0
 
 
-def add_db_timing(queue_seconds: float, execution_seconds: float, lane: str | None = None) -> None:
+def add_db_timing(queue_seconds: float, execution_seconds: float, lane: str | None = None, rows: int = 0, cpu_ns: int = 0) -> None:
     """Accumulate one database-pool job into the active HTTP request, if any."""
     timing = _request_db_timing.get()
     if timing is None:
@@ -121,6 +126,8 @@ def add_db_timing(queue_seconds: float, execution_seconds: float, lane: str | No
     execution_ms = max(0.0, execution_seconds * 1_000)
     timing.queue_ms += queue_ms
     timing.execution_ms += execution_ms
+    timing.rows_fetched += max(0, rows)
+    timing.cpu_ns += max(0, cpu_ns)
     if lane == "read":
         timing.read_queue_ms += queue_ms
         timing.read_execution_ms += execution_ms
@@ -198,6 +205,7 @@ class RequestTimingMiddleware:
             await self.app(scope, receive, send)
             return
         started_at = time.perf_counter()
+        proc_start = proc_rusage.snapshot()  # rendered only if this request is logged as slow
         timing = DbTiming()
         token = _request_db_timing.set(timing)
         status = 500
@@ -217,7 +225,7 @@ class RequestTimingMiddleware:
             elif message_type == "http.response.body":
                 response_bytes += len(message.get("body", b""))
                 if not message.get("more_body", False) and response_started and not recorded:
-                    self._record(scope, started_at, status, timing, response_bytes)
+                    self._record(scope, started_at, status, timing, response_bytes, proc_start)
                     recorded = True
             await send(message)
 
@@ -227,19 +235,19 @@ class RequestTimingMiddleware:
             # A caller that stops waiting (an in-process call's own time limit) cancels the handler. Unrecorded,
             # the slowest requests would be the ones missing from the route timing.
             if not recorded:
-                self._record(scope, started_at, CLIENT_CLOSED, timing, None)
+                self._record(scope, started_at, CLIENT_CLOSED, timing, None, proc_start)
             raise
         except Exception:
             # Unhandled errors reach ServerErrorMiddleware outside this one, so
             # its 500 response never passes through timed_send; count it here.
             if not recorded:
-                self._record(scope, started_at, status, timing, None)
+                self._record(scope, started_at, status, timing, None, proc_start)
             raise
         finally:
             _request_db_timing.reset(token)
 
     @staticmethod
-    def _record(scope: dict, started_at: float, status: int, timing: DbTiming, response_bytes: int | None = None) -> None:
+    def _record(scope: dict, started_at: float, status: int, timing: DbTiming, response_bytes: int | None = None, proc_start: tuple[int, int] | None = None) -> None:
         duration_ms = (time.perf_counter() - started_at) * 1_000
         route = route_template(scope)
         day = datetime.now(UTC).date().isoformat()
@@ -255,12 +263,18 @@ class RequestTimingMiddleware:
                 )
             )
         if duration_ms > _LOGGED_SLOW_MS:
+            # The four figures after response_bytes say what the window was doing. The
+            # db_ pair is this request's own: rows its DB jobs handed back, and the CPU
+            # those jobs' threads spent. The proc_ pair is the whole process's, sampled
+            # over the same window, and is left out where no such counter exists.
             log.warning(
                 "slow request %s %s status=%d dur_ms=%.0f dbq_ms=%.0f db_ms=%.0f dbq_read_ms=%.0f "
-                "db_read_ms=%.0f dbq_bulk_ms=%.0f db_bulk_ms=%.0f response_bytes=%s",
+                "db_read_ms=%.0f dbq_bulk_ms=%.0f db_bulk_ms=%.0f response_bytes=%s "
+                "db_rows_fetched=%d db_cpu_ms=%.1f%s",
                 key[1], route, status, duration_ms, timing.queue_ms, timing.execution_ms,
                 timing.read_queue_ms, timing.read_execution_ms, timing.bulk_queue_ms,
-                timing.bulk_execution_ms, response_bytes,
+                timing.bulk_execution_ms, response_bytes, timing.rows_fetched,
+                timing.cpu_ns / 1e6, proc_rusage.format_window(proc_start),
             )
 
 
