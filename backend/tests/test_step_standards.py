@@ -33,7 +33,7 @@ def env(tmp_path, monkeypatch, db):
     return root
 
 
-def _node(db, node="n1", ref="ship"):
+def _node_row(db, node="n1", ref="ship"):
     with raw_plan_seed(db):
         db.execute(
             "INSERT INTO plan_nodes (id,plan_id,order_key,kind,title,acceptance_criteria,state,commitment_id,"
@@ -55,7 +55,7 @@ def _receipts(db):
 
 
 def test_no_files_changes_nothing(db, env):
-    node = _node(db)
+    node = _node_row(db)
     facts: dict = {}
     sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert facts == {} and _receipts(db) == []
@@ -63,7 +63,7 @@ def test_no_files_changes_nothing(db, env):
 
 def test_not_a_workflow_step_changes_nothing(db, env):
     _write(env)
-    node = _node(db, ref=None)
+    node = _node_row(db, ref=None)
     facts: dict = {}
     sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert facts == {} and _receipts(db) == []
@@ -71,7 +71,7 @@ def test_not_a_workflow_step_changes_nothing(db, env):
 
 def test_delivers_whole_text_once_then_lists_revision(db, env):
     path = _write(env)
-    node = _node(db)
+    node = _node_row(db)
     first: dict = {}
     sa.deliver_alone(db, first, thread_id="doer", node_id=node)
     [entry] = first["standards"]["files"]
@@ -86,7 +86,7 @@ def test_delivers_whole_text_once_then_lists_revision(db, env):
 
 def test_changed_file_is_flagged_not_resent(db, env):
     path = _write(env)
-    node = _node(db)
+    node = _node_row(db)
     sa.deliver_alone(db, {}, thread_id="doer", node_id=node)
     path.write_text("Different.\n")
     facts: dict = {}
@@ -98,7 +98,7 @@ def test_changed_file_is_flagged_not_resent(db, env):
 def test_path_guard_delivers_nothing(db, env):
     (env / "context").mkdir()
     (env / "context" / "PROJECT.md").write_text("secret")
-    node = _node(db, ref="../../context/PROJECT")
+    node = _node_row(db, ref="../../context/PROJECT")
     facts: dict = {}
     sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert facts == {} and _receipts(db) == []
@@ -107,7 +107,7 @@ def test_path_guard_delivers_nothing(db, env):
 def test_unowned_file_is_not_attached_and_has_no_receipt(db, env, monkeypatch):
     _write(env)
     monkeypatch.setattr(ss, "_owner_of", lambda _db, path: "someone-else")
-    node = _node(db)
+    node = _node_row(db)
     facts: dict = {}
     sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert "text" not in str(facts) and facts["standards"]["not_attached"]
@@ -116,7 +116,7 @@ def test_unowned_file_is_not_attached_and_has_no_receipt(db, env, monkeypatch):
 
 def test_unreadable_file_is_reported_and_receipted_named(db, env):
     _write(env).write_bytes(b"\xff\xfe\x00bad")
-    node = _node(db)
+    node = _node_row(db)
     facts: dict = {}
     sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert facts["standards"]["errors"]
@@ -127,7 +127,7 @@ def test_unreadable_file_is_reported_and_receipted_named(db, env):
 
 def test_oversized_file_is_named_not_cut(db, env):
     _write(env, "x " * 40000)
-    node = _node(db)
+    node = _node_row(db)
     facts: dict = {}
     sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert facts["standards"]["named"] and "files" not in facts["standards"]
@@ -136,7 +136,7 @@ def test_oversized_file_is_named_not_cut(db, env):
 
 def test_receipt_write_failure_is_reported_not_raised(db, env, monkeypatch):
     _write(env)
-    node = _node(db)
+    node = _node_row(db)
 
     def boom(*_a, **_k):
         raise sqlite3.OperationalError("locked")
@@ -150,7 +150,7 @@ def test_receipt_write_failure_is_reported_not_raised(db, env, monkeypatch):
 
 def test_overlapping_calls_write_once(db, env):
     _write(env)
-    node = _node(db)
+    node = _node_row(db)
     a, b = {}, {}
     first = ss.StepStandards(db, a, thread_id="doer", node_id=node)
     second = ss.StepStandards(db, b, thread_id="doer", node_id=node)
@@ -159,33 +159,77 @@ def test_overlapping_calls_write_once(db, env):
     assert _receipts(db) == [("delivered", 0)]
 
 
-def test_start_trials_carries_receipts_in_the_draw_transaction(db, env, monkeypatch):
+def _drawn(db, env, monkeypatch):
+    """A step with a standards file and one pending trial, drawn into the ``with`` half."""
+    from tests.test_lesson_delivery import _node, _resolved, _trial
+
     _write(env)
-    node = _node(db)
-    monkeypatch.setattr("core.lesson_delivery._resolve", lambda *_a, **_k: ([], []))
-    facts: dict = {}
-    standards = ss.StepStandards(db, facts, thread_id="doer", node_id=node)
+    node = _node_row(db, _node("with"))
+    _resolved(monkeypatch, [_trial()])
+    standards = ss.StepStandards(db, {}, thread_id="doer", node_id=node)
     assert standards.prepare()
-    start_trials(db, thread_id="doer", node_id=node, extra=standards.in_trial_draw)
-    standards.finish()
-    assert _receipts(db) == [("delivered", 0)] or _receipts(db) == []
-    assert facts["standards"]["files"][0]["text"]
+    return node, standards
+
+
+def test_receipt_and_trial_are_written_in_one_draw_transaction(db, env, monkeypatch):
+    node, standards = _drawn(db, env, monkeypatch)
+    seen = []
+    real = standards.in_trial_draw
+
+    def watch(delivered):
+        write = real(delivered)
+        seen.append(write is not None)
+        return write
+
+    assert len(start_trials(db, thread_id="doer", node_id=node, extra=watch)) == 1
+    assert seen == [True]
+    assert _receipts(db) == [("delivered", 0)]
+    assert db.execute("SELECT variant FROM guidance_loads WHERE node_id=?", (node,)).fetchone()[0] == "with"
+    standards.finish()                      # nothing left to write
+    assert _receipts(db) == [("delivered", 0)]
+
+
+def test_a_failure_after_the_receipt_insert_rolls_back_receipt_and_trial_together(db, env, monkeypatch):
+    node, standards = _drawn(db, env, monkeypatch)
+    real = standards.in_trial_draw
+
+    def fail_after_the_receipt(delivered):
+        write = real(delivered)
+
+        def run(tx):
+            write(tx)
+            assert tx.execute("SELECT COUNT(*) FROM step_standards_receipts").fetchone()[0] == 1
+            raise sqlite3.OperationalError("disk full")
+        return run
+
+    with pytest.raises(sqlite3.OperationalError):
+        start_trials(db, thread_id="doer", node_id=node, extra=fail_after_the_receipt)
+    assert _receipts(db) == []
+    assert db.execute(
+        "SELECT COUNT(*) FROM guidance_loads WHERE node_id=? AND variant IS NOT NULL", (node,),
+    ).fetchone()[0] == 0
+    standards.trial_draw_failed()
+    facts: dict = {}
+    again = ss.StepStandards(db, facts, thread_id="doer", node_id=node)
+    again.prepare()
+    again.finish()                          # the doer is told the text, and a retry can still record it
+    assert facts["standards"]["files"][0]["text"] and _receipts(db) == [("delivered", 0)]
 
 
 def test_dropped_wake_writes_nothing(db, env):
     _write(env)
-    node = _node(db)
+    node = _node_row(db)
     assert "ship.md" in sa.wake_line(db, node)
     assert _receipts(db) == []
 
 
 def test_wake_line_none_without_files(db, env):
-    assert sa.wake_line(db, _node(db)) is None
+    assert sa.wake_line(db, _node_row(db)) is None
 
 
 def test_first_read_after_wake_delivers_then_lists(db, env, monkeypatch):
     _write(env)
-    node = _node(db)
+    node = _node_row(db)
     monkeypatch.setattr("plans.public.attributed_selection", lambda _db, _t: {"node_id": node})
     first: dict = {}
     attach_at_own_read(db, first, thread_id="doer", node_id=None)
@@ -201,7 +245,7 @@ def test_first_read_after_wake_delivers_then_lists(db, env, monkeypatch):
 
 def test_plan_call_on_attributed_step_delivers_once(db, env, monkeypatch):
     _write(env)
-    node = _node(db)
+    node = _node_row(db)
     monkeypatch.setattr("plans.public.attributed_selection", lambda _db, _t: {"node_id": node})
     first: dict = {}
     attach_at_call(db, first, thread_id="doer", node_id=node)
@@ -216,7 +260,7 @@ def test_plan_call_on_attributed_step_delivers_once(db, env, monkeypatch):
 
 def test_worker_read_lists_but_never_delivers(db, env, monkeypatch):
     _write(env)
-    node = _node(db)
+    node = _node_row(db)
     monkeypatch.setattr("plans.public.attributed_selection", lambda _db, _t: None)
     facts: dict = {}
     attach_at_own_read(db, facts, thread_id="worker", node_id=node)
