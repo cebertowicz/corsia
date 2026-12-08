@@ -61,6 +61,25 @@ def test_omlx_manual_add_rejects_when_health_fails(monkeypatch):
     assert "/health" in exc.value.detail
 
 
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("path", ["/health", "/v1/models"])
+@pytest.mark.parametrize("key, message", [
+    (None, "This server needs an API key. Enter it and try again."),
+    ("typed-key", "The server didn’t accept that API key. Check the key and try again."),
+])
+def test_omlx_manual_add_says_when_the_server_wants_a_key(monkeypatch, status, path, key, message):
+    from fastapi import HTTPException
+    from api.network_servers import _add_omlx_server, AddServerBody
+
+    routes = {("GET", "/health"): _resp(200, {"status": "ok"}), ("GET", path): _resp(status)}
+    _patch_httpx(monkeypatch, _Router(routes))
+    body = AddServerBody(name="x", hostname="h", port=1, provider="omlx", api_key=key)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(_add_omlx_server(body))
+    assert exc.value.status_code == 400
+    assert exc.value.detail == message
+
+
 def test_omlx_manual_add_rejects_when_v1_models_fails(monkeypatch):
     import asyncio
     from fastapi import HTTPException
