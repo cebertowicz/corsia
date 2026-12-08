@@ -6,6 +6,7 @@
 	import { scopeSummary, type CredentialSelection, type ScopeOptions } from '$lib/api/credentialScope';
 	import { fitMiddleEllipsis } from '$lib/actions/middleEllipsis';
 	import { splitEnd } from '$lib/stores/savedLogins';
+	import { isMobile } from '$lib/stores/viewport';
 
 	let { threadId, domain, onChange }: { threadId: string; domain: string; onChange: (selection: CredentialSelection | null, options: ScopeOptions | null) => void } = $props();
 	let data = $state<OfferOptions | null>(null);
@@ -53,7 +54,7 @@
 	<p class="error" role="alert">{error}</p>
 	<Button variant="ghost" size="sm" onclick={load}>Retry</Button>
 {:else if data && selection}
-	<div class="choices" aria-label="Access">
+	<div class="choices" class:touch={$isMobile} aria-label="Access">
 		{#if data.agent?.active}
 			{@const agentParts = splitEnd(data.agent.title)}
 			{@const projectName = project?.name ?? 'Outside projects'}
@@ -71,12 +72,18 @@
 {/if}
 
 <style>
-	.choices { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
-	.choices button { min-height: var(--touch-target); max-width: 100%; padding: 0 var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); color: var(--text-primary); background: var(--bg-primary); font: inherit; overflow-wrap: anywhere; cursor: pointer; }
+	.choices { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-2); }
+	/* Frames 60-62/69: borderless text pills with a secondary label. The compact height is ui/Button's small-control height, 28px, written in the spacing tokens because this file carries no raw px. */
+	.choices button { min-height: calc(var(--space-3) * 2 + var(--space-1)); max-width: 100%; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm); color: var(--text-secondary); background: transparent; font: inherit; font-size: var(--text-subhead); overflow-wrap: anywhere; cursor: pointer; }
+	/* The frame's touch height, var(--touch-target): the app's phone breakpoint through its own isMobile store,
+	   because a px literal here would be token debt, and any touch pointer, so an iPad in landscape taps 44px too. */
+	.choices.touch button { min-height: var(--touch-target); }
+	@media (pointer: coarse) { .choices button { min-height: var(--touch-target); } }
 	.choices button { display: inline-flex; align-items: center; min-width: 0; }
 	.short { display: flex; min-width: 0; white-space: nowrap; }
 	.start { min-width: 0; overflow: hidden; }
-	.choices button[aria-pressed='true'] { border-color: var(--accent); }
+	/* The chosen answer is the accent wash alone, not a ring around a filled box. */
+	.choices button[aria-pressed='true'] { background: var(--accent-wash); color: var(--accent-text); }
 	.note, .error { margin: var(--space-1) 0 0; font-size: var(--text-footnote); color: var(--text-secondary); }
 	.error { color: var(--red-text); }
 </style>

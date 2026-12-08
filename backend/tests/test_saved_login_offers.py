@@ -756,7 +756,7 @@ async def test_inactive_project_defaults_to_empty_and_rejects_its_agent(client, 
     bad = {**empty, 'agents': ['t-mine']}
     refused = await client.post('/api/saved-logins/offer/save',
                                 json={'thread_id': 't-mine', 'selection': bad}, headers=_person())
-    assert refused.status_code == 400 and refused.json() == {'detail': 'Invalid credential scope.'}
+    assert refused.status_code == 400 and refused.json() == {'detail': 'Couldn’t use that choice. Choose who can use it and try again.'}
     assert offers.pending_offer(_key(sessions)) is not None
     saved = await client.post('/api/saved-logins/offer/save',
                               json={'thread_id': 't-mine', 'selection': empty}, headers=_person())
@@ -804,7 +804,7 @@ async def test_a_large_body_naming_another_persons_chats_is_refused_by_the_selec
     assert len(json.dumps(body).encode()) > 60_000
 
     refused = await client.post('/api/saved-logins/offer/save', json=body, headers=_person())
-    assert refused.status_code == 400 and refused.json() == {'detail': 'Invalid credential scope.'}
+    assert refused.status_code == 400 and refused.json() == {'detail': 'Couldn’t use that choice. Choose who can use it and try again.'}
     assert offers.pending_offer(_key(sessions)) is not None
     assert saved_logins.list_logins() == []
 
@@ -848,7 +848,7 @@ async def test_new_offer_refuses_missing_or_invalid_selection(client, sessions, 
     key = _key(sessions)
     _confirmed(key)
     refused = await client.post('/api/saved-logins/offer/save', json=body, headers=_person())
-    assert refused.status_code == 400 and refused.json() == {'detail': 'Invalid credential scope.'}
+    assert refused.status_code == 400 and refused.json() == {'detail': 'Couldn’t use that choice. Choose who can use it and try again.'}
     assert offers.pending_offer(key) is not None
     assert saved_logins.list_logins() == []
 
@@ -865,7 +865,7 @@ async def test_update_offer_refuses_selection_then_returns_existing_place(client
     key = _key(sessions)
     _confirmed(key)
     refused = await client.post('/api/saved-logins/offer/save', json={'thread_id': 't-mine', 'selection': SELECTION}, headers=_person())
-    assert refused.status_code == 400 and refused.json() == {'detail': 'Invalid credential scope.'}
+    assert refused.status_code == 400 and refused.json() == {'detail': 'Couldn’t use that choice. Choose who can use it and try again.'}
     assert offers.pending_offer(key) is not None
     assert credential_scope.get(get_db(), 'login', login_id) == before
     saved = await client.post('/api/saved-logins/offer/save', json={'thread_id': 't-mine'}, headers=_person())
@@ -882,7 +882,7 @@ async def test_failed_never_keeps_the_offer_for_retry(client, sessions, monkeypa
     with monkeypatch.context() as failing:
         failing.setattr(saved_login_never_sites, 'add', lambda *_args: (_ for _ in ()).throw(sqlite3.OperationalError()))
         result = await client.post('/api/saved-logins/offer/never', json={'thread_id': 't-mine'}, headers=_person())
-    assert result.status_code == 500 and result.json() == {'detail': 'Couldn’t update this site. Try again.'}
+    assert result.status_code == 500 and result.json() == {'detail': 'Couldn’t save that choice. Try again.'}
     assert offers.pending_offer(key) is not None
     assert (await client.post('/api/saved-logins/offer/never', json={'thread_id': 't-mine'}, headers=_person())).status_code == 200
 
@@ -899,7 +899,7 @@ async def test_a_failed_never_logs_the_type_only_and_never_the_secret(client, se
         failing.setattr(saved_login_never_sites, 'add',
                         lambda *_args: (_ for _ in ()).throw(sqlite3.OperationalError(secret)))
         result = await client.post('/api/saved-logins/offer/never', json={'thread_id': 't-mine'}, headers=_person())
-    assert result.status_code == 500 and result.json() == {'detail': 'Couldn’t update this site. Try again.'}
+    assert result.status_code == 500 and result.json() == {'detail': 'Couldn’t save that choice. Try again.'}
     [record] = [record for record in caplog.records if record.name == saved_logins_api.__name__]
     assert record.levelno == logging.ERROR
     assert record.getMessage() == 'Saving a Never choice for thread t-mine failed: OperationalError'

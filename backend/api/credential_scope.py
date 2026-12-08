@@ -175,4 +175,4 @@ async def put_scope(kind: str, credential_id: str, request: Request,
     except credential_scope.ScopeConflict as exc:
         raise HTTPException(409, str(exc)) from None
     except (ValueError, TypeError):
-        raise HTTPException(400, 'Invalid credential scope.') from None
+        raise HTTPException(400, 'Couldn’t use that choice. Choose who can use it and try again.') from None

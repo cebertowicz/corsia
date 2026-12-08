@@ -287,7 +287,7 @@
 		const done = await neverOffer(threadId);
 		if (mine !== generation || mineShown !== shown || !offer) return;
 		saving = false;
-		if (!done) { failure = text.neverRemoveFailed; announcement = failure; return; }
+		if (!done) { failure = text.neverSaveFailed; announcement = failure; return; }
 		if (!document.activeElement || document.activeElement === document.body) onrestorefocus();
 		close();
 	}

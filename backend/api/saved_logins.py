@@ -39,8 +39,10 @@ _NO_LOGIN_TO_DELETE = "There’s no saved login to delete."
 #: Save's answer to any other key store refusal. The offer is kept, so Save can be pressed again;
 #: the refusal's own fixed text goes to the log with the thread id, never to the person.
 _SAVE_FAILED = "Couldn’t save the login. Try again."
-_BAD_SELECTION = "Invalid credential scope."
+_BAD_SELECTION = "Couldn’t use that choice. Choose who can use it and try again."
 _NEVER_FAILED = "Couldn’t update this site. Try again."
+#: The offer's own Never failed, so the dock stays and the choice can be made again. Undoing a Never choice in Settings is the sentence above.
+_NEVER_CHOICE_FAILED = "Couldn’t save that choice. Try again."
 #: Largest body read: a JSON object holding one thread id, which is a 36-character UUID, with ample room.
 MAX_BODY_BYTES = 1024
 
@@ -181,12 +183,12 @@ async def never_offer(request: Request, user: dict = Depends(require_person_writ
     except KeyStoreError as refused:
         if str(refused) == saved_login_offers.NO_OFFER:
             raise HTTPException(409, saved_login_offers.NO_OFFER) from None
-        raise HTTPException(500, _NEVER_FAILED) from None
+        raise HTTPException(500, _NEVER_CHOICE_FAILED) from None
     except Exception as exc:
         # The pending offer carries the password, so neither this exception's message nor its
         # traceback may reach the log: only the thread id and the exception's type name.
         log.error('Saving a Never choice for thread %s failed: %s', thread_id, type(exc).__name__)
-        raise HTTPException(500, _NEVER_FAILED) from None
+        raise HTTPException(500, _NEVER_CHOICE_FAILED) from None
     return {'offer': None}
 
 

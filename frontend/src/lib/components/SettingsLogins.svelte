@@ -55,7 +55,7 @@
 		neverLoading = true;
 		neverError = '';
 		try { neverSites = await listNeverSites(); }
-		catch { neverError = 'Couldn’t load these sites. Try again.'; }
+		catch { neverError = 'Couldn’t load these sites.'; }
 		finally { neverLoading = false; }
 	}
 
@@ -207,10 +207,10 @@
 	{#if neverLoading}<p class="note" role="status">Loading sites…</p>{/if}
 	{#if neverError}<p class="note failed" role="alert">{neverError}</p><div class="retry"><Button variant="ghost" size="sm" onclick={loadNever}>Retry</Button></div>{/if}
 	{#if neverSites.length}
-		<p class="note">Never offered</p>
+		<p class="note">Never offer to save</p>
 		{#each neverSites as site (site)}
 			<SettingsRow name={siteHost(site)} ariaLabel={siteHost(site)}>
-				{#snippet actions()}<Button variant="ghost" size="sm" ariaLabel={`Remove ${siteHost(site)} from Never offered`} disabled={!!neverBusy} onclick={() => removeNever(site)}>Remove</Button>{/snippet}
+				{#snippet actions()}<Button variant="ghost" size="sm" ariaLabel={`Remove ${siteHost(site)}, so saving is offered again`} disabled={!!neverBusy} onclick={() => removeNever(site)}>Remove</Button>{/snippet}
 			</SettingsRow>
 		{/each}
 	{/if}

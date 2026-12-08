@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import BrowserLeaf from './BrowserLeaf.svelte';
@@ -1038,6 +1039,23 @@ describe('save-login offer: access and Never', () => {
 		expect(calls.filter(call => call.includes('/offer/options?'))).toHaveLength(1);
 	});
 
+	it('carries the chosen chip by its press state alone, the way the approved frames draw it', async () => {
+		// Frames 60-62/69 (2026-12-08): the chosen answer is a tinted pill and nothing else - no ring, no
+		// filled box - so the tint hangs off aria-pressed alone, which is also what a screen reader reads.
+		// jsdom does not apply a component's <style>, so the rule itself is read here, as elsewhere.
+		const css = readFileSync('src/lib/components/BrowserOfferAccess.svelte', 'utf8');
+		expect(css).toContain(".choices button[aria-pressed='true'] { background: var(--accent-wash); color: var(--accent-text); }");
+		expect(css).not.toContain('border-color: var(--accent)');
+		expect(css).toContain('min-height: var(--touch-target)');
+		mockOffer();
+		const { socket, canvas } = render();
+		await signIn(socket, canvas);
+		await vi.waitFor(() => expect(button('Save').disabled).toBe(false));
+		const chips = [...dock()!.querySelectorAll('.choices button')];
+		expect(chips.length).toBeGreaterThan(1);
+		expect(chips.filter(chip => chip.getAttribute('aria-pressed') === 'true')).toHaveLength(1);
+	});
+
 	it('sends the selected access and confirms the saved place', async () => {
 		mockOffer();
 		const { socket, canvas } = render();
@@ -1073,7 +1091,7 @@ describe('save-login offer: access and Never', () => {
 		const { socket, canvas } = render();
 		await signIn(socket, canvas);
 		button('Never for this site').click();
-		await vi.waitFor(() => status === 200 ? expect(dock()).toBeNull() : expect(dock()?.textContent).toContain('Couldn’t update this site. Try again.'));
+		await vi.waitFor(() => status === 200 ? expect(dock()).toBeNull() : expect(dock()?.textContent).toContain('Couldn’t save that choice. Try again.'));
 		expect(calls).toContain('POST /api/saved-logins/offer/never {"thread_id":"thread"}');
 	});
 });

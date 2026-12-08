@@ -23,19 +23,19 @@ afterEach(async () => { if (component) await unmount(component); host.remove(); 
 
 it('removes a Never choice and hides the list when it is empty', async () => {
 	component = mount(SettingsLogins, { target: host, props });
-	await vi.waitFor(() => expect(host.textContent).toContain('Never offered'));
-	(host.querySelector('button[aria-label="Remove example.com from Never offered"]') as HTMLButtonElement).click();
-	await vi.waitFor(() => expect(host.textContent).not.toContain('Never offered'));
+	await vi.waitFor(() => expect(host.textContent).toContain('Never offer to save'));
+	(host.querySelector('button[aria-label="Remove example.com, so saving is offered again"]') as HTMLButtonElement).click();
+	await vi.waitFor(() => expect(host.textContent).not.toContain('Never offer to save'));
 	expect(removeNeverSite).toHaveBeenCalledWith('https://example.com');
 });
 
 it('keeps a Never choice and reports an error if removal fails', async () => {
 	vi.mocked(removeNeverSite).mockRejectedValue(new Error('offline'));
 	component = mount(SettingsLogins, { target: host, props });
-	await vi.waitFor(() => expect(host.textContent).toContain('Never offered'));
-	(host.querySelector('button[aria-label="Remove example.com from Never offered"]') as HTMLButtonElement).click();
+	await vi.waitFor(() => expect(host.textContent).toContain('Never offer to save'));
+	(host.querySelector('button[aria-label="Remove example.com, so saving is offered again"]') as HTMLButtonElement).click();
 	await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t update this site. Try again.'));
-	expect(host.textContent).toContain('Never offered');
+	expect(host.textContent).toContain('Never offer to save');
 });
 
 it('shows the Never list loading state while the list is pending', async () => {
@@ -46,13 +46,22 @@ it('shows the Never list loading state while the list is pending', async () => {
 	await vi.waitFor(() => expect(
 		[...host.querySelectorAll('[role="status"]')].some((node) => node.textContent?.includes('Loading sites')),
 	).toBe(true));
-	expect(host.textContent).not.toContain('Never offered');
+	expect(host.textContent).not.toContain('Never offer to save');
+});
+
+it('names what the Never list’s Remove does, because the visible word alone does not', async () => {
+	// The row sits under "Never offer to save", so "Remove" alone would not say what comes back.
+	component = mount(SettingsLogins, { target: host, props });
+	await vi.waitFor(() => expect(host.textContent).toContain('Never offer to save'));
+	const remove = host.querySelector('button[aria-label="Remove example.com, so saving is offered again"]') as HTMLButtonElement;
+	expect(remove).toBeTruthy();
+	expect(remove.textContent?.trim()).toBe('Remove');
 });
 
 it('reports a Never list load failure and asks again through its Retry', async () => {
 	vi.mocked(listNeverSites).mockRejectedValue(new Error('offline'));
 	component = mount(SettingsLogins, { target: host, props });
-	await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t load these sites. Try again.'));
+	await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toBe('Couldn’t load these sites.'));
 	const retry = [...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Retry') as HTMLButtonElement;
 	expect(retry).toBeTruthy();
 	retry.click();
