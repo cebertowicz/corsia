@@ -114,6 +114,15 @@ def test_unowned_file_is_not_attached_and_has_no_receipt(db, env, monkeypatch):
     assert _receipts(db) == []
 
 
+def test_unowned_file_leaves_due_reads_alone(db, env, monkeypatch):
+    _write(env)
+    monkeypatch.setattr("registry.instruction_owners.recorded_owner", lambda path, db: "someone-else")
+    node = _node_row(db)
+    facts: dict = {}
+    sa.deliver_alone(db, facts, thread_id="doer", node_id=node, only_due=True)
+    assert facts == {} and _receipts(db) == []       # the owner check still runs, and still owes nothing
+
+
 def test_unreadable_file_is_reported_and_receipted_named(db, env):
     _write(env).write_bytes(b"\xff\xfe\x00bad")
     node = _node_row(db)
@@ -121,8 +130,14 @@ def test_unreadable_file_is_reported_and_receipted_named(db, env):
     sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert facts["standards"]["errors"]
     assert _receipts(db) == [("named", 1)]
-    sa.deliver_alone(db, {}, thread_id="doer", node_id=node)
-    assert len(_receipts(db)) == 1
+    again: dict = {}
+    sa.deliver_alone(db, again, thread_id="doer", node_id=node)
+    assert again == {} and len(_receipts(db)) == 1   # the receipted error is not repeated on later reads
+    _write(env)                                      # a later revision becomes readable again
+    fixed: dict = {}
+    sa.deliver_alone(db, fixed, thread_id="doer", node_id=node, only_due=True)
+    assert fixed["standards"]["files"][0]["text"] == "Be careful.\n"   # the cheap answer still owes it
+    assert _receipts(db) == [("named", 1), ("delivered", 0)]
 
 
 def test_oversized_file_is_named_not_cut(db, env):
@@ -131,6 +146,14 @@ def test_oversized_file_is_named_not_cut(db, env):
     facts: dict = {}
     sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
     assert facts["standards"]["named"] and "files" not in facts["standards"]
+    assert _receipts(db) == [("named", 0)]
+    again: dict = {}
+    sa.deliver_alone(db, again, thread_id="doer", node_id=node, only_due=True)
+    assert again == {}                               # the receipted note is not repeated on later calls
+    listed: dict = {}
+    sa.deliver_alone(db, listed, thread_id="doer", node_id=node)
+    [entry] = listed["standards"]["files"]           # a named read of the step lists the path only
+    assert entry["path"].endswith("ship.md") and "note" not in entry and "text" not in entry
     assert _receipts(db) == [("named", 0)]
 
 
@@ -216,14 +239,39 @@ def test_a_failure_after_the_receipt_insert_rolls_back_receipt_and_trial_togethe
     assert facts["standards"]["files"][0]["text"] and _receipts(db) == [("delivered", 0)]
 
 
+def test_recorded_trials_count_against_the_reply_budget(db, env, monkeypatch):
+    """The draw returns already-recorded lessons without consulting in_trial_draw: finish must still
+    size the standards against the reply that carries them, so the text is named, never squeezed in."""
+    from core.step_standards_attach import run_with_standards
+    from tests.test_lesson_delivery import _node, _resolved, _trial
+
+    node = _node_row(db, _node("with"))
+    trial = _trial(payload="- trial (trial, unproven): " + "check the ledger twice. " * 410 + "(SKILL.md)")
+    _resolved(monkeypatch, [trial])
+    assert start_trials(db, thread_id="doer", node_id=node)      # an earlier start recorded the trial
+    _write(env, "Rule. " * 1300)                                 # text that fits alone but not beside the lesson
+    facts: dict = {}
+    lessons = run_with_standards(
+        db, facts, thread_id="doer", node_id=node,
+        draw=lambda extra: start_trials(db, thread_id="doer", node_id=node, extra=extra),
+    )
+    assert lessons and len(str(lessons)) > 3000
+    facts["trial_lessons"] = lessons                             # as _attach does after the delivery
+    assert facts["standards"]["named"] and "text" not in str(facts["standards"])
+    assert _receipts(db) == [("named", 0)]                       # named once, never delivered over budget
+
+
 def test_first_read_after_wake_delivers_then_lists(db, env, monkeypatch):
     _write(env)
     node = _node_row(db)
     monkeypatch.setattr("plans.public.attributed_selection", lambda _db, _t: {"node_id": node})
-    first: dict = {}
+    section: dict = {"section": "later", "rows": []}
+    attach_at_own_read(db, section, thread_id="doer", node_id=None)
+    assert "standards" not in section and _receipts(db) == []   # a page that shows no current task sends nothing
+    first: dict = {"current_task": {"id": node}}                # the status page names the step the doer runs
     attach_at_own_read(db, first, thread_id="doer", node_id=None)
     assert first["standards"]["files"][0]["text"]
-    status: dict = {}
+    status: dict = {"current_task": {"id": node}}
     attach_at_own_read(db, status, thread_id="doer", node_id=None)
     assert "standards" not in status          # status read carries nothing once sent
     step: dict = {}

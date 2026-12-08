@@ -11,8 +11,9 @@ from typing import Callable
 from loguru import logger
 
 from core.step_standards import (
-    RECEIPT_ERROR, StepStandards, _recorded, listing, resolve_files,
+    StepStandards, _recorded, candidate_files, may_owe, resolve_files,
 )
+from core.step_standards_reply import listing
 
 
 def attach_listing(db: sqlite3.Connection, facts: dict, *, node_id: str) -> None:
@@ -34,50 +35,62 @@ def attach_listing(db: sqlite3.Connection, facts: dict, *, node_id: str) -> None
 def deliver_alone(
     db: sqlite3.Connection, facts: dict, *, thread_id: str, node_id: str, only_due: bool = False,
 ) -> None:
-    """Deliver at a point that draws no trials: the doer's first read or plan call after a wake."""
+    """Deliver at a point that draws no trials: the doer's first read or plan call after a wake.
+
+    ``only_due`` leaves the reply alone unless some file's text, or news of one, is still owed.
+    """
     try:
         delivery = StepStandards(db, facts, thread_id=thread_id, node_id=node_id)
         if delivery.prepare():
             delivery.finish(only_due=only_due)
-    except Exception:  # noqa: BLE001 - standards never fail a plan call
+    except Exception:  # noqa: BLE001 - standards never fail a plan call; nothing was sent, so the reply says nothing
         logger.exception("standards delivery failed for step {}", node_id)
-        facts["receipt_error"] = RECEIPT_ERROR
 
 
-def _doing(db: sqlite3.Connection, thread_id: str, node_id: str | None) -> str | None:
-    """The workflow step ``thread_id`` runs in its own plan: ``node_id``, or its current task when None."""
+def _doing(db: sqlite3.Connection, thread_id: str, node_id: str) -> bool:
+    """Whether ``node_id`` is the task Plans attributes to ``thread_id`` right now (the facade's selection read).
+
+    The costly question on the request path, so every caller asks a cheap one first: ``may_owe`` or
+    ``candidate_files``, which are also what answer for a task that is no workflow step.
+    """
     from plans.public import attributed_selection
 
-    if node_id is not None and db.execute(
-        "SELECT 1 FROM plan_nodes WHERE id=? AND workflow_ref IS NOT NULL", (node_id,),
-    ).fetchone() is None:
-        return None
     selected = attributed_selection(db, thread_id)
-    current = None if selected is None else str(selected["node_id"])
-    if current is None or (node_id is not None and current != node_id):
-        return None
-    if node_id is None and db.execute(
-        "SELECT 1 FROM plan_nodes WHERE id=? AND workflow_ref IS NOT NULL", (current,),
-    ).fetchone() is None:
-        return None
-    return current
+    return selected is not None and str(selected["node_id"]) == node_id
+
+
+def _deliver_if_due(db: sqlite3.Connection, facts: dict, *, thread_id: str, node_id: str) -> None:
+    """Deliver what ``node_id`` still owes its doer; a step that owes nothing costs the receipts answer only."""
+    if may_owe(db, node_id) and _doing(db, thread_id, node_id):
+        deliver_alone(db, facts, thread_id=thread_id, node_id=node_id, only_due=True)
 
 
 def attach_at_own_read(db: sqlite3.Connection, facts: dict, *, thread_id: str, node_id: str | None) -> None:
     """Add a step's standards to a read of the caller's own plan.
 
     The doer's first read of its current step after a wake, slot return or watch
-    return delivers them (a status read only when they are due); any other read
-    of a step lists its files and the revision sent. Draws no trials.
+    return delivers what is still owed; any other read of a step by id lists its
+    files and the revision sent, and a status read then carries nothing. Draws no trials.
+
+    A status read takes its step from the page's own ``current_task``, which the plan read already
+    selected; a page that shows none (a continued section among them) attaches nothing.
     """
     try:
-        current = _doing(db, thread_id, node_id)
+        if node_id is None:
+            shown = facts.get("current_task")
+            if isinstance(shown, dict) and shown.get("id"):
+                _deliver_if_due(db, facts, thread_id=thread_id, node_id=str(shown["id"]))
+            return
+        found = candidate_files(db, node_id)
+        if not found:
+            return
+        doing = may_owe(db, node_id, found) and _doing(db, thread_id, node_id)
     except Exception:  # noqa: BLE001 - standards never fail a plan read
         logger.exception("standards attribution failed for {}", node_id)
         return
-    if current is not None:
-        deliver_alone(db, facts, thread_id=thread_id, node_id=current, only_due=node_id is None)
-    elif node_id is not None:
+    if doing:
+        deliver_alone(db, facts, thread_id=thread_id, node_id=node_id)
+    else:
         attach_listing(db, facts, node_id=node_id)
 
 
@@ -86,19 +99,18 @@ def attach_at_call(db: sqlite3.Connection, facts: dict, *, thread_id: str, node_
     if "standards" in facts:
         return
     try:
-        current = _doing(db, thread_id, node_id)
+        _deliver_if_due(db, facts, thread_id=thread_id, node_id=node_id)
     except Exception:  # noqa: BLE001 - standards never fail a plan call
         logger.exception("standards attribution failed for {}", node_id)
-        return
-    if current is not None:
-        deliver_alone(db, facts, thread_id=thread_id, node_id=current, only_due=True)
 
 
 def run_with_standards(db: sqlite3.Connection, facts: dict, *, thread_id: str, node_id: str, draw: Callable):
     """Run the trial ``draw`` with this step's standards riding in its transaction; return the draw's result.
 
     ``draw(extra)`` is the trial draw, given the receipts' write (or None). The standards are read before
-    its transaction opens, and a failure of theirs never fails the draw or the plan call.
+    its transaction opens, and a failure of theirs never fails the draw or the plan call. The draw's
+    delivered lessons are counted against the reply's budget even when it returned them without drawing
+    (already recorded): the caller adds them to the reply after this returns.
     """
     standards: StepStandards | None = None
     try:
@@ -108,8 +120,10 @@ def run_with_standards(db: sqlite3.Connection, facts: dict, *, thread_id: str, n
     except Exception:  # noqa: BLE001 - standards never fail a plan call
         logger.exception("standards delivery failed for step {}", node_id)
         standards = None
+    delivered: object = None
     try:
-        return draw(None if standards is None else standards.in_trial_draw)
+        delivered = draw(None if standards is None else standards.in_trial_draw)
+        return delivered
     except Exception:
         if standards is not None:
             standards.trial_draw_failed()
@@ -117,6 +131,7 @@ def run_with_standards(db: sqlite3.Connection, facts: dict, *, thread_id: str, n
     finally:
         if standards is not None:
             try:
-                standards.finish()
+                lessons = delivered if isinstance(delivered, list) else None
+                standards.finish(trial_lessons=lessons)
             except Exception:  # noqa: BLE001 - standards never fail a plan call
                 logger.exception("standards delivery failed for step {}", node_id)

@@ -7,7 +7,8 @@ attached to the step). The doer receives each attached file whole in the plan
 reply it gets when it starts the step, under its own ``standards`` key beside
 ``trial_lessons``. Later reads of the step list the paths and the revision sent.
 
-Rules this module keeps:
+Rules this module keeps (the reply's wording is in ``core.step_standards_reply``; the attach
+points are in ``core.step_standards_attach``):
 
 - Never in a wake: a wake can be dropped before any Turn reads it, and only a
   reply a Turn received writes a receipt.
@@ -25,9 +26,8 @@ Rules this module keeps:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import hashlib
-import json
 from pathlib import Path
 import sqlite3
 from typing import Callable
@@ -36,30 +36,16 @@ import uuid
 from loguru import logger
 
 from core.skill_validation import _SKILL_DIR_RE
-from core.token_estimation import _estimate_tokens
-from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
+from core.step_standards_reply import _SHA_SHOWN, _Plan, _due, _plan
 from infra.time import utc_now_iso
 
-NOTICE_FIRST = (
-    "Standards for this step, widest scope first. Work to them, and check your result against them "
-    "before you finish the step. This is the only time their full text is sent; if it later leaves "
-    "your context, read the paths below."
-)
-NOTICE_LATER = "Their text was sent when this step started. If it is no longer in your context, read the file."
-NOT_ATTACHED = (
-    "Not attached: its registered owner is not this workflow's owner, so it is not a standard for this step. "
-    "Don't follow it as one. Carry on with the files above."
-)
 READ_ERROR = "Could not be read ({detail}). Carry on without it and say in your result that this standard was missing."
 RECEIPT_ERROR = (
     "The text above was sent, but the record that you received it was not saved. Nothing for you to do."
 )
-NAMED_NOTE = "Too long to include here. Read this file before you work on the step."
-CHANGED_SINCE = "current revision {revision}; read the file for the current text."
 
 #: The scopes a step's files come from, widest first.
 SCOPES = ("workspace", "project", "agent")
-_SHA_SHOWN = 8
 
 
 @dataclass(frozen=True)
@@ -123,6 +109,32 @@ def _workflow_owner(db: sqlite3.Connection, owner: str, workflow_ref: str) -> st
     return None if entry is None else entry.owner
 
 
+def _workflow_ref(db: sqlite3.Connection, node_id: str) -> str | None:
+    """The step's workflow ref, or None for an unknown node, a plain task, or a ref outside the name pattern.
+
+    Read through ``plans.public.node_row``, the facade's whole-node read; an unknown node is not a step.
+    """
+    from plans import public
+
+    try:
+        ref = public.node_row(db, node_id)["workflow_ref"]
+    except public.PlanError:
+        return None
+    return str(ref) if ref and _SKILL_DIR_RE.fullmatch(str(ref)) else None
+
+
+def _candidate_paths(db: sqlite3.Connection, owner: str, ref: str) -> list[tuple[str, str, Path]]:
+    """The scope files that exist for a step's ref, widest scope first, each path once. Nothing is read."""
+    found: list[tuple[str, str, Path]] = []
+    seen: set[Path] = set()
+    for scope, scope_id, root in _scope_roots(db, owner):
+        path = _guarded_file(root, ref)
+        if path is not None and path not in seen:
+            seen.add(path)
+            found.append((scope, scope_id, path))
+    return found
+
+
 def resolve_files(db: sqlite3.Connection, node_id: str, *, read: bool = True) -> list[StandardsFile]:
     """The standards files for a step, widest scope first; empty for a task that is no workflow step.
 
@@ -131,28 +143,21 @@ def resolve_files(db: sqlite3.Connection, node_id: str, *, read: bool = True) ->
     """
     from plans import public
 
-    node = db.execute("SELECT workflow_ref FROM plan_nodes WHERE id=?", (node_id,)).fetchone()
-    ref = None if node is None else node["workflow_ref"]
-    if not ref or not _SKILL_DIR_RE.fullmatch(str(ref)):
+    ref = _workflow_ref(db, node_id)
+    if ref is None:
         return []
     owner = public.node_owner_thread(node_id, db=db)
     if owner is None:
         return []
-    found: list[tuple[str, str, Path]] = []
-    seen: set[Path] = set()
-    for scope, scope_id, root in _scope_roots(db, owner):
-        path = _guarded_file(root, str(ref))
-        if path is not None and path not in seen:
-            seen.add(path)
-            found.append((scope, scope_id, path))
+    found = _candidate_paths(db, owner, ref)
     if not found:
         return []
     from registry.instruction_owners import InstructionFile, is_allowed_owner, recorded_owner
 
-    expected_owner = _workflow_owner(db, owner, str(ref))
+    expected_owner = _workflow_owner(db, owner, ref)
     files: list[StandardsFile] = []
     for scope, scope_id, path in found:
-        file = InstructionFile(path, scope, scope_id, scope_id if scope == "project" else None, str(ref))
+        file = InstructionFile(path, scope, scope_id, scope_id if scope == "project" else None, ref)
         if not is_allowed_owner(recorded_owner(path, db=db), file, db=db, workflow_owner_id=expected_owner):
             files.append(StandardsFile(scope, scope_id, str(path), attached=False))
         elif not read:
@@ -193,83 +198,52 @@ def _recorded(db: sqlite3.Connection, node_id: str) -> tuple[set[_Key], dict[str
     return keys, delivered
 
 
-def _entry(file: StandardsFile, **more: str) -> dict[str, str]:
-    return {"scope": file.scope, "path": file.path, **more}
+def candidate_files(db: sqlite3.Connection, node_id: str) -> list[tuple[str, str, Path]]:
+    """The standards files that exist for a step, widest scope first; empty for a task that is no workflow step.
+
+    Names them only: nothing is read, hashed or owner-checked.
+    """
+    from plans import public
+
+    ref = _workflow_ref(db, node_id)
+    if ref is None:
+        return []
+    owner = public.node_owner_thread(node_id, db=db)
+    return [] if owner is None else _candidate_paths(db, owner, ref)
 
 
-def _sent_entry(file: StandardsFile, sent: str) -> dict[str, str]:
-    entry = _entry(file, revision_sent=sent[:_SHA_SHOWN])
-    if file.sha256 is not None and file.sha256 != sent:
-        entry["changed_since"] = CHANGED_SINCE.format(revision=file.revision)
-    return entry
+def may_owe(
+    db: sqlite3.Connection, node_id: str, found: list[tuple[str, str, Path]] | None = None,
+) -> bool:
+    """Whether the step can still owe the doer text or news, answered before the full resolution.
 
-
-def listing(files: list[StandardsFile], delivered: dict[str, str]) -> dict | None:
-    """The reply fragment for a read that delivers nothing: each attached file's path and the revision sent."""
-    entries = [
-        _sent_entry(f, delivered[f.path]) if f.path in delivered else _entry(f)
-        for f in files if f.attached and f.error is None
-    ]
-    if not entries:
-        return None
-    standards: dict = {"files": entries}
-    if delivered:
-        standards["notice"] = NOTICE_LATER
-    return standards
-
-
-@dataclass
-class _Plan:
-    """What one delivery says and the receipt rows it needs."""
-
-    standards: dict | None
-    rows: list[tuple[StandardsFile, str, str | None]] = field(default_factory=list)
-
-
-def _plan(files: list[StandardsFile], keys: set[_Key], delivered: dict[str, str], base: dict) -> _Plan:
-    """Decide, for each file, whole text, named, or already sent, within the reply's remaining budget."""
-    sent: list[dict] = []
-    fresh: list[dict] = []
-    named: list[dict] = []
-    errors: list[dict] = []
-    not_attached: list[dict] = []
-    rows: list[tuple[StandardsFile, str, str | None]] = []
-
-    def assemble() -> dict:
-        standards: dict = {}
-        shown = [*fresh, *sent]
-        if shown:
-            standards["notice"] = NOTICE_FIRST if fresh else NOTICE_LATER
-            standards["files"] = shown
-        for key, value in (("named", named), ("errors", errors), ("not_attached", not_attached)):
-            if value:
-                standards[key] = value
-        return standards
-
-    for file in files:
-        if not file.attached:
-            not_attached.append(_entry(file, reason=NOT_ATTACHED))
-        elif file.error is not None:
-            errors.append(_entry(file, error=file.error))
-            if (file.path, None, "named") not in keys:
-                rows.append((file, "named", file.error))
-        elif file.path in delivered:
-            sent.append(_sent_entry(file, delivered[file.path]))
+    The request path asks this cheap question first, from receipts and each candidate file's current
+    revision only: no owner scan, no workflow-owner or registry lookups, no reply sizing. It answers
+    False only where the full delivery would attach nothing, because every candidate's text is
+    already delivered or news of its exact revision is receipted. Anything it cannot prove owes —
+    including a file the owner check alone would refuse — still pays the full resolution.
+    ``found`` is the step's ``candidate_files`` when the caller already holds them.
+    """
+    if found is None:
+        found = candidate_files(db, node_id)
+    if not found:
+        return False
+    keys, delivered = _recorded(db, node_id)
+    for _scope, _scope_id, path in found:
+        name = str(path)
+        if name in delivered:
+            continue
+        try:
+            data = path.read_bytes()
+            data.decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            sha = None  # unreadable: its error news carries no sha, exactly as _read receipts it
         else:
-            whole = _entry(file, revision=str(file.revision), text=str(file.text))
-            fresh.append(whole)
-            if _estimate_tokens(json.dumps({**base, "standards": assemble()}, sort_keys=True)) <= (
-                HARNESS_TOOL_RESULT_BUDGET_TOKENS
-            ):
-                if (file.path, file.sha256, "delivered") not in keys:
-                    rows.append((file, "delivered", None))
-            else:
-                fresh.pop()
-                named.append(_entry(file, revision=str(file.revision), note=NAMED_NOTE))
-                if (file.path, file.sha256, "named") not in keys:
-                    rows.append((file, "named", None))
-    standards = assemble()
-    return _Plan(standards or None, rows)
+            sha = hashlib.sha256(data).hexdigest()
+        if (name, sha, "named") in keys:
+            continue  # news of this exact revision was sent and receipted
+        return True
+    return False
 
 
 def _insert(tx: sqlite3.Connection, *, node_id: str, thread_id: str, turn_id: str | None,
@@ -295,13 +269,6 @@ def _turn_id() -> str | None:
 
     turn = getattr(_current_turn_identity.get(), "turn_id", None)
     return turn if isinstance(turn, str) and turn else None
-
-
-def _due(plan: _Plan) -> bool:
-    """Whether a delivery still owes the doer text or news: whole text now, a named file or a read error."""
-    standards = plan.standards or {}
-    return bool(standards.get("named") or standards.get("errors")
-                or any("text" in entry for entry in standards.get("files", ())))
 
 
 class StepStandards:
@@ -355,12 +322,16 @@ class StepStandards:
             logger.exception("standards receipt write failed for step {}", self._node_id)
             self._receipt_failed = True
 
-    def finish(self, *, only_due: bool = False) -> None:
+    def finish(self, *, only_due: bool = False, trial_lessons: list[dict] | None = None) -> None:
         """Write receipts nothing else wrote, then put the fragment (and any receipt error) in the reply.
 
         ``only_due`` leaves the reply alone unless some file's text, or news of one, is still owed.
+        ``trial_lessons`` are the lessons the caller will add to the reply after this returns — the
+        trial draw returns already-recorded text without ever consulting ``in_trial_draw`` — so the
+        budget is sized against the reply as it will actually be sent.
         """
-        plan = self._decide(self._facts)
+        base = {**self._facts, "trial_lessons": trial_lessons} if trial_lessons else self._facts
+        plan = self._decide(base)
         if only_due and not _due(plan):
             return
         if plan.rows and not self._in_trial_draw:

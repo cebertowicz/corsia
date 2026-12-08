@@ -285,7 +285,7 @@ def own_profile(conn) -> None:
     """Give an ownerless profile to the CORSIA agent, which writes it at first run and then hands it to the person.
 
     A failed registration never refuses the account: it is logged and counted, its savepoint is rolled
-    back, and the startup owner pass tries again; until then the CORSIA agent is told the file is not loaded.
+    back, and the startup owner pass tries again. The file loads either way: nothing filters on its owner.
     """
     from infra import config
     from registry.bootload import report_sync_failure
