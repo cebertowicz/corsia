@@ -1,4 +1,4 @@
-"""Disposable pane Keep projections, refreshed after a Files-list response."""
+"""Disposable Keep facts from the cleanup walk; the Files list reads them and never writes them."""
 
 from __future__ import annotations
 
@@ -62,35 +62,11 @@ def cached_states(db, paths: list[Path]) -> dict[Path, dict | None]:
     return result
 
 
-def persist_computed(generation: int, values: dict, computed_at: datetime) -> bool:
-    """Persist response-computed misses only if their source generation is current."""
-    db = get_db()
-    try:
-        with write_transaction(db, scope='persist_computed_keep_facts') as connection:
-            if connection.execute('SELECT value FROM file_keep_generation WHERE singleton=1').fetchone()[0] != generation:
-                return False
-            entries = {}
-            mappings = []
-            for path, (entry, root, state) in values.items():
-                key = str(entry)
-                entries[key] = (key, str(root) if root else None, int(state is not None),
-                                int(state['kept']) if state else 0,
-                                state['kept_at'].isoformat() if state and state['kept_at'] else None,
-                                state['source'] if state else None,
-                                state['last_change'].timestamp() if state else None, computed_at.isoformat())
-                mappings.append((str(path), key))
-            connection.executemany('''INSERT OR IGNORE INTO file_keep_entry_facts
-                (path,root,in_work_area,kept,kept_at,source,newest,computed_at) VALUES (?,?,?,?,?,?,?,?)''',
-                entries.values())
-            connection.executemany('''INSERT INTO file_keep_paths(path,entry_path) VALUES (?,?)
-                ON CONFLICT(path) DO UPDATE SET entry_path=excluded.entry_path''', mappings)
-        return True
-    finally:
-        db.close()
-
-
 def refresh_for_thread(thread_id: str) -> bool:
-    """Refresh all pane entries off the response path; return whether the fill committed."""
+    """Walk every pane entry of a thread and store the facts; return whether the fill committed.
+
+    This is the walk; only the nightly cleanup calls it, never a request.
+    """
     from registry.keep_areas import WorkAreas
     from registry.keep_state import collect_marks, keep_state
     from registry.view import _pane_visible_where

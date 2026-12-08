@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 from infra.database import get_db
-from tests.test_keep_pane_fill import _open, _setup
+from tests.test_keep_pane_read import _open, _setup
 
 
 @pytest.mark.parametrize('failure', ['policy', 'gitdir'])
@@ -11,7 +11,7 @@ def test_invalid_inventory_never_caches_outside(integration_client, monkeypatch,
     from registry import keep_facts
     from infra import config
 
-    thread, _, entries, _, _, _ = _setup(monkeypatch)
+    thread, _, entries, _, _ = _setup(monkeypatch)
     project = config.WORKSPACE / 'projects' / 'bad-project'
     repo = project / 'source' / 'repo'
     (repo / '.git' / 'worktrees' / 'broken').mkdir(parents=True, exist_ok=True)
@@ -49,7 +49,7 @@ def test_invalid_inventory_never_caches_outside(integration_client, monkeypatch,
 
 def test_failed_walk_does_not_cache_entry(integration_client, monkeypatch, caplog):
     from registry import keep_facts
-    thread, _, entries, _, _, _ = _setup(monkeypatch)
+    thread, _, entries, _, _ = _setup(monkeypatch)
     original = keep_facts.refresh_for_thread
     from registry import keep_state
     actual = keep_state.keep_state
@@ -67,50 +67,10 @@ def test_failed_walk_does_not_cache_entry(integration_client, monkeypatch, caplo
     assert 'walk failed' in caplog.text
 
 
-def test_discarded_refresh_starts_interval(integration_client, monkeypatch):
-    from api import registry_pane
-    from registry import keep_facts, keep_state
-    from registry.keep_store import write_keep
-    thread, _, entries, _, _, clock = _setup(monkeypatch)
-    _open(integration_client, thread)
-    registry_pane._keep_refreshed_at.pop(thread)
-    original_walk = keep_state.keep_state
-    original_refresh = keep_facts.refresh_for_thread
-    walks, results = [], []
-
-    def concurrent_keep(*args, **kwargs):
-        result = original_walk(*args, **kwargs)
-        walks.append(args[0])
-        if len(walks) == 1:
-            db = get_db()
-            try:
-                write_keep(entries[0], kind='person', by_id='user', source='manual', db=db)
-                db.commit()
-            finally:
-                db.close()
-        return result
-
-    def refresh(owner):
-        result = original_refresh(owner)
-        results.append(result)
-        return result
-
-    monkeypatch.setattr(keep_state, 'keep_state', concurrent_keep)
-    monkeypatch.setattr(keep_facts, 'refresh_for_thread', refresh)
-    _open(integration_client, thread)
-    assert results == [False]
-    assert registry_pane._keep_refreshed_at[thread] == clock[0]
-    count = len(walks)
-    assert count > 0
-    _open(integration_client, thread)
-    assert results == [False]
-    assert len(walks) == count
-
-
-def test_pane_failed_walk_is_logged_and_not_cached(integration_client, monkeypatch, caplog):
+def test_pane_failed_read_is_logged_and_not_cached(integration_client, monkeypatch, caplog):
     from registry import keep_pane
     from registry.keep_facts import cached_states
-    thread, _, entries, _, _, _ = _setup(monkeypatch)
+    thread, _, entries, _, _ = _setup(monkeypatch)
     original = keep_pane.keep_state
     def walk(path, *args, **kwargs):
         if str(path) == str(entries[0]):
@@ -120,25 +80,10 @@ def test_pane_failed_walk_is_logged_and_not_cached(integration_client, monkeypat
     _open(integration_client, thread)
     db = get_db()
     try:
-        assert set(cached_states(db, [e.resolve() for e in entries])) == {entries[1].resolve()}
+        assert cached_states(db, [e.resolve() for e in entries]) == {}
     finally:
         db.close()
     assert 'pane walk failed' in caplog.text
-
-
-def test_raised_refresh_starts_interval(integration_client, monkeypatch):
-    from api import registry_pane
-    from registry import keep_facts
-    thread, _, _, _, _, _ = _setup(monkeypatch)
-    registry_pane._keep_refreshed_at.pop(thread)
-    calls = []
-    def fail(owner):
-        calls.append(owner)
-        raise OSError('refresh failed')
-    monkeypatch.setattr(keep_facts, 'refresh_for_thread', fail)
-    _open(integration_client, thread)
-    _open(integration_client, thread)
-    assert calls == [thread]
 
 
 def test_comment_survives_failed_keep(integration_client, integration_workspace, monkeypatch, caplog):

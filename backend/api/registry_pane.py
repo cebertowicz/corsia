@@ -16,8 +16,6 @@ Ownership is checked the same way as the rest of the session routes.
 
 from __future__ import annotations
 
-import time
-
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from loguru import logger
 from pydantic import BaseModel
@@ -45,23 +43,6 @@ _reconcile_in_flight: set[str] = set()
 # Threads whose in-flight pass was triggered again before it finished.
 _reconcile_rerun_requested: set[str] = set()
 
-# A limit on work, shipped as a default while the project owner's decision on it
-# is open; the PR body records the basis.
-# Leave dates display days; stale newest times can only make them earlier, and
-# cleanup rechecks live before removal. Bound full walks to once per ten minutes.
-KEEP_REFRESH_INTERVAL_SECONDS = 10 * 60
-_keep_refreshed_at: dict[str, float] = {}
-_refresh_clock = time.monotonic
-
-
-async def _persist_computed_keep(pending) -> None:
-    from registry.keep_facts import persist_computed
-
-    try:
-        await run_in_db(persist_computed, *pending)
-    except Exception as exc:
-        logger.warning(f"background Keep cache fill failed: {exc!r}")
-
 
 async def _reconcile_after_response(thread_id: str) -> None:
     """Run safe reconcile repair after the pane response has been sent.
@@ -85,17 +66,9 @@ async def _reconcile_after_response(thread_id: str) -> None:
         while True:
             _reconcile_rerun_requested.discard(thread_id)
             try:
-                def reconcile_and_refresh() -> None:
-                    from registry.keep_facts import refresh_for_thread
-
-                    view.reconcile_for_thread(thread_id, mode="apply")
-                    now = _refresh_clock()
-                    previous = _keep_refreshed_at.get(thread_id)
-                    if previous is None or now - previous >= KEEP_REFRESH_INTERVAL_SECONDS:
-                        _keep_refreshed_at[thread_id] = now
-                        refresh_for_thread(thread_id)
-
-                await run_in_db(reconcile_and_refresh)
+                await run_in_db(
+                    lambda: view.reconcile_for_thread(thread_id, mode="apply")
+                )
             except Exception as exc:
                 logger.warning(
                     f"background artifact reconcile failed for {thread_id}: {exc!r}"
@@ -165,17 +138,14 @@ async def get_thread_artifacts(
         raise HTTPException(404, "Thread not found")
 
     def _pane():
-        pending = []
-        pane = view.pane_for_thread(thread_id, pending_keep=pending)
+        pane = view.pane_for_thread(thread_id)
         db = get_db()
         try:
-            return feedback_batches.annotate_pane(pane, user["id"], db=db), pending
+            return feedback_batches.annotate_pane(pane, user["id"], db=db)
         finally:
             db.close()
 
-    pane, pending = await run_in_db(_pane)
-    if pending:
-        background.add_task(_persist_computed_keep, pending[0])
+    pane = await run_in_db(_pane)
     background.add_task(_reconcile_after_response, thread_id)
     return pane
 

@@ -38,3 +38,24 @@ def entry_facts(entry: Path) -> tuple[float, float | None]:
                 if name == _MARKER and name in files:
                     marker = max(marker or changed, changed)
     return newest, marker
+
+
+def entry_estimate(entry: Path) -> tuple[float, float | None]:
+    """Return the entry's own times and its top keep marker, without walking it.
+
+    The Files list shows a date per row and never lists a folder's contents, so it
+    reads at most two inodes here. A change deeper in a folder is not seen, which
+    can only make a shown date earlier; removal walks the entry live before acting.
+    """
+    info = entry.lstat()
+    newest = _entry_time(info)
+    marker = newest if entry.name == _MARKER else None
+    if stat.S_ISDIR(info.st_mode):
+        try:
+            found = (entry / _MARKER).lstat()
+        except FileNotFoundError:
+            return newest, marker
+        if not stat.S_ISDIR(found.st_mode):
+            marker = _entry_time(found)
+            newest = max(newest, marker)
+    return newest, marker

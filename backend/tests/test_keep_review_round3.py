@@ -42,18 +42,6 @@ def test_deleting_facts_removes_mappings(db, tmp_path, operation):
     assert db.execute('SELECT count(*) FROM file_keep_paths WHERE path=?', (str(child),)).fetchone()[0] == 0
 
 
-def test_persist_computed_replaces_mapping(db, tmp_path):
-    from registry.keep_facts import persist_computed
-    now = datetime.now(timezone.utc)
-    old, new, child = (tmp_path / name for name in ('old', 'new', 'child'))
-    db.execute('INSERT INTO file_keep_entry_facts VALUES (?,?,?,?,?,?,?,?)', (str(old), None, 0, 0, None, None, None, now.isoformat()))
-    db.execute('INSERT INTO file_keep_paths VALUES (?,?)', (str(child), str(old)))
-    db.commit()
-    generation = db.execute('SELECT value FROM file_keep_generation').fetchone()[0]
-    assert persist_computed(generation, {child: (new, None, None)}, now)
-    assert db.execute('SELECT entry_path FROM file_keep_paths WHERE path=?', (str(child),)).fetchone()[0] == str(new)
-
-
 @pytest.mark.parametrize('failure', ['inventory', 'walk'])
 def test_pane_unknown_and_outside_states(db, tmp_path, monkeypatch, failure):
     from registry import keep_pane
@@ -96,8 +84,8 @@ def test_pane_unknown_and_outside_states(db, tmp_path, monkeypatch, failure):
 @pytest.mark.parametrize('failure', ['inventory', 'walk'])
 def test_unknown_reaches_pane_api(integration_client, integration_workspace, monkeypatch, failure):
     from registry import keep_pane
-    from tests.test_keep_pane_fill import _open, _setup
-    thread, _, entries, _, _, _ = _setup(monkeypatch)
+    from tests.test_keep_pane_read import _open, _setup
+    thread, _, entries, _, _ = _setup(monkeypatch)
     outside = integration_workspace / 'outside.md'
     outside.write_text('outside')
     db = get_db()
