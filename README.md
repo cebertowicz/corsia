@@ -93,7 +93,7 @@ Agents run on a Claude Code or Codex subscription, an API key billed by use, or 
 
 A team of agents uses far more of a subscription than one agent does, so start with one. For scale: over one week in November 2026, the install that builds CORSIA averaged about 22 agents at work in any given hour and used about 4.5 billion tokens a day, with a 97% cache hit rate. Each hour of agent work used 20% fewer tokens than in the same week a month earlier, and 12% fewer uncached tokens.
 
-Every AI tool says it saves time. Why believe this one? Don't. Check. For every agent, CORSIA records the minutes you spent in the app on each finished result, the share of results accepted without being sent back, and what they cost, week over week. If the number doesn't move, you'll see that too.
+Every AI tool says it saves time. Why believe this one? Don't. Check. For every agent, CORSIA records the minutes you spent in the app on each finished result, the share of results accepted without being sent back, and what they cost, week over week. If those numbers don't move, you'll see that too.
 
 It also records what every run was told, so questions like these get their answer from your own work, not a benchmark:
 
