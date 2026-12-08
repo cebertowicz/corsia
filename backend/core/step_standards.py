@@ -137,9 +137,16 @@ def _scope_lead(db: sqlite3.Connection, scope: str, scope_id: str, owner: str) -
 
 
 def _workflow_ref(db: sqlite3.Connection, node_id: str) -> str | None:
-    """The step's workflow ref, or None for an unknown node, a plain task, or a ref outside the name pattern."""
-    node = db.execute("SELECT workflow_ref FROM plan_nodes WHERE id=?", (node_id,)).fetchone()
-    ref = None if node is None else node["workflow_ref"]
+    """The step's workflow ref, or None for an unknown node, a plain task, or a ref outside the name pattern.
+
+    Read through ``plans.public.node_row``, the facade's whole-node read; an unknown node is not a step.
+    """
+    from plans import public
+
+    try:
+        ref = public.node_row(db, node_id)["workflow_ref"]
+    except public.PlanError:
+        return None
     return str(ref) if ref and _SKILL_DIR_RE.fullmatch(str(ref)) else None
 
 

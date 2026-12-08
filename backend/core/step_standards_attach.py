@@ -11,7 +11,7 @@ from typing import Callable
 from loguru import logger
 
 from core.step_standards import (
-    RECEIPT_ERROR, StepStandards, _recorded, listing, may_owe, resolve_files,
+    RECEIPT_ERROR, StepStandards, _recorded, _workflow_ref, listing, may_owe, resolve_files,
 )
 
 
@@ -51,20 +51,20 @@ def deliver_alone(
 
 
 def _doing(db: sqlite3.Connection, thread_id: str, node_id: str | None) -> str | None:
-    """The workflow step ``thread_id`` runs in its own plan: ``node_id``, or its current task when None."""
+    """The workflow step ``thread_id`` runs in its own plan: ``node_id``, or its current task when None.
+
+    Both reads are the plans facade's: ``node_row`` for a step's ref (core.step_standards._workflow_ref)
+    and ``attributed_selection`` for the doer's selected node.
+    """
     from plans.public import attributed_selection
 
-    if node_id is not None and db.execute(
-        "SELECT 1 FROM plan_nodes WHERE id=? AND workflow_ref IS NOT NULL", (node_id,),
-    ).fetchone() is None:
+    if node_id is not None and _workflow_ref(db, node_id) is None:
         return None
     selected = attributed_selection(db, thread_id)
     current = None if selected is None else str(selected["node_id"])
     if current is None or (node_id is not None and current != node_id):
         return None
-    if node_id is None and db.execute(
-        "SELECT 1 FROM plan_nodes WHERE id=? AND workflow_ref IS NOT NULL", (current,),
-    ).fetchone() is None:
+    if node_id is None and _workflow_ref(db, current) is None:
         return None
     return current
 
