@@ -11,7 +11,7 @@ from typing import Callable
 from loguru import logger
 
 from core.step_standards import (
-    RECEIPT_ERROR, WAKE_LINE, StepStandards, _recorded, listing, resolve_files,
+    RECEIPT_ERROR, StepStandards, _recorded, listing, resolve_files,
 )
 
 
@@ -120,14 +120,3 @@ def run_with_standards(db: sqlite3.Connection, facts: dict, *, thread_id: str, n
                 standards.finish()
             except Exception:  # noqa: BLE001 - standards never fail a plan call
                 logger.exception("standards delivery failed for step {}", node_id)
-
-
-def wake_line(db: sqlite3.Connection, node_id: str) -> str | None:
-    """The line a wake about ``node_id`` appends, naming its files; None when it has none.
-
-    Names only: nothing is read or hashed, and no receipt exists for a wake.
-    """
-    files = [f for f in resolve_files(db, node_id, read=False) if f.attached]
-    if not files:
-        return None
-    return WAKE_LINE.format(files=", ".join(f"{f.path} ({f.scope})" for f in files))

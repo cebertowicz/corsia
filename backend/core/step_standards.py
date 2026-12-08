@@ -55,7 +55,6 @@ RECEIPT_ERROR = (
 )
 NAMED_NOTE = "Too long to include here. Read this file before you work on the step."
 CHANGED_SINCE = "current revision {revision}; read the file for the current text."
-WAKE_LINE = "Standards for this step: {files}. Their text comes with your first read of the step."
 
 #: The scopes a step's files come from, widest first.
 SCOPES = ("workspace", "project", "agent")

@@ -216,17 +216,6 @@ def test_a_failure_after_the_receipt_insert_rolls_back_receipt_and_trial_togethe
     assert facts["standards"]["files"][0]["text"] and _receipts(db) == [("delivered", 0)]
 
 
-def test_dropped_wake_writes_nothing(db, env):
-    _write(env)
-    node = _node_row(db)
-    assert "ship.md" in sa.wake_line(db, node)
-    assert _receipts(db) == []
-
-
-def test_wake_line_none_without_files(db, env):
-    assert sa.wake_line(db, _node_row(db)) is None
-
-
 def test_first_read_after_wake_delivers_then_lists(db, env, monkeypatch):
     _write(env)
     node = _node_row(db)
