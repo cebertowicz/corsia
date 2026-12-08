@@ -8,88 +8,9 @@ the earlier line instead of adding another.
 
 _Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
 
-- A Claude Code chat whose saved session can't be resumed now rebuilds it from the chat's history and answers your message in the same turn, even when Claude Code quits before your message reaches it. Before, that case ended the turn with an error and your message went unanswered.
-- A comment box with more text than room now scrolls its own text and keeps the whole line you are typing in view, with who gets the comment and its Comment or Send button; a long unsent comment opened again shows its last line. Before, a box squeezed on a phone showed its first lines and cut off the one being typed.
-- A comment on an image, or on any text, that the server refuses now says why in its box in a document that is not live, as it already did in a live one, and a refused image comment names the image by its folder and file name instead of a path on your computer.
-- A comment or reply you pressed Comment or Send on that didn't post now goes again on its own, reading Sending…, when you open its document, image or chat, when the connection comes back, or when you return to the app, and it is never posted twice. Its box opens on its own text; if that text is gone or could be more than one place, the box opens with no place, keeps your words and says why. Words you typed but never sent come back in place and are never sent for you.
-- A comment posted while the app is busy with other requests, as on a phone reaching CORSIA remotely, now waits up to a minute for its turn to be sent instead of failing after 12 seconds without being sent; a server that never answers now takes up to 3 minutes, not 30 seconds, to say it couldn’t confirm the comment.
-- A comment that fails to post is now logged with how it was refused (its status and short code, never its words), so a failed comment can be traced to its cause.
-- A host access request now shows its details as plain labelled sections, with Reject as a button beside Approve and, when it can't be approved, one red line kept in the footer above the buttons. If a refresh fails, Approve and Revoke stay available, and an answer to a request or approval that changed or ended in the meantime isn’t applied; the panel says why. Before, each detail sat in its own box, Reject was a red button across from Approve, and a failed refresh turned off Approve and Revoke.
-- A host-access command can now use a saved item from Settings › Credentials, written as `"$(corsia item NAME)"`: the approval lists each item by its label and always comes to you, even with Auto-approve on; only that command gets the value, only while the access lasts, and the value is hidden in its output. A host access approval now opens under the standard "Host access approval" head with Done, with the agent's name at the top of its details.
-- A long press on suggested text, or on a word in a table cell, on a touch screen now keeps the word selected so Comment can be offered; before, the selection could vanish a moment after it formed.
-- A new project set up in the desktop app starts from CORSIA's published default coordination model; the app had left those files out, so setup drafted each project from scratch.
-- A shared-browser step waiting on you, such as entering a password, now stays in Needs you when the browser restarts or closes without the agent asking, as on an update. The agent that asked is told to open the page again and raises the same step, not a new one. Before, the restart closed the step and the agent was told someone else had closed it.
-- A Claude Code account whose usage check keeps failing now has its sign-in checked once per failure, and an expired login is marked signed out, so its row shows Sign in and no usage, instead of reading signed in for days. Signing an account out also clears its stored usage. Codex accounts are unchanged.
-- A background fork, such as a checkpoint or a review, no longer starts on a Claude Code or Codex account that is at its usage limit; it is refused, and no other account is chosen for it.
-- The file list beside a chat, and a document's comments, now load without re-reading every comment once per comment thread. A list of a few hundred documents with many comments took seconds to tens of seconds to mark which files have a reply you haven't read; it now takes a fraction of a second, and marks the same files.
-- The macOS app now runs its server on free-threaded Python.
-- The workspace's own context files now follow their owner like any other document, as a project's context files already did: you can accept or reject an agent's suggestions on them and type in them, and an agent that doesn't own one suggests instead of editing. Before, they couldn't be changed in the app at all, so suggestions on them could never land. CORSIA's own built-in instruction files stay read-only.
-- Saving a whole document with the file tools no longer keeps the "[Shared document · …]" line a read puts above it, so reading a document and writing it back leaves its text as it was; a first line that only looks like it, or the same line further down, is kept, and when the line is left out the save says so.
-- Access tokens are now hidden from agents in three more forms: a signed web token (JWT) anywhere in a command or message; an Authorization header written with quotes, as in a headers list or JSON; and a password, token or key field in JSON carried as text inside other JSON, such as the details an agent sends with an action. It also applies when an agent reads back an earlier chat. Other tokens, such as one after --token or in a custom header, stay visible unless their shape is one CORSIA already recognizes.
-- Accounts now share the work evenly: a new agent or chat with no named Claude Code or Codex account goes to the permitted, ready account with the fewest agents, and agents that move when an account hits its limit spread the same way. There is no order to set, so the order numbers and move up and down buttons in Settings are gone, and a project using the workspace's settings now reads "Use the workspace's rollover."
-- Activity keeps the item you're reading and your comment draft in place when the list changes, and tells you when it is no longer waiting on you.
-- Activity opens a shared-browser task in the asking chat's browser, even when no page is open in it yet, and uses the chat's compact document header on a phone.
-- Activity opens review documents even when they no longer appear in the asking chat's files.
-- Activity orders new items roughly by urgency until its agent sets their order.
-- Activity refreshes quickly again however many documents and comments you have, reading only the documents you commented in, and keeps one refresh open at a time, so a comment or other post from a phone over remote access is no longer held waiting for a free connection until it fails.
-- Activity separates your tasks from document reply notifications, groups replies by document, and lets you mark them read there. Each notification names its document by its title rather than its file name, and its count and the bar count only the replies to your comments; marking a document read there still clears all of its unread items, not just the counted replies. Decisions and messages to review are now in Activity instead of above the chat input; Activity also tells you when the list may be out of date.
-- Activity lists each approval an agent is waiting on to fill in a saved login or saved item on a site, in Your tasks. You approve or reject it there with the same choices as in the chat, and it leaves the list when you answer.
-- Activity shows email drafts waiting for you in Your tasks, where you can open and send them.
-- Activity shows instructions for tasks assigned to you.
-- After a failed sign-out at the end of a login approval, agents' browser commands no longer stay blocked until CORSIA restarts.
-- For as long as CORSIA keeps its temporary count of agents' tool calls made with no plan task selected, the CORSIA agent and project conductors can read it beside the calls made with a task, and the share, per agent, per day and for a project. The no-task count is a lower bound, starts when CORSIA began recording it, and is dated when each turn ended; the read says all three. Before, CORSIA recorded the count but nothing could read it.
-- The list of measures an agent reads before reading a Measurement series now adds up its scope's model cost from the hourly usage totals the Cost card already reads, with the same figures. On a test copy with 2.4 million usage records, that sum took 2 to 3 seconds, and 12 to 13 seconds when the database wasn't already in memory; it now takes under a second either way.
-- An account whose last sign-in check failed no longer reads as ready or gets chosen for chats until a check passes, and an account you just signed in is checked at once.
-- A plan step waiting on a delegated worker whose input is held for its account no longer says "Its account is ready" when the account has only been signed in; it now says the account is signed in.
-- An agent can now move an idle chat to another account that both its project and the chat's project allow, including a chat held on an account at its limit; before, every such move was refused as if the chat were busy. A chat with a running turn or a message mid-write is still refused, and the refusal says why.
-- An unsent chat comment or reply now comes back after a reload, a quit and relaunch, or an update restart, the same as document comment drafts; before, it was lost.
-- An update whose database steps only add tables or indexes no longer checks every table for broken links and re-reads its safety copy afterwards; on one large database that held the update for 298 seconds.
-- An update that leaves too little room for its safety copy after preparing now explains that it needs more room before CORSIA restarts.
-- Browse a project's documents from its pane even when no chat is open.
-- Choose which agents and projects can use each saved login or item in Settings › Credentials. Agents that an agent starts can use what it may use. For credentials saved before this change, agents ask you each time until you choose who can use them.
-- Commenting on an image or text taller than the window no longer makes the screen jump: opening its comment moves the document once, and scrolling or typing afterward leaves it where you put it. Comment stays in the window beside a tall selection, including after you scroll.
-- Comments and suggestions that span more than one line stay on their text when the document changes elsewhere, and can be accepted.
-- Comments that need your decision no longer sit over the document: their count shows in Details, where Dismiss all clears them, and on an image in its comments list, where Dismiss all sits in the heading. Details turns amber while one is waiting, and the Comments count is unchanged.
-- Document tables no longer leave an empty band underneath on touch screens.
-- First run is shorter and shows how you steer your agents: your profile becomes yours when you approve your About you doc (or at the end of setup if you skip it), agents then suggest changes to it for you to accept, setup explains workflows, the access step drops the Auto-approve paragraph, and the opening message is cut from 241 words to 143: what an agent is, that CORSIA is one too, and a one-line project.
-- If an approved host-access request cannot start, CORSIA now says why and what to do next.
-- In the shared browser, typing and clicking keep working after you press Enter to sign in on a form from another site that is embedded in the page; before, the browser could stop taking keys and clicks until it was reopened.
-- Installing from source now replaces an incompatible Python environment and restores the previous one if setup fails.
-- On a touch screen, Comment is again the round accent button, centred at the bottom of the screen above the keyboard, with no bar behind it; a selected last line still never sits under it.
-- On a touch screen, the Comment button no longer covers the buttons of a task or review request at the bottom of a document, or the new-comments jump button on a narrow screen: it sits just above them while they show, and goes back to the bottom of the screen when they leave.
-- On a phone, the bar at the top of the screen is now evenly frosted over the chat as it scrolls beneath it; before, its lower part let the chat show through unblurred and ended in a hard line.
-- On a phone, the New chat button in the menu no longer carries an orange dot that could read as unread; the menu's rows and the button that opens the menu still mark what needs you.
-- On macOS, CORSIA's server appears as CORSIA in Activity Monitor instead of python3.
-- On macOS, new CORSIA logs go to Library/Logs/CORSIA, where agents can read them. Existing logs stay where they are.
-- Switching to another chat now loads its messages first and fills in the file list beside it once they have loaded; until then the list shows Loading… instead of the previous chat's files. The file list never reads itself twice at once: switching chat, reconnecting or pressing Retry stops the read in progress and starts one new read. Before, a chat and a slow file list loaded together and slowed each other, the previous chat's files stayed in the list until the new ones arrived, and a slow list could pile up several reads of itself.
-- Opening a finished workflow step in a chat's list of completed tasks shows where it sits in the plan and Open in plan, no longer the instructions the agent followed for that step.
-- Phone header sits closer to the top of the screen when CORSIA is added to the Home Screen.
-- Pressing a reply in the comment you are already reading no longer scrolls the document back to the comment's text; in a long thread the page used to jump when you pressed a later reply. Go to text still takes you to the text, and in a phone's comment list a press inside the comment you are reading now leaves the list and the document where they are.
-- Plan task details now show the reading of the goal the task works under and what done means.
-- A merged or closed pull request now leaves a chat's files within a few minutes even when GitHub's notice of the close never reached CORSIA, as long as the agent that opened it hasn't been archived. Before, it stayed listed as open.
-- Replies in a chat now show live within a few seconds of coming back to CORSIA after it was in the background, as a phone Home Screen app or a hidden browser tab; before, if the connection had dropped while it was away, new replies could take a minute or more to show unless you switched chats or reloaded.
-- Replies to your chat comments stay in their chat, where the new-replies button takes you to them; Activity lists replies in documents.
-- Revoke host access in its drawer is now a plain button; before, it was red.
-- Saved logins now work when a site's sign-in form is embedded in the page, including one from another site such as a sign-in provider's: sign in there yourself in the shared browser and CORSIA offers to save the login, and an agent can then fill it in, only on the site the form comes from. An agent no longer fills in a sign-in form that isn't showing; it asks you to open the sign-in first. Agents can now finish signing in with a saved login on sites like Apple's, where they used to stop after filling in the password; if the site refuses the saved password, the login is marked out of date.
-- Saved logins: the save offer now appears on sign-ins that keep the password field hidden until you enter your email or username, such as Apple's; a saved login fills that field only once it shows.
-- Selecting new text in a document while a comment is still posting now opens an empty comment box; before, the box showed the comment being posted, and the new comment was folded into it once the post finished. A comment that couldn't be posted comes back one at a time, oldest first.
-- Settings › Credentials now has a Logins group listing your saved logins, each with its username, a note that all agents can ask to fill it in, and when it was last used. A login that is out of date says so, until you next sign in there. Remove asks for your CORSIA password.
-- Settings › Keys is now called Settings › Credentials. It holds the same keys and saved logins as before.
-- Skills brought over from another agent tool are no longer left out because their example code shows a placeholder such as YOUR_API_KEY or $API_KEY.
-- Starting CORSIA no longer logs an error for each project whose folder no longer exists.
-- Tall images in a document, such as a phone screenshot, are now held to a height that fits the window, with their width following, so one no longer fills the screen; wide and square images and images inside a table are unchanged, and pressing an image still opens it at full size.
-- The Measurement screen's Workflows table now loads its rows in seconds, with the same figures. A workflow's run history loads when you open its row, with a placeholder until it arrives. Agents can now read the table through their own tools, a page of rows at a time, and an opened workflow's run history a page at a time too. Before, the table waited for every run of every workflow, which could take half a minute and was too large for an agent to read.
-- The Send button on comment replies is the app's standard button and is easier to tap on a phone.
-- The Where it works action in Credentials and Connected apps is now called Access.
-- The update progress bar no longer immediately moves into restart when a status check fails while agents are still finishing.
-- Three skills written for software work (product-thinking, engineering-standards and agent-experience) no longer come with CORSIA, so projects without software stop paying for them on every turn. A project that needs them installs them from the skill library, which offers CORSIA's own skills whether or not you turned on community improvements. An install that updates loses them until they are installed there.
-- Pressing Show earlier replies in a document's comment sheet on a phone no longer makes the sheet grow or the page scroll: the sheet keeps its height and the earlier replies scroll inside it.
-- Email drafts have Send now and Don’t send buttons: one click sends the draft exactly as you see it.
-- Agents send a saved email, invite or text draft themselves, without waiting for a reply from you in chat; a draft changed since it was saved still isn't sent.
-
 ## v0.5.0 — Activity as your to-do list, plans in the order you set, steadier comments and a safer shared browser
 
-Released 2026-11-24.
+Released 2026-12-08.
 
 ### Upgrading
 
@@ -97,9 +18,28 @@ Released 2026-11-24.
 
 ### Activity
 
+- Activity keeps the item you're reading and your comment draft in place when the list changes, and tells you when it is no longer waiting on you.
+- Activity lists each approval an agent is waiting on to fill in a saved login or saved item on a site, in Your tasks. You approve or reject it there with the same choices as in the chat, and it leaves the list when you answer.
+- Activity opens a shared-browser task in the asking chat's browser, even when no page is open in it yet, and uses the chat's compact document header on a phone.
+- Activity opens review documents even when they no longer appear in the asking chat's files.
+- Activity orders new items roughly by urgency until its agent sets their order.
+- Activity refreshes quickly again however many documents and comments you have, reading only the documents you commented in, and keeps one refresh open at a time, so a comment or other post from a phone over remote access is no longer held waiting for a free connection until it fails.
+- Activity separates your tasks from document reply notifications, groups replies by document, and lets you mark them read there. Each notification names its document by its title rather than its file name, and its count and the bar count only the replies to your comments; marking a document read there still clears all of its unread items, not just the counted replies. Decisions and messages to review are now in Activity instead of above the chat input; Activity also tells you when the list may be out of date.
+- Activity shows email drafts waiting for you in Your tasks, where you can open and send them.
+- Activity shows instructions for tasks assigned to you.
+
 - Activity is now your to-do list: everything waiting on you (documents to approve, decisions, steps only you can do, messages waiting for your yes, and replies to your comments) in one list, in the order the project's conductor sets (CORSIA's outside a project), each with why it is there. The top item opens beside the list, in the same pane a chat uses, with its control at the bottom; once you act, the next item opens, and Next moves on without acting. On a phone the list and the open item take turns, with your place and Next in the app bar. An item that comes back to the list is ranked again. Documents opened here no longer add tabs to their chats. The old Continue, Needs you, In progress, Waiting and Complete sections and the Measures button are gone; Measurement stays in the sidebar.
 
+### Email drafts
+
+- Agents send a saved email, invite or text draft themselves, without waiting for a reply from you in chat; a draft changed since it was saved still isn't sent.
+- Email drafts have Send now and Don’t send buttons: one click sends the draft exactly as you see it.
+
 ### Plans and priorities
+
+- A plan step waiting on a delegated worker whose input is held for its account no longer says "Its account is ready" when the account has only been signed in; it now says the account is signed in.
+- Opening a finished workflow step in a chat's list of completed tasks shows where it sits in the plan and Open in plan, no longer the instructions the agent followed for that step.
+- Plan task details now show the reading of the goal the task works under and what done means.
 
 - A failed workflow step now closes only work that depends on it; independent work stays open.
 - A plan row for work handed to a helper reads Working only while the helper is on that step, in the plan and in Activity, and a plan refuses moving such a task to Later while its helper is still on it. A phase opens only when it holds moving work or something for you; a phase holding only waiting steps stays closed, though a step whose helper has stopped still opens it. Before, parked work could read Working and waiting phases opened.
@@ -126,6 +66,29 @@ Released 2026-11-24.
 - When you approve a workflow step with a long name, an offer to hand future approvals to the agent now fits its task's title and shows the full names below; before, creating the offer could fail your approval.
 
 ### Comments and suggestions
+
+- A comment box with more text than room now scrolls its own text and keeps the whole line you are typing in view, with who gets the comment and its Comment or Send button; a long unsent comment opened again shows its last line. Before, a box squeezed on a phone showed its first lines and cut off the one being typed.
+- A comment on an image, or on any text, that the server refuses now says why in its box in a document that is not live, as it already did in a live one, and a refused image comment names the image by its folder and file name instead of a path on your computer.
+- A comment or reply you pressed Comment or Send on that didn't post now goes again on its own, reading Sending…, when you open its document, image or chat, when the connection comes back, or when you return to the app, and it is never posted twice. Its box opens on its own text; if that text is gone or could be more than one place, the box opens with no place, keeps your words and says why. Words you typed but never sent come back in place and are never sent for you.
+- A comment posted while the app is busy with other requests, as on a phone reaching CORSIA remotely, now waits up to a minute for its turn to be sent instead of failing after 12 seconds without being sent; a server that never answers now takes up to 3 minutes, not 30 seconds, to say it couldn’t confirm the comment.
+- A comment that fails to post is now logged with how it was refused (its status and short code, never its words), so a failed comment can be traced to its cause.
+- A long press on suggested text, or on a word in a table cell, on a touch screen now keeps the word selected so Comment can be offered; before, the selection could vanish a moment after it formed.
+- An unsent chat comment or reply now comes back after a reload, a quit and relaunch, or an update restart, the same as document comment drafts; before, it was lost.
+- Browse a project's documents from its pane even when no chat is open.
+- Commenting on an image or text taller than the window no longer makes the screen jump: opening its comment moves the document once, and scrolling or typing afterward leaves it where you put it. Comment stays in the window beside a tall selection, including after you scroll.
+- Comments and suggestions that span more than one line stay on their text when the document changes elsewhere, and can be accepted.
+- Comments that need your decision no longer sit over the document: their count shows in Details, where Dismiss all clears them, and on an image in its comments list, where Dismiss all sits in the heading. Details turns amber while one is waiting, and the Comments count is unchanged.
+- Document tables no longer leave an empty band underneath on touch screens.
+- On a touch screen, Comment is again the round accent button, centred at the bottom of the screen above the keyboard, with no bar behind it; a selected last line still never sits under it.
+- On a touch screen, the Comment button no longer covers the buttons of a task or review request at the bottom of a document, or the new-comments jump button on a narrow screen: it sits just above them while they show, and goes back to the bottom of the screen when they leave.
+- Pressing a reply in the comment you are already reading no longer scrolls the document back to the comment's text; in a long thread the page used to jump when you pressed a later reply. Go to text still takes you to the text, and in a phone's comment list a press inside the comment you are reading now leaves the list and the document where they are.
+- Pressing Show earlier replies in a document's comment sheet on a phone no longer makes the sheet grow or the page scroll: the sheet keeps its height and the earlier replies scroll inside it.
+- Replies to your chat comments stay in their chat, where the new-replies button takes you to them; Activity lists replies in documents.
+- Saving a whole document with the file tools no longer keeps the "[Shared document · …]" line a read puts above it, so reading a document and writing it back leaves its text as it was; a first line that only looks like it, or the same line further down, is kept, and when the line is left out the save says so.
+- Selecting new text in a document while a comment is still posting now opens an empty comment box; before, the box showed the comment being posted, and the new comment was folded into it once the post finished. A comment that couldn't be posted comes back one at a time, oldest first.
+- Tall images in a document, such as a phone screenshot, are now held to a height that fits the window, with their width following, so one no longer fills the screen; wide and square images and images inside a table are unchanged, and pressing an image still opens it at full size.
+- The Send button on comment replies is the app's standard button and is easier to tap on a phone.
+- The workspace's own context files now follow their owner like any other document, as a project's context files already did: you can accept or reject an agent's suggestions on them and type in them, and an agent that doesn't own one suggests instead of editing. Before, they couldn't be changed in the app at all, so suggestions on them could never land. CORSIA's own built-in instruction files stay read-only.
 
 - A click on a comment highlighted in a table or diagram opens its card and keeps it open; before, it could close again at once. Clicking it a second time no longer sends your next typing to the top of the document.
 - A comment box you are typing in no longer closes when the document changes under it, such as when an agent rewrites the file above your text; it closes only when you scroll it away yourself.
@@ -194,6 +157,8 @@ Released 2026-11-24.
 
 ### Documents
 
+- The file list beside a chat, and a document's comments, now load without re-reading every comment once per comment thread. A list of a few hundred documents with many comments took seconds to tens of seconds to mark which files have a reply you haven't read; it now takes a fraction of a second, and marks the same files.
+
 - A block of code in a document no longer shows a stray label, such as ts, on a line above it; the saved text is unchanged.
 - A document on a touch screen opens for reading and commenting, with Edit in its menu and Done to end typing. Selecting text offers Comment in a bar fixed at the bottom of the screen, above the keyboard when it is open, instead of next to the selection where it covers the phone's own handles and menu; the document leaves room so a selected line never sits under the bar. Changing modes keeps your writing and unfinished comments.
 - A document promoted to a new place keeps its comments, and the task that held them for you follows it; before, it opened with no comments and the task closed saying they couldn't be shown.
@@ -239,6 +204,13 @@ Released 2026-11-24.
 
 ### Chat
 
+- A Claude Code chat whose saved session can't be resumed now rebuilds it from the chat's history and answers your message in the same turn, even when Claude Code quits before your message reaches it. Before, that case ended the turn with an error and your message went unanswered.
+- On a phone, the bar at the top of the screen is now evenly frosted over the chat as it scrolls beneath it; before, its lower part let the chat show through unblurred and ended in a hard line.
+- On a phone, the New chat button in the menu no longer carries an orange dot that could read as unread; the menu's rows and the button that opens the menu still mark what needs you.
+- Phone header sits closer to the top of the screen when CORSIA is added to the Home Screen.
+- Replies in a chat now show live within a few seconds of coming back to CORSIA after it was in the background, as a phone Home Screen app or a hidden browser tab; before, if the connection had dropped while it was away, new replies could take a minute or more to show unless you switched chats or reloaded.
+- Switching to another chat now loads its messages first and fills in the file list beside it once they have loaded; until then the list shows Loading… instead of the previous chat's files. The file list never reads itself twice at once: switching chat, reconnecting or pressing Retry stops the read in progress and starts one new read. Before, a chat and a slow file list loaded together and slowed each other, the previous chat's files stayed in the list until the new ones arrived, and a slow list could pile up several reads of itself.
+
 - A chat comment card beside the message box now accepts clicks on its reply field and Send.
 - A chat comment thread shows an agent's answer once, even when the answer tags several of its comments; before, it showed once for each.
 - A chat comment thread you left to switch conversations reopens with the reply you were writing when you return; before, it did not reopen.
@@ -263,6 +235,12 @@ Released 2026-11-24.
 
 ### The shared browser
 
+- A shared-browser step waiting on you, such as entering a password, now stays in Needs you when the browser restarts or closes without the agent asking, as on an update. The agent that asked is told to open the page again and raises the same step, not a new one. Before, the restart closed the step and the agent was told someone else had closed it.
+- After a failed sign-out at the end of a login approval, agents' browser commands no longer stay blocked until CORSIA restarts.
+- In the shared browser, typing and clicking keep working after you press Enter to sign in on a form from another site that is embedded in the page; before, the browser could stop taking keys and clicks until it was reopened.
+- Saved logins now work when a site's sign-in form is embedded in the page, including one from another site such as a sign-in provider's: sign in there yourself in the shared browser and CORSIA offers to save the login, and an agent can then fill it in, only on the site the form comes from. An agent no longer fills in a sign-in form that isn't showing; it asks you to open the sign-in first. Agents can now finish signing in with a saved login on sites like Apple's, where they used to stop after filling in the password; if the site refuses the saved password, the login is marked out of date.
+- Saved logins: the save offer now appears on sign-ins that keep the password field hidden until you enter your email or username, such as Apple's; a saved login fills that field only once it shows.
+
 - A browser page's text fields now open your phone's keyboard when you tap them, so you can type or paste into the shared page, including on a page scrolled down and when the pane is larger than the page; before, no field box was drawn there.
 - A browser step only you can finish, such as a password page, opens the shared browser in one press from its chat chip or its plan row, at any width; before, the press opened the task's details instead.
 - A password page or another step only you can finish that is still open when its browser session ends now closes, and the agent that opened it gets a turn saying it wasn't finished.
@@ -281,6 +259,12 @@ Released 2026-11-24.
 - With the browser pane open, an agent can now click and fill links and fields inside an embedded frame, such as a sign-in or payment box from another site; before, every such click was refused as covered. A target that another element covers is still refused, and so is one that two frames laid out alike could both hold, so the agent never writes in the wrong frame. On a page that is still scrolling smoothly, the write waits for the frame to stop moving instead of being refused; if it never settles, it is still refused.
 
 ### Agents and connected tools
+
+- A merged or closed pull request now leaves a chat's files within a few minutes even when GitHub's notice of the close never reached CORSIA, as long as the agent that opened it hasn't been archived. Before, it stayed listed as open.
+- On macOS, CORSIA's server appears as CORSIA in Activity Monitor instead of python3.
+- On macOS, new CORSIA logs go to Library/Logs/CORSIA, where agents can read them. Existing logs stay where they are.
+- Skills brought over from another agent tool are no longer left out because their example code shows a placeholder such as YOUR_API_KEY or $API_KEY.
+- Three skills written for software work (product-thinking, engineering-standards and agent-experience) no longer come with CORSIA, so projects without software stop paying for them on every turn. A project that needs them installs them from the skill library, which offers CORSIA's own skills whether or not you turned on community improvements. An install that updates loses them until they are installed there.
 
 - A checkpoint update cut off by a provider usage limit now keeps the last complete summary instead of the refusal text, and waits for the limit to reset; this holds for Claude Code and Codex.
 - A conductor now also owns patterns across its agents, including a failure that a cheaper earlier check in another agent's workflow would have caught.
@@ -323,6 +307,12 @@ Released 2026-11-24.
 
 ### Models and providers
 
+- A background fork, such as a checkpoint or a review, no longer starts on a Claude Code or Codex account that is at its usage limit; it is refused, and no other account is chosen for it.
+- A Claude Code account whose usage check keeps failing now has its sign-in checked once per failure, and an expired login is marked signed out, so its row shows Sign in and no usage, instead of reading signed in for days. Signing an account out also clears its stored usage. Codex accounts are unchanged.
+- Accounts now share the work evenly: a new agent or chat with no named Claude Code or Codex account goes to the permitted, ready account with the fewest agents, and agents that move when an account hits its limit spread the same way. There is no order to set, so the order numbers and move up and down buttons in Settings are gone, and a project using the workspace's settings now reads "Use the workspace's rollover."
+- An account whose last sign-in check failed no longer reads as ready or gets chosen for chats until a check passes, and an account you just signed in is checked at once.
+- An agent can now move an idle chat to another account that both its project and the chat's project allow, including a chat held on an account at its limit; before, every such move was refused as if the chat were busy. A chat with a running turn or a message mid-write is still refused, and the refusal says why.
+
 - A chat no longer shows provider usage-limit errors or the resume chip, including in earlier messages and when work does not continue. The held message above the composer remains.
 - A chat that hits Claude Code's 5-hour limit now moves to another account, or waits for the reset, as it does for other usage limits; before, it stopped as an ordinary failure.
 - A chat whose Claude Code session can't be resumed now sends your message again instead of sometimes ending with an error.
@@ -344,6 +334,10 @@ Released 2026-11-24.
 
 ### Measurement
 
+- For as long as CORSIA keeps its temporary count of agents' tool calls made with no plan task selected, the CORSIA agent and project conductors can read it beside the calls made with a task, and the share, per agent, per day and for a project. The no-task count is a lower bound, starts when CORSIA began recording it, and is dated when each turn ended; the read says all three. Before, CORSIA recorded the count but nothing could read it.
+- The list of measures an agent reads before reading a Measurement series now adds up its scope's model cost from the hourly usage totals the Cost card already reads, with the same figures. On a test copy with 2.4 million usage records, that sum took 2 to 3 seconds, and 12 to 13 seconds when the database wasn't already in memory; it now takes under a second either way.
+- The Measurement screen's Workflows table now loads its rows in seconds, with the same figures. A workflow's run history loads when you open its row, with a placeholder until it arrives. Agents can now read the table through their own tools, a page of rows at a time, and an opened workflow's run history a page at a time too. Before, the table waited for every run of every workflow, which could take half a minute and was too large for an agent to read.
+
 - Measurement now prices calls on Fable 5.2, Haiku 5.5 and Terra 6.1 at their published API prices, and Sonnet 5.5's cache reads at its current rate; before, Fable and Terra calls showed no price and Haiku was priced at the wrong long-input threshold.
 - Measurement now shows workflow runs, their version trends, failed steps and the agents that ran them; a run opens in its plan.
 - Measurement pages load faster, and leaving a page no longer makes the next one wait behind it.
@@ -352,6 +346,15 @@ Released 2026-11-24.
 - Workflow version comparisons now count a run once it ends, and group each run by the model of the agent that ran it. Earlier, runs made of several tasks never counted.
 
 ### Setup and updates
+
+- A new project set up in the desktop app starts from CORSIA's published default coordination model; the app had left those files out, so setup drafted each project from scratch.
+- An update that leaves too little room for its safety copy after preparing now explains that it needs more room before CORSIA restarts.
+- An update whose database steps only add tables or indexes no longer checks every table for broken links and re-reads its safety copy afterwards; on one large database that held the update for 298 seconds.
+- First run is shorter and shows how you steer your agents: your profile becomes yours when you approve your About you doc (or at the end of setup if you skip it), agents then suggest changes to it for you to accept, setup explains workflows, the access step drops the Auto-approve paragraph, and the opening message is cut from 241 words to 143: what an agent is, that CORSIA is one too, and a one-line project.
+- Installing from source now replaces an incompatible Python environment and restores the previous one if setup fails.
+- Starting CORSIA no longer logs an error for each project whose folder no longer exists.
+- The macOS app now runs its server on free-threaded Python.
+- The update progress bar no longer immediately moves into restart when a status check fails while agents are still finishing.
 
 - A failed update now says it failed and which version CORSIA is on, with no percentage or progress bar; one that couldn’t begin says Couldn’t start the update, and one whose restart failed says CORSIA didn’t restart.
 - After a restart, CORSIA records the actions it interrupted as unfinished, so they no longer stop a later checkpoint.
@@ -374,6 +377,16 @@ Released 2026-11-24.
 - Your About you doc now gets each fact as its own suggestion, so you can accept or reject them one at a time, and its headings are left alone.
 
 ### Security and approvals
+
+- A host access request now shows its details as plain labelled sections, with Reject as a button beside Approve and, when it can't be approved, one red line kept in the footer above the buttons. If a refresh fails, Approve and Revoke stay available, and an answer to a request or approval that changed or ended in the meantime isn’t applied; the panel says why. Before, each detail sat in its own box, Reject was a red button across from Approve, and a failed refresh turned off Approve and Revoke.
+- A host-access command can now use a saved item from Settings › Credentials, written as `"$(corsia item NAME)"`: the approval lists each item by its label and always comes to you, even with Auto-approve on; only that command gets the value, only while the access lasts, and the value is hidden in its output. A host access approval now opens under the standard "Host access approval" head with Done, with the agent's name at the top of its details.
+- Access tokens are now hidden from agents in three more forms: a signed web token (JWT) anywhere in a command or message; an Authorization header written with quotes, as in a headers list or JSON; and a password, token or key field in JSON carried as text inside other JSON, such as the details an agent sends with an action. It also applies when an agent reads back an earlier chat. Other tokens, such as one after --token or in a custom header, stay visible unless their shape is one CORSIA already recognizes.
+- Choose which agents and projects can use each saved login or item in Settings › Credentials. Agents that an agent starts can use what it may use. For credentials saved before this change, agents ask you each time until you choose who can use them.
+- If an approved host-access request cannot start, CORSIA now says why and what to do next.
+- Revoke host access in its drawer is now a plain button; before, it was red.
+- Settings › Credentials now has a Logins group listing your saved logins, each with its username, a note that all agents can ask to fill it in, and when it was last used. A login that is out of date says so, until you next sign in there. Remove asks for your CORSIA password.
+- Settings › Keys is now called Settings › Credentials. It holds the same keys and saved logins as before.
+- The Where it works action in Credentials and Connected apps is now called Access.
 
 - A reply to a comment is now accepted only on the document that comment is on.
 - A repository an agent attaches to a project is now refused if its Git settings go beyond a short safe list, since some settings can run a program; the refusal names each setting to remove, and adding that repository yourself in Project settings still works.
