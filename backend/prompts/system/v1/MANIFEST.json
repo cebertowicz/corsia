@@ -10,7 +10,7 @@
       "bytes": 7747,
       "kind": "context",
       "path": "context/10-HOW-TO-WORK.md",
-      "sha256": "1916a03d2a2018160fc6d0a9fd189d93c57b83c3f8c5d4e7855c653cbdcda889"
+      "sha256": "1ac4c449de4860722d12c4c775d7faba6576ea799a67baeedaa3743897e1f6a7"
     },
     {
       "bytes": 830,
@@ -388,10 +388,10 @@
       "sha256": "555c420af73ca25223f147bcd40a2e471fc96fa97216c04861881bea2bc2377e"
     },
     {
-      "bytes": 8928,
+      "bytes": 8933,
       "kind": "skill",
       "path": "skills/memory-placement/SKILL.md",
-      "sha256": "a7f7490bac983cc3319db9016c32094d7d0b8deb61ace2d09b1ac1822950682d"
+      "sha256": "273df9cbcb3185e0047d0ee010824db2c1f37a90bd636c82c7a98c010b5f8a5a"
     },
     {
       "bytes": 5914,

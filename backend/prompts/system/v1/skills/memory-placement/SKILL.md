@@ -41,13 +41,13 @@ Apply "You didn't learn" in the always-loaded "How to work here". Preserve incid
 
 ## 4. Triage a correction
 
-When a person corrects you, or a correction note arrives in your turn: fix the work first. The triage is working state, not part of your reply. A note usually arrives a turn after the correction itself: if you already fixed and triaged that correction, do nothing more, and never place its lesson twice.
+When a person corrects you, or a correction note arrives in your turn: triage it before you fix the work. The triage is working state, not part of your reply. A note usually arrives a turn after the correction itself: if you already triaged that correction, do nothing more, and never place its lesson twice.
 
 **Tier.** Set one. You may raise a proposed tier, never lower a Serious one.
 - **Not a correction** (a question, an approval, a changed mind, a new request): do it; nothing else.
 - **Instruction** (a rule the person states): place their words in its permanent home (section 2). Never a trial.
 - **Note** (a one-off, low-stakes detail): fix it; if a delivered rule or fact was wrong, apply cause 1 too.
-- **Miss** (the work did not do what was asked, and they had to catch it): fix it, then find the cause.
+- **Miss** (the work did not do what was asked, and they had to catch it): find the cause, then fix it.
 - **Serious** (the same miss again; a consequence such as lost data, something public, money or a deadline; a clearly furious person): find the cause now and search your watch items and records for the same pattern. Anger deepens the review; it never by itself justifies a new rule.
 
 **Cause.** Ask in order and stop at the first yes. Write the remedy for the activity, not the one output.
