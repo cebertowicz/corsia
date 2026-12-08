@@ -65,7 +65,7 @@ Three things then work together:
 
 **The agents set themselves up.** Once you connect a model and describe your work, CORSIA, the assistant you talk to first, creates the projects and agents your work needs, writes their instructions and keeps them current, and connects your tools, such as email, calendar, files and GitHub. Setup explains which instruction files are yours to edit and which the agents maintain. Each agent keeps a written plan, so its work survives a closed chat, a restart or a switch to another model.
 
-**Every result has one accountable agent, and a separate agent checks it.** In a workflow, a separate agent checks each result before it counts as done. As you add agents, they message each other and hand smaller tasks to helper agents, but one agent answers for each result. When two goals pull in different directions, such as shipping fast and shipping without bugs, separate agents hold each one and review each other's work.
+**Every result has one accountable agent, and agents check each other.** As you add agents, they message each other and hand smaller tasks to helper agents, but one agent answers for each result. When two goals pull in different directions, such as shipping fast and shipping without bugs, separate agents hold each one and review each other's work.
 
 ![On the desktop, the person asks three agents to review a landing page; all three type their edits into the page at the same time, each with its own caret and name, while their suggestions arrive in the margin; the person accepts them and the comments end resolved. On a phone, a website-launch plan shows its steps and one task's time, tokens and cost](docs/readme/story-review.gif)
 
