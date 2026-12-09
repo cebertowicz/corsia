@@ -229,8 +229,6 @@ def _read_ownership(artifact_id: str, user: dict):
     """The document's ownership view as it is now, or None when it reads as missing (same rule as the change)."""
     from registry.document_supervisor import is_multi_person
 
-    seen = models.get_artifact(artifact_id, db=get_db()) or {}
-    owner_agents = owner_agents_at(seen.get("path"), workspace=config.WORKSPACE, db=get_db())
     db = get_db()
     artifact = models.get_artifact(artifact_id, db=db)
     if (
@@ -239,6 +237,7 @@ def _read_ownership(artifact_id: str, user: dict):
         or not may_access_artifact(artifact.get("parent_thread_id"), user["id"], db=db)
     ):
         return None
+    owner_agents = owner_agents_at(artifact.get("path"), workspace=config.WORKSPACE, db=db)
     return _view_of(db, artifact, user, is_multi_person(db), owner_agents)
 
 
