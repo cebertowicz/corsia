@@ -105,6 +105,15 @@ describe('the gear key field for oMLX on another computer', () => {
 		await vi.waitFor(() => expect(document.body.textContent).toContain('Couldn’t sign in with that API key.'));
 	});
 
+	it('does not call a refused key “unreachable” in the flags panel', () => {
+		const fetched = vi.fn(async () => new Response('{}', { status: 503 }));
+		vi.stubGlobal('fetch', fetched);
+		gear({ key_problem: 'needed' });
+		expect(document.body.textContent).not.toContain('unreachable');
+		expect(fetched).not.toHaveBeenCalled();
+		vi.unstubAllGlobals();
+	});
+
 	it('has no key field for CORSIA’s own oMLX', () => {
 		gear({ corsia_omlx: true });
 		expect(input()).toBeNull();

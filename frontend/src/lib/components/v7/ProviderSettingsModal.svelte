@@ -310,7 +310,8 @@
 					<div class="actions"><Button disabled={busy} onclick={() => handleOmlxKey({ clear_key: true })}>Remove key</Button></div>
 				{/if}
 			{/if}
-			<OmlxServerInfoPanel serverId={provider.server.id} />
+			<!-- While the server refuses its key its flags cannot be read; the row and the field above already say why. -->
+			{#if !provider.server.key_problem}<OmlxServerInfoPanel serverId={provider.server.id} />{/if}
 		{:else if hasServer}
 			<p class="hint">{provider.label} is added manually by host:port. Its settings are changed on that server, not here.</p>
 		{/if}
