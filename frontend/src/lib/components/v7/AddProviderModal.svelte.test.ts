@@ -77,3 +77,62 @@ describe('AddProviderModal remote oMLX wording', () => {
 		expect(document.body.textContent).toContain('Add the local models oMLX already runs on a Mac.');
 	});
 });
+
+describe('AddProviderModal oMLX on another Mac key', () => {
+	async function openRemote() {
+		stubLocalRow({ eligible: true });
+		render();
+		await vi.waitFor(() => expect(button('oMLX on another Mac')).toBeTruthy());
+		button('oMLX on another Mac').click();
+		flushSync();
+	}
+
+	function type(selector: string, value: string) {
+		const input = document.body.querySelector<HTMLInputElement>(selector)!;
+		input.value = value;
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+	}
+
+	it('sends the typed key with the address, port and name', async () => {
+		const { addNetworkServer } = await import('$lib/stores/networkServers');
+		vi.mocked(addNetworkServer).mockResolvedValue({ ok: true, server_id: 's1' });
+		await openRemote();
+		type('input[placeholder="100.64.1.5  ·  macbook-m4.local"]', 'macbook-m4.local');
+		type('input[placeholder="(leave empty when oMLX needs no key)"]', '  throwaway-value  ');
+		button('Test & add').click();
+		await vi.waitFor(() => expect(addNetworkServer).toHaveBeenCalled());
+		expect(vi.mocked(addNetworkServer).mock.calls.at(-1)).toEqual(['macbook-m4.local', 'macbook-m4.local', 8000, { api_key: 'throwaway-value' }]);
+	});
+
+	it('adds a keyless server exactly as before', async () => {
+		const { addNetworkServer } = await import('$lib/stores/networkServers');
+		vi.mocked(addNetworkServer).mockClear();
+		vi.mocked(addNetworkServer).mockResolvedValue({ ok: true, server_id: 's2' });
+		await openRemote();
+		type('input[placeholder="100.64.1.5  ·  macbook-m4.local"]', 'macbook-m4.local');
+		button('Test & add').click();
+		await vi.waitFor(() => expect(addNetworkServer).toHaveBeenCalled());
+		expect(vi.mocked(addNetworkServer).mock.calls.at(-1)).toEqual(['macbook-m4.local', 'macbook-m4.local', 8000, undefined]);
+	});
+
+	it('keeps the form and shows the reason when the server refuses the key', async () => {
+		const { addNetworkServer } = await import('$lib/stores/networkServers');
+		vi.mocked(addNetworkServer).mockResolvedValue({ ok: false, message: 'http://macbook-m4.local:8000/health returned HTTP 401' });
+		await openRemote();
+		type('input[placeholder="100.64.1.5  ·  macbook-m4.local"]', 'macbook-m4.local');
+		type('input[placeholder="(leave empty when oMLX needs no key)"]', 'wrong');
+		button('Test & add').click();
+		await vi.waitFor(() => expect(document.body.textContent).toContain('returned HTTP 401'));
+		expect(document.body.querySelector<HTMLInputElement>('input[placeholder="100.64.1.5  ·  macbook-m4.local"]')!.value).toBe('macbook-m4.local');
+	});
+
+	it('names the key input and ties its hint to it', async () => {
+		await openRemote();
+		const input = document.body.querySelector<HTMLInputElement>('input[type="password"]')!;
+		const label = document.body.querySelector<HTMLLabelElement>(`label[for="${input.id}"]`);
+		expect(label?.textContent).toContain('API key');
+		const hint = document.getElementById(input.getAttribute('aria-describedby') ?? '');
+		expect(hint?.textContent).toContain('Stored on this computer only.');
+	});
+});

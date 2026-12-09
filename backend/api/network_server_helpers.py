@@ -35,6 +35,15 @@ def _entered_key(raw: str | None) -> str:
         raise HTTPException(400, detail=str(exc)) from None
 
 
+def _probe_refusal(url: str, status: int, key: str) -> str:
+    """Why an oMLX probe was refused. A 401 or 403 means the server wants a key."""
+    if status in (401, 403):
+        if key:
+            return "Couldn’t sign in with that API key. Check the key and try again."
+        return "oMLX on that Mac needs an API key. Enter it and try again."
+    return f"{url} returned HTTP {status}"
+
+
 async def _add_omlx_server(body) -> dict:
     """Probe oMLX and register on success. The key, if any, goes to the key store."""
     key = _entered_key(body.api_key)
@@ -49,11 +58,11 @@ async def _add_omlx_server(body) -> dict:
         async with httpx.AsyncClient(timeout=5.0) as client:
             health = await client.get(health_url, headers=health_headers)
             if health.status_code != 200:
-                raise HTTPException(400, detail=f"{health_url} returned HTTP {health.status_code}")
+                raise HTTPException(400, detail=_probe_refusal(health_url, health.status_code, key))
             models_resp = await client.get(catalog_url, headers=catalog_headers)
             if models_resp.status_code != 200:
                 raise HTTPException(
-                    400, detail=f"{catalog_url} returned HTTP {models_resp.status_code}")
+                    400, detail=_probe_refusal(catalog_url, models_resp.status_code, key))
     except HTTPException:
         raise
     except Exception:

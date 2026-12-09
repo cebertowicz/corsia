@@ -1,4 +1,4 @@
-"""Schema 217 -> 218: Keep marks, rollout and cleanup-removal history.
+"""Schema 219 -> 220: Keep marks, rollout and cleanup-removal history.
 
 Derived data: rollout.rolled_out_at is the migration time. file_keeps.path is
 resolved from the identity path; kept_at comes from comment/ask creation;
@@ -14,7 +14,7 @@ from infra.keep_schema import KEEP_SCHEMA_SQL, KEEP_INVALIDATION_TRIGGERS
 from registry.keep_store import write_keep
 
 
-def migrate_217_to_218(db) -> None:
+def migrate_219_to_220(db) -> None:
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     for statement in KEEP_SCHEMA_SQL.split(";"):
         if statement.strip() and ("ON artifact_identities(" not in statement or "artifact_identities" in tables):

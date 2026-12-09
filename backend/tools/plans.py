@@ -7,7 +7,8 @@ import time
 from functools import partial
 from typing import Any
 
-from core.lesson_delivery import attach_at_worker_read, attach_plan_result
+from core.plan_result_delivery import attach_at_worker_read, attach_plan_result
+from core.step_standards_attach import attach_at_call, attach_at_own_read, attach_listing
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.state.context import running_call_ids
@@ -114,7 +115,10 @@ def _current_operation(thread_id, actor_row, ensure, read: dict, reader):
             addressed = public.addressed_to(page, other, db=db)
             if read.get("node_id"):
                 attach_at_worker_read(db, addressed, thread_id=thread_id, node_id=read["node_id"])
+                attach_listing(db, addressed, node_id=read["node_id"])
             return public.withhold_for_thread(addressed, recipient=thread_id, owner=other, db=db)
+        if isinstance(page, dict):
+            attach_at_own_read(db, page, thread_id=thread_id, node_id=read.get("node_id"))
         return page
     finally:
         db.close()
@@ -232,6 +236,8 @@ def _mutation_operation(
         if isinstance(result.result.get("next"), dict):
             public.withhold_next(result.result["next"], recipient=thread_id, plan_id=plan_id, db=db)
         attach_plan_result(db, result, thread_id, operation in NODE_OPERATIONS)
+        if isinstance(params.get("node_id"), str):
+            attach_at_call(db, result.result, thread_id=thread_id, node_id=params["node_id"])
         return result
     finally:
         db.close()

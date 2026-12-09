@@ -20,6 +20,7 @@ from pathlib import Path
 
 from automation.script_items import shown
 from automation.script_rule_binding import bindings_for, panel_rules, rules_hash
+from automation.script_schedules import take_settle_name
 from infra.database import get_db, write_transaction
 
 #: The request, or the rules that start the script, changed after the panel loaded (409; the drawer says the
@@ -97,4 +98,6 @@ def decide(
             "UPDATE automation_schedules SET state=?, payload_json=?, updated_at=? WHERE id=?",
             ("active" if approve else "cancelled", json.dumps(payload, sort_keys=True), now, schedule_id),
         )
+        if approve and payload.get("settle_name"):
+            take_settle_name(db, schedule_id=schedule_id, scope_id=row["scope_id"], settle_name=payload["settle_name"])
         return row["thread_id"], auth["state"]

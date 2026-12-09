@@ -26,6 +26,7 @@
 	let remoteHost = $state('');
 	let remotePort = $state('');
 	let remoteName = $state('');
+	let remoteKey = $state('');
 	let endpointUrl = $state('');
 	let endpointDialect = $state<'openai' | 'anthropic'>('openai');
 	let endpointKey = $state('');
@@ -42,7 +43,9 @@
 		const port = remotePort.trim() ? parseInt(remotePort.trim(), 10) : defaultPort;
 		const name = remoteName.trim() || host;
 		busy = true;
-		const r = await addNetworkServer(name, host, port);
+		// The key is optional: a keyless server is added exactly as before.
+		const entered = remoteKey.trim();
+		const r = await addNetworkServer(name, host, port, entered ? { api_key: entered } : undefined);
 		busy = false;
 		if (!r.ok) {
 			actionError = r.message ?? `Couldn’t reach ${host}. Check the address and that the server is running.`;
@@ -197,6 +200,9 @@
 		</Field>
 		<Field label="Port" hint="leave empty for default ({defaultPort})">
 			<input placeholder={`${defaultPort}`} bind:value={remotePort} />
+		</Field>
+		<Field label="API key" labelFor="omlx-remote-key" hint="Stored on this computer only. Never shown again.">
+			<input id="omlx-remote-key" aria-describedby="omlx-remote-key-hint" type="password" placeholder="(leave empty when oMLX needs no key)" bind:value={remoteKey} />
 		</Field>
 		<Field label="Name">
 			<input placeholder="(optional — uses the address)" bind:value={remoteName} />

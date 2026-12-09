@@ -122,6 +122,24 @@ async def update_settings(_cfg: dict, _body: Any) -> dict[str, Any]:
     }
 
 
+# The two refusals for an agent's server-wide settings write: a credential, and where oMLX listens.
+_LISTENER_FIELDS = {"host", "port"}
+
+
+def refused_setting(value: Any) -> str | None:
+    """A short reason when a settings body names a credential or the listener, else None; checks nested fields."""
+    if not isinstance(value, dict):
+        return None
+    for name, item in value.items():
+        if _holds_key(name, item):
+            return "Settings can't carry keys, tokens or passwords."
+        if str(name).casefold() in _LISTENER_FIELDS:
+            return "Where oMLX listens (host and port) can't be changed here."
+        if (reason := refused_setting(item)) is not None:
+            return reason
+    return None
+
+
 async def save_global_settings(cfg: dict, pairs: dict[str, Any]) -> dict[str, Any]:
     """The sole oMLX global-settings writer, returning only safe status data."""
     try:

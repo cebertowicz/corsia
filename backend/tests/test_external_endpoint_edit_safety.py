@@ -229,7 +229,7 @@ def _discover(ctx, monkeypatch, *, during_fetch=None, fail=None):
 
 def _catalog(ctx) -> list:
     from infra.database import get_db
-    from llm.external_provider import served_model_id
+    from llm.network_row_identity import served_model_id
 
     return [served_model_id(r[0]) for r in get_db().execute(
         "SELECT litellm_model FROM models WHERE litellm_model LIKE ?",

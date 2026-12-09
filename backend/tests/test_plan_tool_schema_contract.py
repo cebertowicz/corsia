@@ -417,7 +417,11 @@ def test_add_defaults_kind_and_activate_advertises_its_requirement():
 # publish `no_workflow_reason` (its approved text, word for word) and a short `deliverable`, because a task of an hour or
 # more (or sized unknown) outside a run is refused without them (`tools.add_needs_workflow`); an
 # agent told of them up front answers in the first call instead of paying a refused one.
-_PUBLISHED_BYTES = {"plan_update": 10_160, "plan_decision": 3_650}
+# plan_update 10,160 -> 10,210 (schema 10,156 -> 10,203 bytes, measured Dec 8): attach_spawned_thread
+# and replace_spawned_thread publish `version` ({"type":"string","minLength":1}), because a review step
+# whose settle is a script is refused at hand-over without the version its script is to check; the
+# hand-over's refusal names it, and an agent told of the field answers in the first call.
+_PUBLISHED_BYTES = {"plan_update": 10_210, "plan_decision": 3_650}
 
 
 def test_the_operation_text_names_each_neighboring_settlement_choice():
