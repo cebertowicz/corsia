@@ -159,18 +159,20 @@ async def test_the_rehome_api_refuses_with_409_and_changes_nothing(workspace, mo
     assert _owner(path) == "lead"
 
 
-@pytest.mark.parametrize(("relative", "owner", "agents"), [
-    ("context/RULES.md", "lead", "Lead agent"),
-    ("shared/standards/ship.md", "ship-owner", "Ship owner"),
-    (".threads/agent-a/shared/standards/ship.md", "agent-a", "Agent A or Ship owner"),
+@pytest.mark.parametrize(("relative", "owner", "agents", "offered"), [
+    ("context/RULES.md", "lead", "Lead agent", ["lead"]),
+    ("shared/standards/ship.md", "ship-owner", "Ship owner", ["ship-owner"]),
+    (".threads/agent-a/shared/standards/ship.md", "agent-a", "Agent A or Ship owner", ["agent-a", "ship-owner"]),
 ])
 def test_the_owner_picker_refuses_with_409_in_the_persons_words_and_changes_nothing(
-        workspace, relative, owner, agents):
+        workspace, relative, owner, agents, offered):
     workflow_skill(workspace, "ship", owner="ship-owner")
     path, artifact = _file(workspace, relative, owner)
     client = _picker()
     refused = client.put(f"/api/artifacts/{artifact['id']}/ownership", json={"owner": "agent-b"})
     assert (refused.status_code, refused.json()["detail"]) == (409, PERSON_PICKS.format(agents=agents))
+    # The refusal carries what may be picked now, so a picker opened before the rule changed stops offering the refused agent.
+    assert refused.json()["ownership"]["owner_choices"] == offered
     assert _owner(path) == owner
     taken = client.put(f"/api/artifacts/{artifact['id']}/ownership", json={"owner": "user"})
     assert taken.status_code == 200 and _owner(path) == "ui"
@@ -226,6 +228,7 @@ def test_the_owner_picker_says_only_the_person_can_own_a_file_with_no_agent_to_p
     path, artifact = _file(workspace, "context/RULES.md", "agent-a")  # owned from before the rule
     refused = _picker().put(f"/api/artifacts/{artifact['id']}/ownership", json={"owner": "agent-b"})
     assert (refused.status_code, refused.json()["detail"]) == (409, PERSON_ONLY)
+    assert refused.json()["ownership"]["owner_choices"] == []
     assert _owner(path) == "agent-a"
 
 

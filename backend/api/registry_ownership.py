@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from infra import config
@@ -217,7 +218,11 @@ NOT_FOUND_REFUSAL = "Couldn’t find this document. Reload the page to see where
 
 
 def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
-    """Returns ``(refusal, None)`` or ``(None, (changed artifact, ownership view, events))``."""
+    """Returns ``(refusal, None)`` or ``(None, (changed artifact, ownership view, events))``.
+
+    A refusal of a document the person can see carries its current ownership view as a third item, so the
+    picker can show what may be picked now instead of the list that led to the refusal.
+    """
     from registry.document_supervisor import is_multi_person, ownership
     from registry.shared_principals import artifact_owner
 
@@ -245,7 +250,7 @@ def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
                 return (404, NOT_FOUND_REFUSAL), None
             refusal = (409, check.refusal) if check.refusal else None
         if refusal:
-            return refusal, None
+            return (*refusal, view), None
         changed, events, _rehome = _apply_change(db, artifact, body, current, owner_user_id=user["id"])
         return None, (changed, ownership(db, changed, user_id=user["id"], workspace=config.WORKSPACE,
                                          multi_person=multi_person, owner_agents=owner_agents), events)
@@ -256,7 +261,10 @@ async def change_document_ownership(artifact_id: str, body: OwnershipBody, user:
     """The signed-in person changes a document's owner or supervisor."""
     refusal, result = await run_in_db(lambda: _change_ownership(artifact_id, body, user))
     if refusal:
-        raise HTTPException(*refusal)
+        status, detail, *view = refusal
+        if view:
+            return JSONResponse(status_code=status, content={"detail": detail, "ownership": view[0]})
+        raise HTTPException(status, detail)
     assert result is not None
     changed, view, events = result
     service.notify_changed(changed)

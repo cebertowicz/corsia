@@ -159,6 +159,35 @@ describe('DocOwnerControl', () => {
 		item('owner').click(); await settle();
 		expect(picker()!.textContent).toContain(SHARED);
 	});
+	it('offers what the refusal says may be picked now, keeping its sentence', async () => {
+		const ONLY_YOU = 'Couldn’t change the owner. Agents follow this document as instructions, so only you can own it.';
+		const now = ownership({ owner_choices: [] });
+		changed.mockRejectedValue(new OwnershipChangeError(409, ONLY_YOU, now));
+		let shown = ownership({ owner_choices: ['a2'] });
+		const onChange = vi.fn((value: DocOwnership) => { shown = value; });
+		await render(shown, onChange);
+		item('owner').click(); await settle();
+		document.body.querySelector<HTMLElement>('[role="option"][aria-label="Research coordinator"]')!.click(); await settle();
+		expect(onChange).toHaveBeenCalledWith(now);
+		item('owner').click(); await settle();
+		expect(picker()!.textContent).toContain(ONLY_YOU);
+		item('owner').click(); await settle();
+		// The row on screen hands the settled ownership back as the control's prop; a fresh mount stands in for that.
+		unmount(component!); host!.remove();
+		host = document.createElement('div'); document.body.appendChild(host);
+		component = mount(DocOwnerControl, { target: host, props: { artifactId: 'doc', ownership: shown, onChange } });
+		await settle();
+		item('owner').click(); await settle();
+		expect(options()).toEqual(['You']);
+	});
+	it('keeps the list it has when a refusal carries no ownership', async () => {
+		changed.mockRejectedValue(new OwnershipChangeError(400, 'Pick a person or an agent.'));
+		const onChange = vi.fn();
+		await render(ownership(), onChange);
+		item('owner').click(); await settle();
+		document.body.querySelector<HTMLElement>('[role="option"][aria-label="You"]')!.click(); await settle();
+		expect(onChange).not.toHaveBeenCalled();
+	});
 	it('tells agents with the same name apart by what each is responsible for', async () => {
 		await render(ownership({ choices: [agent('a1', 'Planner', 'ready', 'Release planning'), agent('a2', 'Planner', 'paused', 'Research')] }));
 		item('supervisor').click(); await settle();

@@ -82,6 +82,8 @@
 		} catch (error) {
 			const detail = error instanceof OwnershipChangeError && error.status < 500 ? error.detail : null;
 			failed = { role, message: !navigator.onLine ? `Couldn’t change the ${role} because you’re offline. Reconnect and try again.` : detail ?? `Couldn’t change the ${role}. Try again.` };
+			// A refusal carries the document's ownership as it is now, so the list matches the sentence instead of offering the refused pick again.
+			if (error instanceof OwnershipChangeError && error.ownership) settle(error.ownership);
 		} finally { pending = null; saving = false; }
 	}
 	function saveNote(role: Role) { return pending?.role === role ? ', saving' : failed?.role === role ? ', couldn’t change' : ''; }
