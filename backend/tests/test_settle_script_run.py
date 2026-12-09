@@ -184,7 +184,9 @@ async def test_work_that_moved_since_the_review_settles_stale(queued, monkeypatc
 
 @pytest.mark.parametrize("stdout,cause", [
     ("", "no_verdict"),                              # said nothing
-    ("the totals are right\n", "crashed"),           # output the runner cannot read is a failed run
+    ("the totals are right\n", "unreadable output: line 1: not a JSON object"),   # a failed run, not a crash
+    (line() + "\ndebug: done\n", "unreadable output: line 2: not a JSON object"),  # the verdict beside it is unused
+    ("x" * (64 * 1024 + 1), "printed more than 64 KB; print only readings"),  # any other failed run: its own reason
     (line() + "\n" + line(), "no_verdict"),          # two of them: which one is the verdict?
     ('{"verdict": {"result": "pass"}}', "no_verdict"),                # no version to check
     ('{"verdict": {"result": "maybe", "version": "v1"}}', "no_verdict"),   # not a verdict word
@@ -200,6 +202,7 @@ async def test_no_readable_verdict_leaves_the_step_in_review(queued, monkeypatch
         (queued["step"], script.NO_RESULT),
     ).fetchall()
     assert json.loads(event["payload_json"])["cause"] == cause
+    assert f"produced no result ({cause})" in author_notes(queued["db"], queued["step"])[0]
     assert script._pending(queued["db"], queued["step"], "a1") is None
     assert not wakes(queued["db"], "review_passed")
 

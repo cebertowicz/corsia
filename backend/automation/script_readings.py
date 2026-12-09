@@ -96,12 +96,12 @@ def _stderr_tail(run: ScriptRun) -> str:
     return sanitize_credential_text(text[-300:]) if text else "no error output"
 
 
-def _failure(schedule: Schedule, kind: str, message: str) -> RunReport:
+def _failure(schedule: Schedule, kind: str, message: str, *, step_cause: str | None = None) -> RunReport:
     name = _script_name(schedule)
     return RunReport(
         kind, [],
         [Signal(kind, None, f'Script "{name}": {message}', {"message": message})],
-        error=message,
+        error=message, step_cause=step_cause,
     )
 
 
@@ -122,9 +122,10 @@ def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str, step_run: b
             f"printed more than {STDOUT_CAP_BYTES // 1024} KB; print only readings",
         )
     if run.returncode != 0:
+        # A step's author hears ``crashed``: the stderr tail stays with the script's owner.
         return _failure(
             schedule, "error",
-            f"exited with code {run.returncode}: {_stderr_tail(run)}",
+            f"exited with code {run.returncode}: {_stderr_tail(run)}", step_cause="crashed",
         )
     registered = {s.key: s for s in store.series_of(schedule)}
     parsed = parse_output(run.stdout, registered, step_run=step_run)
@@ -139,14 +140,14 @@ def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str, step_run: b
             f"not read: {message}",
             {"message": message},
         ))
-        status, error = "error", message
+        status, error, step_cause = "error", message, f"unreadable output: {message}"
     else:
-        error = None
+        error = step_cause = None
     return RunReport(
         status, readings, signals, error=error, events=parsed.events, measures=parsed.measures,
         measure_refusals=parsed.refused, measures_over_cap=parsed.over_cap, run_id=run_id,
         verdict=parsed.verdict,
-        verdict_problem=parsed.verdict_problem,
+        verdict_problem=parsed.verdict_problem, step_cause=step_cause,
     )
 
 

@@ -394,7 +394,7 @@ def settle(
         elif cause is None and report.status == "timeout":
             cause = "timed_out"
         elif cause is None and report.status == "error":
-            cause = "crashed"
+            cause = report.error or "crashed"  # the run's own reason; only a non-zero exit is a crash
         elif cause is None and report.verdict is None:
             cause = report.verdict_problem or "no_verdict"
         package_wide = bool(cause and cause.startswith(("script_changed:", "script_refused:")))
