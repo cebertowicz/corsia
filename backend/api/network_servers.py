@@ -89,7 +89,7 @@ def _network_view(server_id: str) -> dict:
 async def list_servers():
     servers = await run_in_db(nd.get_servers)
     billing = await run_in_db(billing_views, [s["id"] for s in servers])
-    own = corsia_omlx_server(servers)
+    own = corsia_omlx_server(servers, include_disabled=True)  # identity, switched on or off
     for s in servers:
         s.update(await run_in_db(_network_view, s["id"]))
         s.update(billing[s["id"]])

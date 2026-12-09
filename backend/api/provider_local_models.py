@@ -27,9 +27,11 @@ UNREADABLE_DISK = "Couldn’t check which models are on this computer."
 
 
 async def _server() -> dict[str, Any]:
-    server = await run_in_db(corsia_omlx_server)
+    server = await run_in_db(corsia_omlx_server, include_disabled=True)
     if server is None:
         raise HTTPException(409, "Local models aren’t set up. Select Set up to continue.")
+    if server.get("status") == "disabled":
+        raise HTTPException(409, "CORSIA’s local model server is turned off. Turn its switch on to continue.")
     if server.get("status") != "online":
         raise HTTPException(409, "CORSIA’s local model server isn’t running. Open its settings and select Start.")
     return server

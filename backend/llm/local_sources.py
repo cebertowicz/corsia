@@ -229,8 +229,9 @@ def omlx_source(membership: tuple[set[str], set[str]] | None = None) -> dict[str
     if result.get("never_local") is True:
         result.update(corsia_omlx=False, corsia_omlx_online=False, setup_kind=None)
         return result
-    own = corsia_omlx_server(servers)
-    # Identity apart from status, as on the server rows: Set up shows only without CORSIA's own oMLX.
+    own = corsia_omlx_server(servers, include_disabled=True)
+    # Identity apart from status, as on the server rows: Set up shows only without CORSIA's own oMLX,
+    # so switching it off never offers setup again.
     result["corsia_omlx"] = own is not None
     result["corsia_omlx_online"] = own is not None and own.get("status") == "online"
     flying = result.get("local_state") in {"downloading", "starting", "failed", "setup_failed", "start_failed"}

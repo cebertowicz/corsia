@@ -306,4 +306,34 @@ describe('ProvidersV7View card request', () => {
 		expect(read('anthropic')).toEqual([true, 'off · 2 models', false]);
 		expect(read('openai')).toEqual([false, '2 models', true]);
 	});
+
+	it('turns off only the oMLX server whose switch was pressed, never every oMLX server', async () => {
+		const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ ok: true, providers: [], servers: [], models: [], sources: [] }) }));
+		vi.stubGlobal('fetch', fetchMock);
+		const server = (id: string, name: string, host: string, status: 'online' | 'disabled') => ({
+			id, provider: 'omlx', instance_id: `${host}:8000`, instance_name: name, kind: 'managed', port: 8000, status,
+			source: 'manual', latency_ms: null, memory_total_mb: null, memory_used_mb: null, gpu_info: null,
+			endpoints: [{ id: `${id}-e`, server_id: id, host, kind: 'lan', last_ok_at: null, last_latency_ms: null }],
+			active_host: host, api_base: null, mgmt_base: null,
+		}) as NonNullable<HostProvider['server']>;
+		// The provider-wide oMLX flag reads off; each server's own status decides its switch.
+		const omlx = { name: 'omlx', label: 'oMLX', type: 'network', has_key: false, enabled: false, models: [] } as unknown as HostProvider['raw'];
+		hostGroupSnapshot.set(groupByHost([omlx], [server('ns-a', 'Studio', '192.168.1.20', 'online'), server('ns-b', 'Laptop', '192.168.1.21', 'disabled')], null));
+
+		component = mount(ProvidersV7View, { target: document.body });
+		flushSync();
+		await tick();
+
+		const toggle = (id: string) => document.querySelector(`[data-server-card="${id}"] .tg`);
+		expect([toggle('ns-a')?.classList.contains('on'), toggle('ns-b')?.classList.contains('on')]).toEqual([true, false]);
+
+		(toggle('ns-a')?.querySelector('input, button') as HTMLElement ?? toggle('ns-a') as HTMLElement).click();
+		await vi.waitFor(() => expect(fetchMock.mock.calls.some((call) => String((call as unknown[])[0]).includes('/enabled'))).toBe(true));
+
+		const writes = fetchMock.mock.calls
+			.map((call) => [String((call as unknown[])[0]), (call as unknown[])[1] as RequestInit | undefined] as const)
+			.filter(([, init]) => (init?.method ?? 'GET') !== 'GET')
+			.map(([url, init]) => [url.replace(/\?.*$/, ''), init?.body]);
+		expect(writes).toEqual([['/api/settings/network-servers/ns-a/enabled', JSON.stringify({ enabled: false })]]);
+	});
 });

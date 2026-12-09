@@ -32,9 +32,9 @@ export interface HostProvider {
 	harnessModelCount?: number;
 }
 
-/** Whether a card's switch reads on. An External endpoint is switched on its own. */
+/** Whether a card's switch reads on. A server's card is switched on its own, so one oMLX server never turns another off. */
 export function providerEnabled(p: HostProvider): boolean {
-	if (p.server?.kind === 'external') return p.server.status !== 'disabled';
+	if (p.server) return p.server.status !== 'disabled';
 	return p.type === 'cloud' ? cloudProviderOn(p.raw) : p.raw.enabled !== false;
 }
 
