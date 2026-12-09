@@ -6,7 +6,8 @@ import asyncio
 
 import httpx
 
-from llm.network_endpoints import mgmt_status_url, probe_endpoint
+from llm.network_endpoints import mgmt_status_url, probe_endpoint_status
+from llm.server_observation import note_key_refusal
 from llm.providers.omlx_public_auth import OmlxPublicAuthError, public_headers
 
 
@@ -19,9 +20,13 @@ async def probe_registered_status(
         headers = await public_headers({"server_id": server_id}, url=url)
     except OmlxPublicAuthError:
         return None
-    return await probe_endpoint(
+    result, status = await probe_endpoint_status(
         client, host=host, url=url, headers=headers, external=False,
     )
+    # The probe owner keeps why a refusal happened (no key sent, or the saved one refused),
+    # so the row can say so instead of showing the same idle state as an unreachable server.
+    note_key_refusal(server_id, host, status, key_sent="Authorization" in headers)
+    return result
 
 
 async def probe_registered_statuses(

@@ -26,6 +26,7 @@ from api.network_server_helpers import (
     _add_omlx_server,
     add_external_server,
     update_external_server,
+    update_omlx_key,
 )
 from infra.auth import require_user
 from infra.db_async import run_in_db
@@ -37,6 +38,7 @@ from llm import network_endpoints as ne
 from llm.local_keep_loaded import forget_failure
 from llm.local_sources import corsia_omlx_server
 from llm.locality import server_locality
+from llm.server_observation import key_refusal
 from llm.providers import for_provider
 
 # Every route here, including the included job and lifecycle routers, can
@@ -71,6 +73,8 @@ def _public_server_view(row: dict, keys: dict[str, str] | None = None) -> dict:
     row["private"] = facts.private
     row["on_this_mac"] = facts.on_this_mac
     row["has_key"] = bool(stored)
+    # Why a remote oMLX's status read was refused, for its row; CORSIA's own oMLX never shows one.
+    row["key_problem"] = None if row.get("corsia_omlx") or row.get("provider") != "omlx" else key_refusal(str(row.get("id")))
     row["masked_key"] = mask_key(stored) if stored else ""
     return row
 
@@ -124,7 +128,8 @@ class AddServerBody(BaseModel):
 
 
 class UpdateExternalServerBody(BaseModel):
-    base_url: str
+    # Required to edit an External endpoint; an oMLX server on another computer takes only a key change.
+    base_url: str | None = None
     dialect: str = "openai"
     api_key: str | None = None
     # Declarative only: this remains endpoint metadata and does not schedule a
@@ -133,18 +138,36 @@ class UpdateExternalServerBody(BaseModel):
     agent_use_restriction: Literal["allowed", "interactive_only"] | None = None
     # None keeps the stored ids; a list (even empty) replaces them.
     model_ids: list[str] | None = None
+    # oMLX on another computer only: remove its saved key.
+    clear_key: bool = False
 
 
 @router.put("/{server_id}")
 async def update_server(
     server_id: str, body: UpdateExternalServerBody, user: dict = Depends(require_user),
 ):
-    """Update a user-owned External endpoint after validating its new settings."""
+    """Update a user-owned External endpoint, or change the key of oMLX on another computer."""
+    server = await run_in_db(nd.get_server, server_id)
+    if server and server.get("provider") == "omlx" and server.get("kind") != "external":
+        return await _update_omlx_key(server, body, user)
+    if body.base_url is None:
+        raise HTTPException(422, detail="base_url is required")
     if (body.api_key or "").strip():
         require_person_for_key(user, kind="server", name=server_id, action="write")
     result = await update_external_server(server_id, body)
     if (body.api_key or "").strip():
         audit_key_write(user, kind="server", name=server_id, action="write")
+    return result
+
+
+async def _update_omlx_key(server: dict, body: UpdateExternalServerBody, user: dict) -> dict:
+    """Key change for oMLX on another computer; CORSIA's own oMLX key stays CORSIA's."""
+    if server.get("id") == (corsia_omlx_server([server], include_disabled=True) or {}).get("id"):
+        raise HTTPException(400, detail="CORSIA manages the key for its own oMLX.")
+    action = "clear" if body.clear_key else "write"
+    require_person_for_key(user, kind="server", name=server["id"], action=action)
+    result = await update_omlx_key(server, body)
+    audit_key_write(user, kind="server", name=server["id"], action=action)
     return result
 
 

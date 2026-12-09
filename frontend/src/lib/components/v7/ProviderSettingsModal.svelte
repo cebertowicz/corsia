@@ -3,13 +3,14 @@
 	import {
 		updateProvider, deleteProvider, testProvider,
 	} from '$lib/stores/providers';
-	import { removeNetworkServer, testNetworkServer } from '$lib/stores/networkServers';
+	import { changeOmlxServerKey, removeNetworkServer, testNetworkServer } from '$lib/stores/networkServers';
 	import { hostGroups, loadHostGroups, type HostProvider } from '$lib/stores/providersV7';
 	import { Button, Field, Message, Modal } from '$lib/components/ui';
 	import ConfirmDialog from '../ConfirmDialog.svelte';
 	import CostPanel from './CostPanel.svelte';
 	import ExternalProviderSettings from './ExternalProviderSettings.svelte';
 	import OmlxServerInfoPanel from './OmlxServerInfoPanel.svelte';
+	import { OMLX_KEY_HINT, OMLX_KEY_LABEL, OMLX_KEY_PLACEHOLDER, OMLX_KEY_SAVED_PLACEHOLDER } from './omlxKeyCopy';
 
 	import ProviderEndpointsTab from './ProviderEndpointsTab.svelte';
 	import ProviderSettingsHeader from './ProviderSettingsHeader.svelte';
@@ -130,6 +131,24 @@
 			actionError = 'Couldn’t test the connection. Try again.';
 		} finally {
 			busy = false;
+		}
+	}
+
+	// The key of oMLX on another computer; CORSIA's own oMLX keeps its key out of the person's hands.
+	let omlxKey = $state('');
+	const hasOmlxKeyField = $derived(provider.name === 'omlx' && !!provider.server && provider.server.kind !== 'external' && provider.server.corsia_omlx !== true);
+
+	async function handleOmlxKey(change: { api_key: string } | { clear_key: true }) {
+		if (!provider.server) return;
+		clearMessages(); busy = true;
+		const r = await changeOmlxServerKey(provider.server.id, change);
+		busy = false;
+		if (r.ok) {
+			omlxKey = '';
+			actionMessage = 'api_key' in change ? 'API key saved.' : 'API key removed.';
+			await loadHostGroups();
+		} else {
+			actionError = r.message ?? 'Couldn’t save the API key. Try again.';
 		}
 	}
 
@@ -280,6 +299,17 @@
 		{:else if hasServer && provider.server?.kind === 'external'}
 			<ExternalProviderSettings server={provider.server} />
 		{:else if hasServer && provider.name === 'omlx' && provider.server}
+			{#if hasOmlxKeyField}
+				<Field label={OMLX_KEY_LABEL} labelFor="omlx-server-key" hint={OMLX_KEY_HINT}>
+					{#snippet trailing()}
+						<Button size="sm" variant="primary" disabled={busy || !omlxKey.trim()} onclick={() => handleOmlxKey({ api_key: omlxKey.trim() })}>Save</Button>
+					{/snippet}
+					<input id="omlx-server-key" type="password" placeholder={provider.server.has_key ? OMLX_KEY_SAVED_PLACEHOLDER : OMLX_KEY_PLACEHOLDER} bind:value={omlxKey} />
+				</Field>
+				{#if provider.server.has_key}
+					<div class="actions"><Button disabled={busy} onclick={() => handleOmlxKey({ clear_key: true })}>Remove key</Button></div>
+				{/if}
+			{/if}
 			<OmlxServerInfoPanel serverId={provider.server.id} />
 		{:else if hasServer}
 			<p class="hint">{provider.label} is added manually by host:port. Its settings are changed on that server, not here.</p>

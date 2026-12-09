@@ -44,13 +44,12 @@ def _probe_refusal(url: str, status: int, key: str) -> str:
     return f"{url} returned HTTP {status}"
 
 
-async def _add_omlx_server(body) -> dict:
-    """Probe oMLX and register on success. The key, if any, goes to the key store."""
-    key = _entered_key(body.api_key)
+async def _check_omlx_key(hostname: str, port: int, key: str) -> None:
+    """Reach oMLX at ``hostname:port`` with ``key`` or raise a named 400; add and key change share it."""
     # oMLX owns its health surface; the catalog probe comes from the
     # same owner that answers the call, so add-flow and sweep agree.
-    health_url = omlx_health_url(body.hostname, body.port)
-    catalog_url = ne.models_probe_url(ne.lan_base(body.hostname, body.port))
+    health_url = omlx_health_url(hostname, port)
+    catalog_url = ne.models_probe_url(ne.lan_base(hostname, port))
     try:
         candidate_cfg = {"api_key": key}
         health_headers = await public_headers(candidate_cfg, url=health_url)
@@ -67,7 +66,13 @@ async def _add_omlx_server(body) -> dict:
         raise
     except Exception:
         log.exception("Could not reach model server")
-        raise HTTPException(400, detail=f"Couldn’t reach {body.hostname}:{body.port}. Check the address and that the server is running.")
+        raise HTTPException(400, detail=f"Couldn’t reach {hostname}:{port}. Check the address and that the server is running.")
+
+
+async def _add_omlx_server(body) -> dict:
+    """Probe oMLX and register on success. The key, if any, goes to the key store."""
+    key = _entered_key(body.api_key)
+    await _check_omlx_key(body.hostname, body.port, key)
 
     def _persist_registration():
         with write_transaction(None, scope="register_network_server") as db:
@@ -89,6 +94,40 @@ async def _add_omlx_server(body) -> dict:
     asyncio.create_task(nd.discover_and_notify(sid))
     return {"ok": True, "server_id": sid, "status": "online"}
 
+
+async def update_omlx_key(server: dict, body) -> dict:
+    """Give, replace or remove the API key of an oMLX server on another computer.
+
+    A typed key is checked against the server first, with the add form's own refusal lines,
+    so a wrong key never replaces a working one. Removing (``clear_key``) needs no check.
+    Either way the server is read once more, so its row and models follow at once.
+    """
+    from infra.key_store_servers import remove_server_key
+
+    server_id = server["id"]
+    key = _entered_key(body.api_key)
+    if key and body.clear_key:
+        raise HTTPException(400, detail="Enter a key or remove the saved one, not both.")
+    if not key and not body.clear_key:
+        raise HTTPException(400, detail="Enter the API key.")
+    if key:
+        endpoints = await run_in_db(ne.get_endpoints, server_id)
+        if not endpoints:
+            raise HTTPException(400, detail="Couldn’t find this server’s address. Remove it and add it again.")
+        await _check_omlx_key(str(endpoints[0]["host"]), int(server["port"]), key)
+
+    def _persist() -> None:
+        with write_transaction(None, scope="update_omlx_server_key") as db:
+            if key:
+                set_server_key(server_id, key, db=db)
+            else:
+                remove_server_key(server_id, db=db)
+
+    await run_in_db(_persist)
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        await nd._sweep_one(client, server)
+    fresh = await run_in_db(nd.get_server, server_id) or server
+    return {"ok": True, "server_id": server_id, "status": fresh["status"]}
 
 
 def _validated_external_request(body) -> tuple[str, str]:
