@@ -129,6 +129,18 @@ describe('DocOwnerControl', () => {
 		picker()!.querySelector<HTMLButtonElement>('.link')!.click(); await settle();
 		expect(picker()!.dataset.role).toBe('supervisor');
 	});
+	it.each([
+		['owner', 'You', false],
+		['supervisor', 'Research coordinator', true],
+	] as const)('puts focus on the %s item when a pick splits the merged item in two', async (role, name, viaLink) => {
+		changed.mockReturnValue(new Promise(() => {}));
+		await render(ownership({ supervisor: { id: 'a1', name: 'Release planning', source: 'owner', status: 'ready' } }));
+		items()[0].click(); await settle();
+		if (viaLink) { picker()!.querySelector<HTMLButtonElement>('.link')!.click(); await settle(); }
+		pick(name); await settle();
+		expect(items()).toHaveLength(2);
+		expect(document.activeElement).toBe(item(role));
+	});
 	it('keeps a paused supervisor named, with the Paused mark', async () => {
 		await render(ownership({ supervisor: { id: 'a2', name: 'Research coordinator', source: 'picked', status: 'paused' }, can_act: false }));
 		expect(item('supervisor').getAttribute('aria-label')).toBe('Supervisor: Research coordinator, paused');

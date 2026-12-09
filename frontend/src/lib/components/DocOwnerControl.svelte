@@ -14,6 +14,7 @@
 	// Owner and Supervisor are two controls, each with its own picker; one picker is open at a time.
 	let picker = $state<Role | null>(null);
 	let anchor = $state<HTMLButtonElement | null>(null);
+	let anchorRole: Role = 'owner';
 	let search = $state('');
 	let active = $state(0);
 	// The press is the commitment and each item holds its own last press until it lands or fails, whether a read or a send is on its way.
@@ -71,7 +72,7 @@
 
 	function open(role: Role, button: HTMLButtonElement) {
 		if (picker === role) { picker = null; return; }
-		anchor = button; picker = role; search = ''; rowMotion = false;
+		anchor = button; anchorRole = role; picker = role; search = ''; rowMotion = false;
 		const list = role === 'owner' ? ownerChoices : agents;
 		active = Math.max(0, list.findIndex((choice) => choice.id === (role === 'owner' ? ownerId : supervisorId)));
 		const read = refresh(role, ++opened);
@@ -105,7 +106,14 @@
 	// A row turns inert whenever it waits on a load, a switch to another document or a reload of this one: a picker left open
 	// would offer a pick nobody can save, and a pick not yet sent is for a list no longer shown, so it is dropped unsent.
 	$effect(() => { if (inert) untrack(() => { picker = null; for (const role of ['owner', 'supervisor'] as const) if (!sending[role]) want(role, null); }); });
-	function restoreFocus() { void tick().then(() => (anchor?.isConnected ? anchor : null)?.focus()); }
+	// A pick shows at once, so the item the picker opened from can split in two (or two can merge): focus then goes to the item for that role.
+	function restoreFocus() {
+		const role = anchorRole;
+		void tick().then(() => {
+			const items = [...(group?.querySelectorAll<HTMLButtonElement>('button.item') ?? [])];
+			(anchor?.isConnected ? anchor : items.find((item) => item.dataset.role === role) ?? items[0])?.focus();
+		});
+	}
 	function keys(event: KeyboardEvent) {
 		if (event.key === 'Enter' && matches.length) { event.preventDefault(); void choose(matches[Math.min(active, matches.length - 1)]); return; }
 		const index = agentOptionIndex(event.key, active, matches.length);
@@ -182,14 +190,14 @@
 <span bind:this={group} class="ownership" role="group" aria-label="Owner and supervisor">
 	{#if merged}
 		<button type="button" class="item" data-role="owner" aria-label={`Owner and supervisor: ${ownerName}${supervisorPaused ? ', paused' : ''}`} aria-haspopup="dialog" aria-expanded={picker !== null} disabled={inert} onclick={(event) => open('owner', event.currentTarget)}>
-			<span class="label">Owner and supervisor:</span><span class="name"><MiddleName name={ownerName} /></span>{#if supervisorPaused}<span class="mark">Paused</span>{/if}{@render chevron()}
+			<span class="label">Owner and supervisor:</span><span class="name"><MiddleName name={ownerName} tail={ownerName.slice(-4)} /></span>{#if supervisorPaused}<span class="mark">Paused</span>{/if}{@render chevron()}
 		</button>
 	{:else}
 		<button type="button" class="item" data-role="owner" aria-label={`Owner: ${ownerName}${saveNote('owner')}`} aria-haspopup="dialog" aria-expanded={picker === 'owner'} disabled={inert} onclick={(event) => open('owner', event.currentTarget)}>
-			<span class="label">Owner:</span><span class="name" class:pending={!!wanted.owner}><MiddleName name={ownerName} /></span>{@render status('owner')}{@render chevron()}
+			<span class="label">Owner:</span><span class="name" class:pending={!!wanted.owner}><MiddleName name={ownerName} tail={ownerName.slice(-4)} refit={saveNote('owner')} /></span>{@render status('owner')}{@render chevron()}
 		</button>
 		<button type="button" class="item" data-role="supervisor" aria-label={`Supervisor: ${supervisorName}${supervisorPaused ? ', paused' : ''}${saveNote('supervisor')}`} aria-haspopup="dialog" aria-expanded={picker === 'supervisor'} disabled={inert} onclick={(event) => open('supervisor', event.currentTarget)}>
-			<span class="label">Supervisor:</span><span class="name" class:pending={!!wanted.supervisor}><MiddleName name={supervisorName} /></span>{#if supervisorPaused}<span class="mark">Paused</span>{/if}{@render status('supervisor')}{@render chevron()}
+			<span class="label">Supervisor:</span><span class="name" class:pending={!!wanted.supervisor}><MiddleName name={supervisorName} tail={supervisorName.slice(-4)} refit={saveNote('supervisor')} /></span>{#if supervisorPaused}<span class="mark">Paused</span>{/if}{@render status('supervisor')}{@render chevron()}
 		</button>
 	{/if}
 </span>
