@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 
 from infra.db_async import run_in_db
 from infra.failure_reference import new_reference
@@ -95,6 +96,68 @@ async def get_daemon_settings(server_id: str):
     if not result.get("ok"):
         raise HTTPException(503, detail=result.get("message", "Daemon unreachable"))
     return {k: v for k, v in result.items() if k != "ok"}
+
+
+def _agent_server_module(server: dict, name: str):
+    """The provider module, or a 400 when it has no ``name`` operation."""
+    module = for_provider(server["provider"])
+    if not hasattr(module, name):
+        raise HTTPException(400, detail=f"{server['provider']} doesn't support this")
+    return module
+
+
+def _raise_unless_ok(result: dict) -> dict:
+    """A provider's answer without its ok flag, or its failure raised."""
+    if not result.get("ok"):
+        raise HTTPException(result.get("status", 502), detail=result.get("message", "Request failed"))
+    return {k: v for k, v in result.items() if k != "ok"}
+
+
+class ModelDownload(BaseModel):
+    repo_id: str
+
+
+@router.post("/{server_id}/models/download")
+async def download_daemon_model(server_id: str, body: ModelDownload):
+    """Have the server download any Hugging Face model by repo id; oMLX's answer carries the task id.
+
+    Follow the task with GET models/download/{task_id}, then refresh the list with
+    POST lifecycle/reload and read GET models.
+    """
+    server = await run_in_db(nd.get_server, server_id)
+    if not server:
+        raise HTTPException(404, detail="Server not found")
+    module = _agent_server_module(server, "start_model_download")
+    return _raise_unless_ok(await module.start_model_download({"server_id": server_id}, body.repo_id))
+
+
+@router.get("/{server_id}/models/download/{task_id}")
+async def read_daemon_model_download(server_id: str, task_id: str):
+    """The server's record of one model download: its status and sizes."""
+    server = await run_in_db(nd.get_server, server_id)
+    if not server:
+        raise HTTPException(404, detail="Server not found")
+    module = _agent_server_module(server, "read_download_task")
+    return _raise_unless_ok(await module.read_download_task({"server_id": server_id}, task_id))
+
+
+@router.put("/{server_id}/settings")
+async def update_daemon_settings(server_id: str, body: dict):
+    """Change server-wide settings (flat JSON); read them back with GET settings.
+
+    For CORSIA's managed server, change a server-wide setting only while it has no active
+    requests (read it first); some settings (e.g. cache changes on older oMLX) can make a
+    model unusable. Keys, tokens, passwords, host and port are refused.
+    """
+    server = await run_in_db(nd.get_server, server_id)
+    if not server:
+        raise HTTPException(404, detail="Server not found")
+    if not body:
+        raise HTTPException(400, detail="Body must be a non-empty JSON object")
+    module = _agent_server_module(server, "save_global_settings")
+    if (reason := module.refused_setting(body)) is not None:
+        raise HTTPException(400, detail=reason)
+    return _raise_unless_ok(await module.save_global_settings({"server_id": server_id}, body))
 
 
 @router.get("/{server_id}/models/{model_id:path}/runtime-info")
