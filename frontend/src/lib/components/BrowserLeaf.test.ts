@@ -167,6 +167,31 @@ describe('BrowserLeaf touch typing', () => {
 		const presses = socket.sent.filter(message => message.type === 'input_mouse' && message.eventType !== 'mouseMoved');
 		expect(presses.slice(-2).map(({ eventType, x, y }) => [eventType, x, y])).toEqual([['mousePressed', 90, 40], ['mouseReleased', 90, 40]]);
 	});
+	it('raises a tapped field once the phone keyboard opens after the tap, as a real phone opens it', async () => {
+		vi.stubGlobal('innerHeight', 852);
+		const viewport = Object.assign(new EventTarget(), { height: 852, offsetTop: 0 });
+		vi.stubGlobal('visualViewport', viewport);
+		const { canvas, socket } = render();
+		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
+		const page = canvas.parentElement!;
+		const lift = () => Number.parseFloat(page.style.getPropertyValue('--pane-lift')) || 0;
+		// The pane starts 120 px down the window, and the tapped field draws 620 px down, under the current lift.
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+			return this === page ? new DOMRect(0, 120, 393, 732) : new DOMRect(40, 620 - lift(), 300, 40);
+		});
+		socket.receive({ type: 'text_fields', fields: [{ x: 10, y: 5, width: 40, height: 20, kind: 'password' }] });
+		canvas.dispatchEvent(pointer('pointerdown', 20, 35, 'touch'));
+		canvas.dispatchEvent(pointer('pointerup', 20, 35, 'touch'));
+		expect(document.activeElement).toBe(host.querySelector('[data-pane-field]'));
+		// The tap's own fit runs before the keyboard is up, so only the keyboard's own resize can raise the field.
+		expect(lift()).toBe(0);
+		viewport.height = 472;
+		viewport.dispatchEvent(new Event('resize'));
+		expect(lift()).toBe(196);
+		viewport.height = 852;
+		viewport.dispatchEvent(new Event('resize'));
+		expect(lift()).toBe(0);
+	});
 	it('closes the keyboard target when the page moves focus away or the person drags', async () => {
 		const { canvas, socket } = render();
 		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
