@@ -9,6 +9,8 @@ export interface DocOwnership {
 	/** Where the picker's agents come from; null when the server couldn't resolve the document's scope. */
 	scope: 'project' | 'workspace' | null;
 	choices: { id: string; name: string; status: string; responsibility: string }[];
+	/** The ids among `choices` the Owner picker offers beside the person; null or absent when it offers them all. */
+	owner_choices?: string[] | null;
 }
 
 /** Carries the server's refusal sentence, when it sent one, so the control can show why. */

@@ -74,6 +74,18 @@ describe('DocOwnerControl', () => {
 		expect(options()).toEqual(['Release planning', 'Research coordinator']);
 		expect(picker()!.textContent).not.toContain(SHARED);
 	});
+	it('offers only You and the agents who may own a document agents follow as instructions, and every agent as supervisor', async () => {
+		await render(ownership({ owner_choices: ['a2'] }));
+		item('owner').click(); await settle();
+		expect(options()).toEqual(['You', 'Research coordinator']);
+		item('supervisor').click(); await settle();
+		expect(options()).toEqual(['Release planning', 'Research coordinator']);
+	});
+	it('offers only You when no agent may own the document', async () => {
+		await render(ownership({ owner_choices: [] }));
+		item('owner').click(); await settle();
+		expect(options()).toEqual(['You']);
+	});
 	it.each([
 		['project owner with no recorded person', false, true],
 		['person owner with no recorded person', false, true],

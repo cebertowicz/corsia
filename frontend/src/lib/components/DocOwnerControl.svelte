@@ -45,8 +45,9 @@
 	const merged = $derived(supervisorShown && !pending && !failed && ownership.owner.kind === 'agent' && ownerId === supervisorId);
 
 	const agents = $derived(ownership.choices.map((choice) => ({ id: choice.id, name: choice.name, responsibility: choice.responsibility ?? '', paused: choice.status === 'paused' })));
-	// Every person may take ownership, including when another person is recorded.
-	const ownerChoices = $derived([{ id: 'user', name: 'You', responsibility: '', paused: false }, ...(ownership.multi_person_refusal ? [] : agents)]);
+	// Every person may take ownership, including when another person is recorded. A document agents follow as instructions offers only the agents who may own it.
+	const ownerAgents = $derived(ownership.owner_choices ? agents.filter((choice) => ownership.owner_choices?.includes(choice.id)) : agents);
+	const ownerChoices = $derived([{ id: 'user', name: 'You', responsibility: '', paused: false }, ...(ownership.multi_person_refusal ? [] : ownerAgents)]);
 	const options = $derived(picker === 'owner' ? ownerChoices : agents);
 	const matches = $derived(options.filter((choice) => choice.name.toLowerCase().includes(search.trim().toLowerCase())));
 

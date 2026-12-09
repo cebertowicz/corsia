@@ -172,8 +172,15 @@ def change_refusal(current: str | None, new_owner: str | None, multi_person: boo
     return None
 
 
-def ownership(db, artifact: dict[str, Any], *, user_id: str, workspace: Path, multi_person: bool) -> dict[str, Any]:
-    """Return the owner, effective supervisor and scoped picker choices for a document."""
+def ownership(
+    db, artifact: dict[str, Any], *, user_id: str, workspace: Path, multi_person: bool,
+    owner_agents: tuple[str, ...] | None,
+) -> dict[str, Any]:
+    """Return the owner, effective supervisor and scoped picker choices for a document.
+
+    ``owner_agents`` is ``registry.instruction_owners.owner_agents_at`` for the document, read by
+    the caller before any write transaction: the agents the Owner picker offers, or None for all.
+    """
     owner = artifact_owner(str(artifact["id"]), db=db)
     display_owner = (scope_conductor(owner.removeprefix("project:"), db=db)
                      if owner and owner.startswith("project:") else owner)
@@ -206,6 +213,9 @@ def ownership(db, artifact: dict[str, Any], *, user_id: str, workspace: Path, mu
         # None when the scope couldn't be resolved, so the picker says it couldn't load rather than "no agents".
         "scope": None if scope is None else "project" if scope[0] is not None else "workspace",
         "choices": choices,
+        # The choices the Owner picker offers beside the person; None when it offers every choice.
+        "owner_choices": None if owner_agents is None else [
+            choice["id"] for choice in choices if choice["id"] in owner_agents],
     }
 
 

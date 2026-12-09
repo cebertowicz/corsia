@@ -152,6 +152,15 @@ def _agent_owners(file: InstructionFile, named: str | None, *, db) -> tuple[str,
     return tuple(owners)
 
 
+def owner_agents_at(path: str | Path | None, *, workspace: str | Path, db) -> tuple[str, ...] | None:
+    """The agents the owner picker offers for the document at ``path``; None when any agent may own it.
+
+    Reads a standards file's workflow from disk, so no caller asks inside a write transaction.
+    """
+    file = classify(path, workspace=workspace, db=db) if path else None
+    return None if file is None else agent_owners(file, db=db)
+
+
 def is_allowed_owner(owner: str | None, file: InstructionFile, *, db) -> bool:
     """Whether ``owner`` (a recorded owner, or None for none) may own the file."""
     if owner is None:

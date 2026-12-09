@@ -176,6 +176,46 @@ def test_the_owner_picker_refuses_with_409_in_the_persons_words_and_changes_noth
     assert taken.status_code == 200 and _owner(path) == "ui"
 
 
+def _opened(path: Path) -> dict:
+    """The ownership view the document's header gets when the person opens the file."""
+    from api.files_load import read_document
+
+    return read_document(str(path), OWNER_USER, None, None)["ownership"]
+
+
+@pytest.mark.parametrize(("relative", "owner", "offered"), [
+    ("context/RULES.md", "lead", ["lead"]),
+    ("shared/standards/ship.md", "ship-owner", ["ship-owner"]),
+    (".threads/agent-a/shared/standards/ship.md", "agent-a", ["agent-a", "ship-owner"]),
+    ("notes/plan.md", "agent-a", None),  # an ordinary document: every agent is offered
+])
+def test_the_owner_picker_offers_only_the_agents_who_may_own_the_file(workspace, relative, owner, offered):
+    """What is offered is what is accepted: no pick the picker shows is refused, and supervisors are not narrowed."""
+    workflow_skill(workspace, "ship", owner="ship-owner")
+    path, artifact = _file(workspace, relative, owner)
+    view = _opened(path)
+    assert view["owner_choices"] == offered
+    assert [choice["id"] for choice in view["choices"]] == ["agent-a", "agent-b", "lead", "ship-owner"]
+    client = _picker()
+    for agent in offered if offered is not None else ["agent-b"]:
+        picked = client.put(f"/api/artifacts/{artifact['id']}/ownership", json={"owner": agent})
+        assert picked.status_code == 200 and _owner(path) == agent
+        assert picked.json()["ownership"]["owner_choices"] == offered
+    supervised = client.put(f"/api/artifacts/{artifact['id']}/ownership", json={"supervisor_thread_id": "agent-b"})
+    assert supervised.status_code == 200 and supervised.json()["ownership"]["owner_choices"] == offered
+
+
+def test_the_owner_picker_offers_no_agent_for_a_file_only_the_person_can_own(workspace):
+    db = get_db()
+    try:
+        set_scope_coordinator(WORKSPACE_SCOPE, None, db=db)  # a workspace with no CORSIA agent yet
+        db.commit()
+    finally:
+        db.close()
+    path, _artifact = _file(workspace, "context/RULES.md", "agent-a")  # owned from before the rule
+    assert _opened(path)["owner_choices"] == []
+
+
 def test_the_owner_picker_says_only_the_person_can_own_a_file_with_no_agent_to_pick(workspace):
     db = get_db()
     try:
@@ -216,8 +256,10 @@ async def test_no_route_reads_the_workflows_owner_inside_its_write_transaction(w
             **named, "new_owner_thread_id": "agent-b", "actor_thread_id": "ship-owner",
             "authority": "current-owner-handoff", "reason": "hand over"})
     picked = _picker().put(f"/api/artifacts/{artifact['id']}/ownership", json={"owner": "agent-b"})
+    assert _opened(path)["owner_choices"] == ["ship-owner"]  # opening the document reads it for the picker
+    taken = _picker().put(f"/api/artifacts/{artifact['id']}/ownership", json={"supervisor_thread_id": "agent-b"})
 
-    assert in_transaction == [False, False, False]
+    assert in_transaction == [False] * 6 and taken.status_code == 200  # the agent pick reads twice: the check, then the picker
     assert out == f"Error: {STANDARDS}"
     assert (rehome.status_code, rehome.json()["detail"]) == (409, STANDARDS)
     assert (picked.status_code, picked.json()["detail"]) == (409, PERSON_PICKS.format(agents="Ship owner"))
