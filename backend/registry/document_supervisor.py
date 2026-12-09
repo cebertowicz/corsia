@@ -145,7 +145,7 @@ SHARED_ACCESS_REFUSAL = "Giving it to an agent would hide it from the other peop
 # Who may own an instruction or standards file: registry.instruction_owners.check_owner_change picks one.
 # The owner picker shows the person this one; the others answer an agent's tool call or the rehome API.
 PERSON_OWNER_REFUSAL = (
-    "Couldn’t change the owner. Agents follow this document as instructions, so pick {choices}."
+    "Couldn’t change the owner. Agents follow this document as instructions, so pick yourself or {agents}."
 )
 PERSON_ONLY_OWNER_REFUSAL = (
     "Couldn’t change the owner. Agents follow this document as instructions, so only you can own it."
@@ -178,7 +178,7 @@ def ownership(
 ) -> dict[str, Any]:
     """Return the owner, effective supervisor and scoped picker choices for a document.
 
-    ``owner_agents`` is ``registry.instruction_owners.owner_agents_at`` for the document, read by
+    ``owner_agents`` is the document's allowed agents (``registry.instruction_owners.owner_agents_at``), read by
     the caller before any write transaction: the agents the Owner picker offers, or None for all.
     """
     owner = artifact_owner(str(artifact["id"]), db=db)

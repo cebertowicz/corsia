@@ -36,7 +36,7 @@ from registry.ownership_authority import (
     rehome_source_thread_id,
     thread_is_wakeable,
 )
-from registry.instruction_owners import check_owner_change, owner_agents_at
+from registry.instruction_owners import check_owner_change
 
 router = APIRouter(prefix="/api")
 
@@ -217,44 +217,22 @@ async def release_artifact(token: str, body: ReleaseBody):
 NOT_FOUND_REFUSAL = "Couldn’t find this document. Reload the page to see where it is."
 
 
-def _view_of(db, artifact: dict, user: dict, multi_person: bool, owner_agents):
-    """The one derivation of a document's ownership view, for the read and for every answer to a change."""
-    from registry.document_supervisor import ownership
-
-    return ownership(db, artifact, user_id=user["id"], workspace=config.WORKSPACE, multi_person=multi_person,
-                     owner_agents=owner_agents)
-
-
-def _read_ownership(artifact_id: str, user: dict):
-    """The document's ownership view as it is now, or None when it reads as missing (same rule as the change)."""
-    from registry.document_supervisor import is_multi_person
-
-    db = get_db()
-    artifact = models.get_artifact(artifact_id, db=db)
-    if (
-        artifact is None
-        or models.identity_state(artifact_id, db=db) != "active"
-        or not may_access_artifact(artifact.get("parent_thread_id"), user["id"], db=db)
-    ):
-        return None
-    owner_agents = owner_agents_at(artifact.get("path"), workspace=config.WORKSPACE, db=db)
-    return _view_of(db, artifact, user, is_multi_person(db), owner_agents)
-
-
 def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
     """Returns ``(refusal, None)`` or ``(None, (changed artifact, ownership view, events))``.
 
     A refusal of a document the person can see carries its current ownership view as a third item, so the
     picker can show what may be picked now instead of the list that led to the refusal.
     """
-    from registry.document_supervisor import is_multi_person
+    from registry.document_supervisor import is_multi_person, ownership
     from registry.shared_principals import artifact_owner
 
-    # Both read before the write transaction. The person may own any document, so only an agent pick is judged.
+    # Read once, before the write transaction: the file's allowed agents for the view, and the verdict on an
+    # agent pick from the same read. The person may own any document, so only an agent pick is judged.
     seen = models.get_artifact(artifact_id, db=get_db()) or {}
-    owner_agents = owner_agents_at(seen.get("path"), workspace=config.WORKSPACE, db=get_db())
-    check = None if body.owner in (None, "user") else check_owner_change(
-        seen.get("path"), body.owner, workspace=config.WORKSPACE, db=get_db(), to_person=True)
+    judged = body.owner not in (None, "user")
+    check = check_owner_change(
+        seen.get("path"), body.owner if judged else None, workspace=config.WORKSPACE, db=get_db(), to_person=True)
+    owner_agents = check.owners
     with write_transaction(None, scope="api_document_ownership") as db:
         artifact = models.get_artifact(artifact_id, db=db)
         # Someone else's document, or an archived or deleted one, reads as missing, the same answer an unknown id gets.
@@ -266,25 +244,18 @@ def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
             return (404, NOT_FOUND_REFUSAL), None
         current = artifact_owner(artifact_id, db=db)
         multi_person = is_multi_person(db)
-        view = _view_of(db, artifact, user, multi_person, owner_agents)
+        view = ownership(db, artifact, user_id=user["id"], workspace=config.WORKSPACE, multi_person=multi_person,
+                         owner_agents=owner_agents)
         refusal = _refusal_for(body, current, multi_person, {choice["id"] for choice in view["choices"]})
-        if refusal is None and check is not None and body.owner != current:
+        if refusal is None and judged and body.owner != current:
             if check.moved(artifact.get("path")):
                 return (404, NOT_FOUND_REFUSAL), None
             refusal = (409, check.refusal) if check.refusal else None
         if refusal:
             return (*refusal, view), None
         changed, events, _rehome = _apply_change(db, artifact, body, current, owner_user_id=user["id"])
-        return None, (changed, _view_of(db, changed, user, multi_person, owner_agents), events)
-
-
-@router.get("/artifacts/{artifact_id}/ownership")
-async def read_document_ownership(artifact_id: str, user: dict = Depends(require_human_user)):
-    """The document's ownership as the server sees it now, so a picker never offers a pick the server will refuse."""
-    view = await run_in_db(lambda: _read_ownership(artifact_id, user))
-    if view is None:
-        raise HTTPException(404, NOT_FOUND_REFUSAL)
-    return {"ownership": view}
+        return None, (changed, ownership(db, changed, user_id=user["id"], workspace=config.WORKSPACE,
+                                         multi_person=multi_person, owner_agents=owner_agents), events)
 
 
 @router.put("/artifacts/{artifact_id}/ownership")

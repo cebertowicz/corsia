@@ -4,20 +4,13 @@
 	import { Button } from '$lib/components/ui';
 	import { agentColor } from '$lib/docPresence';
 	import type { TaggableAgent } from '$lib/api/docReviews';
-	import { blockSlot, popoverArriving } from '$lib/slotMotion';
-	/** `rowMotion`: rows arrive and leave with the app's list-row motion (a list redrawn from new data while open); off, a change is a cut. */
-	let { id, label, matches, active, choose, status = 'ready', retry, compact = false, rowMotion = false }: { id: string; label: string; matches: T[]; active: number; choose: (reviewer: T) => void; status?: 'loading' | 'error' | 'empty' | 'no_thread' | 'ready'; retry?: () => Promise<void>; compact?: boolean; rowMotion?: boolean } = $props();
+	let { id, label, matches, active, choose, status = 'ready', retry, compact = false }: { id: string; label: string; matches: T[]; active: number; choose: (reviewer: T) => void; status?: 'loading' | 'error' | 'empty' | 'no_thread' | 'ready'; retry?: () => Promise<void>; compact?: boolean } = $props();
 	const detail = (reviewer: T) => [reviewer.paused ? 'Paused' : '', reviewer.responsibility].filter(Boolean).join(' · ');
-	// A list redrawn while its menu is still arriving changes as a cut: nobody has seen the old rows yet, and the menu's
-	// entrance stays the one movement there (motion.md: one primary movement per region at a time).
-	function row(node: HTMLElement, _params: undefined, options: { direction: 'in' | 'out' | 'both' }) {
-		return blockSlot(node, { off: !rowMotion || popoverArriving(node) }, options);
-	}
 </script>
 <div {id} role="listbox" tabindex="-1" aria-label={label} class="options" class:compact>
 	{#each matches as reviewer, index (reviewer.id)}
 		<!-- svelte-ignore a11y_click_events_have_key_events (The input owns keyboard navigation.) -->
-		<div id={`${id}-option-${reviewer.id}`} role="option" tabindex="-1" aria-label={detail(reviewer) ? `${reviewer.name} ${detail(reviewer)}` : reviewer.name} aria-selected={index === active} class="option" class:active={index === active} in:row out:row onmousedown={(event) => event.preventDefault()} onclick={() => choose(reviewer)}>
+		<div id={`${id}-option-${reviewer.id}`} role="option" tabindex="-1" aria-label={detail(reviewer) ? `${reviewer.name} ${detail(reviewer)}` : reviewer.name} aria-selected={index === active} class="option" class:active={index === active} onmousedown={(event) => event.preventDefault()} onclick={() => choose(reviewer)}>
 			<Avatar name={reviewer.name} color={agentColor(reviewer.id)} hidden size="md" />
 			{#if compact}
 				<!-- The responsibility starts with a zero-width space, so when not even its first word fits that word wraps onto the hidden second line and the responsibility drops whole. -->
