@@ -2,8 +2,8 @@
 	import Popover from '$lib/components/ui/Popover.svelte';
 	import AgentOptions from '$lib/components/reviews/AgentOptions.svelte';
 	import MiddleName from '$lib/components/MiddleName.svelte';
-	import { tick } from 'svelte';
-	import { blockSlot } from '$lib/slotMotion';
+	import { tick, untrack } from 'svelte';
+	import { blockSlot, popoverArriving } from '$lib/slotMotion';
 	import { agentOptionIndex } from '$lib/components/reviews/agentOptionKeys';
 	import { changeOwnership, readOwnership, OwnershipChangeError, type DocOwnership } from '$lib/api/docOwnership';
 
@@ -16,9 +16,13 @@
 	let anchor = $state<HTMLButtonElement | null>(null);
 	let search = $state('');
 	let active = $state(0);
-	let saving = $state(false);
-	let pending = $state<{ role: Role; id: string; name: string } | null>(null);
+	// The press is the commitment and the item holds the pick: `wait` while the open-time read is on its way, `send` once the request is out.
+	let pending = $state<{ role: Role; id: string; name: string; phase: 'wait' | 'send' } | null>(null);
 	let failed = $state<{ role: Role; message: string; list: string } | null>(null);
+	// A pick the open-time read took off the list: the picker reopens on the new list and says so.
+	let gone = $state<{ role: Role; name: string } | null>(null);
+	// Rows move only for a list the read redrew; opening and typing are cuts, as in the mention and review pickers.
+	let rowMotion = $state(false);
 	let group = $state<HTMLElement>();
 	let rowWidth = $state(0);
 	// The picker spans the Details content row, and opens below both items even when they wrap.
@@ -42,16 +46,18 @@
 	const supervisorPaused = $derived(supervisorStatus === 'paused');
 	const supervisorShown = $derived(!!supervisorId && (pending?.role === 'supervisor' || ownership.can_act || supervisorPaused));
 	const supervisorName = $derived(pending?.role === 'supervisor' ? pending.name : supervisorShown ? ownership.supervisor?.name ?? 'Not set' : 'Not set');
-	/** The choices a role's list shows, as one string: a failure is told only while the list still shows what it was drawn from. */
+	/** The choices a role's list shows, as one string: what a failure's sentence was told against. */
 	function shownList(value: DocOwnership, role: Role) {
 		const ids = value.choices.map((choice) => choice.id);
 		if (role === 'supervisor') return ids.join(' ');
 		return value.multi_person_refusal ? 'user' : ['user', ...(value.owner_choices ? ids.filter((id) => value.owner_choices?.includes(id)) : ids)].join(' ');
 	}
-	// A read that lands with other choices (the scope's lead or its agents changed) makes the failure's sentence untrue, so the row and the list stop telling it.
-	const shownFailure = $derived(failed && failed.list === shownList(ownership, failed.role) ? failed : null);
+	/** What the document has now for a role, without any pick in flight. */
+	const savedId = (role: Role) => role === 'owner' ? (ownership.owner.kind === 'person' ? 'user' : ownership.owner.id) : ownership.supervisor?.id ?? null;
+	// Picking You still sends when no person is recorded as owner, so the viewer is recorded.
+	const isSaved = (role: Role, id: string) => id === savedId(role) && !(role === 'owner' && id === 'user' && !ownership.owner.recorded_viewer);
 	// One agent holding both roles reads as one item; its Owner picker can still hand the supervisor role to another agent.
-	const merged = $derived(supervisorShown && !pending && !shownFailure && ownership.owner.kind === 'agent' && ownerId === supervisorId);
+	const merged = $derived(supervisorShown && !pending && !failed && ownership.owner.kind === 'agent' && ownerId === supervisorId);
 
 	const agents = $derived(ownership.choices.map((choice) => ({ id: choice.id, name: choice.name, responsibility: choice.responsibility ?? '', paused: choice.status === 'paused' })));
 	// Every person may take ownership, including when another person is recorded. A document agents follow as instructions offers only the agents who may own it.
@@ -62,7 +68,7 @@
 
 	function open(role: Role, button: HTMLButtonElement) {
 		if (picker === role) { picker = null; return; }
-		anchor = button; picker = role; search = '';
+		anchor = button; picker = role; search = ''; rowMotion = false; gone = null;
 		const list = role === 'owner' ? ownerChoices : agents;
 		active = Math.max(0, list.findIndex((choice) => choice.id === (role === 'owner' ? ownerId : supervisorId)));
 		const read = refresh(role, ++opened);
@@ -71,24 +77,31 @@
 	}
 	// The open-time read still on its way; a pick made before it lands waits for it, so it is judged against the list the server sees.
 	let reading: Promise<void> | null = null;
-	let waiting = false;
+	// Counts presses, so only the last one sends.
+	let pick = 0;
 	// The list is drawn from the load; the scope's lead or its agents may have changed since, so the server is asked again as the picker opens and the row and list redraw from its answer.
 	let opened = 0;
 	async function refresh(role: Role, seq: number) {
 		const id = artifactId;
 		let value: DocOwnership;
 		try { value = await readOwnership(id); } catch { return; }
-		// A picker closed or reopened, a pick begun, a row turned inert or another document shown since: the answer is for something no longer on screen.
-		if (seq !== opened || picker !== role || saving || pending || inert || id !== artifactId) return;
+		// The answer is for this open's picker, or for the pick it holds. A newer open, a request already out (an older read must not
+		// overwrite the change it saves), a row turned inert or another document shown: it is for something no longer on screen.
+		const forPick = pending?.role === role && pending.phase === 'wait';
+		if (seq !== opened || inert || id !== artifactId || pending?.phase === 'send' || (picker !== role && !forPick)) return;
 		const highlighted = matches[Math.min(active, matches.length - 1)]?.id;
+		// Other choices (the scope's lead or its agents changed) make a failure's sentence untrue: it is cleared, so a later read can't bring it back.
+		if (failed && failed.list !== shownList(value, failed.role)) failed = null;
+		rowMotion = picker === role;
 		onChange(value);
 		await tick();
 		if (seq !== opened || picker !== role) return;
 		active = Math.max(0, matches.findIndex((choice) => choice.id === highlighted));
 	}
-	function close() { picker = null; }
-	// A row turns inert whenever it waits on a load, a switch to another document or a reload of this one; a picker left open would offer a pick that choose() drops without a word.
-	$effect(() => { if (inert) picker = null; });
+	function close() { picker = null; gone = null; }
+	// A row turns inert whenever it waits on a load, a switch to another document or a reload of this one: a picker left open
+	// would offer a pick nobody can save, and a pick still waiting for its read is for a list no longer shown, so it is dropped unsent.
+	$effect(() => { if (inert) untrack(() => { picker = null; if (pending?.phase === 'wait') { pending = null; pick++; } }); });
 	function restoreFocus() { void tick().then(() => (anchor?.isConnected ? anchor : null)?.focus()); }
 	function keys(event: KeyboardEvent) {
 		if (event.key === 'Enter' && matches.length) { event.preventDefault(); void choose(matches[Math.min(active, matches.length - 1)]); return; }
@@ -97,26 +110,31 @@
 	}
 	async function choose(picked: { id: string; name: string }) {
 		const role = picker;
-		if (!role || saving || inert || waiting) return;
-		let choice = picked;
-		if (reading) {
-			const seq = opened;
-			active = Math.max(0, matches.findIndex((item) => item.id === picked.id));
-			waiting = true;
-			try { await reading; } finally { waiting = false; }
-			if (seq !== opened || picker !== role || saving || inert) return;
-			// Gone from the redrawn list: the picker stays open on it, with nothing refused.
-			const current = options.find((item) => item.id === picked.id);
-			if (!current) return;
-			choice = current;
-		}
-		picker = null;
+		if (!role || inert || pending?.phase === 'send') return;
+		picker = null; gone = null;
 		restoreFocus();
-		if (choice.id === (role === 'owner' ? ownerId : supervisorId)
-			&& !(role === 'owner' && choice.id === 'user' && !ownership.owner.recorded_viewer)) return;
-		const settle = onChange; // what the row on screen does with the answer is fixed when the pick starts
-		pending = { role, id: choice.id, name: choice.name };
-		saving = true; failed = null;
+		// Pressing what is already saved sends nothing, and drops a pick of this role still waiting (the last press wins).
+		if (isSaved(role, picked.id)) { if (pending?.role === role) { pending = null; pick++; } return; }
+		const mine = ++pick;
+		const id = artifactId;
+		pending = { role, id: picked.id, name: picked.name, phase: 'wait' };
+		failed = null;
+		// Behind Saving…, wait for this open's read, and a newer one if the picker was opened again meanwhile.
+		while (reading) { const read = reading; await read; if (mine !== pick) return; if (reading === read) break; }
+		if (mine !== pick) return;
+		if (inert || id !== artifactId) { pending = null; return; }
+		const list = role === 'owner' ? ownerChoices : agents;
+		const choice = list.find((item) => item.id === picked.id);
+		if (!choice) {
+			// Gone from the redrawn list: nothing is sent, the item goes back as it was, and the picker reopens on the new list saying so.
+			pending = null; gone = { role, name: picked.name };
+			search = ''; rowMotion = false; picker = role;
+			active = Math.max(0, list.findIndex((item) => item.id === savedId(role)));
+			return;
+		}
+		if (isSaved(role, choice.id)) { pending = null; return; }
+		const settle = onChange; // what the row on screen does with the answer is fixed when the pick is sent
+		pending = { role, id: choice.id, name: choice.name, phase: 'send' };
 		try {
 			// Each pick sends only its own field; the server keeps the other as it is.
 			settle(await changeOwnership(artifactId, role === 'owner' ? { owner: choice.id } : { supervisor: choice.id }));
@@ -126,15 +144,17 @@
 			failed = { role, list: shownList(now, role), message: !navigator.onLine ? `Couldn’t change the ${role} because you’re offline. Reconnect and try again.` : detail ?? `Couldn’t change the ${role}. Try again.` };
 			// A refusal carries the document's ownership as it is now, so the list matches the sentence instead of offering the refused pick again.
 			if (error instanceof OwnershipChangeError && error.ownership) settle(error.ownership);
-		} finally { pending = null; saving = false; }
+		} finally { pending = null; }
 	}
-	function saveNote(role: Role) { return pending?.role === role ? ', saving' : shownFailure?.role === role ? ', couldn’t change' : ''; }
+	function saveNote(role: Role) { return pending?.role === role ? ', saving' : failed?.role === role ? ', couldn’t change' : ''; }
+	// The sentence moves like the rows: a cut while the picker is still arriving, so the entrance stays the one movement.
+	function failureMotion(node: HTMLElement, _params: undefined, options: { direction: 'in' | 'out' | 'both' }) { return blockSlot(node, { off: popoverArriving(node) }, options); }
 	// The second Owner picker route: when one agent holds both roles, the merged item's picker offers the supervisor role separately.
 	function pickSupervisor() { const button = anchor; picker = null; if (button) void tick().then(() => open('supervisor', button)); }
 </script>
 
 {#snippet status(role: Role)}
-	{#if pending?.role === role}<span class="note-inline">Saving…</span>{:else if shownFailure?.role === role}<span class="failure">Couldn’t change</span>{/if}
+	{#if pending?.role === role}<span class="note-inline">Saving…</span>{:else if failed?.role === role}<span class="failure">Couldn’t change</span>{/if}
 {/snippet}
 {#snippet chevron()}
 	<svg class="chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
@@ -160,12 +180,13 @@
 		{@const role = picker}
 		<div class="role-picker" data-role={role}>
 			<label for={`${role}-choice`}>{role === 'owner' ? 'Owner' : 'Supervisor'}</label>
-			<input id={`${role}-choice`} role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={`${role}-options`} aria-activedescendant={matches.length ? `${role}-options-option-${matches[Math.min(active, matches.length - 1)].id}` : undefined} aria-describedby={shownFailure?.role === role ? `${role}-error` : undefined} placeholder={role === 'owner' ? 'Search' : 'Search agents'} autocomplete="off" value={search} oninput={(event) => { search = event.currentTarget.value; active = 0; }} onkeydown={keys} />
-			{#if options.length}<AgentOptions id={`${role}-options`} label={role === 'owner' ? 'Owners' : 'Supervisors'} {matches} active={Math.min(active, matches.length - 1)} {choose} compact rowMotion />{/if}
+			<input id={`${role}-choice`} role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={`${role}-options`} aria-activedescendant={matches.length ? `${role}-options-option-${matches[Math.min(active, matches.length - 1)].id}` : undefined} aria-describedby={[gone?.role === role ? `${role}-gone` : '', failed?.role === role ? `${role}-error` : ''].filter(Boolean).join(' ') || undefined} placeholder={role === 'owner' ? 'Search' : 'Search agents'} autocomplete="off" value={search} oninput={(event) => { rowMotion = false; search = event.currentTarget.value; active = 0; }} onkeydown={keys} />
+			{#if options.length}<AgentOptions id={`${role}-options`} label={role === 'owner' ? 'Owners' : 'Supervisors'} {matches} active={Math.min(active, matches.length - 1)} {choose} compact {rowMotion} />{/if}
+			{#if gone?.role === role}<p id={`${role}-gone`} class="note">{gone.name} is no longer on the list.</p>{/if}
 			{#if role === 'owner' && ownership.multi_person_refusal}<p class="note">{ownership.multi_person_refusal}</p>{/if}
 			{#if ownership.scope === null}<p class="note">Couldn’t load the agents for this document. Reload the page to try again.</p>
 			{:else if !options.length}<p class="note">There are no agents in this {ownership.scope} to choose from.</p>{/if}
-			{#if shownFailure?.role === role}<p id={`${role}-error`} class="failure" role="status" in:blockSlot out:blockSlot>{shownFailure.message}</p>{/if}
+			{#if failed?.role === role}<p id={`${role}-error`} class="failure" role="status" in:failureMotion out:failureMotion>{failed.message}</p>{/if}
 			{#if role === 'supervisor' && supervisorPaused}<p class="note">This agent is paused. Comments wait until it resumes.</p>
 			{:else if role === 'supervisor' && !supervisorShown}<p class="note">No one gets comments on this document.</p>{/if}
 			{#if role === 'owner' && merged}<button type="button" class="link" onclick={pickSupervisor}>Choose a different supervisor</button>{/if}
@@ -192,7 +213,8 @@
 	.role-picker { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3); }
 	label { color: var(--text-secondary); font-size: var(--text-footnote); }
 	input { box-sizing: border-box; width: 100%; min-width: 0; min-height: var(--touch-target); padding: var(--space-2); color: var(--text-primary); background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-sm); font: inherit; }
-	p { margin: 0; font-size: var(--text-footnote); }
+	/* The picker's sentences (some are the server's) wrap like the app's other sentences, so no word ends up alone on a last line. */
+	p { margin: 0; font-size: var(--text-footnote); text-wrap: pretty; }
 	p.note { color: var(--text-secondary); }
 	.link { align-self: flex-start; min-height: var(--touch-target); border: 0; padding: 0; background: none; color: var(--accent); font: inherit; font-size: var(--text-footnote); cursor: pointer; }
 </style>

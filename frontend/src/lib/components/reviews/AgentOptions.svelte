@@ -4,15 +4,14 @@
 	import { Button } from '$lib/components/ui';
 	import { agentColor } from '$lib/docPresence';
 	import type { TaggableAgent } from '$lib/api/docReviews';
-	import { blockSlot } from '$lib/slotMotion';
-	/** `rowMotion`: rows arrive and leave with motion.md's row motion (a list redrawn from new data while open); off, a change is a cut. */
+	import { blockSlot, popoverArriving } from '$lib/slotMotion';
+	/** `rowMotion`: rows arrive and leave with the app's list-row motion (a list redrawn from new data while open); off, a change is a cut. */
 	let { id, label, matches, active, choose, status = 'ready', retry, compact = false, rowMotion = false }: { id: string; label: string; matches: T[]; active: number; choose: (reviewer: T) => void; status?: 'loading' | 'error' | 'empty' | 'no_thread' | 'ready'; retry?: () => Promise<void>; compact?: boolean; rowMotion?: boolean } = $props();
 	const detail = (reviewer: T) => [reviewer.paused ? 'Paused' : '', reviewer.responsibility].filter(Boolean).join(' · ');
 	// A list redrawn while its menu is still arriving changes as a cut: nobody has seen the old rows yet, and the menu's
 	// entrance stays the one movement there (motion.md: one primary movement per region at a time).
 	function row(node: HTMLElement, _params: undefined, options: { direction: 'in' | 'out' | 'both' }) {
-		const arriving = node.closest('[data-popover]')?.getAnimations?.().some((animation) => animation.playState === 'running') ?? false;
-		return blockSlot(node, { off: !rowMotion || arriving }, options);
+		return blockSlot(node, { off: !rowMotion || popoverArriving(node) }, options);
 	}
 </script>
 <div {id} role="listbox" tabindex="-1" aria-label={label} class="options" class:compact>

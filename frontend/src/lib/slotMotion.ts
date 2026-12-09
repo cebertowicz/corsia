@@ -132,6 +132,11 @@ export function inlineSlot(node: HTMLElement, params: { instant?: boolean } | un
 	return { duration };
 }
 
+/** A popover still playing its entrance. A block that changes inside it is a cut, so the entrance stays the one movement (motion.md: one primary movement per region at a time). */
+export function popoverArriving(node: Element) {
+	return node.closest('[data-popover]')?.getAnimations?.().some((animation) => animation.playState === 'running') ?? false;
+}
+
 // A block that arrives in or leaves a column of blocks (a row of a list): motion.md's "a row arrives or leaves", on its
 // own axis. Arriving, its height grows from nothing where it lands as it fades in; leaving, the fade overlaps the
 // close so the rows below follow rather than jump. Under reduced motion, only the --dur-tight crossfade remains and
