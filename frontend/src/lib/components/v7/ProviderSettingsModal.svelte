@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import {
 		updateProvider, deleteProvider, testProvider,
 	} from '$lib/stores/providers';
@@ -43,7 +43,12 @@
 	);
 
 	let activeTab = $state<ProviderSettingsTab>(initialTab ?? 'overview');
-	onMount(() => { if (providerProp.type === 'harness') activeTab = 'accounts'; });
+	// What opened this dialog; read before the dialog moves focus, so it can be given back when it is gone.
+	let opener: HTMLElement | null = null;
+	onMount(() => {
+		if (providerProp.type === 'harness') activeTab = 'accounts';
+		opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+	});
 	let actionError = $state('');
 	let actionMessage = $state('');
 	let busy = $state(false);
@@ -154,7 +159,14 @@
 		await loadHostGroups();
 		// The row behind says what changed (its key line goes, or comes back): as when macOS signs an account in, the sheet closes and a passing notice confirms.
 		toasts.show('api_key' in change ? OMLX_KEY_DELETE.saved : OMLX_KEY_DELETE.done, 'success');
+		const serverId = provider.server.id;
+		const openerGone = !opener?.isConnected;
 		onClose();
+		// The row's action that opened this (Add key, Replace key) goes with its line: focus goes to that server's gear instead of the page body.
+		if (openerGone) {
+			await tick();
+			document.querySelector<HTMLElement>(`[data-server-card="${CSS.escape(serverId)}"] button[aria-label="Settings"]`)?.focus();
+		}
 	}
 
 	let confirmingKeyDelete = $state(false);
@@ -309,15 +321,19 @@
 			<ExternalProviderSettings server={provider.server} />
 		{:else if hasServer && provider.name === 'omlx' && provider.server}
 			{#if hasOmlxKeyField}
-				<Field label={OMLX_KEY_LABEL} labelFor="omlx-server-key" hint={OMLX_KEY_HINT} error={keyError}>
+				<Field label={OMLX_KEY_LABEL} labelFor="omlx-server-key" error={keyError}>
 					{#snippet trailing()}
 						<span class="key-actions">
 						<Button size="sm" variant="primary" loading={savingKey} disabled={busy || !omlxKey.trim()} onclick={() => handleOmlxKey({ api_key: omlxKey.trim() })}>{savingKey ? 'Saving…' : 'Save'}</Button>
-						{#if provider.server?.has_key}<Button size="sm" variant="ghost" disabled={busy} onclick={() => (confirmingKeyDelete = true)}>{OMLX_KEY_DELETE.action}</Button>{/if}
 						</span>
 					{/snippet}
-					<input id="omlx-server-key" class="key-input" type="password" placeholder={provider.server.has_key ? OMLX_KEY_SAVED_PLACEHOLDER : OMLX_KEY_PLACEHOLDER} bind:value={omlxKey} />
+					<input id="omlx-server-key" class="key-input" type="password" placeholder={provider.server.has_key ? OMLX_KEY_SAVED_PLACEHOLDER : OMLX_KEY_PLACEHOLDER} bind:value={omlxKey} aria-describedby="omlx-server-key-hint" />
 				</Field>
+				<!-- Delete key sits apart from Save: a different effect, never beside it. -->
+				<div class="key-foot">
+					<span class="key-foot-hint" id="omlx-server-key-hint">{keyError ? '' : OMLX_KEY_HINT}</span>
+					{#if provider.server?.has_key}<span class="key-delete"><Button size="sm" variant="ghost" disabled={busy} onclick={() => (confirmingKeyDelete = true)}>{OMLX_KEY_DELETE.action}</Button></span>{/if}
+				</div>
 			{/if}
 			<!-- While the server refuses its key its flags cannot be read; the row and the field above already say why. -->
 			{#if !provider.server.key_problem}<OmlxServerInfoPanel serverId={provider.server.id} />{/if}
@@ -364,6 +380,22 @@
 	}
 
 	.key-actions { display: inline-flex; align-items: center; gap: var(--space-2); }
+	/* Save keeps its width when it goes busy: the room "Saving…" needs is held while it still reads "Save". */
+	.key-actions :global(.btn) { min-width: 6rem; }
+	/* The hint line, with Delete key at its far end. Wide, it sits under the label column, as far from Save as the row allows. */
+	.key-foot {
+		display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+		padding: var(--space-1) 0 var(--space-3); border-bottom: 1px solid var(--border-subtle);
+	}
+	.key-foot-hint { font-size: var(--text-footnote); color: var(--text-tertiary); min-width: 0; }
+	.key-delete { flex: none; }
+	/* The foot closes the field: the field's own divider and bottom room move to it. */
+	:global(.field:has(+ .key-foot)) { border-bottom: 0; padding-bottom: 0; }
+	@media (min-width: 721px) {
+		.key-foot { display: grid; grid-template-columns: 140px 1fr; column-gap: 14px; }
+		.key-foot-hint { grid-column: 2; grid-row: 1; }
+		.key-delete { grid-column: 1; grid-row: 1; justify-self: start; }
+	}
 	.key-note { margin: 0; font-size: var(--text-footnote); color: var(--green-text); animation: fadeIn var(--dur-standard) var(--ease-snap); }
 	/* A key is typed on a phone: the field is the 44px touch target (--touch-target); with a mouse it keeps every other field's height. */
 	@media (max-width: 768px), (pointer: coarse) {

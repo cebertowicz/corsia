@@ -45,6 +45,8 @@ test.use({ video: 'on', viewport: { width, height: width === 1440 ? 900 : 852 },
 			await expect(page.getByRole('button', { name: 'Saving…' })).toBeVisible();
 			await beat(page, 2600);
 			await expect(page.locator('.modal-layer')).toHaveCount(0);
+			// The row's Add key went with its line: focus is on that server's gear, not the page body.
+			await expect(card('ns-needs-short').getByRole('button', { name: 'Settings' })).toBeFocused();
 			await beat(page, 1800);
 
 			// 2. Save, then refused: the line appears under the field and the typed key stays.

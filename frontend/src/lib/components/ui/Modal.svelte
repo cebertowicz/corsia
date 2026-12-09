@@ -35,6 +35,7 @@
 	}: Props = $props();
 
 	let modalElement: HTMLElement;
+	let scrimElement: HTMLElement;
 
 	function focusableElements(root: HTMLElement | undefined = modalElement): HTMLElement[] {
 		if (!root) return [];
@@ -71,9 +72,12 @@
 
 	// Escape with focus outside the dialog (on the page behind it, or the body after a press on the scrim) never reaches the dialog's own handler.
 	// Captured first so the page's own Escape (pane, navigation) skips it; only the topmost dialog answers.
+	// Only an Escape that lands on the page itself or this dialog's scrim is ours: a Menu or Popover portaled to <body> handles its own.
 	function onWindowKeydown(e: KeyboardEvent) {
 		if (!closeOnEscape || e.key !== 'Escape' || e.defaultPrevented || $updateScreenVisible) return;
-		if (!modalElement || modalElement.contains(e.target as Node | null)) return;
+		if (!modalElement) return;
+		const target = e.target;
+		if (target !== document.body && target !== document.documentElement && target !== scrimElement) return;
 		const layers = document.querySelectorAll('.modal-layer');
 		if (layers[layers.length - 1] !== modalElement.closest('.modal-layer')) return;
 		e.preventDefault();
@@ -127,7 +131,7 @@
 <div class="modal-layer" use:portal inert={$updateScreenVisible} aria-hidden={$updateScreenVisible}>
 	<!-- svelte-ignore a11y_click_events_have_key_events -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div class="bg" onclick={onBackdropClick} transition:fade={{ duration: 120 }}></div>
+	<div class="bg" bind:this={scrimElement} onclick={onBackdropClick} transition:fade={{ duration: 120 }}></div>
 	<!-- Svelte runs transitions as Web Animations, which app.css's reduced-motion rule can't reach: with reduced motion the card only fades (DESIGN-SYSTEM 2.7.5). -->
 	<div class="modal-frame {size}" class:opaque transition:modalRise={{ ...motion, y: $prefersReducedMotion ? 0 : 12 }}>
 		<div class="modal-glass-clip">

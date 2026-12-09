@@ -218,6 +218,8 @@
 		color: var(--amber-text);
 		line-height: 1.45;
 	}
+	/* Room above, so the row's gear (28px, above) and this line's action each keep a full 44px press area without overlapping. */
+	.discovery-warning:has(.warning-action) { margin-top: var(--space-2); }
 
 	/* The line stays compact; the press area is the 44px touch target (--touch-target), drawn out from the text. A neighbouring control sits above it, so it never takes that control's taps. */
 	.warning-action {

@@ -33,7 +33,7 @@
 <header class="head">
 	<div class="title">
 		<span class="dot {provider.statusDot}"></span>
-		<span class="title-text" id="provider-settings-title">{prefix}{#if named}<MiddleName name={serverName} />{:else}{provider.label}{/if}</span>
+		<span class="title-text" class:stacked={prefix !== ''} id="provider-settings-title">{#if prefix}<span class="title-prefix">{prefix}</span>{/if}{#if named && prefix}<span class="title-name" title={serverName}><span class="title-name-head">{serverName.slice(0, -8)}</span><span class="title-name-end">{serverName.slice(-8)}</span></span>{:else if named}<MiddleName name={serverName} />{:else}{provider.label}{/if}</span>
 		{#if showTypeTag}<span class="type-tag {provider.type}">{provider.type === 'cloud' ? 'API' : provider.type}</span>{/if}
 	</div>
 	<IconButton ariaLabel="Close" onclick={onClose}>
@@ -60,6 +60,13 @@
 	}
 
 	.title-text { display: flex; min-width: 0; white-space: pre; }
+	/* "oMLX on" over the server's name: the name has the whole line, and when it still cuts it keeps its last word, which tells servers apart. */
+	.title-text.stacked { flex-direction: column; }
+	/* The name on its own line, cut in the middle: the head gives way and the last word stays. */
+	.title-name { display: flex; min-width: 0; }
+	.title-name-head { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+	.title-name-end { flex: none; white-space: pre; }
+	.title-prefix { font-size: var(--text-footnote); font-weight: 500; color: var(--text-tertiary); }
 	.dot {
 		width: 8px; height: 8px; border-radius: var(--radius-circle); flex-shrink: 0;
 	}
