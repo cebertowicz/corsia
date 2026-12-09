@@ -61,6 +61,8 @@ def test_switching_corsias_own_omlx_off_never_offers_setup_again(isolated_db, mo
     from llm.managed_omlx_binary import MANAGED_INSTANCE_ID
 
     monkeypatch.setattr("infra.config.STATE_ROOT", tmp_path)
+    # A Mac host: off Darwin the row reports never_local and no CORSIA oMLX by design.
+    monkeypatch.setattr(local_sources, "host_never_runs_local", lambda: False)
     own = discovery.upsert_server(
         provider="omlx", instance_id=MANAGED_INSTANCE_ID, instance_name="CORSIA",
         host="127.0.0.1", port=8000, status="online", kind="managed", source="corsia",
