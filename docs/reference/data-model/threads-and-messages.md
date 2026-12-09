@@ -181,6 +181,7 @@ Source: `backend/infra/held_replies_schema.py`.
 | `error_ref` | TEXT | No | No | — | — |
 | `created_at` | TEXT | No | Yes | — | — |
 | `decided_at` | TEXT | No | No | — | — |
+| `version` | TEXT | No | No | — | — |
 
 Indexes: `idx_held_replies_idempotency` (sender_thread_id, recipient_thread_id, idempotency_key, partial unique), `idx_held_replies_user_state` (user_id, state, created_at), `sqlite_autoindex_held_replies_1` (id, unique).
 

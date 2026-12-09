@@ -155,7 +155,7 @@ class DelegateSendTool(Tool):
                 held_replies.hold,
                 user_id=current["user_id"], sender_thread_id=from_thread_id,
                 recipient_thread_id=thread_id, text=text, via="tool",
-                plan_node_id=requested, idempotency_key=kwargs.get("idempotency_key"),
+                plan_node_id=requested, idempotency_key=kwargs.get("idempotency_key"), version=version,
             ))
             if not held["duplicate"]:
                 await announce_hold(held)
