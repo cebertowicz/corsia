@@ -64,6 +64,7 @@ def entry_estimate(entry: Path) -> tuple[float, float | None]:
 def folder_may_hide_marker(entry: Path) -> bool:
     """Whether the entry is a folder, which may hold a nested marker the estimate cannot see.
 
-    The Files list never lists a folder, so an unmarked one cannot be ruled out.
+    An entry is the top-level item holding the row's file; when it is a folder, a
+    marker inside it can't be ruled out without the walk.
     """
     return stat.S_ISDIR(entry.lstat().st_mode)
