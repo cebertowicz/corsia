@@ -13,11 +13,12 @@ from infra.conductor import WORKSPACE_SCOPE, set_scope_coordinator
 from infra.database import get_db
 from registry import service as registry_service
 from registry.instruction_owners import (
-    InstructionFile, allowed_owners, assign_missing_owners, classify, default_owner, is_allowed_owner,
-    recorded_owner,
+    InstructionFile, agent_owners, assign_missing_owners, check_owner_change, classify, default_owner,
+    is_allowed_owner, recorded_owner,
 )
 from tests.event_routing_helpers import mk_session
 from tests.project_ref_helpers import project_ref, select_workspace, write_project_context
+from tests.skill_sidecar_helpers import workflow_skill
 
 
 @pytest.fixture
@@ -81,8 +82,9 @@ def test_project_file_allows_its_own_sentinel_with_and_without_a_conductor(works
     led = _with_db(lambda db: classify(workspace / "projects/led/context/PROJECT.md", workspace=workspace, db=db))
     bare = _with_db(lambda db: classify(workspace / "projects/bare/context/PROJECT.md", workspace=workspace, db=db))
     assert (led.scope, led.scope_id, bare.scope, bare.scope_id) == ("project", "led", "project", "bare")
-    assert _with_db(lambda db: allowed_owners(led, db=db)) == {"ui", "led-conductor", "project:led"}
-    assert _with_db(lambda db: allowed_owners(bare, db=db)) == {"ui", "project:bare"}
+    assert _with_db(lambda db: agent_owners(led, db=db)) == ("led-conductor", "project:led")
+    assert _with_db(lambda db: agent_owners(bare, db=db)) == ("project:bare",)
+    assert _with_db(lambda db: is_allowed_owner("ui", led, db=db))
     assert not _with_db(lambda db: is_allowed_owner("project:led", bare, db=db))
     assert not _with_db(lambda db: is_allowed_owner(mk_session("stranger"), led, db=db))
 
@@ -105,20 +107,35 @@ def test_agent_file_allows_that_agent_or_the_person(workspace):
     assert (file.scope, file.scope_id) == ("agent", agent)
     for owner, ok in ((agent, True), ("ui", True), (other, False), ("lead-agent", False), (None, False)):
         assert _with_db(lambda db: is_allowed_owner(owner, file, db=db)) is ok, owner
-    standards = _with_db(lambda db: classify(
-        workspace / ".threads" / agent / "shared" / "standards" / "ship.md", workspace=workspace, db=db))
+    own_standards = workspace / ".threads" / agent / "shared" / "standards"
+    standards = _with_db(lambda db: classify(own_standards / "ship.md", workspace=workspace, db=db))
     assert (standards.scope, standards.workflow_ref) == ("agent", "ship")
-    assert _with_db(lambda db: allowed_owners(standards, db=db, workflow_owner_id="wf-owner")) == {
-        "ui", agent, "wf-owner"}
-    assert _with_db(lambda db: allowed_owners(standards, db=db, workflow_owner_id=None)) == {"ui", agent}
+    assert _with_db(lambda db: agent_owners(standards, db=db)) == (agent,)  # no ship workflow yet
+    workflow_skill(workspace, "ship", owner=mk_session("wf-owner"))
+    assert _with_db(lambda db: agent_owners(standards, db=db)) == (agent, "wf-owner")
+    assert _with_db(lambda db: default_owner(standards, db=db)) == agent
 
 
 def test_standards_file_follows_its_workflow_owner_when_there_is_one(workspace):
     lead, owner = _lead(), mk_session("workflow-owner")
-    file = _with_db(lambda db: classify(workspace / "shared/standards/ship.md", workspace=workspace, db=db))
-    assert file.workflow_ref == "ship"
-    assert _with_db(lambda db: allowed_owners(file, db=db, workflow_owner_id=owner)) == {"ui", owner}
-    assert _with_db(lambda db: allowed_owners(file, db=db, workflow_owner_id=None)) == {"ui", lead}
+    workflow_skill(workspace, "ship", owner=owner)
+    workflow_skill(workspace, "tidy")
+    owned, unowned, unknown = (
+        _with_db(lambda db: classify(workspace / "shared/standards" / name, workspace=workspace, db=db))
+        for name in ("ship.md", "tidy.md", "nothing.md"))
+    assert owned.workflow_ref == "ship"
+    assert _with_db(lambda db: agent_owners(owned, db=db)) == (owner,)
+    assert not _with_db(lambda db: is_allowed_owner(lead, owned, db=db))
+    assert _with_db(lambda db: agent_owners(unowned, db=db)) == (lead,)
+    assert _with_db(lambda db: agent_owners(unknown, db=db)) == (lead,)
+
+
+def test_a_project_with_no_conductor_reads_no_workflow_owner(workspace):
+    _project(workspace, "bare", conductor=None)
+    workflow_skill(workspace, "ship", owner=mk_session("workflow-owner"))
+    file = _with_db(lambda db: classify(
+        workspace / "projects/bare/shared/standards/ship.md", workspace=workspace, db=db))
+    assert _with_db(lambda db: agent_owners(file, db=db)) == ("project:bare",)
 
 
 # --- default owners ------------------------------------------------------------------------------
@@ -133,6 +150,44 @@ def test_default_owner_is_the_lead_the_project_or_the_agent(workspace):
             workspace / "context/X.md", workspace / "projects/bare/context/PROJECT.md",
             workspace / ".threads" / agent / "context" / "RESPONSIBILITY.md")]
     assert _with_db(defaults) == [lead, "project:bare", agent]
+
+
+def test_the_default_owner_is_an_allowed_owner_for_every_kind_of_file(workspace):
+    _lead()
+    _project(workspace, "led", conductor="led-conductor")
+    _project(workspace, "bare", conductor=None)
+    agent = mk_session("agent-a")
+    workflow_skill(workspace, "ship", owner=mk_session("workflow-owner"))
+    own = f".threads/{agent}"
+    shapes = [
+        "context/X.md", "context/roles/conductor/10-x.md", "shared/standards/ship.md", "shared/standards/tidy.md",
+        "projects/led/context/PROJECT.md", "projects/led/shared/standards/ship.md",
+        "projects/bare/context/PROJECT.md", "projects/bare/shared/standards/ship.md",
+        f"{own}/context/RESPONSIBILITY.md", f"{own}/shared/standards/ship.md",
+    ]
+
+    def judged(db):
+        files = [classify(workspace / relative, workspace=workspace, db=db) for relative in shapes]
+        return [(default_owner(file, db=db), is_allowed_owner(default_owner(file, db=db), file, db=db)) for file in files]
+    owners = _with_db(judged)
+    assert [relative for relative, (owner, ok) in zip(shapes, owners) if owner is None or not ok] == []
+    assert owners[2][0] == owners[5][0] == "workflow-owner"
+
+
+def test_an_ownerless_standards_file_goes_to_its_workflows_owner_and_then_passes(workspace):
+    lead, owner = _lead(), mk_session("workflow-owner")
+    workflow_skill(workspace, "ship", owner=owner)
+    path = workspace / "shared" / "standards" / "ship.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("Be careful.\n")
+
+    assert _with_db(lambda db: assign_missing_owners(workspace, db=db)) == (1, 0)
+
+    assert _with_db(lambda db: recorded_owner(path, db=db)) == owner
+    file = _with_db(lambda db: classify(path, workspace=workspace, db=db))
+    assert _with_db(lambda db: is_allowed_owner(recorded_owner(path, db=db), file, db=db))
+    assert _with_db(lambda db: check_owner_change(path, owner, workspace=workspace, db=db)).refusal is None
+    assert _with_db(lambda db: check_owner_change(path, lead, workspace=workspace, db=db)).refusal is not None
 
 
 def test_existing_install_gets_owners_for_its_unregistered_files_and_they_load(workspace):

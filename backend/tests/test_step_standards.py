@@ -27,7 +27,7 @@ def env(tmp_path, monkeypatch, db):
     (root / "shared" / "standards").mkdir(parents=True)
     monkeypatch.setattr(ss, "_scope_roots", lambda _db, owner: [("workspace", "workspace", root)])
     monkeypatch.setattr("registry.instruction_owners.recorded_owner", lambda path, db: "lead")
-    monkeypatch.setattr(ss, "_workflow_owner", lambda *_a: None)
+    monkeypatch.setattr("registry.instruction_owners.workflow_owner", lambda file, db: None)
     monkeypatch.setattr("registry.instruction_owners.get_scope_coordinator", lambda *_a, **_k: "lead")
     monkeypatch.setattr("plans.public.node_owner_thread", lambda node_id, db=None: "doer")
     return root

@@ -142,7 +142,14 @@ def is_multi_person(db) -> bool:
 
 
 SHARED_ACCESS_REFUSAL = "Giving it to an agent would hide it from the other people who use CORSIA here."
-# Who may own an instruction or standards file: registry.instruction_owners.owner_change_refusal picks one.
+# Who may own an instruction or standards file: registry.instruction_owners.check_owner_change picks one.
+# The owner picker shows the person this one; the others answer an agent's tool call or the rehome API.
+PERSON_OWNER_REFUSAL = (
+    "Couldn’t change the owner. Agents follow this document as instructions, so pick yourself or {agents}."
+)
+PERSON_ONLY_OWNER_REFUSAL = (
+    "Couldn’t change the owner. Agents follow this document as instructions, so only you can own it."
+)
 INSTRUCTION_FILE_REFUSAL = (
     "`{path}` is an instruction file every agent in {scope} loads, so only the person or {lead} (this scope's "
     "lead) may own it. Ownership was not changed. Hand it to one of them instead; to change what it says, "

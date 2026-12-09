@@ -7,16 +7,18 @@ The files, by where they sit under a scope root (the workspace or a project):
 - shared standards files: ``shared/standards/<workflow_ref>.md``;
 - an agent's own files: ``.threads/<id>/context/*.md`` and ``.threads/<id>/shared/standards/*.md``.
 
-An allowed owner is the person, or:
+An allowed owner is the person, or one of the file's agent owners (:func:`agent_owners`, the one
+statement of the rule):
 
 - a shared instruction file, or a standards file whose workflow has no owner: the scope's lead
-  (the CORSIA agent for the workspace; for a project its conductor, or ``project:<id>`` whether
+  (the CORSIA agent for the workspace; for a project its conductor, then ``project:<id>`` whether
   or not a conductor is set);
 - a standards file whose workflow has an owner: that owner;
-- an agent's own file: that agent (and, for its own standards file, the workflow's owner).
+- an agent's own file: that agent (then, for its own standards file, the workflow's owner).
 
-A file with no owner row gets the scope's lead (``project:<id>`` when a project has no
-conductor) or, in an agent's folder, the agent. Ordinary shared documents are none of these.
+A file with no owner row gets the first of its agent owners, so the default is always an allowed
+owner. A standards file's workflow is read one way, as the lead of the file's own scope resolves
+it (:func:`workflow_owner`), whoever asks. Ordinary shared documents are none of these.
 """
 from __future__ import annotations
 
@@ -109,7 +111,12 @@ def scope_lead(file: InstructionFile, *, db) -> str | None:
 
 
 def workflow_owner(file: InstructionFile, *, db) -> str | None:
-    """The owner of a standards file's workflow, as the scope's lead resolves its workflows; None when none."""
+    """The owner of a standards file's workflow, as the scope's lead resolves its workflows; None when none.
+
+    The only read of a workflow's owner for these files: an ownership change, the start pass and
+    step-standards delivery all get this answer for the same file. It resolves the lead's skills
+    from disk, so no caller runs it inside a write transaction.
+    """
     if file.workflow_ref is None:
         return None
     lead = scope_lead(file, db=db)
@@ -121,41 +128,39 @@ def workflow_owner(file: InstructionFile, *, db) -> str | None:
     return None if entry is None else entry.owner
 
 
-_UNREAD = object()
+def agent_owners(file: InstructionFile, *, db) -> tuple[str, ...]:
+    """Every owner the file may have besides the person, the default owner first.
+
+    Empty only for a workspace file while the workspace has no CORSIA agent.
+    """
+    return _agent_owners(file, workflow_owner(file, db=db), db=db)
 
 
-def allowed_owners(file: InstructionFile, *, db, workflow_owner_id: object = _UNREAD) -> frozenset[str]:
-    """Every principal the file may be owned by. Pass ``workflow_owner_id`` when the caller already read it."""
-    allowed = {UI_PRINCIPAL}
-    owner = workflow_owner(file, db=db) if workflow_owner_id is _UNREAD else workflow_owner_id
-    named = isinstance(owner, str) and bool(owner)
+def _agent_owners(file: InstructionFile, named: str | None, *, db) -> tuple[str, ...]:
+    """:func:`agent_owners` for a caller that also needs ``named``, the workflow's owner it read."""
     if file.scope == "agent":  # its own files are its own; its own standards also its workflow's owner's
-        return frozenset({*allowed, file.scope_id, *([owner] if file.workflow_ref is not None and named else [])})
-    if file.workflow_ref is not None and named:
-        return frozenset({*allowed, owner})
+        return (file.scope_id, *([named] if named and named != file.scope_id else []))
+    if named:
+        return (named,)
     lead = scope_lead(file, db=db)
-    if lead:
-        allowed.add(lead)
+    owners = [lead] if lead else []
     if file.scope == "project":
         from registry import models
 
-        allowed.add(models.project_sentinel(file.scope_id))
-    return frozenset(allowed)
+        owners.append(models.project_sentinel(file.scope_id))
+    return tuple(owners)
 
 
-def is_allowed_owner(owner: str | None, file: InstructionFile, *, db, workflow_owner_id: object = _UNREAD) -> bool:
+def is_allowed_owner(owner: str | None, file: InstructionFile, *, db) -> bool:
     """Whether ``owner`` (a recorded owner, or None for none) may own the file."""
-    return owner is not None and owner in allowed_owners(file, db=db, workflow_owner_id=workflow_owner_id)
+    if owner is None:
+        return False
+    return owner == UI_PRINCIPAL or owner in agent_owners(file, db=db)
 
 
 def default_owner(file: InstructionFile, *, db) -> str | None:
     """The owner a file with no owner row gets; None when the workspace has no CORSIA agent yet."""
-    lead = scope_lead(file, db=db)
-    if lead is None and file.scope == "project":
-        from registry import models
-
-        return models.project_sentinel(file.scope_id)
-    return lead
+    return next(iter(agent_owners(file, db=db)), None)
 
 
 def recorded_owner(path: str | Path, *, db) -> str | None:
@@ -265,27 +270,58 @@ def display_path(file: InstructionFile, *, workspace: str | Path, db) -> str:
     return scope_relative(file.path, root.resolve(strict=False))
 
 
-def owner_change_refusal(path: str | Path | None, new_owner: str | None, *, workspace: str | Path, db) -> str | None:
-    """The sentence that refuses giving an instruction or standards file to ``new_owner``, or None when allowed.
+@dataclass(frozen=True, slots=True)
+class OwnerChangeCheck:
+    """Whether one file, at the path it had when checked, may go to a new owner."""
 
-    The ownership tool, the rehome API and the owner picker all ask this before changing an owner.
+    path: str | None
+    refusal: str | None
+
+    def moved(self, path: str | Path | None) -> bool:
+        """Whether the file is no longer where it was judged; ask inside the write transaction."""
+        return (str(path) if path else None) != self.path
+
+
+def _person_refusal(owners: tuple[str, ...], *, db) -> str:
+    """The owner picker's sentence: the agents the person may pick by their titles, or that only they may own it."""
+    from registry import models
+    from registry.document_supervisor import PERSON_ONLY_OWNER_REFUSAL, PERSON_OWNER_REFUSAL
+
+    agents = [principal_label(owner, db=db) for owner in owners if not owner.startswith(models.project_sentinel(""))]
+    return PERSON_OWNER_REFUSAL.format(agents=" or ".join(agents)) if agents else PERSON_ONLY_OWNER_REFUSAL
+
+
+def check_owner_change(
+    path: str | Path | None, new_owner: str | None, *, workspace: str | Path, db, to_person: bool = False,
+) -> OwnerChangeCheck:
+    """Judge giving the file at ``path`` to ``new_owner``; the refusal is None when it is allowed.
+
+    The ownership tool, the rehome API and the owner picker all ask this, each before its write
+    transaction (a standards file's workflow is resolved from disk). The tool and the rehome API
+    name a document by its place, so one that moved since is not found there; the owner picker
+    names it by id, so it asks the result inside the transaction whether the file moved.
+    ``to_person`` words the refusal for the owner picker.
     """
     from registry.document_supervisor import AGENT_FILE_REFUSAL, INSTRUCTION_FILE_REFUSAL, STANDARDS_FILE_REFUSAL
 
-    if not path or new_owner is None:
-        return None
-    file = classify(path, workspace=workspace, db=db)
-    if file is None:
-        return None
+    judged = str(path) if path else None
+    file = classify(path, workspace=workspace, db=db) if path and new_owner is not None else None
+    if file is None or new_owner == UI_PRINCIPAL:
+        return OwnerChangeCheck(judged, None)
     named = workflow_owner(file, db=db)
-    if is_allowed_owner(new_owner, file, db=db, workflow_owner_id=named):
-        return None
+    owners = _agent_owners(file, named, db=db)
+    if new_owner in owners:
+        return OwnerChangeCheck(judged, None)
+    if to_person:
+        return OwnerChangeCheck(judged, _person_refusal(owners, db=db))
     shown = display_path(file, workspace=workspace, db=db)
     if file.scope == "agent":
-        return AGENT_FILE_REFUSAL.format(path=shown, agent=principal_label(file.scope_id, db=db))
-    if file.workflow_ref is not None and named:
-        return STANDARDS_FILE_REFUSAL.format(
+        refusal = AGENT_FILE_REFUSAL.format(path=shown, agent=principal_label(file.scope_id, db=db))
+    elif named:
+        refusal = STANDARDS_FILE_REFUSAL.format(
             path=shown, workflow_ref=file.workflow_ref, workflow_owner=principal_label(named, db=db))
-    lead = scope_lead(file, db=db) or default_owner(file, db=db)
-    return INSTRUCTION_FILE_REFUSAL.format(
-        path=shown, scope=scope_label(file.scope, file.scope_id, db=db), lead=principal_label(lead, db=db))
+    else:
+        refusal = INSTRUCTION_FILE_REFUSAL.format(
+            path=shown, scope=scope_label(file.scope, file.scope_id, db=db),
+            lead=principal_label(owners[0] if owners else None, db=db))
+    return OwnerChangeCheck(judged, refusal)
