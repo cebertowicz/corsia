@@ -9,7 +9,7 @@ the earlier line instead of adding another.
 _Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
 
 - An agent you correct now triages the correction, finding the decision that went wrong, before it fixes the work. Before, its instructions and the correction note told it to fix the work first and look for the cause afterwards.
-- Local models now run on the final oMLX 0.8.5 release, which makes Inkling 2 Mini and long prompts faster and lighter on memory. oMLX 0.8.5 also adds Qwen4 support; loading a Qwen4 model in CORSIA has not been tried, and oMLX says it needs a Trust Remote Code setting that CORSIA does not offer yet.
+- Local models now run on the final oMLX 0.8.5 release. oMLX's release notes say it adds Qwen4 support, decodes several models faster (Qwen3.8 and Inkling 2 Mini among them), no longer refuses long prompts that fit in memory, and keeps idle models wired in memory; none of this has been measured in CORSIA. Loading a Qwen4 model in CORSIA has not been tried, and oMLX says it needs a Trust Remote Code setting that CORSIA does not offer in the app.
 
 ## v0.5.1 — Activity as your to-do list, plans in the order you set, steadier comments and a safer shared browser
 
