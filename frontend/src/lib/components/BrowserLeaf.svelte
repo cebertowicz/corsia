@@ -9,6 +9,7 @@
 	import { agentColor } from '$lib/docPresence';
 	import { BrowserPaneInput, isPersonText, keyMessage, wheelPixels } from '$lib/browserPaneInput';
 	import { BrowserPaneTouch } from '$lib/browserPaneTouch';
+	import './BrowserPaneLift.css';
 	import { BrowserPaneStats } from '$lib/browserPaneStats';
 	import { BrowserPaneFrames } from '$lib/browserPaneFrames';
 	import { BrowserPaneReturn } from '$lib/browserPaneReturn';
@@ -34,8 +35,7 @@
 	let touchFocus = false;
 	let socket: WebSocket | null = null;
 	let passwordPage = $state(false);
-	let keyboardOpen = $state(false);
-	let fieldFocused = $state(false);
+	let keyboardOpen = $state(false), fieldFocused = $state(false);
 	let status = $state('');
 	const paneErrors = new BrowserPaneErrors();
 	let ended = $state<StreamEnd>(false);
@@ -205,7 +205,7 @@
 			if (message.state === 'no_browser_yet') status = 'No browser yet';
 			else if (message.state === 'error') {
 				status = `Browser stream unavailable: ${message.reason ?? 'unknown error'}`;
-				ended = 'failed';
+				ended = 'failed'; touchInput.close();
 			}
 			return;
 		}
@@ -368,8 +368,7 @@
 <div class="browser-leaf">
 	<BrowserToolbar {url} {domain} {streaming} {announcement} people={presence} {agentPresent}
 		onnavigate={navigate} onhistory={history} />
-	<div class:agent-present={agentPresent} class:keyboard-open={keyboardOpen} class:ended class="browser-page" style:--presence-color={agentColor(threadId)}
-		onfocusin={() => { fieldFocused = touchInput.focused; }} onfocusout={() => { fieldFocused = touchInput.focused; }}>
+	<div class:agent-present={agentPresent} class:keyboard-open={keyboardOpen} class:ended class="browser-page" style:--presence-color={agentColor(threadId)} onfocusin={() => { fieldFocused = touchInput.focused; }} onfocusout={() => { fieldFocused = touchInput.focused; }}>
 		{#if marker}
 			<span class="agent-field-marker" class:shown={markerShown} class:above={marker.above} style:left="{marker.left}px" style:top="{marker.top}px"
 				role="img" aria-label="{agentName} is filling this field" aria-hidden={!markerShown} title="{agentName} is filling this field">
@@ -391,14 +390,11 @@
 	.browser-page { position: relative; display: flex; flex: 1; min-height: 0; overflow: hidden; }
 	.browser-page::after { content: ''; position: absolute; inset: 0; border: 2px solid var(--presence-color, var(--accent)); opacity: 0; pointer-events: none; transition: opacity 160ms ease; }
 	.browser-page.agent-present::after { opacity: 1; }
-	.agent-field-marker { position: absolute; z-index: 1; display: inline-flex; transform: translateY(-50%); translate: 0 calc(-1 * var(--pane-lift, 0px)); opacity: 0; visibility: hidden; transition: opacity 160ms ease, visibility 0s linear 160ms, translate 160ms var(--ease-snap); }
+	.agent-field-marker { position: absolute; z-index: 1; display: inline-flex; transform: translateY(-50%); translate: 0 calc(-1 * var(--pane-lift, 0px)); opacity: 0; visibility: hidden; transition: opacity 160ms ease, visibility 0s linear 160ms, var(--lift-move); }
 	.agent-field-marker.above { transform: translate(-100%, -100%); }
-	.agent-field-marker.shown { opacity: 1; visibility: visible; transition: opacity 160ms ease, translate 160ms var(--ease-snap); }
+	.agent-field-marker.shown { opacity: 1; visibility: visible; transition: opacity 160ms ease, var(--lift-move); }
 	.agent-field-marker :global(.avatar) { box-shadow: 0 0 0 2px var(--bg-primary); }
 	.pane-keys { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; pointer-events: none; color: transparent; caret-color: transparent; }
-	canvas { flex: 1; min-height: 0; width: 100%; outline: none; touch-action: none; transition: opacity 160ms ease, translate 160ms var(--ease-snap); translate: 0 calc(-1 * var(--pane-lift, 0px)); }
-	/* The tapped field's input moves with the page it sits over. */
-	.browser-page > :global([data-pane-field]) { transition: translate 160ms var(--ease-snap); }
+	canvas { flex: 1; min-height: 0; width: 100%; outline: none; touch-action: none; transition: opacity 160ms ease, var(--lift-move); translate: 0 calc(-1 * var(--pane-lift, 0px)); }
 	.browser-page.ended canvas { opacity: 0.4; }
-	@media (prefers-reduced-motion: reduce) { canvas, .browser-page::after, .agent-field-marker, .agent-field-marker.shown, .browser-page > :global([data-pane-field]) { transition: none; } }
 </style>

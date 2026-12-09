@@ -3,9 +3,15 @@ import { keyboardLift } from './browserPaneGeometry';
 import type { PanePoint } from './browserPane';
 
 export type TextFieldKind = 'text' | 'email' | 'number' | 'tel' | 'url' | 'search' | 'password' | 'one-time-code' | 'textarea' | 'editable';
-export type TextField = PanePoint & { width: number; height: number; kind: TextFieldKind };
+export type TextField = PanePoint & { width: number; height: number; kind: TextFieldKind; focused?: boolean };
 
 const kinds = new Set<TextFieldKind>(['text', 'email', 'number', 'tel', 'url', 'search', 'password', 'one-time-code', 'textarea', 'editable']);
+// What a screen reader says for the input, by what the page asks for there.
+const names: Record<TextFieldKind, string> = {
+ password: 'Password field on the page', email: 'Email field on the page', 'one-time-code': 'Code field on the page', tel: 'Phone number field on the page',
+ url: 'Web address field on the page', search: 'Search field on the page', number: 'Number field on the page', textarea: 'Text area on the page',
+ editable: 'Text area on the page', text: 'Text field on the page'
+};
 type Placement = { left: number; top: number; scale: number };
 
 /** Lays the input over where the canvas draws the field, at the page's unraised place. */
@@ -22,6 +28,7 @@ export class BrowserPaneTouch {
  private input: HTMLInputElement | HTMLTextAreaElement | null = null;
  private page: HTMLElement | null = null;
  private placed: { field: TextField; canvas: HTMLCanvasElement; placement: Placement } | null = null;
+ private lift = 0;
 
  constructor(private readonly send: (message: object) => void, private readonly pointer: (event: PointerEvent) => void = () => {}) {}
 
@@ -29,19 +36,20 @@ export class BrowserPaneTouch {
   if (!Array.isArray(value)) return;
   this.fields = value.filter((field): field is TextField => field && typeof field === 'object' &&
    ['x', 'y', 'width', 'height'].every(key => typeof field[key] === 'number' && Number.isFinite(field[key])) &&
-   field.width > 0 && field.height > 0 && kinds.has(field.kind));
+   field.width > 0 && field.height > 0 && kinds.has(field.kind) && (field.focused === undefined || typeof field.focused === 'boolean'));
   this.follow();
  }
 
  /**
-  * Keeps an open input on its field when the page moves it (a banner drawn above it, say): the same kind of field
-  * nearest its last place is taken as the same field, and the page is raised again for where it now sits.
+  * Keeps an open input on its field when the page moves it (a banner drawn above it, say): the field the host says holds
+  * the page's focus is the same field, and the page is raised again for where it now sits. A report that flags none
+  * (the focus is between two reads) falls back to the same kind of field nearest its last place.
   */
  private follow(): void {
   if (!this.input || !this.placed) return;
   const { field: last, canvas, placement } = this.placed;
   const distance = (field: TextField) => Math.abs(field.x - last.x) + Math.abs(field.y - last.y);
-  const next = this.fields.filter(field => field.kind === last.kind).sort((a, b) => distance(a) - distance(b))[0];
+  const next = this.fields.find(field => field.focused) ?? this.fields.filter(field => field.kind === last.kind).sort((a, b) => distance(a) - distance(b))[0];
   if (!next) return;
   this.placed.field = next;
   place(this.input, next, canvas, placement);
@@ -64,8 +72,15 @@ export class BrowserPaneTouch {
   // Measured from the input's own placement, not its drawn box: the lift animates, so the box can be mid-move.
   const pageTop = this.page.getBoundingClientRect().top;
   const top = this.focused ? pageTop + (Number.parseFloat(this.input!.style.top) || 0) : null;
-  const next = top === null ? 0 : keyboardLift({ top, bottom: top + (Number.parseFloat(this.input!.style.height) || 0) }, pageTop);
-  this.page.style.setProperty('--pane-lift', `${Math.round(next)}px`);
+  // Never so far that the canvas's bottom edge rises above the keyboard's top: no empty band under the page. The canvas's
+  // layout box is read, not its drawn one, because the drawn one moves with the lift.
+  const bottom = this.placed ? pageTop + this.placed.canvas.offsetTop + this.placed.canvas.offsetHeight : Infinity;
+  const next = top === null ? 0 : Math.round(keyboardLift({ top, bottom: top + (Number.parseFloat(this.input!.style.height) || 0) }, pageTop, window.visualViewport, bottom));
+  this.page.style.setProperty('--pane-lift', `${next}px`);
+  // The stylesheet times a rise and a fall apart, and under reduced motion crossfades each change instead of sliding it.
+  if (next > 0) this.page.dataset.lifted = ''; else delete this.page.dataset.lifted;
+  if (next !== this.lift && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) this.page.dataset.liftSwap = this.page.dataset.liftSwap === 'a' ? 'b' : 'a';
+  this.lift = next;
  }
 
  tap(point: PanePoint, canvas: HTMLCanvasElement, placement: Placement): void {
@@ -78,7 +93,7 @@ export class BrowserPaneTouch {
   // keyboard layout, so every kind gets a plain text input and no autofill.
   if (input instanceof HTMLInputElement) input.type = 'text';
   input.dataset.paneField = '';
-  input.setAttribute('aria-label', 'Field on the page');
+  input.setAttribute('aria-label', names[field.kind]);
   input.inputMode = field.kind === 'one-time-code' ? 'numeric' : ['email', 'number', 'tel', 'url', 'search'].includes(field.kind) ? (field.kind === 'number' ? 'decimal' : field.kind) as HTMLInputElement['inputMode'] : 'text';
   input.autocomplete = 'off';
   input.autocapitalize = 'off';

@@ -90,9 +90,9 @@ test.describe('phone sign-in in the shared browser', () => {
   const canvas = await openPane(page, request, probe.origin);
   const resting = (await canvas.boundingBox())!;
   const input = await typeInLowField(page, canvas);
-  const field = (await input.boundingBox())!;
   const visible = await page.evaluate(() => visualViewport!.offsetTop + visualViewport!.height);
-  expect(field.y + field.height).toBeLessThanOrEqual(visible);
+  // The page slides up over --dur-standard, so the field is measured once it has settled.
+  await expect.poll(async () => { const field = (await input.boundingBox())!; return field.y + field.height; }).toBeLessThanOrEqual(visible);
   // The person's Done closes the keyboard; the page is back where it rests, and its buttons answer taps.
   await input.evaluate(node => (node as HTMLElement).blur());
   await expect.poll(async () => (await canvas.boundingBox())!.y).toBe(resting.y);

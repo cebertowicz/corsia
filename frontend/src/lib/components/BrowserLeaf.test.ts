@@ -202,6 +202,31 @@ describe('BrowserLeaf touch typing', () => {
 		flushSync();
 		expect(notice()).not.toBeNull();
 	});
+	it.each([
+		['fails', (socket: FakeSocket) => socket.receive({ type: 'browser_state', state: 'error', reason: 'gone' })],
+		['ends', (socket: FakeSocket) => socket.drop()],
+	])('closes the keyboard target and drops the lift when the stream %s', async (_name, end) => {
+		vi.stubGlobal('innerHeight', 852);
+		const viewport = Object.assign(new EventTarget(), { height: 852, offsetTop: 0 });
+		vi.stubGlobal('visualViewport', viewport);
+		const { canvas, socket } = render();
+		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
+		const page = canvas.parentElement!;
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+			return this === page ? new DOMRect(0, 440, 393, 412) : new DOMRect(0, 0, 0, 0);
+		});
+		socket.receive({ type: 'text_fields', fields: [{ x: 10, y: 5, width: 40, height: 20, kind: 'password' }] });
+		canvas.dispatchEvent(pointer('pointerdown', 20, 35, 'touch'));
+		canvas.dispatchEvent(pointer('pointerup', 20, 35, 'touch'));
+		viewport.height = 472;
+		viewport.dispatchEvent(new Event('resize'));
+		expect(host.querySelector('[data-pane-field]')).not.toBeNull();
+		expect(page.style.getPropertyValue('--pane-lift')).toBe('26px');
+		end(socket);
+		flushSync();
+		expect(host.querySelector('[data-pane-field]')).toBeNull();
+		expect(page.style.getPropertyValue('--pane-lift')).toBe('0px');
+	});
 	it('closes the keyboard target when the page moves focus away or the person drags', async () => {
 		const { canvas, socket } = render();
 		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));

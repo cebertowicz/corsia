@@ -35,8 +35,32 @@ _SELECTORS = (
 _PROBED_NODE_LIMIT = 1000
 
 
-async def probe_fields(endpoint: str, width: float, height: float) -> tuple[list[dict], tuple[object, object] | None]:
-    """Return geometry and an internal focus identity, without fetching attributes or values."""
+class FocusReveal:
+    """Remembers the focused field that was last offered a scroll into view, so each new focus is revealed once."""
+
+    def __init__(self) -> None:
+        self.done: tuple[object, object] | None = None
+        self.scrolled = False
+
+
+async def probe_fields(endpoint: str, width: float, height: float,
+                       reveal: FocusReveal | None = None) -> tuple[list[dict], tuple[object, object] | None]:
+    """Return geometry and an internal focus identity, without fetching attributes or values.
+
+    With `reveal`, a field that newly gains focus and is cut by the view is scrolled fully into view on the page once,
+    and the read runs again so every box is reported where the scroll left it. The person's own scrolling is never undone:
+    the same focus is not revealed twice.
+    """
+    fields, focused = await _read(endpoint, width, height, reveal)
+    if reveal is not None and reveal.scrolled:
+        reveal.scrolled = False
+        fields, focused = await _read(endpoint, width, height, reveal)
+    if reveal is not None and focused is None:
+        reveal.done = None
+    return fields, focused
+
+
+async def _read(endpoint: str, width: float, height: float, reveal: FocusReveal | None) -> tuple[list[dict], tuple[object, object] | None]:
     async with BatchingCdpClient(endpoint) as client:
         cdp: browser_cdp_frames.Session = client
         fields: list[dict] = []
@@ -46,7 +70,7 @@ async def probe_fields(endpoint: str, width: float, height: float) -> tuple[list
         budget = _PROBED_NODE_LIMIT
         while pending and budget > 0:
             session, x, y, clip = pending.pop()
-            found, active, budget = await _document_fields(client, session, x, y, clip, budget)
+            found, active, budget = await _document_fields(client, session, x, y, clip, budget, reveal)
             fields.extend(found)
             focused = active or focused
             for child, owner, _loader in await browser_cdp_frames.child_frames(cdp, session):
@@ -116,7 +140,7 @@ def _border(model: dict | None) -> Rect | None:
 
 async def _document_fields(client: BatchingCdpClient, cdp: browser_cdp_frames.Session, offset_x: float, offset_y: float,
                            clip: tuple[float, float, float, float],
-                           budget: int) -> tuple[list[dict], tuple[object, object] | None, int]:
+                           budget: int, reveal: FocusReveal | None = None) -> tuple[list[dict], tuple[object, object] | None, int]:
     """Boxes inside `clip`, and the focus identity, examining at most `budget` matched nodes."""
     root = (await cdp.call('DOM.getDocument', depth=0)).get('root', {}).get('nodeId')
     if not isinstance(root, int):
@@ -138,6 +162,7 @@ async def _document_fields(client: BatchingCdpClient, cdp: browser_cdp_frames.Se
     # Every box, then every in-view hit, goes out as one batch, so the whole document costs two round trips.
     models = await client.call_many(cdp.session_id, 'DOM.getBoxModel', [{'nodeId': node} for node, _kind in matched])
     in_view: list[tuple[int, str, float, float, float, float]] = []
+    cut: set[int] = set()
     for (node, kind), model in zip(matched, models):
         rect = _border(model)
         if rect is None:
@@ -147,6 +172,8 @@ async def _document_fields(client: BatchingCdpClient, cdp: browser_cdp_frames.Se
         bottom = min(clip[3], rect['y'] + rect['height'])
         if right > left and bottom > top:
             in_view.append((node, kind, left, top, right, bottom))
+            if bottom - top < rect['height'] - 0.5:
+                cut.add(node)
     hits = await client.call_many(cdp.session_id, 'DOM.getNodeForLocation', [
         {'x': int(scroll_x + (left + right) / 2), 'y': int(scroll_y + (top + bottom) / 2), 'includeUserAgentShadowDOM': False}
         for _node, _kind, left, top, right, bottom in in_view])
@@ -160,7 +187,23 @@ async def _document_fields(client: BatchingCdpClient, cdp: browser_cdp_frames.Se
         # anywhere inside it is the field; other kinds must be the node the box belongs to.
         if hit_node != node and not (kind == 'editable' and _inside(cdp.parents, hit_node, node)):
             continue
-        fields.append({'x': offset_x + left, 'y': offset_y + top, 'width': right - left, 'height': bottom - top, 'kind': kind})
+        field = {'x': offset_x + left, 'y': offset_y + top, 'width': right - left, 'height': bottom - top, 'kind': kind}
         if node in active_nodes:
             focused = (hit.get('frameId'), hit.get('backendNodeId'))
+            # Only a boolean leaves the host: the pane learns which box holds the focus, never an id.
+            field['focused'] = True
+            if reveal is not None and reveal.done != focused:
+                reveal.done = focused
+                if node in cut:
+                    reveal.scrolled = await _scroll_into_view(cdp, node)
+        fields.append(field)
     return fields, focused, budget
+
+
+async def _scroll_into_view(cdp: browser_cdp_frames.Session, node: int) -> bool:
+    """Scroll `node` fully into its view (Chrome does nothing when it already is); False when Chrome refuses."""
+    try:
+        await cdp.call('DOM.scrollIntoViewIfNeeded', nodeId=node)
+    except BrowserSessionError:
+        return False
+    return True

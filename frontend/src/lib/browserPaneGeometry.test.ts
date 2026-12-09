@@ -25,6 +25,17 @@ describe('keyboardLift', () => {
 	it('never raises the field top past the top of the pane', () => {
 		expect(keyboardLift({ top: 200, bottom: 700 }, 120, keyboard(472))).toBe(80);
 	});
+
+	it('never raises the canvas bottom above the keyboard top, so no empty band shows under the page', () => {
+		// The lowest field ends at the canvas bottom, 852: 852 + 8 - 472 = 388 would leave an 8 px band under it.
+		expect(keyboardLift({ top: 808, bottom: 852 }, 120, keyboard(472), 852)).toBe(380);
+		expect(keyboardLift({ top: 808, bottom: 852 }, 120, keyboard(472))).toBe(388);
+	});
+
+	it('leaves the lift alone when the canvas already ends above the keyboard, or the cap is not reached', () => {
+		expect(keyboardLift({ top: 620, bottom: 660 }, 120, keyboard(472), 852)).toBe(196);
+		expect(keyboardLift({ top: 620, bottom: 660 }, 120, keyboard(472), 400)).toBe(196);
+	});
 });
 
 describe('watchKeyboard', () => {

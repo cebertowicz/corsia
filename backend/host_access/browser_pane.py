@@ -120,9 +120,10 @@ async def password_probe(thread_id: str, connection_token: str,
     return await browser_cdp.page_password_probe(endpoint, known)
 
 
-async def text_fields(thread_id: str, connection_token: str, width: float, height: float) -> tuple[list[dict], tuple[object, object] | None]:
+async def text_fields(thread_id: str, connection_token: str, width: float, height: float,
+                      reveal: browser_text_fields.FocusReveal | None = None) -> tuple[list[dict], tuple[object, object] | None]:
     endpoint = await _page_endpoint(thread_id, connection_token, "This page couldn't be checked")
-    return await browser_text_fields.probe_fields(endpoint, width, height)
+    return await browser_text_fields.probe_fields(endpoint, width, height, reveal)
 
 
 async def _page_endpoint(thread_id: str, connection_token: str, error: str) -> str:
