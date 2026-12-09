@@ -26,9 +26,9 @@ def env(tmp_path, monkeypatch, db):
     root = tmp_path / "ws"
     (root / "shared" / "standards").mkdir(parents=True)
     monkeypatch.setattr(ss, "_scope_roots", lambda _db, owner: [("workspace", "workspace", root)])
-    monkeypatch.setattr(ss, "_owner_of", lambda _db, path: "lead")
-    monkeypatch.setattr(ss, "_workflow_owner", lambda *_a: None)
-    monkeypatch.setattr(ss, "_scope_lead", lambda *_a: "lead")
+    monkeypatch.setattr("registry.instruction_owners.recorded_owner", lambda path, db: "lead")
+    monkeypatch.setattr("registry.instruction_owners.workflow_owner", lambda file, db: None)
+    monkeypatch.setattr("registry.instruction_owners.get_scope_coordinator", lambda *_a, **_k: "lead")
     monkeypatch.setattr("plans.public.node_owner_thread", lambda node_id, db=None: "doer")
     return root
 
@@ -106,7 +106,7 @@ def test_path_guard_delivers_nothing(db, env):
 
 def test_unowned_file_is_not_attached_and_has_no_receipt(db, env, monkeypatch):
     _write(env)
-    monkeypatch.setattr(ss, "_owner_of", lambda _db, path: "someone-else")
+    monkeypatch.setattr("registry.instruction_owners.recorded_owner", lambda path, db: "someone-else")
     node = _node_row(db)
     facts: dict = {}
     sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
@@ -116,7 +116,7 @@ def test_unowned_file_is_not_attached_and_has_no_receipt(db, env, monkeypatch):
 
 def test_unowned_file_leaves_due_reads_alone(db, env, monkeypatch):
     _write(env)
-    monkeypatch.setattr(ss, "_owner_of", lambda _db, path: "someone-else")
+    monkeypatch.setattr("registry.instruction_owners.recorded_owner", lambda path, db: "someone-else")
     node = _node_row(db)
     facts: dict = {}
     sa.deliver_alone(db, facts, thread_id="doer", node_id=node, only_due=True)
@@ -303,3 +303,116 @@ def test_worker_read_lists_but_never_delivers(db, env, monkeypatch):
     attach_at_own_read(db, facts, thread_id="worker", node_id=node)
     assert "text" not in str(facts) and facts["standards"]["files"][0]["path"].endswith("ship.md")
     assert _receipts(db) == []
+
+
+def _boom(*_a, **_k):
+    raise RuntimeError("forced")
+
+
+def test_failed_delivery_tells_the_doer_and_writes_no_receipt(db, env, monkeypatch):
+    from core.step_standards_reply import STANDARDS_ERROR
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr(ss, "resolve_files", _boom)
+    facts: dict = {}
+    sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
+    assert facts == {"standards_error": STANDARDS_ERROR} and _receipts(db) == []
+    assert str(env) not in STANDARDS_ERROR
+
+
+def test_failed_due_delivery_tells_the_doer(db, env, monkeypatch):
+    from core.step_standards_reply import STANDARDS_ERROR
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr(ss, "resolve_files", _boom)
+    facts: dict = {}
+    sa.deliver_alone(db, facts, thread_id="doer", node_id=node, only_due=True)
+    assert facts == {"standards_error": STANDARDS_ERROR} and _receipts(db) == []
+
+
+def test_failed_prepare_in_a_draw_tells_the_doer_and_the_draw_still_runs(db, env, monkeypatch):
+    from core.step_standards_reply import STANDARDS_ERROR
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr(ss, "resolve_files", _boom)
+    facts: dict = {}
+    result = sa.run_with_standards(db, facts, thread_id="doer", node_id=node, draw=lambda extra: ["drawn", extra])
+    assert result == ["drawn", None]
+    assert facts == {"standards_error": STANDARDS_ERROR}
+
+
+def test_failed_prepare_on_a_plain_task_says_nothing(db, env, monkeypatch):
+    _write(env)
+    node = _node_row(db, ref=None)
+    monkeypatch.setattr(ss, "resolve_files", _boom)
+    facts: dict = {}
+    result = sa.run_with_standards(db, facts, thread_id="doer", node_id=node, draw=lambda extra: "ok")
+    assert result == "ok" and facts == {}
+
+
+def test_failed_plan_call_attribution_tells_the_doer(db, env, monkeypatch):
+    from core.step_standards_reply import STANDARDS_ERROR
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr(sa, "may_owe", _boom)
+    facts: dict = {}
+    attach_at_call(db, facts, thread_id="doer", node_id=node)
+    assert facts == {"standards_error": STANDARDS_ERROR}
+
+
+def test_the_failure_notice_adds_nothing_when_its_own_probe_fails(db, env, monkeypatch):
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr(sa, "candidate_files", _boom)
+    facts: dict = {"keep": 1}
+    sa._tell_failed(db, facts, node)
+    assert facts == {"keep": 1}
+
+
+def test_failed_finish_in_a_draw_tells_the_doer_and_returns_the_draw(db, env, monkeypatch):
+    from core.step_standards_reply import STANDARDS_ERROR
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr(ss.StepStandards, "finish", _boom)
+    facts: dict = {}
+    result = sa.run_with_standards(db, facts, thread_id="doer", node_id=node, draw=lambda extra: "ok")
+    assert result == "ok" and facts == {"standards_error": STANDARDS_ERROR} and _receipts(db) == []
+
+
+def test_failed_own_read_attribution_tells_the_doer(db, env, monkeypatch):
+    from core.step_standards_reply import STANDARDS_ERROR
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr(sa, "may_owe", _boom)
+    by_id: dict = {}
+    attach_at_own_read(db, by_id, thread_id="doer", node_id=node)
+    assert by_id == {"standards_error": STANDARDS_ERROR}
+    status: dict = {"current_task": {"id": node}}
+    attach_at_own_read(db, status, thread_id="doer", node_id=None)
+    assert status["standards_error"] == STANDARDS_ERROR
+    no_task: dict = {"section": "later", "rows": []}
+    attach_at_own_read(db, no_task, thread_id="doer", node_id=None)
+    assert no_task == {"section": "later", "rows": []}             # no step is known, so nothing is said
+
+
+def test_a_later_delivery_in_the_same_reply_clears_the_failure_notice(db, env, monkeypatch):
+    """The start's delivery fails once; the plan call's own attempt on the same reply then sends the text."""
+    from core.step_standards_reply import STANDARDS_ERROR
+    _write(env)
+    node = _node_row(db)
+    monkeypatch.setattr("plans.public.attributed_selection", lambda _db, _t: {"node_id": node})
+    real, calls = ss.resolve_files, []
+
+    def fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("forced")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ss, "resolve_files", fails_once)
+    reply: dict = {}
+    sa.run_with_standards(db, reply, thread_id="doer", node_id=node, draw=lambda extra: None)
+    assert reply == {"standards_error": STANDARDS_ERROR}
+    attach_at_call(db, reply, thread_id="doer", node_id=node)
+    assert "standards_error" not in reply and reply["standards"]["files"][0]["text"]
+    assert _receipts(db) == [("delivered", 0)]

@@ -14,13 +14,15 @@ points are in ``core.step_standards_attach``):
   reply a Turn received writes a receipt.
 - The path comes from an opaque value, so the name must match the skill-name
   pattern and the resolved file must stay inside that scope's ``shared/standards/``.
-- A file is attached only when it is registered to the workflow's owner (or, when
-  the install records none, to the lead of its scope).
+- A file is attached only when its registered owner is allowed for it. The rule and its
+  one read of the workflow's owner are registry.instruction_owners'; an ownership change
+  asks the same question of the same file and gets the same answer.
 - Files are read, hashed and owner-checked before any write lock is taken, with no
   subprocess in it. A receipt is written only for a ``(node, path, sha256, kind)``
   not already recorded, re-read under the lock.
-- Whole files only, while they fit the budget left in the reply. A file that does
-  not fit is named by path and receipted ``named``. Nothing is cut.
+- Whole files only, while they fit the budget left in the reply (kept by ``_plan`` in
+  ``core.step_standards_reply``, which sizes the reply). A file that does not fit is
+  named by path and receipted ``named``. Nothing is cut.
 - Nothing here writes plan tables, and nothing about standards fails a plan call.
 """
 from __future__ import annotations
@@ -100,28 +102,6 @@ def _guarded_file(root: Path, workflow_ref: str) -> Path | None:
     return candidate if candidate.is_file() else None
 
 
-def _owner_of(db: sqlite3.Connection, path: Path) -> str | None:
-    """The thread a file is registered to, or None when it is unregistered."""
-    from registry import service
-
-    identity = service.resolve_file_identity(str(path), db=db)
-    return None if identity is None else identity["parent_thread_id"]
-
-
-def _workflow_owner(db: sqlite3.Connection, owner: str, workflow_ref: str) -> str | None:
-    """The workflow's recorded owner, or None when the install records none (shipped, or not assigned)."""
-    from tools.workflow_owners import thread_workflow_owners
-
-    entry = thread_workflow_owners(owner, db).get(workflow_ref)
-    return None if entry is None else entry.owner
-
-
-def _scope_lead(db: sqlite3.Connection, scope: str, scope_id: str, owner: str) -> str | None:
-    from infra.conductor import get_scope_coordinator
-
-    return owner if scope == "agent" else get_scope_coordinator(scope_id, db=db)
-
-
 def _workflow_ref(db: sqlite3.Connection, node_id: str) -> str | None:
     """The step's workflow ref, or None for an unknown node, a plain task, or a ref outside the name pattern.
 
@@ -165,11 +145,12 @@ def resolve_files(db: sqlite3.Connection, node_id: str, *, read: bool = True) ->
     found = _candidate_paths(db, owner, ref)
     if not found:
         return []
-    expected_owner = _workflow_owner(db, owner, ref)
+    from registry.instruction_owners import InstructionFile, is_allowed_owner, recorded_owner
+
     files: list[StandardsFile] = []
     for scope, scope_id, path in found:
-        expected = expected_owner or _scope_lead(db, scope, scope_id, owner)
-        if expected is None or _owner_of(db, path) != expected:
+        file = InstructionFile(path, scope, scope_id, scope_id if scope == "project" else None, ref)
+        if not is_allowed_owner(recorded_owner(path, db=db), file, db=db):
             files.append(StandardsFile(scope, scope_id, str(path), attached=False))
         elif not read:
             files.append(StandardsFile(scope, scope_id, str(path)))
