@@ -32,6 +32,20 @@ describe('keyboardLift', () => {
 		expect(keyboardLift({ top: 808, bottom: 852 }, 120, keyboard(472))).toBe(388);
 	});
 
+	it('keeps the caret line of a field taller than the room above the keyboard in sight, under the same limits', () => {
+		// A field from 300 to 720 with the pane top at 120: alone it rises 180, until its top meets the pane's top.
+		expect(keyboardLift({ top: 300, bottom: 720 }, 120, keyboard(472), 852)).toBe(180);
+		// Its caret line at 660-680 needs 680 + 8 - 472 = 216, so the field's top goes past the pane's top.
+		expect(keyboardLift({ top: 300, bottom: 720 }, 120, keyboard(472), 852, { top: 660, bottom: 680 })).toBe(216);
+		// A line the field's own lift already clears changes nothing; nor does a line in a field that fits.
+		expect(keyboardLift({ top: 300, bottom: 720 }, 120, keyboard(472), 852, { top: 400, bottom: 420 })).toBe(180);
+		expect(keyboardLift({ top: 400, bottom: 520 }, 120, keyboard(472), 852, { top: 420, bottom: 440 })).toBe(56);
+		// The line's own top never rises past the pane's top, and the canvas cap still holds.
+		expect(keyboardLift({ top: 130, bottom: 900 }, 120, keyboard(200), 852, { top: 150, bottom: 830 })).toBe(30);
+		expect(keyboardLift({ top: 300, bottom: 852 }, 120, keyboard(472), 852, { top: 830, bottom: 850 })).toBe(380);
+		expect(keyboardLift({ top: 300, bottom: 720 }, 120, keyboard(852), 852, { top: 660, bottom: 680 })).toBe(0);
+	});
+
 	it('leaves the lift alone when the canvas already ends above the keyboard, or the cap is not reached', () => {
 		expect(keyboardLift({ top: 620, bottom: 660 }, 120, keyboard(472), 852)).toBe(196);
 		expect(keyboardLift({ top: 620, bottom: 660 }, 120, keyboard(472), 400)).toBe(196);

@@ -35,7 +35,8 @@
 	let touchFocus = false;
 	let socket: WebSocket | null = null;
 	let passwordPage = $state(false);
-	let keyboardOpen = $state(false), fieldFocused = $state(false);
+	let keyboardOpen = $state(false);
+	let fieldFocused = $state(false);
 	let status = $state('');
 	const paneErrors = new BrowserPaneErrors();
 	let ended = $state<StreamEnd>(false);
@@ -80,7 +81,7 @@
 		if (isPersonText(message)) saveOffer?.typed();
 		socket.send(JSON.stringify(stats.stamp(message)));
 	};
-	const touchInput = new BrowserPaneTouch(send, event => sendMouse(event, true));
+	const touchInput = new BrowserPaneTouch(send, event => sendMouse(event, true), focused => { fieldFocused = focused; });
 	const paneInput = new BrowserPaneInput(send, delta => {
 		touchInput.close();
 		frameScroll.shift(delta);
@@ -166,10 +167,8 @@
 		}
 		if (paneErrors.handle(message)) return;
 		if (clipboardReply(message, clipboard)) return;
-		if (message.type === 'text_fields') { touchInput.setFields(message.fields); return; }
-		if (message.type === 'text_field_blurred') { touchInput.close(); return; }
+		if (touchInput.handle(message)) return;
 		if (message.type === 'browser_target_changed') {
-			touchInput.clear();
 			appearance.forget();
 			appearance.send();
 			return;
@@ -205,7 +204,7 @@
 			if (message.state === 'no_browser_yet') status = 'No browser yet';
 			else if (message.state === 'error') {
 				status = `Browser stream unavailable: ${message.reason ?? 'unknown error'}`;
-				ended = 'failed'; touchInput.close();
+				ended = 'failed';
 			}
 			return;
 		}
@@ -368,7 +367,7 @@
 <div class="browser-leaf">
 	<BrowserToolbar {url} {domain} {streaming} {announcement} people={presence} {agentPresent}
 		onnavigate={navigate} onhistory={history} />
-	<div class:agent-present={agentPresent} class:keyboard-open={keyboardOpen} class:ended class="browser-page" style:--presence-color={agentColor(threadId)} onfocusin={() => { fieldFocused = touchInput.focused; }} onfocusout={() => { fieldFocused = touchInput.focused; }}>
+	<div class:agent-present={agentPresent} class:keyboard-open={keyboardOpen} class:ended class="browser-page" style:--presence-color={agentColor(threadId)}>
 		{#if marker}
 			<span class="agent-field-marker" class:shown={markerShown} class:above={marker.above} style:left="{marker.left}px" style:top="{marker.top}px"
 				role="img" aria-label="{agentName} is filling this field" aria-hidden={!markerShown} title="{agentName} is filling this field">

@@ -25,16 +25,23 @@ const keyboardCovers = (viewport: VisualViewport | null | undefined): viewport i
 // The room left between a raised field and the keyboard's top edge, in CSS pixels.
 const FIELD_GAP = 8;
 
+type Span = { top: number; bottom: number };
+
 /**
  * How far the pane's page must rise so a field, at its unraised place, sits above an open on-screen keyboard: iOS draws
  * the keyboard over the window without resizing it, so nothing else moves the field. Never raises the field's top past
  * the visible top (the pane's own top edge or the visible area's, whichever is lower), nor so far that the canvas's bottom
  * edge (`canvasBottom`, unraised) rises above the keyboard's top and leaves an empty band; 0 while no keyboard is open.
+ * A multi-line field taller than that space passes its caret's line (`caret`): the line is then what clears the keyboard,
+ * under the same rules, and the field's top may rise past the visible top.
  */
-export function keyboardLift(field: { top: number; bottom: number }, paneTop: number, viewport = window.visualViewport, canvasBottom = Infinity) {
+export function keyboardLift(field: Span, paneTop: number, viewport = window.visualViewport, canvasBottom = Infinity, caret?: Span) {
 	if (!keyboardCovers(viewport)) return 0;
 	const keyboardTop = viewport.offsetTop + viewport.height;
-	const lift = Math.max(0, Math.min(field.bottom + FIELD_GAP - keyboardTop, field.top - Math.max(paneTop, viewport.offsetTop)));
+	const visibleTop = Math.max(paneTop, viewport.offsetTop);
+	const rise = (span: Span) => Math.min(span.bottom + FIELD_GAP - keyboardTop, span.top - visibleTop);
+	// A field that fits needs at least as much as any line in it, so the caret only adds where the field cannot fit.
+	const lift = Math.max(0, rise(field), caret ? rise(caret) : 0);
 	return canvasBottom > keyboardTop ? Math.min(lift, canvasBottom - keyboardTop) : lift;
 }
 

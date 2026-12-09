@@ -12,7 +12,7 @@ from typing import Awaitable, Callable
 from fastapi import WebSocket, WebSocketDisconnect
 from websockets.exceptions import WebSocketException
 
-from host_access import browser_control, browser_pane, browser_pane_state, browser_text_fields
+from host_access import browser_control, browser_pane, browser_pane_state
 from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError
 from host_access.processes import ProcessOwnerError
@@ -208,7 +208,7 @@ async def _relay(pane: WebSocket, thread_id: str, user_id: str) -> None:
         if not frames.control(message):
             overflow.set()
 
-    touch_fields = browser_touch_fields.TouchFields(thread_id, partial(browser_pane.text_fields, thread_id, connection_token, reveal=browser_text_fields.FocusReveal()), report)
+    touch_fields = browser_touch_fields.TouchFields(thread_id, partial(browser_pane.text_fields, thread_id, connection_token), report)
 
     browser_control.pane_connected(thread_id, connection_token, report,
                                    partial(browser_pane.password_probe, thread_id, connection_token),

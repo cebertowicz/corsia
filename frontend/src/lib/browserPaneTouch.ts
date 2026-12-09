@@ -3,9 +3,12 @@ import { keyboardLift } from './browserPaneGeometry';
 import type { PanePoint } from './browserPane';
 
 export type TextFieldKind = 'text' | 'email' | 'number' | 'tel' | 'url' | 'search' | 'password' | 'one-time-code' | 'textarea' | 'editable';
-export type TextField = PanePoint & { width: number; height: number; kind: TextFieldKind; focused?: boolean };
+/** `caret` is the line the caret is on, top and bottom in page pixels: the host sends it only for a focused multi-line field. */
+export type TextField = PanePoint & { width: number; height: number; kind: TextFieldKind; focused?: boolean; caret?: { top: number; bottom: number } };
 
 const kinds = new Set<TextFieldKind>(['text', 'email', 'number', 'tel', 'url', 'search', 'password', 'one-time-code', 'textarea', 'editable']);
+const multiLine = (kind: TextFieldKind) => kind === 'textarea' || kind === 'editable';
+const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 // What a screen reader says for the input, by what the page asks for there.
 const names: Record<TextFieldKind, string> = {
  password: 'Password field on the page', email: 'Email field on the page', 'one-time-code': 'Code field on the page', tel: 'Phone number field on the page',
@@ -30,14 +33,30 @@ export class BrowserPaneTouch {
  private placed: { field: TextField; canvas: HTMLCanvasElement; placement: Placement } | null = null;
  private lift = 0;
 
- constructor(private readonly send: (message: object) => void, private readonly pointer: (event: PointerEvent) => void = () => {}) {}
+ /** `onfocus` hears whether a page field's input holds the focus, each time that changes. */
+ constructor(private readonly send: (message: object) => void, private readonly pointer: (event: PointerEvent) => void = () => {},
+  private readonly onfocus: (focused: boolean) => void = () => {}) {}
 
  setFields(value: unknown): void {
   if (!Array.isArray(value)) return;
   this.fields = value.filter((field): field is TextField => field && typeof field === 'object' &&
-   ['x', 'y', 'width', 'height'].every(key => typeof field[key] === 'number' && Number.isFinite(field[key])) &&
-   field.width > 0 && field.height > 0 && kinds.has(field.kind) && (field.focused === undefined || typeof field.focused === 'boolean'));
+   ['x', 'y', 'width', 'height'].every(key => finite(field[key])) &&
+   field.width > 0 && field.height > 0 && kinds.has(field.kind) && (field.focused === undefined || typeof field.focused === 'boolean') &&
+   (field.caret === undefined || (multiLine(field.kind) && finite(field.caret?.top) && finite(field.caret?.bottom) && field.caret.bottom > field.caret.top)));
   this.follow();
+ }
+
+ /**
+  * Takes the stream messages about the page's fields (their boxes, and the page moving its focus away); true when one was
+  * that. A new page target or a failed stream also ends the field input, but the pane has more to do for those, so they
+  * return false.
+  */
+ handle(message: Record<string, unknown>): boolean {
+  if (message.type === 'text_fields') this.setFields(message.fields);
+  else if (message.type === 'text_field_blurred') this.close();
+  else if (message.type === 'browser_target_changed') this.clear();
+  else if (message.type === 'browser_state' && message.state === 'error') this.close();
+  return message.type === 'text_fields' || message.type === 'text_field_blurred';
  }
 
  /**
@@ -75,7 +94,12 @@ export class BrowserPaneTouch {
   // Never so far that the canvas's bottom edge rises above the keyboard's top: no empty band under the page. The canvas's
   // layout box is read, not its drawn one, because the drawn one moves with the lift.
   const bottom = this.placed ? pageTop + this.placed.canvas.offsetTop + this.placed.canvas.offsetHeight : Infinity;
-  const next = top === null ? 0 : Math.round(keyboardLift({ top, bottom: top + (Number.parseFloat(this.input!.style.height) || 0) }, pageTop, window.visualViewport, bottom));
+  // A multi-line field's caret line, placed as the field is, so typing in a field taller than the room stays in sight.
+  const placed = this.placed;
+  const caret = placed?.field.caret;
+  const pageY = (y: number) => pageTop + placed!.canvas.offsetTop + placed!.placement.top + y * placed!.placement.scale;
+  const line = caret ? { top: pageY(caret.top), bottom: pageY(caret.bottom) } : undefined;
+  const next = top === null ? 0 : Math.round(keyboardLift({ top, bottom: top + (Number.parseFloat(this.input!.style.height) || 0) }, pageTop, window.visualViewport, bottom, line));
   this.page.style.setProperty('--pane-lift', `${next}px`);
   // The stylesheet times a rise and a fall apart, and under reduced motion crossfades each change instead of sliding it.
   if (next > 0) this.page.dataset.lifted = ''; else delete this.page.dataset.lifted;
@@ -145,7 +169,8 @@ export class BrowserPaneTouch {
     this.key(key, 'keydown'); this.key(key, 'keyup');
    }
   });
-  input.addEventListener('blur', () => { input.value = ''; });
+  input.addEventListener('focus', () => this.onfocus(true));
+  input.addEventListener('blur', () => { input.value = ''; this.onfocus(false); });
   input.addEventListener('pointerdown', event => {
    const pointer = event as PointerEvent;
    if (pointer.pointerType !== 'touch' || !pointer.isPrimary) return;

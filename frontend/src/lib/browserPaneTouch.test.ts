@@ -204,4 +204,78 @@ describe('touch keyboard target', () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
  });
+
+ it('keeps the caret line of a note taller than the room above the keyboard in sight as the person types', () => {
+  vi.stubGlobal('innerHeight', 852);
+  vi.stubGlobal('visualViewport', { height: 472, offsetTop: 0 });
+  const wrapper = document.createElement('div');
+  const canvas = document.createElement('canvas'); wrapper.append(canvas); document.body.append(wrapper);
+  Object.defineProperties(canvas, { offsetTop: { value: 0 }, offsetHeight: { value: 732 } });
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 120, 393, 732));
+  const touch = new BrowserPaneTouch(vi.fn());
+  // A 420 px note at 180 in the page (300 to 720 in the window): the room between the pane top (120) and the keyboard (472) is 352.
+  const note = (caret?: { top: number; bottom: number }) => ({ x: 0, y: 180, width: 300, height: 420, kind: 'textarea' as const, focused: true, ...(caret ? { caret } : {}) });
+  touch.setFields([note({ top: 210, bottom: 230 })]);
+  touch.tap({ x: 5, y: 215 }, canvas, { left: 0, top: 0, scale: 1 });
+  // Without a caret low in it, the note rises only until its top meets the pane's top: 180.
+  expect(wrapper.style.getPropertyValue('--pane-lift')).toBe('180px');
+  // A line that the 180 px lift already leaves above the keyboard (640 - 180 = 460) moves nothing.
+  touch.setFields([note({ top: 500, bottom: 520 })]);
+  expect(wrapper.style.getPropertyValue('--pane-lift')).toBe('180px');
+  // One line lower (660 in the window), the line rises to 8 px above the keyboard: 660 + 8 - 472 = 196, the note's top
+  // now past the pane's top, which only a caret line may do.
+  touch.setFields([note({ top: 520, bottom: 540 })]);
+  expect(wrapper.style.getPropertyValue('--pane-lift')).toBe('196px');
+  touch.setFields([note({ top: 560, bottom: 580 })]);
+  expect(wrapper.style.getPropertyValue('--pane-lift')).toBe('236px');
+  touch.close();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+ });
+
+ it('takes a caret line only from a multi-line field, and drops a field whose caret line is malformed', () => {
+  const touch = new BrowserPaneTouch(vi.fn());
+  const fields = (value: unknown) => { touch.setFields(value); return (touch as unknown as { fields: unknown[] }).fields.length; };
+  expect(fields([{ x: 0, y: 0, width: 100, height: 40, kind: 'textarea', caret: { top: 5, bottom: 25 } }])).toBe(1);
+  expect(fields([{ x: 0, y: 0, width: 100, height: 40, kind: 'editable', caret: { top: 5, bottom: 25 } }])).toBe(1);
+  expect(fields([{ x: 0, y: 0, width: 100, height: 40, kind: 'password', caret: { top: 5, bottom: 25 } }])).toBe(0);
+  expect(fields([{ x: 0, y: 0, width: 100, height: 40, kind: 'text', caret: { top: 5, bottom: 25 } }])).toBe(0);
+  expect(fields([{ x: 0, y: 0, width: 100, height: 40, kind: 'textarea', caret: { top: 25, bottom: 5 } }])).toBe(0);
+  expect(fields([{ x: 0, y: 0, width: 100, height: 40, kind: 'textarea', caret: { top: '5', bottom: 25 } }])).toBe(0);
+  expect(fields([{ x: 0, y: 0, width: 100, height: 40, kind: 'textarea', caret: null }])).toBe(0);
+ });
+
+ it('tells the pane each time a page field input takes or loses the focus', () => {
+  const wrapper = document.createElement('div');
+  const canvas = document.createElement('canvas'); wrapper.append(canvas); document.body.append(wrapper);
+  const heard: boolean[] = [];
+  const touch = new BrowserPaneTouch(vi.fn(), () => {}, focused => heard.push(focused));
+  touch.setFields([{ x: 0, y: 0, width: 100, height: 40, kind: 'email' }, { x: 0, y: 50, width: 100, height: 40, kind: 'password' }]);
+  touch.tap({ x: 5, y: 5 }, canvas, { left: 0, top: 0, scale: 1 });
+  touch.tap({ x: 5, y: 55 }, canvas, { left: 0, top: 0, scale: 1 });
+  touch.close();
+  expect(heard).toEqual([true, false, true, false]);
+ });
+
+ it('takes field reports and focus losses from the stream, and ends the input on a new page target or a failed stream', () => {
+  const wrapper = document.createElement('div');
+  const canvas = document.createElement('canvas'); wrapper.append(canvas); document.body.append(wrapper);
+  const touch = new BrowserPaneTouch(vi.fn());
+  const open = () => { touch.tap({ x: 5, y: 5 }, canvas, { left: 0, top: 0, scale: 1 }); return wrapper.querySelector('[data-pane-field]'); };
+  expect(touch.handle({ type: 'text_fields', fields: [{ x: 0, y: 0, width: 100, height: 40, kind: 'text' }] })).toBe(true);
+  expect(open()).not.toBeNull();
+  expect(touch.handle({ type: 'text_field_blurred' })).toBe(true);
+  expect(wrapper.querySelector('[data-pane-field]')).toBeNull();
+  open();
+  expect(touch.handle({ type: 'browser_state', state: 'no_browser_yet' })).toBe(false);
+  expect(wrapper.querySelector('[data-pane-field]')).not.toBeNull();
+  expect(touch.handle({ type: 'browser_state', state: 'error', reason: 'gone' })).toBe(false);
+  expect(wrapper.querySelector('[data-pane-field]')).toBeNull();
+  open();
+  expect(touch.handle({ type: 'browser_target_changed' })).toBe(false);
+  expect(wrapper.querySelector('[data-pane-field]')).toBeNull();
+  // The new target's fields are not known yet, so a tap opens nothing.
+  expect(open()).toBeNull();
+  expect(touch.handle({ type: 'frame' })).toBe(false);
+ });
 });

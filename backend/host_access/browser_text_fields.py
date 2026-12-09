@@ -1,7 +1,9 @@
 """Locate editable boxes without reading the page's values or text."""
 from __future__ import annotations
 
-from host_access import browser_cdp_frames
+import math
+
+from host_access import browser_cdp_frames, browser_dom_hit
 from host_access.browser_cdp import Rect
 from host_access.browser_cdp_batch import BatchingCdpClient
 from host_access.browser_session_state import BrowserSessionError
@@ -33,34 +35,54 @@ _SELECTORS = (
 # A page with more matched nodes than this gets boxes for the first 1,000, in kind order (password first)
 # and then document order.
 _PROBED_NODE_LIMIT = 1000
+# The room the pane leaves between a raised field and the phone keyboard's top edge (FIELD_GAP in browserPaneGeometry.ts).
+# A phone pane asks the page for its own size, so a page pixel is a pane pixel.
+_FIELD_GAP = 8
+# Fields that hold more than one line: only these report where the caret's line is.
+_MULTI_LINE = frozenset({'textarea', 'editable'})
+# Run on the focused multi-line field in a world of ours. Returns the top and bottom of the line the caret is on, in its
+# document's viewport pixels, and nothing else: no text is read, and not where along the line the caret is. A textarea's
+# caret line is the first line, going down its inline-end edge, that ends at or after the caret (a hit test there gives the
+# line's end offset); an editable's comes from its selection. Null when the caret is not in view.
+_CARET_LINE = r"""function () {
+  const el = this, doc = el.ownerDocument, view = doc.defaultView, style = view.getComputedStyle(el), box = el.getBoundingClientRect();
+  const px = (value) => Number.parseFloat(value) || 0;
+  if (el.localName !== 'textarea') {
+    const selection = view.getSelection();
+    const node = selection && selection.focusNode;
+    if (!node || !el.contains(node)) return null;
+    const range = doc.createRange();
+    range.setStart(node, selection.focusOffset);
+    const rect = range.getClientRects()[0] || (node.nodeType === 1 ? node : node.parentElement).getBoundingClientRect();
+    return [rect.top, rect.bottom];
+  }
+  const caret = el.selectionDirection === 'backward' ? el.selectionStart : el.selectionEnd;
+  const left = box.left + el.clientLeft;
+  const x = style.direction === 'rtl' ? left + px(style.paddingLeft) + 1 : left + el.clientWidth - px(style.paddingRight) - 1;
+  const top = Math.max(Math.ceil(box.top + el.clientTop + px(style.paddingTop)), 0);
+  const bottom = Math.min(Math.floor(box.top + el.clientTop + el.clientHeight - px(style.paddingBottom)), view.innerHeight) - 1;
+  const ends = (y) => { const found = doc.caretPositionFromPoint(x, y); return found && found.offsetNode === el ? found.offset : -1; };
+  let low = top, high = bottom + 1;
+  while (low < high) { const mid = (low + high) >> 1; if (ends(mid) >= caret) high = mid; else low = mid + 1; }
+  if (low > bottom) return null;
+  return [low, low + (px(style.lineHeight) || px(style.fontSize) * 1.2)];
+}"""
 
 
-class FocusReveal:
-    """Remembers the focused field that was last offered a scroll into view, so each new focus is revealed once."""
-
-    def __init__(self) -> None:
-        self.done: tuple[object, object] | None = None
-        self.scrolled = False
-
-
-async def probe_fields(endpoint: str, width: float, height: float,
-                       reveal: FocusReveal | None = None) -> tuple[list[dict], tuple[object, object] | None]:
+async def probe_fields(endpoint: str, width: float, height: float, reveal: bool = False) -> tuple[list[dict], tuple[object, object] | None]:
     """Return geometry and an internal focus identity, without fetching attributes or values.
 
-    With `reveal`, a field that newly gains focus and is cut by the view is scrolled fully into view on the page once,
-    and the read runs again so every box is reported where the scroll left it. The person's own scrolling is never undone:
-    the same focus is not revealed twice.
+    With `reveal` (the person has just tapped the page), a focused field cut by the view, or ending closer to its bottom
+    edge than the pane's keyboard gap, is scrolled into view with that gap below it, and the read runs again so every box
+    is reported where the scroll left it. Without it nothing on the page moves, whatever holds the focus.
     """
-    fields, focused = await _read(endpoint, width, height, reveal)
-    if reveal is not None and reveal.scrolled:
-        reveal.scrolled = False
-        fields, focused = await _read(endpoint, width, height, reveal)
-    if reveal is not None and focused is None:
-        reveal.done = None
+    fields, focused, scrolled = await _read(endpoint, width, height, reveal)
+    if scrolled:
+        fields, focused, _scrolled = await _read(endpoint, width, height, False)
     return fields, focused
 
 
-async def _read(endpoint: str, width: float, height: float, reveal: FocusReveal | None) -> tuple[list[dict], tuple[object, object] | None]:
+async def _read(endpoint: str, width: float, height: float, reveal: bool) -> tuple[list[dict], tuple[object, object] | None, bool]:
     async with BatchingCdpClient(endpoint) as client:
         cdp: browser_cdp_frames.Session = client
         fields: list[dict] = []
@@ -68,11 +90,13 @@ async def _read(endpoint: str, width: float, height: float, reveal: FocusReveal 
         pending: list[tuple[browser_cdp_frames.Session, float, float, tuple[float, float, float, float]]] = [(cdp, 0, 0, (0, 0, width, height))]
         visited = 0
         budget = _PROBED_NODE_LIMIT
+        scrolled = False
         while pending and budget > 0:
             session, x, y, clip = pending.pop()
-            found, active, budget = await _document_fields(client, session, x, y, clip, budget, reveal)
+            found, active, budget, moved = await _document_fields(client, session, x, y, clip, budget, reveal)
             fields.extend(found)
             focused = active or focused
+            scrolled = scrolled or moved
             for child, owner, _loader in await browser_cdp_frames.child_frames(cdp, session):
                 try:
                     model = await session.call('DOM.getBoxModel', backendNodeId=owner)
@@ -88,7 +112,7 @@ async def _read(endpoint: str, width: float, height: float, reveal: FocusReveal 
             visited += 1
             if visited > browser_cdp_frames.FRAME_LIMIT:
                 break
-        return fields, focused
+        return fields, focused, scrolled
 
 
 async def _search(cdp: browser_cdp_frames.Session, query: str) -> list[int]:
@@ -140,11 +164,11 @@ def _border(model: dict | None) -> Rect | None:
 
 async def _document_fields(client: BatchingCdpClient, cdp: browser_cdp_frames.Session, offset_x: float, offset_y: float,
                            clip: tuple[float, float, float, float],
-                           budget: int, reveal: FocusReveal | None = None) -> tuple[list[dict], tuple[object, object] | None, int]:
-    """Boxes inside `clip`, and the focus identity, examining at most `budget` matched nodes."""
+                           budget: int, reveal: bool = False) -> tuple[list[dict], tuple[object, object] | None, int, bool]:
+    """Boxes inside `clip`, the focus identity, and whether a reveal scrolled the page, examining at most `budget` matched nodes."""
     root = (await cdp.call('DOM.getDocument', depth=0)).get('root', {}).get('nodeId')
     if not isinstance(root, int):
-        return [], None, budget
+        return [], None, budget, False
     active_nodes = set(await _search(cdp, ':focus'))
     matched: list[tuple[int, str]] = []
     seen: set[int] = set()
@@ -162,7 +186,7 @@ async def _document_fields(client: BatchingCdpClient, cdp: browser_cdp_frames.Se
     # Every box, then every in-view hit, goes out as one batch, so the whole document costs two round trips.
     models = await client.call_many(cdp.session_id, 'DOM.getBoxModel', [{'nodeId': node} for node, _kind in matched])
     in_view: list[tuple[int, str, float, float, float, float]] = []
-    cut: set[int] = set()
+    cut: dict[int, Rect] = {}
     for (node, kind), model in zip(matched, models):
         rect = _border(model)
         if rect is None:
@@ -172,13 +196,17 @@ async def _document_fields(client: BatchingCdpClient, cdp: browser_cdp_frames.Se
         bottom = min(clip[3], rect['y'] + rect['height'])
         if right > left and bottom > top:
             in_view.append((node, kind, left, top, right, bottom))
-            if bottom - top < rect['height'] - 0.5:
-                cut.add(node)
+            # Cut by the view, or so low that the pane could not leave its gap under it above the keyboard; only a field that
+            # fits the view with that gap, so showing its bottom never pushes where the person tapped out past the top.
+            low = bottom - top < rect['height'] - 0.5 or rect['y'] + rect['height'] + _FIELD_GAP > clip[3]
+            if low and rect['height'] + _FIELD_GAP <= clip[3] - clip[1]:
+                cut[node] = rect
     hits = await client.call_many(cdp.session_id, 'DOM.getNodeForLocation', [
         {'x': int(scroll_x + (left + right) / 2), 'y': int(scroll_y + (top + bottom) / 2), 'includeUserAgentShadowDOM': False}
         for _node, _kind, left, top, right, bottom in in_view])
     fields: list[dict] = []
     focused: tuple[object, object] | None = None
+    scrolled = False
     for (node, kind, left, top, right, bottom), hit in zip(in_view, hits):
         if hit is None:
             continue
@@ -192,18 +220,50 @@ async def _document_fields(client: BatchingCdpClient, cdp: browser_cdp_frames.Se
             focused = (hit.get('frameId'), hit.get('backendNodeId'))
             # Only a boolean leaves the host: the pane learns which box holds the focus, never an id.
             field['focused'] = True
-            if reveal is not None and reveal.done != focused:
-                reveal.done = focused
-                if node in cut:
-                    reveal.scrolled = await _scroll_into_view(cdp, node)
+            if reveal and node in cut:
+                scrolled = await _scroll_into_view(cdp, node, cut[node], kind in _MULTI_LINE)
+            elif kind in _MULTI_LINE:
+                line = await _caret_line(cdp, hit.get('frameId'), node)
+                if line is not None and line[1] > top and line[0] < bottom:
+                    field['caret'] = {'top': offset_y + line[0], 'bottom': offset_y + line[1]}
         fields.append(field)
-    return fields, focused, budget
+    return fields, focused, budget, scrolled
 
 
-async def _scroll_into_view(cdp: browser_cdp_frames.Session, node: int) -> bool:
-    """Scroll `node` fully into its view (Chrome does nothing when it already is); False when Chrome refuses."""
+async def _scroll_into_view(cdp: browser_cdp_frames.Session, node: int, rect: Rect, multi_line: bool) -> bool:
+    """Scroll `node` into its view with the keyboard gap below it, Chrome moving the page the least it can; False when refused."""
+    target, x, y = node, 0.0, 0.0
+    parent = cdp.parents.get(node) if multi_line else None
+    if parent is not None:
+        # A textarea scrolls its own lines, and Chrome clips the rect to that scroller before moving the page, which loses
+        # the gap; the parent is asked to show the same rect instead, measured from its own border box.
+        try:
+            outer = _border(await cdp.call('DOM.getBoxModel', nodeId=parent))
+        except BrowserSessionError:
+            outer = None
+        if outer is not None:
+            target, x, y = parent, rect['x'] - outer['x'], rect['y'] - outer['y']
     try:
-        await cdp.call('DOM.scrollIntoViewIfNeeded', nodeId=node)
+        await cdp.call('DOM.scrollIntoViewIfNeeded', nodeId=target,
+                       rect={'x': x, 'y': y, 'width': rect['width'], 'height': rect['height'] + _FIELD_GAP})
     except BrowserSessionError:
         return False
     return True
+
+
+async def _caret_line(cdp: browser_cdp_frames.Session, frame_id: object, node: int) -> tuple[float, float] | None:
+    """The focused multi-line field's caret line (top, bottom) in its document's viewport pixels; None when unknown."""
+    try:
+        context = await browser_dom_hit.isolated_context(cdp, frame_id if isinstance(frame_id, str) else None)
+        resolved = await cdp.call('DOM.resolveNode', nodeId=node, executionContextId=context)
+        outcome = await cdp.call('Runtime.callFunctionOn', objectId=browser_dom_hit.remote_object_id(resolved),
+                                 functionDeclaration=_CARET_LINE, returnByValue=True, silent=True)
+    except BrowserSessionError:
+        return None
+    value = (outcome.get('result') or {}).get('value') if 'exceptionDetails' not in outcome else None
+    if not isinstance(value, list) or len(value) != 2:
+        return None
+    line_top, line_bottom = value
+    if not all(isinstance(edge, (int, float)) and not isinstance(edge, bool) and math.isfinite(edge) for edge in value) or line_bottom <= line_top:
+        return None
+    return float(line_top), float(line_bottom)

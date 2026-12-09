@@ -26,7 +26,13 @@ _MAX_SETTLE_SECONDS = 2.0
 
 
 class TouchFields:
-    def __init__(self, thread_id: str, read: Callable[[float, float], Awaitable[tuple[list[dict], tuple[object, object] | None]]], report: Callable[[dict], None]):
+    """Reads a touch pane's field boxes whenever its page settles.
+
+    `read(width, height, reveal)` gets `reveal` True for the first read after the person's tap (a touch pane sends a press
+    only for a tap), so a field the tap focused is shown whole; a focus the page or an agent sets moves nothing.
+    """
+
+    def __init__(self, thread_id: str, read: Callable[[float, float, bool], Awaitable[tuple[list[dict], tuple[object, object] | None]]], report: Callable[[dict], None]):
         self.thread_id = thread_id
         self.read = read
         self.report = report
@@ -36,6 +42,7 @@ class TouchFields:
         self.last: list[dict] | None = None
         self.focused: tuple[object, object] | None = None
         self.generation = 0
+        self.reveal = False
 
     def appearance(self, message: dict) -> None:
         self.touch = message.get('touch') is True
@@ -60,10 +67,13 @@ class TouchFields:
         elif self.touch and event_type == 'mousePressed':
             # A new person tap can focus a different field without being a page-initiated blur.
             self.focused = None
+            self.reveal = True
             self.generation += 1
             self.changed.set()
 
     def reset(self) -> None:
+        # The person scrolled (or the page went): a reveal now would undo where they put it.
+        self.reveal = False
         if self.touch:
             if self.last != []:
                 self.last = []
@@ -90,9 +100,9 @@ class TouchFields:
                     break
             if not self.touch or self.size is None:
                 continue
-            generation = self.generation
+            generation, reveal = self.generation, self.reveal
             try:
-                fields, focused = await self.read(*self.size)
+                fields, focused = await self.read(*self.size, reveal)
             except (BrowserSessionError, ProcessOwnerError, OSError, WebSocketException, TimeoutError):
                 # A failed read tells nothing about the page: keep the last state and report nothing,
                 # so a dropped read never closes the phone keyboard while someone is typing.
@@ -100,6 +110,8 @@ class TouchFields:
                 continue
             if not self.touch or generation != self.generation:
                 continue
+            # This read followed the last tap, so it was the tap's reveal.
+            self.reveal = False
             if self.focused is not None and focused != self.focused:
                 self.report({'type': 'text_field_blurred'})
             self.focused = focused

@@ -15,6 +15,18 @@ if (params.has('signin-low')) {
  // above it, Continue under it and a floating round scroll arrow at the bottom edge, as on some sites' sign-in pages.
  document.body.innerHTML = `<button id="show" style="top:57%;left:10%;width:40%;height:7%;background:rgb(30,90,200)" onclick="this.style.background='rgb(0,200,0)'">Show</button><input id="field" aria-label="Field" style="top:66%;left:10%;width:80%;height:8%;border:1px solid #555;background:rgb(240,240,240)" oninput="if(this.value==='hi')this.style.background='rgb(180,225,255)'"><button id="continue" style="top:80%;left:50%;width:40%;height:8%;background:rgb(30,90,200)" onclick="this.style.background='rgb(0,200,0)'">Continue</button><button id="arrow" aria-label="Scroll down" style="top:auto;bottom:16px;left:calc(50% - 22px);width:44px;height:44px;border-radius:50%;background:rgb(200,120,0)" onclick="this.style.background='rgb(120,0,160)'">v</button>`;
 }
+if (params.has('cut-field')) {
+ // A page that scrolls, with a red field its bottom edge cuts in half (with ?note, a note that scrolls its own lines).
+ // With ?autofocus the page itself focuses the field without scrolling, as a script or an agent can.
+ const tag = params.has('note') ? 'textarea' : 'input';
+ document.body.innerHTML = `<div style="height:calc(100vh - 30px)"></div><${tag} id="cut" aria-label="Cut field" style="position:static;display:block;width:100%;box-sizing:border-box;height:60px;border:0;background:rgb(200,60,60)"></${tag}><div style="height:600px"></div>`;
+ if (params.has('autofocus')) setTimeout(() => document.getElementById('cut').focus({ preventScroll: true }), 1500);
+}
+if (params.has('tall-note')) {
+ // A note taller than the room a phone keyboard leaves, already holding more lines than it shows, under a teal band.
+ const lines = Array.from({ length: 30 }, (_, index) => `Line ${index + 1} of the note.`).join('\n');
+ document.body.innerHTML = `<div style="height:40px;background:rgb(0,120,120)"></div><textarea id="note" aria-label="Note" style="display:block;margin-top:240px;width:100%;box-sizing:border-box;height:420px;padding:10px;font:16px/20px sans-serif">${lines}</textarea>`;
+}
 if (params.has('popup-opener')) {
  document.getElementById('probe-button').onclick = () => window.open('browser-pane-probe.html?popup', '_blank');
  if (params.has('timed')) setTimeout(() => { const popup = window.open('browser-pane-probe.html?popup', '_blank'); setTimeout(() => popup?.close(), 5000); }, 5000);
