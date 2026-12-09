@@ -19,7 +19,7 @@ from llm.network_endpoints import (
     is_cloud_external,
     upsert_endpoint,
 )
-from llm.server_observation import observation_generation, record_discovery, record_reachable, record_unreachable
+from llm.server_observation import forget_key_refusal, observation_generation, record_discovery, record_reachable, record_unreachable
 
 log = logging.getLogger(__name__)
 
@@ -210,8 +210,6 @@ def remove_server(server_id: str) -> bool:
         _mark_server_models_unavailable(server_id, row["provider"], db=db)
         remove_server_key(server_id, db=db)
     _LOADED_BY_SERVER.pop(server_id, None)
-    from llm.server_observation import forget_key_refusal
-
     forget_key_refusal(server_id)
     return True
 
