@@ -34,6 +34,12 @@ const items = () => [...host!.querySelectorAll<HTMLButtonElement>('button.item')
 const item = (role: 'owner' | 'supervisor') => host!.querySelector<HTMLButtonElement>(`button.item[data-role="${role}"]`)!;
 const picker = () => document.body.querySelector<HTMLElement>('.role-picker');
 const options = () => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => option.getAttribute('aria-label'));
+async function mountHarness(initial: DocOwnership) {
+	host = document.createElement('div'); document.body.appendChild(host);
+	component = mount(Harness, { target: host, props: { initial } });
+	flushSync(); await tick();
+}
+const pick = (name: string) => document.body.querySelector<HTMLElement>(`[role="option"][aria-label="${name}"]`)!.click();
 
 describe('DocOwnerControl', () => {
 	it('shows Owner and Supervisor as two separate controls', async () => {
@@ -166,21 +172,12 @@ describe('DocOwnerControl', () => {
 		const ONLY_YOU = 'Couldn’t change the owner. Agents follow this document as instructions, so only you can own it.';
 		const now = ownership({ owner_choices: [] });
 		changed.mockRejectedValue(new OwnershipChangeError(409, ONLY_YOU, now));
-		let shown = ownership({ owner_choices: ['a2'] });
-		const onChange = vi.fn((value: DocOwnership) => { shown = value; });
-		await render(shown, onChange);
+		read.mockRejectedValue(new Error('offline'));
+		await mountHarness(ownership({ owner_choices: ['a2'] }));
 		item('owner').click(); await settle();
-		document.body.querySelector<HTMLElement>('[role="option"][aria-label="Research coordinator"]')!.click(); await settle();
-		expect(onChange).toHaveBeenCalledWith(now);
+		pick('Research coordinator'); await settle();
 		item('owner').click(); await settle();
 		expect(picker()!.textContent).toContain(ONLY_YOU);
-		item('owner').click(); await settle();
-		// The row on screen hands the settled ownership back as the control's prop; a fresh mount stands in for that.
-		unmount(component!); host!.remove();
-		host = document.createElement('div'); document.body.appendChild(host);
-		component = mount(DocOwnerControl, { target: host, props: { artifactId: 'doc', ownership: shown, onChange } });
-		await settle();
-		item('owner').click(); await settle();
 		expect(options()).toEqual(['You']);
 	});
 	it('keeps the list it has when a refusal carries no ownership', async () => {
@@ -273,16 +270,44 @@ describe('DocOwnerControl reading the list as the picker opens', () => {
 		answer(lead2); await settle();
 		expect(onChange).not.toHaveBeenCalled();
 	});
-	it('ignores an answer that arrives after a pick started', async () => {
+	it('holds a pick made before the answer lands, then sends it when the answer still offers it', async () => {
 		let answer!: (value: DocOwnership) => void;
 		read.mockReturnValue(new Promise<DocOwnership>((resolve) => { answer = resolve; }));
 		changed.mockReturnValue(new Promise<DocOwnership>(() => {}));
-		const onChange = vi.fn();
-		await render(old, onChange);
+		await mountHarness(old);
 		item('owner').click(); await settle();
-		document.body.querySelector<HTMLElement>('[role="option"]')!.click(); await settle();
+		pick('You'); await settle();
+		expect(changed).not.toHaveBeenCalled();
 		answer(lead2); await settle();
-		expect(changed).toHaveBeenCalled();
-		expect(onChange).not.toHaveBeenCalled();
+		expect(changed).toHaveBeenCalledWith('doc', { owner: 'user' });
+		expect(picker()).toBeNull();
+	});
+	it('keeps the picker open on the new list, refusing nothing, when the answer no longer offers the pick', async () => {
+		let answer!: (value: DocOwnership) => void;
+		read.mockReturnValue(new Promise<DocOwnership>((resolve) => { answer = resolve; }));
+		await mountHarness(old);
+		item('owner').click(); await settle();
+		pick('Release planning'); await settle();
+		answer(lead2); await settle();
+		expect(changed).not.toHaveBeenCalled();
+		expect(options()).toEqual(['You', 'New lead']);
+		expect(document.body.querySelector('.failure')).toBeNull();
+	});
+	it('stops telling a refusal once a read shows other choices, and keeps it while the choices are the same', async () => {
+		const REFUSED = 'Couldn’t change the owner. Agents follow this document as instructions, so pick yourself or Release planning.';
+		changed.mockRejectedValue(new OwnershipChangeError(409, REFUSED, old));
+		read.mockResolvedValue(old);
+		await mountHarness(old);
+		item('owner').click(); await settle();
+		pick('You'); await settle();
+		item('owner').click(); await settle();
+		expect(picker()!.textContent).toContain(REFUSED);
+		expect(item('owner').textContent).toContain('Couldn’t change');
+		item('owner').click(); await settle();
+		read.mockResolvedValue(lead2);
+		item('owner').click(); await settle();
+		expect(options()).toEqual(['You', 'New lead']);
+		expect(picker()!.textContent).not.toContain(REFUSED);
+		expect(item('owner').textContent).not.toContain('Couldn’t change');
 	});
 });
