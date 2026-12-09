@@ -49,26 +49,18 @@ NO_RESULT_LINE = (
     "still in review: hand it over again with version=<commit or revision> for a new attempt, or "
     "ask the person to settle the step themselves."
 )
-#: The same while a package-wide cause holds the step: it names who owns the fix and says they
-#: have been told, so the author knows what they are waiting on.
+#: The same while a package-wide cause holds the step: it names who owns the fix, so the
+#: author knows what they are waiting on.
 NO_RESULT_HELD_LINE = (
-    "[CORSIA plan] {title} is held by its check script {script} ({cause}); {owner} registered that "
-    "script and has been told. Hand the review over again once that is fixed, or ask the person "
-    "to settle the step themselves."
-)
-#: The script owner's sentence: one notice for the cause, naming how many steps it holds.
-CAUSE_HELD = (
-    'Your check script "{script}" is holding {steps} review step(s) with no result: {cause}. '
-    "Its steps stay in review until it runs again; each one is tried when its author hands the "
-    "review over with a version. Fix the script: no agent can settle a step it holds, only the person can."
+    "[CORSIA plan] {title} is held by its check script {script} ({cause}); that script is {owner}'s "
+    "to fix. Hand the review over again once it is, or ask the person to settle the step themselves."
 )
 #: Refusal when an agent tries to accept a step whose ``settle:`` script settles it.
 SCRIPT_SETTLES = (
     "This step is settled by its check script's report, not by accepting the reviewer's return: "
     "wait for the script's outcome, or ask the person to settle it."
 )
-#: A report for an attempt the step has moved past: recorded, and nothing else moves. Read
-#: by ``plans.settle_notices``, because such a report says nothing about the script itself.
+#: A report for an attempt the step has moved past: recorded, and nothing else moves.
 SUPERSEDED = "superseded"
 #: Outcomes that end an attempt: any other run for it is then ``already``. A superseded
 #: attempt settles nothing, so a late report from it is as finished as a verdict was.
@@ -309,10 +301,6 @@ def settle_step_from_script(
             raise service.PlanError(f"no pending settle for attempt {attempt_id} on {node_id}")
         name = step_settle_script(connection, node_id)
         event: dict[str, object] = {"attempt_id": attempt_id, "run_id": run_id}
-        if name is not None:
-            # The script rides its own outcomes: a cause one script causes is one notice
-            # about the package, read across every step that reported it.
-            event["script"] = name
         node = service._node_row(connection, node_id)
         if not _attempt_live(connection, node, attempt_id, pending):
             service._event(

@@ -388,6 +388,16 @@ def settle(
         except KeyError:
             current = None
         woken = False
+        cause = report.step_cause
+        if cause is None and report.status == "hash_mismatch":
+            cause = f"script_changed:{schedule.id}"
+        elif cause is None and report.status == "timeout":
+            cause = "timed_out"
+        elif cause is None and report.status == "error":
+            cause = "crashed"
+        elif cause is None and report.verdict is None:
+            cause = report.verdict_problem or "no_verdict"
+        package_wide = bool(cause and cause.startswith(("script_changed:", "script_refused:")))
         if current is not None and current.state == "cancelled":
             store.finish_run(schedule.id, ran_at=now, status="cancelled", db=connection)
         elif current is not None:
@@ -398,21 +408,11 @@ def settle(
                 )
             woken = emit_report(connection, current, report, now=now,
                                 rule_run=rule_run is not None or step_run is not None,
-                                suppress_wakes=step_run is not None)
+                                suppress_wakes=step_run is not None and not package_wide)
         if step_run is not None:
-            cause = report.step_cause
-            if cause is None and report.status == "hash_mismatch":
-                cause = f"script_changed:{schedule.id}"
-            elif cause is None and report.status == "timeout":
-                cause = "timed_out"
-            elif cause is None and report.status == "error":
-                cause = "crashed"
-            elif cause is None and report.verdict is None:
-                cause = report.verdict_problem or "no_verdict"
             step_script_runs.end(
-                connection, step_run.run_id, verdict=report.verdict if cause is None else None,
-                cause=cause, package_wide=bool(cause and cause.startswith(("script_changed:", "script_refused:"))),
-            )
+                connection, step_run.run_id, verdict=report.verdict if cause is None else None, cause=cause,
+                package_wide=package_wide)
         return woken
 
 

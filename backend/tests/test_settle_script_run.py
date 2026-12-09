@@ -222,12 +222,6 @@ async def test_a_second_report_of_the_same_run_changes_nothing(queued, monkeypat
 
 # --- a run that brought no verdict tells someone -----------------------------
 
-#: A package-wide cause in the shape the runner gives one. The real cause for a script
-#: changed on disk is driven below; the two steps on one cause are reported here, because
-#: once a mismatch pauses its schedule a later run is refused under a different cause.
-CAUSE = "script_changed:schedule-9"
-
-
 def queued_runs(db):
     """Every settle run queued so far, by the step it belongs to: its run id and attempt."""
     return {
@@ -265,16 +259,16 @@ def another_queued_step(db, reviewer):
     return plan.id, steps["review"]
 
 
-def owner_notices(db):
-    """Every package-owner notice sent, with the thread it reached.
+def owner_wakes(db):
+    """Every wake a script's trouble sent its owner, with the thread it reached.
 
-    A script's trouble reaches its owner through ``automation.public.wake_owner``,
-    the one place that does it, so the notice is an event wake rather than a plan wake.
+    It reaches its owner through ``automation.public.wake_owner``, the one place that does
+    it, so it is an event wake rather than a plan wake.
     """
     return [
-        (str(row["thread_id"]), str(row["content"])) for row in db.execute(
-            """SELECT thread_id, content FROM messages
-               WHERE json_extract(metadata,'$.event_type')='script.steps_held' ORDER BY rowid""",
+        (str(row["thread_id"]), json.loads(row["metadata"])["event_type"]) for row in db.execute(
+            """SELECT thread_id, metadata FROM messages
+               WHERE json_extract(metadata,'$.event_type') LIKE 'script.%' ORDER BY rowid""",
         )
     ]
 
@@ -308,7 +302,7 @@ async def test_a_no_result_wakes_the_author_once_with_the_two_ways_on(queued, mo
     assert len(notes) == 1, notes
     assert SETTLE in notes[0] and "no_verdict" in notes[0], notes[0]
     assert "version=<commit or revision>" in notes[0] and "ask the person" in notes[0], notes[0]
-    assert owner_notices(queued["db"]) == []        # one step and its own cause: nobody else's business
+    assert owner_wakes(queued["db"]) == []        # one step and its own cause: nobody else's business
 
     # A second report cannot tell them again either way: a repeat of the reported run writes
     # nothing, and a different run for the same attempt has no pending settle left to report
@@ -328,82 +322,6 @@ async def test_a_no_result_wakes_the_author_once_with_the_two_ways_on(queued, mo
         ).fetchall()
     ]
     assert [wake_id for wake_id in wake_ids if wake_id.endswith(":a1")] == wake_ids, wake_ids
-
-
-async def test_a_package_wide_cause_tells_the_scripts_owner_once_and_the_author_too(queued, monkeypatch):
-    """A script changed on disk stops every review it settles: its owner is told, and so is the author."""
-    queued["path"].write_text("print('rewritten after the run was queued')")
-
-    await drive(queued, monkeypatch)
-
-    cause = f"script_changed:{queued['schedule'].id}"
-    assert service._node_row(queued["db"], queued["step"])["state"] == "review_requested"
-    (notice,) = owner_notices(queued["db"])
-    assert notice[0] == COORDINATOR, notice
-    assert SETTLE in notice[1] and cause in notice[1], notice[1]
-    assert "1 review step" in notice[1], notice[1]
-    (note,) = author_notes(queued["db"], queued["step"])
-    assert cause in note and COORDINATOR in note and "has been told" in note, note
-    assert "ask the person" in note, note
-
-
-async def test_one_package_wide_cause_is_told_once_and_again_after_a_settled_run(queued):
-    """Two steps on one broken cause are one notice; a run that settles a step reopens it.
-
-    The reopen is walked the way the notice tells an author to act: their step goes to a
-    fresh reviewer with a version, the return queues a new attempt, and that attempt's run
-    reports the same cause - now holding two steps, since the other is held still.
-    """
-    plan_a = service._node_row(queued["db"], queued["step"])["plan_id"]
-    _plan_b, step_b = another_queued_step(queued["db"], "reviewer2")
-    _plan_c, step_c = another_queued_step(queued["db"], "reviewer3")
-    queued["runs"] = queued_runs(queued["db"])
-    assert len(queued["runs"]) == 3, queued["runs"]
-
-    report(queued, queued["step"], cause=CAUSE, package_wide=True)
-    report(queued, step_b, cause=CAUSE, package_wide=True)
-
-    assert len(owner_notices(queued["db"])) == 1, owner_notices(queued["db"])
-    assert "1 review step" in owner_notices(queued["db"])[0][1], owner_notices(queued["db"])
-    assert len(author_notes(queued["db"], queued["step"])) == 1
-    assert len(author_notes(queued["db"], step_b)) == 1
-
-    report(queued, step_c, verdict="pass")          # a run of that script settles a step
-    assert service._node_row(queued["db"], step_c)["state"] == "accepted"
-    assert author_notes(queued["db"], step_c) == []     # its author heard the pass, not a no-result
-
-    thread(queued["db"], "reviewer4")
-    replace = act(
-        queued["db"], plan_a, "replace_spawned_thread", queued["step"],
-        spawned_thread_id="reviewer4", version="v2",
-    )
-    assert isinstance(replace, dict), replace
-    submitted, _leaf = submit(queued["db"], "reviewer4", verdict="pass")
-    assert isinstance(submitted, dict), submitted
-    assert queued["step"] in harvest(queued["db"])      # the new attempt is queued
-    queued["runs"] = queued_runs(queued["db"])
-
-    report(queued, queued["step"], cause=CAUSE, package_wide=True)
-
-    notices = owner_notices(queued["db"])
-    assert len(notices) == 2, notices
-    assert all(thread == COORDINATOR for thread, _line in notices), notices
-    assert "2 review step" in notices[1][1], notices[1]
-    assert len(author_notes(queued["db"], queued["step"])) == 2   # once per attempt
-    assert len(author_notes(queued["db"], step_b)) == 1           # the held step heard once
-
-
-def test_a_steps_own_cause_never_counts_toward_a_package_wide_one(queued):
-    """Only package-wide reports hold a script's steps: a step-specific one with the same words doesn't."""
-    _plan_b, step_b = another_queued_step(queued["db"], "reviewer2")
-    queued["runs"] = queued_runs(queued["db"])
-
-    report(queued, queued["step"], cause=CAUSE, package_wide=False)
-    assert owner_notices(queued["db"]) == []
-
-    report(queued, step_b, cause=CAUSE, package_wide=True)
-    (notice,) = owner_notices(queued["db"])
-    assert "holding 1 review step" in notice[1], notice[1]
 
 
 async def test_a_run_of_an_attempt_the_step_moved_past_settles_nothing(queued, monkeypatch):
@@ -496,7 +414,7 @@ async def test_a_verdict_with_no_findings_is_told_as_that_and_not_as_a_stop(queu
     (note,) = author_notes(queued["db"], queued["step"])
     assert SETTLE in note and "findings_empty" in note, note
     assert "stopped" not in note, note
-    assert owner_notices(queued["db"]) == []        # the run finished: the script is not broken for everyone
+    assert owner_wakes(queued["db"]) == []        # the run finished: the script is not broken for everyone
 
 
 async def test_a_workspace_step_finds_the_script_its_workspace_coordinator_registered(workspace_queued, monkeypatch):
@@ -515,79 +433,61 @@ async def test_a_workspace_step_finds_the_script_its_workspace_coordinator_regis
     ).fetchone()[0] == 0
 
 
-async def test_a_workspace_cause_reaches_the_workspace_coordinator_with_its_step_count(workspace_queued, monkeypatch):
-    """The owner notice reads a workspace author's outcomes, whose project id is NULL.
+@pytest.fixture
+def driven(monkeypatch):
+    """The owners the runner drove after a settle that woke them."""
+    owners = []
 
-    Compared with ``=`` the count of held steps was always nil and the cause never looked
-    open, so the one notice a broken script owes its owner was wrong about what it held.
-    """
-    workspace_queued["path"].write_text("print('rewritten after the run was queued')")
+    async def drive_owner(thread_id):
+        owners.append(thread_id)
 
-    await drive(workspace_queued, monkeypatch)
-
-    cause = f"script_changed:{workspace_queued['schedule'].id}"
-    (notice,) = owner_notices(workspace_queued["db"])
-    assert notice[0] == WORKSPACE_COORDINATOR, notice
-    assert SETTLE in notice[1] and cause in notice[1], notice[1]
-    assert "1 review step" in notice[1], notice[1]
+    monkeypatch.setattr(script_runner, "_drive_owner", drive_owner)
+    return owners
 
 
-def test_a_superseded_report_neither_closes_an_open_cause_nor_changes_what_it_holds(queued):
-    """A late report for an attempt the step moved past says nothing about the script.
+async def test_a_step_run_stopped_for_a_changed_script_wakes_its_owner_once(queued, monkeypatch, driven):
+    """A script changed on disk stops its runs: its owner hears it once, the author hears who owns the fix."""
+    _plan_b, step_b = another_queued_step(queued["db"], "reviewer2")
+    queued["path"].write_text("print('rewritten after the run was queued')")
 
-    Recorded as settled it would read as the script working again: the cause would close, the
-    held count would drop, and the next step to hit the same cause would be told as if the
-    break had just opened - a second notice for one broken script.
-    """
-    db, step = queued["db"], queued["step"]
-    report({"db": db, "runs": queued_runs(db)}, step, cause=CAUSE, package_wide=True)
-    (first,) = owner_notices(db)
-    assert "1 review step" in first[1], first[1]
+    await drive(queued, monkeypatch)
 
-    script.record_pending_settle(
-        db, node_id=step, attempt_id="a2", reviewer_thread_id="reviewer", version="v1",
-    )
-    plan_id = service._node_row(db, step)["plan_id"]
-    assert isinstance(act(db, plan_id, "accept", step, user=True, **ACCEPT), dict)
-    assert script.settle_step_from_script(
-        db, node_id=step, attempt_id="a2", run_id="run-late", verdict="pass",
-        findings="Totals off for refunds.", version="v1",
-    ) == script.SUPERSEDED
+    cause = f"script_changed:{queued['schedule'].id}"
+    assert owner_wakes(queued["db"]) == [(COORDINATOR, "script.hash_mismatch")]
+    assert driven == [COORDINATOR]
+    (note,) = author_notes(queued["db"], queued["step"])
+    assert cause in note and f"{COORDINATOR}'s to fix" in note and "ask the person" in note, note
 
-    from plans import settle_notices
-
-    assert settle_notices._cause_state(
-        db, name=SETTLE, project_id="project-1", cause=CAUSE,
-    ) == (1, 0, True)
-
-    _plan2, second = another_queued_step(db, "reviewer2")
-    report({"db": db, "runs": queued_runs(db)}, second, cause=CAUSE, package_wide=True)
-
-    # One notice for the cause, and its count is the one it first sent: the steps that join an
-    # open cause afterwards are not announced again.
-    assert owner_notices(db) == [first]
+    # The script is stopped now: the second queued run ends at claim and tells the owner nothing more.
+    assert step_script_runs.claim(NOW, 1, set(), queued["db"]) == []
+    assert owner_wakes(queued["db"]) == [(COORDINATOR, "script.hash_mismatch")]
+    assert run_ended(queued)
+    (second,) = author_notes(queued["db"], step_b)
+    assert f"script_refused:{queued['schedule'].id}" in second, second
 
 
-def test_a_script_registered_after_the_first_report_is_still_told(queued, monkeypatch):
-    """A report that found no owner told nobody, so it does not count as having told.
+async def test_a_step_run_that_could_not_start_wakes_its_owner(queued, monkeypatch, driven):
+    """A sandbox that will not start fails every run alike, and nothing else tells the owner."""
+    async def refuse(*args, **kwargs):
+        raise script_runner.ScriptSandboxError("no sandbox")
 
-    Counting reports rather than notices left an owner who registered the script later never
-    hearing about a cause that was still open in front of them.
-    """
-    db, step = queued["db"], queued["step"]
-    registered = {"owner": None}
-    monkeypatch.setattr(public, "get_scope_coordinator", lambda scope, db=None: registered["owner"])
-    db.execute("UPDATE automation_schedules SET state='paused' WHERE id=?", (queued["schedule"].id,))
+    monkeypatch.setattr(script_runner, "run_script", refuse)
+    (claim,) = step_script_runs.claim(NOW, 1, set(), queued["db"])
+    await script_runner.run_claimed(claim[0], NOW, db=queued["db"], step_run=claim[1])
 
-    report({"db": db, "runs": queued_runs(db)}, step, cause=CAUSE, package_wide=True)
-    assert owner_notices(db) == []                      # nobody owned the script yet: nothing was sent
+    assert owner_wakes(queued["db"]) == [(COORDINATOR, "script.error")]
+    assert driven == [COORDINATOR]
+    (note,) = author_notes(queued["db"], queued["step"])
+    assert f"script_refused:{queued['schedule'].id}" in note, note
 
-    registered["owner"] = COORDINATOR                   # the scope coordinator registers it from now on
-    db.execute("UPDATE automation_schedules SET state='active' WHERE id=?", (queued["schedule"].id,))
 
-    _plan2, second = another_queued_step(db, "reviewer2")
-    report({"db": db, "runs": queued_runs(db)}, second, cause=CAUSE, package_wide=True)
+@pytest.mark.parametrize("stdout,code", [("", 0), ("not a verdict\n", 0), (line(), 1)])
+async def test_a_step_run_that_fails_for_its_own_reasons_does_not_wake_the_owner(
+    queued, monkeypatch, driven, stdout, code,
+):
+    """A bad verdict or a non-zero exit is the step author's to act on, not a break in the script."""
+    await drive(queued, monkeypatch, stdout=stdout, code=code)
 
-    (notice,) = owner_notices(db)
-    assert notice[0] == COORDINATOR, notice
-    assert SETTLE in notice[1] and CAUSE in notice[1], notice[1]
+    assert owner_wakes(queued["db"]) == []
+    assert driven == []
+    assert len(author_notes(queued["db"], queued["step"])) == 1
