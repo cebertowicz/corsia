@@ -2,7 +2,7 @@
 
 import pytest
 
-from automation import script_runner, step_script_runs
+from automation import public, script_runner, step_script_runs
 from automation import script_schedules as store
 from automation.script_sandbox import ScriptRun, ScriptSandboxError
 from automation.script_readings import build_report
@@ -132,3 +132,26 @@ async def test_settle_name_scope_reaches_the_conductor_as_its_own_name(monkeypat
     assert asked[0] != "__workspace__"
     assert not reviewed
     assert result == "Error: Ask the scope coordinator to register the script with this settle name."
+
+
+def test_settle_name_follows_the_workflows_rule_only(setup_run, monkeypatch):
+    # One rule for a settle name on both sides: the workflow validator's text_value, not a
+    # second character-and-length rule that refuses a name a workflow may legally use.
+    db, path, _, _, _ = setup_run
+    create = store.create_script
+    def using_db(*args, **kwargs):
+        kwargs["db"] = db
+        return create(*args, **kwargs)
+    monkeypatch.setattr(store, "create_script", using_db)
+    monkeypatch.setattr(store, "pin_script", lambda path, workspace: (path, "hash"))
+    name = "Legal Review: stage 2"
+    result = automations._script_schedule(
+        "owner", "__workspace__", {"script_path": str(path), "settle_name": "  " + name + "  "}
+    )
+    assert result["schedule"]["payload"]["settle_name"] == name
+    row = public.settle_script_row(db, settle_name=name, project_id=None)
+    assert row is not None and row["id"] == result["schedule"]["id"]
+    with pytest.raises(ValueError, match="settle_name must be a non-empty string"):
+        automations._script_schedule(
+            "owner", "__workspace__", {"script_path": str(path), "settle_name": "   "}
+        )

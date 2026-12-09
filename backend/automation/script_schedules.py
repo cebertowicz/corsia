@@ -24,6 +24,7 @@ from typing import Any
 
 from automation.continuation.cadence import CONTINUATION_SWEEP_INTERVAL
 from automation.schedules import Schedule, _parse, _row, first_cadence_run, next_slot
+from core.skill_workflow_validation import text_value
 from host_access.credential_sanitizer import sanitize_credential_text
 from infra.database import write_transaction
 
@@ -183,17 +184,17 @@ def create_script(
     payload_data: dict[str, Any] = {"series": [vars(s) for s in series], "workflow": workflow}
     if authentication is not None:
         payload_data["authentication"] = authentication
+    settle = None
     if settle_name is not None:
-        import re
-
-        if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", settle_name) is None:
-            raise ValueError("settle_name must use 1–64 lowercase letters, digits, dots, underscores or hyphens")
-        payload_data["settle_name"] = settle_name
+        settle = text_value(settle_name)
+        if settle is None:
+            raise ValueError("settle_name must be a non-empty string")
+        payload_data["settle_name"] = settle
     payload = json.dumps(payload_data, sort_keys=True)
     state = "paused" if authentication and authentication["state"] == "pending" else "active"
     schedule_id = uuid.uuid4().hex
     with write_transaction(db, scope="automation_script_create") as connection:
-        if settle_name is not None:
+        if settle is not None:
             from automation.public import coordinator_scope
             from infra.conductor import get_scope_coordinator
 
@@ -202,7 +203,7 @@ def create_script(
             connection.execute(
                 "UPDATE automation_schedules SET payload_json = json_remove(payload_json, '$.settle_name') "
                 "WHERE kind = 'script' AND state IN ('active', 'paused') AND scope_id = ? "
-                "AND json_extract(payload_json, '$.settle_name') = ?", (scope_id, settle_name),
+                "AND json_extract(payload_json, '$.settle_name') = ?", (scope_id, settle),
             )
         _require_capacity(connection, thread_id)
         connection.execute(
