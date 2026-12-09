@@ -23,6 +23,13 @@ BASE = "/api/settings/network-servers/ns-test"
 OFF_LIST_REPO = "mlx-community/SmolLM2-135M-Instruct-8bit"
 
 
+_SERVERS = {
+    "ns-test": {"id": "ns-test", "provider": "omlx", "host": "127.0.0.1", "port": 5100,
+                "kind": "managed", "source": "corsia", "instance_id": "corsia-managed"},
+    "ns-own": {"id": "ns-own", "provider": "omlx", "host": "192.168.1.20", "port": 8000},
+}
+
+
 @pytest.fixture
 def client(monkeypatch, omlx):  # noqa: F811
     seed_account("u-test", _TOKEN)
@@ -31,7 +38,7 @@ def client(monkeypatch, omlx):  # noqa: F811
 
     monkeypatch.setattr(
         network_discovery, "get_server",
-        lambda sid: {"id": sid, "provider": "omlx", "host": "127.0.0.1", "port": 5100} if sid == "ns-test" else None,
+        lambda sid: _SERVERS.get(sid),
     )
     monkeypatch.setattr(network_endpoints, "get_active_endpoint", lambda _sid: {"host": "127.0.0.1"})
     monkeypatch.setattr(key_store_servers, "resolve_server", lambda _sid: KEY)
@@ -96,6 +103,37 @@ def test_credentials_and_the_listener_are_refused_before_oMLX(client, omlx, body
 
     assert response.status_code == 400
     assert omlx.requests == []
+
+
+def test_a_persons_own_oMLX_is_never_written_to(client, omlx):  # noqa: F811
+    own = "/api/settings/network-servers/ns-own"
+    responses = [
+        client.post(f"{own}/models/download?token={_TOKEN}", json={"repo_id": OFF_LIST_REPO}),
+        client.get(f"{own}/models/download/task-1?token={_TOKEN}"),
+        client.put(f"{own}/settings?token={_TOKEN}", json={"max_concurrent_requests": 3}),
+    ]
+
+    assert [r.status_code for r in responses] == [403, 403, 403]
+    assert omlx.requests == []
+
+
+def test_a_download_oMLX_does_not_accept_is_not_reported_as_started(client, monkeypatch):  # noqa: F811
+    from llm.providers import omlx_downloads
+
+    class _Refused:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"success": False}
+
+    async def refused(*_a, **_k):
+        return _Refused()
+
+    monkeypatch.setattr(omlx_downloads, "admin_request", refused)
+    response = _post(client, "/models/download", {"repo_id": OFF_LIST_REPO})
+
+    assert response.status_code == 502
 
 
 def test_token_counts_are_not_mistaken_for_credentials(client, omlx):  # noqa: F811

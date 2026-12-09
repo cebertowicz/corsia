@@ -1,4 +1,10 @@
-"""oMLX model downloads through its admin route, for any Hugging Face repository."""
+"""CORSIA's managed oMLX model downloads through its admin route, for any Hugging Face repository.
+
+The request and its 15 s bound are those of the Add model download in
+``llm/local_setup_download.py``; 15 s is for oMLX answering one small admin call on the same
+Mac. Each call reads one server row and makes one oMLX admin request; the task read takes
+oMLX's task list, which holds only this install's downloads.
+"""
 
 from __future__ import annotations
 
@@ -23,13 +29,15 @@ async def start_model_download(cfg: dict, repo_id: str) -> dict[str, Any]:
         return _unreachable(e)
     if response.status_code not in (200, 201, 202):
         return {"ok": False, "status": 502,
-                "message": f"oMLX could not start the download (oMLX HTTP {response.status_code}): {response.text[:200]}"}
+                "message": f"oMLX could not start the download (oMLX HTTP {response.status_code})"}
     try:
         payload = response.json()
     except ValueError:
         payload = None
-    if not isinstance(payload, dict):
-        return {"ok": False, "status": 502, "message": "oMLX did not answer the download request"}
+    task = payload.get("task") if isinstance(payload, dict) else None
+    task_id = task.get("task_id") if isinstance(task, dict) else None
+    if not isinstance(payload, dict) or not payload.get("success") or not isinstance(task_id, str) or not task_id:
+        return {"ok": False, "status": 502, "message": "oMLX did not accept the download request"}
     return {"ok": True, **payload}
 
 
