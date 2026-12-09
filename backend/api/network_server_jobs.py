@@ -8,11 +8,18 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from infra.db_async import run_in_db
+from infra.key_store_servers import resolve_server
 from llm import network_discovery as nd
 from llm import network_endpoints as ne
 
 router = APIRouter()
 log = logging.getLogger(__name__)
+
+
+async def _key_headers(server_id: str) -> dict[str, str]:
+    """The server's stored key as the Bearer header its management routes accept (none when unkeyed)."""
+    key = await run_in_db(resolve_server, server_id)
+    return {"Authorization": f"Bearer {key}"} if key else {}
 
 
 @router.get("/{server_id}/cache/status")
@@ -24,8 +31,9 @@ async def cache_status(server_id: str):
     if not mgmt_base:
         return {"caches": []}
     try:
+        headers = await _key_headers(server_id)
         async with httpx.AsyncClient(timeout=5) as client:
-            r = await client.get(f"{mgmt_base}/cache/status")
+            r = await client.get(f"{mgmt_base}/cache/status", headers=headers)
             if r.status_code == 200:
                 return r.json()
     except (httpx.HTTPError, ConnectionError, TimeoutError) as exc:
@@ -47,8 +55,9 @@ async def list_active_jobs(server_id: str, kind: str = "", target: str = ""):
     if target:
         params["target"] = target
     try:
+        headers = await _key_headers(server_id)
         async with httpx.AsyncClient(timeout=4) as client:
-            r = await client.get(f"{mgmt_base}/jobs/active", params=params)
+            r = await client.get(f"{mgmt_base}/jobs/active", params=params, headers=headers)
             if r.status_code == 200:
                 return r.json()
     except (httpx.HTTPError, ConnectionError, TimeoutError) as exc:
@@ -65,8 +74,9 @@ async def get_job(server_id: str, job_id: str):
     if not mgmt_base:
         raise HTTPException(503, detail="Server has no reachable endpoint")
     try:
+        headers = await _key_headers(server_id)
         async with httpx.AsyncClient(timeout=4) as client:
-            r = await client.get(f"{mgmt_base}/jobs/{job_id}")
+            r = await client.get(f"{mgmt_base}/jobs/{job_id}", headers=headers)
             if r.status_code == 200:
                 return r.json()
             if r.status_code == 404:
@@ -88,8 +98,9 @@ async def cancel_job(server_id: str, job_id: str):
     if not mgmt_base:
         raise HTTPException(503, detail="Server has no reachable endpoint")
     try:
+        headers = await _key_headers(server_id)
         async with httpx.AsyncClient(timeout=4) as client:
-            r = await client.delete(f"{mgmt_base}/jobs/{job_id}")
+            r = await client.delete(f"{mgmt_base}/jobs/{job_id}", headers=headers)
             if r.status_code in (200, 202):
                 if r.headers.get("content-type", "").startswith("application/json"):
                     return r.json()
