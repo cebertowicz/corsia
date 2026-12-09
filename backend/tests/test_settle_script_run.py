@@ -140,9 +140,9 @@ async def drive(case, monkeypatch, *, stdout="", code=0, timed_out=False):
     return seen
 
 
-def run_state(case):
-    row = case["db"].execute("SELECT state, cause FROM step_script_runs").fetchone()
-    return (row["state"], row["cause"])
+def run_ended(case) -> bool:
+    """A settled run leaves no row: its outcome and cause live on the plan's events."""
+    return case["db"].execute("SELECT 1 FROM step_script_runs").fetchone() is None
 
 
 async def test_the_scripts_pass_accepts_the_step_and_ends_the_run(queued, monkeypatch):
@@ -151,7 +151,7 @@ async def test_the_scripts_pass_accepts_the_step_and_ends_the_run(queued, monkey
     assert handed["stdin"] == json.dumps(STDIN).encode()
     assert handed["run_id"] == queued["run_id"] and handed["path"] == queued["path"]
     assert service._node_row(queued["db"], queued["step"])["state"] == "accepted"
-    assert run_state(queued) == ("ended", None)
+    assert run_ended(queued)
     assert ended(queued["db"], queued["phase"])[0]["outcome"] == "completed"
     assert wakes(queued["db"], "review_passed")
     assert not wakes(queued["db"], "review_failed")
@@ -164,7 +164,7 @@ async def test_the_scripts_fail_sends_the_step_back_with_its_findings(queued, mo
     assert step["state"] == "closed"
     (revision,) = revision_of(queued["db"], queued["step"])
     assert revision["workflow_step"] == "review"
-    assert run_state(queued) == ("ended", None)
+    assert run_ended(queued)
     # The author's wake carries the script's findings, not just the fact of the fail.
     assert "Totals off for refunds." in " ".join(wakes(queued["db"], "review_failed"))
     assert not wakes(queued["db"], "review_passed")
@@ -175,7 +175,7 @@ async def test_work_that_moved_since_the_review_settles_stale(queued, monkeypatc
 
     assert service._node_row(queued["db"], queued["step"])["state"] == "closed"
     assert len(revision_of(queued["db"], queued["step"])) == 1
-    assert run_state(queued) == ("ended", None)
+    assert run_ended(queued)
     (settled,) = queued["db"].execute(
         "SELECT payload_json FROM plan_node_events WHERE event=?", (script.SETTLED,),
     ).fetchall()
@@ -194,7 +194,7 @@ async def test_no_readable_verdict_leaves_the_step_in_review(queued, monkeypatch
     await drive(queued, monkeypatch, stdout=stdout)
 
     assert service._node_row(queued["db"], queued["step"])["state"] == "review_requested"
-    assert run_state(queued)[0] == "ended"
+    assert run_ended(queued)
     (event,) = queued["db"].execute(
         "SELECT payload_json FROM plan_node_events WHERE node_id=? AND event=?",
         (queued["step"], script.NO_RESULT),
@@ -212,7 +212,7 @@ async def test_a_second_report_of_the_same_run_changes_nothing(queued, monkeypat
 
     with write_transaction(queued["db"], scope="test_rereport") as connection:
         again = step_script_runs.end(
-            connection, queued["run_id"], NOW, verdict={"result": "fail", "findings": "later", "version": "v1"},
+            connection, queued["run_id"], verdict={"result": "fail", "findings": "later", "version": "v1"},
         )
 
     assert again is False
@@ -247,7 +247,7 @@ def report(case, node, *, cause=None, package_wide=False, verdict=None, version=
     run_id, _attempt = case["runs"][node]
     with write_transaction(case["db"], scope="test_report") as connection:
         done = step_script_runs.end(
-            connection, run_id, NOW,
+            connection, run_id,
             verdict=None if verdict is None else {"result": verdict, "findings": findings, "version": version},
             cause=cause, package_wide=package_wide,
         )
@@ -317,7 +317,7 @@ async def test_a_no_result_wakes_the_author_once_with_the_two_ways_on(queued, mo
     from infra.database import write_transaction
 
     with write_transaction(queued["db"], scope="test_rereport") as connection:
-        again = step_script_runs.end(connection, queued["run_id"], NOW, verdict=None, cause="no_verdict")
+        again = step_script_runs.end(connection, queued["run_id"], verdict=None, cause="no_verdict")
 
     assert again is False
     assert len(author_notes(queued["db"], queued["step"])) == 1
@@ -458,7 +458,7 @@ async def test_a_report_on_a_step_that_settled_without_it_moves_nothing(queued, 
     await drive(queued, monkeypatch, stdout=line())      # the real runner reports its pass
 
     assert service._node_row(db, step)["state"] == "accepted"
-    assert run_state(queued) == ("ended", None)          # ended as run, not lost as stopped
+    assert run_ended(queued)          # ended as run, not lost as stopped
     assert settled_outcomes(db, step) == ["superseded"]
     assert author_notes(db, step) == []
 
@@ -492,7 +492,7 @@ async def test_a_verdict_with_no_findings_is_told_as_that_and_not_as_a_stop(queu
     await drive(queued, monkeypatch, stdout=line("pass", "   "))
 
     assert service._node_row(queued["db"], queued["step"])["state"] == "review_requested"
-    assert run_state(queued) == ("ended", "findings_empty")
+    assert run_ended(queued)
     (note,) = author_notes(queued["db"], queued["step"])
     assert SETTLE in note and "findings_empty" in note, note
     assert "stopped" not in note, note
@@ -509,7 +509,7 @@ async def test_a_workspace_step_finds_the_script_its_workspace_coordinator_regis
     handed = await drive(workspace_queued, monkeypatch, stdout=line())
 
     assert service._node_row(workspace_queued["db"], workspace_queued["step"])["state"] == "accepted"
-    assert run_state(workspace_queued) == ("ended", None)
+    assert run_ended(workspace_queued)
     assert workspace_queued["db"].execute(
         "SELECT COUNT(*) FROM plan_node_events WHERE event=?", (script.NO_RESULT,),
     ).fetchone()[0] == 0

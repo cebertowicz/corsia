@@ -43,11 +43,9 @@ STEP_SCRIPT_RUNS_SQL = """
         node_id TEXT NOT NULL,
         attempt_id TEXT NOT NULL,
         stdin BLOB,
-        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'ended')),
-        cause TEXT,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running')),
         created_at TEXT NOT NULL,
-        started_at TEXT,
-        ended_at TEXT
+        started_at TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_step_script_runs_state_created
         ON step_script_runs(state, created_at);

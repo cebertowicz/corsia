@@ -373,7 +373,7 @@ def settle(
     REGISTRY.ensure_loaded(db if db is not None else get_db())  # the first load reads outside the transaction
     with write_transaction(db, scope="script_runner_settle") as connection:
         if step_run is not None and connection.execute(
-            "SELECT 1 FROM step_script_runs WHERE run_id = ? AND state != 'ended'", (step_run.run_id,),
+            "SELECT 1 FROM step_script_runs WHERE run_id = ?", (step_run.run_id,),
         ).fetchone() is None:
             return False
         if rule_run is not None:
@@ -410,7 +410,7 @@ def settle(
             elif cause is None and report.verdict is None:
                 cause = report.verdict_problem or "no_verdict"
             step_script_runs.end(
-                connection, step_run.run_id, now, verdict=report.verdict if cause is None else None,
+                connection, step_run.run_id, verdict=report.verdict if cause is None else None,
                 cause=cause, package_wide=bool(cause and cause.startswith(("script_changed:", "script_refused:"))),
             )
         return woken

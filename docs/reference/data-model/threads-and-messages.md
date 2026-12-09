@@ -330,10 +330,8 @@ Source: `backend/infra/continuation_schema.py`.
 | `attempt_id` | TEXT | No | Yes | — | — |
 | `stdin` | BLOB | No | No | — | — |
 | `state` | TEXT | No | Yes | — | — |
-| `cause` | TEXT | No | No | — | — |
 | `created_at` | TEXT | No | Yes | — | — |
 | `started_at` | TEXT | No | No | — | — |
-| `ended_at` | TEXT | No | No | — | — |
 
 Indexes: `idx_step_script_runs_state_created` (state, created_at), `sqlite_autoindex_step_script_runs_1` (run_id, unique).
 

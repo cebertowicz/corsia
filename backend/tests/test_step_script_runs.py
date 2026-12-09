@@ -80,7 +80,7 @@ async def test_run_terminal_results(setup_run, monkeypatch, stdout, code, timeou
     assert db.execute("SELECT COUNT(*) FROM messages WHERE role='system'").fetchone()[0] == 0
     assert (calls[0]["verdict"], calls[0]["findings"], calls[0]["version"], calls[0]["cause"], calls[0]["package_wide"]) == expected
     with write_transaction(db, scope="test") as conn:
-        assert not step_script_runs.end(conn, run_id, NOW, cause="stopped")
+        assert not step_script_runs.end(conn, run_id, cause="stopped")
     assert len(calls) == 1
 
 
