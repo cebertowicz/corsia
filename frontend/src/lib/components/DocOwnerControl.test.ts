@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import DocOwnerControl from './DocOwnerControl.svelte';
-import Harness from './DocOwnerControlHarness.test.svelte';
+import Harness from './DocOwnerControlTestHost.test.svelte';
 import { changeOwnership, readOwnership, OwnershipChangeError } from '$lib/api/docOwnership';
 
 vi.mock('$lib/api/docOwnership', async (original) => ({ ...(await original<typeof import('$lib/api/docOwnership')>()), changeOwnership: vi.fn(), readOwnership: vi.fn() }));
