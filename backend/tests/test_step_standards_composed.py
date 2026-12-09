@@ -301,3 +301,26 @@ async def test_a_first_read_waits_for_the_write_lock_and_then_delivers(isolated_
     quiet_ms = (time.monotonic() - began) * 1000
     with capsys.disabled():
         print(f"read after delivery, no contention: {quiet_ms:.0f} ms")
+
+
+async def test_a_failed_delivery_reaches_the_real_reply_and_the_next_read_delivers(isolated_db, tmp_path, monkeypatch):
+    """The doer is told in the plan tool's own reply, and nothing is receipted, so the text is still owed."""
+    from core import step_standards as ss
+    from core.step_standards_reply import STANDARDS_ERROR
+
+    run = Run(tmp_path, monkeypatch, {"ship": (SHIP_BODY, SHIP_STEPS)})
+    _standards(tmp_path, monkeypatch)
+    draft, *_ = await _steps(run)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("forced")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(ss, "resolve_files", boom)
+        started = await run.update("start", {"node_id": draft, "expected_revision": run.revision(draft)})
+    assert started["standards_error"] == STANDARDS_ERROR and "standards" not in started
+    assert started["node"]["state"] == "active" and _receipts() == []       # the start itself went through
+
+    first = await _read(run, run.thread_id)
+    assert first["standards"]["files"][0]["text"] == "Be careful.\n" and "standards_error" not in first
+    assert [r["kind"] for r in _receipts()] == ["delivered"]
