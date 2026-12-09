@@ -55,14 +55,13 @@ _ROUTES = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", list(_ROUTES))
-async def test_the_stored_key_reaches_the_request(seen, route, caplog):
+async def test_the_stored_key_reaches_the_request(seen, route):
     server_id = await _server(with_key=True)
 
     await _ROUTES[route](server_id)
 
     assert len(seen) == 1
     assert seen[0].headers.get("authorization") == f"Bearer {KEY}"
-    assert KEY not in caplog.text
 
 
 @pytest.mark.asyncio

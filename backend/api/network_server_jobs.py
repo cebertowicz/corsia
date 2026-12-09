@@ -8,17 +8,18 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from infra.db_async import run_in_db
+from infra.key_store_servers import resolve_server
 from llm import network_discovery as nd
 from llm import network_endpoints as ne
-from llm.providers.omlx_public_auth import OmlxPublicAuthError, public_headers
 
 router = APIRouter()
 log = logging.getLogger(__name__)
 
 
-async def _key_headers(server_id: str, mgmt_base: str) -> dict[str, str]:
+async def _key_headers(server_id: str) -> dict[str, str]:
     """The server's stored key as the Bearer header its management routes accept (none when unkeyed)."""
-    return await public_headers({"server_id": server_id}, url=mgmt_base)
+    key = await run_in_db(resolve_server, server_id)
+    return {"Authorization": f"Bearer {key}"} if key else {}
 
 
 @router.get("/{server_id}/cache/status")
@@ -30,12 +31,12 @@ async def cache_status(server_id: str):
     if not mgmt_base:
         return {"caches": []}
     try:
-        headers = await _key_headers(server_id, mgmt_base)
+        headers = await _key_headers(server_id)
         async with httpx.AsyncClient(timeout=5) as client:
             r = await client.get(f"{mgmt_base}/cache/status", headers=headers)
             if r.status_code == 200:
                 return r.json()
-    except (httpx.HTTPError, ConnectionError, TimeoutError, OmlxPublicAuthError) as exc:
+    except (httpx.HTTPError, ConnectionError, TimeoutError) as exc:
         log.debug("cache_status proxy failed: %s", exc)
     return {"caches": []}
 
@@ -54,12 +55,12 @@ async def list_active_jobs(server_id: str, kind: str = "", target: str = ""):
     if target:
         params["target"] = target
     try:
-        headers = await _key_headers(server_id, mgmt_base)
+        headers = await _key_headers(server_id)
         async with httpx.AsyncClient(timeout=4) as client:
             r = await client.get(f"{mgmt_base}/jobs/active", params=params, headers=headers)
             if r.status_code == 200:
                 return r.json()
-    except (httpx.HTTPError, ConnectionError, TimeoutError, OmlxPublicAuthError) as exc:
+    except (httpx.HTTPError, ConnectionError, TimeoutError) as exc:
         log.debug("list_active_jobs proxy failed: %s", exc)
     return {"jobs": []}
 
@@ -73,7 +74,7 @@ async def get_job(server_id: str, job_id: str):
     if not mgmt_base:
         raise HTTPException(503, detail="Server has no reachable endpoint")
     try:
-        headers = await _key_headers(server_id, mgmt_base)
+        headers = await _key_headers(server_id)
         async with httpx.AsyncClient(timeout=4) as client:
             r = await client.get(f"{mgmt_base}/jobs/{job_id}", headers=headers)
             if r.status_code == 200:
@@ -97,7 +98,7 @@ async def cancel_job(server_id: str, job_id: str):
     if not mgmt_base:
         raise HTTPException(503, detail="Server has no reachable endpoint")
     try:
-        headers = await _key_headers(server_id, mgmt_base)
+        headers = await _key_headers(server_id)
         async with httpx.AsyncClient(timeout=4) as client:
             r = await client.delete(f"{mgmt_base}/jobs/{job_id}", headers=headers)
             if r.status_code in (200, 202):
