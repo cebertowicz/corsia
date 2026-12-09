@@ -13,9 +13,11 @@ from llm import catalog as model_catalog
 
 def _catalog_row_to_model_view(row: dict, meta: dict) -> dict:
     from llm.context_window import resolve_window_for_row
+    from llm.network_row_identity import served_model_id
 
     return {
-        "identifier": row.get("provider_model_id", ""),
+        # The id the server serves; the row's own key carries its server too.
+        "identifier": served_model_id(row.get("litellm_model") or "") or row.get("provider_model_id", ""),
         "db_id": row.get("id"),
         "size_bytes": meta.get("size_bytes"),
         "context_length": resolve_window_for_row(row) if row else None,
