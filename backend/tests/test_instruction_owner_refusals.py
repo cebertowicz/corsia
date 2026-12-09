@@ -313,3 +313,44 @@ def test_the_owner_picker_reads_a_file_that_moved_while_judged_as_missing(worksp
     refused = _picker().put(f"/api/artifacts/{artifact['id']}/ownership", json={"owner": "agent-b"})
     assert (refused.status_code, refused.json()["detail"]) == (404, GONE)
     assert target.is_file() and _owner(target) == "lead"
+
+
+def test_the_ownership_read_gives_the_view_the_refusal_carries(workspace):
+    _path, artifact = _file(workspace, "context/RULES.md", "lead")
+    client = _picker()
+    refused = client.put(f"/api/artifacts/{artifact['id']}/ownership", json={"owner": "agent-b"})
+    read = client.get(f"/api/artifacts/{artifact['id']}/ownership")
+    assert read.status_code == 200 and read.json() == {"ownership": refused.json()["ownership"]}
+
+
+def test_the_ownership_read_narrows_an_instruction_files_owner_choices_to_the_lead(workspace):
+    _path, artifact = _file(workspace, "context/RULES.md", "lead")
+    assert _picker().get(f"/api/artifacts/{artifact['id']}/ownership").json()["ownership"]["owner_choices"] == ["lead"]
+
+
+def test_the_ownership_read_follows_a_lead_change_without_a_reload(workspace):
+    _path, artifact = _file(workspace, "context/RULES.md", "lead")
+    client = _picker()
+    assert client.get(f"/api/artifacts/{artifact['id']}/ownership").json()["ownership"]["owner_choices"] == ["lead"]
+    db = get_db()
+    try:
+        assert set_scope_coordinator(WORKSPACE_SCOPE, "agent-a", db=db)
+        db.commit()
+    finally:
+        db.close()
+    offered = client.get(f"/api/artifacts/{artifact['id']}/ownership").json()["ownership"]["owner_choices"]
+    assert offered == ["agent-a"] and "lead" not in offered
+
+
+def test_the_ownership_read_treats_an_unknown_document_as_missing(workspace):
+    response = _picker().get("/api/artifacts/no-such-document/ownership")
+    assert (response.status_code, response.json()["detail"]) == (404, GONE)
+
+
+def test_the_ownership_read_treats_someone_elses_document_as_missing(workspace, monkeypatch):
+    from api import registry_ownership
+
+    _path, artifact = _file(workspace, "context/RULES.md", "lead")
+    monkeypatch.setattr(registry_ownership, "may_access_artifact", lambda *_a, **_k: False)
+    response = _picker().get(f"/api/artifacts/{artifact['id']}/ownership")
+    assert (response.status_code, response.json()["detail"]) == (404, GONE)

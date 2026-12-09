@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import DocOwnerControl from './DocOwnerControl.svelte';
-import { changeOwnership, OwnershipChangeError } from '$lib/api/docOwnership';
+import Harness from './DocOwnerControlHarness.test.svelte';
+import { changeOwnership, readOwnership, OwnershipChangeError } from '$lib/api/docOwnership';
 
-vi.mock('$lib/api/docOwnership', async (original) => ({ ...(await original<typeof import('$lib/api/docOwnership')>()), changeOwnership: vi.fn() }));
+vi.mock('$lib/api/docOwnership', async (original) => ({ ...(await original<typeof import('$lib/api/docOwnership')>()), changeOwnership: vi.fn(), readOwnership: vi.fn() }));
 import type { DocOwnership } from '$lib/api/docOwnership';
 
 const agent = (id: string, name: string, status = 'ready', responsibility = '') => ({ id, name, status, responsibility });
@@ -18,15 +19,17 @@ function ownership(patch: Partial<DocOwnership> = {}): DocOwnership {
 	};
 }
 const changed = vi.mocked(changeOwnership);
+const read = vi.mocked(readOwnership);
 let component: Record<string, unknown> | null = null;
 let host: HTMLElement | null = null;
 async function render(value: DocOwnership, onChange: (value: DocOwnership) => void = () => {}) {
+	if (!vi.mocked(readOwnership).getMockImplementation()) read.mockRejectedValue(new Error('offline'));
 	host = document.createElement('div'); document.body.appendChild(host);
 	component = mount(DocOwnerControl, { target: host, props: { artifactId: 'doc', ownership: value, onChange } });
 	flushSync(); await tick();
 }
 async function settle() { flushSync(); for (let i = 0; i < 4; i++) await tick(); flushSync(); }
-afterEach(() => { if (component) unmount(component); component = null; host?.remove(); host = null; document.body.querySelectorAll('[data-popover]').forEach((node) => node.remove()); changed.mockReset(); });
+afterEach(() => { if (component) unmount(component); component = null; host?.remove(); host = null; document.body.querySelectorAll('[data-popover]').forEach((node) => node.remove()); changed.mockReset(); read.mockReset(); read.mockRejectedValue(new Error('offline')); });
 const items = () => [...host!.querySelectorAll<HTMLButtonElement>('button.item')];
 const item = (role: 'owner' | 'supervisor') => host!.querySelector<HTMLButtonElement>(`button.item[data-role="${role}"]`)!;
 const picker = () => document.body.querySelector<HTMLElement>('.role-picker');
@@ -229,5 +232,57 @@ describe('DocOwnerControl', () => {
 		const input = document.getElementById('supervisor-choice') as HTMLInputElement;
 		input.value = 'research'; input.dispatchEvent(new Event('input', { bubbles: true })); await settle();
 		expect(options()).toEqual(['Research coordinator']);
+	});
+});
+
+describe('DocOwnerControl reading the list as the picker opens', () => {
+	const lead2 = ownership({ owner: { kind: 'agent', id: 'a1', name: 'Release planning', label: 'Release planning' }, owner_choices: ['a3'], choices: [agent('a1', 'Release planning'), agent('a2', 'Research coordinator'), agent('a3', 'New lead')] });
+	const old = ownership({ owner_choices: ['a1'] });
+	it('redraws the list from the server’s answer and hands it to onChange', async () => {
+		read.mockResolvedValue(lead2);
+		const onChange = vi.fn();
+		await render(old, onChange);
+		item('owner').click(); await settle();
+		expect(read).toHaveBeenCalledWith('doc');
+		expect(onChange).toHaveBeenCalledWith(lead2);
+	});
+	it('shows the new lead and not the old one once the row takes the answer', async () => {
+		read.mockResolvedValue(lead2);
+		host = document.createElement('div'); document.body.appendChild(host);
+		component = mount(Harness, { target: host, props: { initial: old } });
+		flushSync(); await tick();
+		item('owner').click(); await settle();
+		expect(options()).toEqual(['You', 'New lead']);
+	});
+	it('keeps the list it has when the read fails, with no sentence', async () => {
+		read.mockRejectedValue(new Error('offline'));
+		const onChange = vi.fn();
+		await render(old, onChange);
+		item('owner').click(); await settle();
+		expect(onChange).not.toHaveBeenCalled();
+		expect(options()).toEqual(['You', 'Release planning']);
+		expect(host!.querySelector('.failure')).toBeNull();
+	});
+	it('ignores an answer that arrives after the picker closed', async () => {
+		let answer!: (value: DocOwnership) => void;
+		read.mockReturnValue(new Promise<DocOwnership>((resolve) => { answer = resolve; }));
+		const onChange = vi.fn();
+		await render(old, onChange);
+		item('owner').click(); await settle();
+		item('owner').click(); await settle();
+		answer(lead2); await settle();
+		expect(onChange).not.toHaveBeenCalled();
+	});
+	it('ignores an answer that arrives after a pick started', async () => {
+		let answer!: (value: DocOwnership) => void;
+		read.mockReturnValue(new Promise<DocOwnership>((resolve) => { answer = resolve; }));
+		changed.mockReturnValue(new Promise<DocOwnership>(() => {}));
+		const onChange = vi.fn();
+		await render(old, onChange);
+		item('owner').click(); await settle();
+		document.body.querySelector<HTMLElement>('[role="option"]')!.click(); await settle();
+		answer(lead2); await settle();
+		expect(changed).toHaveBeenCalled();
+		expect(onChange).not.toHaveBeenCalled();
 	});
 });

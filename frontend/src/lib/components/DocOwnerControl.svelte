@@ -4,7 +4,7 @@
 	import MiddleName from '$lib/components/MiddleName.svelte';
 	import { tick } from 'svelte';
 	import { agentOptionIndex } from '$lib/components/reviews/agentOptionKeys';
-	import { changeOwnership, OwnershipChangeError, type DocOwnership } from '$lib/api/docOwnership';
+	import { changeOwnership, readOwnership, OwnershipChangeError, type DocOwnership } from '$lib/api/docOwnership';
 
 	type Role = 'owner' | 'supervisor';
 	/** `inert`: the row is a remembered one drawn before the load answered; the server takes a pick with no check against what is shown, so no pick is offered yet. */
@@ -56,6 +56,21 @@
 		anchor = button; picker = role; search = '';
 		const list = role === 'owner' ? ownerChoices : agents;
 		active = Math.max(0, list.findIndex((choice) => choice.id === (role === 'owner' ? ownerId : supervisorId)));
+		void refresh(role, ++opened);
+	}
+	// The list is drawn from the load; the scope's lead or its agents may have changed since, so the server is asked again as the picker opens and the row and list redraw from its answer.
+	let opened = 0;
+	async function refresh(role: Role, seq: number) {
+		const id = artifactId;
+		let value: DocOwnership;
+		try { value = await readOwnership(id); } catch { return; }
+		// A picker closed or reopened, a pick begun, a row turned inert or another document shown since: the answer is for something no longer on screen.
+		if (seq !== opened || picker !== role || saving || pending || inert || id !== artifactId) return;
+		const highlighted = matches[Math.min(active, matches.length - 1)]?.id;
+		onChange(value);
+		await tick();
+		if (seq !== opened || picker !== role) return;
+		active = Math.max(0, matches.findIndex((choice) => choice.id === highlighted));
 	}
 	function close() { picker = null; }
 	// A row turns inert whenever it waits on a load, a switch to another document or a reload of this one; a picker left open would offer a pick that choose() drops without a word.

@@ -33,3 +33,10 @@ export async function changeOwnership(artifactId: string, change: { owner: strin
 	}
 	return (await response.json()).ownership;
 }
+
+/** The document's ownership as the server sees it now, so a picker offers only what the server will take. */
+export async function readOwnership(artifactId: string): Promise<DocOwnership> {
+	const response = await apiFetch(`/api/artifacts/${encodeURIComponent(artifactId)}/ownership`);
+	if (!response.ok) throw new Error(`Ownership read failed: ${response.status}`);
+	return (await response.json()).ownership;
+}
