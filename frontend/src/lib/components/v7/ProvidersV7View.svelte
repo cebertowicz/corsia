@@ -113,7 +113,7 @@
 	async function handleToggleEnable(p: HostProvider) {
 		const enabled = providerEnabled(p);
 		toggleError = '';
-		const result: { ok: boolean; message?: string; error?: string } = p.server?.kind === 'external'
+		const result: { ok: boolean; message?: string; error?: string } = p.server
 			? await setNetworkServerEnabled(p.server.id, !enabled)
 			: await updateProvider(p.name, { enabled: !enabled });
 		if (!result.ok) {
