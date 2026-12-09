@@ -98,8 +98,6 @@ def read_document(path: str, user_id: str, project_id: str | None, thread_id: st
         writable = _writable(p, bases)
         # A context file every scope reads but this viewer cannot save takes no write here.
         needs_setup = writable or not shared_context_path(p, db=db)
-        # Read here, before this open writes anything: a standards file's workflow is read from disk.
-        owner_agents = owner_agents_at(p, workspace=config.WORKSPACE, db=db)
     finally:
         db.close()
     if image_media_type(p):
@@ -124,9 +122,11 @@ def read_document(path: str, user_id: str, project_id: str | None, thread_id: st
             art = registry_service.resolve_file_identity(str(p), db=db)
         multi_person = is_multi_person(db)
         freshness = artifact_freshness(art, p, db=db, multi_person=multi_person, user_id=user_id)
+        # Only a registered file shows an owner. Each write above commits its own transaction, so this read
+        # (a standards file's workflow is read from disk) holds no write lock.
         ownership = document_ownership(
             db, art, user_id=user_id, workspace=config.WORKSPACE, multi_person=multi_person,
-            owner_agents=owner_agents,
+            owner_agents=owner_agents_at(p, workspace=config.WORKSPACE, db=db),
         ) if art else None
         draft = draft_record_at(p, "email", db=db)
     finally:
