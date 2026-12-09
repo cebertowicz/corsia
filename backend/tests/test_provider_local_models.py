@@ -84,6 +84,17 @@ async def test_offline_managed_omlx_is_not_selected(monkeypatch) -> None:
     assert raised.value.detail == "CORSIA’s local model server isn’t running. Open its settings and select Start."
 
 
+@pytest.mark.asyncio
+async def test_switched_off_managed_omlx_names_its_switch_not_set_up(monkeypatch) -> None:
+    _omlx_rows(monkeypatch, [{"id": "corsia-omlx", "status": "disabled"}], {"corsia-omlx"})
+
+    with pytest.raises(HTTPException) as raised:
+        await provider_local_models._server()
+
+    # Switched off is still set up, and Set up is hidden beside it: the fix named is its switch.
+    assert raised.value.detail == "CORSIA’s local model server is turned off. Turn its switch on to continue."
+
+
 @pytest.mark.parametrize("status", ["online", "offline"])
 @pytest.mark.asyncio
 async def test_every_consumer_resolves_corsias_own_omlx_alike(monkeypatch, status) -> None:
