@@ -264,13 +264,6 @@ def hand_over(
 
 def _hand_over(db, step: Step, child_thread_id: str, parent: dict, via: str,
                version: str | None = None):
-    from plans import review_settle_script
-
-    # The hand-over is where an agent opens a review, so this is where a step its
-    # settle script settles must name the version to check. Every way an agent opens or
-    # re-opens one is held to it: a rejection's revision (plans.rejection) and a
-    # replacement (plans.boundary_delegation) apply the same check before their write.
-    version = review_settle_script.require_step_version(db, step.node_id, version)
     revision = db.execute(
         "SELECT revision FROM plan_nodes WHERE id=?", (step.node_id,),
     ).fetchone()["revision"]

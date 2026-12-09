@@ -75,38 +75,49 @@ def step_settle_script(connection, node_id: str) -> str | None:
     return name if isinstance(name, str) and name else None
 
 
+def _missing_version(connection, node_id: str, version) -> bool:
+    """True when this step's settle script needs a version and the call names none.
+
+    The one statement of the rule both readers below apply: a step its settle script
+    settles is never put in front of a reviewer without the version the script is to
+    check; a step its reviewer's verdict settles needs none. A version that is not
+    blank answers it without reading anything.
+    """
+    if isinstance(version, str) and version.strip():
+        return False
+    return step_settle_script(connection, node_id) is not None
+
+
 def review_version_refusal(node_id: str, version, connection=None) -> str | None:
     """Why handing ``node_id`` over must not start without a review version, or None.
 
-    A delegate tool asks this before it spawns anything: a review the script
-    settles cannot start without the version its script is to check
-    (``SETTLE_VERSION_REQUIRED``).
+    A delegate tool asks this before it spawns anything, so a version needs no read.
     """
     if isinstance(version, str) and version.strip():
         return None
     with service._connection(connection) as opened:
-        return SETTLE_VERSION_REQUIRED if step_settle_script(opened, node_id) else None
+        return SETTLE_VERSION_REQUIRED if _missing_version(opened, node_id, version) else None
 
 
 def require_step_version(connection, node_id: str, version) -> str | None:
     """The review version cleaned for sending ``node_id``'s review to a reviewer.
 
-    The rule a step's settle script imposes, kept here with the script's other
-    rules: a step the script settles is never put in front of a reviewer without
-    the version its script is to check, so a call naming none is refused
-    (``SETTLE_VERSION_REQUIRED``). Every other step ignores the field.
+    ``_missing_version`` is the rule, held here with the script's other rules: a call
+    that breaks it is refused (``SETTLE_VERSION_REQUIRED``). Every other step ignores
+    the field.
 
-    Every agent operation that sends such a review to a reviewer calls it - the
-    delegate tools' hand-over, plan_update's ``attach_spawned_thread``,
-    ``replace_spawned_thread`` and ``reject`` (which is what restarts the reviewer
+    Every agent operation that sends such a review to a reviewer reaches it - the
+    boundary's ``attach_spawned_thread`` (which is what the delegate tools' hand-over
+    is), ``replace_spawned_thread`` and ``reject`` (which is what restarts the reviewer
     it just sent back). What re-attaches a worker inside its own write, with no
     review starting - a script's ``send_back``, whose revision stays unattached -
     does not, and is never refused for want of a version.
     """
-    cleaned = version.strip() if isinstance(version, str) and version.strip() else None
-    if cleaned is None and step_settle_script(connection, node_id) is not None:
+    if isinstance(version, str) and version.strip():
+        return version.strip()
+    if _missing_version(connection, node_id, version):
         raise service.PlanInputError(SETTLE_VERSION_REQUIRED)
-    return cleaned
+    return None
 
 
 def next_attempt_id(connection, node_id: str) -> str:

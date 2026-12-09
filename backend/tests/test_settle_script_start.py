@@ -17,7 +17,7 @@ from automation import script_schedules as store
 from plans import review_settle, review_settle_script as script
 from tests.child_parent_notice_helpers import db
 from tests.review_settle_helpers import (
-    TWO, act, build_done, hand, harvest, revision_of, run, submit, thread, wakes, work,
+    AUTHOR, TWO, act, build_done, hand, harvest, revision_of, run, submit, thread, wakes, work,
 )
 
 __all__ = ["db"]
@@ -143,6 +143,33 @@ def test_the_author_restarts_a_return_the_script_did_not_settle(db, tmp_path, mo
     assert revision["spawned_thread_id"] == "reviewer", dict(revision)
     assert [epoch.get("version") for epoch in epochs(db, revision["id"])] == ["v2"], \
         epochs(db, revision["id"])
+
+
+def test_the_hand_over_itself_refuses_a_script_settled_step_that_names_no_version(
+    db, tmp_path, monkeypatch,
+):
+    """The delegate tools' hand-over is refused on such a step, and attaches nobody.
+
+    The boundary's check (``plans.boundary_delegation``) is what refuses it, so the
+    hand-over needs no check of its own before it gets there.
+    """
+    from plans import public as plan_public
+    from plans.delegate_attach import Step
+
+    plan_id, _phase, steps = settle_run(db, tmp_path, monkeypatch)
+    review = steps["review"]
+    thread(db, AUTHOR, spawned_by=None)
+    service.transition_node(review, "active", db=db)
+    thread(db, "late-reviewer")
+
+    with pytest.raises(service.PlanInputError, match="must name that version"):
+        plan_public.hand_over_delegated_step(
+            Step(plan_id, review, "Review"), "late-reviewer",
+            {"id": AUTHOR, "user_id": "user-1", "project_id": "project-1"}, db=db,
+        )
+
+    assert service._node_row(db, review)["spawned_thread_id"] is None
+    assert not epochs(db, review), epochs(db, review)
 
 
 def test_replacing_a_script_settled_reviewer_names_the_version_to_check(
