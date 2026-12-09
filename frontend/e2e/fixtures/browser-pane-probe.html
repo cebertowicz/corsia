@@ -17,9 +17,10 @@ if (params.has('signin-low')) {
 }
 if (params.has('cut-field')) {
  // A page that scrolls, with a red field its bottom edge cuts in half (with ?note, a note that scrolls its own lines).
- // With ?autofocus the page itself focuses the field without scrolling, as a script or an agent can.
+ // With ?autofocus the page itself focuses the field without scrolling, as a script or an agent can. With ?tall the
+ // field is 340 px tall, so showing it whole scrolls the page about 320 px instead of about 40.
  const tag = params.has('note') ? 'textarea' : 'input';
- document.body.innerHTML = `<div style="height:calc(100vh - 30px)"></div><${tag} id="cut" aria-label="Cut field" style="position:static;display:block;width:100%;box-sizing:border-box;height:60px;border:0;background:rgb(200,60,60)"></${tag}><div style="height:600px"></div>`;
+ document.body.innerHTML = `<div style="height:calc(100vh - 30px)"></div><${tag} id="cut" aria-label="Cut field" style="position:static;display:block;width:100%;box-sizing:border-box;height:${params.has('tall') ? 340 : 60}px;border:0;background:rgb(200,60,60)"></${tag}><div style="height:600px"></div>`;
  if (params.has('autofocus')) setTimeout(() => document.getElementById('cut').focus({ preventScroll: true }), 1500);
 }
 if (params.has('tall-note')) {

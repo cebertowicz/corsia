@@ -10,7 +10,8 @@
 
 /*
  * Reduced motion: nothing slides. A lift change fades the page out, moves it while it is clear (the move waits half the
- * fade) and fades it back in; BrowserPaneTouch flips `data-lift-swap` between a and b to restart the fade. The app's reset
+ * fade) and fades it back in; BrowserPaneTouch flips `data-lift-swap` between a and b to restart the fade (a tapped
+ * field's reveal it fades itself, under this one). The app's reset
  * sets every animation to 0.01ms with !important, so the tight duration has to out-rank it. The input is clear paint
  * already, so it only moves, never fades: a fully transparent field is treated as hidden on iOS.
  */

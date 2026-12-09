@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Literal
 
 from websockets.exceptions import WebSocketException
 
@@ -25,14 +25,21 @@ _SETTLE_SECONDS = 0.25
 _MAX_SETTLE_SECONDS = 2.0
 
 
+Reveal = Literal['smooth', 'instant'] | None
+
+
 class TouchFields:
     """Reads a touch pane's field boxes whenever its page settles.
 
-    `read(width, height, reveal)` gets `reveal` True for the first read after the person's tap (a touch pane sends a press
-    only for a tap), so a field the tap focused is shown whole; a focus the page or an agent sets moves nothing.
+    `read(width, height, reveal)` gets a reveal mode for the reads after the person's tap (a touch pane sends a press only
+    for a tap), so a field the tap focused is shown whole: 'instant' when the pane said its viewer asked for reduced motion,
+    else 'smooth'; a focus the page or an agent sets moves nothing. The tap's release is read at once, so the page starts
+    moving while the pane's keyboard is still coming up, and the reveal stays armed for the settled read after it, which
+    catches a page that focuses or moves its field late. Every read made with the reveal armed is reported, changed or not,
+    so the pane knows the reveal's moves are in.
     """
 
-    def __init__(self, thread_id: str, read: Callable[[float, float, bool], Awaitable[tuple[list[dict], tuple[object, object] | None]]], report: Callable[[dict], None]):
+    def __init__(self, thread_id: str, read: Callable[[float, float, Reveal], Awaitable[tuple[list[dict], tuple[object, object] | None]]], report: Callable[[dict], None]):
         self.thread_id = thread_id
         self.read = read
         self.report = report
@@ -42,7 +49,8 @@ class TouchFields:
         self.last: list[dict] | None = None
         self.focused: tuple[object, object] | None = None
         self.generation = 0
-        self.reveal = False
+        self.reveal: Reveal = None
+        self.immediate = False
 
     def appearance(self, message: dict) -> None:
         self.touch = message.get('touch') is True
@@ -61,19 +69,24 @@ class TouchFields:
         if self.touch:
             self.changed.set()
 
-    def pointer_event(self, event_type: object) -> None:
+    def pointer_event(self, event_type: object, reduced: bool = False) -> None:
         if event_type == 'mouseWheel':
             self.reset()
         elif self.touch and event_type == 'mousePressed':
             # A new person tap can focus a different field without being a page-initiated blur.
             self.focused = None
-            self.reveal = True
+            self.reveal = 'instant' if reduced else 'smooth'
             self.generation += 1
+            self.changed.set()
+        elif self.touch and event_type == 'mouseReleased' and self.reveal is not None:
+            # The press that focuses the field has reached the page; the release is handled after it.
+            self.immediate = True
             self.changed.set()
 
     def reset(self) -> None:
         # The person scrolled (or the page went): a reveal now would undo where they put it.
-        self.reveal = False
+        self.reveal = None
+        self.immediate = False
         if self.touch:
             if self.last != []:
                 self.last = []
@@ -89,7 +102,7 @@ class TouchFields:
             while True:
                 self.changed.clear()
                 remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
+                if remaining <= 0 or self.immediate:
                     break
                 # Not asyncio.wait_for: on Python 3.11 it returns normally when a frame lands in the same loop
                 # pass as a cancel, so a closing pane's watcher would never stop (#3209).
@@ -100,7 +113,10 @@ class TouchFields:
                     break
             if not self.touch or self.size is None:
                 continue
-            generation, reveal = self.generation, self.reveal
+            generation, reveal, immediate = self.generation, self.reveal, self.immediate
+            self.immediate = False
+            if immediate:
+                self.changed.set()  # The settled read still follows, even on a page that draws nothing more.
             try:
                 fields, focused = await self.read(*self.size, reveal)
             except (BrowserSessionError, ProcessOwnerError, OSError, WebSocketException, TimeoutError):
@@ -110,11 +126,12 @@ class TouchFields:
                 continue
             if not self.touch or generation != self.generation:
                 continue
-            # This read followed the last tap, so it was the tap's reveal.
-            self.reveal = False
+            if not immediate:
+                # This settled read followed the last tap, so it ends the tap's reveal.
+                self.reveal = None
             if self.focused is not None and focused != self.focused:
                 self.report({'type': 'text_field_blurred'})
             self.focused = focused
-            if fields != self.last:
+            if fields != self.last or reveal is not None:
                 self.last = fields
                 self.report({'type': 'text_fields', 'fields': fields})

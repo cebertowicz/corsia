@@ -17,12 +17,14 @@ _QUERIES = {
 }
 
 
-def page(monkeypatch, *, top=280.0, height=44.0, focus=(7,), scroll_fails=False, kind='text', caret=None, parent_box=None):
-    """A fake page of two fields of `kind` (6 near the top, 7 at `top`) in a 300 px view; a scroll puts the rect asked for at the view's bottom.
+def page(monkeypatch, *, top=280.0, height=44.0, focus=(7,), scroll_fails=False, kind='text', caret=None, parent_box=None, eased=True):
+    """A fake page of two fields of `kind` (6 near the top, 7 at `top`) in a 300 px view; a scroll puts the span asked for at the view's bottom.
 
-    With `parent_box` (x, y), field 7 sits in parent node 5, whose border box starts there.
+    With `eased`, the reveal script runs and is recorded as (7, its arguments); without it the script answers nothing and
+    Chrome's own reveal is recorded as (node, rect). With `parent_box` (x, y), field 7 sits in parent node 5, whose border box
+    starts there.
     """
-    state = {'top': top, 'focus': list(focus), 'scrolls': [], 'fail': scroll_fails, 'calls': [], 'caret': caret}
+    state = {'top': top, 'focus': list(focus), 'scrolls': [], 'fail': scroll_fails, 'calls': [], 'caret': caret, 'eased': eased}
 
     class FakeCdp(BatchingFake):
         parents = {7: 5} if parent_box else {}
@@ -72,8 +74,16 @@ def page(monkeypatch, *, top=280.0, height=44.0, focus=(7,), scroll_fails=False,
                 assert params == {'nodeId': 7, 'executionContextId': 42}
                 return {'object': {'objectId': 'field-7'}}
             if method == 'Runtime.callFunctionOn':
-                assert params['objectId'] == 'field-7' and params['returnByValue'] is True
-                return {'result': {'value': state['caret']}}
+                assert params['objectId'] == 'field-7' and params['returnByValue'] is True and params['awaitPromise'] is True
+                if params['functionDeclaration'] != browser_text_fields._REVEAL:
+                    return {'result': {'value': state['caret']}}
+                if not state['eased']:
+                    return {'result': {'value': None}}
+                args = [arg['value'] for arg in params['arguments']]
+                state['scrolls'].append((7, args))
+                moved = max(0.0, state['top'] + args[1] - args[3])
+                state['top'] -= moved
+                return {'result': {'value': [moved, 0]}}
             raise AssertionError(method)
 
     async def no_frames(*_args):
@@ -97,20 +107,31 @@ async def test_only_the_focused_box_carries_a_boolean_flag_and_no_identity(monke
 
 
 @pytest.mark.asyncio
-async def test_a_tap_shows_a_cut_focused_field_whole_with_the_keyboard_gap_below_it(monkeypatch):
+@pytest.mark.parametrize(('mode', 'ms'), [('smooth', 320), ('instant', 0)])
+async def test_a_tap_eases_a_cut_focused_field_whole_with_the_keyboard_gap_below_it(monkeypatch, mode, ms):
     state = page(monkeypatch)
-    fields, focused = await browser_text_fields.probe_fields('test', 400, 300, reveal=True)
-    assert state['scrolls'] == [(7, {'x': 0, 'y': 0, 'width': 100, 'height': 52})]
+    fields, focused = await browser_text_fields.probe_fields('test', 400, 300, reveal=mode)
+    # From the field's border top: its height and the gap; the view's top and bottom; where the read saw it; how long.
+    assert state['scrolls'] == [(7, [0, 52, 0, 300, 280, ms])]
+    assert 'DOM.scrollIntoViewIfNeeded' not in state['calls']
     assert fields[1] == {'x': 10, 'y': 248, 'width': 100, 'height': 44, 'kind': 'text', 'focused': True}
     assert focused == ('frame', 107)
 
 
 @pytest.mark.asyncio
+async def test_a_page_the_eased_reveal_cant_run_in_falls_back_to_chromes_own(monkeypatch):
+    state = page(monkeypatch, eased=False)
+    fields, _focused = await browser_text_fields.probe_fields('test', 400, 300, reveal='smooth')
+    assert state['scrolls'] == [(7, {'x': 0, 'y': 0, 'width': 100, 'height': 52})]
+    assert fields[1]['y'] == 248 and fields[1]['height'] == 44
+
+
+@pytest.mark.asyncio
 async def test_every_tap_shows_the_field_again_after_the_person_scrolled_it_back_out(monkeypatch):
     state = page(monkeypatch)
-    await browser_text_fields.probe_fields('test', 400, 300, reveal=True)
+    await browser_text_fields.probe_fields('test', 400, 300, reveal='smooth')
     state['top'] = 280.0
-    fields, _focused = await browser_text_fields.probe_fields('test', 400, 300, reveal=True)
+    fields, _focused = await browser_text_fields.probe_fields('test', 400, 300, reveal='smooth')
     assert [node for node, _rect in state['scrolls']] == [7, 7] and fields[1]['y'] == 248 and fields[1]['height'] == 44
 
 
@@ -125,24 +146,33 @@ async def test_a_focus_with_no_tap_never_scrolls_the_page(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_whole_field_too_close_to_the_bottom_for_the_gap_is_moved_up_and_one_with_room_is_not(monkeypatch):
     state = page(monkeypatch, top=250.0)
-    await browser_text_fields.probe_fields('test', 400, 300, reveal=True)
-    assert state['scrolls'] == [(7, {'x': 0, 'y': 0, 'width': 100, 'height': 52})]
+    await browser_text_fields.probe_fields('test', 400, 300, reveal='smooth')
+    assert state['scrolls'] == [(7, [0, 52, 0, 300, 250, 320])]
     state = page(monkeypatch, top=248.0)
-    fields, _focused = await browser_text_fields.probe_fields('test', 400, 300, reveal=True)
+    fields, _focused = await browser_text_fields.probe_fields('test', 400, 300, reveal='smooth')
     assert state['scrolls'] == [] and fields[1]['y'] == 248
 
 
 @pytest.mark.asyncio
 async def test_a_field_taller_than_the_view_is_not_scrolled_so_the_tapped_part_stays(monkeypatch):
     state = page(monkeypatch, top=100.0, height=400.0, kind='textarea', caret=[180, 200])
-    fields, _focused = await browser_text_fields.probe_fields('test', 400, 300, reveal=True)
+    fields, _focused = await browser_text_fields.probe_fields('test', 400, 300, reveal='smooth')
     assert state['scrolls'] == [] and fields[1]['caret'] == {'top': 180.0, 'bottom': 200.0}
 
 
 @pytest.mark.asyncio
-async def test_a_tap_on_a_cut_note_asks_its_parent_for_the_gap_since_chrome_clips_a_textareas_own_rect(monkeypatch):
+async def test_a_tap_on_a_cut_note_eases_it_with_its_gap_and_its_lines_left_alone(monkeypatch):
     state = page(monkeypatch, top=200.0, height=150.0, kind='textarea', parent_box=(0, 10))
-    fields, _focused = await browser_text_fields.probe_fields('test', 400, 300, reveal=True)
+    fields, _focused = await browser_text_fields.probe_fields('test', 400, 300, reveal='smooth')
+    # The script starts from the note's parent, so the note's own lines never move.
+    assert state['scrolls'] == [(7, [0, 158, 0, 300, 200, 320])]
+    assert fields[1]['y'] == 142 and fields[1]['height'] == 150
+
+
+@pytest.mark.asyncio
+async def test_chromes_own_reveal_of_a_cut_note_asks_its_parent_for_the_gap_since_it_clips_a_textareas_own_rect(monkeypatch):
+    state = page(monkeypatch, top=200.0, height=150.0, kind='textarea', parent_box=(0, 10), eased=False)
+    fields, _focused = await browser_text_fields.probe_fields('test', 400, 300, reveal='smooth')
     # The same rect, the note's border box and the gap below it, measured from the parent's border box.
     assert state['scrolls'] == [(5, {'x': 10, 'y': 190, 'width': 100, 'height': 158})]
     assert fields[1]['y'] == 142 and fields[1]['height'] == 150
@@ -150,16 +180,16 @@ async def test_a_tap_on_a_cut_note_asks_its_parent_for_the_gap_since_chrome_clip
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(('kind', 'parent_box'), [('text', (0, 10)), ('textarea', (None, None))])
-async def test_a_single_line_field_or_a_note_whose_parent_has_no_box_scrolls_itself(monkeypatch, kind, parent_box):
-    state = page(monkeypatch, kind=kind, parent_box=parent_box)
-    await browser_text_fields.probe_fields('test', 400, 300, reveal=True)
+async def test_chromes_own_reveal_of_a_single_line_field_or_a_note_whose_parent_has_no_box_scrolls_itself(monkeypatch, kind, parent_box):
+    state = page(monkeypatch, kind=kind, parent_box=parent_box, eased=False)
+    await browser_text_fields.probe_fields('test', 400, 300, reveal='smooth')
     assert state['scrolls'] == [(7, {'x': 0, 'y': 0, 'width': 100, 'height': 52})]
 
 
 @pytest.mark.asyncio
 async def test_a_refused_scroll_reports_the_cut_box(monkeypatch):
-    state = page(monkeypatch, scroll_fails=True)
-    fields, _focused = await browser_text_fields.probe_fields('test', 400, 300, reveal=True)
+    state = page(monkeypatch, scroll_fails=True, eased=False)
+    fields, _focused = await browser_text_fields.probe_fields('test', 400, 300, reveal='smooth')
     assert fields[1]['height'] == 20 and state['calls'].count('DOM.getDocument') == 1
 
 
@@ -193,7 +223,7 @@ async def test_a_password_or_single_line_field_never_reports_caret_geometry(monk
 
 async def _watch(events):
     """A touch watcher whose reads record their `reveal`: the pane's appearance, then each of `events` after the read before it."""
-    seen: list[bool] = []
+    seen: list[str | None] = []
 
     async def read(_width, _height, reveal):
         seen.append(reveal)
@@ -221,7 +251,56 @@ async def test_only_the_read_after_the_persons_tap_reveals_and_every_tap_does():
     press = lambda watcher: watcher.pointer_event('mousePressed')  # noqa: E731
     frame = lambda watcher: watcher.frame('{}')  # noqa: E731
     # The first read is the pane's own appearance; then a tap, a repaint, and a second tap on the same field.
-    assert await _watch([press, frame, press]) == [False, True, False, True]
+    assert await _watch([press, frame, press]) == [None, 'smooth', None, 'smooth']
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_who_asked_for_reduced_motion_gets_an_instant_reveal():
+    press = lambda watcher: watcher.pointer_event('mousePressed', True)  # noqa: E731
+    assert await _watch([press]) == [None, 'instant']
+
+
+@pytest.mark.asyncio
+async def test_the_taps_release_is_read_at_once_and_the_settled_read_after_it_still_reveals():
+    seen: list[tuple[str | None, float]] = []
+    reports: list[dict] = []
+
+    async def read(_width, _height, reveal):
+        seen.append((reveal, asyncio.get_running_loop().time()))
+        return [{'x': 1, 'y': 2, 'width': 3, 'height': 4, 'kind': 'text'}], None
+
+    watcher = TouchFields('thread-1', read, reports.append)
+    task = asyncio.create_task(watcher.run())
+    try:
+        watcher.appearance({'width': 200, 'height': 100, 'touch': True})
+        async with asyncio.timeout(10):
+            while not seen:
+                await asyncio.sleep(0.01)
+            watcher.pointer_event('mousePressed')
+            watcher.pointer_event('mouseReleased')
+            released = asyncio.get_running_loop().time()
+            while len(seen) < 3:
+                await asyncio.sleep(0.01)
+            watcher.frame('{}')
+            while len(seen) < 4:
+                await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert [reveal for reveal, _at in seen] == [None, 'smooth', 'smooth', None]
+    # Read at once, not after the 250 ms quiet window; the settled read waits for it.
+    assert seen[1][1] - released < 0.1 and seen[2][1] - seen[1][1] >= 0.25
+    # The same boxes each time, yet every read the reveal was armed for is reported, so the pane knows its moves are in.
+    assert [report['type'] for report in reports] == ['text_fields'] * 3
+
+
+@pytest.mark.asyncio
+async def test_a_release_with_no_tap_before_it_reads_nothing_at_once():
+    def release_then_frame(watcher):
+        watcher.pointer_event('mouseReleased')
+        watcher.frame('{}')
+
+    assert await _watch([release_then_frame]) == [None, None]
 
 
 @pytest.mark.asyncio
@@ -230,12 +309,12 @@ async def test_a_drag_after_the_tap_cancels_its_reveal():
         watcher.pointer_event('mousePressed')
         watcher.pointer_event('mouseWheel')
 
-    assert await _watch([tap_then_drag]) == [False, False]
+    assert await _watch([tap_then_drag]) == [None, None]
 
 
 @pytest.mark.asyncio
 async def test_a_tap_during_a_read_reveals_on_the_next_read():
-    seen: list[bool] = []
+    seen: list[str | None] = []
     reading = asyncio.Event()
     release = asyncio.Event()
 
@@ -259,4 +338,4 @@ async def test_a_tap_during_a_read_reveals_on_the_next_read():
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-    assert seen == [False, True]
+    assert seen == [None, 'smooth']

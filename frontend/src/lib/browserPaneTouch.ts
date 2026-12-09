@@ -1,5 +1,6 @@
-import { keyMessage } from './browserPaneInput';
-import { keyboardLift } from './browserPaneGeometry';
+import { keyMessage, reducedMotion } from './browserPaneInput';
+import { keyboardLift, watchKeyboard } from './browserPaneGeometry';
+import { cssVar, ms } from './popoverMotion';
 import type { PanePoint } from './browserPane';
 
 export type TextFieldKind = 'text' | 'email' | 'number' | 'tel' | 'url' | 'search' | 'password' | 'one-time-code' | 'textarea' | 'editable';
@@ -16,6 +17,9 @@ const names: Record<TextFieldKind, string> = {
  editable: 'Text area on the page', text: 'Text field on the page'
 };
 type Placement = { left: number; top: number; scale: number };
+// Longest a reduced-motion tap holds the stream's frames for the host's reveal, and waits for the frame after it.
+const HOLD_MS = 1000;
+const NEXT_FRAME_MS = 200;
 
 /** Lays the input over where the canvas draws the field, at the page's unraised place. */
 function place(input: HTMLElement, field: TextField, canvas: HTMLCanvasElement, placement: Placement): void {
@@ -32,6 +36,8 @@ export class BrowserPaneTouch {
  private page: HTMLElement | null = null;
  private placed: { field: TextField; canvas: HTMLCanvasElement; placement: Placement } | null = null;
  private lift = 0;
+ private hold: { field: TextField; draw: (() => void) | null; moved: boolean; fading: boolean } | null = null;
+ private timers: ReturnType<typeof setTimeout>[] = [];
 
  /** `onfocus` hears whether a page field's input holds the focus, each time that changes. */
  constructor(private readonly send: (message: object) => void, private readonly pointer: (event: PointerEvent) => void = () => {},
@@ -43,8 +49,64 @@ export class BrowserPaneTouch {
    ['x', 'y', 'width', 'height'].every(key => finite(field[key])) &&
    field.width > 0 && field.height > 0 && kinds.has(field.kind) && (field.focused === undefined || typeof field.focused === 'boolean') &&
    (field.caret === undefined || (multiLine(field.kind) && finite(field.caret?.top) && finite(field.caret?.bottom) && field.caret.bottom > field.caret.top)));
-  this.follow();
+  const hold = this.hold;
+  if (!hold || hold.fading) { this.follow(); return; }
+  if (hold.moved) return;
+  const focused = this.fields.find(field => field.focused);
+  // A report with no focused field came before the page took the focus: the reveal is still to come.
+  if (!focused) { this.follow(); return; }
+  if (Math.abs(focused.x - hold.field.x) + Math.abs(focused.y - hold.field.y) <= 0.5) { this.follow(); this.release(); return; }
+  // The page moved: the frame after this report shows it there, or, if it came first, nothing more may come.
+  hold.moved = true;
+  this.later(() => this.crossfade(), NEXT_FRAME_MS);
  }
+
+ /**
+  * Draws a stream frame, or keeps the latest one while a reduced-motion tap's reveal comes in. The host moves that page at
+  * once, so the pane shows the move inside a crossfade instead of in one drawn frame.
+  */
+ frame(draw: () => void): void {
+  if (!this.hold) { draw(); return; }
+  this.hold.draw = draw;
+  if (this.hold.moved) this.crossfade();
+ }
+
+ /** Watches whether a phone keyboard covers the window and keeps the field clear of it; returns the stop. */
+ watchKeyboard(onchange: (open: boolean) => void): () => void {
+  return watchKeyboard(open => { onchange(open); this.fit(); });
+ }
+
+ /**
+  * Fades the page out, draws the held frame once it is clear and fades it back in, over --dur-tight. The page stays clear
+  * until that frame is drawn, however late this script runs: a timer racing the fade's own clock showed the move. Both
+  * halves only ever lower the opacity the lift's crossfade (the stylesheet's) gives the page, so a lift change that lands
+  * meanwhile stays hidden too.
+  */
+ private crossfade(): void {
+  if (!this.hold || this.hold.fading || !this.page) return;
+  this.hold.fading = true;
+  // The input moves to the field now; a lift change that makes starts the stylesheet's crossfade for it.
+  this.follow();
+  const layers = [...this.page.querySelectorAll<HTMLElement>('canvas, .agent-field-marker')];
+  const half = { duration: ms('--dur-tight') / 2, easing: cssVar('--ease-snap') || 'ease-out' };
+  const out = layers.map(layer => layer.animate({ opacity: 0 }, { ...half, fill: 'forwards' }));
+  const clear = () => {
+   this.release();
+   for (const layer of layers) layer.animate([{ opacity: 0, offset: 0 }], half);
+   out.forEach(fade => fade.cancel());
+  };
+  if (out.length) out[0].finished.then(clear, clear); else clear();
+ }
+
+ private release(): void {
+  const draw = this.hold?.draw;
+  this.hold = null;
+  this.timers.forEach(clearTimeout);
+  this.timers = [];
+  draw?.();
+ }
+
+ private later(run: () => void, wait: number): void { this.timers.push(setTimeout(run, Math.max(0, wait))); }
 
  /**
   * Takes the stream messages about the page's fields (their boxes, and the page moving its focus away); true when one was
@@ -76,7 +138,7 @@ export class BrowserPaneTouch {
  }
 
  clear(): void { this.fields = []; this.close(); }
- close(): void { this.input?.blur(); this.input?.remove(); this.input = null; this.placed = null; this.fit(); }
+ close(): void { this.release(); this.input?.blur(); this.input?.remove(); this.input = null; this.placed = null; this.fit(); }
 
  /**
   * Whether a tapped page field's input holds the focus, and with it the phone keyboard. A press elsewhere on the pane
@@ -103,7 +165,7 @@ export class BrowserPaneTouch {
   this.page.style.setProperty('--pane-lift', `${next}px`);
   // The stylesheet times a rise and a fall apart, and under reduced motion crossfades each change instead of sliding it.
   if (next > 0) this.page.dataset.lifted = ''; else delete this.page.dataset.lifted;
-  if (next !== this.lift && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) this.page.dataset.liftSwap = this.page.dataset.liftSwap === 'a' ? 'b' : 'a';
+  if (next !== this.lift && reducedMotion()) this.page.dataset.liftSwap = this.page.dataset.liftSwap === 'a' ? 'b' : 'a';
   this.lift = next;
  }
 
@@ -171,28 +233,36 @@ export class BrowserPaneTouch {
   });
   input.addEventListener('focus', () => this.onfocus(true));
   input.addEventListener('blur', () => { input.value = ''; this.onfocus(false); });
-  input.addEventListener('pointerdown', event => {
-   const pointer = event as PointerEvent;
-   if (pointer.pointerType !== 'touch' || !pointer.isPrimary) return;
-   this.pointer(pointer);
-   const move = (next: PointerEvent) => { if (next.pointerId === pointer.pointerId) this.pointer(next); };
-   const end = (next: PointerEvent) => {
-    if (next.pointerId !== pointer.pointerId) return;
-    window.removeEventListener('pointermove', move, true);
-    window.removeEventListener('pointerup', end, true);
-    window.removeEventListener('pointercancel', end, true);
-    this.pointer(next);
-   };
-   window.addEventListener('pointermove', move, true);
-   window.addEventListener('pointerup', end, true);
-   window.addEventListener('pointercancel', end, true);
-  });
+  input.addEventListener('pointerdown', event => this.relayTouch(event as PointerEvent));
   canvas.parentElement.appendChild(input);
   this.page = canvas.parentElement;
   this.input = input;
   this.placed = { field, canvas, placement };
+  // The tap told the host the viewer's reduced motion (BrowserPaneInput), so the host will move the page at once if the
+  // field is cut off: frames wait for its report.
+  if (reducedMotion()) {
+   this.hold = { field, draw: null, moved: false, fading: false };
+   this.later(() => { if (!this.hold?.fading) this.release(); }, HOLD_MS);
+  }
   input.focus({ preventScroll: true });
   this.fit();
+ }
+
+ /** Passes a finger that lands on the input on to the pane's own touch handling (`pointer`), until it lifts. */
+ private relayTouch(pointer: PointerEvent): void {
+  if (pointer.pointerType !== 'touch' || !pointer.isPrimary) return;
+  this.pointer(pointer);
+  const move = (next: PointerEvent) => { if (next.pointerId === pointer.pointerId) this.pointer(next); };
+  const end = (next: PointerEvent) => {
+   if (next.pointerId !== pointer.pointerId) return;
+   window.removeEventListener('pointermove', move, true);
+   window.removeEventListener('pointerup', end, true);
+   window.removeEventListener('pointercancel', end, true);
+   this.pointer(next);
+  };
+  window.addEventListener('pointermove', move, true);
+  window.addEventListener('pointerup', end, true);
+  window.addEventListener('pointercancel', end, true);
  }
 
  private key(key: string, type: 'keydown' | 'keyup'): void {

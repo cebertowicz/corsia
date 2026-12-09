@@ -4,7 +4,7 @@
 	import { token } from '$lib/stores/auth';
 	import { theme } from '$lib/stores/theme';
 	import { drawFrame, FrameScrollShift } from '$lib/browserPane';
-	import { paneCoordinates, panePlacement, watchKeyboard } from '$lib/browserPaneGeometry';
+	import { paneCoordinates, panePlacement } from '$lib/browserPaneGeometry';
 	import { PaneAppearance } from '$lib/browserPaneAppearance';
 	import { agentColor } from '$lib/docPresence';
 	import { BrowserPaneInput, isPersonText, keyMessage, wheelPixels } from '$lib/browserPaneInput';
@@ -68,13 +68,13 @@
 	const appearance = new PaneAppearance(() => canvas, () => socket, () => get(theme));
 	const frameScroll = new FrameScrollShift(() => redraw());
 	const stats = new BrowserPaneStats(() => socket?.bufferedAmount ?? 0);
-	const frames = new BrowserPaneFrames(stats, (next, frameWidth, frameHeight, metadata) => {
+	const frames = new BrowserPaneFrames(stats, (next, frameWidth, frameHeight, metadata) => touchInput.frame(() => {
 		frameScroll.replace(metadata);
 		width = frameWidth;
 		height = frameHeight;
 		image = next;
 		redraw();
-	});
+	}));
 	const paneReturn = new BrowserPaneReturn(() => streamEnded, connect);
 	const send = (message: object) => {
 		if (socket?.readyState !== WebSocket.OPEN) return;
@@ -346,7 +346,7 @@
 
 	$effect(() => {
 		if (!browser || !streamThreadId) return;
-		const unwatchKeyboard = watchKeyboard(open => { keyboardOpen = open; touchInput.fit(); });
+		const unwatchKeyboard = touchInput.watchKeyboard(open => { keyboardOpen = open; });
 		untrack(connect);
 		const unlisten = paneReturn.listen();
 		const unsubscribe = on('browser_opened', (data: { thread_id?: string }) => {
