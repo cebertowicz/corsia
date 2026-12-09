@@ -56,6 +56,8 @@ test.describe('oMLX key journey capture', () => {
 				test.skip(info.project.name === 'chromium-mobile', 'the frames set their own viewports on the desktop project');
 				let servers: Record<string, unknown>[] = [];
 				let refuse = '';
+				// A fixture machine, so no real computer name or memory figure reaches a frame.
+				await page.route('**/api/system/host-resources**', (route) => route.fulfill({ json: { device_name: 'Office Mac', total_gb: 32, free_gb: 16, models_used_gb: 8, other_used_gb: 8, safe_free_gb: 12, safe_reserve_gb: 4, by_provider: {} } }));
 				await page.route('**/api/settings/providers**', (route) => route.fulfill({ json: { providers } }));
 				await page.route('**/api/settings/network-servers**', async (route) => {
 					const request = route.request();
