@@ -17,7 +17,7 @@ from infra.send_service import SendRejected
 from infra.send_types import InboxQueuedInput
 import tools.delegation as delegation
 from tools.base import Tool
-from tools.delegate_task import with_task_line
+from tools.handed_task import VERSION_FIELD, version_refusal, with_task_line
 from tools.delegation_send_context import fetch_send_target, native_send_scope_error
 
 
@@ -75,13 +75,7 @@ class DelegateSendTool(Tool):
                         "any input it blocked on you for still open."
                     ),
                 },
-                "version": {
-                    "type": ["string", "null"],
-                    "description": (
-                        "Optional: the commit or revision the review should read; a "
-                        "review step that settles with a check script refuses a hand-over without it."
-                    ),
-                },
+                "version": VERSION_FIELD,
                 "target_scope_id": {
                     "type": ["string", "null"],
                     "description": (
@@ -143,12 +137,9 @@ class DelegateSendTool(Tool):
         except public.PlanInputError as exc:
             return f"Error: invalid request, fix and resend - {exc}"
         version = kwargs.get("version")
-        if step is not None and not step.already_attached:
-            refused = await delegation.run_in_db(partial(
-                public.review_version_refusal, step.node_id, version,
-            ))
-            if refused is not None:
-                return f"Error: {refused}"
+        refused = await version_refusal(step, version)
+        if refused is not None:
+            return refused
         text = with_task_line(message.strip(), step, from_thread_id)
         if await delegation.run_in_db(send_needs_hold, current, target):
             held = await delegation.run_in_db(partial(

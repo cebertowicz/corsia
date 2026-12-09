@@ -29,6 +29,7 @@ from loguru import logger
 from automation import script_blanking, script_event_lines, script_items, script_rule_runs, script_tree, step_script_runs
 from automation import script_schedules as store
 from automation.schedules import Schedule, get
+from automation.script_owner import owner_available
 from automation.script_readings import (
     ITEMS_WITHHELD,
     RunReport,
@@ -46,13 +47,10 @@ from infra import sweep_wake
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db_unless_owned, run_off_db
 from infra.measure_registry import REGISTRY
-from infra.queries import get_thread, thread_gone_for_good, thread_unavailable_reason
 
 #: Runs in flight at once. Set from the sandbox-startup probe on the owner's Mac.
 SCRIPT_RUN_CAP = 2
 WORKSPACE_SCOPE = "__workspace__"
-#: The kind a run whose owning agent is gone is reported and set aside under.
-OWNER_GONE_EVENT = "script.owner_gone"
 
 
 class _StoppedByShutdown(Exception):
@@ -120,7 +118,7 @@ def claim_due(now: str, capacity: int, live_ids: set[str], db) -> list[Schedule]
         for schedule in store.due_scripts(now, db=connection):
             if len(claimed) >= capacity:
                 break
-            if not _owner_available(connection, schedule, now):
+            if not owner_available(connection, schedule, now):
                 continue
             if thread_paused_since(connection, schedule.thread_id) is not None:
                 continue  # held: it runs on the first sweep after the pause lifts
@@ -137,48 +135,6 @@ def _recover_interrupted(connection, live_ids: set[str], now: str) -> None:
                 error="the backend restarted during this run; it is not replayed",
                 db=connection,
             )
-
-
-def _owner_available(connection, schedule: Schedule, now: str) -> bool:
-    """Hold unavailable owners; cancel and report only when they are gone for good."""
-    row = get_thread(schedule.thread_id, db=connection)
-    if thread_unavailable_reason(row) is None:
-        return True
-    if thread_gone_for_good(row):
-        store.cancel_for_missing_owner(schedule.id, now=now, db=connection)
-        _report_owner_gone(connection, schedule, row)
-    return False
-
-
-def _report_owner_gone(connection, schedule: Schedule, row) -> None:
-    """Tell the nearest live parent; with none, park it for the workspace health sink."""
-    from events import dead_letter
-    from events.delivery import enqueue_event_wake
-    from events.health_sink import is_health_sink, resolve_live_health_owner
-
-    chain = [row["parent_thread_id"], row["spawned_by"]] if row is not None else []
-    sink = resolve_live_health_owner(chain, db=connection)
-    summary = (
-        f"Script schedule {schedule.id} was cancelled because its owner "
-        f"{schedule.thread_id} is no longer available."
-    )
-    details = {"schedule_id": schedule.id, "owner": schedule.thread_id}
-    if not is_health_sink(sink):
-        try:
-            enqueue_event_wake(
-                sink, OWNER_GONE_EVENT, summary, details,
-                message_id=str(uuid.uuid5(
-                    uuid.NAMESPACE_URL, f"corsia-script-owner-gone:{schedule.id}",
-                )),
-                db=connection,
-            )
-            return
-        except ValueError:
-            pass
-    dead_letter.park(
-        OWNER_GONE_EVENT, {**details, "summary": summary},
-        "owner_inactive", schedule.id, db=connection, code_named=True,
-    )
 
 
 def finished_at() -> str:

@@ -12,7 +12,6 @@ import logging
 
 import plans.node_states as node_states
 import plans.notifications as notifications
-import plans.plan_wake as plan_wake
 import plans.plan_write as plan_write
 import plans.review_settle as review_settle
 import plans.review_settle_script as review_settle_script
@@ -320,19 +319,7 @@ def _harvest(node, attachment, payload, child_event, db, reply: str = "") -> boo
     _hand_on_parent_slot(node, db)
     accepted = review_settle.settle_at_harvest(db, node, payload["spawned_thread_id"])
     if accepted == review_settle.NOT_SETTLED:
-        # A step whose settle is a script gets this return's verdict handed to
-        # that script here, in this savepoint; the script's own report is then
-        # the notice, so the author is not woken to judge what they cannot
-        # settle. When no script runs, the return goes to its author as it always
-        # did - and when the step has a settle script that did not start, the wake
-        # carries the one reason why, because nothing else will ever say it.
-        started, why = review_settle_script.start_settle_script(
-            db, node, payload["spawned_thread_id"], payload.get("version"),
-        )
-        accepted = started if started is not None else plan_wake.notify_returned(
-            db, node_id=node["id"], child_plan_id=payload["child_plan_id"],
-            worker_thread_id=payload["spawned_thread_id"], reply=reply, note=why,
-        )
+        accepted = review_settle_script.start_or_tell_author(db, node, payload, reply)
     if accepted is None:
         db.execute("ROLLBACK TO harvest_one")
     db.execute("RELEASE harvest_one")

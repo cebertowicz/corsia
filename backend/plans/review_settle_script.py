@@ -275,6 +275,28 @@ def start_settle_script(connection, node, worker: str, version) -> tuple[str | N
     return run_id, None
 
 
+def start_or_tell_author(connection, node, payload: dict, reply: str) -> str | None:
+    """Take a return no reviewer's verdict settled: its settle script's run id, or its author's wake id.
+
+    Inside the harvest's savepoint. A script that starts is itself the notice,
+    so the author is not woken to judge what they cannot settle. With no script
+    the return goes to its author as it always did, and when the step's script
+    did not start the wake carries the one reason why, because nothing else
+    will ever say it. None when the author cannot take the wake.
+    """
+    from plans import plan_wake
+
+    started, why = start_settle_script(
+        connection, node, payload["spawned_thread_id"], payload.get("version"),
+    )
+    if started is not None:
+        return started
+    return plan_wake.notify_returned(
+        connection, node_id=node["id"], child_plan_id=payload["child_plan_id"],
+        worker_thread_id=payload["spawned_thread_id"], reply=reply, note=why,
+    )
+
+
 def _outcomes(connection, node_id: str, attempt_id: str) -> list[tuple[str, str]]:
     """Each reported run of this attempt and its outcome, oldest first."""
     found = []
