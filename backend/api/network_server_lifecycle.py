@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 
 from infra.db_async import run_in_db
 from infra.failure_reference import new_reference
@@ -95,6 +96,72 @@ async def get_daemon_settings(server_id: str):
     if not result.get("ok"):
         raise HTTPException(503, detail=result.get("message", "Daemon unreachable"))
     return {k: v for k, v in result.items() if k != "ok"}
+
+
+async def _managed_server(server_id: str) -> dict:
+    """The server row when it is CORSIA's own managed oMLX; the person's own servers are refused."""
+    from llm.managed_omlx_binary import is_corsia_managed_server
+
+    server = await run_in_db(nd.get_server, server_id)
+    if not server:
+        raise HTTPException(404, detail="Server not found")
+    if not is_corsia_managed_server(server):
+        raise HTTPException(403, detail="Agents manage only CORSIA's built-in local model server")
+    return server
+
+
+def _raise_unless_ok(result: dict) -> dict:
+    """A provider's answer without its ok flag, or its failure raised."""
+    if not result.get("ok"):
+        raise HTTPException(result.get("status", 502), detail=result.get("message", "Request failed"))
+    return {k: v for k, v in result.items() if k != "ok"}
+
+
+class ModelDownload(BaseModel):
+    repo_id: str
+
+
+@router.post("/{server_id}/models/download")
+async def download_daemon_model(server_id: str, body: ModelDownload):
+    """Have the server download any Hugging Face model by repo id; oMLX's answer carries the task id.
+
+    Follow the task with GET models/download/{task_id}, then refresh the list with
+    POST lifecycle/reload and read GET models.
+    """
+    server = await _managed_server(server_id)
+    result = await for_provider(server["provider"]).start_model_download({"server_id": server_id}, body.repo_id)
+    emit_product_event(
+        "model", "agent_download", properties={"server_id": server_id, "ok": bool(result.get("ok"))},
+    )
+    return _raise_unless_ok(result)
+
+
+@router.get("/{server_id}/models/download/{task_id}")
+async def read_daemon_model_download(server_id: str, task_id: str):
+    """The server's record of one model download: its status and sizes."""
+    server = await _managed_server(server_id)
+    return _raise_unless_ok(await for_provider(server["provider"]).read_download_task({"server_id": server_id}, task_id))
+
+
+@router.put("/{server_id}/settings")
+async def update_daemon_settings(server_id: str, body: dict):
+    """Change server-wide settings (flat JSON); read them back with GET settings.
+
+    Only CORSIA's managed server. Change a server-wide setting only while it has no active
+    requests (read it first); some settings (e.g. cache changes on older oMLX) can make a
+    model unusable. Keys, tokens, passwords, host and port are refused.
+    """
+    server = await _managed_server(server_id)
+    if not body:
+        raise HTTPException(400, detail="Body must be a non-empty JSON object")
+    module = for_provider(server["provider"])
+    if (reason := module.refused_setting(body)) is not None:
+        raise HTTPException(400, detail=reason)
+    result = await module.save_global_settings({"server_id": server_id}, body)
+    emit_product_event(
+        "model", "agent_settings", properties={"server_id": server_id, "ok": bool(result.get("ok"))},
+    )
+    return _raise_unless_ok(result)
 
 
 @router.get("/{server_id}/models/{model_id:path}/runtime-info")
