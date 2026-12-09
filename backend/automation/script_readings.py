@@ -132,6 +132,8 @@ def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str, step_run: b
     readings, problems = parsed.readings, parsed.problems
     signals = _signals(schedule, registered, readings)
     status = store.worst_status([s.kind for s in signals] or ["ok"])
+    error: str | None = None
+    step_cause: str | None = None
     if problems:
         message = "; ".join(problems[:MAX_PROBLEMS])
         signals.append(Signal(
@@ -141,8 +143,6 @@ def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str, step_run: b
             {"message": message},
         ))
         status, error, step_cause = "error", message, f"unreadable output: {message}"
-    else:
-        error = step_cause = None
     return RunReport(
         status, readings, signals, error=error, events=parsed.events, measures=parsed.measures,
         measure_refusals=parsed.refused, measures_over_cap=parsed.over_cap, run_id=run_id,
