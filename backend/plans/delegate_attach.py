@@ -272,8 +272,13 @@ def _hand_over(db, step: Step, child_thread_id: str, parent: dict, via: str,
         "expected_revision": int(revision),
         "spawned_thread_id": child_thread_id,
     }
-    if version is not None:
-        params["version"] = version
+    from plans import review_settle_script
+
+    # The boundary decides whether this step needs a version; a blank one names none,
+    # and is left out so it reads there as absent, not as a malformed field.
+    named = review_settle_script.named_version(version)
+    if named is not None:
+        params["version"] = named
     return mutate(
         step.plan_id,
         "attach_spawned_thread",

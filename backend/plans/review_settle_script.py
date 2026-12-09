@@ -75,25 +75,31 @@ def step_settle_script(connection, node_id: str) -> str | None:
     return name if isinstance(name, str) and name else None
 
 
+def named_version(version) -> str | None:
+    """The version a call names, cleaned; None when it names none (absent or blank).
+
+    A tool passes a model's field as it came, so a blank one is no version, not a bad one.
+    """
+    return (version.strip() or None) if isinstance(version, str) else None
+
+
 def _missing_version(connection, node_id: str, version) -> bool:
     """True when this step's settle script needs a version and the call names none.
 
     The one statement of the rule both readers below apply: a step its settle script
     settles is never put in front of a reviewer without the version the script is to
-    check; a step its reviewer's verdict settles needs none. A version that is not
-    blank answers it without reading anything.
+    check; a step its reviewer's verdict settles needs none.
     """
-    if isinstance(version, str) and version.strip():
-        return False
-    return step_settle_script(connection, node_id) is not None
+    return named_version(version) is None and step_settle_script(connection, node_id) is not None
 
 
 def review_version_refusal(node_id: str, version, connection=None) -> str | None:
     """Why handing ``node_id`` over must not start without a review version, or None.
 
-    A delegate tool asks this before it spawns anything, so a version needs no read.
+    A delegate tool asks this before it spawns anything; a call that names a version
+    opens no connection to be told so.
     """
-    if isinstance(version, str) and version.strip():
+    if named_version(version) is not None:
         return None
     with service._connection(connection) as opened:
         return SETTLE_VERSION_REQUIRED if _missing_version(opened, node_id, version) else None
@@ -113,11 +119,9 @@ def require_step_version(connection, node_id: str, version) -> str | None:
     review starting - a script's ``send_back``, whose revision stays unattached -
     does not, and is never refused for want of a version.
     """
-    if isinstance(version, str) and version.strip():
-        return version.strip()
     if _missing_version(connection, node_id, version):
         raise service.PlanInputError(SETTLE_VERSION_REQUIRED)
-    return None
+    return named_version(version)
 
 
 def next_attempt_id(connection, node_id: str) -> str:

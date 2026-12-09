@@ -172,6 +172,30 @@ def test_the_hand_over_itself_refuses_a_script_settled_step_that_names_no_versio
     assert not epochs(db, review), epochs(db, review)
 
 
+def test_a_blank_version_hands_over_a_step_no_script_settles(db):
+    """The delegate tools pass a model's ``version`` as it came; a blank one names none.
+
+    The worker is already running when its task is handed over, so a blank field on a
+    step that needs no version must attach it, not refuse and leave it unattached.
+    """
+    from plans import public as plan_public
+    from plans.delegate_attach import Step
+
+    plan, _phase, steps = run(db)
+    build_done(db, plan.id, steps["build"])
+    thread(db, AUTHOR, spawned_by=None)
+    service.transition_node(steps["review"], "active", db=db)
+    thread(db, "late-reviewer")
+
+    plan_public.hand_over_delegated_step(
+        Step(plan.id, steps["review"], "Review"), "late-reviewer",
+        {"id": AUTHOR, "user_id": "user-1", "project_id": "project-1"}, db=db, version="  ",
+    )
+
+    assert service._node_row(db, steps["review"])["spawned_thread_id"] == "late-reviewer"
+    assert [epoch.get("version") for epoch in epochs(db, steps["review"])] == [None]
+
+
 def test_replacing_a_script_settled_reviewer_names_the_version_to_check(
     db, tmp_path, monkeypatch,
 ):
