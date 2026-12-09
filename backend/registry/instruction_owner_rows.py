@@ -3,11 +3,13 @@
 Builds carrying the first version of ``instruction_owners.ensure_owner`` registered each ownerless
 instruction or standards file to its default owner through ``register_write_strict``, which put a
 visible row for that file in the owner's file list. That code ran at every start and on the
-creation routes that call it. This module finds exactly those rows, and only while nothing but that
-same no-origin registration has touched them since, so a row a person or an agent brought into a
-list through their own work is never one of them. A one-time startup pass takes those rows out of
-the lists through the shared retirement writer, so each is audited and comes back on pin or the
-owner's next write.
+creation routes that call it. This module finds those rows, and only while nothing but that same
+no-origin registration has touched them since; a turn's write, a pin or an owner change leaves a
+row alone. A registration with no origin by the row's own thread looks the same in the record
+whoever caused it, so a row first made, or registered again, that way by a person's save, file
+registration or first comment in that agent's chat after the default owner shipped is taken out
+too. A one-time startup pass takes the rows out of the lists through the shared retirement writer,
+so each is audited and comes back on pin or the owner's next write.
 """
 from __future__ import annotations
 
@@ -41,7 +43,7 @@ _ROWS = """
        AND r.surfacing = 'visible' AND r.relationship_state <> 'owner-pinned'
        AND i.path IS NOT NULL
        AND NOT (r.parent_thread_id LIKE 'project:%'
-                AND COALESCE(i.description, '') LIKE 'Bootloader context for this project (%')
+                AND substr(COALESCE(i.description, ''), 1, length(?)) = ?)
        AND EXISTS (
            SELECT 1 FROM artifact_registration_events AS e
             WHERE e.artifact_id = r.artifact_id AND e.event_type = 'registered'
@@ -75,10 +77,12 @@ class DefaultOwnerRow:
 
 def default_owner_rows(workspace: str | Path, *, db, since: str | None = None) -> list[DefaultOwnerRow]:
     """The visible rows the first default-owner code added and nothing has touched since. Read only."""
+    from registry.bootload import DESCRIPTION_PREFIX
     from registry.instruction_owners import agent_owners, classify
 
     found: list[DefaultOwnerRow] = []
-    for row in db.execute(_ROWS, (since or FIRST_POSSIBLE, UI_PRINCIPAL)).fetchall():
+    params = (since or FIRST_POSSIBLE, UI_PRINCIPAL, DESCRIPTION_PREFIX, DESCRIPTION_PREFIX)
+    for row in db.execute(_ROWS, params).fetchall():
         file = classify(str(row["path"]), workspace=workspace, db=db)
         if file is None or str(row["parent_thread_id"]) not in agent_owners(file, db=db):
             continue
