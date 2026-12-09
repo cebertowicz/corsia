@@ -51,12 +51,12 @@
 <style>
 	.field {
 		display: grid;
-		grid-template-columns: 140px 1fr auto;
+		grid-template-columns: var(--field-label-column) 1fr auto;
 		grid-template-areas:
 			'label control trailing'
 			'.     msg     msg';
 		align-items: center;
-		gap: 6px 14px;
+		gap: 6px var(--field-column-gap);
 		padding: 10px 0;
 		border-bottom: 1px solid var(--border-subtle);
 	}

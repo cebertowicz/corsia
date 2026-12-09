@@ -1,16 +1,16 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onMount } from 'svelte';
 	import {
 		updateProvider, deleteProvider, testProvider,
 	} from '$lib/stores/providers';
 	import { changeOmlxServerKey, removeNetworkServer, testNetworkServer } from '$lib/stores/networkServers';
 	import { hostGroups, loadHostGroups, type HostProvider } from '$lib/stores/providersV7';
 	import { Button, Field, Message, Modal } from '$lib/components/ui';
-	import { toasts } from '$lib/stores/toast';
 	import ConfirmDialog from '../ConfirmDialog.svelte';
 	import CostPanel from './CostPanel.svelte';
 	import ExternalProviderSettings from './ExternalProviderSettings.svelte';
 	import OmlxServerInfoPanel from './OmlxServerInfoPanel.svelte';
+	import { finishOmlxKeyChange } from './omlxKeyDone';
 	import { OMLX_KEY_DELETE, OMLX_KEY_HINT, OMLX_KEY_LABEL, OMLX_KEY_PLACEHOLDER, OMLX_KEY_SAVED_PLACEHOLDER } from './omlxKeyCopy';
 
 	import ProviderEndpointsTab from './ProviderEndpointsTab.svelte';
@@ -156,17 +156,7 @@
 		busy = false; savingKey = false;
 		if (!r.ok) { keyError = r.message ?? 'Couldn’t save the API key. Try again.'; return; }
 		omlxKey = '';
-		await loadHostGroups();
-		// The row behind says what changed (its key line goes, or comes back): as when macOS signs an account in, the sheet closes and a passing notice confirms.
-		toasts.show('api_key' in change ? OMLX_KEY_DELETE.saved : OMLX_KEY_DELETE.done, 'success');
-		const serverId = provider.server.id;
-		const openerGone = !opener?.isConnected;
-		onClose();
-		// The row's action that opened this (Add key, Replace key) goes with its line: focus goes to that server's gear instead of the page body.
-		if (openerGone) {
-			await tick();
-			document.querySelector<HTMLElement>(`[data-server-card="${CSS.escape(serverId)}"] button[aria-label="Settings"]`)?.focus();
-		}
+		await finishOmlxKeyChange(provider.server.id, 'api_key' in change, opener, onClose);
 	}
 
 	let confirmingKeyDelete = $state(false);
@@ -365,7 +355,7 @@
 
 <style>
 	.actions {
-		display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap;
+		display: flex; gap: var(--space-2); margin-top: var(--space-4); flex-wrap: wrap;
 		align-items: center;
 	}
 
@@ -391,14 +381,15 @@
 	.key-delete { flex: none; }
 	/* The foot closes the field: the field's own divider and bottom room move to it. */
 	:global(.field:has(+ .key-foot)) { border-bottom: 0; padding-bottom: 0; }
-	@media (min-width: 721px) {
-		.key-foot { display: grid; grid-template-columns: 140px 1fr; column-gap: 14px; }
+	/* 45.0625em is 721px: media queries cannot read tokens, and em is what the rest of the app uses for a breakpoint. */
+	@media (min-width: 45.0625em) {
+		.key-foot { display: grid; grid-template-columns: var(--field-label-column) 1fr; column-gap: var(--field-column-gap); }
 		.key-foot-hint { grid-column: 2; grid-row: 1; }
 		.key-delete { grid-column: 1; grid-row: 1; justify-self: start; }
 	}
 	.key-note { margin: 0; font-size: var(--text-footnote); color: var(--green-text); animation: fadeIn var(--dur-standard) var(--ease-snap); }
 	/* A key is typed on a phone: the field is the 44px touch target (--touch-target); with a mouse it keeps every other field's height. */
-	@media (max-width: 768px), (pointer: coarse) {
+	@media (max-width: 48em), (pointer: coarse) {
 		:global(.field .c) input.key-input { height: var(--touch-target); }
 	}
 

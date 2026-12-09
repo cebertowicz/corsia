@@ -7,6 +7,7 @@ import { seedProviderModels } from './providerModels';
 import { readWorkspaceModels } from './modelsLoad';
 import { vendorAccounts, visibleVendorAccounts } from './vendorAccounts';
 import { apiFetch } from '$lib/api/request';
+import { remoteHostAddress, remoteHostSubname } from './providersHostText';
 const BASE = '';
 
 export interface HostResources {
@@ -130,18 +131,6 @@ function _serverProvider(
 	};
 }
 
-function _formatTimeAgo(iso: string | null | undefined): string {
-	if (!iso) return 'never';
-	const ms = Date.now() - new Date(iso).getTime();
-	const min = Math.floor(ms / 60000);
-	if (min < 1) return 'just now';
-	if (min < 60) return `${min}m ago`;
-	const hr = Math.floor(min / 60);
-	if (hr < 24) return `${hr}h ago`;
-	const d = Math.floor(hr / 24);
-	return `${d}d ago`;
-}
-
 export function groupByHost(
 	providers: ProviderEntry[],
 	servers: NetworkServer[],
@@ -188,8 +177,8 @@ export function groupByHost(
 		groups.push({
 			key: `host-${hostKey}`,
 			name: first.instance_name || hostKey.slice(0, 8),
-			subname: _remoteHostSubname(first),
-			address: _remoteHostAddress(first),
+			subname: remoteHostSubname(first),
+			address: remoteHostAddress(first),
 			netKind: isTailscale ? 'tailscale' : 'lan',
 			providers: ss.map(s => _serverProvider(s, providers, 'network')),
 		});
@@ -199,8 +188,8 @@ export function groupByHost(
 		groups.push({
 			key: `endpoint-${s.id}`,
 			name: s.instance_name || s.endpoints?.[0]?.host || s.id,
-			subname: _remoteHostSubname(s),
-			address: _remoteHostAddress(s),
+			subname: remoteHostSubname(s),
+			address: remoteHostAddress(s),
 			netKind: 'cloud',
 			providers: [_serverProvider(s, providers, 'network')],
 		});
@@ -242,14 +231,6 @@ export function groupByHost(
 function _thisMacSubname(r: HostResources | null): string {
 	if (!r) return 'localhost';
 	return `${r.total_gb.toFixed(0)} GB memory`;
-}
-
-function _remoteHostAddress(s: NetworkServer): string {
-	return s.endpoints?.[0]?.host || '';
-}
-
-function _remoteHostSubname(s: NetworkServer): string {
-	return `last seen ${_formatTimeAgo(s.last_seen_at)}`;
 }
 
 function _networkSubline(s: NetworkServer): string {
