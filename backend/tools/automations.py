@@ -202,10 +202,11 @@ async def _execute(kwargs: dict[str, Any], operation: str) -> str:
         reviewed = None
         if operation == "schedule" and params.get("kind") == "script" and params.get("authenticated"):
             if params.get("settle_name") is not None:
+                from automation.public import coordinator_scope
                 from infra.conductor import get_scope_coordinator
 
                 coordinator = await run_in_db(partial(
-                    get_scope_coordinator, actor_row["project_id"] or "__workspace__",
+                    get_scope_coordinator, coordinator_scope(actor_row["project_id"]),
                 ))
                 if coordinator != thread_id:
                     raise ValueError("Ask the scope coordinator to register the script with this settle name.")

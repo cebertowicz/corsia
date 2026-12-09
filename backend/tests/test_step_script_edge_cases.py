@@ -102,3 +102,33 @@ def test_name_moves_and_other_caller_refused(setup_run, monkeypatch):
     old_payload = db.execute("SELECT payload_json FROM automation_schedules WHERE id=?", (old.id,)).fetchone()[0]
     assert "settle_name" not in old_payload
     assert result["schedule"]["payload"]["settle_name"] == "review"
+
+
+@pytest.mark.asyncio
+async def test_settle_name_scope_reaches_the_conductor_as_its_own_name(monkeypatch):
+    # The defect lives in the tool's pre-check, before _script_schedule: a project-less agent
+    # must ask the conductor with the name it knows, not with automation's stored token.
+    from automation.public import coordinator_scope
+    from automation import script_access
+
+    asked = []
+    def recording(scope, db=None):
+        asked.append(scope)
+        return "the-scope-coordinator"   # not the caller, so the pre-check refuses before any review
+    monkeypatch.setattr("infra.conductor.get_scope_coordinator", recording)
+    monkeypatch.setattr(automations, "_require_context",
+                        lambda kwargs: ("owner", {"project_id": None, "user_id": "user"}))
+    reviewed = []
+    async def no_review(thread_id, params):
+        reviewed.append(thread_id)
+        raise AssertionError("no review may run")
+    monkeypatch.setattr(script_access, "review_script", no_review)
+
+    result = await automations._execute(
+        {"_thread_id": "owner", "kind": "script", "authenticated": True, "settle_name": "review"},
+        operation="schedule",
+    )
+    assert asked == [coordinator_scope("__workspace__")]
+    assert asked[0] != "__workspace__"
+    assert not reviewed
+    assert result == "Error: Ask the scope coordinator to register the script with this settle name."
