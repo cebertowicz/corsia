@@ -5,6 +5,7 @@ from __future__ import annotations
 
 def notify(
     db, *, node_id: str, child_plan_id: str, worker_thread_id: str, reply: str = "",
+    note: str | None = None,
 ) -> str | None:
     """Tell the parent its delegated work has returned and name the result to judge.
 
@@ -61,7 +62,8 @@ def notify(
         plan_id=str(plan["id"]),
         content=plan_wake.with_next(
             db, str(plan["id"]), owner,
-            wakes.WAKE_CHILD_RETURNED.format(title=str(node["title"])),
+            wakes.WAKE_CHILD_RETURNED.format(title=str(node["title"]))
+            + ("" if note is None else f" {note}"),
             returned={
                 "child_plan_id": child_plan_id,
                 "worker_thread_id": worker_thread_id,

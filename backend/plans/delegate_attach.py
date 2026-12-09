@@ -170,7 +170,8 @@ def _reviewer_brief(db, node) -> str | None:
         )
     from plans import review_settle
 
-    if review_settle.settled_by_review(workflow_fields.creation_payload(db, str(node["id"]))):
+    # Every review step's reviewer hands in a verdict, including one its settle script settles.
+    if review_settle.review_step(workflow_fields.creation_payload(db, str(node["id"]))):
         brief += REVIEWER_VERDICT
     return brief
 
@@ -254,24 +255,34 @@ def send_note(parent_thread_id: str, child_thread_id: str, *, db=None) -> str | 
 
 def hand_over(
     step: Step, child_thread_id: str, parent: dict, *, via: str = "delegate_task", db=None,
+    version: str | None = None,
 ):
     """Attach the worker to ``step`` as the caller, through the one attach path."""
     with service._connection(db) as connection:
-        return _hand_over(connection, step, child_thread_id, parent, via)
+        return _hand_over(connection, step, child_thread_id, parent, via, version)
 
 
-def _hand_over(db, step: Step, child_thread_id: str, parent: dict, via: str):
+def _hand_over(db, step: Step, child_thread_id: str, parent: dict, via: str,
+               version: str | None = None):
     revision = db.execute(
         "SELECT revision FROM plan_nodes WHERE id=?", (step.node_id,),
     ).fetchone()["revision"]
+    params: dict = {
+        "node_id": step.node_id,
+        "expected_revision": int(revision),
+        "spawned_thread_id": child_thread_id,
+    }
+    from plans import review_settle_script
+
+    # The boundary decides whether this step needs a version; a blank one names none,
+    # and is left out so it reads there as absent, not as a malformed field.
+    named = review_settle_script.named_version(version)
+    if named is not None:
+        params["version"] = named
     return mutate(
         step.plan_id,
         "attach_spawned_thread",
-        {
-            "node_id": step.node_id,
-            "expected_revision": int(revision),
-            "spawned_thread_id": child_thread_id,
-        },
+        params,
         actor=PlanActor(
             thread_id=str(parent["id"]),
             user_id=str(parent["user_id"] or ""),

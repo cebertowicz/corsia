@@ -21,6 +21,7 @@ from llm.delegation_model import dispatch_scope, eligible_delegation_model
 from subagents.cc_invocation import CONFINEMENT_NONE, CONFINEMENT_UNTRUSTED, CONFINEMENTS
 from tools import delegation
 from tools.base import Tool
+from tools.handed_task import VERSION_FIELD, version_refusal, with_task_line
 
 if TYPE_CHECKING:
     from subagents.cc_spawn import RuleStart
@@ -89,6 +90,7 @@ class DelegateTaskTool(Tool):
                         "'none' keeps your task and returns the result as a chat message."
                     ),
                 },
+                "version": VERSION_FIELD,
                 "confinement": {
                     "type": ["string", "null"], "enum": [*CONFINEMENTS, None],
                     "description": (
@@ -124,39 +126,23 @@ class DelegateTaskTool(Tool):
             ))
         except public.PlanInputError as exc:
             return f"Error: invalid request, fix and resend - {exc}"
+        version = kwargs.get("version")
+        refused = await version_refusal(step, version)
+        if refused is not None:
+            return refused
         started = await _spawn(
             parent_thread_id, parent, with_task_line(task.strip(), step, parent_thread_id), kwargs,
         )
         if isinstance(started, str):
             return started
-        started["plan_task"] = await _hand_over(step, started["thread_id"], parent, requested)
+        started["plan_task"] = await _hand_over(
+            step, started["thread_id"], parent, requested, version=version,
+        )
         # A persistent agent may carry a spawner and is not a worker; a row
         # missing a column answers None, so a running worker keeps its receipt.
         if thread_agent_identity(parent)[1]:
             started["worker_note"] = WORKER_NOTE
         return delegation._json(started)
-
-
-def with_task_line(message: str, step, parent_thread_id: str) -> str:
-    """Add the line naming the handed plan task, or return ``message`` unchanged.
-
-    The task is named by reference: its intent can be revised after dispatch,
-    so the line points to a live read. One exception is copied: a reviewer
-    step's brief states the run's intent and the step's check as of hand-over,
-    so the reviewer judges against the step and not the author's framing; the
-    task line follows the brief, outside the author's text, and the live read it
-    names wins if the step changed. The task is in the parent's plan, so the
-    worker reads it with the parent's ``thread_id`` (same user and project is
-    the whole access rule), and that read does not depend on the attach, so a
-    failed attach leaves the line true.
-    """
-    if step is None:
-        return message
-    return step.lead(message, (
-        f'Your plan task: "{step.title}" ({step.node_id}). Read its intent and '
-        f"acceptance criteria with plan_read(thread_id='{parent_thread_id}', "
-        f"node_id='{step.node_id}') before you start, and again if you're told it changed."
-    ))
 
 
 async def _spawn(
@@ -300,6 +286,7 @@ def _confinement_args(kwargs: dict[str, Any]) -> tuple[str, list[str]] | str:
 
 async def _hand_over(
     step, child_thread_id: str, parent: dict[str, Any], requested, *, via: str = "delegate_task",
+    version: str | None = None,
 ) -> dict:
     """Attach the worker to its task and say what happened.
 
@@ -317,7 +304,7 @@ async def _hand_over(
         return said()
     try:
         deferred = await run_in_db(partial(
-            public.hand_over_delegated_step, step, child_thread_id, parent, via=via,
+            public.hand_over_delegated_step, step, child_thread_id, parent, via=via, version=version,
         ))
     except Exception as exc:
         if not isinstance(exc, (public.PlanError, PermissionError)):

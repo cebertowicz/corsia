@@ -7,6 +7,7 @@ from typing import Any
 
 import plans.admission as admission
 import plans.boundary_after as after
+import plans.boundary_delegation as boundary_delegation
 import plans.boundary_edges as boundary_edges
 import plans.boundary_fields as fields
 import plans.bulk_fields as bulk_fields
@@ -24,7 +25,7 @@ import plans.service as service
 import plans.triage_lines as triage_lines
 import plans.user_steering as user_steering
 import plans.watch_operations as watch_operations
-from prompts import plan_tools as text, plan_wakes as wakes
+from prompts import plan_tools as text
 
 #: The refusal for finishing active work with nothing to rest the verdict on.
 FINISHED_WORK_NEEDS_EVIDENCE = (
@@ -173,24 +174,6 @@ def _dispatch_structure(plan_id, operation, params, common, db, workflow, actor)
     )
 
 
-def _replace_worker(node_id: str, params: dict, common: dict) -> dict:
-    """Replace a step's worker; name the old worker's own workers left running."""
-
-    result = mutations.replace_spawned_thread(
-        node_id, fields.text(params, "spawned_thread_id"),
-        **fields.expected(params), **common,
-    )
-    reply: dict = {"node": asdict(result.node)}
-    if result.replaced is not None:
-        reply["replaced_worker"] = result.replaced
-        notice = wakes.REPLACE_OLD_WORKER.format(thread=result.replaced)
-        if result.stranded:
-            reply["stranded_workers"] = result.stranded
-            notice += wakes.REPLACE_STRANDED.format(threads=", ".join(result.stranded))
-        reply["notice"] = notice
-    return reply
-
-
 def _mark_done(params: dict[str, Any], actor, common: dict, db) -> dict:
     """Accept the agent's own active work through the existing evidence lifecycle."""
     node_id = params["node_id"]
@@ -268,13 +251,10 @@ def _dispatch_settlement(operation: str, params: dict[str, Any], actor, common, 
         return after.after_close(
             node_id, service.CLOSED, params, common, executor=acting, closed_below=below,
         )
-    if operation == "attach_spawned_thread":
-        return mutations.attach_spawned_thread(
-            node_id, fields.text(params, "spawned_thread_id"),
-            **fields.expected(params), **common,
-        )
-    if operation == "replace_spawned_thread":
-        return _replace_worker(node_id, params, common)
+    if operation in boundary_delegation.WORKER_OPERATIONS:
+        # Attaching hands a review over and replacing stands a new reviewer in, so
+        # both are where a script-settled step names the version to check.
+        return boundary_delegation.dispatch(operation, node_id, params, common, db)
 
     fields.require_passed_verification(params)
     from plans import archival, review_usage
