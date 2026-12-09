@@ -1,4 +1,5 @@
 import { keyMessage } from './browserPaneInput';
+import { keyboardLift } from './browserPaneGeometry';
 import type { PanePoint } from './browserPane';
 
 export type TextFieldKind = 'text' | 'email' | 'number' | 'tel' | 'url' | 'search' | 'password' | 'one-time-code' | 'textarea' | 'editable';
@@ -10,6 +11,7 @@ const kinds = new Set<TextFieldKind>(['text', 'email', 'number', 'tel', 'url', '
 export class BrowserPaneTouch {
  private fields: TextField[] = [];
  private input: HTMLInputElement | HTMLTextAreaElement | null = null;
+ private page: HTMLElement | null = null;
 
  constructor(private readonly send: (message: object) => void, private readonly pointer: (event: PointerEvent) => void = () => {}) {}
 
@@ -21,7 +23,23 @@ export class BrowserPaneTouch {
  }
 
  clear(): void { this.fields = []; this.close(); }
- close(): void { this.input?.blur(); this.input?.remove(); this.input = null; }
+ close(): void { this.input?.blur(); this.input?.remove(); this.input = null; this.fit(); }
+
+ /**
+  * Whether a tapped page field's input holds the focus, and with it the phone keyboard. A press elsewhere on the pane
+  * leaves the focus there until the finger lifts: taking it at the press closes the keyboard mid-tap, and the page moves
+  * under the finger before the release.
+  */
+ get focused(): boolean { return !!this.input && document.activeElement === this.input; }
+
+ /** Raises the pane's page (its `--pane-lift`) so the focused field clears an open phone keyboard, and lowers it again once none covers it. */
+ fit(): void {
+  if (!this.page) return;
+  const lift = Number.parseFloat(this.page.style.getPropertyValue('--pane-lift')) || 0;
+  const box = this.focused ? this.input!.getBoundingClientRect() : null;
+  const next = box ? keyboardLift({ top: box.top + lift, bottom: box.bottom + lift }, this.page.getBoundingClientRect().top) : 0;
+  this.page.style.setProperty('--pane-lift', `${Math.round(next)}px`);
+ }
 
  tap(point: PanePoint, canvas: HTMLCanvasElement, placement: {left: number; top: number; scale: number}): void {
   const field = this.fields.find(item => point.x >= item.x && point.x < item.x + item.width && point.y >= item.y && point.y < item.y + item.height);
@@ -44,7 +62,8 @@ export class BrowserPaneTouch {
    position: 'absolute', left: `${canvas.offsetLeft + placement.left + field.x * placement.scale}px`, top: `${canvas.offsetTop + placement.top + field.y * placement.scale}px`,
    width: `${field.width * placement.scale}px`, height: `${field.height * placement.scale}px`, boxSizing: 'border-box', margin: '0', padding: '0',
    border: '0', outline: 'none', boxShadow: 'none', background: 'transparent', appearance: 'none', webkitAppearance: 'none',
-   color: 'transparent', webkitTextFillColor: 'transparent', caretColor: 'transparent', webkitTapHighlightColor: 'transparent', fontSize: 'var(--text-input, 16px)'
+   color: 'transparent', webkitTextFillColor: 'transparent', caretColor: 'transparent', webkitTapHighlightColor: 'transparent', fontSize: 'var(--text-input, 16px)',
+   translate: '0 calc(-1 * var(--pane-lift, 0px))'
   });
   const forward = () => {
    const text = input.value;
@@ -101,8 +120,10 @@ export class BrowserPaneTouch {
    window.addEventListener('pointercancel', end, true);
   });
   canvas.parentElement.appendChild(input);
+  this.page = canvas.parentElement;
   this.input = input;
   input.focus({ preventScroll: true });
+  this.fit();
  }
 
  private key(key: string, type: 'keydown' | 'keyup'): void {

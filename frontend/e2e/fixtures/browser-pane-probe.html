@@ -10,6 +10,11 @@ const params = new URLSearchParams(location.search);
 if (params.has('phone-signin')) {
  document.body.innerHTML = `<h1 style="font:24px sans-serif;margin:20px">Sign in</h1><label for="email" style="position:fixed;left:10%;top:30%;font:16px sans-serif">Email</label><input id="email" type="email" placeholder="Email address" style="top:40%;left:10%;width:80%;height:10%;padding:10px;border:1px solid #555;background:rgb(240,240,240)" oninput="if(this.value==='hi')this.style.background='rgb(180,225,255)';if(this.value==='hi!')this.style.background='rgb(180,255,180)'">`;
 }
+if (params.has('signin-low')) {
+ // A sign-in step that fits the screen: the field sits low enough for a phone keyboard to cover it, with a Show button
+ // above it, Continue under it and a floating round scroll arrow at the bottom edge, as on some sites' sign-in pages.
+ document.body.innerHTML = `<button id="show" style="top:57%;left:10%;width:40%;height:7%;background:rgb(30,90,200)" onclick="this.style.background='rgb(0,200,0)'">Show</button><input id="field" aria-label="Field" style="top:66%;left:10%;width:80%;height:8%;border:1px solid #555;background:rgb(240,240,240)" oninput="if(this.value==='hi')this.style.background='rgb(180,225,255)'"><button id="continue" style="top:80%;left:50%;width:40%;height:8%;background:rgb(30,90,200)" onclick="this.style.background='rgb(0,200,0)'">Continue</button><button id="arrow" aria-label="Scroll down" style="top:auto;bottom:16px;left:calc(50% - 22px);width:44px;height:44px;border-radius:50%;background:rgb(200,120,0)" onclick="this.style.background='rgb(120,0,160)'">v</button>`;
+}
 if (params.has('popup-opener')) {
  document.getElementById('probe-button').onclick = () => window.open('browser-pane-probe.html?popup', '_blank');
  if (params.has('timed')) setTimeout(() => { const popup = window.open('browser-pane-probe.html?popup', '_blank'); setTimeout(() => popup?.close(), 5000); }, 5000);

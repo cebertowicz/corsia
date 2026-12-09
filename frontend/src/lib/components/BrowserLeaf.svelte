@@ -238,7 +238,7 @@
 		if (!point) return;
 		if (event.pointerType === 'touch' && !overlay) event.preventDefault();
 		if (event.type === 'pointerdown') {
-			if (!overlay) { touchFocus = event.pointerType === 'touch' || event.pointerType === 'pen'; canvas.focus(); }
+			if (!overlay) { touchFocus = event.pointerType === 'touch' || event.pointerType === 'pen'; if (!touchInput.focused) canvas.focus(); }
 			activePointer = event.pointerId;
 			if (!overlay) canvas.setPointerCapture(event.pointerId);
 			// Move before pressing because Chrome may use the last cursor position for a press.
@@ -250,6 +250,7 @@
 		} else {
 			const tapped = paneInput.release(event, point, event.type === 'pointercancel');
 			if (tapped && event.pointerType === 'touch' && !overlay) touchInput.tap(point, canvas, placement());
+			if (!overlay && !touchInput.focused && document.activeElement !== canvas) canvas.focus();
 			if (!overlay && canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
 			activePointer = null;
 		}
@@ -345,7 +346,7 @@
 
 	$effect(() => {
 		if (!browser || !streamThreadId) return;
-		const unwatchKeyboard = watchKeyboard(open => { keyboardOpen = open; });
+		const unwatchKeyboard = watchKeyboard(open => { keyboardOpen = open; touchInput.fit(); });
 		untrack(connect);
 		const unlisten = paneReturn.listen();
 		const unsubscribe = on('browser_opened', (data: { thread_id?: string }) => {
@@ -387,12 +388,12 @@
 	.browser-page { position: relative; display: flex; flex: 1; min-height: 0; overflow: hidden; }
 	.browser-page::after { content: ''; position: absolute; inset: 0; border: 2px solid var(--presence-color, var(--accent)); opacity: 0; pointer-events: none; transition: opacity 160ms ease; }
 	.browser-page.agent-present::after { opacity: 1; }
-	.agent-field-marker { position: absolute; z-index: 1; display: inline-flex; transform: translateY(-50%); opacity: 0; visibility: hidden; transition: opacity 160ms ease, visibility 0s linear 160ms; }
+	.agent-field-marker { position: absolute; z-index: 1; display: inline-flex; transform: translateY(-50%); translate: 0 calc(-1 * var(--pane-lift, 0px)); opacity: 0; visibility: hidden; transition: opacity 160ms ease, visibility 0s linear 160ms; }
 	.agent-field-marker.above { transform: translate(-100%, -100%); }
 	.agent-field-marker.shown { opacity: 1; visibility: visible; transition: opacity 160ms ease; }
 	.agent-field-marker :global(.avatar) { box-shadow: 0 0 0 2px var(--bg-primary); }
 	.pane-keys { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; pointer-events: none; color: transparent; caret-color: transparent; }
-	canvas { flex: 1; min-height: 0; width: 100%; outline: none; touch-action: none; transition: opacity 160ms ease; }
+	canvas { flex: 1; min-height: 0; width: 100%; outline: none; touch-action: none; transition: opacity 160ms ease; translate: 0 calc(-1 * var(--pane-lift, 0px)); }
 	.browser-page.ended canvas { opacity: 0.4; }
 	@media (prefers-reduced-motion: reduce) { canvas, .browser-page::after, .agent-field-marker, .agent-field-marker.shown { transition: none; } }
 </style>

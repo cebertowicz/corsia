@@ -150,6 +150,23 @@ describe('BrowserLeaf touch typing', () => {
 		canvas.dispatchEvent(pointer('pointerup', 90, 65, 'touch'));
 		expect(document.activeElement).not.toBe(input);
 	});
+	it('keeps the phone keyboard through a press elsewhere on the page and gives the pane the focus once the finger lifts', async () => {
+		const { canvas, socket } = render();
+		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
+		socket.receive({ type: 'text_fields', fields: [{ x: 10, y: 5, width: 40, height: 20, kind: 'password' }] });
+		canvas.dispatchEvent(pointer('pointerdown', 20, 35, 'touch'));
+		canvas.dispatchEvent(pointer('pointerup', 20, 35, 'touch'));
+		const input = host.querySelector<HTMLInputElement>('[data-pane-field]')!;
+		expect(document.activeElement).toBe(input);
+		// Taking the focus at the press would close the keyboard while the finger is down, and the page would move under it.
+		canvas.dispatchEvent(pointer('pointerdown', 90, 65, 'touch'));
+		expect(document.activeElement).toBe(input);
+		canvas.dispatchEvent(pointer('pointerup', 90, 65, 'touch'));
+		expect(document.activeElement).toBe(canvas);
+		expect(host.querySelector('[data-pane-field]')).toBeNull();
+		const presses = socket.sent.filter(message => message.type === 'input_mouse' && message.eventType !== 'mouseMoved');
+		expect(presses.slice(-2).map(({ eventType, x, y }) => [eventType, x, y])).toEqual([['mousePressed', 90, 40], ['mouseReleased', 90, 40]]);
+	});
 	it('closes the keyboard target when the page moves focus away or the person drags', async () => {
 		const { canvas, socket } = render();
 		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
