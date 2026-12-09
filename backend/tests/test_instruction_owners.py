@@ -233,6 +233,73 @@ def test_a_failed_default_is_logged_and_the_rest_carry_on(workspace, monkeypatch
     assert _with_db(lambda db: assign_missing_owners(workspace, db=db)) == (1, 1)
 
 
+def _file_lists(owners) -> dict[str, list[str]]:
+    """What each owner's file list shows, through the list's own predicate."""
+    from registry.view import _artifacts_for_thread
+
+    return _with_db(lambda db: {
+        owner: sorted(row["id"] for row in _artifacts_for_thread(db, owner)) for owner in owners})
+
+
+def _rows_taken_out() -> int:
+    return _with_db(lambda db: db.execute(
+        "SELECT COUNT(*) FROM artifact_registration_events WHERE event_type='ownership_row_retired' "
+        "AND json_extract(metadata,'$.trigger')='instruction_default_owner'").fetchone()[0])
+
+
+def test_recording_owners_changes_no_file_list_and_each_owner_still_reads(workspace):
+    from registry import ownership
+
+    lead = _lead()
+    _project(workspace, "led", conductor="led-conductor")
+    _project(workspace, "solo", conductor=None)
+    agent, reader = mk_session("agent-a"), mk_session("agent-b")
+    legacy = workspace / "context" / "LEGACY.md"
+    legacy.write_text("# legacy\n")
+    own = workspace / ".threads" / agent / "context" / "RESPONSIBILITY.md"
+    seen = workspace / ".threads" / reader / "context" / "RESPONSIBILITY.md"
+    for path in (own, seen):
+        path.parent.mkdir(parents=True)
+        path.write_text("# mine\n")
+    handed = workspace / "context" / "HANDED.md"
+    handed.write_text("# given up\n")
+
+    def released(path: Path):
+        # A file its agent's list already shows, with no owner: registered, then released.
+        def run(db) -> str:
+            row = registry_service.register_write_strict(reader, str(path), db=db)
+            db.commit()
+            ownership.release_artifact(
+                integration=row["integration"], type=row["type"], external_id=row["external_id"],
+                actor_thread_id=None, authority="test", reason="test", source_path="test:release", db=db)
+            db.commit()
+            return str(row["id"])
+        return _with_db(run)
+
+    shown = sorted([released(seen), released(handed)])
+    owners = (lead, "led-conductor", agent, reader, "ui", "project:led", "project:solo")
+    before = _file_lists(owners)
+    assert before[reader] == shown
+    assert _with_db(lambda db: (recorded_owner(seen, db=db), recorded_owner(handed, db=db))) == (None, None)
+
+    assert _with_db(lambda db: assign_missing_owners(workspace, db=db)) == (8, 0)
+
+    assert _file_lists(owners) == before  # no list gained a row, and the rows already shown are still there
+    expected = {
+        legacy: lead, own: agent, seen: reader, handed: lead,
+        workspace / "projects/led/context/PROJECT.md": "led-conductor",
+        workspace / "projects/solo/context/PROJECT.md": "project:solo",
+    }
+    for path, owner in expected.items():
+        assert _with_db(lambda db, path=path: recorded_owner(path, db=db)) == owner
+        file = _with_db(lambda db, path=path: classify(path, workspace=workspace, db=db))
+        assert _with_db(lambda db, file=file, owner=owner: is_allowed_owner(owner, file, db=db))
+    assert _rows_taken_out() == 6  # one per file the registry had never seen
+
+    assert _with_db(lambda db: assign_missing_owners(workspace, db=db)) == (0, 0)
+    assert _file_lists(owners) == before and _rows_taken_out() == 6
+
+
 # --- creation routes -----------------------------------------------------------------------------
 
 PASSWORD = "probe-Passw0rd-long-enough!"
