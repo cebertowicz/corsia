@@ -140,6 +140,45 @@ def test_turning_a_refusing_server_off_drops_its_key_problem(api):
     assert _row(api, server_id)["key_problem"] is None
 
 
+def test_a_key_change_on_a_server_turned_off_stores_the_key_and_keeps_it_off(api):
+    from llm import network_discovery as nd
+    from llm import server_observation as obs
+
+    server_id = _add(api)
+    api.server.required = GOOD
+    assert api.client.put(f"/api/settings/network-servers/{server_id}/enabled", json={"enabled": False}).status_code == 200
+
+    saved = api.client.put(f"/api/settings/network-servers/{server_id}", json={"api_key": GOOD})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["status"] == "disabled"
+    assert resolve_server(server_id) == GOOD
+
+    deleted = api.client.put(f"/api/settings/network-servers/{server_id}", json={"clear_key": True})
+    assert deleted.status_code == 200 and deleted.json()["status"] == "disabled"
+    # Nothing was probed: no refusal noted, no loaded models recorded, the row still reads as off.
+    assert server_id not in obs._KEY_REFUSAL
+    assert server_id not in nd._LOADED_BY_SERVER
+    row = _row(api, server_id)
+    assert row["status"] == "disabled" and row["key_problem"] is None
+
+
+def test_only_a_refused_key_is_counted_as_rejected(api, monkeypatch):
+    from infra import product_events
+
+    events: list[str] = []
+    monkeypatch.setattr(product_events, "emit_product_event", lambda _area, name, **_k: events.append(name))
+    server_id = _add(api, GOOD)
+    api.server.required = GOOD
+
+    assert api.client.put(f"/api/settings/network-servers/{server_id}", json={"api_key": OTHER}).status_code == 400
+    assert events == ["key_rejected"]
+
+    api.server.down = True
+    unreachable = api.client.put(f"/api/settings/network-servers/{server_id}", json={"api_key": OTHER})
+    assert unreachable.status_code == 400 and unreachable.json()["detail"].startswith("Couldn’t reach")
+    assert events == ["key_rejected"]
+
+
 def test_a_removed_server_takes_no_key(api):
     from llm import network_discovery as nd
 

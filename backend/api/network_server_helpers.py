@@ -35,13 +35,17 @@ def _entered_key(raw: str | None) -> str:
         raise HTTPException(400, detail=str(exc)) from None
 
 
-def _probe_refusal(url: str, status: int, key: str) -> str:
+class _KeyRefused(HTTPException):
+    """oMLX answered 401 or 403: it wants a key, or a different one. Other refusals stay plain."""
+
+
+def _probe_refusal(url: str, status: int, key: str) -> HTTPException:
     """Why an oMLX probe was refused. A 401 or 403 means the server wants a key."""
     if status in (401, 403):
         if key:
-            return "Couldn’t sign in with that API key. Check the key and try again."
-        return "oMLX on that Mac needs an API key. Enter it and try again."
-    return f"{url} returned HTTP {status}"
+            return _KeyRefused(400, detail="Couldn’t sign in with that API key. Check the key and try again.")
+        return _KeyRefused(400, detail="oMLX on that Mac needs an API key. Enter it and try again.")
+    return HTTPException(400, detail=f"{url} returned HTTP {status}")
 
 
 async def _check_omlx_key(hostname: str, port: int, key: str) -> None:
@@ -57,11 +61,10 @@ async def _check_omlx_key(hostname: str, port: int, key: str) -> None:
         async with httpx.AsyncClient(timeout=nd.PROBE_TIMEOUT_SECONDS) as client:
             health = await client.get(health_url, headers=health_headers)
             if health.status_code != 200:
-                raise HTTPException(400, detail=_probe_refusal(health_url, health.status_code, key))
+                raise _probe_refusal(health_url, health.status_code, key)
             models_resp = await client.get(catalog_url, headers=catalog_headers)
             if models_resp.status_code != 200:
-                raise HTTPException(
-                    400, detail=_probe_refusal(catalog_url, models_resp.status_code, key))
+                raise _probe_refusal(catalog_url, models_resp.status_code, key)
     except HTTPException:
         raise
     except Exception:
@@ -116,7 +119,8 @@ async def update_omlx_key(server: dict, body) -> dict:
             raise HTTPException(400, detail="Couldn’t find this server’s address. Remove it and add it again.")
         try:
             await _check_omlx_key(str(endpoints[0]["host"]), int(server["port"]), key)
-        except HTTPException:
+        except _KeyRefused:
+            # Only the server's own refusal counts; an unreachable server says nothing about the key.
             emit_product_event("omlx_server", "key_rejected")
             raise
 

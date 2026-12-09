@@ -265,9 +265,12 @@ async def _sweep_all_servers() -> None:
 
 
 async def sweep_now(server: dict) -> dict:
-    """Probe one server now rather than at the next sweep; its row as it then stands."""
-    async with httpx.AsyncClient(timeout=PROBE_TIMEOUT_SECONDS) as client:
-        await _sweep_one(client, server)
+    """Probe one server now rather than at the next sweep; its row as it then stands.
+
+    A server turned off or removed is not probed, the sweep loop's own rule: no source revives it."""
+    if server.get("status") not in ("disabled", "removed"):
+        async with httpx.AsyncClient(timeout=PROBE_TIMEOUT_SECONDS) as client:
+            await _sweep_one(client, server)
     return await run_in_db(get_server, server["id"]) or server
 
 
