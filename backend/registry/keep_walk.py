@@ -59,3 +59,11 @@ def entry_estimate(entry: Path) -> tuple[float, float | None]:
             marker = _entry_time(found)
             newest = max(newest, marker)
     return newest, marker
+
+
+def folder_may_hide_marker(entry: Path) -> bool:
+    """Whether the entry is a folder, which may hold a nested marker the estimate cannot see.
+
+    The Files list never lists a folder, so an unmarked one cannot be ruled out.
+    """
+    return stat.S_ISDIR(entry.lstat().st_mode)

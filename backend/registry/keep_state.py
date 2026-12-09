@@ -44,16 +44,36 @@ def collect_marks(db, locations: list[tuple[Path, Path]], *, areas: WorkAreas) -
     records = [(row[0], row[1], row[2]) for row in keep_rows]
     records += [(row[0], row[1], 'registration') for row in registration_rows]
     parents: dict[Path, Path] = {}
+    # Look each mark up in two maps instead of testing it against every entry: the
+    # entries a mark is at or under, and the entries it is a folder-level mark above.
+    by_entry: dict[Path, list[tuple[Path, Path]]] = {}
+    above: dict[Path, list[tuple[Path, Path]]] = {}
+    working_roots: dict[Path, bool] = {}
+    for pair in unique:
+        root, entry = pair
+        by_entry.setdefault(entry, []).append(pair)
+        if root not in working_roots:
+            working_roots[root] = areas.is_working_root(root)
+        for ancestor in entry.parents:
+            above.setdefault(ancestor, []).append(pair)
+            if ancestor == root:
+                break
     for path, at, source in records:
         mark = canonical_path(path, parents) if source == 'registration' else Path(path)
-        for root, entry in unique:
+        matched: dict[tuple[Path, Path], None] = {}
+        for candidate in (mark, *mark.parents):
+            for pair in by_entry.get(candidate, ()):
+                matched[pair] = None
+        for pair in above.get(mark, ()):
+            root = pair[0]
+            if mark == root or root in mark.parents:
+                matched[pair] = None
+        for root, entry in matched:
             # Only a work-area root that is itself a working folder excludes its
             # registrations; a nested directory named working is ordinary content.
-            working_root = areas.is_working_root(root)
-            if source == 'registration' and working_root and (mark == root or root in mark.parents):
+            if source == 'registration' and working_roots[root] and (mark == root or root in mark.parents):
                 continue
-            if mark == entry or entry in mark.parents or (mark in entry.parents and (mark == root or root in mark.parents)):
-                result[entry].append((_date(at), source))
+            result[entry].append((_date(at), source))
     return result
 
 

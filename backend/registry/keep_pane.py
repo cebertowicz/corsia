@@ -7,7 +7,7 @@ from pathlib import Path
 from registry.keep_areas import WorkAreas
 from registry.keep_facts import cached_states
 from registry.keep_state import collect_marks, keep_state, leave_date
-from registry.keep_walk import _entry_time, entry_estimate
+from registry.keep_walk import _entry_time, entry_estimate, folder_may_hide_marker
 
 log = logging.getLogger(__name__)
 
@@ -29,7 +29,8 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
     A cached answer comes from the cleanup walk. A row without one is estimated from
     its entry's own inode and the row's file, never walked and never stored, so the
     list costs a few lstats per row. An estimate can only be earlier than the walk's
-    answer, so an estimated leave date that has already passed is not shown.
+    answer, so an estimated leave date that has already passed is not shown. An unkept
+    folder may hold a nested marker the estimate cannot see, so it reads unknown.
     """
     states = cached_states(db, list(resolved_paths.values()))
     unknown = set()
@@ -52,6 +53,9 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
                     try:
                         per_entry[entry] = keep_state(path, db, now, areas=areas, location=location, marks=marks,
                                                       facts={entry: entry_estimate(entry)})
+                        # An unmarked folder may hold a nested marker the estimate cannot see.
+                        if not per_entry[entry]['kept'] and folder_may_hide_marker(entry):
+                            per_entry[entry] = None
                     except OSError as error:
                         log.warning('Keep read failed for %s: %r', entry, error)
                         per_entry[entry] = None

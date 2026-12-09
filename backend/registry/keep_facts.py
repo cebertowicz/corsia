@@ -65,7 +65,7 @@ def cached_states(db, paths: list[Path]) -> dict[Path, dict | None]:
 def refresh_for_thread(thread_id: str) -> bool:
     """Walk every pane entry of a thread and store the facts; return whether the fill committed.
 
-    This is the walk; only the nightly cleanup calls it, never a request.
+    This is the walk. No request path calls it; the nightly removal job will (not built yet).
     """
     from registry.keep_areas import WorkAreas
     from registry.keep_state import collect_marks, keep_state

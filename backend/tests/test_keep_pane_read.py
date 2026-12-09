@@ -79,7 +79,7 @@ def test_pane_open_never_walks_and_never_stores(integration_client, monkeypatch)
     monkeypatch.setattr(keep_walk, 'entry_facts', refuse)
     for _ in range(2):
         pane = _open(integration_client, thread)
-        assert _node(pane, entry)['leave_date'] is not None
+        assert _node(pane, entry)['kept'] is None and _node(pane, entry)['leave_date'] is None
     assert len(count) == 6
     db = get_db()
     try:
@@ -105,12 +105,13 @@ def test_estimate_matches_walk_when_the_entry_holds_its_newest_change(integratio
     estimated = _open(integration_client, thread)
     assert keep_facts.refresh_for_thread(thread)
     walked = _open(integration_client, thread)
-    for path in (entry, *entries):
+    for path in entries:
         assert _node(estimated, path)['leave_date'] == _node(walked, path)['leave_date']
         assert _node(estimated, path)['kept'] == _node(walked, path)['kept']
+    assert _node(estimated, entry)['kept'] is None and _node(walked, entry)['kept'] is False
 
 
-def test_deeper_newer_change_shows_an_earlier_date_until_the_walk(integration_client, monkeypatch):
+def test_unmarked_folder_reads_unknown_until_the_walk(integration_client, monkeypatch):
     from registry import keep_facts
 
     thread, _, _, _, _ = _setup(monkeypatch)
@@ -121,11 +122,29 @@ def test_deeper_newer_change_shows_an_earlier_date_until_the_walk(integration_cl
                                  parent_thread_id=thread, db=db)
     finally:
         db.close()
-    estimated = _node(_open(integration_client, thread), entry)['leave_date']
+    estimated = _node(_open(integration_client, thread), entry)
+    assert estimated['kept'] is None and estimated['leave_date'] is None
     assert keep_facts.refresh_for_thread(thread)
-    walked = _node(_open(integration_client, thread), entry)['leave_date']
-    assert estimated is not None and walked is not None
-    assert datetime.fromisoformat(estimated) < datetime.fromisoformat(walked)
+    walked = _node(_open(integration_client, thread), entry)
+    assert walked['kept'] is False and walked['leave_date'] is not None
+
+
+def test_folder_kept_by_a_nested_marker_never_reads_unkept_with_a_date(integration_client, monkeypatch):
+    from registry import keep_facts
+
+    thread, _, _, _, _ = _setup(monkeypatch)
+    entry, nested = _folder_entry(thread, -1)
+    (nested.parent / '.corsia-keep').write_text('')
+    db = get_db()
+    try:
+        models.register_artifact(integration='local', type='document', external_id=str(entry), path=str(entry),
+                                 parent_thread_id=thread, db=db)
+    finally:
+        db.close()
+    estimated = _node(_open(integration_client, thread), entry)
+    assert estimated['kept'] is None and estimated['leave_date'] is None
+    assert keep_facts.refresh_for_thread(thread)
+    assert _node(_open(integration_client, thread), entry)['kept'] is True
 
 
 @pytest.mark.parametrize('walked', [False, True])
