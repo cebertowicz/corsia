@@ -181,6 +181,7 @@ Source: `backend/infra/held_replies_schema.py`.
 | `error_ref` | TEXT | No | No | — | — |
 | `created_at` | TEXT | No | Yes | — | — |
 | `decided_at` | TEXT | No | No | — | — |
+| `version` | TEXT | No | No | — | — |
 
 Indexes: `idx_held_replies_idempotency` (sender_thread_id, recipient_thread_id, idempotency_key, partial unique), `idx_held_replies_user_state` (user_id, state, created_at), `sqlite_autoindex_held_replies_1` (id, unique).
 
@@ -315,6 +316,25 @@ Source: `backend/infra/presence_schema.py`.
 | `focus_spans` | TEXT | No | No | — | — |
 
 Indexes: `idx_presence_visits_thread` (thread_id, entered_at), `idx_presence_visits_user_time` (user_id, entered_at).
+
+### `step_script_runs`
+
+Source: `backend/infra/continuation_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `run_id` | TEXT | Yes | No | — | — |
+| `script_id` | TEXT | No | Yes | — | — |
+| `thread_id` | TEXT | No | Yes | — | — |
+| `scope_id` | TEXT | No | Yes | — | — |
+| `node_id` | TEXT | No | Yes | — | — |
+| `attempt_id` | TEXT | No | Yes | — | — |
+| `stdin` | BLOB | No | No | — | — |
+| `state` | TEXT | No | Yes | — | — |
+| `created_at` | TEXT | No | Yes | — | — |
+| `started_at` | TEXT | No | No | — | — |
+
+Indexes: `idx_step_script_runs_state_created` (state, created_at), `sqlite_autoindex_step_script_runs_1` (run_id, unique).
 
 ### `thread_presence`
 

@@ -12,9 +12,9 @@ import logging
 
 import plans.node_states as node_states
 import plans.notifications as notifications
-import plans.plan_wake as plan_wake
 import plans.plan_write as plan_write
 import plans.review_settle as review_settle
+import plans.review_settle_script as review_settle_script
 import plans.service as service
 from plans.delegation_epoch import attached_since, open_leaves, open_row_sql, return_rows
 from plans.harvest_review_event import HARVEST_EVENT, latest_review_event_sql
@@ -292,13 +292,14 @@ def record_round_return(
 
 
 def _harvest(node, attachment, payload, child_event, db, reply: str = "") -> bool:
-    """Harvest one return as a unit: event, review transition, slot, a reviewer's verdict settle, and wake.
+    """Harvest one return as a unit: event, review transition, slot, a reviewer's verdict settle or settle-script start, and wake.
 
     The result-bearing wake is the one way the parent learns the return, so
     a return the parent cannot take now (no model, or nothing left to act on)
     is not harvested at all: the savepoint is rolled back and the node is
     left, whole, for a later sweep. Nothing records an epoch as completed
-    without the wake that reports it.
+    without the wake that reports it - or, for a step whose settle is a script,
+    without the run whose report will.
     """
     db.execute("SAVEPOINT harvest_one")
     service._event(
@@ -318,10 +319,7 @@ def _harvest(node, attachment, payload, child_event, db, reply: str = "") -> boo
     _hand_on_parent_slot(node, db)
     accepted = review_settle.settle_at_harvest(db, node, payload["spawned_thread_id"])
     if accepted == review_settle.NOT_SETTLED:
-        accepted = plan_wake.notify_returned(
-            db, node_id=node["id"], child_plan_id=payload["child_plan_id"],
-            worker_thread_id=payload["spawned_thread_id"], reply=reply,
-        )
+        accepted = review_settle_script.start_or_tell_author(db, node, payload, reply)
     if accepted is None:
         db.execute("ROLLBACK TO harvest_one")
     db.execute("RELEASE harvest_one")

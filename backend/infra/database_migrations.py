@@ -277,6 +277,7 @@ from infra.migration_214_to_215_host_command_items import migrate_214_to_215
 from infra.migration_215_to_216_artifact_external_index import migrate_215_to_216
 from infra.migration_216_to_217_credential_scopes import migrate_216_to_217
 from infra.migration_217_to_218_step_standards_receipts import migrate_217_to_218
+from infra.migration_218_to_219_step_script_runs import migrate_218_to_219
 from infra.migration_mcp_secrets import FROM_VERSION as MCP_SECRETS_FROM_VERSION
 from infra.migration_mcp_secrets import migrate_mcp_secrets
 
@@ -376,7 +377,7 @@ class MigrationResult:
 #: build never inherits the ladder.
 MIGRATIONS: dict[int, MigrationStep] = {}
 
-ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217})
+ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218})
 """From-versions proven to only create tables or indexes, add nullable columns
 without references, or create triggers, and never branch on data.
 
@@ -1000,6 +1001,7 @@ MIGRATIONS[214] = migrate_214_to_215
 MIGRATIONS[215] = migrate_215_to_216
 MIGRATIONS[216] = migrate_216_to_217
 MIGRATIONS[217] = migrate_217_to_218
+MIGRATIONS[218] = migrate_218_to_219
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:

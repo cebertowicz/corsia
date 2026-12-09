@@ -45,7 +45,20 @@ def initialize_startup(logger) -> None:
     sweep_owed_status()
     initialize_workspace(WORKSPACE, logger)
     _hand_priorities_to_person(WORKSPACE, logger)
+    # Before the owner pass: handing a released file over counts as touching its row, so a row the
+    # first default-owner code showed must be taken out before that hand-over or it stays shown.
+    _retire_instruction_owner_rows(WORKSPACE, logger)
     _own_instruction_files(WORKSPACE, logger)
+
+
+def _retire_instruction_owner_rows(workspace, logger) -> None:
+    """Take out the file-list rows an earlier owner pass added; on error, log it and retry next start."""
+    from registry.instruction_owner_rows import run_startup_backfill
+
+    try:
+        run_startup_backfill(workspace, logger)
+    except Exception:
+        logger.exception("instruction owner rows cleanup failed; it runs again at the next start")
 
 
 def _own_instruction_files(workspace, logger) -> None:

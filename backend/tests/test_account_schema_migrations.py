@@ -912,6 +912,9 @@ def test_genuine_deployed80_upgrades_to_fresh83_once_and_keeps_every_row(tmp_pat
         # 217 -> 218 adds the standards receipts table.
         from infra.migration_217_to_218_step_standards_receipts import migrate_217_to_218
         migrate_217_to_218(db)
+        # 218 -> 219 adds the step script queue.
+        from infra.migration_218_to_219_step_script_runs import migrate_218_to_219
+        migrate_218_to_219(db)
         db.commit()
         with closing(sqlite3.connect(":memory:")) as fresh:
             initialize_schema(fresh)
@@ -1045,7 +1048,7 @@ def test_the_ladder_keeps_stored_names_at_78_and_the_account_steps_after_it() ->
     from infra.migration_82_to_83_account_rollover import migrate_82_to_83
     from infra.migration_166_to_167_uniform_signin import migrate_166_to_167
 
-    assert SCHEMA_VERSION == 218
+    assert SCHEMA_VERSION == 219
     assert MIGRATIONS[_LADDER_END] is migrate_166_to_167
     assert (MIGRATIONS[78], MIGRATIONS[79], MIGRATIONS[80], MIGRATIONS[81]) == (migrate_78_to_79, migrate_79_to_80, migrate_80_to_81, migrate_81_to_82)
     assert MIGRATIONS[82] is migrate_82_to_83

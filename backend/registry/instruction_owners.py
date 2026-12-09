@@ -35,6 +35,7 @@ _ROLES = "roles"
 _THREADS = ".threads"
 _STANDARDS = ("shared", "standards")
 _SUFFIX = ".md"
+_DEFAULT_OWNER = "instruction_default_owner"
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,9 +177,16 @@ def ensure_owner(path: str | Path, *, workspace: str | Path, db, owner: str | No
 
     Returns the owner registered, or None when the file already had one, is an ordinary document,
     or has nobody to give it to yet. A registration failure raises: the caller decides how it shows.
+
+    Recording who answers for a file changes no file list, the same way the shared-folder
+    assignment does it (``shared_ownership_assignment.apply_shared_ownership``): a file the
+    registry has never seen is registered and its new row taken straight out of the list; a file
+    it knows but nobody owns (a released one: a plain write leaves that unowned) is handed to the
+    owner without being shown to them. A row a list already showed stays as it was.
     """
     from infra.database import write_transaction
-    from registry import service
+    from registry import node_retirement, service
+    from registry.ownership import rehome_artifact
 
     file = classify(path, workspace=workspace, db=db)
     if file is None or not file.path.is_file() or file.path.is_symlink():
@@ -188,8 +196,20 @@ def ensure_owner(path: str | Path, *, workspace: str | Path, db, owner: str | No
     chosen = owner or default_owner(file, db=db)
     if chosen is None:
         return None
-    with write_transaction(db, scope="instruction_default_owner") as tx:
-        service.register_write_strict(chosen, str(file.path), db=tx)
+    with write_transaction(db, scope=_DEFAULT_OWNER) as tx:
+        artifact = service.find_file_identity(str(file.path), db=tx)
+        if artifact is None:
+            artifact = service.register_write_strict(chosen, str(file.path), db=tx)
+            node_retirement.retire_ownership_row(
+                tx, artifact_id=str(artifact["id"]), thread_id=chosen, trigger=_DEFAULT_OWNER,
+            )
+        if artifact_owner(str(artifact["id"]), db=tx) is None:
+            rehome_artifact(
+                integration=str(artifact["integration"]), type=str(artifact["type"]),
+                external_id=str(artifact["external_id"]), new_owner_thread_id=chosen,
+                actor_thread_id=None, authority="system", reason=_DEFAULT_OWNER,
+                source_path=str(file.path), db=tx, show_to_new_owner=False,
+            )
     return chosen
 
 
