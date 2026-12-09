@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 from typing import Any
@@ -166,6 +167,10 @@ def _persist_files(target: BootloaderTarget, files: list[str], db) -> None:
     )
 
 
+class _OwnerNotRecorded(Exception):
+    """A file the person created could not be made theirs, so none of the change was kept."""
+
+
 def _write_context_change(
     db,
     *,
@@ -174,8 +179,14 @@ def _write_context_change(
     action: str,
     files: list[str],
     expected_files: list[str] | None,
+    created_by_person: Path | None = None,
 ) -> None:
-    """Commit one edit with current ownership and saved-list evidence."""
+    """Commit one edit with current ownership and saved-list evidence.
+
+    ``created_by_person`` is a file the person just created. Making it theirs (``ensure_owner``)
+    runs in this same transaction, so adding it to context and recording its owner hold together
+    or not at all.
+    """
     with write_transaction(db, scope="context_bootloader_change") as connection:
         if target.scope == "thread" and not get_thread_for_user(
             target.target_id, user_id, db=connection,
@@ -201,6 +212,14 @@ def _write_context_change(
             action=action,
             files=files,
         )
+        if created_by_person is not None:
+            from registry.instruction_owners import ensure_owner
+            from registry.shared_principals import UI_PRINCIPAL
+
+            try:
+                ensure_owner(created_by_person, workspace=config.WORKSPACE, db=connection, owner=UI_PRINCIPAL)
+            except Exception as exc:
+                raise _OwnerNotRecorded from exc
 
 
 @router.patch("")
@@ -277,21 +296,17 @@ async def attach_bootloader_file(body: dict, user: dict = Depends(require_user))
     return {"ok": True, **result}
 
 
-def _own_created_file(target: BootloaderTarget, created: str, db) -> None:
-    """A workspace or agent instruction file the person creates here is theirs; a failure is reported, not hidden.
+def _undo_create(path: Path, written: str) -> str:
+    """Remove the file a rolled-back create wrote, and return the sentence the person reads.
 
-    A project file is left to the project's own default owner (its conductor, or the project).
+    Only this request's own bytes are removed; a file that changed since belongs to whoever changed it.
     """
-    from registry.instruction_owners import ensure_owner
-    from registry.shared_principals import UI_PRINCIPAL
-
-    if target.scope == "project":
-        return
-    path = Path(created) if Path(created).is_absolute() else target.root / created
-    try:
-        ensure_owner(path, workspace=config.WORKSPACE, db=db, owner=UI_PRINCIPAL)
-    except Exception as exc:
-        raise ValueError(f"File saved at {created} and added to context, but its owner was not recorded: {exc}") from exc
+    with contextlib.suppress(OSError):  # whether it went is read from disk on the next line
+        if not path.is_symlink() and path.read_bytes() == written.encode("utf-8"):
+            path.unlink()
+    if path.exists():
+        return "Couldn’t add the file to context. It was saved. Use Add existing to add it."
+    return "Couldn’t create the file. Try again."
 
 
 @router.post("/file")
@@ -313,18 +328,15 @@ async def create_and_attach_bootloader_file(body: dict, user: dict = Depends(req
                     raise ValueError(
                         "Project context files must be direct context/*.md files"
                     )
-            created = create_bootloader_file(
-                target,
-                requested_path,
-                content=str(body.get("content") or ""),
-            )
+            content = str(body.get("content") or "")
+            created = create_bootloader_file(target, requested_path, content=content)
+            # A workspace or agent file the person creates here is theirs; a project file keeps the
+            # project's own default owner.
+            path = Path(created) if Path(created).is_absolute() else target.root / created
             current: list[str] | None = None
             if target.scope == "project":
                 files = _current_files(target, db)
-                from registry.bootload import (
-                    report_sync_failure,
-                    sync_bootload_documents,
-                )
+                from registry.bootload import report_sync_failure, sync_bootload_documents
 
                 failure = sync_bootload_documents(
                     target.target_id,
@@ -350,18 +362,19 @@ async def create_and_attach_bootloader_file(body: dict, user: dict = Depends(req
                     action="create",
                     files=files,
                     expected_files=current,
+                    created_by_person=None if target.scope == "project" else path,
                 )
             except ValueError as exc:
                 raise ValueError(
                     f"File saved at {created}, but context was not updated: {exc}"
                 ) from exc
-            _own_created_file(target, created, db)
+            except _OwnerNotRecorded as exc:
+                # CORSIA's failure, not the person's input: a 500 is logged under the reference it answers with.
+                raise HTTPException(500, _undo_create(path, content)) from exc
             return {
                 "scope": target.scope,
                 "target_id": target.target_id,
-                "path": str((target.root / created).resolve(strict=False))
-                if not Path(created).is_absolute()
-                else created,
+                "path": created if Path(created).is_absolute() else str(path.resolve(strict=False)),
                 "stored_path": (
                     f"context/{created}" if target.scope == "project" else created
                 ),
