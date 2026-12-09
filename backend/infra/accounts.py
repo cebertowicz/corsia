@@ -233,7 +233,6 @@ def _last_steps(staged: user_profile.StagedProfile | None, first_run_path: str, 
             setup_marker.record_created_file(user_profile.PROFILE_RELATIVE_PATH.as_posix(), staged.created_sha256)
         if staged:
             staged.publish()
-            user_profile.own_profile(conn)
 
     return last_steps
 

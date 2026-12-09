@@ -33,19 +33,6 @@ def _rehome_to_thread(db, integration, type_, external_id, new_owner_thread_id, 
     )
 
 
-def _owner_check(integration: str, type_: str, external_id: str, new_owner: str):
-    """Whether ``new_owner`` may own this instruction or standards file, judged before the write transaction."""
-    from infra import config
-    from infra.database import get_db
-    from registry.instruction_owners import check_owner_change
-
-    db = get_db()
-    identity = models.routing_registrations(integration, type_, external_id, db=db).get("identity") or {}
-    # The person may own any document, so a handover to them is not judged.
-    return check_owner_change(
-        identity.get("path"), None if new_owner == "user" else new_owner, workspace=config.WORKSPACE, db=db)
-
-
 class ArtifactRehomeTool(Tool):
     """Explicitly transfer artifact ownership."""
 
@@ -90,7 +77,6 @@ class ArtifactRehomeTool(Tool):
 
         def _rehome():
             try:
-                check = _owner_check(integration, type_, external_id, new_owner_thread_id)
                 with write_transaction(None, scope="tool_rehome_artifact") as db:
                     routing = models.routing_registrations(integration, type_, external_id, db=db)
                     owner = routing.get("owner")
@@ -126,12 +112,11 @@ class ArtifactRehomeTool(Tool):
                             "current_owner_thread_id": current_owner,
                             "requested_owner_thread_id": new_owner_thread_id,
                         }
-                    if check.refusal:
-                        return "person_error", check.refusal
-                    return "ok", _rehome_to_thread(
+                    result = _rehome_to_thread(
                         db, integration, type_, external_id, new_owner_thread_id,
                         actor_thread_id, authority, reason, causal_event_id, kwargs.get("metadata"),
                     )
+                    return "ok", result
             except Exception as e:
                 return "error", str(e)
 

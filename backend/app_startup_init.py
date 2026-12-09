@@ -45,24 +45,6 @@ def initialize_startup(logger) -> None:
     sweep_owed_status()
     initialize_workspace(WORKSPACE, logger)
     _hand_priorities_to_person(WORKSPACE, logger)
-    _own_instruction_files(WORKSPACE, logger)
-
-
-def _own_instruction_files(workspace, logger) -> None:
-    """Give each ownerless instruction or standards file its default owner; failures are logged, retried next start."""
-    from infra.database import get_db
-    from registry.instruction_owners import assign_missing_owners
-
-    db = get_db()
-    try:
-        registered, failed = assign_missing_owners(workspace, db=db)
-    except Exception:
-        logger.exception("instruction file owner pass failed; it runs again at the next start")
-        return
-    finally:
-        db.close()
-    if registered or failed:
-        logger.info("instruction file owners: {} registered, {} failed", registered, failed)
 
 
 def _hand_priorities_to_person(workspace, logger) -> None:

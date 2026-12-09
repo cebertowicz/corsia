@@ -51,7 +51,6 @@ def update_account(
                 save_usage_sharing(usage_sharing, db=conn)
             if staged:
                 staged.publish()
-                user_profile.own_profile(conn)
                 # A profile the unfinished-setup marker lists must keep matching its digest, or a relaunch
                 # would leave the abandoned setup's name behind; a marker that cannot be updated undoes it.
                 setup_marker.update_created_file(user_profile.PROFILE_RELATIVE_PATH.as_posix(), staged.sha256)
