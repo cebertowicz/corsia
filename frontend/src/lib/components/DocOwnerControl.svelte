@@ -18,7 +18,8 @@
 	let search = $state('');
 	let active = $state(0);
 	// The press is the commitment and each item holds its own last press until it lands or fails, whether a read or a send is on its way.
-	type Wanted = { id: string; name: string };
+	// It keeps the row's settler as it was when pressed: a pick sent after another document is opened hands its answer to its own document.
+	type Wanted = { id: string; name: string; settle: (value: DocOwnership) => void };
 	let wanted = $state.raw<Record<Role, Wanted | null>>({ owner: null, supervisor: null });
 	let sending = $state.raw<Record<Role, boolean>>({ owner: false, supervisor: false });
 	let failed = $state.raw<Record<Role, { message: string; list: string } | null>>({ owner: null, supervisor: null });
@@ -95,6 +96,7 @@
 	const outgoing: Record<Role, Promise<void> | null> = { owner: null, supervisor: null };
 	async function refresh(role: Role, seq: number) {
 		const id = artifactId;
+		const settle = onChange; // the parent's props follow the document now shown, so the read keeps the settler of the one it asks about
 		let value: DocOwnership;
 		for (;;) {
 			const out = [outgoing.owner, outgoing.supervisor].filter((each): each is Promise<void> => !!each);
@@ -112,7 +114,7 @@
 		// Other choices (the scope's lead or its agents changed) make a failure's sentence untrue: it is cleared, so a later read can't bring it back.
 		for (const each of ['owner', 'supervisor'] as const) { const was = failed[each]; if (was && was.list !== shownList(value, each)) fail(each, null); }
 		rowMotion = picker === role;
-		onChange(value);
+		settle(value);
 		await tick();
 		if (seq !== opened || picker !== role) return;
 		active = Math.max(0, matches.findIndex((choice) => choice.id === highlighted));
@@ -161,7 +163,7 @@
 		// Pressing what is already saved sends nothing, and drops a pick of this role not yet sent (the last press wins).
 		// While a change is out, what is saved is about to change, so the press is kept and judged once that change settles.
 		if (!draining[role] && isSaved(role, picked.id, known ?? ownership)) { want(role, null); return; }
-		want(role, { id: picked.id, name: picked.name });
+		want(role, { id: picked.id, name: picked.name, settle: onChange });
 		fail(role, null);
 		void drain(role);
 	}
@@ -188,7 +190,7 @@
 					return;
 				}
 				if (isSaved(role, choice.id, current)) { if (wanted[role] === mine) want(role, null); continue; }
-				const settle = onChange; // what the row on screen does with the answer is fixed when the pick is sent
+				const settle = mine.settle;
 				let release!: () => void;
 				outgoing[role] = new Promise<void>((resolve) => { release = resolve; });
 				sending = { ...sending, [role]: true };

@@ -435,6 +435,41 @@ describe('DocOwnerControl reading the list as the picker opens', () => {
 		wait.answer({ ...lead2, owner: { kind: 'person', id: null, name: null, label: 'You' } }); await settle();
 		expect(changed).not.toHaveBeenCalled();
 	});
+	// The answer to a pick sent after the switch belongs to the document it was pressed on: the row now shown keeps its own owner.
+	const youOwn = { ...old, owner: { kind: 'person' as const, id: null, name: null, label: 'You' } };
+	const answeredFor = () => (component as unknown as { answered: () => { id: string; value: DocOwnership }[] }).answered();
+	it('hands the answer to a pick sent after another document is opened to its own document, not the row now shown', async () => {
+		const wait = later();
+		read.mockReturnValue(wait.promise);
+		changed.mockResolvedValue(youOwn);
+		await mountHarness(old);
+		item('owner').click(); await settle();
+		pick('You'); await settle();
+		host_().open('doc-2', other); await settle();
+		wait.answer(old); await settle();
+		expect(changed).toHaveBeenCalledWith('doc', { owner: 'user' });
+		expect(answeredFor().filter((each) => each.value === youOwn).map((each) => each.id)).toEqual(['doc']);
+		expect(item('owner').textContent).toContain('Research coordinator');
+		expect(item('owner').textContent).not.toContain('You');
+	});
+	it('hands the answer to a pick sent behind a Supervisor change after another document is opened to its own document', async () => {
+		const out = later();
+		const saved = { ...youOwn, owner: { kind: 'agent' as const, id: 'a1', name: 'Release planning', label: 'Release planning' }, supervisor: { id: 'a1', name: 'Release planning', source: 'picked' as const, status: 'ready' } };
+		read.mockResolvedValue(youOwn);
+		changed.mockReturnValueOnce(out.promise).mockResolvedValue(saved);
+		await mountHarness(youOwn);
+		item('supervisor').click(); await settle();
+		pick('Release planning'); await settle();
+		item('owner').click(); await settle();
+		pick('Release planning'); await settle();
+		host_().open('doc-2', other); await settle();
+		out.answer({ ...youOwn, supervisor: { id: 'a1', name: 'Release planning', source: 'picked', status: 'ready' } }); await settle();
+		expect(changed).toHaveBeenLastCalledWith('doc', { owner: 'a1' });
+		expect(answeredFor().every((each) => each.id === 'doc')).toBe(true);
+		expect(answeredFor().length).toBeGreaterThan(0);
+		expect(item('owner').textContent).toContain('Research coordinator');
+		expect(host!.textContent).not.toContain('Release planning');
+	});
 	it('keeps a waiting pick, Saving… on the item, while the row stands in for a reload, and sends it', async () => {
 		const wait = later();
 		read.mockReturnValue(wait.promise);
