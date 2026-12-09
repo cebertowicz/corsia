@@ -19,6 +19,8 @@
 		closeOnBackdrop?: boolean;
 		ariaLabel?: string;
 		ariaLabelledBy?: string;
+		/** A selector inside the dialog that takes focus when it opens, in place of the first control (a dialog opened to fill one field). */
+		initialFocus?: string;
 		onClose: () => void;
 		head?: Snippet;
 		foot?: Snippet;
@@ -28,7 +30,7 @@
 	const {
 		title, size = 'md', opaque = false, role = 'dialog',
 		closeOnEscape = true, closeOnBackdrop = true,
-		ariaLabel, ariaLabelledBy,
+		ariaLabel, ariaLabelledBy, initialFocus,
 		onClose, head, foot, children,
 	}: Props = $props();
 
@@ -67,6 +69,17 @@
 		}
 	}
 
+	// Escape with focus outside the dialog (on the page behind it, or the body after a press on the scrim) never reaches the dialog's own handler.
+	// Captured first so the page's own Escape (pane, navigation) skips it; only the topmost dialog answers.
+	function onWindowKeydown(e: KeyboardEvent) {
+		if (!closeOnEscape || e.key !== 'Escape' || e.defaultPrevented || $updateScreenVisible) return;
+		if (!modalElement || modalElement.contains(e.target as Node | null)) return;
+		const layers = document.querySelectorAll('.modal-layer');
+		if (layers[layers.length - 1] !== modalElement.closest('.modal-layer')) return;
+		e.preventDefault();
+		onClose();
+	}
+
 	function onBackdropClick(e: MouseEvent) {
 		if ($updateScreenVisible || !closeOnBackdrop) return;
 		if (e.target === e.currentTarget) onClose();
@@ -94,7 +107,7 @@
 		let mounted = true;
 		void tick().then(() => {
 			if (!mounted || !element.isConnected || $updateScreenVisible) return;
-			(focusableElements(element)[0] ?? element).focus();
+			((initialFocus ? element.querySelector<HTMLElement>(initialFocus) : null) ?? focusableElements(element)[0] ?? element).focus();
 		});
 
 		return () => {
@@ -109,6 +122,8 @@
 	column or the open document, the scrim and card were clipped to that column in a
 	WebKit webview and sat behind the other panes.
 -->
+<svelte:window onkeydowncapture={onWindowKeydown} />
+
 <div class="modal-layer" use:portal inert={$updateScreenVisible} aria-hidden={$updateScreenVisible}>
 	<!-- svelte-ignore a11y_click_events_have_key_events -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->

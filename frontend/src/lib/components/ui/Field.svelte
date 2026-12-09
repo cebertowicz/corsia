@@ -44,7 +44,7 @@
 		<span class="hint" id={labelFor ? `${labelFor}-hint` : undefined}>{hint}</span>
 	{/if}
 	{#if error}
-		<span class="err error-text">{error}</span>
+		<span class="err error-text" role="alert">{error}</span>
 	{/if}
 </div>
 
@@ -142,7 +142,8 @@
 		grid-area: msg;
 		font-size: var(--text-footnote); color: var(--text-tertiary);
 	}
-	.err { grid-area: msg; }
+	/* An answer to what was just done arrives with the app's one fade-in, not as a jump. */
+	.err { grid-area: msg; animation: fadeIn var(--dur-standard) var(--ease-snap); }
 
 	/* chip and nested: label above, no divider; the control's own look is in text-field.css. */
 	.field.chip, .field.nested { border-bottom: 0; padding: 0; grid-template-columns: 1fr; grid-template-areas: 'label' 'control' 'msg'; gap: var(--space-1); }

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { IconButton } from '$lib/components/ui';
 	import type { HostProvider } from '$lib/stores/providersV7';
+	import MiddleName from '$lib/components/MiddleName.svelte';
 	import type { ProviderSettingsTab } from './providerSettingsTypes';
 
 	interface Props {
@@ -17,12 +18,11 @@
 		onClose,
 	}: Props = $props();
 
-	// Every External endpoint shares a dialect label; its own name tells them apart.
-	const title = $derived(
-		provider.server?.kind === 'external' && provider.server.instance_name
-			? provider.server.instance_name
-			: provider.label,
-	);
+	// Every External endpoint shares a dialect label, and a host can run several servers of one kind: the server's own name tells them
+	// apart, so the dialog always says which server it belongs to. A long name shortens in the middle on the one line.
+	const serverName = $derived(provider.server?.instance_name?.trim() ?? '');
+	const named = $derived(serverName !== '' && serverName !== provider.label);
+	const prefix = $derived(named && provider.server?.kind !== 'external' ? `${provider.label} on ` : '');
 	// Grouping a loopback endpoint with this computer does not establish that its
 	// models are local. The backend supplies that fact, or the person marks it private.
 	const showTypeTag = $derived(
@@ -33,7 +33,7 @@
 <header class="head">
 	<div class="title">
 		<span class="dot {provider.statusDot}"></span>
-		<span>{title}</span>
+		<span class="title-text" id="provider-settings-title">{prefix}{#if named}<MiddleName name={serverName} />{:else}{provider.label}{/if}</span>
 		{#if showTypeTag}<span class="type-tag {provider.type}">{provider.type === 'cloud' ? 'API' : provider.type}</span>{/if}
 	</div>
 	<IconButton ariaLabel="Close" onclick={onClose}>
@@ -52,13 +52,14 @@
 		padding: 18px 22px;
 	}
 	.title {
-		flex: 1;
+		flex: 1; min-width: 0;
 		display: flex; align-items: center; gap: 10px;
 		font-size: var(--text-body); font-weight: 600;
 		letter-spacing: -0.01em;
 		color: var(--text-primary);
 	}
 
+	.title-text { display: flex; min-width: 0; white-space: pre; }
 	.dot {
 		width: 8px; height: 8px; border-radius: var(--radius-circle); flex-shrink: 0;
 	}

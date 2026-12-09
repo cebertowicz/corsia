@@ -66,33 +66,73 @@ describe('the row names a key problem', () => {
 
 describe('the gear key field for oMLX on another computer', () => {
 	function gear(overrides: Overrides = {}) {
+		const onClose = vi.fn();
 		component = mount(ProviderSettingsModal, {
-			target: document.body, props: { provider: omlx(overrides) as never, initialTab: 'advanced', onClose: vi.fn() },
+			target: document.body, props: { provider: omlx(overrides) as never, initialTab: 'advanced', onClose },
 		});
 		flushSync();
+		return onClose;
 	}
 	const input = () => document.getElementById('omlx-server-key') as HTMLInputElement;
 	const button = (label: string) => [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === label) as HTMLButtonElement | undefined;
 
 	it('uses the add form words and says nothing about a saved key when there is none', () => {
 		gear();
-		expect(document.body.textContent).toContain('Stored on this computer only. Never shown again.');
+		expect(document.body.textContent).toContain('Kept by CORSIA on this Mac. Never shown again.');
 		expect(input().placeholder).toBe('(leave empty when oMLX needs no key)');
-		expect(button('Remove key')).toBeUndefined();
+		expect(button('Delete key')).toBeUndefined();
 	});
 
-	it('shows that a key is saved without revealing it, and can replace or remove it', async () => {
-		gear({ has_key: true, masked_key: '…0001' });
-		expect(input().placeholder).toBe('••••••••  (saved; replace)');
+	it('shows that a key is saved without revealing it, closes after saving, and deletes it only after a confirmation that names the server', async () => {
+		const onClose = gear({ has_key: true, masked_key: '…0001' });
+		expect(input().placeholder).toBe('Saved. Type to replace.');
 		expect(input().value).toBe('');
 		input().value = 'new-key-123456';
 		input().dispatchEvent(new Event('input', { bubbles: true }));
 		flushSync();
 		button('Save')!.click();
 		await vi.waitFor(() => expect(changeOmlxServerKey).toHaveBeenCalledWith('ns-studio', { api_key: 'new-key-123456' }));
-		await vi.waitFor(() => expect(button('Remove key')!.disabled).toBe(false));
-		button('Remove key')!.click();
+		await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+		changeOmlxServerKey.mockClear();
+		button('Delete key')!.click();
+		flushSync();
+		expect(changeOmlxServerKey).not.toHaveBeenCalled();
+		expect(document.body.textContent).toContain('Delete the saved API key for Studio?');
+		[...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === 'Delete key').at(-1)!.click();
 		await vi.waitFor(() => expect(changeOmlxServerKey).toHaveBeenCalledWith('ns-studio', { clear_key: true }));
+	});
+
+	it('names the server in the dialog title and the dialog', () => {
+		gear({ instance_name: 'Design team Mac mini' });
+		const title = document.getElementById('provider-settings-title');
+		expect(title?.textContent).toContain('oMLX on ');
+		expect(title?.textContent).toContain('Design team Mac mini');
+		expect(document.querySelector('[role="dialog"]')?.getAttribute('aria-labelledby')).toBe('provider-settings-title');
+	});
+
+	it('opens with focus in the key field, and shows the pending state apart from disabled while saving', async () => {
+		gear({ has_key: true });
+		await vi.waitFor(() => expect(document.activeElement).toBe(input()));
+		let release: (v: { ok: boolean }) => void = () => {};
+		changeOmlxServerKey.mockImplementationOnce(() => new Promise(resolve => { release = resolve as never; }) as never);
+		input().value = 'typed-key-123456';
+		input().dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		button('Save')!.click();
+		flushSync();
+		const saving = button('Saving…')!;
+		expect(saving.getAttribute('aria-busy')).toBe('true');
+		expect(saving.querySelector('.spinner')).not.toBeNull();
+		release({ ok: true });
+	});
+
+	it('closes on Escape from the field and from the page behind', () => {
+		const onClose = gear();
+		input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+		expect(onClose).toHaveBeenCalledTimes(1);
+		(document.activeElement as HTMLElement | null)?.blur();
+		document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+		expect(onClose).toHaveBeenCalledTimes(2);
 	});
 
 	it('shows the server reason when saving is refused', async () => {

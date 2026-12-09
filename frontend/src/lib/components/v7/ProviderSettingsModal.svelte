@@ -6,11 +6,12 @@
 	import { changeOmlxServerKey, removeNetworkServer, testNetworkServer } from '$lib/stores/networkServers';
 	import { hostGroups, loadHostGroups, type HostProvider } from '$lib/stores/providersV7';
 	import { Button, Field, Message, Modal } from '$lib/components/ui';
+	import { toasts } from '$lib/stores/toast';
 	import ConfirmDialog from '../ConfirmDialog.svelte';
 	import CostPanel from './CostPanel.svelte';
 	import ExternalProviderSettings from './ExternalProviderSettings.svelte';
 	import OmlxServerInfoPanel from './OmlxServerInfoPanel.svelte';
-	import { OMLX_KEY_HINT, OMLX_KEY_LABEL, OMLX_KEY_PLACEHOLDER, OMLX_KEY_SAVED_PLACEHOLDER } from './omlxKeyCopy';
+	import { OMLX_KEY_DELETE, OMLX_KEY_HINT, OMLX_KEY_LABEL, OMLX_KEY_PLACEHOLDER, OMLX_KEY_SAVED_PLACEHOLDER } from './omlxKeyCopy';
 
 	import ProviderEndpointsTab from './ProviderEndpointsTab.svelte';
 	import ProviderSettingsHeader from './ProviderSettingsHeader.svelte';
@@ -78,7 +79,12 @@
 		editApiBaseInitialized = true;
 	});
 
-	function clearMessages() { actionError = ''; actionMessage = ''; }
+	// What a key field answers (cloud or oMLX): coloured text under the field itself, not a banner at the top of the dialog.
+	let keyError = $state('');
+	let keyNote = $state('');
+	let savingKey = $state(false);
+
+	function clearMessages() { actionError = ''; actionMessage = ''; keyError = ''; keyNote = ''; }
 
 	async function handleTest() {
 		clearMessages(); busy = true;
@@ -140,17 +146,19 @@
 
 	async function handleOmlxKey(change: { api_key: string } | { clear_key: true }) {
 		if (!provider.server) return;
-		clearMessages(); busy = true;
+		clearMessages(); busy = true; savingKey = 'api_key' in change;
 		const r = await changeOmlxServerKey(provider.server.id, change);
-		busy = false;
-		if (r.ok) {
-			omlxKey = '';
-			actionMessage = 'api_key' in change ? 'API key saved.' : 'API key removed.';
-			await loadHostGroups();
-		} else {
-			actionError = r.message ?? 'Couldn’t save the API key. Try again.';
-		}
+		busy = false; savingKey = false;
+		if (!r.ok) { keyError = r.message ?? 'Couldn’t save the API key. Try again.'; return; }
+		omlxKey = '';
+		await loadHostGroups();
+		// The row behind says what changed (its key line goes, or comes back): as when macOS signs an account in, the sheet closes and a passing notice confirms.
+		toasts.show('api_key' in change ? OMLX_KEY_DELETE.saved : OMLX_KEY_DELETE.done, 'success');
+		onClose();
 	}
+
+	let confirmingKeyDelete = $state(false);
+	const serverName = $derived(provider.server?.instance_name || provider.label);
 
 	// An in-app dialog, not window.confirm: an embedded web view may never show the
 	// native one and answer false, so Remove silently did nothing.
@@ -188,11 +196,11 @@
 		});
 		busy = false;
 		if (r.ok) {
-			actionMessage = 'API key saved';
+			keyNote = 'API key saved.';
 			editApiKey = '';
 			await loadHostGroups();
 		} else {
-			actionError = r.error ?? 'Couldn’t save the key. Try again.';
+			keyError = r.error ?? 'Couldn’t save the key. Try again.';
 		}
 	}
 
@@ -243,7 +251,7 @@
 
 </script>
 
-<Modal size="md" onClose={onClose}>
+<Modal size="md" ariaLabelledBy="provider-settings-title" initialFocus={initialTab === 'advanced' && hasOmlxKeyField ? '#omlx-server-key' : undefined} onClose={onClose}>
 	{#snippet head()}
 		<ProviderSettingsHeader {provider} {tabs} bind:activeTab {onClose} />
 	{/snippet}
@@ -284,12 +292,13 @@
 		<CostPanel providerName={provider.name} />
 	{:else if activeTab === 'advanced'}
 		{#if provider.type === 'cloud'}
-			<Field label="API key">
+			<Field label="API key" error={keyError}>
 				{#snippet trailing()}
 					<Button size="sm" variant="primary" disabled={busy || !editApiKey.trim()} onclick={handleSaveKey}>Save</Button>
 				{/snippet}
 				<input type="password" placeholder={provider.raw.has_key ? '••••••••  (replace existing)' : 'Paste new API key'} bind:value={editApiKey} />
 			</Field>
+			{#if keyNote}<p class="key-note" role="status">{keyNote}</p>{/if}
 			<Field label="Base URL">
 				{#snippet trailing()}
 					<Button size="sm" disabled={busy} onclick={handleSaveBase}>Save</Button>
@@ -300,15 +309,15 @@
 			<ExternalProviderSettings server={provider.server} />
 		{:else if hasServer && provider.name === 'omlx' && provider.server}
 			{#if hasOmlxKeyField}
-				<Field label={OMLX_KEY_LABEL} labelFor="omlx-server-key" hint={OMLX_KEY_HINT}>
+				<Field label={OMLX_KEY_LABEL} labelFor="omlx-server-key" hint={OMLX_KEY_HINT} error={keyError}>
 					{#snippet trailing()}
-						<Button size="sm" variant="primary" disabled={busy || !omlxKey.trim()} onclick={() => handleOmlxKey({ api_key: omlxKey.trim() })}>Save</Button>
+						<span class="key-actions">
+						<Button size="sm" variant="primary" loading={savingKey} disabled={busy || !omlxKey.trim()} onclick={() => handleOmlxKey({ api_key: omlxKey.trim() })}>{savingKey ? 'Saving…' : 'Save'}</Button>
+						{#if provider.server?.has_key}<Button size="sm" variant="ghost" disabled={busy} onclick={() => (confirmingKeyDelete = true)}>{OMLX_KEY_DELETE.action}</Button>{/if}
+						</span>
 					{/snippet}
-					<input id="omlx-server-key" type="password" placeholder={provider.server.has_key ? OMLX_KEY_SAVED_PLACEHOLDER : OMLX_KEY_PLACEHOLDER} bind:value={omlxKey} />
+					<input id="omlx-server-key" class="key-input" type="password" placeholder={provider.server.has_key ? OMLX_KEY_SAVED_PLACEHOLDER : OMLX_KEY_PLACEHOLDER} bind:value={omlxKey} />
 				</Field>
-				{#if provider.server.has_key}
-					<div class="actions"><Button disabled={busy} onclick={() => handleOmlxKey({ clear_key: true })}>Remove key</Button></div>
-				{/if}
 			{/if}
 			<!-- While the server refuses its key its flags cannot be read; the row and the field above already say why. -->
 			{#if !provider.server.key_problem}<OmlxServerInfoPanel serverId={provider.server.id} />{/if}
@@ -317,6 +326,16 @@
 		{/if}
 	{/if}
 </Modal>
+
+<ConfirmDialog
+	open={confirmingKeyDelete}
+	title={OMLX_KEY_DELETE.title(serverName)}
+	description={OMLX_KEY_DELETE.description}
+	confirmLabel={OMLX_KEY_DELETE.action}
+	destructive
+	onConfirm={() => { confirmingKeyDelete = false; void handleOmlxKey({ clear_key: true }); }}
+	onCancel={() => (confirmingKeyDelete = false)}
+/>
 
 <ConfirmDialog
 	open={confirmingRemove}
@@ -342,6 +361,13 @@
 		border: 1px solid var(--border-subtle);
 		border-radius: var(--radius-sm);
 		margin: 10px 0;
+	}
+
+	.key-actions { display: inline-flex; align-items: center; gap: var(--space-2); }
+	.key-note { margin: 0; font-size: var(--text-footnote); color: var(--green-text); animation: fadeIn var(--dur-standard) var(--ease-snap); }
+	/* A key is typed on a phone: the field is the 44px touch target (--touch-target); with a mouse it keeps every other field's height. */
+	@media (max-width: 768px), (pointer: coarse) {
+		:global(.field .c) input.key-input { height: var(--touch-target); }
 	}
 
 	@media (max-width: 480px) {

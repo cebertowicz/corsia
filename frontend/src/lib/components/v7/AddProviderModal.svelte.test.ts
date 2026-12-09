@@ -133,6 +133,6 @@ describe('AddProviderModal oMLX on another Mac key', () => {
 		const label = document.body.querySelector<HTMLLabelElement>(`label[for="${input.id}"]`);
 		expect(label?.textContent).toContain('API key');
 		const hint = document.getElementById(input.getAttribute('aria-describedby') ?? '');
-		expect(hint?.textContent).toContain('Stored on this computer only.');
+		expect(hint?.textContent).toContain('Kept by CORSIA on this Mac.');
 	});
 });

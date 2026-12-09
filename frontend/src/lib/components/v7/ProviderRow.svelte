@@ -219,10 +219,13 @@
 		line-height: 1.45;
 	}
 
+	/* The line stays compact; the press area is the 44px touch target (--touch-target), drawn out from the text. A neighbouring control sits above it, so it never takes that control's taps. */
 	.warning-action {
+		position: relative;
 		padding: 0; border: 0; background: transparent; color: var(--accent-text);
 		font: inherit; cursor: pointer; margin-left: var(--space-2);
 	}
+	.warning-action::after { content: ''; position: absolute; inset: -15px calc(-1 * var(--space-2)); }
 	.warning-action:hover { color: var(--text-primary); }
 	.warning-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 
