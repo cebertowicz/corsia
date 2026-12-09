@@ -41,7 +41,8 @@ class TestHierarchicalPaneShape:
 
         pane = view.pane_for_thread(parent)
 
-        assert set(pane) == {"nodes", "needs_attention", "history"}
+        assert set(pane) == {"nodes", "needs_attention", "history", "removed"}
+        assert pane["removed"] == []
         item = next(n for n in pane["nodes"] if n["id"] == art["id"])
         assert item["kind"] == "artifact"
         assert item["retention"] == "durable"
