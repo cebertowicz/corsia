@@ -155,3 +155,36 @@ def test_settle_name_follows_the_workflows_rule_only(setup_run, monkeypatch):
         automations._script_schedule(
             "owner", "__workspace__", {"script_path": str(path), "settle_name": "   "}
         )
+
+
+def test_a_re_registration_waiting_for_the_person_takes_the_name_only_when_approved(setup_run, monkeypatch):
+    # The schedule already answering for a settle name keeps it while a new one waits for
+    # the person, and keeps it for good if they decline; approval moves it.
+    from automation import script_decisions
+    from automation.script_rule_binding import bindings_for, rules_hash
+    from infra.database import write_transaction
+
+    db, path, first, _, _ = setup_run
+    monkeypatch.setattr(
+        script_decisions, "write_transaction", lambda _db, scope: write_transaction(db, scope=scope),
+    )
+    pending = {"state": "pending", "application_hash": "a" * 64}
+
+    def register():
+        return store.create_script("owner", "__workspace__", script_path=path,
+            script_sha256=store.file_sha256(path), cadence_seconds=None, series=[], timeout_seconds=5,
+            now=NOW, db=db, settle_name="review", authentication=dict(pending))
+
+    def answering():
+        return public.settle_script_row(db, settle_name="review", project_id=None)["id"]
+
+    declined = register()
+    assert declined.state == "paused" and answering() == first.id
+    script_decisions.decide(declined.id, "user", "a" * 64, False, "")
+    assert answering() == first.id
+
+    approved = register()
+    assert answering() == first.id
+    loaded = rules_hash(bindings_for([approved.id], db)[approved.id])
+    script_decisions.decide(approved.id, "user", "a" * 64, True, loaded)
+    assert answering() == approved.id

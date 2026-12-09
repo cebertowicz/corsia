@@ -200,11 +200,6 @@ def create_script(
 
             if get_scope_coordinator(coordinator_scope(scope_id), db=connection) != thread_id:
                 raise ValueError("Ask the scope coordinator to register the script with this settle name.")
-            connection.execute(
-                "UPDATE automation_schedules SET payload_json = json_remove(payload_json, '$.settle_name') "
-                "WHERE kind = 'script' AND state IN ('active', 'paused') AND scope_id = ? "
-                "AND json_extract(payload_json, '$.settle_name') = ?", (scope_id, settle),
-            )
         _require_capacity(connection, thread_id)
         connection.execute(
             """INSERT INTO automation_schedules
@@ -220,10 +215,26 @@ def create_script(
                 str(script_path), script_sha256, timeout_seconds,
             ),
         )
+        if settle is not None and state == "active":
+            take_settle_name(connection, schedule_id=schedule_id, scope_id=scope_id, settle_name=settle)
         row = connection.execute(
             "SELECT * FROM automation_schedules WHERE id=?", (schedule_id,),
         ).fetchone()
         return _row(row)
+
+
+def take_settle_name(connection, *, schedule_id: str, scope_id: str, settle_name: str) -> None:
+    """Move a settle name to one schedule as it becomes active.
+
+    A schedule waiting for the person's approval keeps the name in its payload
+    but takes it only when approved, so the schedule already answering for the
+    name keeps answering until then, and keeps it if the person declines.
+    """
+    connection.execute(
+        "UPDATE automation_schedules SET payload_json = json_remove(payload_json, '$.settle_name') "
+        "WHERE kind = 'script' AND state IN ('active', 'paused') AND scope_id = ? AND id != ? "
+        "AND json_extract(payload_json, '$.settle_name') = ?", (scope_id, schedule_id, settle_name),
+    )
 
 
 def _require_capacity(connection, thread_id: str) -> None:
