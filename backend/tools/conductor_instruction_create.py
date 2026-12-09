@@ -118,6 +118,22 @@ def _save_bundle(writes: dict[Path, bytes], before: dict[Path, bytes | None], ac
     return {"guidance_history": saved.line, "history_outcome": saved.outcome}
 
 
+def _own_responsibility(path: Path, agent_id: str, *, created: bool, written: bytes) -> None:
+    """An ownerless responsibility file is the agent's own; a failed registration undoes a new file and says so."""
+    from infra.database import get_db
+    from registry.instruction_owners import ensure_owner
+
+    db = get_db()
+    try:
+        ensure_owner(path, workspace=config.WORKSPACE, db=db, owner=agent_id)
+    except Exception as exc:
+        if created and path.is_file() and not path.is_symlink() and path.read_bytes() == written:
+            path.unlink()
+        raise RosterChangeError("responsibility registration failed; inspect the destination before retrying") from exc
+    finally:
+        db.close()
+
+
 def _install(actor: str, target_id: str, kind: str, name: str | None, content: str,
              expected_revision: str, supporting_files: dict, kwargs: dict) -> dict:
     from api.context_bootloader import BootloaderTarget, _write_context_change
@@ -148,6 +164,8 @@ def _install(actor: str, target_id: str, kind: str, name: str | None, content: s
             if primary.is_file() and not primary.is_symlink() and primary.read_bytes() == writes[primary]:
                 primary.unlink()
             raise RosterChangeError("priorities registration failed; inspect the destination before retrying") from exc
+    if kind == "responsibility":
+        _own_responsibility(primary, target_id, created=before[primary] is None, written=writes[primary])
     with write_transaction(None, scope="conductor_instruction_file_attach") as db:
         if kind == "responsibility":
             files = thread_bootloader_files(target_id, db=db)

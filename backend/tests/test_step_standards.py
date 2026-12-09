@@ -26,9 +26,9 @@ def env(tmp_path, monkeypatch, db):
     root = tmp_path / "ws"
     (root / "shared" / "standards").mkdir(parents=True)
     monkeypatch.setattr(ss, "_scope_roots", lambda _db, owner: [("workspace", "workspace", root)])
-    monkeypatch.setattr(ss, "_owner_of", lambda _db, path: "lead")
-    monkeypatch.setattr(ss, "_workflow_owner", lambda *_a: None)
-    monkeypatch.setattr(ss, "_scope_lead", lambda *_a: "lead")
+    monkeypatch.setattr("registry.instruction_owners.recorded_owner", lambda path, db: "lead")
+    monkeypatch.setattr("registry.instruction_owners.workflow_owner", lambda file, db: None)
+    monkeypatch.setattr("registry.instruction_owners.get_scope_coordinator", lambda *_a, **_k: "lead")
     monkeypatch.setattr("plans.public.node_owner_thread", lambda node_id, db=None: "doer")
     return root
 
@@ -106,7 +106,7 @@ def test_path_guard_delivers_nothing(db, env):
 
 def test_unowned_file_is_not_attached_and_has_no_receipt(db, env, monkeypatch):
     _write(env)
-    monkeypatch.setattr(ss, "_owner_of", lambda _db, path: "someone-else")
+    monkeypatch.setattr("registry.instruction_owners.recorded_owner", lambda path, db: "someone-else")
     node = _node_row(db)
     facts: dict = {}
     sa.deliver_alone(db, facts, thread_id="doer", node_id=node)
@@ -116,7 +116,7 @@ def test_unowned_file_is_not_attached_and_has_no_receipt(db, env, monkeypatch):
 
 def test_unowned_file_leaves_due_reads_alone(db, env, monkeypatch):
     _write(env)
-    monkeypatch.setattr(ss, "_owner_of", lambda _db, path: "someone-else")
+    monkeypatch.setattr("registry.instruction_owners.recorded_owner", lambda path, db: "someone-else")
     node = _node_row(db)
     facts: dict = {}
     sa.deliver_alone(db, facts, thread_id="doer", node_id=node, only_due=True)

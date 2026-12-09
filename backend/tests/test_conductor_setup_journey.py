@@ -13,13 +13,14 @@ from types import SimpleNamespace
 import pytest
 
 from delegation_fixtures import deleg_db  # noqa: F401
+from project_ref_helpers import select_workspace
 from infra.conductor import set_scope_coordinator
 from tools.registry import ToolRegistry
 
 
 @pytest.mark.asyncio
 async def test_fresh_workspace_conductor_discovers_creates_and_reads_agent(deleg_db, tmp_path, monkeypatch):
-    import infra.config as config
+    import infra.config  # noqa: F401 - loaded before the workspace is selected
     from core.agent import _register_agent_roster_tools
     from core.skills_registry import skill_context_sources
     from infra import state
@@ -27,7 +28,7 @@ async def test_fresh_workspace_conductor_discovers_creates_and_reads_agent(deleg
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    monkeypatch.setattr(config, "WORKSPACE", workspace)
+    select_workspace(monkeypatch, workspace)
     assert set_corsia_agent("sender-self", db=deleg_db)
     registry = ToolRegistry()
     _register_agent_roster_tools(SimpleNamespace(tools=registry))
