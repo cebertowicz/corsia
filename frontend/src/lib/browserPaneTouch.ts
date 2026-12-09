@@ -6,12 +6,22 @@ export type TextFieldKind = 'text' | 'email' | 'number' | 'tel' | 'url' | 'searc
 export type TextField = PanePoint & { width: number; height: number; kind: TextFieldKind };
 
 const kinds = new Set<TextFieldKind>(['text', 'email', 'number', 'tel', 'url', 'search', 'password', 'one-time-code', 'textarea', 'editable']);
+type Placement = { left: number; top: number; scale: number };
+
+/** Lays the input over where the canvas draws the field, at the page's unraised place. */
+function place(input: HTMLElement, field: TextField, canvas: HTMLCanvasElement, placement: Placement): void {
+ Object.assign(input.style, {
+  left: `${canvas.offsetLeft + placement.left + field.x * placement.scale}px`, top: `${canvas.offsetTop + placement.top + field.y * placement.scale}px`,
+  width: `${field.width * placement.scale}px`, height: `${field.height * placement.scale}px`
+ });
+}
 
 /** A keyboard target for the streamed page. It keeps no text after forwarding an edit. */
 export class BrowserPaneTouch {
  private fields: TextField[] = [];
  private input: HTMLInputElement | HTMLTextAreaElement | null = null;
  private page: HTMLElement | null = null;
+ private placed: { field: TextField; canvas: HTMLCanvasElement; placement: Placement } | null = null;
 
  constructor(private readonly send: (message: object) => void, private readonly pointer: (event: PointerEvent) => void = () => {}) {}
 
@@ -20,10 +30,26 @@ export class BrowserPaneTouch {
   this.fields = value.filter((field): field is TextField => field && typeof field === 'object' &&
    ['x', 'y', 'width', 'height'].every(key => typeof field[key] === 'number' && Number.isFinite(field[key])) &&
    field.width > 0 && field.height > 0 && kinds.has(field.kind));
+  this.follow();
+ }
+
+ /**
+  * Keeps an open input on its field when the page moves it (a banner drawn above it, say): the same kind of field
+  * nearest its last place is taken as the same field, and the page is raised again for where it now sits.
+  */
+ private follow(): void {
+  if (!this.input || !this.placed) return;
+  const { field: last, canvas, placement } = this.placed;
+  const distance = (field: TextField) => Math.abs(field.x - last.x) + Math.abs(field.y - last.y);
+  const next = this.fields.filter(field => field.kind === last.kind).sort((a, b) => distance(a) - distance(b))[0];
+  if (!next) return;
+  this.placed.field = next;
+  place(this.input, next, canvas, placement);
+  this.fit();
  }
 
  clear(): void { this.fields = []; this.close(); }
- close(): void { this.input?.blur(); this.input?.remove(); this.input = null; this.fit(); }
+ close(): void { this.input?.blur(); this.input?.remove(); this.input = null; this.placed = null; this.fit(); }
 
  /**
   * Whether a tapped page field's input holds the focus, and with it the phone keyboard. A press elsewhere on the pane
@@ -35,13 +61,14 @@ export class BrowserPaneTouch {
  /** Raises the pane's page (its `--pane-lift`) so the focused field clears an open phone keyboard, and lowers it again once none covers it. */
  fit(): void {
   if (!this.page) return;
-  const lift = Number.parseFloat(this.page.style.getPropertyValue('--pane-lift')) || 0;
-  const box = this.focused ? this.input!.getBoundingClientRect() : null;
-  const next = box ? keyboardLift({ top: box.top + lift, bottom: box.bottom + lift }, this.page.getBoundingClientRect().top) : 0;
+  // Measured from the input's own placement, not its drawn box: the lift animates, so the box can be mid-move.
+  const pageTop = this.page.getBoundingClientRect().top;
+  const top = this.focused ? pageTop + (Number.parseFloat(this.input!.style.top) || 0) : null;
+  const next = top === null ? 0 : keyboardLift({ top, bottom: top + (Number.parseFloat(this.input!.style.height) || 0) }, pageTop);
   this.page.style.setProperty('--pane-lift', `${Math.round(next)}px`);
  }
 
- tap(point: PanePoint, canvas: HTMLCanvasElement, placement: {left: number; top: number; scale: number}): void {
+ tap(point: PanePoint, canvas: HTMLCanvasElement, placement: Placement): void {
   const field = this.fields.find(item => point.x >= item.x && point.x < item.x + item.width && point.y >= item.y && point.y < item.y + item.height);
   this.close();
   if (!field || !canvas.parentElement) return;
@@ -51,6 +78,7 @@ export class BrowserPaneTouch {
   // keyboard layout, so every kind gets a plain text input and no autofill.
   if (input instanceof HTMLInputElement) input.type = 'text';
   input.dataset.paneField = '';
+  input.setAttribute('aria-label', 'Field on the page');
   input.inputMode = field.kind === 'one-time-code' ? 'numeric' : ['email', 'number', 'tel', 'url', 'search'].includes(field.kind) ? (field.kind === 'number' ? 'decimal' : field.kind) as HTMLInputElement['inputMode'] : 'text';
   input.autocomplete = 'off';
   input.autocapitalize = 'off';
@@ -58,9 +86,9 @@ export class BrowserPaneTouch {
   input.spellcheck = false;
   // Hidden by transparent paint, never opacity 0: iOS treats a fully transparent field as hidden and
   // offers no Paste menu on it, so a phone could type into the page but never paste (#3578).
+  place(input, field, canvas, placement);
   Object.assign(input.style, {
-   position: 'absolute', left: `${canvas.offsetLeft + placement.left + field.x * placement.scale}px`, top: `${canvas.offsetTop + placement.top + field.y * placement.scale}px`,
-   width: `${field.width * placement.scale}px`, height: `${field.height * placement.scale}px`, boxSizing: 'border-box', margin: '0', padding: '0',
+   position: 'absolute', boxSizing: 'border-box', margin: '0', padding: '0',
    border: '0', outline: 'none', boxShadow: 'none', background: 'transparent', appearance: 'none', webkitAppearance: 'none',
    color: 'transparent', webkitTextFillColor: 'transparent', caretColor: 'transparent', webkitTapHighlightColor: 'transparent', fontSize: 'var(--text-input, 16px)',
    translate: '0 calc(-1 * var(--pane-lift, 0px))'
@@ -122,6 +150,7 @@ export class BrowserPaneTouch {
   canvas.parentElement.appendChild(input);
   this.page = canvas.parentElement;
   this.input = input;
+  this.placed = { field, canvas, placement };
   input.focus({ preventScroll: true });
   this.fit();
  }

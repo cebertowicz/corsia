@@ -106,10 +106,9 @@ describe('touch keyboard target', () => {
   vi.stubGlobal('visualViewport', { height: 472, offsetTop: 0 });
   const wrapper = document.createElement('div');
   const canvas = document.createElement('canvas'); wrapper.append(canvas); document.body.append(wrapper);
-  // The page starts 120 px down the window; the input reports where the field draws, under the current lift.
+  // The page starts 120 px down the window. The input's drawn box is mid-move (the lift animates), so the fit must not read it.
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-   const lift = Number.parseFloat(wrapper.style.getPropertyValue('--pane-lift')) || 0;
-   return this === wrapper ? new DOMRect(0, 120, 393, 732) : new DOMRect(40, 620 - lift, 300, 40);
+   return this === wrapper ? new DOMRect(0, 120, 393, 732) : new DOMRect(40, 555, 300, 40);
   });
   const touch = new BrowserPaneTouch(vi.fn());
   touch.setFields([{ x: 0, y: 500, width: 300, height: 40, kind: 'password' }]);
@@ -117,8 +116,13 @@ describe('touch keyboard target', () => {
   const input = wrapper.querySelector('input')!;
   expect(wrapper.style.getPropertyValue('--pane-lift')).toBe('196px');
   expect(input.style.translate).toBe('0 calc(-1 * var(--pane-lift, 0px))');
+  expect(input.getAttribute('aria-label')).toBe('Field on the page');
   touch.fit();
   expect(wrapper.style.getPropertyValue('--pane-lift')).toBe('196px');
+  // A banner drawn above the field pushes it 60 px down mid-typing: the input follows it and the page rises with it.
+  touch.setFields([{ x: 0, y: 30, width: 300, height: 40, kind: 'email' }, { x: 0, y: 560, width: 300, height: 40, kind: 'password' }]);
+  expect(input.style.top).toBe('560px');
+  expect(wrapper.style.getPropertyValue('--pane-lift')).toBe('256px');
   touch.close();
   expect(wrapper.style.getPropertyValue('--pane-lift')).toBe('0px');
   vi.restoreAllMocks();

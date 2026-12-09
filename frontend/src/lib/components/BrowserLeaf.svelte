@@ -35,6 +35,7 @@
 	let socket: WebSocket | null = null;
 	let passwordPage = $state(false);
 	let keyboardOpen = $state(false);
+	let fieldFocused = $state(false);
 	let status = $state('');
 	const paneErrors = new BrowserPaneErrors();
 	let ended = $state<StreamEnd>(false);
@@ -367,7 +368,8 @@
 <div class="browser-leaf">
 	<BrowserToolbar {url} {domain} {streaming} {announcement} people={presence} {agentPresent}
 		onnavigate={navigate} onhistory={history} />
-	<div class:agent-present={agentPresent} class:keyboard-open={keyboardOpen} class:ended class="browser-page" style:--presence-color={agentColor(threadId)}>
+	<div class:agent-present={agentPresent} class:keyboard-open={keyboardOpen} class:ended class="browser-page" style:--presence-color={agentColor(threadId)}
+		onfocusin={() => { fieldFocused = touchInput.focused; }} onfocusout={() => { fieldFocused = touchInput.focused; }}>
 		{#if marker}
 			<span class="agent-field-marker" class:shown={markerShown} class:above={marker.above} style:left="{marker.left}px" style:top="{marker.top}px"
 				role="img" aria-label="{agentName} is filling this field" aria-hidden={!markerShown} title="{agentName} is filling this field">
@@ -378,7 +380,8 @@
 		<textarea bind:this={keyTarget} class="pane-keys" aria-label="Type into the shared browser" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown={event => sendKey(event, true)} onkeyup={event => sendKey(event, true)} onpaste={pastePage} oninput={() => { keyTarget.value = ''; }}></textarea>
 		<canvas bind:this={canvas} tabindex="-1" aria-label="Shared browser" onfocus={() => { if (!touchFocus) keyTarget.focus({ preventScroll: true }); }} onpointerdown={sendMouse} onpointerup={sendMouse} onpointercancel={sendMouse} onpointermove={sendMouse} oncontextmenu={event => event.preventDefault()} onwheel={sendWheel} onkeydown={event => sendKey(event)} onkeyup={event => sendKey(event)}></canvas>
 		<BrowserPageStatus status={pageStatus} {streaming} {ended} onreconnect={connect} onretry={() => void go()} onundo={paneErrors.canUndoCut ? () => { socket?.send(JSON.stringify({ type: 'clipboard_undo' })); paneErrors.resetUndo(); } : undefined} />
-		{#if passwordNotice}<BrowserPasswordNotice top={keyboardOpen} />{/if}
+		<!-- Once the person is typing into a page field, the field itself is what the notice asked for; on a short phone the notice would cover it. -->
+		{#if passwordNotice && !(keyboardOpen && fieldFocused)}<BrowserPasswordNotice top={keyboardOpen} />{/if}
 		<BrowserSaveOffer bind:this={saveOffer} {threadId} {passwordPage} onrestorefocus={() => canvas.focus()} />
 	</div>
 </div>
@@ -388,12 +391,14 @@
 	.browser-page { position: relative; display: flex; flex: 1; min-height: 0; overflow: hidden; }
 	.browser-page::after { content: ''; position: absolute; inset: 0; border: 2px solid var(--presence-color, var(--accent)); opacity: 0; pointer-events: none; transition: opacity 160ms ease; }
 	.browser-page.agent-present::after { opacity: 1; }
-	.agent-field-marker { position: absolute; z-index: 1; display: inline-flex; transform: translateY(-50%); translate: 0 calc(-1 * var(--pane-lift, 0px)); opacity: 0; visibility: hidden; transition: opacity 160ms ease, visibility 0s linear 160ms; }
+	.agent-field-marker { position: absolute; z-index: 1; display: inline-flex; transform: translateY(-50%); translate: 0 calc(-1 * var(--pane-lift, 0px)); opacity: 0; visibility: hidden; transition: opacity 160ms ease, visibility 0s linear 160ms, translate 160ms var(--ease-snap); }
 	.agent-field-marker.above { transform: translate(-100%, -100%); }
-	.agent-field-marker.shown { opacity: 1; visibility: visible; transition: opacity 160ms ease; }
+	.agent-field-marker.shown { opacity: 1; visibility: visible; transition: opacity 160ms ease, translate 160ms var(--ease-snap); }
 	.agent-field-marker :global(.avatar) { box-shadow: 0 0 0 2px var(--bg-primary); }
 	.pane-keys { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; pointer-events: none; color: transparent; caret-color: transparent; }
-	canvas { flex: 1; min-height: 0; width: 100%; outline: none; touch-action: none; transition: opacity 160ms ease; translate: 0 calc(-1 * var(--pane-lift, 0px)); }
+	canvas { flex: 1; min-height: 0; width: 100%; outline: none; touch-action: none; transition: opacity 160ms ease, translate 160ms var(--ease-snap); translate: 0 calc(-1 * var(--pane-lift, 0px)); }
+	/* The tapped field's input moves with the page it sits over. */
+	.browser-page > :global([data-pane-field]) { transition: translate 160ms var(--ease-snap); }
 	.browser-page.ended canvas { opacity: 0.4; }
-	@media (prefers-reduced-motion: reduce) { canvas, .browser-page::after, .agent-field-marker, .agent-field-marker.shown { transition: none; } }
+	@media (prefers-reduced-motion: reduce) { canvas, .browser-page::after, .agent-field-marker, .agent-field-marker.shown, .browser-page > :global([data-pane-field]) { transition: none; } }
 </style>

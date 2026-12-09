@@ -175,11 +175,15 @@ describe('BrowserLeaf touch typing', () => {
 		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
 		const page = canvas.parentElement!;
 		const lift = () => Number.parseFloat(page.style.getPropertyValue('--pane-lift')) || 0;
-		// The pane starts 120 px down the window, and the tapped field draws 620 px down, under the current lift.
+		// The pane starts 440 px down the window, so the field the canvas draws near its top is under a 472 px keyboard.
 		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-			return this === page ? new DOMRect(0, 120, 393, 732) : new DOMRect(40, 620 - lift(), 300, 40);
+			return this === page ? new DOMRect(0, 440, 393, 412) : new DOMRect(0, 0, 0, 0);
 		});
+		socket.receive({ type: 'browser_password_page', visible: true });
 		socket.receive({ type: 'text_fields', fields: [{ x: 10, y: 5, width: 40, height: 20, kind: 'password' }] });
+		flushSync();
+		const notice = () => host.querySelector('.password-notice');
+		expect(notice()).not.toBeNull();
 		canvas.dispatchEvent(pointer('pointerdown', 20, 35, 'touch'));
 		canvas.dispatchEvent(pointer('pointerup', 20, 35, 'touch'));
 		expect(document.activeElement).toBe(host.querySelector('[data-pane-field]'));
@@ -187,10 +191,16 @@ describe('BrowserLeaf touch typing', () => {
 		expect(lift()).toBe(0);
 		viewport.height = 472;
 		viewport.dispatchEvent(new Event('resize'));
-		expect(lift()).toBe(196);
+		// The field sits 30 px into the pane and is 20 px tall: 440 + 30 + 20 + 8 px gap - 472 = 26.
+		expect(lift()).toBe(26);
+		// While the person types into the field, the password notice leaves: on a short phone it would cover the field.
+		flushSync();
+		await vi.waitFor(() => expect(notice()).toBeNull());
 		viewport.height = 852;
 		viewport.dispatchEvent(new Event('resize'));
 		expect(lift()).toBe(0);
+		flushSync();
+		expect(notice()).not.toBeNull();
 	});
 	it('closes the keyboard target when the page moves focus away or the person drags', async () => {
 		const { canvas, socket } = render();
