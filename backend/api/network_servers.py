@@ -73,8 +73,10 @@ def _public_server_view(row: dict, keys: dict[str, str] | None = None) -> dict:
     row["private"] = facts.private
     row["on_this_mac"] = facts.on_this_mac
     row["has_key"] = bool(stored)
-    # Why a remote oMLX's status read was refused, for its row; CORSIA's own oMLX never shows one.
-    row["key_problem"] = None if row.get("corsia_omlx") or row.get("provider") != "omlx" else key_refusal(str(row.get("id")))
+    # Why a remote oMLX's status read was refused, for its row. CORSIA's own oMLX never shows one, and a server
+    # that is off or removed reads as off, even if a sweep that was already running notes a refusal after it.
+    quiet = row.get("corsia_omlx") or row.get("provider") != "omlx" or row.get("status") in ("disabled", "removed")
+    row["key_problem"] = None if quiet else key_refusal(str(row.get("id")))
     row["masked_key"] = mask_key(stored) if stored else ""
     return row
 
@@ -127,7 +129,7 @@ class AddServerBody(BaseModel):
     api_key: str | None = None  # optional admin token (--api-key)
 
 
-class UpdateExternalServerBody(BaseModel):
+class UpdateServerBody(BaseModel):
     # Required to edit an External endpoint; an oMLX server on another computer takes only a key change.
     base_url: str | None = None
     dialect: str = "openai"
@@ -144,7 +146,7 @@ class UpdateExternalServerBody(BaseModel):
 
 @router.put("/{server_id}")
 async def update_server(
-    server_id: str, body: UpdateExternalServerBody, user: dict = Depends(require_user),
+    server_id: str, body: UpdateServerBody, user: dict = Depends(require_user),
 ):
     """Update a user-owned External endpoint, or change the key of oMLX on another computer."""
     server = await run_in_db(nd.get_server, server_id)
@@ -160,8 +162,10 @@ async def update_server(
     return result
 
 
-async def _update_omlx_key(server: dict, body: UpdateExternalServerBody, user: dict) -> dict:
+async def _update_omlx_key(server: dict, body: UpdateServerBody, user: dict) -> dict:
     """Key change for oMLX on another computer; CORSIA's own oMLX key stays CORSIA's."""
+    if server.get("status") == "removed":
+        raise HTTPException(404, detail="Server not found")
     if server.get("id") == (corsia_omlx_server([server], include_disabled=True) or {}).get("id"):
         raise HTTPException(400, detail="CORSIA manages the key for its own oMLX.")
     action = "clear" if body.clear_key else "write"
@@ -341,15 +345,11 @@ async def set_server_enabled(server_id: str, body: EnabledBody):
     if not await run_in_db(nd.set_server_enabled, server_id, body.enabled):
         raise HTTPException(404, detail="Server not found")
     if body.enabled:
-        import httpx
-
         # Probe now rather than at the next sweep; back online, it rediscovers.
-        server = await run_in_db(nd.get_server, server_id)
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            await nd._sweep_one(client, server)
+        server = await nd.sweep_now(await run_in_db(nd.get_server, server_id))
     else:
         nd._notify_models_changed_safe()
-    server = await run_in_db(nd.get_server, server_id)
+        server = await run_in_db(nd.get_server, server_id)
     return {"ok": True, "server_id": server_id, "status": server["status"]}
 
 

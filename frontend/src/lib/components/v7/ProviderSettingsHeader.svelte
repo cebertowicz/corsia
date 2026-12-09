@@ -18,11 +18,14 @@
 		onClose,
 	}: Props = $props();
 
-	// Every External endpoint shares a dialect label, and a host can run several servers of one kind: the server's own name tells them
-	// apart, so the dialog always says which server it belongs to. A long name shortens in the middle on the one line.
+	// Every External endpoint shares a dialect label: its own name tells them apart. oMLX on another computer reads "oMLX on" over its
+	// server's name; every other server keeps its provider's label. A long name shortens in the middle and keeps its last word.
 	const serverName = $derived(provider.server?.instance_name?.trim() ?? '');
-	const named = $derived(serverName !== '' && serverName !== provider.label);
-	const prefix = $derived(named && provider.server?.kind !== 'external' ? `${provider.label} on ` : '');
+	const external = $derived(provider.server?.kind === 'external');
+	const remoteOmlx = $derived(provider.name === 'omlx' && !!provider.server && !external && provider.server.corsia_omlx !== true);
+	const named = $derived(serverName !== '' && serverName !== provider.label && (external || remoteOmlx));
+	const prefix = $derived(named && remoteOmlx ? `${provider.label} on ` : '');
+	const lastWord = $derived(serverName.includes(' ') ? serverName.slice(serverName.lastIndexOf(' ') + 1) : undefined);
 	// Grouping a loopback endpoint with this computer does not establish that its
 	// models are local. The backend supplies that fact, or the person marks it private.
 	const showTypeTag = $derived(
@@ -33,7 +36,7 @@
 <header class="head">
 	<div class="title">
 		<span class="dot {provider.statusDot}"></span>
-		<span class="title-text" class:stacked={prefix !== ''} id="provider-settings-title">{#if prefix}<span class="title-prefix">{prefix}</span>{/if}{#if named && prefix}<span class="title-name" title={serverName}><span class="title-name-head">{serverName.slice(0, -8)}</span><span class="title-name-end">{serverName.slice(-8)}</span></span>{:else if named}<MiddleName name={serverName} />{:else}{provider.label}{/if}</span>
+		<span class="title-text" class:stacked={prefix !== ''} id="provider-settings-title">{#if prefix}<span class="title-prefix">{prefix}</span><span class="title-name" title={serverName}><MiddleName name={serverName} tail={lastWord} /></span>{:else if named}{serverName}{:else}{provider.label}{/if}</span>
 		{#if showTypeTag}<span class="type-tag {provider.type}">{provider.type === 'cloud' ? 'API' : provider.type}</span>{/if}
 	</div>
 	<IconButton ariaLabel="Close" onclick={onClose}>
@@ -62,11 +65,8 @@
 	.title-text { display: flex; min-width: 0; white-space: pre; }
 	/* "oMLX on" over the server's name: the name has the whole line, and when it still cuts it keeps its last word, which tells servers apart. */
 	.title-text.stacked { flex-direction: column; }
-	/* The name on its own line, cut in the middle: the head gives way and the last word stays. */
 	.title-name { display: flex; min-width: 0; }
-	.title-name-head { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-	.title-name-end { flex: none; white-space: pre; }
-	.title-prefix { font-size: var(--text-footnote); font-weight: 500; color: var(--text-tertiary); }
+	.title-prefix { font-size: var(--text-footnote); font-weight: var(--fw-medium); color: var(--text-tertiary); }
 	.dot {
 		width: 8px; height: 8px; border-radius: var(--radius-circle); flex-shrink: 0;
 	}

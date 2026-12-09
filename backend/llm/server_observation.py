@@ -71,37 +71,34 @@ _UNLISTED: dict[str, str | None] = {}
 _GENERATION: dict[str, int] = {}
 
 
-# Why a remote oMLX server's last status read was refused, per server and per address:
-# ``needed`` (401/403 with no key sent) or ``refused`` (401/403 with the saved key). Kept in
-# memory because the 10s sweep rewrites it; an address that answers, or fails any other way,
-# drops its entry so a cause is never shown for a server the sweep no longer finds refusing.
-_KEY_REFUSAL: dict[str, dict[str, str]] = {}
+# Why a remote oMLX server's last sweep found no address answering: ``needed`` (401/403 with
+# no key sent) or ``refused`` (401/403 with the saved key). The managed sweep is its one
+# writer and replaces it whole on every pass, so it holds only what the latest pass saw.
+# Kept in memory because that pass runs every 10s; disabling or removing a server drops it,
+# as they drop the observed model set.
+_KEY_REFUSAL: dict[str, str] = {}
 
 
 def key_refusal(server_id: str) -> str | None:
-    """``needed`` or ``refused`` while any address of the server refuses its key, else None."""
-    causes = set(_KEY_REFUSAL.get(server_id, {}).values())
-    return "refused" if "refused" in causes else ("needed" if causes else None)
+    """``needed`` or ``refused`` when the server's last sweep was refused for its key, else None."""
+    return _KEY_REFUSAL.get(server_id)
 
 
-def note_key_refusal(server_id: str, host: str, status: int | None, *, key_sent: bool) -> None:
-    """Record one address's probe outcome; tell subscribers when the server's cause changed."""
-    before = key_refusal(server_id)
-    per_host = _KEY_REFUSAL.setdefault(server_id, {})
-    if status in (401, 403):
-        per_host[host] = "refused" if key_sent else "needed"
-    else:
-        per_host.pop(host, None)
-    if not per_host:
+def set_key_refusal(server_id: str, cause: str | None) -> None:
+    """Replace the server's cause with what this sweep saw; tell subscribers when it changed."""
+    before = _KEY_REFUSAL.get(server_id)
+    if cause is None:
         _KEY_REFUSAL.pop(server_id, None)
-    if key_refusal(server_id) != before:
+    else:
+        _KEY_REFUSAL[server_id] = cause
+    if cause != before:
         from llm import network_discovery as nd
 
         nd._notify_models_changed_safe()
 
 
 def forget_key_refusal(server_id: str) -> None:
-    """Drop a removed server's cause."""
+    """Drop the cause of a server that was turned off or removed; no sweep reads it again."""
     _KEY_REFUSAL.pop(server_id, None)
 
 

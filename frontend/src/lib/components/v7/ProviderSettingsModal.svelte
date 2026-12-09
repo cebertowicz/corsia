@@ -84,12 +84,11 @@
 		editApiBaseInitialized = true;
 	});
 
-	// What a key field answers (cloud or oMLX): coloured text under the field itself, not a banner at the top of the dialog.
+	// Why the oMLX key field's Save failed: red text under the field itself.
 	let keyError = $state('');
-	let keyNote = $state('');
 	let savingKey = $state(false);
 
-	function clearMessages() { actionError = ''; actionMessage = ''; keyError = ''; keyNote = ''; }
+	function clearMessages() { actionError = ''; actionMessage = ''; keyError = ''; }
 
 	async function handleTest() {
 		clearMessages(); busy = true;
@@ -198,11 +197,11 @@
 		});
 		busy = false;
 		if (r.ok) {
-			keyNote = 'API key saved.';
+			actionMessage = 'API key saved';
 			editApiKey = '';
 			await loadHostGroups();
 		} else {
-			keyError = r.error ?? 'Couldn’t save the key. Try again.';
+			actionError = r.error ?? 'Couldn’t save the key. Try again.';
 		}
 	}
 
@@ -294,13 +293,12 @@
 		<CostPanel providerName={provider.name} />
 	{:else if activeTab === 'advanced'}
 		{#if provider.type === 'cloud'}
-			<Field label="API key" error={keyError}>
+			<Field label="API key">
 				{#snippet trailing()}
 					<Button size="sm" variant="primary" disabled={busy || !editApiKey.trim()} onclick={handleSaveKey}>Save</Button>
 				{/snippet}
 				<input type="password" placeholder={provider.raw.has_key ? '••••••••  (replace existing)' : 'Paste new API key'} bind:value={editApiKey} />
 			</Field>
-			{#if keyNote}<p class="key-note" role="status">{keyNote}</p>{/if}
 			<Field label="Base URL">
 				{#snippet trailing()}
 					<Button size="sm" disabled={busy} onclick={handleSaveBase}>Save</Button>
@@ -370,8 +368,6 @@
 	}
 
 	.key-actions { display: inline-flex; align-items: center; gap: var(--space-2); }
-	/* Save keeps its width when it goes busy: the room "Saving…" needs is held while it still reads "Save". */
-	.key-actions :global(.btn) { min-width: 6rem; }
 	/* The hint line, with Delete key at its far end. Wide, it sits under the label column, as far from Save as the row allows. */
 	.key-foot {
 		display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
@@ -387,7 +383,6 @@
 		.key-foot-hint { grid-column: 2; grid-row: 1; }
 		.key-delete { grid-column: 1; grid-row: 1; justify-self: start; }
 	}
-	.key-note { margin: 0; font-size: var(--text-footnote); color: var(--green-text); animation: fadeIn var(--dur-standard) var(--ease-snap); }
 	/* A key is typed on a phone: the field is the 44px touch target (--touch-target); with a mouse it keeps every other field's height. */
 	@media (max-width: 48em), (pointer: coarse) {
 		:global(.field .c) input.key-input { height: var(--touch-target); }

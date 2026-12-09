@@ -78,7 +78,7 @@ describe('the gear key field for oMLX on another computer', () => {
 
 	it('uses the add form words and says nothing about a saved key when there is none', () => {
 		gear();
-		expect(document.body.textContent).toContain('Kept by CORSIA on this Mac. Never shown again.');
+		expect(document.body.textContent).toContain('Kept by CORSIA on this computer. Never shown again.');
 		expect(input().placeholder).toBe('(leave empty when oMLX needs no key)');
 		expect(button('Delete key')).toBeUndefined();
 	});
@@ -108,6 +108,13 @@ describe('the gear key field for oMLX on another computer', () => {
 		expect(title?.textContent).toContain('oMLX on ');
 		expect(title?.textContent).toContain('Design team Mac mini');
 		expect(document.querySelector('[role="dialog"]')?.getAttribute('aria-labelledby')).toBe('provider-settings-title');
+	});
+
+	it('keeps the provider label as the title for CORSIA’s own oMLX', () => {
+		gear({ instance_name: 'This Mac', corsia_omlx: true });
+		const title = document.getElementById('provider-settings-title');
+		expect(title?.textContent).toBe('oMLX');
+		expect(title?.classList.contains('stacked')).toBe(false);
 	});
 
 	it('opens with focus in the key field, and shows the pending state apart from disabled while saving', async () => {

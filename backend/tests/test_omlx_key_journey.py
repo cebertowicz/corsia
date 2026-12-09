@@ -123,6 +123,33 @@ def test_an_unreachable_server_has_no_key_problem(api):
     assert row["status"] == "offline" and row["key_problem"] is None
 
 
+def test_turning_a_refusing_server_off_drops_its_key_problem(api):
+    server_id = _add(api)
+    api.server.required = GOOD
+    _sweep(server_id)
+    assert _row(api, server_id)["key_problem"] == "needed"
+
+    assert api.client.put(f"/api/settings/network-servers/{server_id}/enabled", json={"enabled": False}).status_code == 200
+    row = _row(api, server_id)
+    assert row["status"] == "disabled" and row["key_problem"] is None
+
+    # A sweep that was already running when the server went off notes its refusal afterwards: the row still reads as off.
+    from llm.server_observation import set_key_refusal
+
+    set_key_refusal(server_id, "needed")
+    assert _row(api, server_id)["key_problem"] is None
+
+
+def test_a_removed_server_takes_no_key(api):
+    from llm import network_discovery as nd
+
+    server_id = _add(api)
+    assert nd.remove_server(server_id)
+    response = api.client.put(f"/api/settings/network-servers/{server_id}", json={"api_key": GOOD})
+    assert response.status_code == 404
+    assert resolve_server(server_id) is None
+
+
 def test_adding_a_key_to_an_existing_server_stores_it_and_brings_it_online(api):
     server_id = _add(api)
     api.server.required = GOOD

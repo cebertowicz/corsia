@@ -204,7 +204,7 @@ def test_without_declared_ids_a_missing_list_call_still_refuses(isolated_db, mon
 
 def test_edit_keeps_omitted_ids_and_clears_an_empty_list(isolated_db, monkeypatch) -> None:
     from api.network_server_helpers import add_external_server, update_external_server
-    from api.network_servers import AddServerBody, UpdateExternalServerBody
+    from api.network_servers import AddServerBody, UpdateServerBody
 
     _quiet(monkeypatch)
     router = _Router({_CHAT: _resp(200)})
@@ -214,18 +214,18 @@ def test_edit_keeps_omitted_ids_and_clears_an_empty_list(isolated_db, monkeypatc
     ))["server_id"]
 
     # Omitted: the stored ids stay, and they still excuse the missing list call.
-    asyncio.run(update_external_server(sid, UpdateExternalServerBody(base_url=_BASE)))
+    asyncio.run(update_external_server(sid, UpdateServerBody(base_url=_BASE)))
     assert _server_meta(isolated_db, sid)["declared_models"] == ["glm-5.3"]
 
     # Cleared ids need a list again, so the endpoint now answers one.
     router.routes[("GET", _LIST)] = _resp(200, {"data": [{"id": "x"}]})
-    asyncio.run(update_external_server(sid, UpdateExternalServerBody(base_url=_BASE, model_ids=[])))
+    asyncio.run(update_external_server(sid, UpdateServerBody(base_url=_BASE, model_ids=[])))
     assert "declared_models" not in _server_meta(isolated_db, sid)
 
 
 def test_edit_refuses_a_value_that_is_not_a_model_id(isolated_db, monkeypatch) -> None:
     from api.network_server_helpers import add_external_server, update_external_server
-    from api.network_servers import AddServerBody, UpdateExternalServerBody
+    from api.network_servers import AddServerBody, UpdateServerBody
 
     _quiet(monkeypatch)
     _patch_httpx(monkeypatch, _Router({_CHAT: _resp(200)}))
@@ -234,14 +234,14 @@ def test_edit_refuses_a_value_that_is_not_a_model_id(isolated_db, monkeypatch) -
     ))["server_id"]
     with pytest.raises(HTTPException) as err:
         asyncio.run(update_external_server(
-            sid, UpdateExternalServerBody(base_url=_BASE, model_ids=["not an id"]),
+            sid, UpdateServerBody(base_url=_BASE, model_ids=["not an id"]),
         ))
     assert err.value.status_code == 400
 
 
 def test_agent_use_restriction_round_trips_through_endpoint_metadata(isolated_db, monkeypatch) -> None:
     from api.network_server_helpers import add_external_server, update_external_server
-    from api.network_servers import AddServerBody, UpdateExternalServerBody
+    from api.network_servers import AddServerBody, UpdateServerBody
     from llm.endpoint_policy import endpoint_agent_use
 
     _quiet(monkeypatch)
@@ -257,7 +257,7 @@ def test_agent_use_restriction_round_trips_through_endpoint_metadata(isolated_db
     assert endpoint_agent_use(f"external@{sid}/glm-5.3") == "interactive_only"
 
     asyncio.run(update_external_server(
-        sid, UpdateExternalServerBody(base_url=_BASE, agent_use_restriction="allowed"),
+        sid, UpdateServerBody(base_url=_BASE, agent_use_restriction="allowed"),
     ))
 
     assert _server_meta(isolated_db, sid)["agent_use_restriction"] == "allowed"
@@ -266,7 +266,7 @@ def test_agent_use_restriction_round_trips_through_endpoint_metadata(isolated_db
 
 def test_moving_an_endpoint_onto_a_token_plan_host_restricts_it(isolated_db, monkeypatch) -> None:
     from api.network_server_helpers import add_external_server, update_external_server
-    from api.network_servers import AddServerBody, UpdateExternalServerBody
+    from api.network_servers import AddServerBody, UpdateServerBody
     from llm.endpoint_policy import endpoint_agent_use
 
     _quiet(monkeypatch)
@@ -279,7 +279,7 @@ def test_moving_an_endpoint_onto_a_token_plan_host_restricts_it(isolated_db, mon
     ))["server_id"]
     assert endpoint_agent_use(f"external@{sid}/glm-5.3") == "allowed"
 
-    asyncio.run(update_external_server(sid, UpdateExternalServerBody(base_url=_BASE)))
+    asyncio.run(update_external_server(sid, UpdateServerBody(base_url=_BASE)))
 
     assert _server_meta(isolated_db, sid)["agent_use_restriction"] == "interactive_only"
     assert endpoint_agent_use(f"external@{sid}/glm-5.3") == "interactive_only"
@@ -287,7 +287,7 @@ def test_moving_an_endpoint_onto_a_token_plan_host_restricts_it(isolated_db, mon
 
 def test_moving_a_token_plan_named_endpoint_onto_an_ordinary_host_leaves_it_allowed(isolated_db, monkeypatch) -> None:
     from api.network_server_helpers import add_external_server, update_external_server
-    from api.network_servers import AddServerBody, UpdateExternalServerBody
+    from api.network_servers import AddServerBody, UpdateServerBody
     from llm.endpoint_policy import endpoint_agent_use
 
     _quiet(monkeypatch)
@@ -300,7 +300,7 @@ def test_moving_a_token_plan_named_endpoint_onto_an_ordinary_host_leaves_it_allo
     ))["server_id"]
 
     asyncio.run(update_external_server(
-        sid, UpdateExternalServerBody(base_url="https://api.example.org/compatible-mode/v1"),
+        sid, UpdateServerBody(base_url="https://api.example.org/compatible-mode/v1"),
     ))
 
     assert "agent_use_restriction" not in _server_meta(isolated_db, sid)
@@ -309,7 +309,7 @@ def test_moving_a_token_plan_named_endpoint_onto_an_ordinary_host_leaves_it_allo
 
 def test_an_edit_that_stays_on_its_host_keeps_a_chosen_restriction(isolated_db, monkeypatch) -> None:
     from api.network_server_helpers import add_external_server, update_external_server
-    from api.network_servers import AddServerBody, UpdateExternalServerBody
+    from api.network_servers import AddServerBody, UpdateServerBody
     from llm.endpoint_policy import endpoint_agent_use
 
     _quiet(monkeypatch)
@@ -321,7 +321,7 @@ def test_an_edit_that_stays_on_its_host_keeps_a_chosen_restriction(isolated_db, 
         ),
     ))["server_id"]
 
-    asyncio.run(update_external_server(sid, UpdateExternalServerBody(base_url=_BASE)))
+    asyncio.run(update_external_server(sid, UpdateServerBody(base_url=_BASE)))
 
     assert endpoint_agent_use(f"external@{sid}/glm-5.3") == "allowed"
 
@@ -510,7 +510,7 @@ def test_a_removed_or_unknown_server_cannot_be_switched(isolated_db) -> None:
 
 def test_editing_a_switched_off_endpoint_leaves_it_off(isolated_db, monkeypatch) -> None:
     from api.network_server_helpers import add_external_server, update_external_server
-    from api.network_servers import AddServerBody, UpdateExternalServerBody
+    from api.network_servers import AddServerBody, UpdateServerBody
     from llm import network_discovery as nd
 
     _quiet(monkeypatch)
@@ -519,5 +519,5 @@ def test_editing_a_switched_off_endpoint_leaves_it_off(isolated_db, monkeypatch)
         AddServerBody(name="TP", base_url=_BASE, dialect="openai", model_ids=["glm-5.3"]),
     ))["server_id"]
     nd.set_server_enabled(sid, False)
-    asyncio.run(update_external_server(sid, UpdateExternalServerBody(base_url=_BASE)))
+    asyncio.run(update_external_server(sid, UpdateServerBody(base_url=_BASE)))
     assert nd.get_server(sid)["status"] == "disabled"

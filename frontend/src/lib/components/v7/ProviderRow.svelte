@@ -227,7 +227,8 @@
 		padding: 0; border: 0; background: transparent; color: var(--accent-text);
 		font: inherit; cursor: pointer; margin-left: var(--space-2);
 	}
-	.warning-action::after { content: ''; position: absolute; inset: -15px calc(-1 * var(--space-2)); }
+	/* Top and bottom percentages are of the action's own height, so the area is exactly --touch-target tall whatever the text size. */
+	.warning-action::after { content: ''; position: absolute; inset: calc((var(--touch-target) - 100%) / -2) calc(-1 * var(--space-2)); }
 	.warning-action:hover { color: var(--text-primary); }
 	.warning-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 

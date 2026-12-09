@@ -1,6 +1,6 @@
 /** The one wording of the API key field for oMLX on another computer: the add form and the gear both read it. */
 export const OMLX_KEY_LABEL = 'API key';
-export const OMLX_KEY_HINT = 'Kept by CORSIA on this Mac. Never shown again.';
+export const OMLX_KEY_HINT = 'Kept by CORSIA on this computer. Never shown again.';
 export const OMLX_KEY_PLACEHOLDER = '(leave empty when oMLX needs no key)';
 export const OMLX_KEY_SAVED_PLACEHOLDER = 'Saved. Type to replace.';
 
@@ -14,7 +14,7 @@ export const OMLX_KEY_ROW_LINE = {
 export const OMLX_KEY_DELETE = {
 	action: 'Delete key',
 	title: (server: string) => `Delete the saved API key for ${server}?`,
-	description: 'CORSIA deletes the key it keeps on this Mac. If that oMLX needs a key, its models stay out of the picker until you add one again.',
+	description: 'CORSIA deletes the key it keeps on this computer. If that oMLX needs a key, its models stay out of the picker until you add one again.',
 	done: 'API key deleted.',
 	saved: 'API key saved.',
 } as const;

@@ -54,7 +54,7 @@ async def _check_omlx_key(hostname: str, port: int, key: str) -> None:
         candidate_cfg = {"api_key": key}
         health_headers = await public_headers(candidate_cfg, url=health_url)
         catalog_headers = await public_headers(candidate_cfg, url=catalog_url)
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=nd.PROBE_TIMEOUT_SECONDS) as client:
             health = await client.get(health_url, headers=health_headers)
             if health.status_code != 200:
                 raise HTTPException(400, detail=_probe_refusal(health_url, health.status_code, key))
@@ -102,7 +102,7 @@ async def update_omlx_key(server: dict, body) -> dict:
     so a wrong key never replaces a working one. Removing (``clear_key``) needs no check.
     Either way the server is read once more, so its row and models follow at once.
     """
-    from infra.key_store_servers import remove_server_key
+    from infra.product_events import emit_product_event
 
     server_id = server["id"]
     key = _entered_key(body.api_key)
@@ -114,7 +114,11 @@ async def update_omlx_key(server: dict, body) -> dict:
         endpoints = await run_in_db(ne.get_endpoints, server_id)
         if not endpoints:
             raise HTTPException(400, detail="Couldn’t find this server’s address. Remove it and add it again.")
-        await _check_omlx_key(str(endpoints[0]["host"]), int(server["port"]), key)
+        try:
+            await _check_omlx_key(str(endpoints[0]["host"]), int(server["port"]), key)
+        except HTTPException:
+            emit_product_event("omlx_server", "key_rejected")
+            raise
 
     def _persist() -> None:
         with write_transaction(None, scope="update_omlx_server_key") as db:
@@ -124,9 +128,8 @@ async def update_omlx_key(server: dict, body) -> dict:
                 remove_server_key(server_id, db=db)
 
     await run_in_db(_persist)
-    async with httpx.AsyncClient(timeout=5.0) as client:
-        await nd._sweep_one(client, server)
-    fresh = await run_in_db(nd.get_server, server_id) or server
+    fresh = await nd.sweep_now(server)
+    emit_product_event("omlx_server", "key_saved" if key else "key_deleted", properties={"status": fresh["status"]})
     return {"ok": True, "server_id": server_id, "status": fresh["status"]}
 
 
