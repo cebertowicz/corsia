@@ -317,7 +317,10 @@ def _person_refusal(owners: tuple[str, ...], *, db) -> str:
     from registry.document_supervisor import PERSON_ONLY_OWNER_REFUSAL, PERSON_OWNER_REFUSAL
 
     agents = [principal_label(owner, db=db) for owner in owners if not owner.startswith(models.project_sentinel(""))]
-    return PERSON_OWNER_REFUSAL.format(agents=" or ".join(agents)) if agents else PERSON_ONLY_OWNER_REFUSAL
+    if not agents:
+        return PERSON_ONLY_OWNER_REFUSAL
+    choices = ["yourself", *agents]
+    return PERSON_OWNER_REFUSAL.format(choices=f"{', '.join(choices[:-1])} or {choices[-1]}")
 
 
 def check_owner_change(

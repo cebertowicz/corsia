@@ -145,7 +145,7 @@ SHARED_ACCESS_REFUSAL = "Giving it to an agent would hide it from the other peop
 # Who may own an instruction or standards file: registry.instruction_owners.check_owner_change picks one.
 # The owner picker shows the person this one; the others answer an agent's tool call or the rehome API.
 PERSON_OWNER_REFUSAL = (
-    "Couldn’t change the owner. Agents follow this document as instructions, so pick yourself or {agents}."
+    "Couldn’t change the owner. Agents follow this document as instructions, so pick {choices}."
 )
 PERSON_ONLY_OWNER_REFUSAL = (
     "Couldn’t change the owner. Agents follow this document as instructions, so only you can own it."

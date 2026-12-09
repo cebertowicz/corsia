@@ -393,6 +393,71 @@ describe('DocOwnerControl reading the list as the picker opens', () => {
 		expect(options()).toEqual(['You', 'New lead']);
 		expect(picker()!.textContent).toContain(GONE);
 	});
+	// The press is the commitment: a pick still waiting when the person opens another document is sent all the same, every time.
+	const host_ = () => component as unknown as { open: (id: string, value: DocOwnership) => void; hold: (value: boolean) => void };
+	const other = ownership({ owner: { kind: 'agent', id: 'a2', name: 'Research coordinator', label: 'Research coordinator' } });
+	it('sends a pick waiting on the read to its own document when another document is opened', async () => {
+		const wait = later();
+		read.mockReturnValue(wait.promise);
+		changed.mockReturnValue(new Promise<DocOwnership>(() => {}));
+		await mountHarness(old);
+		item('owner').click(); await settle();
+		pick('You'); await settle();
+		host_().open('doc-2', other); await settle();
+		expect(changed).not.toHaveBeenCalled();
+		wait.answer(old); await settle();
+		expect(changed).toHaveBeenCalledTimes(1);
+		expect(changed).toHaveBeenCalledWith('doc', { owner: 'user' });
+	});
+	it('sends a pick waiting behind a Supervisor change to its own document when another document is opened', async () => {
+		const you = { kind: 'person' as const, id: null, name: null, label: 'You' };
+		const out = later();
+		read.mockResolvedValue({ ...old, owner: you });
+		changed.mockReturnValueOnce(out.promise).mockReturnValue(new Promise<DocOwnership>(() => {}));
+		await mountHarness({ ...old, owner: you });
+		item('supervisor').click(); await settle();
+		pick('Release planning'); await settle();
+		item('owner').click(); await settle();
+		pick('Release planning'); await settle();
+		host_().open('doc-2', other); await settle();
+		expect(changed).toHaveBeenCalledTimes(1);
+		out.answer({ ...old, owner: you, supervisor: { id: 'a1', name: 'Release planning', source: 'picked', status: 'ready' } }); await settle();
+		expect(changed).toHaveBeenCalledTimes(2);
+		expect(changed).toHaveBeenLastCalledWith('doc', { owner: 'a1' });
+	});
+	it('judges a pick sent after another document is opened against the read, not the row it left', async () => {
+		const wait = later();
+		read.mockReturnValue(wait.promise);
+		await mountHarness({ ...old, owner: { kind: 'person', id: null, name: null, label: 'You' } });
+		item('owner').click(); await settle();
+		pick('Release planning'); await settle();
+		host_().open('doc-2', other); await settle();
+		wait.answer({ ...lead2, owner: { kind: 'person', id: null, name: null, label: 'You' } }); await settle();
+		expect(changed).not.toHaveBeenCalled();
+	});
+	it('keeps a waiting pick, Saving… on the item, while the row stands in for a reload, and sends it', async () => {
+		const wait = later();
+		read.mockReturnValue(wait.promise);
+		changed.mockReturnValue(new Promise<DocOwnership>(() => {}));
+		await mountHarness(old);
+		item('owner').click(); await settle();
+		pick('You'); await settle();
+		host_().hold(true); await settle();
+		expect(item('owner').textContent).toContain('Saving…');
+		wait.answer(old); await settle();
+		expect(changed).toHaveBeenCalledWith('doc', { owner: 'user' });
+	});
+	it('names every agent that may own an instruction file in one list: yourself, A or B', async () => {
+		const you = { kind: 'person' as const, id: null, name: null, label: 'You' };
+		const wait = later();
+		read.mockReturnValue(wait.promise);
+		await mountHarness({ ...old, owner: you });
+		item('owner').click(); await settle();
+		pick('Release planning'); await settle();
+		wait.answer({ ...lead2, owner: you, owner_choices: ['a2', 'a3'] }); await settle();
+		item('owner').click(); await settle();
+		expect(picker()!.textContent).toContain('so pick yourself, Research coordinator or New lead.');
+	});
 	it('keeps focus on the item when a save makes one agent both owner and supervisor and the two items merge', async () => {
 		const you = { kind: 'person' as const, id: null, name: null, label: 'You' };
 		const both = { id: 'a1', name: 'Release planning', source: 'picked' as const, status: 'ready' };

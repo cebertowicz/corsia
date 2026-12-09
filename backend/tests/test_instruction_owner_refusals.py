@@ -36,7 +36,7 @@ AGENT_OWN = (
     "`.threads/agent-a/context/RESPONSIBILITY.md` is Agent A's own instructions, so only Agent A or the person "
     "may own it. Ownership was not changed."
 )
-PERSON_PICKS = "Couldn’t change the owner. Agents follow this document as instructions, so pick yourself or {agents}."
+PERSON_PICKS = "Couldn’t change the owner. Agents follow this document as instructions, so pick {agents}."
 PERSON_ONLY = "Couldn’t change the owner. Agents follow this document as instructions, so only you can own it."
 NOT_THERE = "Artifact or thread not found"
 GONE = "Couldn’t find this document. Reload the page to see where it is."
@@ -160,9 +160,9 @@ async def test_the_rehome_api_refuses_with_409_and_changes_nothing(workspace, mo
 
 
 @pytest.mark.parametrize(("relative", "owner", "agents", "offered"), [
-    ("context/RULES.md", "lead", "Lead agent", ["lead"]),
-    ("shared/standards/ship.md", "ship-owner", "Ship owner", ["ship-owner"]),
-    (".threads/agent-a/shared/standards/ship.md", "agent-a", "Agent A or Ship owner", ["agent-a", "ship-owner"]),
+    ("context/RULES.md", "lead", "yourself or Lead agent", ["lead"]),
+    ("shared/standards/ship.md", "ship-owner", "yourself or Ship owner", ["ship-owner"]),
+    (".threads/agent-a/shared/standards/ship.md", "agent-a", "yourself, Agent A or Ship owner", ["agent-a", "ship-owner"]),
 ])
 def test_the_owner_picker_refuses_with_409_in_the_persons_words_and_changes_nothing(
         workspace, relative, owner, agents, offered):
@@ -265,7 +265,7 @@ async def test_no_route_reads_the_workflows_owner_inside_its_write_transaction(w
     assert in_transaction == [False] * 6 and taken.status_code == 200  # the agent pick reads twice: the check, then the picker
     assert out == f"Error: {STANDARDS}"
     assert (rehome.status_code, rehome.json()["detail"]) == (409, STANDARDS)
-    assert (picked.status_code, picked.json()["detail"]) == (409, PERSON_PICKS.format(agents="Ship owner"))
+    assert (picked.status_code, picked.json()["detail"]) == (409, PERSON_PICKS.format(agents="yourself or Ship owner"))
     assert _owner(path) == "ship-owner"
 
 

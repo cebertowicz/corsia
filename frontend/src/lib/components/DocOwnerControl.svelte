@@ -50,23 +50,28 @@
 	const supervisorPaused = $derived(supervisorStatus === 'paused');
 	const supervisorShown = $derived(!!supervisorId && (!!wanted.supervisor || ownership.can_act || supervisorPaused));
 	const supervisorName = $derived(wanted.supervisor ? wanted.supervisor.name : supervisorShown ? ownership.supervisor?.name ?? 'Not set' : 'Not set');
-	/** The choices a role's list shows, as one string: what a failure's sentence was told against. */
-	function shownList(value: DocOwnership, role: Role) {
-		const ids = value.choices.map((choice) => choice.id);
-		if (role === 'supervisor') return ids.join(' ');
-		return value.multi_person_refusal ? 'user' : ['user', ...(value.owner_choices ? ids.filter((id) => value.owner_choices?.includes(id)) : ids)].join(' ');
+	/** Who a role's list offers in a given answer, as the picker draws it: what a pick is judged against when it is sent. */
+	// Every person may take ownership, including when another person is recorded. A document agents follow as instructions offers only the agents who may own it.
+	function pickable(value: DocOwnership, role: Role) {
+		const agents = value.choices.map((choice) => ({ id: choice.id, name: choice.name, responsibility: choice.responsibility ?? '', paused: choice.status === 'paused' }));
+		if (role === 'supervisor') return agents;
+		return [{ id: 'user', name: 'You', responsibility: '', paused: false }, ...(value.multi_person_refusal ? [] : value.owner_choices ? agents.filter((choice) => value.owner_choices?.includes(choice.id)) : agents)];
 	}
-	/** What the document has now for a role, without any pick in flight. */
-	const savedId = (role: Role) => role === 'owner' ? (ownership.owner.kind === 'person' ? 'user' : ownership.owner.id) : ownership.supervisor?.id ?? null;
+	/** The choices a role's list shows, as one string: what a failure's sentence was told against. */
+	const shownList = (value: DocOwnership, role: Role) => pickable(value, role).map((choice) => choice.id).join(' ');
+	/** What a document's ownership has for a role, without any pick in flight. */
+	const savedId = (role: Role, value: DocOwnership) => role === 'owner' ? (value.owner.kind === 'person' ? 'user' : value.owner.id) : value.supervisor?.id ?? null;
 	// Picking You still sends when no person is recorded as owner, so the viewer is recorded.
-	const isSaved = (role: Role, id: string) => id === savedId(role) && !(role === 'owner' && id === 'user' && !ownership.owner.recorded_viewer);
+	const isSaved = (role: Role, id: string, value: DocOwnership) => id === savedId(role, value) && !(role === 'owner' && id === 'user' && !value.owner.recorded_viewer);
+	// The latest the server has said of this document: a pick is judged against it. It follows the row while the row is on screen.
+	// Once another document replaces the row it stops following, and a pick still on its way is judged against what this row last learned.
+	let known: DocOwnership | null = null;
+	$effect.pre(() => { known = ownership; });
 	// One agent holding both roles reads as one item; its Owner picker can still hand the supervisor role to another agent.
 	const merged = $derived(supervisorShown && !wanted.owner && !wanted.supervisor && !failed.owner && !failed.supervisor && ownership.owner.kind === 'agent' && ownerId === supervisorId);
 
-	const agents = $derived(ownership.choices.map((choice) => ({ id: choice.id, name: choice.name, responsibility: choice.responsibility ?? '', paused: choice.status === 'paused' })));
-	// Every person may take ownership, including when another person is recorded. A document agents follow as instructions offers only the agents who may own it.
-	const ownerAgents = $derived(ownership.owner_choices ? agents.filter((choice) => ownership.owner_choices?.includes(choice.id)) : agents);
-	const ownerChoices = $derived([{ id: 'user', name: 'You', responsibility: '', paused: false }, ...(ownership.multi_person_refusal ? [] : ownerAgents)]);
+	const agents = $derived(pickable(ownership, 'supervisor'));
+	const ownerChoices = $derived(pickable(ownership, 'owner'));
 	const options = $derived(picker === 'owner' ? ownerChoices : agents);
 	const matches = $derived(options.filter((choice) => choice.name.toLowerCase().includes(search.trim().toLowerCase())));
 
@@ -98,6 +103,7 @@
 			// A change sent while this read was on its way may postdate it: read again once that change is answered.
 			if (!anySending()) break;
 		}
+		if (seq === opened) known = value;
 		// The answer is for this open's picker, or for the pick it holds. A newer open, a row turned inert or another document
 		// shown: it is for something no longer on screen.
 		const forPick = !!wanted[role];
@@ -113,8 +119,8 @@
 	}
 	function close() { picker = null; }
 	// A row turns inert whenever it waits on a load, a switch to another document or a reload of this one: a picker left open
-	// would offer a pick nobody can save, and a pick not yet sent is for a list no longer shown, so it is dropped unsent.
-	$effect(() => { if (inert) untrack(() => { picker = null; for (const role of ['owner', 'supervisor'] as const) if (!sending[role]) want(role, null); }); });
+	// would offer a pick nobody can save, so it closes. A pick already pressed is kept and sent, as Escape and closing Details send it.
+	$effect(() => { if (inert) untrack(() => { picker = null; }); });
 	function focusItem(role: Role) {
 		const items = [...(group?.querySelectorAll<HTMLButtonElement>('button.item') ?? [])];
 		(items.find((item) => item.dataset.role === role) ?? items[0])?.focus();
@@ -127,18 +133,19 @@
 	// A save's answer can merge the two items or split one, replacing the focused item: focus then goes to the item for that role.
 	const holdsFocus = () => !!group?.contains(document.activeElement);
 	function settleKeepingFocus(settle: (value: DocOwnership) => void, value: DocOwnership, role: Role) {
+		known = value;
 		const had = holdsFocus();
 		settle(value);
 		if (had) void tick().then(() => { if (!holdsFocus()) focusItem(role); });
 	}
 	/** The sentence for a pick the open-time read no longer offers. On a file agents follow as instructions the cause is known,
 	 * so it is the server's sentence for the same refusal (registry/document_supervisor.py, PERSON_OWNER_REFUSAL and PERSON_ONLY_OWNER_REFUSAL). */
-	function goneMessage(role: Role) {
+	function goneMessage(role: Role, value: DocOwnership) {
 		if (role === 'supervisor') return 'Couldn’t change the supervisor. The agent you picked can’t supervise this document. Pick one of the agents listed.';
-		if (!ownership.owner_choices) return 'Couldn’t change the owner. The agent you picked can’t own this document. Pick someone listed.';
-		const names = ownerAgents.map((choice) => choice.name);
+		if (!value.owner_choices) return 'Couldn’t change the owner. The agent you picked can’t own this document. Pick someone listed.';
+		const names = value.choices.filter((choice) => value.owner_choices?.includes(choice.id)).map((choice) => choice.name);
 		return names.length
-			? `Couldn’t change the owner. Agents follow this document as instructions, so pick yourself or ${names.join(' or ')}.`
+			? `Couldn’t change the owner. Agents follow this document as instructions, so pick ${['yourself', ...names].slice(0, -1).join(', ')} or ${names[names.length - 1]}.`
 			: 'Couldn’t change the owner. Agents follow this document as instructions, so only you can own it.';
 	}
 	function keys(event: KeyboardEvent) {
@@ -153,7 +160,7 @@
 		restoreFocus();
 		// Pressing what is already saved sends nothing, and drops a pick of this role not yet sent (the last press wins).
 		// While a change is out, what is saved is about to change, so the press is kept and judged once that change settles.
-		if (!draining[role] && isSaved(role, picked.id)) { want(role, null); return; }
+		if (!draining[role] && isSaved(role, picked.id, known ?? ownership)) { want(role, null); return; }
 		want(role, { id: picked.id, name: picked.name });
 		fail(role, null);
 		void drain(role);
@@ -169,17 +176,18 @@
 				const mine = wanted[role]!;
 				while (reading) { const read = reading; await read; if (reading === read) break; }
 				if (wanted[role] !== mine) continue;
-				if (inert || id !== artifactId) { want(role, null); return; }
-				const list = role === 'owner' ? ownerChoices : agents;
-				const choice = list.find((item) => item.id === mine.id);
+				// The press is the commitment: a pick still waiting when the row turns inert or another document replaces it is sent
+				// all the same, to the document it was made on, judged against what the server last said of that document.
+				const current = known ?? ownership;
+				const choice = pickable(current, role).find((item) => item.id === mine.id);
 				if (!choice) {
 					// Not on the list the server answered with: nothing is sent, the item goes back as it was and says so. The picker
 					// stays closed and focus stays where the person is; reopening it shows the list and the reason.
 					want(role, null);
-					fail(role, { list: shownList(ownership, role), message: goneMessage(role) });
+					fail(role, { list: shownList(current, role), message: goneMessage(role, current) });
 					return;
 				}
-				if (isSaved(role, choice.id)) { if (wanted[role] === mine) want(role, null); continue; }
+				if (isSaved(role, choice.id, current)) { if (wanted[role] === mine) want(role, null); continue; }
 				const settle = onChange; // what the row on screen does with the answer is fixed when the pick is sent
 				let release!: () => void;
 				outgoing[role] = new Promise<void>((resolve) => { release = resolve; });
@@ -191,7 +199,7 @@
 					// A newer press is sent next instead of reporting this one.
 					if (wanted[role] === mine) {
 						const detail = error instanceof OwnershipChangeError && error.status < 500 ? error.detail : null;
-						const now = error instanceof OwnershipChangeError && error.ownership ? error.ownership : ownership;
+						const now = error instanceof OwnershipChangeError && error.ownership ? error.ownership : known ?? ownership;
 						fail(role, { list: shownList(now, role), message: !navigator.onLine ? `Couldn’t change the ${role} because you’re offline. Reconnect and try again.` : detail ?? `Couldn’t change the ${role}. Try again.` });
 					}
 					// A refusal carries the document's ownership as it is now, so the list matches the sentence instead of offering the refused pick again.
