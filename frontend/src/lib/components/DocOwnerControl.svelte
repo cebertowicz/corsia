@@ -85,14 +85,23 @@
 	const draining: Record<Role, boolean> = { owner: false, supervisor: false };
 	// The list is drawn from the load; the scope's lead or its agents may have changed since, so the server is asked again as the picker opens and the row and list redraw from its answer.
 	let opened = 0;
+	// Each role's change still out, released once its answer is applied. A read waits for them, so it never predates a change
+	// it would overwrite, and a list drawn while the other role saves is still the server's current one.
+	const outgoing: Record<Role, Promise<void> | null> = { owner: null, supervisor: null };
 	async function refresh(role: Role, seq: number) {
 		const id = artifactId;
 		let value: DocOwnership;
-		try { value = await readOwnership(id); } catch { return; }
-		// The answer is for this open's picker, or for the pick it holds. A newer open, a request already out (an older read must not
-		// overwrite the change it saves), a row turned inert or another document shown: it is for something no longer on screen.
+		for (;;) {
+			const out = [outgoing.owner, outgoing.supervisor].filter((each): each is Promise<void> => !!each);
+			if (out.length) { await Promise.all(out); if (seq !== opened) return; continue; }
+			try { value = await readOwnership(id); } catch { return; }
+			// A change sent while this read was on its way may postdate it: read again once that change is answered.
+			if (!anySending()) break;
+		}
+		// The answer is for this open's picker, or for the pick it holds. A newer open, a row turned inert or another document
+		// shown: it is for something no longer on screen.
 		const forPick = !!wanted[role];
-		if (seq !== opened || inert || id !== artifactId || anySending() || (picker !== role && !forPick)) return;
+		if (seq !== opened || inert || id !== artifactId || (picker !== role && !forPick)) return;
 		const highlighted = matches[Math.min(active, matches.length - 1)]?.id;
 		// Other choices (the scope's lead or its agents changed) make a failure's sentence untrue: it is cleared, so a later read can't bring it back.
 		for (const each of ['owner', 'supervisor'] as const) { const was = failed[each]; if (was && was.list !== shownList(value, each)) fail(each, null); }
@@ -106,13 +115,31 @@
 	// A row turns inert whenever it waits on a load, a switch to another document or a reload of this one: a picker left open
 	// would offer a pick nobody can save, and a pick not yet sent is for a list no longer shown, so it is dropped unsent.
 	$effect(() => { if (inert) untrack(() => { picker = null; for (const role of ['owner', 'supervisor'] as const) if (!sending[role]) want(role, null); }); });
+	function focusItem(role: Role) {
+		const items = [...(group?.querySelectorAll<HTMLButtonElement>('button.item') ?? [])];
+		(items.find((item) => item.dataset.role === role) ?? items[0])?.focus();
+	}
 	// A pick shows at once, so the item the picker opened from can split in two (or two can merge): focus then goes to the item for that role.
 	function restoreFocus() {
 		const role = anchorRole;
-		void tick().then(() => {
-			const items = [...(group?.querySelectorAll<HTMLButtonElement>('button.item') ?? [])];
-			(anchor?.isConnected ? anchor : items.find((item) => item.dataset.role === role) ?? items[0])?.focus();
-		});
+		void tick().then(() => { if (anchor?.isConnected) anchor.focus(); else focusItem(role); });
+	}
+	// A save's answer can merge the two items or split one, replacing the focused item: focus then goes to the item for that role.
+	const holdsFocus = () => !!group?.contains(document.activeElement);
+	function settleKeepingFocus(settle: (value: DocOwnership) => void, value: DocOwnership, role: Role) {
+		const had = holdsFocus();
+		settle(value);
+		if (had) void tick().then(() => { if (!holdsFocus()) focusItem(role); });
+	}
+	/** The sentence for a pick the open-time read no longer offers. On a file agents follow as instructions the cause is known,
+	 * so it is the server's sentence for the same refusal (registry/document_supervisor.py, PERSON_OWNER_REFUSAL and PERSON_ONLY_OWNER_REFUSAL). */
+	function goneMessage(role: Role) {
+		if (role === 'supervisor') return 'Couldn’t change the supervisor. The agent you picked can’t supervise this document. Pick one of the agents listed.';
+		if (!ownership.owner_choices) return 'Couldn’t change the owner. The agent you picked can’t own this document. Pick someone listed.';
+		const names = ownerAgents.map((choice) => choice.name);
+		return names.length
+			? `Couldn’t change the owner. Agents follow this document as instructions, so pick yourself or ${names.join(' or ')}.`
+			: 'Couldn’t change the owner. Agents follow this document as instructions, so only you can own it.';
 	}
 	function keys(event: KeyboardEvent) {
 		if (event.key === 'Enter' && matches.length) { event.preventDefault(); void choose(matches[Math.min(active, matches.length - 1)]); return; }
@@ -149,15 +176,17 @@
 					// Not on the list the server answered with: nothing is sent, the item goes back as it was and says so. The picker
 					// stays closed and focus stays where the person is; reopening it shows the list and the reason.
 					want(role, null);
-					fail(role, { list: shownList(ownership, role), message: role === 'owner' ? 'Couldn’t change the owner. The agent you picked can’t own this document. Pick someone listed.' : 'Couldn’t change the supervisor. The agent you picked can’t supervise this document. Pick one of the agents listed.' });
+					fail(role, { list: shownList(ownership, role), message: goneMessage(role) });
 					return;
 				}
 				if (isSaved(role, choice.id)) { if (wanted[role] === mine) want(role, null); continue; }
 				const settle = onChange; // what the row on screen does with the answer is fixed when the pick is sent
+				let release!: () => void;
+				outgoing[role] = new Promise<void>((resolve) => { release = resolve; });
 				sending = { ...sending, [role]: true };
 				try {
 					// Each pick sends only its own field; the server keeps the other as it is.
-					settle(await changeOwnership(id, role === 'owner' ? { owner: choice.id } : { supervisor: choice.id }));
+					settleKeepingFocus(settle, await changeOwnership(id, role === 'owner' ? { owner: choice.id } : { supervisor: choice.id }), role);
 				} catch (error) {
 					// A newer press is sent next instead of reporting this one.
 					if (wanted[role] === mine) {
@@ -166,8 +195,8 @@
 						fail(role, { list: shownList(now, role), message: !navigator.onLine ? `Couldn’t change the ${role} because you’re offline. Reconnect and try again.` : detail ?? `Couldn’t change the ${role}. Try again.` });
 					}
 					// A refusal carries the document's ownership as it is now, so the list matches the sentence instead of offering the refused pick again.
-					if (error instanceof OwnershipChangeError && error.ownership) settle(error.ownership);
-				} finally { sending = { ...sending, [role]: false }; }
+					if (error instanceof OwnershipChangeError && error.ownership) settleKeepingFocus(settle, error.ownership, role);
+				} finally { sending = { ...sending, [role]: false }; outgoing[role] = null; release(); }
 				if (wanted[role] === mine) want(role, null);
 				await tick(); // the row takes the answer before the next press is judged against what is saved
 			}

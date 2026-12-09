@@ -31,7 +31,7 @@ async function render(value: DocOwnership, onChange: (value: DocOwnership) => vo
 	component = mount(DocOwnerControl, { target: host, props: { artifactId: 'doc', ownership: value, onChange } });
 	flushSync(); await tick();
 }
-async function settle() { flushSync(); for (let i = 0; i < 4; i++) await tick(); flushSync(); }
+async function settle() { flushSync(); for (let i = 0; i < 6; i++) await tick(); flushSync(); }
 afterEach(() => { if (component) unmount(component); component = null; host?.remove(); host = null; document.body.querySelectorAll('[data-popover]').forEach((node) => node.remove()); changed.mockReset(); read.mockReset(); read.mockRejectedValue(new Error('offline')); });
 const items = () => [...host!.querySelectorAll<HTMLButtonElement>('button.item')];
 const item = (role: 'owner' | 'supervisor') => host!.querySelector<HTMLButtonElement>(`button.item[data-role="${role}"]`)!;
@@ -323,7 +323,8 @@ describe('DocOwnerControl reading the list as the picker opens', () => {
 		expect(changed).toHaveBeenCalledTimes(1);
 		expect(changed).toHaveBeenCalledWith('doc', { owner: 'user' });
 	});
-	const GONE = 'Couldn’t change the owner. The agent you picked can’t own this document. Pick someone listed.';
+	// On a file agents follow as instructions, a pick the read rules out gets the server's sentence for the same refusal.
+	const GONE = 'Couldn’t change the owner. Agents follow this document as instructions, so pick yourself or New lead.';
 	it('sends nothing when the answer no longer offers the pick: the item goes back and says Couldn’t change, nothing reopens and focus stays put', async () => {
 		const you = { kind: 'person' as const, id: null, name: null, label: 'You' };
 		const wait = later();
@@ -343,6 +344,68 @@ describe('DocOwnerControl reading the list as the picker opens', () => {
 		expect(options()).toEqual(['You', 'New lead']);
 		const described = picker()!.querySelector('input')!.getAttribute('aria-describedby');
 		expect(described && document.getElementById(described)?.textContent).toBe(GONE);
+	});
+	it('says only you can own it when the read leaves no agent for a pick it rules out', async () => {
+		const you = { kind: 'person' as const, id: null, name: null, label: 'You' };
+		const wait = later();
+		read.mockReturnValue(wait.promise);
+		await mountHarness(ownership({ owner: you, owner_choices: ['a2'] }));
+		item('owner').click(); await settle();
+		pick('Research coordinator'); await settle();
+		wait.answer(ownership({ owner: you, owner_choices: [] })); await settle();
+		expect(changed).not.toHaveBeenCalled();
+		item('owner').click(); await settle();
+		expect(options()).toEqual(['You']);
+		expect(picker()!.textContent).toContain('Couldn’t change the owner. Agents follow this document as instructions, so only you can own it.');
+	});
+	it('keeps the generic sentence on an ordinary document, where the client does not know why the agent left the list', async () => {
+		const you = { kind: 'person' as const, id: null, name: null, label: 'You' };
+		const wait = later();
+		read.mockReturnValue(wait.promise);
+		await mountHarness(ownership({ owner: you }));
+		item('owner').click(); await settle();
+		pick('Research coordinator'); await settle();
+		wait.answer(ownership({ owner: you, choices: [agent('a1', 'Release planning')] })); await settle();
+		expect(changed).not.toHaveBeenCalled();
+		item('owner').click(); await settle();
+		expect(picker()!.textContent).toContain('Couldn’t change the owner. The agent you picked can’t own this document. Pick someone listed.');
+	});
+	it('draws the Owner list from the server while a Supervisor change is out, so a pick the server would refuse is never sent', async () => {
+		const you = { kind: 'person' as const, id: null, name: null, label: 'You' };
+		const out = later();
+		// The lead moves after the Supervisor picker opened: the first read has the old lead, every later one the new.
+		read.mockResolvedValueOnce({ ...old, owner: you }).mockResolvedValue({ ...lead2, owner: you });
+		changed.mockReturnValueOnce(out.promise).mockReturnValue(new Promise<DocOwnership>(() => {}));
+		await mountHarness({ ...old, owner: you });
+		item('supervisor').click(); await settle();
+		pick('Release planning'); await settle();
+		expect(changed).toHaveBeenCalledTimes(1);
+		item('owner').click(); await settle();
+		// The open-time read waits for the Supervisor change, so it can't predate it.
+		expect(read).toHaveBeenCalledTimes(1);
+		pick('Release planning'); await settle();
+		expect(item('owner').textContent).toContain('Saving…');
+		out.answer({ ...old, owner: you, supervisor: { id: 'a1', name: 'Release planning', source: 'picked', status: 'ready' } }); await settle();
+		expect(read).toHaveBeenCalledTimes(2);
+		expect(changed).toHaveBeenCalledTimes(1);
+		expect(item('owner').getAttribute('aria-label')).toBe('Owner: You, couldn’t change');
+		item('owner').click(); await settle();
+		expect(options()).toEqual(['You', 'New lead']);
+		expect(picker()!.textContent).toContain(GONE);
+	});
+	it('keeps focus on the item when a save makes one agent both owner and supervisor and the two items merge', async () => {
+		const you = { kind: 'person' as const, id: null, name: null, label: 'You' };
+		const both = { id: 'a1', name: 'Release planning', source: 'picked' as const, status: 'ready' };
+		read.mockRejectedValue(new Error('offline'));
+		const out = later();
+		changed.mockReturnValue(out.promise);
+		await mountHarness(ownership({ owner: you, supervisor: both }));
+		item('owner').click(); await settle();
+		pick('Release planning'); await settle();
+		expect(document.activeElement).toBe(item('owner'));
+		out.answer(ownership({ supervisor: both })); await settle();
+		expect(items()).toHaveLength(1);
+		expect(document.activeElement).toBe(items()[0]);
 	});
 	it('keeps a waiting pick of one role when the other role is picked, and sends both', async () => {
 		const first = later();
@@ -393,7 +456,8 @@ describe('DocOwnerControl reading the list as the picker opens', () => {
 		expect(changed).toHaveBeenLastCalledWith('doc', { supervisor: 'a4' });
 	});
 	it('sends the saved value back when it is pressed while a change to another is being sent', async () => {
-		read.mockResolvedValue(old);
+		// The second open's read waits for the change, so it answers with what that change saved.
+		read.mockResolvedValueOnce(old).mockResolvedValue({ ...old, supervisor: { id: 'a1', name: 'Release planning', source: 'picked', status: 'ready' } });
 		const out = later();
 		changed.mockReturnValueOnce(out.promise).mockReturnValue(new Promise<DocOwnership>(() => {}));
 		await mountHarness(old);
