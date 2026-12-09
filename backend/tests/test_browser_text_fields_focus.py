@@ -5,6 +5,7 @@ import json
 import pytest
 
 from host_access import browser_text_fields
+from host_access.browser_text_fields import REVEAL_SECONDS
 from host_access.browser_session_state import BrowserSessionError
 from tests.browser_text_fields_fakes import BatchingFake
 from ws.browser_touch_fields import TouchFields
@@ -17,8 +18,9 @@ _QUERIES = {
 }
 
 
-def page(monkeypatch, *, top=280.0, height=44.0, focus=(7,), scroll_fails=False, kind='text', caret=None, parent_box=None, eased=True):
-    """A fake page of two fields of `kind` (6 near the top, 7 at `top`) in a 300 px view; a scroll puts the span asked for at the view's bottom.
+def page(monkeypatch, *, top=280.0, height=44.0, focus=(7,), scroll_fails=False, kind='text', caret=None, parent_box=None, eased=True, short=0.0):
+    """A fake page of two fields of `kind` (6 near the top, 7 at `top`) in a 300 px view; a scroll puts the span asked for at
+    the view's bottom, or `short` px below it when the page's scrollers can't go that far.
 
     With `eased`, the reveal script runs and is recorded as (7, its arguments); without it the script answers nothing and
     Chrome's own reveal is recorded as (node, rect). With `parent_box` (x, y), field 7 sits in parent node 5, whose border box
@@ -81,9 +83,9 @@ def page(monkeypatch, *, top=280.0, height=44.0, focus=(7,), scroll_fails=False,
                     return {'result': {'value': None}}
                 args = [arg['value'] for arg in params['arguments']]
                 state['scrolls'].append((7, args))
-                moved = max(0.0, state['top'] + args[1] - args[3])
+                moved = max(0.0, state['top'] + args[1] - args[3] - short)
                 state['top'] -= moved
-                return {'result': {'value': [moved, 0]}}
+                return {'result': {'value': [moved, short]}}
             raise AssertionError(method)
 
     async def no_frames(*_args):
@@ -116,6 +118,16 @@ async def test_a_tap_eases_a_cut_focused_field_whole_with_the_keyboard_gap_below
     assert 'DOM.scrollIntoViewIfNeeded' not in state['calls']
     assert fields[1] == {'x': 10, 'y': 248, 'width': 100, 'height': 44, 'kind': 'text', 'focused': True}
     assert focused == ('frame', 107)
+    # An eased reveal reports where the field ends as the ease starts, with no second read; an instant one reads again.
+    assert state['calls'].count('DOM.getDocument') == (1 if mode == 'smooth' else 2)
+
+
+@pytest.mark.asyncio
+async def test_an_eased_field_the_page_cant_scroll_far_enough_is_reported_cut_where_it_ends(monkeypatch):
+    page(monkeypatch, short=20.0)
+    fields, _focused = await browser_text_fields.probe_fields('test', 400, 300, reveal='smooth')
+    # It moves up 12 px, not 32: it ends at 268, and the view cuts it at 300.
+    assert fields[1] == {'x': 10, 'y': 268, 'width': 100, 'height': 32, 'kind': 'text', 'focused': True}
 
 
 @pytest.mark.asyncio
@@ -261,7 +273,8 @@ async def test_a_viewer_who_asked_for_reduced_motion_gets_an_instant_reveal():
 
 
 @pytest.mark.asyncio
-async def test_the_taps_release_is_read_at_once_and_the_settled_read_after_it_still_reveals():
+@pytest.mark.parametrize('reduced', [False, True])
+async def test_the_taps_release_is_read_at_once_and_the_settled_read_after_it_still_reveals(reduced):
     seen: list[tuple[str | None, float]] = []
     reports: list[dict] = []
 
@@ -276,7 +289,7 @@ async def test_the_taps_release_is_read_at_once_and_the_settled_read_after_it_st
         async with asyncio.timeout(10):
             while not seen:
                 await asyncio.sleep(0.01)
-            watcher.pointer_event('mousePressed')
+            watcher.pointer_event('mousePressed', reduced)
             watcher.pointer_event('mouseReleased')
             released = asyncio.get_running_loop().time()
             while len(seen) < 3:
@@ -287,9 +300,12 @@ async def test_the_taps_release_is_read_at_once_and_the_settled_read_after_it_st
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-    assert [reveal for reveal, _at in seen] == [None, 'smooth', 'smooth', None]
-    # Read at once, not after the 250 ms quiet window; the settled read waits for it.
+    mode = 'instant' if reduced else 'smooth'
+    assert [reveal for reveal, _at in seen] == [None, mode, mode, None]
+    # Read at once, not after the 250 ms quiet window; the settled read waits for it, and for a smooth reveal's ease to end,
+    # which the read at once only starts.
     assert seen[1][1] - released < 0.1 and seen[2][1] - seen[1][1] >= 0.25
+    assert (seen[2][1] - seen[1][1] >= REVEAL_SECONDS) is not reduced
     # The same boxes each time, yet every read the reveal was armed for is reported, so the pane knows its moves are in.
     assert [report['type'] for report in reports] == ['text_fields'] * 3
 

@@ -23,7 +23,7 @@ export function paneAppearance(canvas: HTMLCanvasElement, scheme: string) {
 
 const keyboardCovers = (viewport: VisualViewport | null | undefined): viewport is VisualViewport => !!viewport && window.innerHeight - viewport.height > 160;
 // The room left between a raised field and the keyboard's top edge, in CSS pixels.
-const FIELD_GAP = 8;
+export const FIELD_GAP = 8;
 
 type Span = { top: number; bottom: number };
 

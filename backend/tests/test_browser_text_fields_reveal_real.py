@@ -135,9 +135,18 @@ async def _reveal(page: str, width: float, height: float, mode: str, tap: tuple[
     # The log starts where the page is now, even if the host draws no frame before the reveal moves it.
     await _eval(page, "__log.length = 0; __log.push(__row(performance.now())); 0")
     fields, _focused = await browser_text_fields.probe_fields(page, width, height, mode)
-    # The reveal has ended; the log ends with the first frame drawn after it, however late the host draws it.
+    # The read returns as the ease starts. Once it has surely ended, the log ends with the first frame drawn after that,
+    # however late the host draws it, and a plain read finds the focused field where the reveal's read said it would end.
+    await asyncio.sleep(browser_text_fields.REVEAL_SECONDS)
     ended = await _eval(page, "performance.now()")
-    return fields, await _until(lambda: _eval(page, f"__log[__log.length - 1][0] > {ended} ? __log : null"), 5)
+    log = await _until(lambda: _eval(page, f"__log[__log.length - 1][0] > {ended} ? __log : null"), 5)
+    after, _focused = await browser_text_fields.probe_fields(page, width, height)
+    assert {key: pytest.approx(value, abs=1) for key, value in _focused_box(fields).items()} == _focused_box(after)
+    return fields, log
+
+
+def _focused_box(fields: list[dict]) -> dict:
+    return {key: value for key, value in _focused(fields).items() if key in ("x", "y", "width", "height")}
 
 
 def _focused(fields: list[dict]) -> dict:
@@ -201,10 +210,10 @@ async def test_a_field_in_a_cross_origin_frame_eases_the_page_around_the_frame()
 async def test_the_persons_wheel_mid_reveal_stops_it_where_it_is():
     async with _opened("long") as (page, width, height):
         await _tap(page, 40, 10)
-        reveal = asyncio.create_task(browser_text_fields.probe_fields(page, width, height, "smooth"))
+        await browser_text_fields.probe_fields(page, width, height, "smooth")
+        # The read returned as the ease started; the wheel comes in the middle of it.
         await asyncio.sleep(0.15)
         await browser_cdp.dispatch_mouse_event(page, {"eventType": "mouseWheel", "x": 200, "y": 200, "deltaX": 0, "deltaY": 120})
-        await reveal
         await asyncio.sleep(0.3)
         # Left to itself the reveal ends at 120; the wheel stopped it on the way and scrolled down from there.
         assert await _eval(page, "scrollY") > 140

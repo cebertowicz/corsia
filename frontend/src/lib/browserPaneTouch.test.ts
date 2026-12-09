@@ -170,9 +170,11 @@ describe('touch keyboard target', () => {
   Object.defineProperties(canvas, { offsetTop: { value: 0 }, offsetHeight: { value: 732 } });
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 120, 393, 732));
   const touch = new BrowserPaneTouch(vi.fn());
-  // The page's lowest field ends on its bottom edge (852): it would want 388 px, but 852 - 472 = 380 leaves no band.
+  // The page's lowest field ends on its bottom edge (852): it would want 388 px, but 852 - 472 = 380 leaves no band. The
+  // host would scroll a field that low; this page can't, so its report leaves it where it is.
   touch.setFields([{ x: 0, y: 688, width: 300, height: 44, kind: 'text' }]);
   touch.tap({ x: 5, y: 700 }, canvas, { left: 0, top: 0, scale: 1 });
+  touch.setFields([{ x: 0, y: 688, width: 300, height: 44, kind: 'text', focused: true }]);
   expect(wrapper.style.getPropertyValue('--pane-lift')).toBe('380px');
   touch.close();
   vi.restoreAllMocks();

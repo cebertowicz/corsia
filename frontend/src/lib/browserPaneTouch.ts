@@ -1,5 +1,6 @@
 import { keyMessage, reducedMotion } from './browserPaneInput';
 import { keyboardLift, watchKeyboard } from './browserPaneGeometry';
+import { fieldInput, multiLine, place, revealed, type Placement } from './browserPaneField';
 import { cssVar, ms } from './popoverMotion';
 import type { PanePoint } from './browserPane';
 
@@ -8,7 +9,6 @@ export type TextFieldKind = 'text' | 'email' | 'number' | 'tel' | 'url' | 'searc
 export type TextField = PanePoint & { width: number; height: number; kind: TextFieldKind; focused?: boolean; caret?: { top: number; bottom: number } };
 
 const kinds = new Set<TextFieldKind>(['text', 'email', 'number', 'tel', 'url', 'search', 'password', 'one-time-code', 'textarea', 'editable']);
-const multiLine = (kind: TextFieldKind) => kind === 'textarea' || kind === 'editable';
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 // What a screen reader says for the input, by what the page asks for there.
 const names: Record<TextFieldKind, string> = {
@@ -16,18 +16,9 @@ const names: Record<TextFieldKind, string> = {
  url: 'Web address field on the page', search: 'Search field on the page', number: 'Number field on the page', textarea: 'Text area on the page',
  editable: 'Text area on the page', text: 'Text field on the page'
 };
-type Placement = { left: number; top: number; scale: number };
 // Longest a reduced-motion tap holds the stream's frames for the host's reveal, and waits for the frame after it.
 const HOLD_MS = 1000;
 const NEXT_FRAME_MS = 200;
-
-/** Lays the input over where the canvas draws the field, at the page's unraised place. */
-function place(input: HTMLElement, field: TextField, canvas: HTMLCanvasElement, placement: Placement): void {
- Object.assign(input.style, {
-  left: `${canvas.offsetLeft + placement.left + field.x * placement.scale}px`, top: `${canvas.offsetTop + placement.top + field.y * placement.scale}px`,
-  width: `${field.width * placement.scale}px`, height: `${field.height * placement.scale}px`
- });
-}
 
 /** A keyboard target for the streamed page. It keeps no text after forwarding an edit. */
 export class BrowserPaneTouch {
@@ -38,6 +29,8 @@ export class BrowserPaneTouch {
  private lift = 0;
  private hold: { field: TextField; draw: (() => void) | null; moved: boolean; fading: boolean } | null = null;
  private timers: ReturnType<typeof setTimeout>[] = [];
+ // While set, a tapped field is being scrolled into view: the lift waits for the host's report of where it ends.
+ private waiting: ReturnType<typeof setTimeout> | null = null;
 
  /** `onfocus` hears whether a page field's input holds the focus, each time that changes. */
  constructor(private readonly send: (message: object) => void, private readonly pointer: (event: PointerEvent) => void = () => {},
@@ -134,11 +127,26 @@ export class BrowserPaneTouch {
   if (!next) return;
   this.placed.field = next;
   place(this.input, next, canvas, placement);
+  if (next.focused) this.stopWaiting();
   this.fit();
  }
 
  clear(): void { this.fields = []; this.close(); }
- close(): void { this.release(); this.input?.blur(); this.input?.remove(); this.input = null; this.placed = null; this.fit(); }
+ /** Ends the field input; `refit` false leaves the lift where it is, for a tap that places the next input at once. */
+ close(refit = true): void {
+  this.release();
+  this.stopWaiting();
+  this.input?.blur();
+  this.input?.remove();
+  this.input = null;
+  this.placed = null;
+  if (refit) this.fit();
+ }
+
+ private stopWaiting(): void {
+  if (this.waiting !== null) clearTimeout(this.waiting);
+  this.waiting = null;
+ }
 
  /**
   * Whether a tapped page field's input holds the focus, and with it the phone keyboard. A press elsewhere on the pane
@@ -149,7 +157,9 @@ export class BrowserPaneTouch {
 
  /** Raises the pane's page (its `--pane-lift`) so the focused field clears an open phone keyboard, and lowers it again once none covers it. */
  fit(): void {
-  if (!this.page) return;
+  // A field being scrolled into view keeps the lift as it is until the host says where the field ends, so the pane moves
+  // once, to its final place, rather than to the cut box first and back.
+  if (!this.page || this.waiting !== null) return;
   // Measured from the input's own placement, not its drawn box: the lift animates, so the box can be mid-move.
   const pageTop = this.page.getBoundingClientRect().top;
   const top = this.focused ? pageTop + (Number.parseFloat(this.input!.style.top) || 0) : null;
@@ -171,29 +181,12 @@ export class BrowserPaneTouch {
 
  tap(point: PanePoint, canvas: HTMLCanvasElement, placement: Placement): void {
   const field = this.fields.find(item => point.x >= item.x && point.x < item.x + item.width && point.y >= item.y && point.y < item.y + item.height);
-  this.close();
+  const reveal = !!field && !!canvas.parentElement && revealed(field, canvas, placement);
+  // Its lift waits for the host's report of where the reveal leaves it (`waiting`), so the old one stays until then.
+  this.close(!reveal);
   if (!field || !canvas.parentElement) return;
-  const input = document.createElement(field.kind === 'textarea' || field.kind === 'editable' ? 'textarea' : 'input');
-  // The invisible input sits on CORSIA's own page, so a password type or an autofill hint would offer
-  // the phone's saved logins for whatever site the canvas draws. The field kind only picks the
-  // keyboard layout, so every kind gets a plain text input and no autofill.
-  if (input instanceof HTMLInputElement) input.type = 'text';
-  input.dataset.paneField = '';
-  input.setAttribute('aria-label', names[field.kind]);
-  input.inputMode = field.kind === 'one-time-code' ? 'numeric' : ['email', 'number', 'tel', 'url', 'search'].includes(field.kind) ? (field.kind === 'number' ? 'decimal' : field.kind) as HTMLInputElement['inputMode'] : 'text';
-  input.autocomplete = 'off';
-  input.autocapitalize = 'off';
-  input.setAttribute('autocorrect', 'off');
-  input.spellcheck = false;
-  // Hidden by transparent paint, never opacity 0: iOS treats a fully transparent field as hidden and
-  // offers no Paste menu on it, so a phone could type into the page but never paste (#3578).
+  const input = fieldInput(field.kind, names[field.kind]);
   place(input, field, canvas, placement);
-  Object.assign(input.style, {
-   position: 'absolute', boxSizing: 'border-box', margin: '0', padding: '0',
-   border: '0', outline: 'none', boxShadow: 'none', background: 'transparent', appearance: 'none', webkitAppearance: 'none',
-   color: 'transparent', webkitTextFillColor: 'transparent', caretColor: 'transparent', webkitTapHighlightColor: 'transparent', fontSize: 'var(--text-input, 16px)',
-   translate: '0 calc(-1 * var(--pane-lift, 0px))'
-  });
   const forward = () => {
    const text = input.value;
    input.value = '';
@@ -244,6 +237,8 @@ export class BrowserPaneTouch {
    this.hold = { field, draw: null, moved: false, fading: false };
    this.later(() => { if (!this.hold?.fading) this.release(); }, HOLD_MS);
   }
+  // The host reports where the field ends as its reveal starts; if no report comes, the field is lifted from its cut box.
+  if (reveal) this.waiting = setTimeout(() => { this.waiting = null; this.fit(); }, HOLD_MS);
   input.focus({ preventScroll: true });
   this.fit();
  }

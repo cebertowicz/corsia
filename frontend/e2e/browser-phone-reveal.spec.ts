@@ -37,6 +37,24 @@ function moves(samples: Sample[]) {
  return samples.flatMap((sample, index) => index && Math.abs(sample.top - samples[index - 1].top) > 1.5 ? [{ index, step: Math.abs(sample.top - samples[index - 1].top) }] : []);
 }
 
+/**
+ * How far the keyboard lift (the canvas's place on screen) ever turns back against its own direction, in px: a lift that
+ * goes up past where it ends and comes back down shows the page arriving from somewhere it never was.
+ */
+function reversal(samples: Sample[]) {
+ const start = samples[0].y, direction = Math.sign(samples.at(-1)!.y - start);
+ let furthest = start, worst = 0;
+ for (const { y } of samples) {
+  if (!direction) { worst = Math.max(worst, Math.abs(y - start)); continue; }
+  if ((y - furthest) * direction > 0) furthest = y;
+  worst = Math.max(worst, (furthest - y) * direction);
+ }
+ return worst;
+}
+
+/** How many times the page faded out: each run of painted frames below full opacity is one fade. */
+const fades = (samples: Sample[]) => samples.filter((sample, index) => sample.opacity < 0.9 && (!index || samples[index - 1].opacity >= 0.9)).length;
+
 for (const motion of ['no-preference', 'reduce'] as const) test.describe(`a cut-off field's reveal, ${motion === 'reduce' ? 'reduced motion' : 'normal motion'}`, () => {
  test.use({ viewport: { width: 393, height: 852 } });
  test.describe.configure({ timeout: 120_000 });
@@ -44,12 +62,12 @@ for (const motion of ['no-preference', 'reduce'] as const) test.describe(`a cut-
  test.beforeAll(async () => { probe = await startProbeServer(); });
  test.afterAll(async () => { await probe.close(); });
 
- for (const size of ['short', 'tall'] as const) {
+ for (const size of ['short', 'tall', 'huge'] as const) {
   test(`a tap on a ${size} field the screen cuts ${motion === 'reduce' ? 'shows it inside a crossfade, never sliding' : 'scrolls the page in over many frames, in time'}`, async ({ page, request }, info) => {
    test.skip(info.project.name !== 'chromium-mobile', 'touch-viewer journey');
    await phoneKeyboard(page, false);
    await page.emulateMedia({ reducedMotion: motion });
-   const canvas = await openPane(page, request, probe.origin, size === 'tall' ? 'cut-field&tall' : 'cut-field', [0.5, 0.99, RED]);
+   const canvas = await openPane(page, request, probe.origin, size === 'short' ? 'cut-field' : `cut-field&${size}`, [0.5, 0.99, RED]);
    const height = (await canvas.boundingBox())!.height;
    await expect.poll(() => colorAt(canvas, 0.5, 1 - 50 / height, RED), { timeout: 20_000 }).not.toEqual(RED);
    const stop = await sampleFrames(page);
@@ -63,11 +81,15 @@ for (const motion of ['no-preference', 'reduce'] as const) test.describe(`a cut-
    const first = moved[0].index - 1;
    const last = moved.at(-1)!.index;
    const distance = Math.abs(samples.at(-1)!.top - samples[first].top);
-   const log = { distance, steps: moved.map(({ index, step }) => [Math.round(samples[index].time - samples[first].time), Math.round(step), samples[index].opacity]) };
-   // Each drawn move as [ms after the last still frame, px, canvas opacity].
+   const slide = samples.flatMap((sample, index) => index && sample.y !== samples[index - 1].y ? [[Math.round(sample.time - samples[first].time), Math.round(sample.y)]] : []);
+   const log = { distance, reversal: reversal(samples), fades: fades(samples), slide, steps: moved.map(({ index, step }) => [Math.round(samples[index].time - samples[first].time), Math.round(step), samples[index].opacity]) };
+   // Each drawn move as [ms after the last still frame, px, canvas opacity]; each lift change as [ms, canvas top].
    info.annotations.push({ type: 'reveal steps', description: JSON.stringify(log) });
-   // The field ends whole, 8 px above the page's foot: about 40 px for the short one, 320 for the tall one.
-   expect(distance).toBeGreaterThan(size === 'tall' ? 280 : 30);
+   // The field ends whole, 8 px above the page's foot: about 40 px for the short one, 320 for the tall one, 400 for the huge one.
+   expect(distance).toBeGreaterThan({ short: 30, tall: 280, huge: 360 }[size]);
+   // The lift goes one way, to where the field ends, even for a field taller than the room above the keyboard: never up
+   // past it and back down.
+   expect(log.reversal, JSON.stringify(log)).toBeLessThanOrEqual(2);
    if (motion === 'reduce') {
     // Every move of the drawn page and of the lift lands while the crossfade has the canvas clear: the frame painted just
     // before it or just after it shows the page faded out (the one before may still be fading out, the one after already
@@ -75,6 +97,8 @@ for (const motion of ['no-preference', 'reduce'] as const) test.describe(`a cut-
     const clear = (index: number) => Math.min(samples[index - 1].opacity, samples[index].opacity);
     for (const { index } of moved) expect(clear(index), JSON.stringify(log)).toBeLessThanOrEqual(0.1);
     samples.forEach((sample, index) => { if (index && sample.y !== samples[index - 1].y) expect(clear(index)).toBeLessThanOrEqual(0.1); });
+    // The lift and the reveal share one fade: the page goes out once and comes back once.
+    expect(log.fades, JSON.stringify(log)).toBe(1);
     return;
    }
    // No drawn frame carries more than two thirds of the move, it is drawn over at least 150 ms, and it ends within 400 ms

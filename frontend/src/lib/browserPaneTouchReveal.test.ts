@@ -35,6 +35,7 @@ beforeEach(() => {
 afterEach(() => {
  reduced = true;
  vi.useRealTimers();
+ vi.restoreAllMocks();
  vi.unstubAllGlobals();
  document.body.innerHTML = '';
 });
@@ -132,5 +133,70 @@ describe("a tapped field's reveal", () => {
   expect(second.drawn).toEqual(['b']);
   second.frame('c');
   expect(second.drawn).toEqual(['b', 'c']);
+ });
+});
+
+describe('the lift for a field the host scrolls into view', () => {
+ // A 393 x 852 window whose pane starts 120 px down, a 732 px page in it, and a keyboard leaving 472 px above it.
+ const cut = { x: 0, y: 700, width: 300, height: 32, kind: 'textarea' as const };
+ // Where the host's ease leaves it: whole, a 420 px note, taller than the 352 px between the pane's top and the keyboard.
+ const end = { ...cut, y: 300, height: 420, focused: true };
+ let lifts: string[];
+ beforeEach(() => {
+  vi.stubGlobal('innerHeight', 852);
+  vi.stubGlobal('visualViewport', { height: 472, offsetTop: 0, addEventListener: () => {}, removeEventListener: () => {} });
+  Object.defineProperties(canvas, { offsetTop: { value: 0 }, offsetHeight: { value: 732 } });
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 120, 393, 732));
+  lifts = [];
+  const set = wrapper.style.setProperty.bind(wrapper.style);
+  vi.spyOn(wrapper.style, 'setProperty').mockImplementation((name, value, priority) => { if (name === '--pane-lift') lifts.push(String(value)); set(name, value, priority); });
+ });
+ const tapCut = (touch: BrowserPaneTouch) => { touch.setFields([cut, { ...cut, y: 40, height: 44 }]); touch.tap({ x: 5, y: 710 }, canvas, { left: 0, top: 0, scale: 1 }); };
+
+ it('moves once, to where the field ends, when the host reports it: never to the cut box first', () => {
+  reduced = false;
+  const touch = new BrowserPaneTouch(vi.fn());
+  tapCut(touch);
+  touch.fit();
+  expect(lifts).toEqual([]);
+  // A report from before the page took the focus says nothing about where the field ends.
+  touch.setFields([cut]);
+  expect(lifts).toEqual([]);
+  touch.setFields([end]);
+  // Its top meets the pane's top: 420 - 120. From the cut box it would have been the whole 380 the keyboard allows.
+  expect(lifts).toEqual(['300px']);
+ });
+
+ it('keeps an open keyboard\'s lift as it is until then, and lifts from the cut box if no report comes within a second', () => {
+  reduced = false;
+  const touch = new BrowserPaneTouch(vi.fn());
+  touch.setFields([cut, { ...cut, y: 400, height: 44 }]);
+  touch.tap({ x: 5, y: 410 }, canvas, { left: 0, top: 0, scale: 1 });
+  // A whole field lifts at once: 520 + 44 + 8 - 472.
+  expect(lifts).toEqual(['100px']);
+  touch.tap({ x: 5, y: 710 }, canvas, { left: 0, top: 0, scale: 1 });
+  expect(lifts).toEqual(['100px']);
+  vi.advanceTimersByTime(999);
+  expect(lifts).toEqual(['100px']);
+  vi.advanceTimersByTime(1);
+  expect(lifts).toEqual(['100px', '380px']);
+ });
+
+ it('changes the lift under reduced motion only inside the reveal\'s crossfade: one fade for the tap', async () => {
+  const touch = new BrowserPaneTouch(vi.fn());
+  tapCut(touch);
+  touch.frame(() => {});
+  expect(wrapper.dataset.liftSwap).toBeUndefined();
+  touch.setFields([end]);
+  touch.frame(() => {});
+  // The crossfade starts with the frame after the report, and the lift's own fade with it.
+  expect(fades).toHaveLength(1);
+  expect(lifts).toEqual(['300px']);
+  expect(wrapper.dataset.liftSwap).toBe('a');
+  fades[0].end();
+  await settle();
+  touch.setFields([end]);
+  expect(lifts).toEqual(['300px', '300px']);
+  expect(wrapper.dataset.liftSwap).toBe('a');
  });
 });

@@ -8,6 +8,7 @@ from typing import Awaitable, Callable, Literal
 from websockets.exceptions import WebSocketException
 
 from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_text_fields import REVEAL_SECONDS
 from host_access.processes import ProcessOwnerError
 
 log = logging.getLogger(__name__)
@@ -35,8 +36,9 @@ class TouchFields:
     for a tap), so a field the tap focused is shown whole: 'instant' when the pane said its viewer asked for reduced motion,
     else 'smooth'; a focus the page or an agent sets moves nothing. The tap's release is read at once, so the page starts
     moving while the pane's keyboard is still coming up, and the reveal stays armed for the settled read after it, which
-    catches a page that focuses or moves its field late. Every read made with the reveal armed is reported, changed or not,
-    so the pane knows the reveal's moves are in.
+    catches a page that focuses or moves its field late. A smooth reveal returns as its ease starts, so the settled read
+    waits for the ease to end as well: read mid-way, a field would be reported short of where it ends. Every read made with
+    the reveal armed is reported, changed or not, so the pane knows the reveal's moves are in.
     """
 
     def __init__(self, thread_id: str, read: Callable[[float, float, Reveal], Awaitable[tuple[list[dict], tuple[object, object] | None]]], report: Callable[[dict], None]):
@@ -51,6 +53,7 @@ class TouchFields:
         self.generation = 0
         self.reveal: Reveal = None
         self.immediate = False
+        self.easing_until = 0.0
 
     def appearance(self, message: dict) -> None:
         self.touch = message.get('touch') is True
@@ -87,6 +90,7 @@ class TouchFields:
         # The person scrolled (or the page went): a reveal now would undo where they put it.
         self.reveal = None
         self.immediate = False
+        self.easing_until = 0.0
         if self.touch:
             if self.last != []:
                 self.last = []
@@ -101,13 +105,14 @@ class TouchFields:
             deadline = asyncio.get_running_loop().time() + _MAX_SETTLE_SECONDS
             while True:
                 self.changed.clear()
-                remaining = deadline - asyncio.get_running_loop().time()
+                now = asyncio.get_running_loop().time()
+                remaining = deadline - now
                 if remaining <= 0 or self.immediate:
                     break
                 # Not asyncio.wait_for: on Python 3.11 it returns normally when a frame lands in the same loop
                 # pass as a cancel, so a closing pane's watcher would never stop (#3209).
                 try:
-                    async with asyncio.timeout(min(_SETTLE_SECONDS, remaining)):
+                    async with asyncio.timeout(min(max(_SETTLE_SECONDS, self.easing_until - now), remaining)):
                         await self.changed.wait()
                 except TimeoutError:
                     break
@@ -126,6 +131,8 @@ class TouchFields:
                 continue
             if not self.touch or generation != self.generation:
                 continue
+            if immediate and reveal == 'smooth':
+                self.easing_until = asyncio.get_running_loop().time() + REVEAL_SECONDS
             if not immediate:
                 # This settled read followed the last tap, so it ends the tap's reveal.
                 self.reveal = None
