@@ -1,9 +1,10 @@
 """What a step's standards fragment says: the entries, the notices, and the due answer.
 
-The files, hashes, receipts and reply sizing live in ``core.step_standards``; the decision whether
-to run a delivery at a given read or call lives in ``core.step_standards_attach``. This module is
-the wording only: which files got their whole text, which are named or reported, what a later read
-lists, and whether anything is still owed. It imports nothing from those modules at runtime.
+The files, hashes and receipts live in ``core.step_standards``; the decision whether to run a
+delivery at a given read or call lives in ``core.step_standards_attach``. This module is the wording
+and the reply sizing: which files got their whole text within the reply's budget (``_plan``), which
+are named or reported, what a later read lists, and whether anything is still owed. It imports
+nothing from those modules at runtime.
 """
 from __future__ import annotations
 
@@ -30,6 +31,15 @@ NOT_ATTACHED = (
 NAMED_NOTE = "Too long to include here. Read this file before you work on the step."
 CHANGED_SINCE = "current revision {revision}; read the file for the current text."
 
+STANDARDS_ERROR = (
+    "This step has standards files, but they could not be checked or sent here because of an internal error. "
+    "If you are doing this step, read it once more to get them. If this message comes back, carry on and say "
+    "in your result that its standards were not delivered."
+)
+
+# Display length only: it shortens the revision the agent sees (revision, revision_sent, changed_since);
+# every comparison and receipt uses the full sha256. A step has at most three files (SCOPES), so the
+# shown value only has to tell apart revisions of one path; 8 hex characters is 32 bits.
 _SHA_SHOWN = 8
 
 

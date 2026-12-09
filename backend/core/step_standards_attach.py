@@ -13,7 +13,23 @@ from loguru import logger
 from core.step_standards import (
     StepStandards, _recorded, candidate_files, may_owe, resolve_files,
 )
-from core.step_standards_reply import listing
+from core.step_standards_reply import STANDARDS_ERROR, listing
+
+
+def _tell_failed(db: sqlite3.Connection, facts: dict, node_id: str | None) -> None:
+    """Tell the doer that a step's standards could not be delivered; never raises.
+
+    Every plain task also passes through delivery, so the probe is ``candidate_files``: it names only
+    files that exist for a workflow step. It reads no text and checks no owner, so the reply carries
+    no path: a file the owner check would refuse must not reach the agent as a standard.
+    """
+    try:
+        if node_id is None or "standards" in facts:
+            return
+        if candidate_files(db, node_id):
+            facts["standards_error"] = STANDARDS_ERROR
+    except Exception:  # noqa: BLE001 - the probe failed too: nothing is known to be owed, so nothing is said
+        logger.exception("standards failure probe failed for step {}", node_id)
 
 
 def attach_listing(db: sqlite3.Connection, facts: dict, *, node_id: str) -> None:
@@ -29,6 +45,7 @@ def attach_listing(db: sqlite3.Connection, facts: dict, *, node_id: str) -> None
         if fragment is not None:
             facts["standards"] = fragment
     except Exception:  # noqa: BLE001 - standards never fail a plan read
+        # Log only: a listing delivers nothing that is owed, and its reader may not be the doer.
         logger.exception("standards listing failed for step {}", node_id)
 
 
@@ -43,8 +60,11 @@ def deliver_alone(
         delivery = StepStandards(db, facts, thread_id=thread_id, node_id=node_id)
         if delivery.prepare():
             delivery.finish(only_due=only_due)
-    except Exception:  # noqa: BLE001 - standards never fail a plan call; nothing was sent, so the reply says nothing
+            if "standards" in facts:  # an earlier attempt for this same reply failed; this one sent them
+                facts.pop("standards_error", None)
+    except Exception:  # noqa: BLE001 - standards never fail a plan call; the doer is told they were not delivered
         logger.exception("standards delivery failed for step {}", node_id)
+        _tell_failed(db, facts, node_id)
 
 
 def _doing(db: sqlite3.Connection, thread_id: str, node_id: str) -> bool:
@@ -79,14 +99,16 @@ def attach_at_own_read(db: sqlite3.Connection, facts: dict, *, thread_id: str, n
         if node_id is None:
             shown = facts.get("current_task")
             if isinstance(shown, dict) and shown.get("id"):
-                _deliver_if_due(db, facts, thread_id=thread_id, node_id=str(shown["id"]))
+                node_id = str(shown["id"])
+                _deliver_if_due(db, facts, thread_id=thread_id, node_id=node_id)
             return
         found = candidate_files(db, node_id)
         if not found:
             return
         doing = may_owe(db, node_id, found) and _doing(db, thread_id, node_id)
-    except Exception:  # noqa: BLE001 - standards never fail a plan read
+    except Exception:  # noqa: BLE001 - standards never fail a plan read; the doer is told they were not checked
         logger.exception("standards attribution failed for {}", node_id)
+        _tell_failed(db, facts, node_id)
         return
     if doing:
         deliver_alone(db, facts, thread_id=thread_id, node_id=node_id)
@@ -100,8 +122,9 @@ def attach_at_call(db: sqlite3.Connection, facts: dict, *, thread_id: str, node_
         return
     try:
         _deliver_if_due(db, facts, thread_id=thread_id, node_id=node_id)
-    except Exception:  # noqa: BLE001 - standards never fail a plan call
+    except Exception:  # noqa: BLE001 - standards never fail a plan call; the doer is told they were not checked
         logger.exception("standards attribution failed for {}", node_id)
+        _tell_failed(db, facts, node_id)
 
 
 def run_with_standards(db: sqlite3.Connection, facts: dict, *, thread_id: str, node_id: str, draw: Callable):
@@ -117,9 +140,10 @@ def run_with_standards(db: sqlite3.Connection, facts: dict, *, thread_id: str, n
         standards = StepStandards(db, facts, thread_id=thread_id, node_id=node_id)
         if not standards.prepare():
             standards = None
-    except Exception:  # noqa: BLE001 - standards never fail a plan call
+    except Exception:  # noqa: BLE001 - standards never fail a plan call; the doer is told they were not delivered
         logger.exception("standards delivery failed for step {}", node_id)
         standards = None
+        _tell_failed(db, facts, node_id)
     delivered: object = None
     try:
         delivered = draw(None if standards is None else standards.in_trial_draw)
@@ -133,5 +157,6 @@ def run_with_standards(db: sqlite3.Connection, facts: dict, *, thread_id: str, n
             try:
                 lessons = delivered if isinstance(delivered, list) else None
                 standards.finish(trial_lessons=lessons)
-            except Exception:  # noqa: BLE001 - standards never fail a plan call
+            except Exception:  # noqa: BLE001 - standards never fail a plan call; the doer is told they were not delivered
                 logger.exception("standards delivery failed for step {}", node_id)
+                _tell_failed(db, facts, node_id)
