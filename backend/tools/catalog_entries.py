@@ -350,6 +350,11 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
         summary="Change an artifact's description, visibility or pin",
         activity="Updating artifact",
     ),
+    "draft_withdraw": _Entry(
+        "artifacts", status="active",
+        summary="Take back an unsent draft you saved, so the person no longer sees it as an ask",
+        activity="Withdrawing draft",
+    ),
     "artifact_reconcile": _Entry(
         "artifacts", status="substrate",
         summary="Preview or apply artifact pane repairs",

@@ -37,7 +37,7 @@ from doceditor.document_scope import revision as document_revision
 from tools.action_drafts import DraftError, discard_draft, record_draft
 from tools.action_gate import _read_bytes
 from tools.email_send_approved import IN_FLIGHT, NEWER, SENT, UNCONFIRMED, SendResult, send_approved
-from tools.reviewed_drafts import draft_lock, draft_record_at, draft_target, working_root
+from tools.reviewed_drafts import draft_lock, draft_record_at, draft_target, settle_review_and_drive, working_root
 
 router = APIRouter(prefix="/api/email-drafts", tags=["email-drafts"])
 
@@ -181,7 +181,7 @@ _AGENT = {
     "discarded": "The person chose Don't send on email draft {id}. It won't be sent. Save a new draft only if they "
                  "ask for another version.{review}",
 }
-#: How the notice ends, by what became of the draft's review request (``_answer_review``).
+#: How the notice ends, by what became of the draft's review request (``_settle_review``).
 _REVIEW = {
     True: " Your review request on it is answered.",
     False: " Its review request couldn't be marked answered; settle it yourself.",
@@ -197,35 +197,12 @@ _PERSON = {
 }
 
 
-def _answer_review(artifact_id: str, outcome: str, woken: list[str]) -> bool | None:
+async def _settle_review(artifact_id: str, outcome: str) -> bool | None:
     """Send now or Don't send settles the draft's review request in the same request (E7), so no stale item stays in
     the person's list. True: answered. None: no request was open. False: the answer failed (logged); the agent's
     notice says so. Every open request on the draft is answered: a draft's review is the question whether to send it."""
-    from doceditor.review_bar import AnswerRefused
-    from registry.attention import clear_attention
-
     verdict, note = ("approved", None) if outcome == SENT else ("changes_requested", DECLINED_NOTE)
-    try:
-        clear_attention(artifact_id, outcome="answer", verdict=verdict, note=note, drives=woken)
-    except AnswerRefused as exc:
-        if exc.code == "ask_stale":
-            return None
-        logger.warning("draft-send artifact={}: the review answer was refused ({})", artifact_id, exc.code)
-        return False
-    except Exception:  # noqa: BLE001 - the email's outcome is already stored; only the review answer failed
-        logger.exception("draft-send artifact={}: answering the review failed", artifact_id)
-        return False
-    return True
-
-
-async def _settle_review(artifact_id: str, outcome: str) -> bool | None:
-    woken: list[str] = []
-    answered = await run_in_db(_answer_review, artifact_id, outcome, woken)
-    if woken:
-        from plans.public import drive_threads
-
-        await drive_threads(woken)
-    return answered
+    return await settle_review_and_drive(artifact_id, source="draft-send", outcome="answer", verdict=verdict, note=note)
 
 
 async def _tell_agent(draft: dict[str, Any], outcome: str, *, revision: str, to: str, account: str | None,
