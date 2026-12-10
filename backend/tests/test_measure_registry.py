@@ -105,7 +105,7 @@ def test_a_kpi_formula_the_evaluator_lacks_is_refused(tmp_path: Path) -> None:
 
 def test_a_kpi_without_a_formula_is_refused(tmp_path: Path) -> None:
     text = small("nameless:\n  title: Nameless\n  unit: count\n  better: higher\n  num: {event: qa.done}\n  min_n: 1")
-    assert "kpi nameless has no formula; add one of count, ratio, rate_per_run, share, percentile as its formula." in refused(tmp_path, text)
+    assert "kpi nameless has no formula; add one of count, ratio, rate_per_run, share, percentile, level as its formula." in refused(tmp_path, text)
 
 
 def test_a_kpi_missing_a_field_its_formula_reads_is_refused(tmp_path: Path) -> None:
@@ -344,3 +344,107 @@ def test_a_rebuild_skips_one_bad_stored_spec_and_keeps_every_other_event(bad: ob
     REGISTRY.reset()
     REGISTRY.rebuild(connection)
     assert set(REGISTRY.events) == {"mail.triaged"}
+
+
+# --- sync-time refusals for the `level` formula and its operand fields -----------------------------
+
+LEVEL_FILE = """schema: corsia.measures/1
+namespace: qa
+workflow: llm-pr-review
+events:
+  qa.snapshot:
+    attributes:
+      output_day: id
+      revision: count
+      installed_total: count
+      note: id
+      state: {enum: [provisional, closed, withdrawn]}
+    dedupe: [output_day, revision]
+kpis:
+  installed:
+    title: Installed
+    unit: count
+    better: higher
+__BODY__"""
+
+
+def level_file(num: str, *, formula: str = "level") -> str:
+    return LEVEL_FILE.replace("__BODY__", f"    formula: {formula}\n    num: {num}\n    min_n: 1\n")
+
+
+GOOD_LEVEL_NUM = ("{event: qa.snapshot, latest: [output_day], order: revision, "
+                  "where: {state: [provisional, closed]}, sum: installed_total, day: output_day}")
+
+
+def test_a_level_declaration_with_every_operand_field_syncs(tmp_path: Path) -> None:
+    text = level_file(GOOD_LEVEL_NUM)
+    path = skill_file(tmp_path, text)
+    assert {"name": "installed", "status": "added"} in sync_skill(db(), path, text)["items"]
+
+
+def test_a_level_declaration_without_the_optional_fields_syncs(tmp_path: Path) -> None:
+    text = level_file("{event: qa.snapshot, sum: installed_total}")
+    path = skill_file(tmp_path, text)
+    assert {"name": "installed", "status": "added"} in sync_skill(db(), path, text)["items"]
+
+
+def test_a_level_declaration_that_keys_by_asset_syncs(tmp_path: Path) -> None:
+    text = level_file("{event: qa.snapshot, sum: installed_total, per: [output_day, note]}")
+    path = skill_file(tmp_path, text)
+    assert {"name": "installed", "status": "added"} in sync_skill(db(), path, text)["items"]
+
+
+def test_a_level_kpi_without_a_sum_is_refused(tmp_path: Path) -> None:
+    assert "kpi installed formula level needs num.sum; add it." in refused(tmp_path, level_file("{event: qa.snapshot}"))
+
+
+def test_order_without_latest_is_refused(tmp_path: Path) -> None:
+    text = level_file("{event: qa.snapshot, order: revision, sum: installed_total}")
+    assert ("kpi installed order needs latest to pick within; add latest: [<attribute>], or remove order."
+            in refused(tmp_path, text))
+
+
+def test_an_order_that_is_not_a_count_or_num_is_refused(tmp_path: Path) -> None:
+    text = level_file("{event: qa.snapshot, latest: [output_day], order: output_day, sum: installed_total}")
+    assert ("kpi installed order needs a count or num attribute declared on every event; name one, "
+            "or declare output_day as a count or num." in refused(tmp_path, text))
+
+
+def test_per_or_day_outside_the_num_of_a_level_kpi_is_refused(tmp_path: Path) -> None:
+    per = level_file("{event: qa.snapshot, sum: installed_total, per: [output_day]}", formula="ratio")
+    assert ("kpi installed per is allowed only on num of a KPI with formula level; remove it from num, "
+            "or set formula: level." in refused(tmp_path, per + "    den: {event: qa.snapshot}\n"))
+    day = level_file("{event: qa.snapshot, attr: note, values: [x], day: output_day}", formula="share")
+    assert "kpi installed day is allowed only on num of a KPI with formula level" in refused(tmp_path, day)
+
+
+def test_per_on_the_denominator_of_a_level_kpi_is_refused(tmp_path: Path) -> None:
+    text = level_file("{event: qa.snapshot, sum: installed_total}") + "    den: {event: qa.snapshot, per: [output_day]}\n"
+    assert ("kpi installed per is allowed only on num of a KPI with formula level; remove it from den, "
+            "or set formula: level." in refused(tmp_path, text))
+
+
+def test_per_must_name_one_or_two_id_or_enum_attributes(tmp_path: Path) -> None:
+    wrong_kind = level_file("{event: qa.snapshot, sum: installed_total, per: [installed_total]}")
+    assert "kpi installed per needs id or enum attributes declared on every event." in refused(tmp_path, wrong_kind)
+    too_many = level_file("{event: qa.snapshot, sum: installed_total, per: [output_day, note, output_day]}")
+    assert "kpi installed per needs one or two id or enum attributes and an event." in refused(tmp_path, too_many)
+
+
+def test_day_must_name_an_id_attribute(tmp_path: Path) -> None:
+    text = level_file("{event: qa.snapshot, sum: installed_total, day: revision}")
+    assert "kpi installed day needs an id attribute declared on every event." in refused(tmp_path, text)
+
+
+def test_a_level_sum_must_be_a_count_or_num_attribute(tmp_path: Path) -> None:
+    text = level_file("{event: qa.snapshot, sum: output_day}")
+    assert ("kpi installed sum needs a count or num attribute declared on every event; name one, "
+            "or declare it as a count or num." in refused(tmp_path, text))
+
+
+def test_cost_of_stays_refused_on_a_level_kpi(tmp_path: Path) -> None:
+    no_sum = refused(tmp_path, level_file("{event: qa.snapshot, cost_of: note}"))
+    assert "kpi installed formula level needs num.sum; add it." in no_sum
+    with_sum = refused(tmp_path, level_file("{event: qa.snapshot, sum: installed_total, cost_of: note}"))
+    assert "cost_of needs formula ratio or count; change the formula or remove cost_of" in with_sum
+
