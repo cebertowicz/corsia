@@ -31,34 +31,43 @@ _WORLD = "corsia-saved-login"
 PAGE_ADDRESS = "page"
 
 
-# Shared by every script below: the prototypes' own getters, and the submit button, action and method of a form
-# (a submit button's own formaction or formmethod wins, as it does when the form is sent). The method is the one the
-# page declares: '' when neither the form nor its button names one. Such a form is usually sent by the page's own
-# script (a two-step sign-in in a single-page app), and the method getter's 'get' default would refuse every one.
+# Shared by every script below: the prototypes' own getters, and the submit button and action of a form (a submit
+# button's own formaction wins, as it does when the form is sent). The method covers every way the browser can send
+# the form: by the form's own method (form.submit(), requestSubmit() with no button, Enter with no submit button) or
+# by any submit button that declares a formmethod. It is 'get' when any of them is GET, so such a form is refused;
+# otherwise the declared methods joined, '' when nothing declares one. A form that declares nothing is usually sent
+# by the page's own script (a two-step sign-in in a single-page app), and the method getter's 'get' default would
+# refuse every one.
 _HELPERS = r"""
 const own = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
 const I = HTMLInputElement.prototype, B = HTMLButtonElement.prototype, F = HTMLFormElement.prototype;
 const type = own(I, 'type'), owner = own(I, 'form'), elements = own(F, 'elements'), formAction = own(F, 'action');
 const declares = (el, name) => Element.prototype.hasAttribute.call(el, name);
-const submitter = form => form && [...elements.call(form)].find(el =>
-  el instanceof HTMLButtonElement ? own(B, 'type').call(el) === 'submit'
-    : el instanceof HTMLInputElement && ['submit', 'image'].includes(type.call(el))) || null;
-const sent = (form, attribute, name, declared = false) => {
+const submits = el => el instanceof HTMLButtonElement ? own(B, 'type').call(el) === 'submit'
+  : el instanceof HTMLInputElement && ['submit', 'image'].includes(type.call(el));
+const submitter = form => form && [...elements.call(form)].find(submits) || null;
+const action = form => {
   if (!form) return '';
   const button = submitter(form);
-  if (button && declares(button, attribute))
-    return own(button instanceof HTMLButtonElement ? B : I, 'form' + name).call(button);
-  return declared && !declares(form, name.toLowerCase()) ? '' : own(F, name.toLowerCase()).call(form);
+  return button && declares(button, 'formaction')
+    ? own(button instanceof HTMLButtonElement ? B : I, 'formAction').call(button) : formAction.call(form);
 };
-const action = form => sent(form, 'formaction', 'Action'), method = form => sent(form, 'formmethod', 'Method', true);
+const method = form => {
+  if (!form) return '';
+  const all = [declares(form, 'method') ? own(F, 'method').call(form) : '', ...[...elements.call(form)]
+    .filter(el => submits(el) && declares(el, 'formmethod'))
+    .map(el => own(el instanceof HTMLButtonElement ? B : I, 'formMethod').call(el))];
+  return all.includes('get') ? 'get' : all.join(',');
+};
 const same = kept => kept && kept.field.isConnected && type.call(kept.field) === 'password'
   && owner.call(kept.field) === kept.form && action(kept.form) === kept.action && method(kept.form) === kept.method;
-// A form that declares no method is sent by GET when no page script takes the send, which would put a filled value in
-// the page address. Before a fill types into such a form, the form is made to declare POST, so every send the browser
-// itself makes of it (a click, Enter, requestSubmit, or the page calling form.submit()) leaves by POST. False when the
+// A form that declares no method of its own is sent by GET by whatever uses the form's method (form.submit(),
+// requestSubmit() with no button, Enter with no submit button, a button that declares no formmethod), which would put
+// a filled value in the page address. Before a fill types into such a form, the form is made to declare POST, so each
+// of those sends leaves by POST; a button that declares GET already made method() refuse the form. False when the
 // form can't be made to declare it; the fill then types nothing.
-const post = form => { if (!form || method(form) !== '') return true;
-  Element.prototype.setAttribute.call(form, 'method', 'post'); return method(form) === 'post'; };
+const post = form => { if (!form || declares(form, 'method')) return true;
+  Element.prototype.setAttribute.call(form, 'method', 'post'); return own(F, 'method').call(form) === 'post'; };
 """
 
 # Finds the one shown password field in this frame (browser_shown: never one the person can't see) and keeps it, its

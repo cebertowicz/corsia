@@ -6,8 +6,9 @@ method getter answers 'get' for such a form, so the saved-login fill and the sav
 form that would put the password in the page address. A form that declares GET, on the form or on its submit button,
 is still refused. A form that declares no method and that no script takes is sent by the browser itself; a fill makes
 it declare POST before typing, so however the browser comes to send it (a click, Enter, the page's own form.submit()
-after it stopped the submit, a listener that stops the submit event, an input listener that sends at once), the value
-goes in the request body and never in an address.
+after it stopped the submit, a listener that stops the submit event, an input listener that sends at once, a first
+button that declares POST or closes a dialog), the value goes in the request body and never in an address. A form any
+of whose submit buttons declares GET is refused.
 
 Runs only when CORSIA_TEST_CHROME names a Chrome or Chromium binary (as test_browser_item_fill_real.py). The fixture
 site is plain http on 127.0.0.1, so each test admits that one origin through the fill's https check. CI runs this file
@@ -45,6 +46,8 @@ DECLARED_GET = {
     "button": "<form method=post><input id=pw type=password><button formmethod=get>Sign in</button></form>",
     "empty": "<form method=\"\"><input id=pw type=password><button>Sign in</button></form>",
     "unknown": "<form method=post><input id=pw type=password><button formmethod=fetch>Sign in</button></form>",
+    # Only a second button declares GET; the person pressing it, or the page's requestSubmit(it), sends by GET.
+    "second": "<form><input id=pw type=password><button>Sign in</button><button formmethod=get>Find account</button></form>",
 }
 # No method, and the browser itself sends the form; without the fill's POST each would put the value in the address.
 _FORM = "<form id=f action=/after><input id=pw name=pw type=password><button id=go>Sign in</button></form>"
@@ -56,7 +59,13 @@ BROWSER_SENT = {
     "stopped": _FORM + "<script>f.addEventListener('submit', e => e.stopPropagation());</script>",
     # The page sends the form as soon as the field changes, before the fill could do anything after typing.
     "auto": _FORM + "<script>pw.addEventListener('input', () => f.requestSubmit());</script>",
+    # The first button declares POST, so the form's own GET default only shows when the page sends the form itself.
+    "first-post": _FORM.replace("<button id=go>", "<button id=go formmethod=post>")
+    + "<script>f.addEventListener('submit', e => { e.preventDefault(); setTimeout(() => f.submit(), 50); });</script>",
 }
+# A sign-in in a dialog whose first button closes it; its Sign in button uses the form's own method.
+DIALOG = ("<dialog open><form id=f action=/after><input id=pw name=pw type=password>"
+          "<button value=cancel formmethod=dialog>Cancel</button><button id=go>Sign in</button></form></dialog>")
 
 
 @contextmanager
@@ -68,7 +77,7 @@ def _site():
             requests.append(("GET", self.path, ""))
             name = self.path.lstrip("/").split(".")[0]
             body = TWO_STEP if name == "two-step" else "<!doctype html><title>Get</title>" + (
-                BROWSER_SENT.get(name) or DECLARED_GET.get(name, ""))
+                DIALOG if name == "dialog" else BROWSER_SENT.get(name) or DECLARED_GET.get(name, ""))
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -186,6 +195,35 @@ async def test_a_saved_item_in_a_form_the_browser_sends_is_sent_by_post_on_the_n
             assert await page.fill_item(cdp, field, VALUE) == "typed"
             await _read(cdp, "go.click(); true")
             await _sent_by_post(cdp, requests)
+
+
+@pytest.mark.asyncio
+async def test_a_saved_login_in_a_dialog_whose_first_button_closes_it_is_sent_by_post(site):
+    origin, requests = site
+    with _chrome(f"{origin}/dialog.html") as endpoint:
+        async with browser_cdp.CdpClient(endpoint) as cdp:
+            await _until(lambda: _ready(cdp))
+            form = await page.find_form(cdp, origin, _normalize)
+            assert isinstance(form, page.SignInForm), form
+            assert await page.type_values(cdp, form, None, VALUE) == "typed"
+            await _read(cdp, "go.click(); true")
+            await _sent_by_post(cdp, requests)
+
+
+@pytest.mark.asyncio
+async def test_without_a_fill_the_page_sends_its_form_by_get(site):
+    # The control: the same page and send with no fill go out by GET, so the POST above is the fill's doing.
+    origin, requests = site
+    with _chrome(f"{origin}/first-post.html") as endpoint:
+        async with browser_cdp.CdpClient(endpoint) as cdp:
+            await _until(lambda: _ready(cdp))
+            await _read(cdp, f"pw.value = {json.dumps(VALUE)}; f.submit(); true")
+
+            async def got():
+                return True if any(method == "GET" and path.startswith("/after?") for method, path, _ in requests) else None
+
+            await _until(got)
+            assert any(VALUE in path for method, path, _ in requests if method == "GET")
 
 
 @pytest.mark.asyncio
