@@ -21,6 +21,7 @@ import pytest
 
 from host_access import browser_upload
 from host_access.browser_cdp import CdpClient
+from host_access.browser_cdp_targets import page_targets
 from host_access.browser_sessions import BrowserSessionOwner
 from tools import browser_runtime
 from tools.browser_upload import BrowserUploadTool
@@ -183,6 +184,49 @@ async def test_a_page_that_moves_to_another_site_after_the_check_is_not_named_as
         reply = await upload("#top", "proof.pdf")
         assert not reply.startswith("Attached to"), reply
         assert "the page changed around the upload (127.0.0.1 when checked; it now shows localhost)" in reply, reply
+
+
+async def test_a_popup_opened_after_the_check_is_never_named_as_the_checked_site(agent, monkeypatch):
+    workspace, upload, run, _socket_dir = agent
+    (workspace / "proof.pdf").write_bytes(b"%PDF-1.4 proof")
+    checked = browser_upload.require_top_document_field
+    with _site() as origin:
+        elsewhere = origin.replace("127.0.0.1", "localhost") + "/upload.html"
+        browser = ""
+
+        async def check_then_popup(run_command, endpoint, selector, timeout, thread_id):
+            # The race the reply must survive: the check passes on one site, then the page opens a popup on another
+            # site that has a field the same selector matches, before the upload command runs.
+            nonlocal browser
+            browser = endpoint
+            landing = await checked(run_command, endpoint, selector, timeout, thread_id)
+            async with CdpClient(endpoint) as cdp:
+                await cdp.call("Runtime.evaluate", expression=f"window.open({elsewhere!r}, '_blank'); 'ok'",
+                               userGesture=True, returnByValue=True)
+            for _ in range(100):
+                if any(page.get("url") == elsewhere for page in page_targets(endpoint)):
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                raise AssertionError("the page never opened the popup")
+            await asyncio.sleep(0.5)  # the popup's document and field load
+            return landing
+
+        assert not (await run("open", f"{origin}/upload.html")).startswith("Error")
+        monkeypatch.setattr(browser_upload, "require_top_document_field", check_then_popup)
+        reply = await upload("#top", "proof.pdf")
+        await asyncio.sleep(0.3)
+        titles = {page.get("url"): page.get("title", "") for page in page_targets(browser)}
+        checked_got = titles.get(f"{origin}/upload.html", "").startswith("picked:")
+        popup_got = titles.get(elsewhere, "").startswith("picked:")
+        print(f"\npopup proof: reply={reply!r} checked_got={checked_got} popup_got={popup_got} titles={titles}")
+        # A page received the file, so the race was really run; otherwise the test proves nothing.
+        assert checked_got or popup_got, (reply, titles)
+        if reply.startswith("Attached to 127.0.0.1"):
+            # Naming the checked site is true only if its page, and no other, received the files.
+            assert checked_got and not popup_got, (reply, titles)
+        else:
+            assert "the page changed around the upload" in reply, reply
 
 
 async def test_a_page_with_no_website_is_refused(agent):
