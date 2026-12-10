@@ -210,56 +210,28 @@ async def test_the_saved_profile_keeps_session_cookies_when_it_launches_again(sy
     await synthetic_browser.owner.shutdown()
 
 
-class _RestoredTabs:
-    """A saved-profile Chrome that put back the page an earlier session left (--restore-last-session)."""
-
-    def __init__(self, fake):
-        self.fake = fake
-        self.pages = {"restored": "http://form.test/filled"}
-        self.calls = []
-
-    def __call__(self, endpoint, **_):
-        return self
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_):
-        pass
-
-    async def call(self, method, **params):
-        return await self.call_in(None, method, **params)
-
-    async def call_in(self, session, method, **params):
-        # How many agent-browser commands had already run when Chrome was asked this.
-        self.calls.append((method, len(self.fake.calls)))
-        if method == "Target.getTargets":
-            return {"targetInfos": [{"targetId": target, "type": "page", "url": url}
-                                    for target, url in self.pages.items()]}
-        if method == "Target.createTarget":
-            self.pages["blank"] = params["url"]
-            return {"targetId": "blank"}
-        if method == "Target.closeTarget":
-            return {"success": self.pages.pop(params["targetId"], None) is not None}
-        return {}
-
-
-async def test_a_saved_profile_launch_drops_pages_a_closed_session_left_before_its_first_command(
+async def test_a_saved_profile_launch_forgets_the_last_browsers_pages_and_keeps_its_cookies(
         synthetic_browser, chrome154, monkeypatch):
     # #3834: A's browser closed with a filled page; Chrome restored it into B's launch on the same
-    # profile, and B's first navigation overwrote it. B must start on a blank page of its own.
-    from host_access import browser_cdp, browser_site_clear
+    # profile, and B's first navigation overwrote it. Chrome must find no page record to restore.
+    from host_access import browser_chrome
     fake = synthetic_browser
-    chrome = _RestoredTabs(fake)
-    monkeypatch.setattr(browser_cdp, "CdpClient", chrome)
-    monkeypatch.setattr(browser_session_launch, "close_restored_pages", browser_site_clear.close_restored_pages)
+    default = browser_launch.profile_dir("b") / "Default"
+    (default / "Sessions").mkdir(parents=True)
+    (default / "Sessions" / "Tabs_1").write_text("A's form")
+    (default / "Cookies").write_text("cookie database")
+    launched = browser_chrome.ChromeProcess.launch
+    seen_at_launch = []
+
+    async def launch(executable, **kwargs):
+        seen_at_launch.append(((default / "Sessions").exists(), (default / "Cookies").exists()))
+        return await launched(executable, **kwargs)
+
+    monkeypatch.setattr(browser_chrome.ChromeProcess, "launch", launch)
     await fake.owner.run("b", ["open", "about:blank"])
     assert fake.owner._sessions["b"].record.profile == str(browser_launch.profile_dir("b"))
-    assert chrome.pages == {"blank": "about:blank"}
-    # Before the session's first agent-browser command, so no command can land on the restored page.
-    target_calls = [(method, commands) for method, commands in chrome.calls if method.startswith("Target.")]
-    assert ("Target.closeTarget", 0) in target_calls
-    assert all(commands == 0 for _method, commands in target_calls)
+    assert seen_at_launch == [(False, True)]
+    assert "--restore-last-session" in fake.chrome_calls[0]
     await fake.owner.shutdown()
 
 

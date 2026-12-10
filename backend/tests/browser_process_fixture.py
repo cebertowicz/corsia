@@ -184,8 +184,6 @@ def synthetic_browser(monkeypatch):
     monkeypatch.setattr(browser_chrome.ChromeProcess, 'launch', chrome_launch)
     monkeypatch.setattr(browser_session_launch, 'sys', SimpleNamespace(platform='darwin'))
     monkeypatch.setattr(browser_session_launch, 'verify_stream', AsyncMock())
-    # The synthetic Chrome has no CDP; a saved-profile launch's page reset has its own tests.
-    monkeypatch.setattr(browser_session_launch, 'close_restored_pages', AsyncMock())
     monkeypatch.setattr(asyncio, 'open_unix_connection', fake.connect)
     monkeypatch.setattr(identity, 'connected_peer_pid', fake.peer_pid)
     # The synthetic daemon has no page: lifecycle tests see a page without a password field

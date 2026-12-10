@@ -22,7 +22,6 @@ from typing import Any, Mapping, Sequence
 
 from host_access import (browser_cdp, browser_cli, browser_copy_state, browser_executables,
                          browser_identity as identity, browser_launch)
-from host_access.browser_site_clear import close_restored_pages
 
 logger = logging.getLogger(__name__)
 # Restoring the copied sign-in into the copy's browser before its first action; past this the copy's launch
@@ -111,6 +110,8 @@ async def start_chrome(owner: Any, runtime: Any) -> None:
         owned = frozenset(item.chrome.process.pid for item in owner._sessions.values()
                           if item.chrome is not None and not item.chrome.closed)
         await asyncio.to_thread(close_orphans, runtime.record.profile, owned)
+        # No browser runs on the profile now; this session starts without the last browser's pages.
+        await asyncio.to_thread(browser_launch.forget_open_pages, runtime.record.profile)
     runtime.chrome = await ChromeProcess.launch(
         owner._chrome, profile=runtime.record.profile,
         headless=not runtime.record.show_window, ua=owner._user_agent,
@@ -120,9 +121,6 @@ async def start_chrome(owner: Any, runtime: Any) -> None:
         from host_access.browser_grant_cleanup import recover_launch
         await recover_launch(runtime)
         await apply_kept_signins(runtime)
-        # --restore-last-session (kept for session-cookie sign-ins) also puts back the pages of the last
-        # browser on this profile, which may be another thread's; this session starts on a blank page instead.
-        await close_restored_pages(runtime.chrome.endpoint)
     runtime.attempt_started_at = time.time()
     runtime.attempt = browser_cli.CommandResult(-1, "", "", completion="unknown")
     try:

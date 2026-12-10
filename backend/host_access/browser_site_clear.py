@@ -22,44 +22,6 @@ async def _call(cdp, method, *, session=None, **params):
     return await asyncio.wait_for(cdp.call_in(session, method, **params), browser_cdp.BROWSER_CALL_TIMEOUT)
 
 
-async def open_blank(cdp) -> str:
-    """Open an about:blank page, so closing every other page leaves Chrome running."""
-    target_id = (await _call(cdp, "Target.createTarget", url="about:blank")).get("targetId")
-    if not isinstance(target_id, str):
-        raise RuntimeError("blank page could not be created")
-    return target_id
-
-
-async def close_page(cdp, target_id: str) -> None:
-    """Close one page, refused unless Chrome confirms it."""
-    result = await _call(cdp, "Target.closeTarget", targetId=target_id)
-    if result.get("success") is not True:
-        raise RuntimeError("target close was not confirmed")
-
-
-def page_ids(targets: object) -> list[str]:
-    """The target ids of the pages in a Target.getTargets reply; refused when it can't be read."""
-    if not isinstance(targets, list):
-        raise RuntimeError("target read did not return a list")
-    ids = []
-    for target in targets:
-        if not isinstance(target, dict) or target.get("type") != "page":
-            continue
-        if not isinstance(target_id := target.get("targetId"), str):
-            raise RuntimeError("page has no target id")
-        ids.append(target_id)
-    return ids
-
-
-async def close_restored_pages(endpoint: str) -> None:
-    """Leave one blank page: close every page the browser started with, such as tabs a restored session put back."""
-    async with browser_cdp.CdpClient(endpoint) as cdp:
-        pages = page_ids((await _call(cdp, "Target.getTargets")).get("targetInfos"))
-        await open_blank(cdp)
-        for target_id in pages:
-            await close_page(cdp, target_id)
-
-
 def _origin(url: object, domain: str) -> str | None:
     if not isinstance(url, str):
         return None
@@ -95,18 +57,24 @@ def cookie_matches(cookie: object, domain: str) -> bool:
 
 
 async def _close_site_targets(cdp, targets: list, domain: str, origins: set[str]) -> None:
-    urls = {target.get("targetId"): target.get("url") for target in targets if isinstance(target, dict)}
-    for target_id in page_ids(targets):
+    for target in targets:
+        if not isinstance(target, dict) or target.get("type") != "page":
+            continue
+        target_id = target.get("targetId")
+        if not isinstance(target_id, str):
+            raise RuntimeError("page has no target id")
         session = (await _call(cdp, "Target.attachToTarget", targetId=target_id, flatten=True)).get("sessionId")
         if not isinstance(session, str):
             raise RuntimeError("page attachment failed")
         tree = (await _call(cdp, "Page.getFrameTree", session=session)).get("frameTree")
         seen = _frames(tree, domain)
-        if origin := _origin(urls.get(target_id), domain):
+        if origin := _origin(target.get("url"), domain):
             seen.add(origin)
         origins.update(seen)
         if seen:
-            await close_page(cdp, target_id)
+            result = await _call(cdp, "Target.closeTarget", targetId=target_id)
+            if result.get("success") is not True:
+                raise RuntimeError("target close was not confirmed")
 
 
 async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] = ()) -> None:
@@ -130,9 +98,12 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
         if origin := _origin(site, domain):
             origins.add(origin)
         targets = (await _call(cdp, "Target.getTargets")).get("targetInfos")
-        page_ids(targets)  # refuse an unreadable list before opening anything
+        if not isinstance(targets, list):
+            raise RuntimeError("target read did not return a list")
         # Keep Chrome alive when closing its last tab; Network.deleteCookies also needs a page session.
-        target_id = await open_blank(cdp)
+        target_id = (await _call(cdp, "Target.createTarget", url="about:blank")).get("targetId")
+        if not isinstance(target_id, str):
+            raise RuntimeError("clear target could not be created")
         try:
             await _close_site_targets(cdp, targets, domain, origins)
             session = (await _call(cdp, "Target.attachToTarget", targetId=target_id, flatten=True)).get("sessionId")

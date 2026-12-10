@@ -9,6 +9,7 @@ import logging
 import os
 import platform
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -38,6 +39,20 @@ def profile_dir(thread_id: str) -> Path | None:
     # Unknown owners fail closed to an ephemeral session.
     owner = _owner_key(thread_id)
     return profile_root() / owner if owner is not None else None
+
+
+def forget_open_pages(profile: str) -> None:
+    """Delete the profile's record of the pages its last browser had open, before a browser starts on it.
+
+    Chrome launches with --restore-last-session to keep session cookies (browser_chrome.chrome_argv), and
+    that flag also reopens the last browser's pages, which may be another thread's (#3834). Chrome reads
+    those pages from Default/Sessions; the cookies stay in the cookie database.
+    """
+    sessions = Path(profile) / "Default" / "Sessions"
+    if sessions.is_symlink() or sessions.is_file():
+        sessions.unlink()
+    elif sessions.exists():
+        shutil.rmtree(sessions)
 
 
 def copy_path(session: str) -> Path:

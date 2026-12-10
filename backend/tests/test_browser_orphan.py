@@ -82,7 +82,6 @@ async def test_sweep_closes_orphan_then_starts_and_preserves_other_holders(monke
         return chrome
     monkeypatch.setattr(browser_chrome.ChromeProcess, 'launch', launch)
     monkeypatch.setattr(browser_session_launch, 'apply_kept_signins', AsyncMock())
-    monkeypatch.setattr(browser_session_launch, 'close_restored_pages', AsyncMock())
     monkeypatch.setattr(browser_session_launch, 'verify_stream', AsyncMock())
     record = Mock()
     monkeypatch.setattr(browser_owner_lock, 'record_launched_chrome', record)
