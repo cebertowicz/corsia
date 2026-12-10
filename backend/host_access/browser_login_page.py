@@ -32,22 +32,25 @@ PAGE_ADDRESS = "page"
 
 
 # Shared by every script below: the prototypes' own getters, and the submit button, action and method of a form
-# (a submit button's own formaction or formmethod wins, as it does when the form is sent).
+# (a submit button's own formaction or formmethod wins, as it does when the form is sent). The method is the one the
+# page declares: '' when neither the form nor its button names one. Such a form is usually sent by the page's own
+# script (a two-step sign-in in a single-page app), and the method getter's 'get' default would refuse every one.
 _HELPERS = r"""
 const own = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
 const I = HTMLInputElement.prototype, B = HTMLButtonElement.prototype, F = HTMLFormElement.prototype;
 const type = own(I, 'type'), owner = own(I, 'form'), elements = own(F, 'elements'), formAction = own(F, 'action');
+const declares = (el, name) => Element.prototype.hasAttribute.call(el, name);
 const submitter = form => form && [...elements.call(form)].find(el =>
   el instanceof HTMLButtonElement ? own(B, 'type').call(el) === 'submit'
     : el instanceof HTMLInputElement && ['submit', 'image'].includes(type.call(el))) || null;
-const sent = (form, attribute, name) => {
+const sent = (form, attribute, name, declared = false) => {
   if (!form) return '';
   const button = submitter(form);
-  if (button && button.hasAttribute(attribute))
+  if (button && declares(button, attribute))
     return own(button instanceof HTMLButtonElement ? B : I, 'form' + name).call(button);
-  return own(F, name.toLowerCase()).call(form);
+  return declared && !declares(form, name.toLowerCase()) ? '' : own(F, name.toLowerCase()).call(form);
 };
-const action = form => sent(form, 'formaction', 'Action'), method = form => sent(form, 'formmethod', 'Method');
+const action = form => sent(form, 'formaction', 'Action'), method = form => sent(form, 'formmethod', 'Method', true);
 const same = kept => kept && kept.field.isConnected && type.call(kept.field) === 'password'
   && owner.call(kept.field) === kept.form && action(kept.form) === kept.action && method(kept.form) === kept.method;
 """
@@ -155,7 +158,7 @@ async def find_form(cdp: CdpClient, site_origin: str, normalize) -> SignInForm |
         return "frame_origin"
     if answer.get("form") and (refusal := _action_refusal(answer.get("action"), site_origin)) is not None:
         return refusal
-    # A GET form would put the password in the page address, and so in history and the server's logs.
+    # A form that declares GET would put the password in the page address, and so in history and the server's logs.
     if answer.get("form") and answer.get("method") == "get":
         return "get_form"
     return SignInForm(context, frame.top, frame.session, frame.id)
