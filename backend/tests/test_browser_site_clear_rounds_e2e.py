@@ -98,13 +98,13 @@ async def test_each_command_after_a_site_clear_answers(monkeypatch):
         await asyncio.sleep(0.5)
         for round_number in range(ROUNDS):
             await _register_worker(owner, name)
-            if round_number == 0:
-                # As in the single-round test: one extra page opened from outside the daemon, after the
-                # worker is registered: on CI the daemon's current page became that new page (#3776).
-                timeline.mark("test: outside about:blank")
-                async with browser_cdp.CdpClient(endpoint) as browser:
-                    await browser.call("Target.createTarget", url="about:blank")
-            timeline.mark(f"test round {round_number}: daemon page {await _current(owner, name)}; clear")
+            current = await _current(owner, name)
+            timeline.mark(f"test round {round_number}: daemon page {current}; outside page, clear")
+            # As in the single-round test: a page opened from outside the daemon, then the clear at once.
+            # The daemon takes a new page as its current one (CI, Dec 10); with a 14 ms gap here all 12
+            # rounds answered, while the single-round test, which has no gap, stalled in about half its runs.
+            async with browser_cdp.CdpClient(endpoint) as browser:
+                await browser.call("Target.createTarget", url="about:blank")
             await browser_site_clear.clear(endpoint, site)
             timeline.mark(f"test round {round_number}: open")
             try:
