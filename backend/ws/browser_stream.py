@@ -240,7 +240,7 @@ async def _relay(pane: WebSocket, thread_id: str, user_id: str) -> None:
                     stats.appearance(browser_pane.PaneAppearance.parse(data))
                     _request_match(thread_id, connection_token, data, report)
                 elif kind == "input_mouse":
-                    touch_fields.pointer_event(data.get("eventType"))
+                    touch_fields.pointer_event(data.get("eventType"), data.get("reduced") is True)
                     # CDP serializes pointer and key delivery on the page target, so typing cannot
                     # overtake the click that focuses its field.
                     started = time.perf_counter()

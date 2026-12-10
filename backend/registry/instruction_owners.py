@@ -36,6 +36,8 @@ _THREADS = ".threads"
 _STANDARDS = ("shared", "standards")
 _SUFFIX = ".md"
 _DEFAULT_OWNER = "instruction_default_owner"
+#: The folders under a scope root (or an agent's ``.threads/<id>``) that hold these files.
+INSTRUCTION_FOLDERS = (Path(_CONTEXT), Path(*_STANDARDS))
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +55,7 @@ class InstructionFile:
     workflow_ref: str | None = None
 
 
-def _shape(relative: tuple[str, ...]) -> tuple[str, str | None, str | None] | None:
+def instruction_shape(relative: tuple[str, ...]) -> tuple[str, str | None, str | None] | None:
     """``(kind, agent_id, workflow_ref)`` for a scope-relative path, or None when its place makes it neither."""
     from core.role_context_sources import ROLE_ORDER
 
@@ -91,7 +93,7 @@ def classify(path: str | Path, *, workspace: str | Path, db) -> InstructionFile 
         relative = resolved.relative_to(root).parts
     except ValueError:
         relative = ()
-    shape = _shape(relative) if relative else None
+    shape = instruction_shape(relative) if relative else None
     if shape is None:
         if project_id is None and _configured_for_workspace(resolved, workspace_root, db):
             return InstructionFile(resolved, "workspace", WORKSPACE_SCOPE)
