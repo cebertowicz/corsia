@@ -68,8 +68,9 @@ def stage(thread_id: str, fd: int, name: str) -> StagedFile:
         from host_access import browser_identity
 
         thread_dir = _thread_dir(thread_id)
-        browser_identity.ensure_private_dir(thread_dir.parent.parent)
-        thread_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Each level is made 0700 and checked to be our own real folder, never a link someone left in its place.
+        for level in (thread_dir.parent.parent, thread_dir.parent, thread_dir):
+            browser_identity.ensure_private_dir(level)
         folder = thread_dir / secrets.token_hex(8)
         folder.mkdir(mode=0o700)
         copy = folder / name

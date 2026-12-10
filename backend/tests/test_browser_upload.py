@@ -265,6 +265,27 @@ def test_a_stopped_backends_copies_go_with_its_dead_session_sweep_and_a_live_one
     assert copies["live-owner"].read_text() == "a"
 
 
+@pytest.mark.asyncio
+async def test_a_link_left_in_place_of_the_staging_folder_is_never_written_through(setup, tmp_path):
+    workspace, _other, staging, calls = setup
+    (workspace / "a.txt").write_text("a")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (staging / browser_upload.STAGING_FOLDER).symlink_to(elsewhere)
+    reply = await _upload(workspace, "@e1", "a.txt")
+    assert reply.startswith("Error: nothing was uploaded. The file couldn't be copied for the browser")
+    assert not list(elsewhere.iterdir()) and not _uploads(calls)
+
+
+def test_staging_folders_are_private(setup):
+    workspace, _other, staging, _calls = setup
+    source = workspace / "a.txt"
+    source.write_text("a")
+    staged = browser_upload.stage(THREAD, os.open(source, os.O_RDONLY), "a.txt")
+    for folder in (staging / browser_upload.STAGING_FOLDER, staged.copy.parent.parent, staged.copy.parent):
+        assert folder.stat().st_mode & 0o777 == 0o700
+
+
 def test_a_cleanup_that_fails_is_logged(setup, monkeypatch, caplog):
     def refuse(_path):
         raise PermissionError(13, "Permission denied")
