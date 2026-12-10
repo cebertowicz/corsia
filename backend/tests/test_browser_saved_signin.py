@@ -210,6 +210,31 @@ async def test_the_saved_profile_keeps_session_cookies_when_it_launches_again(sy
     await synthetic_browser.owner.shutdown()
 
 
+async def test_a_saved_profile_launch_forgets_the_last_browsers_pages_and_keeps_its_cookies(
+        synthetic_browser, chrome154, monkeypatch):
+    # #3834: A's browser closed with a filled page; Chrome restored it into B's launch on the same
+    # profile, and B's first navigation overwrote it. Chrome must find no page record to restore.
+    from host_access import browser_chrome
+    fake = synthetic_browser
+    default = browser_launch.profile_dir("b") / "Default"
+    (default / "Sessions").mkdir(parents=True)
+    (default / "Sessions" / "Tabs_1").write_text("A's form")
+    (default / "Cookies").write_text("cookie database")
+    launched = browser_chrome.ChromeProcess.launch
+    seen_at_launch = []
+
+    async def launch(executable, **kwargs):
+        seen_at_launch.append(((default / "Sessions").exists(), (default / "Cookies").exists()))
+        return await launched(executable, **kwargs)
+
+    monkeypatch.setattr(browser_chrome.ChromeProcess, "launch", launch)
+    await fake.owner.run("b", ["open", "about:blank"])
+    assert fake.owner._sessions["b"].record.profile == str(browser_launch.profile_dir("b"))
+    assert seen_at_launch == [(False, True)]
+    assert "--restore-last-session" in fake.chrome_calls[0]
+    await fake.owner.shutdown()
+
+
 def _cdp_browsers(monkeypatch, cookies_by_endpoint):
     """Give each fixture Chrome its own endpoint and a CDP that reads and writes its cookies."""
     from host_access import browser_cdp, browser_chrome
