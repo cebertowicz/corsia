@@ -90,9 +90,9 @@ def shell_argv(command: str, cwd: Path, _profile=None, *, thread_id: str, polici
     workspace_git = prepare_workspace_git(path_policy.workspace)
     overlays.extend(WORKSPACE / path for path in GENERATED_WORKSPACE_PROJECTIONS)
     # A missing instruction folder is created first, so the shell cannot make it and write there before
-    # the next command binds it (Seatbelt's deny already covers a missing path); if one can't be made,
-    # the command does not run. Then bind only existing paths, since a missing one would make the
-    # renderer freeze its nearest existing parent.
+    # the next command binds it (Seatbelt's deny already covers a missing path); one that can't be made
+    # is logged and skipped, since the shell (same user) can't make it either. Then bind only existing
+    # paths, since a missing one would make the renderer freeze its nearest existing parent.
     ensure_instruction_folders(path_policy.instruction.roots)
     overlays.extend(path for path in path_policy.instruction.paths
                     if path.exists())

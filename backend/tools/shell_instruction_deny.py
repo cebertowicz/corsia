@@ -13,6 +13,7 @@ person owns inside them. Which paths are instruction files is read from
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -79,8 +80,9 @@ def _is_agent_instruction_file(path: Path, workspace: Path) -> bool:
 def ensure_instruction_folders(roots: tuple[Path, ...]) -> None:
     """Create each missing instruction folder whose scope root exists, so the shell can't make it first.
 
-    Raises ``RuntimeError`` when one can't be created: the command must not run unprotected. A
-    folder whose scope root is itself missing is left alone; there is no scope to protect yet.
+    A folder that can't be created is logged and skipped, never fatal: the shell runs as the same
+    user, so it can't create that folder either, and one bad project must not stop every agent's
+    shell. A folder whose scope root is itself missing is left alone; there is no scope to protect yet.
     """
     from registry.instruction_owners import INSTRUCTION_FOLDERS
 
@@ -94,10 +96,8 @@ def ensure_instruction_folders(roots: tuple[Path, ...]) -> None:
         try:
             root.mkdir(parents=True, exist_ok=True)
         except OSError as error:
-            raise RuntimeError(
-                f"The shell did not run: the instruction folder {root} could not be created ({error}), "
-                "so it could not be protected."
-            ) from error
+            logging.getLogger(__name__).warning(
+                "instruction folder could not be created, left unbound: %s (%s)", root, error)
 
 
 def instruction_deny_paths(workspace: Path, db) -> tuple[tuple[Path, ...], tuple[Path, ...]]:

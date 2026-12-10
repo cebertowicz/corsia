@@ -236,7 +236,7 @@ def test_each_worded_refusal_records_one_event_without_a_path(scope, denies, mon
     ]
 
 
-def test_missing_instruction_folders_are_made_under_an_existing_scope_or_the_shell_fails(tmp_path, monkeypatch):
+def test_missing_instruction_folders_are_made_under_an_existing_scope_and_a_failed_one_is_skipped(tmp_path, monkeypatch, caplog):
     scope_root = tmp_path / "project"
     scope_root.mkdir()
     standards = scope_root / "shared" / "standards"  # shared/ is missing too
@@ -250,8 +250,10 @@ def test_missing_instruction_folders_are_made_under_an_existing_scope_or_the_she
         raise PermissionError("read-only volume")
 
     monkeypatch.setattr(Path, "mkdir", refuse)
-    with pytest.raises(RuntimeError, match="could not be created"):
-        ensure_instruction_folders((context,))
+    with caplog.at_level("WARNING", logger="tools.shell_instruction_deny"):
+        ensure_instruction_folders((context,))  # never raises: one bad folder must not stop every shell
+    assert not context.exists()
+    assert "could not be created" in caplog.text
 
 
 def test_linux_read_only_refusal_names_the_path(scope, denies, tmp_path, monkeypatch):
