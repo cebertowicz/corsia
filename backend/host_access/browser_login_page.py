@@ -53,28 +53,22 @@ const sent = (form, attribute, name, declared = false) => {
 const action = form => sent(form, 'formaction', 'Action'), method = form => sent(form, 'formmethod', 'Method', true);
 const same = kept => kept && kept.field.isConnected && type.call(kept.field) === 'password'
   && owner.call(kept.field) === kept.form && action(kept.form) === kept.action && method(kept.form) === kept.method;
-// A form that declares no method may still be sent by the browser itself, and so by GET, which puts the typed value
-// in the page address. After a fill, the first send of the field's form that would leave by GET is stopped and the
-// field emptied, and `state.blocked` says so; a send the page's own script took (its submit default already
-// prevented, as a single-page app's handler does) is left alone. It listens on the window, after the page's own
-// listeners on the form and document; inside a shadow root, which a submit event doesn't leave, on that root.
+// After a fill, the first send of the field's form that would leave by GET (putting the value in the address) is
+// stopped, the field emptied and `state.blocked` set; a send the page's script took (default prevented) is left alone.
+// It listens on the window, after the page's form and document listeners, or on the form's shadow root.
 const guard = (field, state) => {
-  const form = owner.call(field);
-  if (!form) return;
-  const root = form.getRootNode(), at = root instanceof ShadowRoot ? root : window;
+  const form = owner.call(field), root = form && form.getRootNode(), at = root instanceof ShadowRoot ? root : window;
   const stop = event => {
-    if (event.target !== form || event.defaultPrevented) return;
     const by = event.submitter;
-    const how = by && declares(by, 'formmethod')
-      ? own(by instanceof HTMLButtonElement ? B : I, 'formMethod').call(by) : own(F, 'method').call(form);
-    if (how !== 'get') return;
+    if (event.target !== form || event.defaultPrevented || (by && declares(by, 'formmethod')
+      ? own(by instanceof HTMLButtonElement ? B : I, 'formMethod').call(by) : own(F, 'method').call(form)) !== 'get') return;
     at.removeEventListener('submit', stop);
     event.preventDefault();
     Object.getOwnPropertyDescriptor(I, 'value').set.call(field, '');
     for (const name of ['input', 'change']) field.dispatchEvent(new Event(name, {bubbles: true}));
     state.blocked = true;
   };
-  at.addEventListener('submit', stop);
+  if (form) at.addEventListener('submit', stop);
 };
 """
 
@@ -276,8 +270,7 @@ async def submit(cdp: CdpClient, form: SignInForm) -> str:
 
 
 async def _stopped(cdp: CdpClient, form: SignInForm) -> bool:
-    """Whether the fill's guard stopped the Enter's send. A stopped send leaves the document, and so the fill's world,
-    in place; once a send went out the page may already have left it, and a read that fails says it was not stopped."""
+    """Whether the fill's guard stopped the Enter's send; a failed read means the page left the fill's document."""
     try:
         return await _value(form.session or cdp, "Runtime.evaluate", expression=_BLOCKED, contextId=form.context,
                             returnByValue=True) is True
