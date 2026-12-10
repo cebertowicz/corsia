@@ -81,7 +81,13 @@ BROWSER_SENT = {
     "named": DOCUMENT_NAMED + _FORM.replace("<button id=go>", NAMED + "<button id=go>"),
 }
 # The same named controls in a form inside a box 0 px high that hides its overflow: the person can't see the field.
-HIDDEN_NAMED = '<div style="height:0;overflow:hidden">' + _FORM.replace("<button id=go>", NAMED + "<button id=go>") + "</div>"
+_CLIP = '<div style="height:0;overflow:hidden">'
+HIDDEN = {
+    "hidden-named": _CLIP + _FORM.replace("<button id=go>", NAMED + "<button id=go>") + "</div>",
+    # A control outside the box, tied to the form with form=, stands in for the form's parentElement: read off the
+    # form, the walk would climb from that control to the page and never meet the box.
+    "hidden-outside": _CLIP + _FORM + "</div><input type=hidden form=f name=parentElement>",
+}
 # A sign-in in a dialog whose first button closes it; its Sign in button uses the form's own method.
 DIALOG = ("<dialog open><form id=f action=/after><input id=pw name=pw type=password>"
           "<button value=cancel formmethod=dialog>Cancel</button><button id=go>Sign in</button></form></dialog>")
@@ -96,8 +102,7 @@ def _site():
             requests.append(("GET", self.path, ""))
             name = self.path.lstrip("/").split(".")[0]
             body = TWO_STEP if name == "two-step" else "<!doctype html><title>Get</title>" + (
-                DIALOG if name == "dialog" else HIDDEN_NAMED if name == "hidden-named"
-                else BROWSER_SENT.get(name) or DECLARED_GET.get(name, ""))
+                DIALOG if name == "dialog" else HIDDEN.get(name) or BROWSER_SENT.get(name) or DECLARED_GET.get(name, ""))
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -259,10 +264,11 @@ async def test_a_form_that_declares_get_is_still_refused_and_left_empty(site, sh
 
 
 @pytest.mark.asyncio
-async def test_a_hidden_field_in_a_form_with_controls_named_like_its_methods_is_not_found(site):
+@pytest.mark.parametrize("shape", sorted(HIDDEN))
+async def test_a_hidden_field_in_a_form_with_controls_named_like_its_methods_is_not_found(site, shape):
     # The walk up from the field must reach the clipping box past the form, not a control standing in for its parent.
     origin, _ = site
-    with _chrome(f"{origin}/hidden-named.html") as endpoint:
+    with _chrome(f"{origin}/{shape}.html") as endpoint:
         async with browser_cdp.CdpClient(endpoint) as cdp:
             await _until(lambda: _ready(cdp))
             assert await page.find_form(cdp, origin, _normalize) == "no_field"
