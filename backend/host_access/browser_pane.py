@@ -8,10 +8,10 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Awaitable, Callable
 
-from host_access import browser_cdp, browser_cli, browser_clipboard, browser_control, browser_login_capture, browser_pane_state, browser_screencast, browser_step_lifecycle, browser_text_fields
+from host_access import browser_cdp, browser_cli, browser_clipboard, browser_control, browser_file_chooser, browser_login_capture, browser_pane_state, browser_screencast, browser_step_lifecycle, browser_text_fields
 from host_access.processes import PROCESS_OWNER
 
-__all__ = ["HISTORY_ACTIONS", "PaneAppearance", "before_person_input", "clear_page_endpoint", "clipboard_undo", "clipboard_paste", "clipboard_selection", "go", "is_open", "key_event", "match_pane", "mouse_event", "open_url", "page_info", "password_probe", "screencast", "session_identity", "watch_page_metadata"]
+__all__ = ["HISTORY_ACTIONS", "PaneAppearance", "before_person_input", "clear_page_endpoint", "clipboard_undo", "clipboard_paste", "clipboard_selection", "go", "is_open", "key_event", "match_pane", "mouse_event", "open_url", "page_info", "password_probe", "screencast", "session_identity", "watch_file_chooser", "watch_page_metadata"]
 
 HISTORY_ACTIONS = frozenset({"back", "forward", "reload"})
 log = logging.getLogger(__name__)
@@ -87,6 +87,11 @@ async def watch_page_metadata(thread_id: str, connection_token: str, report: Cal
         await report(message)
 
     await browser_cdp.watch_page_metadata(await _page_endpoint(thread_id, connection_token, "This page couldn't be checked"), report_metadata)
+
+
+async def watch_file_chooser(thread_id: str, connection_token: str, report: Callable[[dict], None]) -> None:
+    """Offer the person their own device's picker when this pane's page asks for a file."""
+    await browser_file_chooser.watch(thread_id, await _page_endpoint(thread_id, connection_token, "This page couldn't be checked"), report)
 
 
 def clear_page_endpoint(thread_id: str, connection_token: str) -> None:

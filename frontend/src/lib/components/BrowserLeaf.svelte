@@ -4,7 +4,7 @@
 	import { token } from '$lib/stores/auth';
 	import { theme } from '$lib/stores/theme';
 	import { drawFrame, FrameScrollShift } from '$lib/browserPane';
-	import { paneCoordinates, panePlacement, watchKeyboard } from '$lib/browserPaneGeometry';
+	import { pageBoxOnScreen, paneCoordinates, panePlacement, watchKeyboard } from '$lib/browserPaneGeometry';
 	import { PaneAppearance } from '$lib/browserPaneAppearance';
 	import { agentColor } from '$lib/docPresence';
 	import { BrowserPaneInput, isPersonText, keyMessage, wheelPixels } from '$lib/browserPaneInput';
@@ -22,6 +22,7 @@
 	import BrowserPageStatus, { type StreamEnd } from '$lib/components/BrowserPageStatus.svelte';
 	import BrowserSaveOffer from '$lib/components/BrowserSaveOffer.svelte';
 	import BrowserPasswordNotice from '$lib/components/BrowserPasswordNotice.svelte';
+	import BrowserFileChooser, { fileChooser, type FileChooser } from '$lib/components/BrowserFileChooser.svelte';
 	import { threads } from '$lib/stores/threads';
 	import { on } from '$lib/ws/events';
 	import { get } from 'svelte/store';
@@ -60,6 +61,7 @@
 	let image = $state<HTMLImageElement | null>(null);
 	let opening = false;
 	let saveOffer: BrowserSaveOffer | undefined;
+	let chooser = $state<FileChooser | null>(null);
 	let fitTimer: ReturnType<typeof setTimeout> | undefined;
 	let activePointer: number | null = null;
 	let clipboard: BrowserPaneClipboard<ClipboardItem> | null = null;
@@ -147,7 +149,7 @@
 
 	function applyPageMetadata(nextUrl: unknown, nextTitle: unknown, nextDomain: unknown) {
 		// A marked field belongs to the page it was written in.
-		if (typeof nextUrl === 'string' && nextUrl !== url) agent.clearMark();
+		if (typeof nextUrl === 'string' && nextUrl !== url) { agent.clearMark(); chooser = null; }
 		if (typeof nextUrl === 'string') {
 			url = nextUrl;
 			domain = typeof nextDomain === 'string' ? nextDomain : null;
@@ -167,8 +169,9 @@
 		if (clipboardReply(message, clipboard)) return;
 		if (message.type === 'text_fields') { touchInput.setFields(message.fields); return; }
 		if (message.type === 'text_field_blurred') { touchInput.close(); return; }
+		if (message.type === 'file_chooser') { chooser = fileChooser(message); return; }
 		if (message.type === 'browser_target_changed') {
-			touchInput.clear();
+			touchInput.clear(); chooser = null;
 			appearance.forget();
 			appearance.send();
 			return;
@@ -227,9 +230,7 @@
 		if (drawFrame(canvas, image, width, height, placement(), frameScroll.translation)) placeMarker();
 	}
 
-	function coordinates(event: PointerEvent | WheelEvent, clamp = false) {
-		return paneCoordinates(event, canvas, width, height, clamp);
-	}
+	function coordinates(event: PointerEvent | WheelEvent, clamp = false) { return paneCoordinates(event, canvas, width, height, clamp); }
 
 	function sendMouse(event: PointerEvent, overlay = false) {
 		if (socket?.readyState !== WebSocket.OPEN || !width || !height) return;
@@ -379,6 +380,7 @@
 		<BrowserPageStatus status={pageStatus} {streaming} {ended} onreconnect={connect} onretry={() => void go()} onundo={paneErrors.canUndoCut ? () => { socket?.send(JSON.stringify({ type: 'clipboard_undo' })); paneErrors.resetUndo(); } : undefined} />
 		{#if passwordNotice}<BrowserPasswordNotice top={keyboardOpen} />{/if}
 		<BrowserSaveOffer bind:this={saveOffer} {threadId} {passwordPage} onrestorefocus={() => canvas.focus()} />
+		{#if chooser}{#key chooser.id}<BrowserFileChooser {threadId} {chooser} anchor={() => pageBoxOnScreen(canvas, width, height, chooser?.field)} onclose={() => { chooser = null; }} />{/key}{/if}
 	</div>
 </div>
 

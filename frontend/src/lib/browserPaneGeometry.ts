@@ -13,6 +13,14 @@ export function paneCoordinates(event: PointerEvent | WheelEvent, canvas: HTMLCa
 	return clamp ? clampPoint(point, width, height) : point.x >= 0 && point.y >= 0 && point.x <= width && point.y <= height ? point : null;
 }
 
+/** Where a box in the page's CSS pixels is drawn on screen; with no box, a point a third of the way down the page. */
+export function pageBoxOnScreen(canvas: HTMLCanvasElement | undefined, width: number, height: number, box: { x: number; y: number; width: number; height: number } | null | undefined): DOMRect | null {
+	if (!canvas || !width || !height) return null;
+	const { bounds, scale, left, top } = panePlacement(canvas, width, height);
+	if (!box) return new DOMRect(bounds.left + bounds.width / 2, bounds.top + bounds.height / 3, 0, 0);
+	return new DOMRect(bounds.left + left + box.x * scale, bounds.top + top + box.y * scale, box.width * scale, box.height * scale);
+}
+
 /** The size, pixel density and theme the pane asks the page to take, or null while the canvas has no size. */
 export function paneAppearance(canvas: HTMLCanvasElement, scheme: string) {
 	const bounds = canvas.getBoundingClientRect();

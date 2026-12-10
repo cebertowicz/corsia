@@ -1,0 +1,155 @@
+"""A page's "Choose file", answered from the person's own device in the browser pane (#2852).
+
+Chrome opens its file dialog on the host, where a pane on a phone or another computer never shows it. While a
+pane is connected, its page connection intercepts the dialog instead: Chrome then tells this connection which
+field asked, and the pane offers the person their own device's picker. Interception belongs to the connection
+that asked for it, so it ends with the pane and an agent-only session behaves as before.
+
+The picked files are written to a fresh folder under the browser's private runtime folder, which agent shells
+cannot write, and handed to the field by path. A session's folders go when the session ends.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import secrets
+import shutil
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import BinaryIO, Callable, Sequence
+
+from host_access import browser_executables
+from host_access.browser_cdp import CdpClient
+from host_access.browser_domain import url_domain
+from host_access.browser_session_state import BrowserSessionError
+
+GONE = "This file field is no longer waiting for a file. Press its button on the page again."
+
+
+@dataclass(frozen=True)
+class Chooser:
+    """The field waiting for files: one per thread, the newest one the page opened."""
+
+    id: str
+    endpoint: str
+    node: int
+    multiple: bool
+
+
+_waiting: dict[str, Chooser] = {}
+
+
+def _thread_root(thread_id: str) -> Path:
+    # Thread ids arrive through a route; a digest keeps any id inside the uploads folder.
+    name = hashlib.sha256(thread_id.encode()).hexdigest()[:24]
+    root = browser_executables.runtime_root() / "pane-uploads"
+    root.mkdir(mode=0o700, exist_ok=True)
+    return root / name
+
+
+async def watch(thread_id: str, endpoint: str, report: Callable[[dict], None]) -> None:
+    """Intercept this page's file dialogs for as long as the pane's connection lasts."""
+    async with CdpClient(endpoint) as cdp:
+        await cdp.call("Page.enable")
+        await cdp.call("Page.setInterceptFileChooserDialog", enabled=True)
+        while True:
+            event = json.loads(await cdp.socket.recv())
+            if event.get("method") != "Page.fileChooserOpened" or not isinstance(params := event.get("params"), dict):
+                continue
+            node = params.get("backendNodeId")
+            if not isinstance(node, int):
+                continue  # Chrome names the field on every dialog a page opens from an input.
+            chooser = Chooser(secrets.token_urlsafe(16), endpoint, node, params.get("mode") == "selectMultiple")
+            _waiting[thread_id] = chooser
+            report({"type": "file_chooser", "id": chooser.id, "multiple": chooser.multiple,
+                     "domain": url_domain(await _frame_url(cdp, params.get("frameId"))),
+                     "accept": await _accept(cdp, node), "field": await _field_rect(cdp, node)})
+
+
+async def _frame_url(cdp: CdpClient, frame_id: object) -> str | None:
+    """The address of the frame whose field asked, so the pane names the site that receives the file."""
+    try:
+        tree = (await cdp.call("Page.getFrameTree")).get("frameTree")
+    except BrowserSessionError:
+        return None
+    pending, top = [tree], None
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, dict) or not isinstance(frame := node.get("frame"), dict):
+            continue
+        top = top or frame.get("url")
+        if frame.get("id") == frame_id:
+            return frame.get("url")
+        pending.extend(node.get("childFrames") or [])
+    return top
+
+
+async def _accept(cdp: CdpClient, node: int) -> str:
+    """The field's own `accept` list, so the device's picker offers the same kinds of file."""
+    try:
+        flat = (await cdp.call("DOM.describeNode", backendNodeId=node)).get("node", {}).get("attributes") or []
+    except BrowserSessionError:
+        return ""
+    attributes = dict(zip(flat[::2], flat[1::2]))
+    accept = attributes.get("accept")
+    return accept[:500] if isinstance(accept, str) else ""
+
+
+async def _field_rect(cdp: CdpClient, node: int) -> dict | None:
+    """The field's box in the page's CSS pixels, where the pane's computer surface points."""
+    try:
+        quad = (await cdp.call("DOM.getBoxModel", backendNodeId=node)).get("model", {}).get("border")
+    except BrowserSessionError:
+        return None
+    if not isinstance(quad, list) or len(quad) != 8:
+        return None
+    xs, ys = quad[0::2], quad[1::2]
+    return {"x": min(xs), "y": min(ys), "width": max(xs) - min(xs), "height": max(ys) - min(ys)}
+
+
+async def attach(thread_id: str, chooser_id: str, files: Sequence[tuple[str | None, BinaryIO]]) -> list[str]:
+    """Write the person's files and set them on the waiting field; returns the names the field now holds."""
+    chooser = _waiting.get(thread_id)
+    if chooser is None or not secrets.compare_digest(chooser.id, chooser_id):
+        raise BrowserSessionError(GONE)
+    if not files or (not chooser.multiple and len(files) > 1):
+        raise ValueError("This field takes one file")
+    paths = await asyncio.to_thread(_write, thread_id, files)
+    try:
+        async with CdpClient(chooser.endpoint) as cdp:
+            await cdp.call("DOM.setFileInputFiles", files=[str(path) for path in paths], backendNodeId=chooser.node)
+    except (BrowserSessionError, OSError) as exc:
+        shutil.rmtree(paths[0].parent.parent, ignore_errors=True)
+        raise BrowserSessionError(GONE) from exc
+    if _waiting.get(thread_id) is chooser:
+        del _waiting[thread_id]
+    return [path.name for path in paths]
+
+
+def _write(thread_id: str, files: Sequence[tuple[str | None, BinaryIO]]) -> list[Path]:
+    root = _thread_root(thread_id)
+    root.mkdir(mode=0o700, exist_ok=True)
+    upload = Path(tempfile.mkdtemp(prefix="upload-", dir=root))
+    paths = []
+    # Each file keeps its own name in its own folder, so two picks with one name both reach the page.
+    for index, (name, stream) in enumerate(files):
+        folder = upload / str(index)
+        folder.mkdir(mode=0o700)
+        base = Path(name or "").name
+        path = folder / (base if base not in {"", ".", ".."} else "file")
+        with path.open("wb") as out:
+            shutil.copyfileobj(stream, out)
+        paths.append(path)
+    return paths
+
+
+def session_ended(thread_id: str) -> None:
+    """Forget the waiting field and delete the session's uploaded files."""
+    _waiting.pop(thread_id, None)
+    try:
+        root = _thread_root(thread_id)
+    except OSError:
+        return
+    shutil.rmtree(root, ignore_errors=True)

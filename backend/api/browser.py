@@ -1,12 +1,12 @@
 """Authenticated browser-pane controls bound to an existing CORSIA thread."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, File, Header, HTTPException, UploadFile
 
 from infra.auth import authenticate
 from infra.database import get_db
 from infra.queries import get_thread_for_user
-from host_access import browser_control, browser_pane
+from host_access import browser_control, browser_file_chooser, browser_pane
 from host_access.browser_session_state import BrowserSessionError, BrowserSetupError
 from infra.product_events import emit_product_event
 
@@ -49,3 +49,21 @@ async def open_url(
         raise HTTPException(409, result)
     emit_product_event("browser_pane", "opened", thread_id=thread_id, user_id=user["id"])
     return {"opened": True}
+
+
+@router.post("/{thread_id}/file-chooser/{chooser_id}")
+async def attach_files(
+    thread_id: str,
+    chooser_id: str,
+    files: list[UploadFile] = File(...),
+    authorization: str = Header(default=""),
+):
+    """Hand the person's picked files to the page field that asked for them."""
+    _owned_thread(thread_id, authorization)
+    try:
+        names = await browser_file_chooser.attach(thread_id, chooser_id, [(file.filename, file.file) for file in files])
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except BrowserSessionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"attached": names}
