@@ -25,7 +25,7 @@ from host_access.browser_cdp import CdpClient
 from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError
 
-GONE = "This file field is no longer waiting for a file. Press its button on the page again."
+GONE = "The page isn’t waiting for a file now. Press its own button on the page to try again."
 
 
 @dataclass(frozen=True)

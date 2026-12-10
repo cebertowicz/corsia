@@ -108,9 +108,9 @@ async def test_a_pressed_file_field_is_reported_and_receives_the_persons_files(u
 @pytest.mark.asyncio
 async def test_a_chooser_that_is_not_waiting_or_a_second_file_for_a_single_field_is_refused(uploads):
     browser_file_chooser._waiting["thread-b"] = browser_file_chooser.Chooser("right", "ws://127.0.0.1:9/none", 7, False)
-    with pytest.raises(BrowserSessionError, match="no longer waiting"):
+    with pytest.raises(BrowserSessionError, match="isn’t waiting for a file now"):
         await browser_file_chooser.attach("thread-b", "wrong", [("a.txt", io.BytesIO(b"1"))])
-    with pytest.raises(BrowserSessionError, match="no longer waiting"):
+    with pytest.raises(BrowserSessionError, match="isn’t waiting for a file now"):
         await browser_file_chooser.attach("thread-c", "right", [("a.txt", io.BytesIO(b"1"))])
     with pytest.raises(ValueError):
         await browser_file_chooser.attach("thread-b", "right", [("a.txt", io.BytesIO(b"1")), ("b.txt", io.BytesIO(b"2"))])

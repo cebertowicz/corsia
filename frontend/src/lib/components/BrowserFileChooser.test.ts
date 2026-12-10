@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
-import BrowserFileChooser, { acceptHint, fileChooser, OFFLINE, type FileChooser } from './BrowserFileChooser.svelte';
+import BrowserFileChooser, { acceptHint, fileChooser, offline, type FileChooser } from './BrowserFileChooser.svelte';
 import { BrowserPaneApiError } from '$lib/api/browser';
 
 const phone = vi.hoisted(() => ({ value: false }));
@@ -19,6 +19,7 @@ const SINGLE: FileChooser = { id: 'c1', multiple: false, domain: 'example.org', 
 let host: HTMLDivElement;
 let component: ReturnType<typeof mount> | null = null;
 let closed: number;
+let restored: number;
 let activation: { isActive: boolean } | undefined;
 
 const settle = async () => { for (let i = 0; i < 5; i++) { await tick(); await Promise.resolve(); } flushSync(); };
@@ -26,7 +27,7 @@ const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement
 const picker = () => document.querySelector<HTMLInputElement>('input[type=file]')!;
 
 function open(chooser: FileChooser = SINGLE) {
-	component = mount(BrowserFileChooser, { target: host, props: { threadId: 't1', chooser, anchor: () => new DOMRect(20, 300, 200, 24), onclose: () => { closed++; } } });
+	component = mount(BrowserFileChooser, { target: host, props: { threadId: 't1', chooser, anchor: () => new DOMRect(20, 300, 200, 24), onclose: () => { closed++; }, onrestorefocus: () => { restored++; } } });
 	flushSync();
 }
 
@@ -47,6 +48,7 @@ beforeEach(() => {
 	host = document.createElement('div');
 	document.body.append(host);
 	closed = 0;
+	restored = 0;
 	phone.value = false;
 	attach.mockReset();
 	activation = undefined;
@@ -81,20 +83,38 @@ describe('BrowserFileChooser', () => {
 		expect(closed).toBe(1);
 	});
 
-	it('offers the surface when the press has run out, the browser refuses, or on a phone', () => {
-		open();
-		expect(button('Choose file')).toBeTruthy();
-		again();
+	it('opens the device picker at once on a narrow screen too, whenever the press is live', () => {
 		activation = { isActive: true };
-		vi.mocked(HTMLInputElement.prototype.showPicker).mockImplementation(() => { throw new DOMException('no gesture', 'NotAllowedError'); });
-		open();
-		expect(button('Choose file')).toBeTruthy();
-		again();
-		vi.mocked(HTMLInputElement.prototype.showPicker).mockReset();
 		phone.value = true;
+		open();
+		expect(picker().showPicker).toHaveBeenCalledTimes(1);
+		expect(document.querySelector('[role=dialog]')).toBeNull();
+	});
+
+	it('offers the surface only when the press has run out, the browser has no picker call, or refuses it', () => {
 		open();
 		expect(HTMLInputElement.prototype.showPicker).not.toHaveBeenCalled();
 		expect(button('Choose file')).toBeTruthy();
+		again();
+		activation = { isActive: true };
+		const showPicker = HTMLInputElement.prototype.showPicker;
+		// @ts-expect-error a browser without the picker call
+		delete HTMLInputElement.prototype.showPicker;
+		const click = vi.spyOn(HTMLInputElement.prototype, 'click');
+		open();
+		expect(click).not.toHaveBeenCalled();
+		expect(button('Choose file')).toBeTruthy();
+		click.mockRestore();
+		HTMLInputElement.prototype.showPicker = showPicker;
+		again();
+		vi.mocked(HTMLInputElement.prototype.showPicker).mockImplementation(() => { throw new DOMException('no gesture', 'NotAllowedError'); });
+		for (const onPhone of [false, true]) {
+			phone.value = onPhone;
+			open();
+			expect(button('Choose file')).toBeTruthy();
+			expect(!!button('Close')).toBe(onPhone);
+			again();
+		}
 	});
 
 	it('names the receiving site on one line, the field\'s file kinds, and one Choose file with no Cancel', () => {
@@ -137,35 +157,75 @@ describe('BrowserFileChooser', () => {
 		}
 	});
 
-	it('sends the picked files to the waiting field and closes, leaving the page\'s field to show them', async () => {
-		attach.mockResolvedValue(['proof.pdf']);
-		open();
-		pick([new File(['%PDF'], 'proof.pdf', { type: 'application/pdf' })]);
-		await settle();
-		expect(attach).toHaveBeenCalledWith('t1', 'c1', [expect.objectContaining({ name: 'proof.pdf' })]);
-		expect(closed).toBe(1);
-		expect(document.body.textContent).not.toContain('Attached');
+	it('sends the picked files to the waiting field, hands focus back to the pane, and leaves through its own close', async () => {
+		for (const onPhone of [false, true]) {
+			phone.value = onPhone;
+			closed = 0;
+			restored = 0;
+			attach.mockResolvedValue(['proof.pdf']);
+			open();
+			pick([new File(['%PDF'], 'proof.pdf', { type: 'application/pdf' })]);
+			await settle();
+			expect(restored).toBe(1);
+			expect(attach).toHaveBeenCalledWith('t1', 'c1', [expect.objectContaining({ name: 'proof.pdf' })]);
+			expect(closed).toBe(1);
+			expect(document.querySelector('[role=dialog]')).toBeNull();
+			expect(document.body.textContent).not.toContain('Attached');
+			again();
+		}
 	});
 
-	it('shows the server\'s sentence when the field is no longer waiting, and keeps Choose file', async () => {
-		attach.mockRejectedValue(new BrowserPaneApiError(409, 'This file field is no longer waiting for a file. Press its button on the page again.'));
+	it('closes through its own motion on Escape and on the phone\'s Close, sending nothing', async () => {
 		open();
+		document.querySelector<HTMLElement>('[data-popover]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		expect(closed).toBe(0);
+		await settle();
+		expect(closed).toBe(1);
+		expect(restored).toBeGreaterThan(0);
+		again();
+		phone.value = true;
+		closed = 0;
+		open();
+		button('Close')!.click();
+		expect(closed).toBe(0);
+		await settle();
+		expect(closed).toBe(1);
+		expect(attach).not.toHaveBeenCalled();
+	});
+
+	it('says the page isn\'t waiting now and takes Choose file away when the server says so', async () => {
+		const now = 'The page isn’t waiting for a file now. Press its own button on the page to try again.';
+		attach.mockRejectedValue(new BrowserPaneApiError(409, now));
+		open({ ...SINGLE, multiple: true });
 		pick([new File(['x'], 'a.pdf')]);
 		await settle();
-		expect(document.querySelector('[role=alert]')?.textContent).toContain('no longer waiting');
-		expect(button('Choose file')).toBeTruthy();
+		const line = document.querySelector<HTMLElement>('[role=alert]')!;
+		expect(line.textContent).toBe(now);
+		expect(button('Choose files')).toBeUndefined();
+		expect(document.activeElement).toBe(line);
 		expect(closed).toBe(0);
 	});
 
-	it('says to check the connection, never the browser\'s own words, when the files never arrived', async () => {
+	it('says to check the connection in the button\'s own words, and puts focus back on it', async () => {
 		attach.mockRejectedValue(new TypeError('Failed to fetch'));
-		activation = { isActive: true };
 		open();
 		pick([new File(['x'], 'a.pdf')]);
 		await settle();
-		expect(document.querySelector('[role=alert]')?.textContent).toBe(OFFLINE);
+		expect(document.querySelector('[role=alert]')?.textContent).toBe('Couldn’t attach the file. Check your connection, then press Choose file again.');
 		expect(document.body.textContent).not.toContain('Failed to fetch');
-		expect(button('Choose file')).toBeTruthy();
+		expect(document.activeElement).toBe(button('Choose file'));
+		again();
+		activation = { isActive: true };
+		for (const onPhone of [false, true]) {
+			phone.value = onPhone;
+			open({ ...SINGLE, multiple: true });
+			pick([new File(['x'], 'a.pdf'), new File(['y'], 'b.pdf')]);
+			await settle();
+			expect(document.querySelector('[role=alert]')?.textContent).toBe('Couldn’t attach the files. Check your connection, then press Choose files again.');
+			expect(document.activeElement).toBe(button('Choose files'));
+			again();
+		}
+		expect(offline('Choose files', 1)).toBe('Couldn’t attach the file. Check your connection, then press Choose files again.');
 	});
 
 	it('sends nothing and stays open when the surface\'s picker closes with no file', async () => {

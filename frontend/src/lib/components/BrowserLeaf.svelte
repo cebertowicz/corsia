@@ -380,7 +380,7 @@
 		<BrowserPageStatus status={pageStatus} {streaming} {ended} onreconnect={connect} onretry={() => void go()} onundo={paneErrors.canUndoCut ? () => { socket?.send(JSON.stringify({ type: 'clipboard_undo' })); paneErrors.resetUndo(); } : undefined} />
 		{#if passwordNotice}<BrowserPasswordNotice top={keyboardOpen} />{/if}
 		<BrowserSaveOffer bind:this={saveOffer} {threadId} {passwordPage} onrestorefocus={() => canvas.focus()} />
-		{#if chooser}{#key chooser.id}<BrowserFileChooser {threadId} {chooser} anchor={() => pageBoxOnScreen(canvas, width, height, chooser?.field)} onclose={() => { chooser = null; }} />{/key}{/if}
+		{#if chooser}{#key chooser.id}<BrowserFileChooser {threadId} {chooser} anchor={() => pageBoxOnScreen(canvas, width, height, chooser?.field)} onclose={() => { chooser = null; }} onrestorefocus={() => canvas.focus()} />{/key}{/if}
 	</div>
 </div>
 
