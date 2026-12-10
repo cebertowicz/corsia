@@ -86,15 +86,18 @@ class BrowserUploadTool(Tool):
 
     async def _stage(self, path: str, thread_id: str, project_id: Any, fence: Any, staged: list) -> str | None:
         """Copy one file the caller may read into ``staged``, or return why nothing will be uploaded."""
-        from host_access import browser_upload
-
         try:
             authorized = await _resolve_path_for_action(
                 tool=self, tool_name=self.name, params={"path": path}, path=path,
                 workspace=self._workspace, allowed_dir=self._allowed_dir,
                 thread_id=thread_id, project_id=project_id, fence=fence,
             )
-            fd = await asyncio.to_thread(_open_one, authorized.resolved)
+            # Open, check and copy in one worker thread, so a cancelled call can't leave the file's descriptor open.
+            staged.append(await asyncio.to_thread(_open_and_stage, thread_id, authorized.resolved))
+        except _CopyFailed:
+            log.exception("browser upload could not copy a file for the browser")
+            return await _refused(thread_id, "copy_failed",
+                                  "The file couldn't be copied for the browser on this computer; try again shortly.")
         except FileNotFoundError:
             return await _refused(thread_id, "file_not_found", f"File not found: {path}")
         except FilesystemBindingError:
@@ -104,12 +107,6 @@ class BrowserUploadTool(Tool):
             return await _refused(thread_id, "out_of_scope", str(exc))
         except OSError:
             return await _refused(thread_id, "not_a_regular_file", f"Not a regular file you can read: {path}")
-        try:
-            staged.append(await asyncio.to_thread(browser_upload.stage, thread_id, fd, authorized.resolved.name))
-        except Exception:  # noqa: BLE001 - the backend's own copy failed, not the agent's file
-            log.exception("browser upload could not copy a file for the browser")
-            return await _refused(thread_id, "copy_failed",
-                                  "The file couldn't be copied for the browser on this computer; try again shortly.")
         return None
 
 
@@ -120,6 +117,21 @@ async def _refused(thread_id: str, reason: str, message: str) -> str:
 
 async def _event(thread_id: str, action: str, **properties: Any) -> None:
     await asyncio.to_thread(emit_product_event, "browser_pane", action, thread_id=thread_id, properties=properties)
+
+
+class _CopyFailed(Exception):
+    """The backend's own copy failed (a full disk, an unwritable folder), not the agent's file."""
+
+
+def _open_and_stage(thread_id: str, path: Path):
+    """Open the authorized path once and copy that open file for the browser; stage() closes the descriptor."""
+    from host_access import browser_upload
+
+    fd = _open_one(path)
+    try:
+        return browser_upload.stage(thread_id, fd, path.name)
+    except Exception as exc:
+        raise _CopyFailed from exc
 
 
 def _open_one(path: Path) -> int:
