@@ -11,8 +11,7 @@ from typing import Any, Sequence
 from urllib.parse import urlsplit
 
 from host_access import browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity as identity
-from host_access import browser_agent_verbs, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_pane_state, browser_saved_fills, browser_step_lifecycle
-from host_access import browser_upload
+from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_pane_state, browser_saved_fills, browser_step_lifecycle, browser_upload
 from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
 from infra.product_events import emit_product_event
 
@@ -374,6 +373,7 @@ async def end_session(thread_id: str, session: str, *, agent_close: bool = False
     finally:
         browser_control.browser_closed(thread_id)
         browser_fill_marks.forget(thread_id)
+        browser_file_chooser.session_ended(thread_id)
         browser_login_capture.session_ended(thread_id, browser_login_capture.session_key(thread_id, session))
 
 

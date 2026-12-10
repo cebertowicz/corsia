@@ -136,6 +136,19 @@ async def _metadata_events(thread_id: str, connection_token: str, report: Callab
     )
 
 
+async def _file_chooser_events(thread_id: str, connection_token: str, report: Callable[[dict], None]) -> None:
+    """Reconnect the file-dialog watch; once retries run out the pane keeps showing the page without it."""
+    try:
+        await _retry_pane_connection(
+            thread_id, connection_token, "file chooser watch", "file chooser watch ended",
+            lambda: browser_pane.watch_file_chooser(thread_id, connection_token, report),
+        )
+    except BrowserSessionError as exc:
+        log.warning("browser pane %s stopped watching for file fields: %s", thread_id, exc)
+    # Returning would read as a page change, so a watch that gave up waits for the next one.
+    await asyncio.Event().wait()
+
+
 async def _watch_targets(thread_id: str, connection_token: str, changed: asyncio.Event,
                          pages: list[set[str] | None]) -> None:
     """Report tab changes; once retries run out the pane keeps showing its current tab."""
@@ -165,6 +178,7 @@ async def _follow_page(thread_id: str, connection_token: str, frames: PaneFrames
             streams = {
                 asyncio.create_task(_screencast_events(thread_id, connection_token, frames, touch_fields)),
                 asyncio.create_task(_metadata_events(thread_id, connection_token, report)),
+                asyncio.create_task(_file_chooser_events(thread_id, connection_token, report)),
                 change_wait,
             }
             while True:

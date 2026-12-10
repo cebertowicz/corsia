@@ -42,9 +42,9 @@
 		keepsText?: boolean;
 		/**
 		 * Optional chrome-level title. Omit it when the drawer's content already
-		 * carries its own titled header, so the two never say the same thing twice.
+		 * carries its own titled header, so the two never say the same thing twice. A snippet lays out its own line.
 		 */
-		heading?: string | null;
+		heading?: string | Snippet | null;
 		/** A short fact beside the title, such as a count; shown smaller in the accent colour. */
 		headingMeta?: string | null;
 		/** Context beside Done when content owns the drawer title. */
@@ -201,7 +201,7 @@
 				</div>
 				{#if !headless}<div class="drawer-head" class:centered={!!leading} class:has-actions={!!actions}>
 					{#if leading}<span class="drawer-lead">{@render leading()}</span>{/if}{#if actions}<span class="drawer-actions">{@render actions()}</span>{/if}
-					{#if heading}<h2>{heading}{#if headingMeta}{' '}<span class="drawer-head-meta">{headingMeta}</span>{/if}</h2>{:else if contextLabel}<span class="drawer-context" title={contextLabel}>{contextLabel}</span>{:else}<span class="drawer-head-spacer"></span>{/if}
+					{#if heading}<h2>{#if typeof heading === 'string'}{heading}{:else}{@render heading()}{/if}{#if headingMeta}{' '}<span class="drawer-head-meta">{headingMeta}</span>{/if}</h2>{:else if contextLabel}<span class="drawer-context" title={contextLabel}>{contextLabel}</span>{:else}<span class="drawer-head-spacer"></span>{/if}
 					<button class="drawer-done" type="button" onclick={onClose}>{doneLabel}</button>
 				</div>{/if}
 			</div>

@@ -4,7 +4,7 @@
 	import { token } from '$lib/stores/auth';
 	import { theme } from '$lib/stores/theme';
 	import { drawFrame, FrameScrollShift } from '$lib/browserPane';
-	import { paneCoordinates, panePlacement } from '$lib/browserPaneGeometry';
+	import { pageBoxOnScreen, paneCoordinates, panePlacement } from '$lib/browserPaneGeometry';
 	import { PaneAppearance } from '$lib/browserPaneAppearance';
 	import { agentColor } from '$lib/docPresence';
 	import { BrowserPaneInput, isPersonText, keyMessage, wheelPixels } from '$lib/browserPaneInput';
@@ -23,6 +23,7 @@
 	import BrowserPageStatus, { type StreamEnd } from '$lib/components/BrowserPageStatus.svelte';
 	import BrowserSaveOffer from '$lib/components/BrowserSaveOffer.svelte';
 	import BrowserPasswordNotice from '$lib/components/BrowserPasswordNotice.svelte';
+	import BrowserFileChooser, { ChooserAsker, type FileChooser } from '$lib/components/BrowserFileChooser.svelte';
 	import { threads } from '$lib/stores/threads';
 	import { on } from '$lib/ws/events';
 	import { get } from 'svelte/store';
@@ -62,6 +63,7 @@
 	let image = $state<HTMLImageElement | null>(null);
 	let opening = false;
 	let saveOffer: BrowserSaveOffer | undefined;
+	let chooser = $state<FileChooser | null>(null), asker = new ChooserAsker();
 	let fitTimer: ReturnType<typeof setTimeout> | undefined;
 	let activePointer: number | null = null;
 	let clipboard: BrowserPaneClipboard<ClipboardItem> | null = null;
@@ -149,7 +151,7 @@
 
 	function applyPageMetadata(nextUrl: unknown, nextTitle: unknown, nextDomain: unknown) {
 		// A marked field belongs to the page it was written in.
-		if (typeof nextUrl === 'string' && nextUrl !== url) agent.clearMark();
+		if (typeof nextUrl === 'string' && nextUrl !== url) { agent.clearMark(); chooser = null; }
 		if (typeof nextUrl === 'string') {
 			url = nextUrl;
 			domain = typeof nextDomain === 'string' ? nextDomain : null;
@@ -167,8 +169,10 @@
 		}
 		if (paneErrors.handle(message)) return;
 		if (clipboardReply(message, clipboard)) return;
+		if (message.type === 'file_chooser') { chooser = asker.admit(message) ?? chooser; return; }
 		if (touchInput.handle(message)) return;
 		if (message.type === 'browser_target_changed') {
+			chooser = null;
 			appearance.forget();
 			appearance.send();
 			return;
@@ -181,7 +185,7 @@
 			return;
 		}
 		if (message.type === 'browser_agent') {
-			agent.acted(message);
+			agent.acted(message); asker.agentActed();
 			placeMarker();
 			return;
 		}
@@ -227,14 +231,10 @@
 		if (drawFrame(canvas, image, width, height, placement(), frameScroll.translation)) placeMarker();
 	}
 
-	function coordinates(event: PointerEvent | WheelEvent, clamp = false) {
-		return paneCoordinates(event, canvas, width, height, clamp);
-	}
-
 	function sendMouse(event: PointerEvent, overlay = false) {
 		if (socket?.readyState !== WebSocket.OPEN || !width || !height) return;
 		if (!event.isPrimary) return;
-		const point = coordinates(event, event.type !== 'pointerdown' && (event.type !== 'pointermove' || activePointer !== null));
+		const point = paneCoordinates(event, canvas, width, height, event.type !== 'pointerdown' && (event.type !== 'pointermove' || activePointer !== null));
 		if (!point) return;
 		if (event.pointerType === 'touch' && !overlay) event.preventDefault();
 		if (event.type === 'pointerdown') {
@@ -242,7 +242,7 @@
 			activePointer = event.pointerId;
 			if (!overlay) canvas.setPointerCapture(event.pointerId);
 			// Move before pressing because Chrome may use the last cursor position for a press.
-			paneInput.press(event, point);
+			paneInput.press(event, point); asker.pressed();
 		} else if (event.type === 'pointermove') {
 			// A touch drag scrolls the page, and the marker cannot follow its field there.
 			if (event.pointerType === 'touch' && activePointer !== null) agent.clearMark();
@@ -259,7 +259,7 @@
 	function sendWheel(event: WheelEvent) {
 		if (socket?.readyState !== WebSocket.OPEN) return;
 		event.preventDefault();
-		const point = coordinates(event);
+		const point = paneCoordinates(event, canvas, width, height);
 		if (!point) return;
 		// The person's scroll moves the agent's field, and the marker cannot follow it there.
 		agent.clearMark();
@@ -277,7 +277,7 @@
 			send,
 			navigator.clipboard, data => new ClipboardItem(data)
 		), (error, cut) => paneErrors.set('clipboard', error, cut), () => paneErrors.set('clipboard', null))) return;
-		send(keyMessage(event));
+		send(keyMessage(event)); if (event.type === 'keydown') asker.pressed();
 	}
 
 	function pastePage(event: ClipboardEvent) {
@@ -381,6 +381,7 @@
 		<!-- Once the person is typing into a page field, the field itself is what the notice asked for; on a short phone the notice would cover it. -->
 		{#if passwordNotice && !(keyboardOpen && fieldFocused)}<BrowserPasswordNotice top={keyboardOpen} />{/if}
 		<BrowserSaveOffer bind:this={saveOffer} {threadId} {passwordPage} onrestorefocus={() => canvas.focus()} />
+		{#if chooser}{#key chooser.id}<BrowserFileChooser {threadId} {chooser} anchor={() => pageBoxOnScreen(canvas, width, height, chooser?.field)} onclose={() => { chooser = null; }} onrestorefocus={() => canvas.focus()} />{/key}{/if}
 	</div>
 </div>
 
