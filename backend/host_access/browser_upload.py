@@ -23,7 +23,7 @@ from pathlib import Path
 from websockets.exceptions import WebSocketException
 
 from host_access import browser_cli
-from host_access.browser_cdp import CdpClient, RunCommand, loader_id
+from host_access.browser_cdp import CdpClient, RunCommand, loader_id, page_endpoint
 from host_access.browser_dom_hit import isolated_context
 from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError
@@ -186,15 +186,17 @@ async def require_top_document_field(run: RunCommand, endpoint: str, selector: s
     return landing
 
 
-async def landed(endpoint: str, checked: Landing) -> str:
+async def landed(run: RunCommand, checked: Landing) -> str:
     """The upload's result for the tool: the checked document's address, and the address now showing if it changed.
 
-    Read on the page target the upload ran on, right after it. The same document still showing means the files went
-    to the checked page's field; a different one means the page moved at some point around the upload, so the reply
-    can't say which received them. A failed read can't confirm the document either, so it reports no address now.
+    Read right after the upload on the page agent-browser shows then, resolved again because that is the page it
+    uploaded into, and a popup the checked page opened can have become it. The same document still showing means the
+    files went to the checked page's field; a different one (the page moved, or the popup is now the one shown) means
+    the reply can't say which received them. A page that can't be resolved or read can't confirm the document either,
+    so it reports no address now.
     """
     try:
-        async with CdpClient(endpoint) as cdp:
+        async with CdpClient(await page_endpoint(run)) as cdp:
             now = _landing(await cdp.call("Page.getFrameTree"))
     except (BrowserSessionError, OSError, TimeoutError, WebSocketException):
         return json.dumps({"url": checked.url, "now": None})
