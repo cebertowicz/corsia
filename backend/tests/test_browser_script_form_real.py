@@ -48,6 +48,12 @@ DECLARED_GET = {
     "unknown": "<form method=post><input id=pw type=password><button formmethod=fetch>Sign in</button></form>",
     # Only a second button declares GET; the person pressing it, or the page's requestSubmit(it), sends by GET.
     "second": "<form><input id=pw type=password><button>Sign in</button><button formmethod=get>Find account</button></form>",
+    # An image button is a submit button, and Enter presses it as the form's first, but form.elements leaves it out.
+    "image": "<form><input id=pw type=password><input type=image alt=Go formmethod=get></form>",
+    "image-post": "<form method=post><input id=pw type=password><input type=image alt=Go formmethod=get></form>",
+    # A button outside the form that names it with form= sends it too.
+    "outside": "<form id=f method=post><input id=pw type=password><button>Sign in</button></form>"
+    "<button form=f formmethod=get>Find account</button>",
 }
 # No method, and the browser itself sends the form; without the fill's POST each would put the value in the address.
 _FORM = "<form id=f action=/after><input id=pw name=pw type=password><button id=go>Sign in</button></form>"

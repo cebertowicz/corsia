@@ -34,7 +34,9 @@ PAGE_ADDRESS = "page"
 # Shared by every script below: the prototypes' own getters, and the submit button and action of a form (a submit
 # button's own formaction wins, as it does when the form is sent). The method covers every way the browser can send
 # the form: by the form's own method (form.submit(), requestSubmit() with no button, Enter with no submit button) or
-# by any submit button that declares a formmethod. It is 'get' when any of them is GET, so such a form is refused;
+# by any submit button that declares a formmethod. The buttons are every one whose form owner is the form, not
+# form.elements, which leaves out image buttons (<input type=image>) though they send the form. The method is 'get'
+# when any send path is GET, so such a form is refused;
 # otherwise the declared methods joined, '' when nothing declares one. A form that declares nothing is usually sent
 # by the page's own script (a two-step sign-in in a single-page app), and the method getter's 'get' default would
 # refuse every one.
@@ -45,7 +47,9 @@ const type = own(I, 'type'), owner = own(I, 'form'), elements = own(F, 'elements
 const declares = (el, name) => Element.prototype.hasAttribute.call(el, name);
 const submits = el => el instanceof HTMLButtonElement ? own(B, 'type').call(el) === 'submit'
   : el instanceof HTMLInputElement && ['submit', 'image'].includes(type.call(el));
-const submitter = form => form && [...elements.call(form)].find(submits) || null;
+const controls = form => [...form.getRootNode().querySelectorAll('button, input')]
+  .filter(el => (el instanceof HTMLButtonElement ? own(B, 'form') : owner).call(el) === form);
+const submitter = form => form && controls(form).find(submits) || null;
 const action = form => {
   if (!form) return '';
   const button = submitter(form);
@@ -54,7 +58,7 @@ const action = form => {
 };
 const method = form => {
   if (!form) return '';
-  const all = [declares(form, 'method') ? own(F, 'method').call(form) : '', ...[...elements.call(form)]
+  const all = [declares(form, 'method') ? own(F, 'method').call(form) : '', ...controls(form)
     .filter(el => submits(el) && declares(el, 'formmethod'))
     .map(el => own(el instanceof HTMLButtonElement ? B : I, 'formMethod').call(el))];
   return all.includes('get') ? 'get' : all.join(',');
