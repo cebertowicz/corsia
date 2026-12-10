@@ -177,6 +177,11 @@ async def test_reconnected_target_watch_notifies_when_empty_set_gains_a_tab(monk
     assert pages[0] == {'first'}
 
 
+async def _no_file_dialogs(*_args):
+    """A file-dialog watch that never ends: the real one has no page here, and its retries clear the endpoint."""
+    await asyncio.Future()
+
+
 @pytest.mark.asyncio
 async def test_target_change_restarts_page_streams_and_clears_endpoint(monkeypatch):
     started = []
@@ -197,6 +202,7 @@ async def test_target_change_restarts_page_streams_and_clears_endpoint(monkeypat
     monkeypatch.setattr(browser_stream, 'emit_product_event', lambda *args, **kwargs: events.append((args, kwargs)))
     monkeypatch.setattr(browser_stream, '_screencast_events', stream)
     monkeypatch.setattr(browser_stream, '_metadata_events', stream)
+    monkeypatch.setattr(browser_stream, '_file_chooser_events', _no_file_dialogs)
     monkeypatch.setattr(browser_pane, 'watch_targets', watch)
     monkeypatch.setattr(browser_pane, 'clear_page_endpoint', lambda *args: cleared.append(args))
     task = asyncio.create_task(browser_stream._follow_page('thread', 'pane', object(), notices.append))
@@ -235,6 +241,7 @@ async def test_lost_target_watch_keeps_the_pane_on_its_current_tab(monkeypatch):
     monkeypatch.setattr(browser_stream, 'emit_product_event', lambda *args, **kwargs: None)
     monkeypatch.setattr(browser_stream, '_screencast_events', stream)
     monkeypatch.setattr(browser_stream, '_metadata_events', stream)
+    monkeypatch.setattr(browser_stream, '_file_chooser_events', _no_file_dialogs)
     monkeypatch.setattr(browser_pane, 'watch_targets', watch)
     monkeypatch.setattr(browser_pane, 'clear_page_endpoint', lambda *args: None)
     task = asyncio.create_task(browser_stream._follow_page('thread', 'pane', object(), lambda _m: None))
