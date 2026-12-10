@@ -53,7 +53,7 @@
     "backend/api/delegation.py::create_thread": 140,
     "backend/api/project_repos.py::detach_repo": 87,
     "backend/api/project_scaffolding.py::_initialize_project": 93,
-    "backend/core/agent.py::_register_tools": 89,
+    "backend/core/agent.py::_register_tools": 82,
     "backend/core/context_preview.py::build_next_turn_context_preview": 109,
     "backend/e2e_mock_catalog.py::seed_mock_catalog": 86,
     "backend/eval/endpoint.py::eval_turn": 81,

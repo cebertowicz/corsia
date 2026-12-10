@@ -1,0 +1,152 @@
+"""browser_upload on the native browser: the page's own file field receives the agent's files, by ref and by CSS
+selector, and a file field inside another site's frame is refused with nothing attached.
+
+Run through the isolated host browser environment (as test_browser_login_fill_e2e):
+CORSIA_BROWSER_E2E=1 ... python -m pytest tests/test_browser_upload_e2e.py -m integration
+CI runs this file in browser-native.yml. It also proves the agent-browser `get attr` reply the top-document check
+reads (browser_upload.read_attribute): with any other shape every upload would be refused.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from uuid import uuid4
+
+import pytest
+
+from host_access import browser_upload
+from host_access.browser_sessions import BrowserSessionOwner
+from tools import browser_runtime
+from tools.browser_upload import BrowserUploadTool
+from tools.project_fence import Fence
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+# localhost is another site than 127.0.0.1, so the frame is cross-site and runs in its own process.
+PAGE = """<!doctype html><title>Upload</title>
+<input type=file id=top aria-label="Top upload" multiple>
+<iframe src="__FRAME__" style="width:400px;height:120px"></iframe>
+<script>document.querySelector('#top').addEventListener('change', event => {
+  document.title = 'picked:' + [...event.target.files].map(file => file.name + '=' + file.size).join(',');
+});</script>"""
+FRAME = """<!doctype html><title>Frame</title><input type=file id=inner aria-label="Frame upload">
+<script>document.querySelector('#inner').addEventListener('change', () => { parent.postMessage('frame-picked', '*'); });
+</script>"""
+
+
+@contextmanager
+def _site():
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler protocol name
+            port = self.server.server_port
+            body = {"/upload.html": PAGE.replace("__FRAME__", f"http://localhost:{port}/frame.html"),
+                    "/frame.html": FRAME}.get(self.path)
+            if body is None:
+                self.send_error(404)
+                return
+            data = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+@pytest.fixture
+async def agent(isolated_db, tmp_path, monkeypatch):
+    if os.environ.get("CORSIA_BROWSER_E2E") != "1":
+        pytest.skip("set CORSIA_BROWSER_E2E=1 in the isolated host browser environment")
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setattr("infra.config.STATE_ROOT", state)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    owner = BrowserSessionOwner(namespace="corsia-upload", instance_key=uuid4().hex)
+    thread = f"upload-{uuid4().hex}"
+
+    async def run_browser(thread_id, args, **kwargs):
+        kwargs.pop("lease_id", None)
+        return await owner.run(thread_id, args, **kwargs)
+
+    monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
+    monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
+    monkeypatch.setattr(browser_upload, "_owner_dir", lambda: owner.socket_dir)
+    monkeypatch.setattr("tools.project_fence._event", lambda *args, **kwargs: None)
+    monkeypatch.setattr("tools.sandbox_config.is_path_allowed", lambda *args, **kwargs: True)
+    monkeypatch.setattr("tools.project_fence.fence_for_thread", lambda thread_id: Fence((), thread_id))
+    tool = BrowserUploadTool(workspace=workspace)
+
+    async def upload(selector: str, *paths: str) -> str:
+        return await tool.execute(selector=selector, paths=list(paths), _thread_id=thread)
+
+    async def run(*args: str) -> str:
+        return await browser_runtime._run(list(args), thread_id=thread)
+
+    yield workspace, upload, run, owner.socket_dir
+    await owner.close_thread(thread)
+    await owner.shutdown()
+
+
+async def _ref(run, label: str) -> str:
+    """The agent's ref for the file field with this label, once the frame has loaded."""
+    snapshot = ""
+    for _ in range(50):
+        snapshot = await run("snapshot", "-i")
+        found = re.findall(re.escape(label) + r'[^\[\n]*\[ref=(e\d+)\]', snapshot)
+        if found:
+            return f"@{found[-1]}"
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"no {label!r} field in the snapshot: {snapshot}")
+
+
+async def _title(run) -> str:
+    return await run("get", "title")
+
+
+async def test_the_pages_own_field_receives_the_files_by_ref_and_by_selector(agent):
+    workspace, upload, run, _socket_dir = agent
+    (workspace / "proof.pdf").write_bytes(b"%PDF-1.4 proof")
+    (workspace / "notes.txt").write_text("notes")
+    with _site() as origin:
+        assert not (await run("open", f"{origin}/upload.html")).startswith("Error")
+        reply = await upload(await _ref(run, "Top upload"), "proof.pdf")
+        assert reply == "Attached to 127.0.0.1: proof.pdf (14 bytes).", reply
+        assert "picked:proof.pdf=14" in await _title(run)
+        reply = await upload("#top", "proof.pdf", "notes.txt")
+        assert reply == "Attached to 127.0.0.1: proof.pdf (14 bytes); notes.txt (5 bytes).", reply
+        assert "picked:proof.pdf=14,notes.txt=5" in await _title(run)
+
+
+async def test_a_field_in_another_sites_frame_is_refused_and_gets_nothing(agent):
+    workspace, upload, run, socket_dir = agent
+    (workspace / "proof.pdf").write_bytes(b"%PDF-1.4 proof")
+    with _site() as origin:
+        assert not (await run("open", f"{origin}/upload.html")).startswith("Error")
+        await run("eval", "window.addEventListener('message', e => { document.title = e.data; }); 'ok'")
+        for target in (await _ref(run, "Frame upload"), "#inner"):
+            reply = await upload(target, "proof.pdf")
+            assert reply == browser_upload.NOT_TOP_DOCUMENT, (target, reply)
+        await asyncio.sleep(0.3)
+        assert "frame-picked" not in await _title(run)
+        # The check leaves no mark on the page's own fields.
+        await run("eval", "document.title = 'marks=' + document.querySelectorAll('[data-corsia-upload-check]').length")
+        assert "marks=0" in await _title(run)
+        # A refused upload keeps no copy of the file.
+        assert not [path for path in (socket_dir / browser_upload.STAGING_FOLDER).rglob("*") if path.is_file()]

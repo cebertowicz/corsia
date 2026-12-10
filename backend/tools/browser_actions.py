@@ -79,6 +79,8 @@ class BrowserClickTool(Tool):
         "- Click buttons, links, checkboxes\n"
         "- Navigate between pages\n"
         "- Trigger UI actions\n\n"
+        "To attach files to a file upload field, use browser_upload instead of clicking it; it is in the web "
+        "pack (tools_load(names=[\"browser_upload\"])).\n\n"
         "Get element refs from browser_snapshot (e.g. @e42)."
     )
     parameters = {
