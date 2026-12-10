@@ -65,7 +65,7 @@ def test_two_people_can_take_a_project_document(owned_document):
     try:
         artifact = models.get_artifact(artifact_id, db=db)
         assert ownership(db, artifact, user_id=OTHER_USER, workspace=config.WORKSPACE,
-                         multi_person=True)["owner"]["label"] == PERSON["id"]
+                         multi_person=True, owner_agents=None)["owner"]["label"] == PERSON["id"]
     finally:
         db.close()
 

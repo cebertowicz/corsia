@@ -74,6 +74,18 @@ describe('DocOwnerControl', () => {
 		expect(options()).toEqual(['Release planning', 'Research coordinator']);
 		expect(picker()!.textContent).not.toContain(SHARED);
 	});
+	it('offers only You and the agents who may own a document agents follow as instructions, and every agent as supervisor', async () => {
+		await render(ownership({ owner_choices: ['a2'] }));
+		item('owner').click(); await settle();
+		expect(options()).toEqual(['You', 'Research coordinator']);
+		item('supervisor').click(); await settle();
+		expect(options()).toEqual(['Release planning', 'Research coordinator']);
+	});
+	it('offers only You when no agent may own the document', async () => {
+		await render(ownership({ owner_choices: [] }));
+		item('owner').click(); await settle();
+		expect(options()).toEqual(['You']);
+	});
 	it.each([
 		['project owner with no recorded person', false, true],
 		['person owner with no recorded person', false, true],
@@ -146,6 +158,35 @@ describe('DocOwnerControl', () => {
 		document.body.querySelector<HTMLElement>('[role="option"][aria-label="You"]')!.click(); await settle();
 		item('owner').click(); await settle();
 		expect(picker()!.textContent).toContain(SHARED);
+	});
+	it('offers what the refusal says may be picked now, keeping its sentence', async () => {
+		const ONLY_YOU = 'Couldn’t change the owner. Agents follow this document as instructions, so only you can own it.';
+		const now = ownership({ owner_choices: [] });
+		changed.mockRejectedValue(new OwnershipChangeError(409, ONLY_YOU, now));
+		let shown = ownership({ owner_choices: ['a2'] });
+		const onChange = vi.fn((value: DocOwnership) => { shown = value; });
+		await render(shown, onChange);
+		item('owner').click(); await settle();
+		document.body.querySelector<HTMLElement>('[role="option"][aria-label="Research coordinator"]')!.click(); await settle();
+		expect(onChange).toHaveBeenCalledWith(now);
+		item('owner').click(); await settle();
+		expect(picker()!.textContent).toContain(ONLY_YOU);
+		item('owner').click(); await settle();
+		// The row on screen hands the settled ownership back as the control's prop; a fresh mount stands in for that.
+		unmount(component!); host!.remove();
+		host = document.createElement('div'); document.body.appendChild(host);
+		component = mount(DocOwnerControl, { target: host, props: { artifactId: 'doc', ownership: shown, onChange } });
+		await settle();
+		item('owner').click(); await settle();
+		expect(options()).toEqual(['You']);
+	});
+	it('keeps the list it has when a refusal carries no ownership', async () => {
+		changed.mockRejectedValue(new OwnershipChangeError(400, 'Pick a person or an agent.'));
+		const onChange = vi.fn();
+		await render(ownership(), onChange);
+		item('owner').click(); await settle();
+		document.body.querySelector<HTMLElement>('[role="option"][aria-label="You"]')!.click(); await settle();
+		expect(onChange).not.toHaveBeenCalled();
 	});
 	it('tells agents with the same name apart by what each is responsible for', async () => {
 		await render(ownership({ choices: [agent('a1', 'Planner', 'ready', 'Release planning'), agent('a2', 'Planner', 'paused', 'Research')] }));

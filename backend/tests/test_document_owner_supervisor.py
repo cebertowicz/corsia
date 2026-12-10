@@ -38,7 +38,7 @@ def _view(artifact_id: str):
     try:
         return ownership(
             db, models.get_artifact(artifact_id, db=db),
-            user_id=PERSON["id"], workspace=config.WORKSPACE, multi_person=is_multi_person(db),
+            user_id=PERSON["id"], workspace=config.WORKSPACE, multi_person=is_multi_person(db), owner_agents=None,
         )
     finally:
         db.close()
@@ -104,7 +104,7 @@ def test_two_people_can_take_ownership_and_see_who_took_it(owned_document):
     db = get_db()
     try:
         artifact = models.get_artifact(artifact_id, db=db)
-        other = ownership(db, artifact, user_id=SECOND_PERSON, workspace=config.WORKSPACE, multi_person=True)
+        other = ownership(db, artifact, user_id=SECOND_PERSON, workspace=config.WORKSPACE, multi_person=True, owner_agents=None)
         assert other["owner"]["label"] == OWNER_USER
     finally:
         db.close()

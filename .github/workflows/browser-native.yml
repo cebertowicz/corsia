@@ -90,6 +90,11 @@ jobs:
           # top page's focus is on that frame, and a refused saved password marks the login out of date. The
           # person-submit page check's cost goes to the step summary.
           grep -q " 8 passed" "$RUNNER_TEMP/login-clipped.log"
+          CORSIA_TEST_CHROME="$CORSIA_NATIVE_CHROME_BINARY" .venv/bin/python -m pytest -c backend/pytest.ini \
+            backend/tests/test_browser_file_chooser_real.py \
+            -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/file-chooser.log"
+          # A page's file dialog reaches the pane and the person's files reach the field (#2852); a skip must not pass.
+          grep -q " 5 passed" "$RUNNER_TEMP/file-chooser.log"
           mkdir -p "$RUNNER_TEMP/browser-bin"
           ln -sf "$CORSIA_NATIVE_BROWSER_BINARY" "$RUNNER_TEMP/browser-bin/agent-browser"
           PATH="$RUNNER_TEMP/browser-bin:$PATH" CORSIA_BROWSER_E2E=1 env -u CI .venv/bin/python -m pytest -c backend/pytest.ini \
@@ -156,12 +161,13 @@ jobs:
             backend/tests/test_browser_login_fill_e2e.py \
             backend/tests/test_browser_item_fill_real.py \
             backend/tests/test_browser_upload_e2e.py \
+            backend/tests/test_browser_shared_dropdown_e2e.py \
             -m integration -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/setup-steps.log"
-          # A skip would pass silently; all twenty-two, the saved-login fill's nine, the saved-item fill's nine and the
-          # agent upload's five must actually run (the frame click and the off-screen twins run for a same-origin and a
-          # cross-site frame, the nested embed for a frame on its wrapper's site and on the page's, the select by ref
-          # with the pane closed and open).
-          grep -q " 45 passed" "$RUNNER_TEMP/setup-steps.log"
+          # A skip would pass silently; all twenty-two, the saved-login fill's nine, the saved-item fill's nine, the
+          # agent upload's five and the custom dropdown's one must actually run (the frame click and the off-screen
+          # twins run for a same-origin and a cross-site frame, the nested embed for a frame on its wrapper's site and
+          # on the page's, the select by ref with the pane closed and open).
+          grep -q " 46 passed" "$RUNNER_TEMP/setup-steps.log"
       - name: Verify saved logins stay out of agent output and logs on real Chrome
         env:
           CORSIA_BROWSER_E2E: '1'

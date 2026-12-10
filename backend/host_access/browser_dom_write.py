@@ -278,6 +278,17 @@ async def _report_field(cdp: CdpClient, node: int, object_id: str, on_field: Fie
 # returns only "ok" or the reason it could not write, and never returns a field's value.
 _WRITE = """function(command, values, append) {
   if (command === 'click') {
+    // The press and release a person's click makes come first: custom dropdowns and menus open on pointerdown or
+    // mousedown and never see a bare click. They go to the element itself, at its centre, with the left button.
+    // As in Chrome, a page that cancels pointerdown gets no mousedown or mouseup from that press, but still a click.
+    const box = this.getBoundingClientRect();
+    const at = {bubbles: true, cancelable: true, composed: true, button: 0, view: window,
+                clientX: box.left + box.width / 2, clientY: box.top + box.height / 2};
+    const pointer = {...at, pointerId: 1, pointerType: 'mouse', isPrimary: true};
+    const mouse = this.dispatchEvent(new PointerEvent('pointerdown', {...pointer, buttons: 1}));
+    if (mouse) this.dispatchEvent(new MouseEvent('mousedown', {...at, buttons: 1}));
+    this.dispatchEvent(new PointerEvent('pointerup', {...pointer, buttons: 0}));
+    if (mouse) this.dispatchEvent(new MouseEvent('mouseup', {...at, buttons: 0}));
     // SVG and other non-HTML elements have no click(); a bubbling click event reaches the same handlers.
     if (typeof this.click === 'function') this.click();
     else this.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, composed: true}));

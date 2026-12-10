@@ -75,7 +75,8 @@ async def test_sweep_closes_orphan_then_starts_and_preserves_other_holders(monke
     monkeypatch.setattr(processes, 'stop_orphan_group', stop)
     monkeypatch.setattr(browser_session_launch.sys, 'platform', 'darwin')
     monkeypatch.setattr(browser_download, 'is_private_download', lambda _: True)
-    chrome = SimpleNamespace(process=SimpleNamespace(pid=99), closed=False, release_stream=Mock())
+    chrome = SimpleNamespace(process=SimpleNamespace(pid=99), closed=False, release_stream=Mock(),
+                             endpoint='ws://127.0.0.1:39400/devtools/browser/fixture')
     async def launch(*args, **kwargs):
         events.append(('launched', kwargs['profile'], kwargs['record']))
         return chrome
