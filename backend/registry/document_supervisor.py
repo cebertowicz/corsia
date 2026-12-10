@@ -160,6 +160,20 @@ STANDARDS_FILE_REFUSAL = (
     "(that workflow's owner) may own it. Ownership was not changed. Hand it to one of them instead; to change "
     "what it says, suggest the edit with `doc_comment_create`."
 )
+UNCHOSEN_OWNER_REFUSAL = (
+    "`{path}` is an instruction file agents load, so it needs an owner the person or {who} chose. "
+    "{what} was refused. Ask {who} to take it on, or put the file outside `context/` and `shared/standards/`."
+)
+# The same two sentences when no agent may own the file (its scope has no lead agent).
+INSTRUCTION_FILE_NO_LEAD_REFUSAL = (
+    "`{path}` is an instruction file every agent in {scope} loads, and {scope} has no lead agent, so only the "
+    "person may choose its owner. Ownership was not changed. To change what it says, suggest the edit with "
+    "`doc_comment_create`."
+)
+UNCHOSEN_OWNER_NO_LEAD_REFUSAL = (
+    "`{path}` is an instruction file agents load, so it needs an owner the person chose. "
+    "{what} was refused. Ask the person to take it on, or put the file outside `context/` and `shared/standards/`."
+)
 AGENT_FILE_REFUSAL = (
     "`{path}` is {agent}'s own instructions, so only {agent} or the person may own it. Ownership was not changed."
 )

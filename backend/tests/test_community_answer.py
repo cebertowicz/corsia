@@ -83,6 +83,7 @@ def test_card_writes_exact_lines_after_agent_hands_profile_to_person(db, monkeyp
     from tools.artifact_person_handover import handover_to_person
 
     monkeypatch.setattr(config, "WORKSPACE_SELECTION", WorkspaceSelection("test", workspace.resolve(), "Tests"))
+    _make_corsia_agent(db, "child")
     artifact = service.register_write_strict("child", str(workspace / PROFILE), db=db)
     db.commit()
     with write_transaction(db, scope="test_profile_handover") as connection:
