@@ -264,6 +264,9 @@ def close_dead_sessions(own_directory: Path, *, root: Path | None = None) -> Non
                     if time.monotonic() >= deadline:
                         break
                     _stop_chrome(path, directory)
+                # Files that owner's agents attached; its browsers are closed, so no page can still send them.
+                from host_access import browser_upload
+                browser_upload.drop_owner(directory)
             finally:
                 browser_owner_lock.release(fd)
         except (OSError, identity.BrowserIdentityError) as error:

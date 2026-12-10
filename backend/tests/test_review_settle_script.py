@@ -7,8 +7,11 @@ import pytest
 from plans import review_settle_script as script, service
 from plans.fresh_reviewer import NOT_FRESH
 from plans.review_settle import VERDICT_ELSEWHERE
+from plans.workflow_fields import REVIEWER_ROUTE
 from tests.child_parent_notice_helpers import db
-from tests.review_settle_helpers import TWO, act, build_done, ended, hand, harvest, revision_of, run, submit, wakes
+from tests.review_settle_helpers import (
+    ACCEPT, TWO, act, build_done, ended, hand, harvest, revision_of, run, submit, thread, wakes,
+)
 
 __all__ = ["db"]
 
@@ -24,6 +27,14 @@ def scripted(db):
 
 
 def pending(db, review, attempt="a1", version="v1"):
+    """The reviewer handed back and the harvest queued its script for this attempt.
+
+    That state is three things at once - the reviewer attached to the step, the step
+    waiting on its review, and this the newest attempt - and a report may only settle the
+    step while all three hold, so the fixture writes them as the harvest does.
+    """
+    hand(db, review, "checker", version=version)
+    service.transition_node(review, "review_requested", db=db)
     script.record_pending_settle(db, node_id=review, attempt_id=attempt, reviewer_thread_id="checker", version=version)
     script.bind_settle_run(db, node_id=review, attempt_id=attempt, run_id="run-1")
 
@@ -69,12 +80,15 @@ def test_a_sent_back_steps_revision_still_settles_from_its_script(db):
     revision_id = revision["id"]
 
     assert script.step_settle_script(db, revision_id) == "check-totals"
-    hand(db, revision_id, "reviewer")
-    refused, _leaf = submit(db, "reviewer", verdict="pass")
-    assert refused == VERDICT_ELSEWHERE
+    hand(db, revision_id, "reviewer", version="v2")
+    submitted, _leaf = submit(db, "reviewer", verdict="pass")
+    # The reviewer's verdict is taken and changes nothing: this step settles
+    # from its script, which is what the rest of this test reports.
+    assert isinstance(submitted, dict), submitted
 
+    service.transition_node(revision_id, "review_requested", db=db)
     script.record_pending_settle(
-        db, node_id=revision_id, attempt_id="a2", reviewer_thread_id="checker", version="v2",
+        db, node_id=revision_id, attempt_id="a2", reviewer_thread_id="reviewer", version="v2",
     )
     script.bind_settle_run(db, node_id=revision_id, attempt_id="a2", run_id="run-2")
     assert script.settle_step_from_script(
@@ -104,7 +118,7 @@ def test_no_result_records_its_cause_and_leaves_the_step_in_review(db, package_w
 
     assert report(db, review, verdict=None, cause="stopped", package_wide=package_wide) == "no_result"
 
-    assert service._node_row(db, review)["state"] == "active"
+    assert service._node_row(db, review)["state"] == "review_requested"
     (event,) = db.execute(
         "SELECT payload_json FROM plan_node_events WHERE node_id=? AND event=?", (review, script.NO_RESULT),
     ).fetchall()
@@ -125,13 +139,49 @@ def test_a_settle_reviewer_that_has_seen_the_work_is_refused(db):
 
 def test_a_step_with_a_settle_script_is_not_settled_by_its_reviewers_verdict(db):
     _phase, review = scripted(db)
-    hand(db, review, "reviewer")
-    refused, leaf = submit(db, "reviewer", verdict="pass")
-    assert refused == VERDICT_ELSEWHERE
-    reviewer_plan = service._node_row(db, leaf)["plan_id"]
-    act(db, reviewer_plan, "request_review", leaf, as_thread="reviewer", evidence="Looked; script decides.")
+    hand(db, review, "reviewer", version="v1")
+    submitted, leaf = submit(db, "reviewer", verdict="pass")
+    assert isinstance(submitted, dict), submitted
 
     assert review in harvest(db)
 
     assert service._node_row(db, review)["state"] == "review_requested"
     assert not wakes(db, "review_passed")
+
+
+def test_the_author_cannot_accept_a_step_its_settle_script_has_not_reported_on(db):
+    _phase, review = scripted(db)
+    hand(db, review, "reviewer", version="v1")
+    submitted, _leaf = submit(db, "reviewer", verdict="pass")
+    assert isinstance(submitted, dict), submitted
+
+    assert review in harvest(db)
+    assert service._node_row(db, review)["state"] == "review_requested"
+
+    # The harvested return is where #3123 lets an author accept a reviewed step. Here that
+    # return only queued the script, so it settles nothing and the step stays as it is.
+    plan_id = service._node_row(db, review)["plan_id"]
+    assert act(db, plan_id, "accept", review, **ACCEPT) == script.SCRIPT_SETTLES
+    assert service._node_row(db, review)["state"] == "review_requested"
+
+
+def test_before_any_hand_over_the_author_is_told_to_hand_the_step_to_a_reviewer(db):
+    # No reviewer has returned, so no script will run yet: waiting on one would wait forever.
+    _phase, review = scripted(db)
+    plan_id = service._node_row(db, review)["plan_id"]
+    for operation in ("accept", "mark_done"):
+        assert act(db, plan_id, operation, review, **ACCEPT) == REVIEWER_ROUTE
+    assert service._node_row(db, review)["state"] == "active"
+
+
+def test_the_person_still_closes_a_step_their_agent_may_not(db):
+    _phase, review = scripted(db)
+    hand(db, review, "reviewer", version="v1")
+    submitted, _leaf = submit(db, "reviewer", verdict="pass")
+    assert isinstance(submitted, dict), submitted
+
+    assert review in harvest(db)
+    plan_id = service._node_row(db, review)["plan_id"]
+
+    # #3123's escape hatch, unchanged: a person settles their own review step by hand.
+    assert act(db, plan_id, "accept", review, user=True, **ACCEPT)["node"]["state"] == "accepted"

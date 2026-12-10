@@ -47,7 +47,7 @@ async def test_only_field_geometry_and_kind_reaches_touch_pane(monkeypatch):
         return []
     monkeypatch.setattr(browser_text_fields.browser_cdp_frames, 'child_frames', no_frames)
     reports = []
-    async def read(width, height):
+    async def read(width, height, _reveal):
         return await browser_text_fields.probe_fields('test', width, height)
     watcher = TouchFields('thread-1', read, reports.append)
     task = asyncio.create_task(watcher.run())
@@ -74,7 +74,7 @@ async def test_only_field_geometry_and_kind_reaches_touch_pane(monkeypatch):
 async def test_animated_page_reports_fields_within_max_settle():
     from ws.browser_touch_fields import _MAX_SETTLE_SECONDS
     reports = []
-    async def read(width, height):
+    async def read(width, height, _reveal):
         await asyncio.sleep(0.12)  # A frame arrives during the read too.
         return [{'x': 1, 'y': 2, 'width': width, 'height': height, 'kind': 'text'}], None
     watcher = TouchFields('thread-1', read, reports.append)
@@ -100,7 +100,7 @@ async def test_animated_page_reports_fields_within_max_settle():
 @pytest.mark.asyncio
 async def test_a_frame_in_the_same_pass_as_a_cancel_still_stops_the_watcher():
     """A closing pane cancels the watcher; a frame landing in that same loop pass must not keep it alive (#3209)."""
-    async def read(_width, _height):
+    async def read(_width, _height, _reveal):
         return [], None
     watcher = TouchFields('thread-1', read, lambda _message: None)
     watcher.appearance({'touch': True, 'width': 200, 'height': 100})
@@ -123,7 +123,7 @@ async def test_page_focus_loss_closes_the_touch_target(monkeypatch):
     monkeypatch.setattr(browser_touch_fields, '_SETTLE_SECONDS', 0.001)
     focus: list[tuple[str, int] | None] = [('frame', 42)]
     reports = []
-    async def read(_width, _height):
+    async def read(_width, _height, _reveal):
         return [], focus[0]
     watcher = TouchFields('thread-1', read, reports.append)
     watcher.appearance({'touch': True, 'width': 200, 'height': 100})
@@ -153,7 +153,7 @@ async def test_a_closed_endpoint_leaves_the_touch_field_watch_running(monkeypatc
     reads = 0
     reports: list[dict] = []
 
-    async def read(_width, _height):
+    async def read(_width, _height, _reveal):
         nonlocal reads
         reads += 1
         if closes:
@@ -190,7 +190,7 @@ async def test_a_failed_read_reports_nothing_and_keeps_the_page_state(monkeypatc
     reads = 0
     reports: list[dict] = []
 
-    async def read(_width, _height):
+    async def read(_width, _height, _reveal):
         nonlocal reads
         reads += 1
         if failing:

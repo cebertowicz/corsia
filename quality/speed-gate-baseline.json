@@ -19,7 +19,7 @@
     "/api/threads/{thread_id}/messages?limit=50&view=focus"
   ],
   "progress_every": 1,
-  "reason": "/api/measurement/series/index sums the scope's whole usage ledger from the hourly rollup, as the Cost card does, instead of every raw llm_usage row. Against the unchanged route on this fixture: one more statement (the rollup coverage read, 14 to 15) and steps 1,015,883 to 4,217,235, because the fixture's 87,672 ledger rows group only to 69,601 rollup rows and each rollup row costs a scope and dirty-hour probe; the cost read's wall time is unchanged here (0.045 s). Steps count VM operations, not page reads: on a 2.4M-row ledger that groups 5:1, the read drops from 3.3 s warm and 10.5 s cold to 0.6-1.0 s, because it no longer reads every wide ledger row.",
+  "reason": "/api/measurement/series/index sums the scope's whole usage ledger from the hourly rollup, as the Cost card does, instead of every raw llm_usage row. Against the unchanged route on this fixture: one more statement (the rollup coverage read, 14 to 15) and steps 1,015,883 to 4,217,235, because the fixture's 87,672 ledger rows group only to 69,601 rollup rows and each rollup row costs a scope and dirty-hour probe; the cost read's wall time is unchanged here (0.045 s). Steps count VM operations, not page reads: on a 2.4M-row ledger that groups 5:1, the read drops from 3.3 s warm and 10.5 s cold to 0.6-1.0 s, because it no longer reads every wide ledger row. Keep facts, rollout and removals add response reads to the thread artifacts route (8 to 11 statements); the Files list reads the cleanup walk's cached Keep facts, or estimates from each entry's own inode and top keep marker, and never walks a folder or writes from the response.",
   "route_ceilings": {
     "/api/threads/{thread_id}/messages?limit=50&view=focus": {
       "bytes": 131072
@@ -342,9 +342,9 @@
       "steps": 99
     },
     "/api/threads/{thread_id}/artifacts": {
-      "bytes": 5725,
-      "statements": 8,
-      "steps": 2812
+      "bytes": 5986,
+      "statements": 11,
+      "steps": 1719
     },
     "/api/threads/{thread_id}/artifacts/reconcile": {
       "bytes": 79,

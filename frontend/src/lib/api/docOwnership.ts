@@ -9,11 +9,13 @@ export interface DocOwnership {
 	/** Where the picker's agents come from; null when the server couldn't resolve the document's scope. */
 	scope: 'project' | 'workspace' | null;
 	choices: { id: string; name: string; status: string; responsibility: string }[];
+	/** The ids among `choices` the Owner picker offers beside the person; null or absent when it offers them all. */
+	owner_choices?: string[] | null;
 }
 
-/** Carries the server's refusal sentence, when it sent one, so the control can show why. */
+/** Carries the server's refusal sentence, when it sent one, so the control can show why, and the document's ownership as the server now sees it, when it sent that, so the picker offers what may be picked now. */
 export class OwnershipChangeError extends Error {
-	constructor(readonly status: number, readonly detail: string | null) { super(detail ?? 'Ownership change failed'); }
+	constructor(readonly status: number, readonly detail: string | null, readonly ownership: DocOwnership | null = null) { super(detail ?? 'Ownership change failed'); }
 }
 
 /** Sends only the field being changed; the server keeps the other as it is. */
@@ -25,8 +27,9 @@ export async function changeOwnership(artifactId: string, change: { owner: strin
 		body: JSON.stringify(body),
 	});
 	if (!response.ok) {
-		const detail = await response.json().then((value) => (typeof value?.detail === 'string' ? value.detail : null), () => null);
-		throw new OwnershipChangeError(response.status, detail);
+		const body = await response.json().catch(() => null);
+		const detail = typeof body?.detail === 'string' ? body.detail : null;
+		throw new OwnershipChangeError(response.status, detail, body?.ownership && typeof body.ownership === 'object' ? body.ownership : null);
 	}
 	return (await response.json()).ownership;
 }

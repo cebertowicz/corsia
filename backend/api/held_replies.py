@@ -141,7 +141,7 @@ async def _finish_approval(user: dict, held: dict, sender: dict | None, recipien
 
 async def _deliver(held: dict, sender: dict, recipient: dict) -> dict[str, Any] | str:
     """Run the send the sender would have run, on the stored bytes."""
-    kwargs = {"idempotency_key": held["idempotency_key"] or f"held-reply:{held['id']}"}
+    kwargs = {"idempotency_key": held["idempotency_key"] or f"held-reply:{held['id']}", "version": held["version"]}
     if held["via"] == "api":
         from api.delegation import _delegated_target, deliver_send
 

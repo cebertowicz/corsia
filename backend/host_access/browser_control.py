@@ -101,6 +101,8 @@ SAVED_FILL_SNAPSHOT_WITHHELD = (
 _FILLED_FIELD_COMMANDS = frozenset({
     "open", "back", "forward", "reload", "click", "dblclick", "hover", "focus", "fill", "type", "press",
     "select", "check", "uncheck", "scroll", "scrollintoview", "tab", "is",
+    # Sets files on a file field: it renders no field's value and runs no agent script.
+    "upload",
     # Only session teardown checks with close (an agent's own close is refused before any page check).
     "close",
 })
@@ -113,7 +115,7 @@ _TAB_LISTS = frozenset({("tab",), ("tab", "list")})
 # Where each command takes its element. A CSS selector can test a value attribute some frameworks keep in step
 # with what was typed (input[value^=a]), so any command's match or failure would answer it; a snapshot ref can't.
 _FILLED_FIELD_TARGET_AT = {"click": 1, "dblclick": 1, "hover": 1, "focus": 1, "fill": 1, "type": 1, "select": 1,
-                           "check": 1, "uncheck": 1, "scrollintoview": 1, "get": 2, "is": 2}
+                           "check": 1, "uncheck": 1, "scrollintoview": 1, "get": 2, "is": 2, "upload": 1}
 _SNAPSHOT_REF = re.compile(r"@e\d+")
 # Locates an agent's ref or CSS selector on the page as a backendNodeId, or None when it can't.
 Resolve = Callable[[str], Awaitable[int | None]]
@@ -361,6 +363,8 @@ def browser_closed(thread_id: str) -> None:
     _guarded_visits.pop(thread_id, None)
     browser_saved_fills.drop_thread(thread_id)
     saved_login_offers.drop_thread(thread_id)
+    from host_access import browser_upload
+    browser_upload.drop_thread(thread_id)
 
 
 async def _refuse_password_read(guarded: PasswordReadGuard, args: tuple[str, ...], resolve: Resolve | None) -> None:

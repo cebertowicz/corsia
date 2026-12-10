@@ -70,7 +70,7 @@ def test_fenced_projects_join_the_hidden_set_and_absent_ones_are_skipped(tmp_pat
     captured = {}
     monkeypatch.setattr(linux_shell, 'build_protected_argv', lambda *a, **k: captured.update(k) or [])
     linux_shell.shell_argv('true', workspace, thread_id='one', policies=[], env={})
-    assert asked == {'thread_id': 'one'}
+    assert asked == {'thread_id': 'one', 'shell_instruction_denies': True}
     hidden = set(captured['hidden_roots'])
     assert {other, workspace / 'projects/alias'} <= hidden
     assert workspace / 'projects/later' not in hidden

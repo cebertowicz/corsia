@@ -29,8 +29,8 @@ def _fresh_turns():
 HUMAN = PlanActor(None, "user-1", None, kind="user")
 
 
-def _standards(tmp_path, monkeypatch, text="Be careful.\n", *, register=True):
-    """A workspace standards file for the ``ship`` workflow, registered to the workspace's lead."""
+def _standards(tmp_path, monkeypatch, text="Be careful.\n", *, register=True, owner=None):
+    """A workspace standards file for the ``ship`` workflow, registered to ``owner`` (default: the lead)."""
     workspace = (tmp_path / "workspace").resolve()
     select_workspace(monkeypatch, workspace)
     monkeypatch.setattr(registry_service, "get_allowed_dirs_rw", lambda **_kwargs: [workspace])
@@ -43,7 +43,7 @@ def _standards(tmp_path, monkeypatch, text="Be careful.\n", *, register=True):
         path.parent.mkdir(parents=True)
         path.write_text(text)
         if register:
-            registry_service.register_write_strict(lead, str(path), db=db)
+            registry_service.register_write_strict(owner or lead, str(path), db=db)
             db.commit()
         return path
     finally:
@@ -127,6 +127,43 @@ async def test_a_file_registered_to_someone_else_is_not_attached(isolated_db, tm
     started = await run.update("start", {"node_id": draft, "expected_revision": run.revision(draft)})
     assert started["standards"]["not_attached"] and "files" not in started["standards"]
     assert _receipts() == []
+
+
+async def test_delivery_and_an_ownership_change_read_the_workflows_owner_the_same_way(isolated_db, tmp_path, monkeypatch):
+    """The doer's own same-named skill gives ship an owner in the doer's view only; the file's scope decides."""
+    from registry.instruction_owners import check_owner_change
+
+    run = Run(tmp_path, monkeypatch, {"ship": (SHIP_BODY, SHIP_STEPS)})
+    path = _standards(tmp_path, monkeypatch)  # the workspace's file, owned by the workspace's lead
+    workspace = path.parents[2]
+    own = workspace / ".threads" / run.thread_id / "skills" / "ship"
+    own.mkdir(parents=True)
+    for name in ("SKILL.md", "corsia.yaml"):
+        (own / name).write_text((workspace / "skills" / "ship" / name).read_text())
+    draft, *_ = await _steps(run)
+
+    started = await run.update("start", {"node_id": draft, "expected_revision": run.revision(draft)})
+
+    assert [entry["path"] for entry in started["standards"]["files"]] == [str(path)]
+    assert "not_attached" not in started["standards"]
+    db = get_db()
+    try:
+        assert check_owner_change(path, "lead-agent", workspace=workspace, db=db).refusal is None
+        assert check_owner_change(path, run.thread_id, workspace=workspace, db=db).refusal is not None
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize(("owner", "attached"), [("ui", True), ("another-agent", False)])
+async def test_the_persons_file_attaches_and_another_agents_does_not(isolated_db, tmp_path, monkeypatch, owner, attached):
+    run = Run(tmp_path, monkeypatch, {"ship": (SHIP_BODY, SHIP_STEPS)})
+    if owner != "ui":
+        mk_session(owner)
+    _standards(tmp_path, monkeypatch, owner=owner)
+    draft, *_ = await _steps(run)
+    started = await run.update("start", {"node_id": draft, "expected_revision": run.revision(draft)})
+    assert ("files" in started["standards"]) is attached
+    assert bool(started["standards"].get("not_attached")) is not attached
 
 
 async def test_a_workers_first_read_delivers_once(isolated_db, tmp_path, monkeypatch):
@@ -289,3 +326,26 @@ async def test_a_first_read_waits_for_the_write_lock_and_then_delivers(isolated_
     quiet_ms = (time.monotonic() - began) * 1000
     with capsys.disabled():
         print(f"read after delivery, no contention: {quiet_ms:.0f} ms")
+
+
+async def test_a_failed_delivery_reaches_the_real_reply_and_the_next_read_delivers(isolated_db, tmp_path, monkeypatch):
+    """The doer is told in the plan tool's own reply, and nothing is receipted, so the text is still owed."""
+    from core import step_standards as ss
+    from core.step_standards_reply import STANDARDS_ERROR
+
+    run = Run(tmp_path, monkeypatch, {"ship": (SHIP_BODY, SHIP_STEPS)})
+    _standards(tmp_path, monkeypatch)
+    draft, *_ = await _steps(run)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("forced")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(ss, "resolve_files", boom)
+        started = await run.update("start", {"node_id": draft, "expected_revision": run.revision(draft)})
+    assert started["standards_error"] == STANDARDS_ERROR and "standards" not in started
+    assert started["node"]["state"] == "active" and _receipts() == []       # the start itself went through
+
+    first = await _read(run, run.thread_id)
+    assert first["standards"]["files"][0]["text"] == "Be careful.\n" and "standards_error" not in first
+    assert [r["kind"] for r in _receipts()] == ["delivered"]

@@ -49,6 +49,11 @@ EXCLUDED: dict[str, str] = {
     "outcome_event_counters": _small(1),
     "users": _small(1),
     "feedback_recipient_migration_journal": "populated only by migration of legacy feedback; fresh fixtures have none",
+    "file_cleanup_rollout": "singleton initialized by the schema; no production census for this new table",
+    "file_keep_generation": "singleton initialized by the schema; no production census for this new table",
+    **{table: NOT_IN_CENSUS for table in (
+        "file_keep_entry_facts", "file_keep_paths", "file_keeps", "file_removal_panes", "file_removals")},
+
     "comment_identity_moves": ("written once by schema step 199 -> 200 and read only by its reverse script; "
                                "no request path reads it"),
     **{table: NOT_IN_CENSUS for table in (
@@ -65,7 +70,7 @@ EXCLUDED: dict[str, str] = {
         "limit_observations", "managed_process_retirements", "measure_breaks", "measure_definitions", "measure_keys", "plan_ask_deferrals",
         "plan_markdown_import_issues", "plan_markdown_imports",
         "plan_status_dirty", "project_inference_policies", "provider_availability",
-        "saved_login_fill_audit", "saved_logins", "self_caused_events", "step_standards_receipts",
+        "saved_login_fill_audit", "saved_logins", "self_caused_events", "step_script_runs", "step_standards_receipts",
         "vendor_account_billing_facts", "vendor_account_billing_revisions")},
 }
 
