@@ -273,6 +273,19 @@ def _register_google_tools(agent: CORSIAAgent) -> None:
         agent.tools.register(tool)
 
 
+def _register_browser_tools(agent: CORSIAAgent, workspace: Path, allowed_dir: Path | None) -> None:
+    from tools.browser import BrowserOpenTool, BrowserScreenshotTool, BrowserCloseTool
+    from tools.browser_actions import BrowserSnapshotTool, BrowserClickTool, BrowserFillTool, BrowserEvalTool, BrowserWaitTool
+    from tools.browser_actions import BrowserPersonStepTool, BrowserInputTool
+    from tools.browser_run_steps import BrowserRunStepsTool
+    from tools.browser_upload import BrowserUploadTool
+    agent.tools.register(BrowserOpenTool(workspace=workspace))
+    for tool in (BrowserSnapshotTool(), BrowserClickTool(), BrowserFillTool(), BrowserScreenshotTool(workspace=workspace),
+                 BrowserEvalTool(), BrowserPersonStepTool(), BrowserRunStepsTool(), BrowserWaitTool(), BrowserCloseTool(), BrowserInputTool(),
+                 BrowserUploadTool(workspace=workspace, allowed_dir=allowed_dir)):
+        agent.tools.register(tool)
+
+
 def _register_document_tools(agent: CORSIAAgent, workspace: Path) -> None:
     from tools.documents import (
         DocCommentCreateTool,
@@ -362,14 +375,7 @@ def _register_tools(agent: CORSIAAgent, tool_cfg: dict, workspace: Path):
     agent.tools.register(WriteKnowledgeTool())
     agent.tools.register(SearchKnowledgeTool())
     agent.tools.register(ListKnowledgeTool())
-    from tools.browser import BrowserOpenTool, BrowserScreenshotTool, BrowserCloseTool
-    from tools.browser_actions import BrowserSnapshotTool, BrowserClickTool, BrowserFillTool, BrowserEvalTool, BrowserWaitTool
-    from tools.browser_actions import BrowserPersonStepTool, BrowserInputTool
-    from tools.browser_run_steps import BrowserRunStepsTool
-    agent.tools.register(BrowserOpenTool(workspace=workspace))
-    for tool in (BrowserSnapshotTool(), BrowserClickTool(), BrowserFillTool(), BrowserScreenshotTool(workspace=workspace),
-                 BrowserEvalTool(), BrowserPersonStepTool(), BrowserRunStepsTool(), BrowserWaitTool(), BrowserCloseTool(), BrowserInputTool()):
-        agent.tools.register(tool)
+    _register_browser_tools(agent, workspace, allowed_dir)
 
     _register_document_tools(agent, workspace)
 

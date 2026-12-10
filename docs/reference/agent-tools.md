@@ -175,6 +175,7 @@ Pack: `browser`
 | `browser_person_step` | Let the person complete the current browser page |
 | `browser_screenshot` | Save a page screenshot |
 | `browser_snapshot` | Read the page's tree and element refs; list or switch tabs |
+| `browser_upload` | Attach files to a page's file upload field |
 | `browser_wait` | Wait for an element or a delay |
 
 ## Automations
