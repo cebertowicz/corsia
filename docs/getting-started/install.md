@@ -9,12 +9,11 @@ How to put CORSIA on your computer, what it needs, and the commands you use afte
 - **Corrections are recorded once the local corrections classifier is installed.** Setup starts that download in the background and never waits for it. Corrections you make before it finishes are recorded once it is installed.
 - **Agents run as your own user account, with unrestricted network access.** Read [Security](../security/README.md) first.
 - **Keep the workspace out of Documents, Desktop, Downloads and iCloud Drive.** CORSIA's sandbox refuses those folders, and macOS privacy prompts can keep interrupting background agents there. The default, `~/corsia`, avoids both; agents still reach files there through a reviewed request (see [Security](../security/README.md)).
-- **Teams use a lot of tokens.** Start with one agent, watch its usage, and set spending limits on any API key.
-- **Pre-release.** Releases from v0.4.1 on attach a Mac disk image and a `SHA256SUMS` file, and the installed app updates itself. The release workflow builds an unsigned app and signing is a separate manual step, so check a download before opening it ([Supply chain](../security/supply-chain.md#check-it-yourself)), or build the app from your checkout ([below](#desktop-app-from-your-checkout)).
+- **Agents use a lot of tokens.** Watch usage as you add agents, and set spending limits on any API key.
 
 ## Install
 
-**Desktop app:** download `CORSIA-<version>-aarch64.dmg` from the [latest release](https://github.com/cebertowicz/corsia/releases/latest), open it and copy CORSIA to Applications. The rest of this section installs from a source checkout instead.
+**Desktop app:** download `CORSIA-<version>-aarch64.dmg` from the [latest release](https://github.com/cebertowicz/corsia/releases/latest), open it and copy CORSIA to Applications. To verify the download before you open it, see [Supply chain](../security/supply-chain.md#check-it-yourself). The rest of this section installs from a source checkout instead.
 
 For the source install, open Terminal and run:
 
@@ -27,7 +26,7 @@ bash scripts/install.sh
 The installer adds any missing prerequisites, builds the environment, creates your workspace at `~/corsia` and opens CORSIA at `http://localhost:1956`. On a Mac it asks no setup questions in Terminal; the one prompt there is your administrator password, and only if it has to install Homebrew. The rest happens in the browser:
 
 1. Create a local account.
-2. Connect a model source. CORSIA asks which subscription you pay for (Claude, ChatGPT, both or neither) and starts installing Claude Code or Codex for each one you pick. The next screen gives each tool its own **Sign in**, takes an API key, or connects a local [oMLX](https://github.com/jundot/omlx) server, and offers a fix for anything missing. A tool you are already signed in to in a terminal still needs CORSIA's sign-in.
+2. Connect a model source. CORSIA asks which subscription you pay for (Claude, ChatGPT, both or neither) and starts installing Claude Code or Codex for each one you pick. The next screen gives each tool its own **Sign in**, takes an API key, or connects a local oMLX server, and offers a fix for anything missing. A tool you are already signed in to in a terminal still needs CORSIA's sign-in.
 3. CORSIA walks you through the rest of setup in its plan: more model providers, web search, GitHub, remote access, and your first project.
 
 [Your first project](first-project.md) goes through those screens one at a time.

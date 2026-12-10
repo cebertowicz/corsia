@@ -85,9 +85,7 @@ Shell commands run under [Agent Safehouse](https://github.com/eugene1g/agent-saf
 
 ## Linux
 
-The same path inventory drives a [bubblewrap](https://github.com/containers/bubblewrap) sandbox (`backend/tools/linux_sandbox.py`, [`docs/linux-sandbox.md`](../linux-sandbox.md)). The command runs in its own user, PID, IPC and UTS namespaces. Your home folder is replaced by an empty in-memory folder with the workspace, package caches and allowed settings mounted into it; `~/.gitconfig` is read-only; shell startup and autostart files are hidden; each thread gets its own `/tmp`; the SSH agent socket is passed through; a fresh keyring is used. There is **no network namespace**: network access is the same as on macOS. Other projects' folders and the workspace's Git history are hidden from the shell ([details](../linux-sandbox.md)). Without bubblewrap the shell refuses to run.
-
-The Linux behavior on this page is read from code and its tests, not run for this page.
+The same path inventory drives a bubblewrap sandbox (`backend/tools/linux_sandbox.py`, [`docs/linux-sandbox.md`](../linux-sandbox.md)). The command runs in its own user, PID, IPC and UTS namespaces. Your home folder is replaced by an empty in-memory folder with the workspace, package caches and allowed settings mounted into it; `~/.gitconfig` is read-only; shell startup and autostart files are hidden; each thread gets its own `/tmp`; the SSH agent socket is passed through; a fresh keyring is used. There is **no network namespace**: network access is the same as on macOS. Other projects' folders and the workspace's Git history are hidden from the shell ([details](../linux-sandbox.md)). Without bubblewrap the shell refuses to run.
 
 ## Repositories and worktrees
 
@@ -106,4 +104,4 @@ curl -sI https://example.com | head -1   # HTTP/2 200: outbound is open
 ls ~/.config                 # readable: shows your tool settings folders
 ```
 
-To see the project fence, ask an agent in one project to run `ls` on another project's folder in its shell (`Operation not permitted` on macOS), then to list the same folder with its `list_dir` file tool, which refuses with "`<path>` is in project `<name>`, outside your scope". The shell result was run for this page; the file-tool refusal is read from code and its tests.
+To see the project fence, ask an agent in one project to run `ls` on another project's folder in its shell (`Operation not permitted` on macOS), then to list the same folder with its `list_dir` file tool, which refuses with "`<path>` is in project `<name>`, outside your scope".

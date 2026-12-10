@@ -1,6 +1,6 @@
 # Turns and delivery
 
-A turn is one run of a thread's agent loop. This page covers how an input from a person, another agent or an external event becomes a turn, how inputs that arrive during a turn are handled, what Stop does, how a turn waits for a checkpoint, what survives a restart, and what can go wrong.
+A turn is one run of a thread's agent: from an input to its reply, with every tool call in between. This page covers how an input from a person, another agent or an external event becomes a turn, how inputs that arrive during a turn are handled, what Stop does, how a turn waits for a checkpoint, what survives a restart, and what can go wrong.
 
 ## What it is
 

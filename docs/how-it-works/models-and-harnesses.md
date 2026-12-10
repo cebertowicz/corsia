@@ -1,15 +1,15 @@
 # Models and harnesses
 
-A model is the language model a thread talks to. A harness is the program that runs the agent loop around it. This page covers how a model is chosen, how each harness runs, what a model switch preserves, and what can go wrong.
+A model is the language model a thread talks to. A harness is the program that carries each turn to that model. This page covers how a model is chosen, how each harness runs, what a model switch preserves, and what can go wrong.
 
 ## What it is
 
 - **Model:** one row in the model catalog, with a provider and capability information (such as reasoning and vision). A context window can be unknown.
-- **Harness:** one of `native`, `claude-code` or `codex` (`backend/llm/resolution.py`). It runs the loop: sends the prompt, receives tool calls, runs them, repeats until the turn ends.
+- **Harness:** one of `native`, `claude-code` or `codex` (`backend/llm/resolution.py`). It carries the turn: sends the prompt, passes the model's tool calls to the tools, and repeats until the turn ends.
 - **Execution target:** the resolved, immutable pairing of a model, its harness, its provider and its window, carried through a turn's dispatch.
 - **Account:** a login for a vendor harness. A project can restrict which accounts its threads may use.
 
-Two choices stay separate. The harness decides who runs the loop. For the native harness, the inference provider decides who serves the model: a cloud provider, a server on the local network, or a locally managed server.
+Two choices stay separate. The harness decides which program carries the turn. For the native harness, the inference provider decides who serves the model: a cloud provider, a server on the local network, or a locally managed server.
 
 ## Why it exists
 
