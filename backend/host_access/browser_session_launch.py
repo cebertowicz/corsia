@@ -110,6 +110,8 @@ async def start_chrome(owner: Any, runtime: Any) -> None:
         owned = frozenset(item.chrome.process.pid for item in owner._sessions.values()
                           if item.chrome is not None and not item.chrome.closed)
         await asyncio.to_thread(close_orphans, runtime.record.profile, owned)
+        # No browser runs on the profile now; this session starts without the last browser's pages.
+        await asyncio.to_thread(browser_launch.forget_open_pages, runtime.record.profile)
     runtime.chrome = await ChromeProcess.launch(
         owner._chrome, profile=runtime.record.profile,
         headless=not runtime.record.show_window, ua=owner._user_agent,
