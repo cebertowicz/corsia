@@ -78,7 +78,7 @@ const post = form => { if (!form || declares(form, 'method')) return true;
 # Finds the one shown password field in this frame (browser_shown: never one the person can't see) and keeps it, its
 # form and its username field in this isolated world. Returns counts and the resolved action URL and method only.
 _FIND = "(() => {" + _HELPERS + "const shown = " + SHOWN + ";" + r"""
-const inputs = root => { const found = [...root.querySelectorAll('input')];
+const inputs = root => { const found = [...root.querySelectorAll('input')].filter(el => el instanceof HTMLInputElement);
   for (const host of root.querySelectorAll('*')) if (host.shadowRoot) found.push(...inputs(host.shadowRoot));
   return found; };
 globalThis.__corsiaFill = null;
