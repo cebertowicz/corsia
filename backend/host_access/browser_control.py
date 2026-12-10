@@ -11,7 +11,7 @@ from websockets.exceptions import ConnectionClosed
 
 from host_access import browser_cdp_frames, browser_pane_state, browser_saved_fills, browser_step_lifecycle
 from host_access.browser_saved_fills import saved_fill_document as _saved_fill_document
-from host_access.browser_cdp import PasswordProbe
+from host_access.browser_cdp import PasswordProbe, document_address
 from host_access.browser_session_state import BrowserSessionError
 from host_access.browser_url import is_http_url as is_http_url, normalize_browser_url as normalize_browser_url
 from infra import saved_login_offers, state
@@ -180,15 +180,22 @@ async def require_page_access(thread_id: str, probe: browser_pane_state.Probe, a
 
 async def check_page_access(thread_id: str, probe: browser_pane_state.Probe, args: tuple[str, ...], *,
                             resolve: Resolve | None = None, session: str | None = None,
-                            current_session: Callable[[], str | None] | None = None) -> PageAccess:
+                            current_session: Callable[[], str | None] | None = None,
+                            navigation_url: str | None = None) -> PageAccess:
     """require_page_access, also saying whether a snapshot's field values must be hidden (hide_field_values).
 
-    A command passes with a password field visible only once the person marked it done (R14): every other
-    path with one showing refuses first. Once a password step ended on the visit (finished_visit), only
+    A command passes with a password field visible only once the person marked it done (R14), or as one of
+    browser_open's own commands leaving the page for a different address (R9's navigate): every other path
+    with one showing refuses first. Once a password step ended on the visit (finished_visit), only
     _filled_field_allows commands run until the visit ends, with or without a visible field.
+
+    ``navigation_url`` is set only for the commands browser_open builds itself (browser_session_commands.run):
+    its get url, its location.href navigation and its load wait. That navigation is checked as `open` is.
     """
     result, note = await _guarded_probe(thread_id, probe, session=session, current_session=current_session,
-                                        lists_tabs=tuple(args) in _TAB_LISTS)
+                                        lists_tabs=tuple(args) in _TAB_LISTS, navigation_url=navigation_url)
+    if navigation_url is not None and args[0] == "eval":
+        args = ("open", navigation_url)
     if (guarded := _guarded_visits.get(thread_id, {}).get(result.visit)) is not None:
         await _refuse_password_read(guarded, args, resolve)
     saved = _saved_fill_document(thread_id, session, result.visit)
@@ -254,10 +261,20 @@ async def declare_person_step(thread_id: str, probe: browser_pane_state.Probe, i
         raise BrowserSessionError(DECLARATION_NOT_RECORDED)
 
 
+def leaves_page(address: str, requested: str) -> bool:
+    """Whether loading `requested` replaces the page whose probe reported `address` (browser_cdp.document_address).
+
+    A fragment-only change keeps the same document, so it is not leaving. An unknown page address counts as
+    the same page, so the command is checked as any other.
+    """
+    return bool(address) and address != document_address(requested)
+
+
 async def _guarded_probe(thread_id: str, probe: browser_pane_state.Probe, *, session: str | None = None,
                          instruction: str | None = None,
                          current_session: Callable[[], str | None] | None = None,
-                         lists_tabs: bool = False) -> tuple[PasswordProbe, str | None]:
+                         lists_tabs: bool = False,
+                         navigation_url: str | None = None) -> tuple[PasswordProbe, str | None]:
     """Share the agent probe and failure mapping between commands and declarations.
 
     A step that can't be written is logged and a live step is kept (the next call or re-probe recovers it);
@@ -272,9 +289,10 @@ async def _guarded_probe(thread_id: str, probe: browser_pane_state.Probe, *, ses
             raise BrowserSessionError(PAGE_CHECK_REFUSED) from exc
         log.warning("browser page check failed for thread %s: %s%s", thread_id, type(exc).__name__, _close_codes(exc))
         raise BrowserSessionError(PAGE_CHECK_REFUSED) from exc
+    leaving = navigation_url is not None and leaves_page(result.address, navigation_url)
     event = browser_step_lifecycle.Event(
-        "declare" if instruction is not None else "list_tabs" if lists_tabs else "probe", result,
-        session=session, instruction=instruction or "",
+        "declare" if instruction is not None else "list_tabs" if lists_tabs else "navigate" if leaving else "probe",
+        result, session=session, instruction=instruction or "",
     )
     try:
         decision = await browser_step_lifecycle.step_event(

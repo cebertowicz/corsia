@@ -162,6 +162,9 @@ document.querySelector('#closed-host').attachShadow({mode: 'closed'}).innerHTML 
 # A one-document sign-in: submitting hides the password field and shows a code field.
 SIGN_IN = """<!doctype html><title>Sign in</title>
 <input id=user value=person><input type=password id=pw value=hunter2><input id=code value=123456 hidden>"""
+# A sign-in page with an empty password field, for the person to type into.
+EMPTY_SIGN_IN = """<!doctype html><title>Sign in</title>
+<input id=user><input type=password id=pw>"""
 # A sign-in held only in a session cookie (no expiry), as many sites keep one.
 SESSION_SIGN_IN = """<!doctype html><title>Signed in</title><script>
 document.cookie = location.pathname.slice(1, -5) + '=1; path=/'; document.title = document.cookie;
@@ -196,7 +199,8 @@ def fixture_server():
              "/frame-link.html": FRAME_LINK.encode(), "/frame-covered.html": FRAME_COVERED.encode(),
              "/frame-twins.html": FRAME_TWINS.encode(), "/frame-twins-scrolled.html": FRAME_TWINS_SCROLLED.encode(),
              "/popup.html": POPUP.encode(), "/popup-target.html": b"<!doctype html><title>Popup target</title>",
-             "/layer.html": LAYER.encode(), "/keep.html": KEEP.encode(), "/storage.html": STORAGE.encode()}
+             "/layer.html": LAYER.encode(), "/keep.html": KEEP.encode(), "/storage.html": STORAGE.encode(),
+             "/empty-sign-in.html": EMPTY_SIGN_IN.encode()}
     frame_pages = {"/frame-same.html": "same", "/frame-cross.html": "cross", "/frame-covered-outer.html": "covered",
                    "/frame-twins-off-same.html": "same", "/frame-twins-off-cross.html": "cross"}
 
@@ -509,6 +513,58 @@ async def test_back_to_a_fragment_address_after_a_held_page_loads_a_new_document
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+async def test_the_agents_own_open_leaves_a_sign_in_page_the_person_typed_on(monkeypatch):
+    """#3817: with no task open, the person types on a sign-in page; browser_open to another address leaves it
+    with no task, returns nothing they typed, and back loads that page fresh, its field empty."""
+    if os.environ.get("CORSIA_BROWSER_E2E") != "1":
+        pytest.skip("set CORSIA_BROWSER_E2E=1 in the isolated host browser environment")
+    steps: list[str] = []
+    _quiet_password_steps(monkeypatch, steps)
+    typed = "typed-by-person-3817"
+    thread_id = f"own-open-{uuid4().hex}"
+    owner = BrowserSessionOwner(namespace="corsia-own-open", instance_key=uuid4().hex)
+    try:
+        with fixture_server() as origin:
+            await owner.run(thread_id, ("open", f"{origin}/plain.html"))
+            # The person goes to the sign-in page and types its password, as the pane's paste does; no task is open.
+            endpoint = await owner.page_endpoint(thread_id)
+            async with browser_cdp.CdpClient(endpoint) as cdp:
+                await cdp.call("Page.enable")
+                await cdp.call("Page.navigate", url=f"{origin}/empty-sign-in.html")
+            await _until(lambda: cdp_value(owner, thread_id, "document.readyState === 'complete' && !!document.querySelector('#pw')"))
+            async with browser_cdp.CdpClient(endpoint) as cdp:
+                await cdp.call("Runtime.evaluate", expression="document.querySelector('#pw').focus()")
+                await cdp.call("Input.insertText", text=typed)
+            assert await cdp_value(owner, thread_id, "document.querySelector('#pw').value") == typed
+            assert steps == [] and not lifecycle.has_step(thread_id)
+
+            # browser_open's own three commands, as tools/browser.py builds them.
+            target = f"{origin}/plain.html"
+            replies = [
+                await owner.run(thread_id, ("get", "url"), session="existing", navigation_url=target),
+                await owner.run(thread_id, ("eval", f"location.href = {json.dumps(target)}; 'navigating'"),
+                                session="existing", navigation_url=target),
+                await owner.run(thread_id, ("wait", "--load", "networkidle"), session="existing", timeout=15,
+                                navigation_url=target),
+            ]
+            assert not any(reply.startswith("Error") for reply in replies), replies
+            assert not any(typed in reply for reply in replies), replies
+            assert steps == [] and not lifecycle.has_step(thread_id)
+            assert await cdp_value(owner, thread_id, "location.pathname") == "/plain.html"
+
+            # Back reloads the page left (the session has held a password page), so nothing typed comes back.
+            back = await owner.run(thread_id, ("back",), session="existing")
+            assert typed not in back, back
+            await _until(lambda: cdp_value(owner, thread_id, "location.pathname === '/empty-sign-in.html' && !!document.querySelector('#pw')"))
+            assert await cdp_value(owner, thread_id, "document.querySelector('#pw').value") == ""
+    finally:
+        lifecycle._steps.pop(thread_id, None)
+        browser_control._guarded_visits.pop(thread_id, None)
+        await owner.shutdown()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
 async def test_a_saved_sign_in_shows_an_agent_no_page_text_in_a_target_verbs_error(tmp_path, monkeypatch):
     """F1: agent-browser names the element covering a target; the agent gets a fixed text for it."""
     if os.environ.get("CORSIA_BROWSER_E2E") != "1":
@@ -579,6 +635,21 @@ async def cdp_value(owner: BrowserSessionOwner, thread_id: str, expression: str)
     async with browser_cdp.CdpClient(endpoint) as cdp:
         result = await cdp.call("Runtime.evaluate", expression=expression, returnByValue=True)
     return result["result"].get("value")
+
+
+async def _until(check, seconds: float = 15.0) -> None:
+    """Wait for a page condition the test's own navigation sets up; a read during the load may fail and is retried.
+
+    15 s is browser_open's own load wait (tools/browser.py), so a page that loads for an agent loads here.
+    """
+    deadline = time.monotonic() + seconds
+    while True:
+        with contextlib.suppress(Exception):
+            if await check():
+                return
+        if time.monotonic() > deadline:
+            raise AssertionError("the page never reached the condition")
+        await asyncio.sleep(0.1)
 
 
 @pytest.mark.integration
