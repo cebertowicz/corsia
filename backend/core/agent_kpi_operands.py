@@ -87,7 +87,7 @@ def _ranked(row: Event, order: str) -> tuple[int, float, datetime]:
 
 
 def _suppressed(row: Event) -> Event:
-    """The placeholder a level operand keeps for a key whose top row was dropped (Amendment 1).
+    """The placeholder a level operand keeps for a key whose top row was dropped.
 
     It carries the row's name, source time and surviving attributes, so the formula can see the key was
     observed at this position without reading any value from it.

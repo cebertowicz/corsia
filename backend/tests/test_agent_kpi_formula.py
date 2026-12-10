@@ -188,7 +188,7 @@ def test_level_release_counts_an_asset_seen_yesterday_but_not_today_as_unknown_n
 
 
 def test_level_release_excludes_an_asset_observed_only_before_a_multi_day_period():
-    """Amendment 1: across a week, a key last seen before it is unknown and outside the sum, not 0."""
+    """Across a week, a key last seen before it is unknown and outside the sum, not 0."""
     rows = [download_at(at(3, 10), "a", 40, "obs-1"), download_at(at(6, 10), "b", 7, "obs-2"),
             download_at(at(7, 10), "b", 9, "obs-3")]
     row = read(DOWNLOADS, rows, start=5, end=8, days=(date(2026, 1, 5), date(2026, 1, 8)))
@@ -209,7 +209,7 @@ def test_level_release_as_of_is_the_oldest_of_the_tops_used():
 
 
 def test_level_release_never_loads_a_retracted_observation_and_the_earlier_one_stands():
-    """Amendment 2: this operand declares no latest + order, so a retracted row never reaches it."""
+    """This operand declares no latest + order, so a retracted row never reaches it."""
     assert ordered_latest_events(DOWNLOADS) == set()
     live = [download_at(at(5, 10), "a", 10, "obs-1")]
     gone = Event("downloads", at(5, 12), {"observation_id": "obs-2", RETRACTED: True}, None, None, "Observed")
@@ -221,7 +221,7 @@ def test_level_release_never_loads_a_retracted_observation_and_the_earlier_one_s
 
 
 def test_level_release_with_a_where_on_asset_kind_sums_only_that_kind():
-    """Amendment 2: a kind split is an ordinary where on the level operand."""
+    """A kind split is an ordinary where on the level operand."""
     spec = {"formula": "level", "min_n": 1,
             "num": {"event": "downloads", "sum": "download_count", "per": ["asset_id"],
                     "where": {"asset_kind": ["installer"]}}}
@@ -281,7 +281,7 @@ def test_level_snapshot_the_latest_day_retracted_gives_neither_the_older_revisio
 
 
 def test_level_snapshot_failed_evidence_reads_unknown_and_an_older_day_does_not_fill_in():
-    """Amendment 2: `where` after `latest` can demand the evidence attribute, and 0 stays a real value."""
+    """`where` after `latest` can demand the evidence attribute, and 0 stays a real value."""
     spec = {"formula": "level", "min_n": 1,
             "num": {**SNAPSHOT["num"], "where": {"state": ["provisional", "closed"],
                                                  "installed_evidence": ["received"]}}}

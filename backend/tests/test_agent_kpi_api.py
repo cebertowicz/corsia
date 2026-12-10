@@ -339,7 +339,7 @@ def test_a_level_kpi_shows_as_of_and_the_conflicted_asset_in_the_body(client, mo
 
 
 def test_replaying_the_same_observation_changes_nothing_in_a_level_read(client, monkeypatch):
-    """Amendment 2's dedupe: the second delivery is refused by the dedupe key, so the sum holds."""
+    """The second delivery is refused by the dedupe key, so the sum holds."""
     from infra.measure_admission import admit
 
     monkeypatch.setattr("core.measurement_scope._now", lambda: datetime(2026, 12, 11, 12, tzinfo=timezone.utc))
