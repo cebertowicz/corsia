@@ -160,10 +160,10 @@
       "sha256": "d49c3f9af3663d382fd95b1d41a9cb377f4b50c5ec8fdbdcdd9530313c70a2f2"
     },
     {
-      "bytes": 10112,
+      "bytes": 10843,
       "kind": "skill",
       "path": "skills/conductor-bootstrap/SKILL.md",
-      "sha256": "2e261502d2ba0aaec6f1eef464600a974ab961676ebfdae76755984b8ae7cf77"
+      "sha256": "be511fbc110a516966b2c0d333f452ad34a6cdcd74993b164196d7a55b707ad9"
     },
     {
       "bytes": 5972,
@@ -176,6 +176,12 @@
       "kind": "skill",
       "path": "skills/conductor-bootstrap/references/agent-import.md",
       "sha256": "ef1da5b369cdf521bc45552c9fc8ee652290bf25cc2739809a073e5721fd02ca"
+    },
+    {
+      "bytes": 10669,
+      "kind": "skill",
+      "path": "skills/conductor-bootstrap/references/alignment-files.md",
+      "sha256": "e80ed45b1663ee8a4431045b73836727735ef782b035405dd5efbca6934631a6"
     },
     {
       "bytes": 3008,
@@ -202,10 +208,10 @@
       "sha256": "5390c727704a7c73f755e813fd583eb7473da73918e242cfc10d9cd9ab08bf24"
     },
     {
-      "bytes": 17906,
+      "bytes": 17897,
       "kind": "skill",
       "path": "skills/conductor-bootstrap/references/first-run.md",
-      "sha256": "567391152778d55b5ee0dfbbdeacca8531e0a66e18975dcd717e8429f7c2a6f0"
+      "sha256": "2422fe0e424594cdaa8c955f12b410466170fa9b8e3f48b762e2ee71cbcc4b0f"
     },
     {
       "bytes": 991,
@@ -220,22 +226,22 @@
       "sha256": "582fe0631a98012f88d545e7b4d4e82a78d9d13d812d6e32a42ca8d40ec2b3b6"
     },
     {
-      "bytes": 13112,
+      "bytes": 13086,
       "kind": "skill",
       "path": "skills/conductor-bootstrap/references/look-up-the-person.md",
-      "sha256": "5fe60c913504b65326292b94decc9415664cf6b59d2391501239c52e34ddf847"
+      "sha256": "c238eaca3f252b853fd52c271baf15e057d6995e91468330fc733124819ce1c2"
     },
     {
-      "bytes": 3679,
+      "bytes": 3809,
       "kind": "skill",
       "path": "skills/conductor-bootstrap/references/priorities-files.md",
-      "sha256": "b3501f6c1b76e158750d2fcb4612657ce71ddcefefee84834af25bded9364dda"
+      "sha256": "df1439737a065f43b7cfb413b43b83735f9da17b315d1c43630aec30f61de2b8"
     },
     {
-      "bytes": 7206,
+      "bytes": 3944,
       "kind": "skill",
       "path": "skills/conductor-bootstrap/references/project-import.md",
-      "sha256": "a2c87f88deb6100d69e5da9164010eff28a43cf02494ccd7e5fc79061c15ddb8"
+      "sha256": "26c89a61515467eacc4152bd72b75dd2d6709c44528a74bfac6e65d5e1acab08"
     },
     {
       "bytes": 13679,
@@ -274,10 +280,10 @@
       "sha256": "d549a33e89f04a5a7b5c888874d71910e01316bbd518973778b719b02f1f5c3d"
     },
     {
-      "bytes": 10595,
+      "bytes": 10676,
       "kind": "skill",
       "path": "skills/coordination-api/SKILL.md",
-      "sha256": "373f996744a9e6d283571cd835e3c82e40bef9064c94ab91ee254005d0b8e88a"
+      "sha256": "1bb6d3faedc194ef9e49fc25f7d520543a2c736d5270cb0e49c9f00e862deea1"
     },
     {
       "bytes": 4165,

@@ -70,7 +70,7 @@ def _project_layout(name: str, description: str) -> _Layout:
             ),
             ("AGENTS.md", _offline_connector("Codex", project=True)),
             ("CLAUDE.md", _offline_connector("Claude Code", project=True)),
-            ("context/PROJECT.md", _project_charter(name, description_text)),
+            ("context/PROJECT.md", _project_brief(name, description_text)),
             (
                 "context/COORDINATION-MODEL.md",
                 _project_coordination_model(name),
@@ -112,32 +112,19 @@ def _offline_connector(harness: str, *, project: bool) -> str:
     )
 
 
-def _project_charter(name: str, description: str) -> str:
-    """Return the compact project-wide charter scaffold."""
+def _project_brief(name: str, description: str) -> str:
+    """Return the project brief scaffold: purpose, goals, measures and terms."""
     return (
         f"# {name}\n\n"
         "## Purpose\n"
         f"{description}\n\n"
-        "## Goal hierarchy\n\n"
-        "### Long-horizon objectives\n"
-        "- _(Directional outcome and the trade-off when goals compete.)_\n\n"
-        "### Current strategic objectives\n"
-        "- _(Current objective, success evidence, and review horizon—not live task state.)_\n\n"
-        "## User position and mandate\n"
-        "- **Relationship:** _(Owner, operator, contributor, advisor, approver, or another actual position.)_\n"
-        "- **Accountable for:** _(Outcomes and obligations.)_\n"
-        "- **May decide:** _(Substantive decision rights.)_\n"
-        "- **May execute:** _(Actions the user may perform or direct.)_\n"
-        "- **May commit or represent:** _(What the user may promise, publish, approve, or communicate for others.)_\n"
-        "- **Requires another authority for:** _(Approval chain and boundaries.)_\n\n"
-        "## Constraints and non-goals\n"
-        "- _(Hard constraint or outcome deliberately not pursued.)_\n\n"
-        "## Durable risks, assumptions, and blind spots\n"
-        "- _(Durable item, observable signal, and expected response. Keep live risks in work state.)_\n\n"
-        "## Stable project topology\n"
-        "- _(Resource or system, location, and purpose.)_\n\n"
-        "## Canonical sources\n"
-        "- _(Question, authoritative source, and freshness rule.)_\n"
+        "Where each answer lives: `shared/INDEX.md`.\n\n"
+        "## Goals\n"
+        "- _(What the work is for in the long run, one line each.)_\n\n"
+        "## Project measures\n"
+        "- _(What shows each goal is being met.)_\n\n"
+        "## Terms\n"
+        "- _(A word that means one thing in this project, defined once.)_\n"
     )
 
 
