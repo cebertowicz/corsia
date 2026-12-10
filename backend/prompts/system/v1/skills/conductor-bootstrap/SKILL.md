@@ -1,6 +1,6 @@
 ---
 name: conductor-bootstrap
-description: Use when starting a new project in CORSIA, standing up or revising a project's coordination model or agent roster, onboarding a conductor or a new install's first run, bringing over what Claude Code, Codex, OpenClaw or Hermes know, at setup or any time, or opening CORSIA on a phone or another computer at any time. Covers the interview, charter, coordination model, shared structure, smallest team, first-turn verification and private-network remote access. Not for other routine conductor work in an already-configured project.
+description: Use when starting a new project in CORSIA, standing up or revising a project's coordination model or agent roster, onboarding a conductor or a new install's first run, bringing over what Claude Code, Codex, OpenClaw or Hermes know, at setup or any time, or opening CORSIA on a phone or another computer at any time. Covers the interview, the project's files, coordination model, shared structure, smallest team, first-turn verification and private-network remote access. Not for other routine conductor work in an already-configured project.
 ---
 
 # Conductor bootstrap
@@ -25,22 +25,26 @@ Read `references/system-overview.md` first if new to CORSIA. A project is config
 
 Use `project_create`, not hand-made directories; it creates `context/`, `skills/`, `shared/`, `.threads/`, and `source/` and seeds `context/PROJECT.md`. Attach existing repositories with `project_repo_register`; never move or modify one to attach it. Any agent that edits a repository works inside a project: protected base checkouts, branch pinning, and `worktree_create` exist only for project-registered repositories.
 
-## 2. Interview, then write the charter
+## 2. Interview, then write the project's files
 
-Check published coordination models first: only the read under "Published coordination models" in step 3; that step's question and the drafting come after the interview. A fitting one shapes what you ask. Work that already lives somewhere (a folder, documents, a tracker): read it first with `references/project-import.md`. Ask the minimum; do not ask what you can read. Read `references/alignment-files.md`, then write the project's files from the answers, each as it defines; create no file that has nothing to hold.
+Every new project is set up from this step, including one made from work the person already has. Check published coordination models first: only the read under "Published coordination models" in step 3; that step's question and the drafting come after the interview. A fitting one shapes what you ask. Work that already lives somewhere (a folder, documents, a tracker): read it first with `references/project-import.md`. Ask the minimum; do not ask what you can read. Read `references/alignment-files.md`, then write the project's files from the answers, each as it defines; create no file that has nothing to hold.
 
 | Ask | Becomes |
 |---|---|
 | Outcome, for whom, why now, and how would we know? | `context/PROJECT.md`: purpose and goals; how each is measured, under `## Project measures` |
 | What comes first now, and is there a date you have set? | `context/PRIORITIES.md`: Now and Dates, per `references/priorities-files.md` |
-| What does the owner decide, and what may agents decide alone? | `context/WHO-DECIDES.md` |
+| What does the owner decide, what may agents decide alone, and what do they want to see first? | `context/WHO-DECIDES.md` |
 | What must never happen? | `context/SAFETY-INVARIANTS.md`. A risk to watch is an item in your plan, not a line in a file |
 | What is explicitly not this? | Part of the purpose in `context/PROJECT.md` |
 | Where does truth live (repos, documents, systems, people)? | `shared/INDEX.md`, which `context/PROJECT.md` names |
 | How much error, rework, delay, and spend is tolerable, and where is it zero? | Routing tolerance |
 | What inputs arrive, from where, and how often? | Input inventory (step 3) |
+| How does the work get done today, from a request to something finished, and who is involved? | Roles and recurring tasks (step 3) |
+| What practices or standards do you hold this work to? | Each kind of work's workflow, or its standards file where a rule is true only here (`references/alignment-files.md`) |
 
-If the owner cannot be interviewed, still write the charter: fill each row from evidence, mark it `ASSUMED:` with the source, list unasked questions under **Open with the owner** first in the handoff, and never invent an objective or decision right.
+What the person says about themselves (their role, how they like to work) goes to the CORSIA agent, which files it as `references/alignment-files.md` › Profile says.
+
+If the owner cannot be interviewed, still write the files: fill each row from evidence, mark it `ASSUMED:` with the source, list unasked questions under **Open with the owner** first in the handoff, and never invent an objective or decision right.
 
 ## 3. Coordination model
 
@@ -64,7 +68,7 @@ Choose models only from what the catalog reports ready and record tier defaults 
 
 ## 6. Verify the first turn
 
-Create a fresh thread in the project and ask it the five questions. If an effective-context view is available to you, record what it received and the sizes; if not, say so and use file sizes only as a proxy. An unanswered question means the charter or model is incomplete; material it did not need moves to a triggered or retrieved layer.
+Create a fresh thread in the project and ask it the five questions. If an effective-context view is available to you, record what it received and the sizes; if not, say so and use file sizes only as a proxy. An unanswered question means the project's files or model are incomplete; material it did not need moves to a triggered or retrieved layer.
 
 ## 7. Hand off
 

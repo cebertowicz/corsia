@@ -53,8 +53,8 @@ These files keep every agent aimed the same way: what the work is for, what come
 **Profile**
 - Stops: agents treating the person like anyone else where they said they differ.
 - Holds: what they go by, and each place they chose to differ from how CORSIA works by default. A time zone only when they keep one zone wherever they are.
-- Never holds: accounts, contact details, or anything every person should get by default.
-- Written by: CORSIA, from the person's own statements.
+- Never holds: accounts, contact details, or anything every person should get by default. Who they are (their work, role, place and background) goes in the workspace's `USER.md`.
+- Written by: CORSIA, from the person's own statements. Any other agent sends CORSIA what the person said.
 - Changes when: the person states or withdraws a preference.
 - Does not change when: an agent guesses a preference from how one piece of work went.
 - For now, the time zone, email and default lines that first run writes (`references/first-run-app.md` steps 5 and 6) stay as that text says.
