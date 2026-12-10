@@ -71,15 +71,17 @@ def _in_agent_instruction_folder(path: Path, workspace: Path) -> bool:
 def instruction_deny_paths(workspace: Path, db) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
     """Return (folders, files) the shell cannot write: shared folders, person-owned agent files.
 
-    Folders come from the workspace root and each project root, as ``shared_roots`` finds
-    them. Files are the person's registrations under an agent's own folders, one indexed query.
+    Folders come from the workspace root and each project folder, read as the project fence
+    reads them (``project_row_folder``): a project whose folder does not resolve adds none,
+    and never stops the shell. Files are the person's registrations under an agent's own
+    folders, one indexed query.
     """
-    from core.workspace_layout import resolve_project_root
+    from core.project_context import project_row_folder
 
     workspace = canonical(workspace)
     scopes = [workspace]
-    for row in db.execute("SELECT id FROM projects").fetchall():
-        root = resolve_project_root(workspace, str(row["id"]), db=db)
+    for row in db.execute("SELECT name, path FROM projects").fetchall():
+        root = project_row_folder(workspace, row)
         if root is not None:
             scopes.append(canonical(root))
     folders = tuple(dict.fromkeys(canonical(scope / folder) for scope in scopes for folder in INSTRUCTION_FOLDERS))

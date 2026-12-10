@@ -95,6 +95,18 @@ def test_inventory_has_shared_folders_and_only_the_persons_agent_files(scope, de
         assert scope[key] not in files
 
 
+def test_unresolvable_project_adds_no_folders_and_never_raises(scope, monkeypatch):
+    """A project folder that does not resolve (here, another selected root) is skipped, as the fence skips it."""
+    from infra import config
+
+    other = WorkspaceSelection(workspace_id="other-id", root=scope["workspace"].parent / "elsewhere", name="Other")
+    monkeypatch.setattr(config, "WORKSPACE_SELECTION", other)
+    folders, files = instruction_deny_paths(scope["workspace"], scope["db"])
+    workspace = scope["workspace"]
+    assert set(folders) == {workspace / "context", workspace / "shared" / "standards"}
+    assert scope["workspace_agent_person"] in files
+
+
 def test_inventory_is_one_indexed_person_query(scope):
     plan = scope["db"].execute(
         "EXPLAIN QUERY PLAN SELECT i.external_id FROM artifact_registrations r "
