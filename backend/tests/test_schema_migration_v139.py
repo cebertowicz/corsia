@@ -143,17 +143,17 @@ def test_a_v137_install_takes_both_steps_and_ends_where_a_fresh_install_starts()
     from infra.migration_137_to_138_plan_intent import migrate_137_to_138
     from infra.schema import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 220
+    assert SCHEMA_VERSION == 221
     assert (MIGRATIONS[137], MIGRATIONS[138]) == (migrate_137_to_138, migrate_138_to_139)
     db = _v137()
     result = migrate_to_current(db, SCHEMA_VERSION)
-    assert (result.migrated, result.from_version, result.to_version) == (True, 137, 220)
+    assert (result.migrated, result.from_version, result.to_version) == (True, 137, 221)
     fresh = sqlite3.connect(":memory:")
     initialize_schema(fresh)
-    # Step 138 adds its columns and table with ALTER/CREATE text laid out unlike the fresh DDL, so its two
+    # Step 221 adds action_drafts.discarded_by the same way. Step 138 adds its columns and table with ALTER/CREATE text laid out unlike the fresh DDL, so its two
     # tables are compared by columns, in any order; every other object, the three tables this step
     # rebuilds included, by its SQL.
-    altered = ("plan_nodes", "plan_node_intent_words")
+    altered = ("plan_nodes", "plan_node_intent_words", "action_drafts")
     schema = ("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' "
               f"AND NOT (type='table' AND name IN {altered}) ORDER BY type,name")
 

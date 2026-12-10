@@ -71,7 +71,7 @@ def test_storage_ties_each_kind_to_its_own_fields_and_global_scope_to_a_shipped_
 
 
 def test_a_full_v148_install_takes_the_step_and_ends_where_a_fresh_install_starts():
-    assert SCHEMA_VERSION == 220 and MIGRATIONS[152] is migrate_152_to_153
+    assert SCHEMA_VERSION == 221 and MIGRATIONS[152] is migrate_152_to_153
     db = sqlite3.connect(":memory:")
     initialize_schema(db)
     db.execute("DROP TABLE activity_draft_acknowledgements")  # Added after schema 148.
@@ -80,13 +80,18 @@ def test_a_full_v148_install_takes_the_step_and_ends_where_a_fresh_install_start
     db.executescript(_V140.split("CREATE TABLE automation_schedules")[0])
     db.execute("PRAGMA user_version=148")
     db.commit()
-    assert migrate_to_current(db, SCHEMA_VERSION).to_version == 220
+    assert migrate_to_current(db, SCHEMA_VERSION).to_version == 221
     fresh = sqlite3.connect(":memory:")
     initialize_schema(fresh)
     sync_shipped_rules(db)
     sync_shipped_rules(fresh)
-    schema = "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
+    # Step 221 adds action_drafts.discarded_by by ALTER, whose stored text is laid out unlike the fresh DDL:
+    # that table is compared by columns, every other object by its SQL.
+    schema = ("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' "
+              "AND NOT (type='table' AND name='action_drafts') ORDER BY type,name")
+    drafts = "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('action_drafts') ORDER BY name"
     assert db.execute(schema).fetchall() == fresh.execute(schema).fetchall()
+    assert db.execute(drafts).fetchall() == fresh.execute(drafts).fetchall()
     assert db.execute("SELECT id FROM event_rules WHERE kind='observe' ORDER BY id").fetchall() == [
         ("ruleset_github_mcp_pr_create",), ("ruleset_github_pr_create",)]
     assert not migrate_to_current(db, SCHEMA_VERSION).migrated

@@ -256,6 +256,11 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
         summary="Send a saved email draft when the person wants it sent",
         activity="Sending email",
     ),
+    "draft_withdraw": _Entry(
+        "email", status="active",
+        summary="Take back an unsent draft you saved, so the person no longer sees it as an ask",
+        activity="Withdrawing draft",
+    ),
     "calendar_list": _Entry(
         "email", status="active", authority="conductor-api", account_bound=True,
         summary="List the person's Google or other-host calendar events, up to 31 days at a time",

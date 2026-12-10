@@ -113,7 +113,7 @@ def test_a_full_v140_install_takes_the_step_and_ends_where_a_fresh_install_start
     from infra.database_migrations import MIGRATIONS, migrate_to_current
     from infra.schema import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 220 and MIGRATIONS[140] is migrate_140_to_141
+    assert SCHEMA_VERSION == 221 and MIGRATIONS[140] is migrate_140_to_141
     db = sqlite3.connect(":memory:")
     initialize_schema(db)
     db.execute("DROP TABLE activity_draft_acknowledgements")  # Added after schema 140.
@@ -123,9 +123,14 @@ def test_a_full_v140_install_takes_the_step_and_ends_where_a_fresh_install_start
     db.execute("PRAGMA user_version=140")
     db.commit()
     result = migrate_to_current(db, SCHEMA_VERSION)
-    assert (result.migrated, result.from_version, result.to_version) == (True, 140, 220)
+    assert (result.migrated, result.from_version, result.to_version) == (True, 140, 221)
     fresh = sqlite3.connect(":memory:")
     initialize_schema(fresh)
-    schema = "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
+    # Step 221 adds action_drafts.discarded_by by ALTER, whose stored text is laid out unlike the fresh DDL:
+    # that table is compared by columns, every other object by its SQL.
+    schema = ("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' "
+              "AND NOT (type='table' AND name='action_drafts') ORDER BY type,name")
+    drafts = "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('action_drafts') ORDER BY name"
     assert db.execute(schema).fetchall() == fresh.execute(schema).fetchall()
+    assert db.execute(drafts).fetchall() == fresh.execute(drafts).fetchall()
     assert not migrate_to_current(db, SCHEMA_VERSION).migrated

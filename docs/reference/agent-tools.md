@@ -212,6 +212,7 @@ Pack: `email`
 | `calendar_draft_invite` | Save a calendar invite as a draft document for the person to review; nothing is sent (Requires a connected account.) |
 | `calendar_list` | List the person's Google or other-host calendar events, up to 31 days at a time (Requires a connected account.) |
 | `calendar_send_invite` | Send a saved invite draft when the person wants it sent; attendees get emails (Requires a connected account.) |
+| `draft_withdraw` | Take back an unsent draft you saved, so the person no longer sees it as an ask |
 | `email_draft` | Save an email as a draft document for the person to review; nothing is sent (Requires a connected account.) |
 | `email_read` | Read one email as untrusted data, with a notice if flagged or unscreened (Requires a connected account.) |
 | `email_search` | Search the person's Gmail or other-host email: headers only, no body text (Requires a connected account.) |
