@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
-import BrowserFileChooser, { acceptHint, fileChooser, offline, type FileChooser } from './BrowserFileChooser.svelte';
+import BrowserFileChooser, { acceptHint, ChooserAsker, fileChooser, offline, type FileChooser } from './BrowserFileChooser.svelte';
 import { BrowserPaneApiError } from '$lib/api/browser';
 
 const phone = vi.hoisted(() => ({ value: false }));
@@ -252,6 +252,21 @@ describe('file chooser messages', () => {
 			.toEqual({ id: 'a', multiple: true, domain: 'example.org', accept: 'image/*', field: { x: 1, y: 2, width: 3, height: 4 } });
 		expect(fileChooser({ type: 'file_chooser', id: 'a' })).toEqual({ id: 'a', multiple: false, domain: null, accept: '', field: null });
 		expect(fileChooser({ type: 'frame', id: 'a' })).toBeNull();
+	});
+
+	it('offers a dialog only when the person pressed in the pane after the agent last acted', () => {
+		const message = { type: 'file_chooser', id: 'a' };
+		const clock = vi.spyOn(performance, 'now');
+		const at = (time: number) => clock.mockReturnValueOnce(time);
+		const asker = new ChooserAsker();
+		expect(asker.admit(message)).toBeNull();
+		at(10); asker.pressed();
+		expect(asker.admit(message)?.id).toBe('a');
+		at(20); asker.agentActed();
+		expect(asker.admit(message)).toBeNull();
+		at(30); asker.pressed();
+		expect(asker.admit(message)?.id).toBe('a');
+		clock.mockRestore();
 	});
 
 	it('names accepted kinds in words', () => {

@@ -59,11 +59,14 @@ async def attach_files(
     authorization: str = Header(default=""),
 ):
     """Hand the person's picked files to the page field that asked for them."""
-    _owned_thread(thread_id, authorization)
+    user = _owned_thread(thread_id, authorization)
     try:
         names = await browser_file_chooser.attach(thread_id, chooser_id, [(file.filename, file.file) for file in files])
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    except BrowserSessionError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    except (ValueError, BrowserSessionError) as exc:
+        status = 422 if isinstance(exc, ValueError) else 409
+        emit_product_event("browser_pane", "files_refused", thread_id=thread_id, user_id=user["id"],
+                           properties={"status": status})
+        raise HTTPException(status, str(exc)) from exc
+    emit_product_event("browser_pane", "files_attached", thread_id=thread_id, user_id=user["id"],
+                       properties={"count": len(names)})
     return {"attached": names}

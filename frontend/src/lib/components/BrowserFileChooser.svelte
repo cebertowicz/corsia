@@ -10,6 +10,19 @@
 			accept: typeof message.accept === 'string' ? message.accept : '', field: pageRect(message.field) };
 	}
 
+	/**
+	 * Whose press opened a page's file dialog. Chrome reports every dialog, also one an agent's click opened while the
+	 * pane is connected; only one that follows the person's own press in this pane, with no agent action since, is
+	 * offered to them. Any other is left alone, as it would be with no pane: the agent attaches files itself.
+	 */
+	export class ChooserAsker {
+		#person = -Infinity;
+		#agent = -Infinity;
+		pressed() { this.#person = performance.now(); }
+		agentActed() { this.#agent = performance.now(); }
+		admit(message: Record<string, unknown>): FileChooser | null { return this.#person > this.#agent ? fileChooser(message) : null; }
+	}
+
 	const KINDS: Record<string, string> = { 'image/*': 'images', 'video/*': 'videos', 'audio/*': 'audio', 'application/pdf': 'PDF' };
 
 	/** The field's accepted kinds in words ("PDF only", "Images and videos only"), or null when it takes any file. */

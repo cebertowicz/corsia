@@ -30,7 +30,7 @@ GONE = "The page isn’t waiting for a file. Press its button on the page to try
 
 @dataclass(frozen=True)
 class Chooser:
-    """The field waiting for files: one per thread, the newest one the page opened."""
+    """The field waiting for files: the newest one the page opened, as one pane's connection saw it."""
 
     id: str
     endpoint: str
@@ -38,7 +38,9 @@ class Chooser:
     multiple: bool
 
 
-_waiting: dict[str, Chooser] = {}
+# Each connected pane (the Mac and a phone, say) runs its own watch and names its own chooser, so one pane's newer
+# report never takes the field away from the pane whose person pressed.
+_waiting: dict[str, dict[object, Chooser]] = {}
 
 
 def _thread_root(thread_id: str) -> Path:
@@ -51,21 +53,33 @@ def _thread_root(thread_id: str) -> Path:
 
 async def watch(thread_id: str, endpoint: str, report: Callable[[dict], None]) -> None:
     """Intercept this page's file dialogs for as long as the pane's connection lasts."""
-    async with CdpClient(endpoint) as cdp:
-        await cdp.call("Page.enable")
-        await cdp.call("Page.setInterceptFileChooserDialog", enabled=True)
-        while True:
-            event = json.loads(await cdp.socket.recv())
-            if event.get("method") != "Page.fileChooserOpened" or not isinstance(params := event.get("params"), dict):
-                continue
-            node = params.get("backendNodeId")
-            if not isinstance(node, int):
-                continue  # Chrome names the field on every dialog a page opens from an input.
-            chooser = Chooser(secrets.token_urlsafe(16), endpoint, node, params.get("mode") == "selectMultiple")
-            _waiting[thread_id] = chooser
-            report({"type": "file_chooser", "id": chooser.id, "multiple": chooser.multiple,
-                     "domain": url_domain(await _frame_url(cdp, params.get("frameId"))),
-                     "accept": await _accept(cdp, node), "field": await _field_rect(cdp, node)})
+    pane = object()
+    try:
+        async with CdpClient(endpoint) as cdp:
+            await _report_choosers(cdp, thread_id, endpoint, pane, report)
+    finally:
+        if (choosers := _waiting.get(thread_id)) is not None:
+            choosers.pop(pane, None)
+            if not choosers:
+                _waiting.pop(thread_id, None)
+
+
+async def _report_choosers(cdp: CdpClient, thread_id: str, endpoint: str, pane: object,
+                           report: Callable[[dict], None]) -> None:
+    await cdp.call("Page.enable")
+    await cdp.call("Page.setInterceptFileChooserDialog", enabled=True)
+    while True:
+        event = json.loads(await cdp.socket.recv())
+        if event.get("method") != "Page.fileChooserOpened" or not isinstance(params := event.get("params"), dict):
+            continue
+        node = params.get("backendNodeId")
+        if not isinstance(node, int):
+            continue  # Chrome names the field on every dialog a page opens from an input.
+        chooser = Chooser(secrets.token_urlsafe(16), endpoint, node, params.get("mode") == "selectMultiple")
+        _waiting.setdefault(thread_id, {})[pane] = chooser
+        report({"type": "file_chooser", "id": chooser.id, "multiple": chooser.multiple,
+                "domain": url_domain(await _frame_url(cdp, params.get("frameId"))),
+                "accept": await _accept(cdp, node), "field": await _field_rect(cdp, node)})
 
 
 async def _frame_url(cdp: CdpClient, frame_id: object) -> str | None:
@@ -94,7 +108,7 @@ async def _accept(cdp: CdpClient, node: int) -> str:
         return ""
     attributes = dict(zip(flat[::2], flat[1::2]))
     accept = attributes.get("accept")
-    return accept[:500] if isinstance(accept, str) else ""
+    return accept if isinstance(accept, str) else ""
 
 
 async def _field_rect(cdp: CdpClient, node: int) -> dict | None:
@@ -111,8 +125,9 @@ async def _field_rect(cdp: CdpClient, node: int) -> dict | None:
 
 async def attach(thread_id: str, chooser_id: str, files: Sequence[tuple[str | None, BinaryIO]]) -> list[str]:
     """Write the person's files and set them on the waiting field; returns the names the field now holds."""
-    chooser = _waiting.get(thread_id)
-    if chooser is None or not secrets.compare_digest(chooser.id, chooser_id):
+    chooser = next((item for item in (_waiting.get(thread_id) or {}).values()
+                    if secrets.compare_digest(item.id, chooser_id)), None)
+    if chooser is None:
         raise BrowserSessionError(GONE)
     if not files or (not chooser.multiple and len(files) > 1):
         raise ValueError("This field takes one file")
@@ -123,8 +138,13 @@ async def attach(thread_id: str, chooser_id: str, files: Sequence[tuple[str | No
     except (BrowserSessionError, OSError) as exc:
         shutil.rmtree(paths[0].parent.parent, ignore_errors=True)
         raise BrowserSessionError(GONE) from exc
-    if _waiting.get(thread_id) is chooser:
-        del _waiting[thread_id]
+    # The field has its files: every pane's report of that same dialog is answered; a newer field's stays.
+    choosers = _waiting.get(thread_id) or {}
+    for pane, item in list(choosers.items()):
+        if (item.endpoint, item.node) == (chooser.endpoint, chooser.node):
+            del choosers[pane]
+    if not choosers:
+        _waiting.pop(thread_id, None)
     return [path.name for path in paths]
 
 

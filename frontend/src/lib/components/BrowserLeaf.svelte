@@ -23,7 +23,7 @@
 	import BrowserPageStatus, { type StreamEnd } from '$lib/components/BrowserPageStatus.svelte';
 	import BrowserSaveOffer from '$lib/components/BrowserSaveOffer.svelte';
 	import BrowserPasswordNotice from '$lib/components/BrowserPasswordNotice.svelte';
-	import BrowserFileChooser, { fileChooser, type FileChooser } from '$lib/components/BrowserFileChooser.svelte';
+	import BrowserFileChooser, { ChooserAsker, type FileChooser } from '$lib/components/BrowserFileChooser.svelte';
 	import { threads } from '$lib/stores/threads';
 	import { on } from '$lib/ws/events';
 	import { get } from 'svelte/store';
@@ -63,7 +63,7 @@
 	let image = $state<HTMLImageElement | null>(null);
 	let opening = false;
 	let saveOffer: BrowserSaveOffer | undefined;
-	let chooser = $state<FileChooser | null>(null);
+	let chooser = $state<FileChooser | null>(null), asker = new ChooserAsker();
 	let fitTimer: ReturnType<typeof setTimeout> | undefined;
 	let activePointer: number | null = null;
 	let clipboard: BrowserPaneClipboard<ClipboardItem> | null = null;
@@ -169,7 +169,7 @@
 		}
 		if (paneErrors.handle(message)) return;
 		if (clipboardReply(message, clipboard)) return;
-		if (message.type === 'file_chooser') { chooser = fileChooser(message); return; }
+		if (message.type === 'file_chooser') { chooser = asker.admit(message) ?? chooser; return; }
 		if (touchInput.handle(message)) return;
 		if (message.type === 'browser_target_changed') {
 			chooser = null;
@@ -185,7 +185,7 @@
 			return;
 		}
 		if (message.type === 'browser_agent') {
-			agent.acted(message);
+			agent.acted(message); asker.agentActed();
 			placeMarker();
 			return;
 		}
@@ -242,7 +242,7 @@
 			activePointer = event.pointerId;
 			if (!overlay) canvas.setPointerCapture(event.pointerId);
 			// Move before pressing because Chrome may use the last cursor position for a press.
-			paneInput.press(event, point);
+			paneInput.press(event, point); asker.pressed();
 		} else if (event.type === 'pointermove') {
 			// A touch drag scrolls the page, and the marker cannot follow its field there.
 			if (event.pointerType === 'touch' && activePointer !== null) agent.clearMark();
@@ -277,7 +277,7 @@
 			send,
 			navigator.clipboard, data => new ClipboardItem(data)
 		), (error, cut) => paneErrors.set('clipboard', error, cut), () => paneErrors.set('clipboard', null))) return;
-		send(keyMessage(event));
+		send(keyMessage(event)); if (event.type === 'keydown') asker.pressed();
 	}
 
 	function pastePage(event: ClipboardEvent) {
