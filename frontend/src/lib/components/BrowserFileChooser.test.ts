@@ -194,7 +194,7 @@ describe('BrowserFileChooser', () => {
 	});
 
 	it('says the page isn\'t waiting now and takes Choose file away when the server says so', async () => {
-		const now = 'The page isn’t waiting for a file now. Press its own button on the page to try again.';
+		const now = 'The page isn’t waiting for a file. Press its button on the page to try again.';
 		attach.mockRejectedValue(new BrowserPaneApiError(409, now));
 		open({ ...SINGLE, multiple: true });
 		pick([new File(['x'], 'a.pdf')]);
