@@ -117,11 +117,12 @@ REFUSED_ON_THE_FILLED_PAGE = [
     ("screenshot", "shot.png"),
     ("snapshot", "-c"),
     ("click", "input[value^=a]"),
+    ("upload", "input[type=file]", "/tmp/a.pdf"),
 ]
 ALLOWED_ON_THE_FILLED_PAGE = [
     ("snapshot",), ("snapshot", "-i"), ("click", "@e2"), ("fill", "@e3", "text"), ("get", "text", "@e1"),
     ("get", "url"), ("get", "title"), ("open", "https://example.com/next"), ("reload",), ("wait", "500"),
-    ("press", "Enter"), ("tab",),
+    ("press", "Enter"), ("tab",), ("upload", "@e4", "/tmp/a.pdf"),
 ]
 
 

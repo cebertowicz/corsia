@@ -150,6 +150,83 @@ describe('BrowserLeaf touch typing', () => {
 		canvas.dispatchEvent(pointer('pointerup', 90, 65, 'touch'));
 		expect(document.activeElement).not.toBe(input);
 	});
+	it('keeps the phone keyboard through a press elsewhere on the page and gives the pane the focus once the finger lifts', async () => {
+		const { canvas, socket } = render();
+		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
+		socket.receive({ type: 'text_fields', fields: [{ x: 10, y: 5, width: 40, height: 20, kind: 'password' }] });
+		canvas.dispatchEvent(pointer('pointerdown', 20, 35, 'touch'));
+		canvas.dispatchEvent(pointer('pointerup', 20, 35, 'touch'));
+		const input = host.querySelector<HTMLInputElement>('[data-pane-field]')!;
+		expect(document.activeElement).toBe(input);
+		// Taking the focus at the press would close the keyboard while the finger is down, and the page would move under it.
+		canvas.dispatchEvent(pointer('pointerdown', 90, 65, 'touch'));
+		expect(document.activeElement).toBe(input);
+		canvas.dispatchEvent(pointer('pointerup', 90, 65, 'touch'));
+		expect(document.activeElement).toBe(canvas);
+		expect(host.querySelector('[data-pane-field]')).toBeNull();
+		const presses = socket.sent.filter(message => message.type === 'input_mouse' && message.eventType !== 'mouseMoved');
+		expect(presses.slice(-2).map(({ eventType, x, y }) => [eventType, x, y])).toEqual([['mousePressed', 90, 40], ['mouseReleased', 90, 40]]);
+	});
+	it('raises a tapped field once the phone keyboard opens after the tap, as a real phone opens it', async () => {
+		vi.stubGlobal('innerHeight', 852);
+		const viewport = Object.assign(new EventTarget(), { height: 852, offsetTop: 0 });
+		vi.stubGlobal('visualViewport', viewport);
+		const { canvas, socket } = render();
+		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
+		const page = canvas.parentElement!;
+		const lift = () => Number.parseFloat(page.style.getPropertyValue('--pane-lift')) || 0;
+		// The pane starts 440 px down the window, so the field the canvas draws near its top is under a 472 px keyboard.
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+			return this === page ? new DOMRect(0, 440, 393, 412) : new DOMRect(0, 0, 0, 0);
+		});
+		socket.receive({ type: 'browser_password_page', visible: true });
+		socket.receive({ type: 'text_fields', fields: [{ x: 10, y: 5, width: 40, height: 20, kind: 'password' }] });
+		flushSync();
+		const notice = () => host.querySelector('.password-notice');
+		expect(notice()).not.toBeNull();
+		canvas.dispatchEvent(pointer('pointerdown', 20, 35, 'touch'));
+		canvas.dispatchEvent(pointer('pointerup', 20, 35, 'touch'));
+		expect(document.activeElement).toBe(host.querySelector('[data-pane-field]'));
+		// The tap's own fit runs before the keyboard is up, so only the keyboard's own resize can raise the field.
+		expect(lift()).toBe(0);
+		viewport.height = 472;
+		viewport.dispatchEvent(new Event('resize'));
+		// The field sits 30 px into the pane and is 20 px tall: 440 + 30 + 20 + 8 px gap - 472 = 26.
+		expect(lift()).toBe(26);
+		// While the person types into the field, the password notice leaves: on a short phone it would cover the field.
+		flushSync();
+		await vi.waitFor(() => expect(notice()).toBeNull());
+		viewport.height = 852;
+		viewport.dispatchEvent(new Event('resize'));
+		expect(lift()).toBe(0);
+		flushSync();
+		expect(notice()).not.toBeNull();
+	});
+	it.each([
+		['fails', (socket: FakeSocket) => socket.receive({ type: 'browser_state', state: 'error', reason: 'gone' })],
+		['ends', (socket: FakeSocket) => socket.drop()],
+	])('closes the keyboard target and drops the lift when the stream %s', async (_name, end) => {
+		vi.stubGlobal('innerHeight', 852);
+		const viewport = Object.assign(new EventTarget(), { height: 852, offsetTop: 0 });
+		vi.stubGlobal('visualViewport', viewport);
+		const { canvas, socket } = render();
+		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
+		const page = canvas.parentElement!;
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+			return this === page ? new DOMRect(0, 440, 393, 412) : new DOMRect(0, 0, 0, 0);
+		});
+		socket.receive({ type: 'text_fields', fields: [{ x: 10, y: 5, width: 40, height: 20, kind: 'password' }] });
+		canvas.dispatchEvent(pointer('pointerdown', 20, 35, 'touch'));
+		canvas.dispatchEvent(pointer('pointerup', 20, 35, 'touch'));
+		viewport.height = 472;
+		viewport.dispatchEvent(new Event('resize'));
+		expect(host.querySelector('[data-pane-field]')).not.toBeNull();
+		expect(page.style.getPropertyValue('--pane-lift')).toBe('26px');
+		end(socket);
+		flushSync();
+		expect(host.querySelector('[data-pane-field]')).toBeNull();
+		expect(page.style.getPropertyValue('--pane-lift')).toBe('0px');
+	});
 	it('closes the keyboard target when the page moves focus away or the person drags', async () => {
 		const { canvas, socket } = render();
 		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));

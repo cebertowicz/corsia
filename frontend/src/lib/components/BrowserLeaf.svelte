@@ -4,11 +4,12 @@
 	import { token } from '$lib/stores/auth';
 	import { theme } from '$lib/stores/theme';
 	import { drawFrame, FrameScrollShift } from '$lib/browserPane';
-	import { paneCoordinates, panePlacement, watchKeyboard } from '$lib/browserPaneGeometry';
+	import { paneCoordinates, panePlacement } from '$lib/browserPaneGeometry';
 	import { PaneAppearance } from '$lib/browserPaneAppearance';
 	import { agentColor } from '$lib/docPresence';
 	import { BrowserPaneInput, isPersonText, keyMessage, wheelPixels } from '$lib/browserPaneInput';
 	import { BrowserPaneTouch } from '$lib/browserPaneTouch';
+	import './BrowserPaneLift.css';
 	import { BrowserPaneStats } from '$lib/browserPaneStats';
 	import { BrowserPaneFrames } from '$lib/browserPaneFrames';
 	import { BrowserPaneReturn } from '$lib/browserPaneReturn';
@@ -35,6 +36,7 @@
 	let socket: WebSocket | null = null;
 	let passwordPage = $state(false);
 	let keyboardOpen = $state(false);
+	let fieldFocused = $state(false);
 	let status = $state('');
 	const paneErrors = new BrowserPaneErrors();
 	let ended = $state<StreamEnd>(false);
@@ -66,20 +68,20 @@
 	const appearance = new PaneAppearance(() => canvas, () => socket, () => get(theme));
 	const frameScroll = new FrameScrollShift(() => redraw());
 	const stats = new BrowserPaneStats(() => socket?.bufferedAmount ?? 0);
-	const frames = new BrowserPaneFrames(stats, (next, frameWidth, frameHeight, metadata) => {
+	const frames = new BrowserPaneFrames(stats, (next, frameWidth, frameHeight, metadata) => touchInput.frame(() => {
 		frameScroll.replace(metadata);
 		width = frameWidth;
 		height = frameHeight;
 		image = next;
 		redraw();
-	});
+	}));
 	const paneReturn = new BrowserPaneReturn(() => streamEnded, connect);
 	const send = (message: object) => {
 		if (socket?.readyState !== WebSocket.OPEN) return;
 		if (isPersonText(message)) saveOffer?.typed();
 		socket.send(JSON.stringify(stats.stamp(message)));
 	};
-	const touchInput = new BrowserPaneTouch(send, event => sendMouse(event, true));
+	const touchInput = new BrowserPaneTouch(send, event => sendMouse(event, true), focused => { fieldFocused = focused; });
 	const paneInput = new BrowserPaneInput(send, delta => {
 		touchInput.close();
 		frameScroll.shift(delta);
@@ -165,10 +167,8 @@
 		}
 		if (paneErrors.handle(message)) return;
 		if (clipboardReply(message, clipboard)) return;
-		if (message.type === 'text_fields') { touchInput.setFields(message.fields); return; }
-		if (message.type === 'text_field_blurred') { touchInput.close(); return; }
+		if (touchInput.handle(message)) return;
 		if (message.type === 'browser_target_changed') {
-			touchInput.clear();
 			appearance.forget();
 			appearance.send();
 			return;
@@ -238,7 +238,7 @@
 		if (!point) return;
 		if (event.pointerType === 'touch' && !overlay) event.preventDefault();
 		if (event.type === 'pointerdown') {
-			if (!overlay) { touchFocus = event.pointerType === 'touch' || event.pointerType === 'pen'; canvas.focus(); }
+			if (!overlay) { touchFocus = event.pointerType === 'touch' || event.pointerType === 'pen'; if (!touchInput.focused) canvas.focus(); }
 			activePointer = event.pointerId;
 			if (!overlay) canvas.setPointerCapture(event.pointerId);
 			// Move before pressing because Chrome may use the last cursor position for a press.
@@ -250,6 +250,7 @@
 		} else {
 			const tapped = paneInput.release(event, point, event.type === 'pointercancel');
 			if (tapped && event.pointerType === 'touch' && !overlay) touchInput.tap(point, canvas, placement());
+			if (!overlay && !touchInput.focused && document.activeElement !== canvas) canvas.focus();
 			if (!overlay && canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
 			activePointer = null;
 		}
@@ -345,7 +346,7 @@
 
 	$effect(() => {
 		if (!browser || !streamThreadId) return;
-		const unwatchKeyboard = watchKeyboard(open => { keyboardOpen = open; });
+		const unwatchKeyboard = touchInput.watchKeyboard(open => { keyboardOpen = open; });
 		untrack(connect);
 		const unlisten = paneReturn.listen();
 		const unsubscribe = on('browser_opened', (data: { thread_id?: string }) => {
@@ -377,7 +378,8 @@
 		<textarea bind:this={keyTarget} class="pane-keys" aria-label="Type into the shared browser" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown={event => sendKey(event, true)} onkeyup={event => sendKey(event, true)} onpaste={pastePage} oninput={() => { keyTarget.value = ''; }}></textarea>
 		<canvas bind:this={canvas} tabindex="-1" aria-label="Shared browser" onfocus={() => { if (!touchFocus) keyTarget.focus({ preventScroll: true }); }} onpointerdown={sendMouse} onpointerup={sendMouse} onpointercancel={sendMouse} onpointermove={sendMouse} oncontextmenu={event => event.preventDefault()} onwheel={sendWheel} onkeydown={event => sendKey(event)} onkeyup={event => sendKey(event)}></canvas>
 		<BrowserPageStatus status={pageStatus} {streaming} {ended} onreconnect={connect} onretry={() => void go()} onundo={paneErrors.canUndoCut ? () => { socket?.send(JSON.stringify({ type: 'clipboard_undo' })); paneErrors.resetUndo(); } : undefined} />
-		{#if passwordNotice}<BrowserPasswordNotice top={keyboardOpen} />{/if}
+		<!-- Once the person is typing into a page field, the field itself is what the notice asked for; on a short phone the notice would cover it. -->
+		{#if passwordNotice && !(keyboardOpen && fieldFocused)}<BrowserPasswordNotice top={keyboardOpen} />{/if}
 		<BrowserSaveOffer bind:this={saveOffer} {threadId} {passwordPage} onrestorefocus={() => canvas.focus()} />
 	</div>
 </div>
@@ -387,12 +389,11 @@
 	.browser-page { position: relative; display: flex; flex: 1; min-height: 0; overflow: hidden; }
 	.browser-page::after { content: ''; position: absolute; inset: 0; border: 2px solid var(--presence-color, var(--accent)); opacity: 0; pointer-events: none; transition: opacity 160ms ease; }
 	.browser-page.agent-present::after { opacity: 1; }
-	.agent-field-marker { position: absolute; z-index: 1; display: inline-flex; transform: translateY(-50%); opacity: 0; visibility: hidden; transition: opacity 160ms ease, visibility 0s linear 160ms; }
+	.agent-field-marker { position: absolute; z-index: 1; display: inline-flex; transform: translateY(-50%); translate: 0 calc(-1 * var(--pane-lift, 0px)); opacity: 0; visibility: hidden; transition: opacity 160ms ease, visibility 0s linear 160ms, var(--lift-move); }
 	.agent-field-marker.above { transform: translate(-100%, -100%); }
-	.agent-field-marker.shown { opacity: 1; visibility: visible; transition: opacity 160ms ease; }
+	.agent-field-marker.shown { opacity: 1; visibility: visible; transition: opacity 160ms ease, var(--lift-move); }
 	.agent-field-marker :global(.avatar) { box-shadow: 0 0 0 2px var(--bg-primary); }
 	.pane-keys { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; pointer-events: none; color: transparent; caret-color: transparent; }
-	canvas { flex: 1; min-height: 0; width: 100%; outline: none; touch-action: none; transition: opacity 160ms ease; }
+	canvas { flex: 1; min-height: 0; width: 100%; outline: none; touch-action: none; transition: opacity 160ms ease, var(--lift-move); translate: 0 calc(-1 * var(--pane-lift, 0px)); }
 	.browser-page.ended canvas { opacity: 0.4; }
-	@media (prefers-reduced-motion: reduce) { canvas, .browser-page::after, .agent-field-marker, .agent-field-marker.shown { transition: none; } }
 </style>

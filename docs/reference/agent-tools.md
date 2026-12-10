@@ -199,6 +199,7 @@ Pack: `web`
 | Tool | Description |
 |---|---|
 | `browser_run_steps` | Run setup steps from a System or installed skill |
+| `browser_upload` | Attach files to a page's file upload field |
 | `web_fetch` | Fetch a URL as readable text |
 | `web_search` | Search the web |
 

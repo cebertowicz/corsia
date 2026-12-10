@@ -37,27 +37,36 @@ from registry.retirement_predicate import RETIREMENT_NOT_EXEMPT_CLAUSE
 
 
 def pane_for_thread(thread_id: str) -> dict:
-    """Assemble the hierarchical pane payload for one thread. Read-only."""
+    """Assemble the read-only pane; item kept is bool or None when unknown."""
     db = get_db()
     try:
         arts = _artifacts_for_thread(db, thread_id)
-        policies = list_registered_repo_policies(db=db)
+        invalid_policies: list[str] = []
+        policies = list_registered_repo_policies(db=db, invalid=invalid_policies)
         needs_attention = _needs_attention(db, thread_id)
         not_exempt_ids = _not_exempt_artifact_ids(db, thread_id)
+        from registry.keep_pane import pane_keep_fields
+        from registry.keep_removals import removed_for_thread
+
+        now = datetime.now(timezone.utc)
+        group_cache: dict = {}
+        groups_and_paths = {a['path']: grouping.group_and_resolved_path(a['path'], policies=policies, cache=group_cache)
+                            for a in arts if a.get('path')}
+        paths = [path for path, (_, resolved) in groups_and_paths.items() if resolved is not None]
+        resolved_paths = {path: groups_and_paths[path][1] for path in paths}
+        keep_fields = pane_keep_fields(db, resolved_paths, now, policies=policies,
+                                       policy_invalid=bool(invalid_policies))
+        visible = _items_with_keep(arts, not_exempt_ids, keep_fields)
+        removed = removed_for_thread(db, thread_id, now)
     finally:
         db.close()
-
-    cache: dict = {}
-    visible = [
-        (artifact, _artifact_item(artifact, not_exempt_ids)) for artifact in arts
-    ]
 
     attention_ids = {item["artifact_id"] for item in needs_attention}
     groups: dict[str, dict] = {}
     group_sort: dict[str, str] = {}
     top_level: list[dict] = []
     for a, item in visible:
-        assignment = grouping.group_for_path(a.get("path"), policies=policies, cache=cache)
+        assignment = groups_and_paths.get(a.get("path"), (None, None))[0]
         if assignment is None:
             top_level.append(item)
             continue
@@ -100,9 +109,23 @@ def pane_for_thread(thread_id: str) -> dict:
     return {
         "nodes": nodes,
         "needs_attention": needs_attention,
+        "removed": removed,
         # One-release stale-client compatibility; no producer or History lane.
         "history": [],
     }
+
+
+def _items_with_keep(arts, not_exempt_ids, keep_fields):
+    visible = []
+    for artifact in arts:
+        item = _artifact_item(artifact, not_exempt_ids)
+        item.update(kept=False, leave_date=None)
+        path = artifact.get("path")
+        if path in keep_fields:
+            kept, leave = keep_fields[path]
+            item.update(kept=kept, leave_date=leave)
+        visible.append((artifact, item))
+    return visible
 
 
 def _non_pane_type_exclusion() -> tuple[str, list[str]]:

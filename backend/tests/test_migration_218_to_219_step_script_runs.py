@@ -16,7 +16,7 @@ def test_migration_and_fresh_schema_match():
     migrate_218_to_219(db)
     assert list(db.execute("PRAGMA table_info(step_script_runs)")) == expected
     assert db.execute("SELECT 1 FROM sqlite_master WHERE name='idx_step_script_runs_state_created'").fetchone()
-    assert SCHEMA_VERSION == 219
+    assert SCHEMA_VERSION == 220
     assert MIGRATIONS[218] is migrate_218_to_219
     db.close()
 

@@ -115,7 +115,7 @@ def test_omlx_rows_keep_server_capacity_and_add_the_resolved_checkpoint_cap(isol
         db.close()
 
     models = [{"model_id": "Qwen3.8-Flash-Next", "context_length": 1_000_000}]
-    add_catalog_ids(models, "omlx")
+    add_catalog_ids(models, "omlx", "srv-test")
 
     assert models == [{
         "model_id": "Qwen3.8-Flash-Next",
@@ -151,7 +151,7 @@ def test_network_rows_keep_catalog_id_when_profile_batch_read_fails(isolated_db,
     )
 
     models = [{"model_id": "Qwen3.8-Flash-Next", "context_length": 1_000_000}]
-    add_catalog_ids(models, "omlx")
+    add_catalog_ids(models, "omlx", "srv-test")
 
     assert models[0]["db_id"] == model_id
     assert models[0]["context_window_override"] is None

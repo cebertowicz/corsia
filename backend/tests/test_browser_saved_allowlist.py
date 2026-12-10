@@ -15,6 +15,7 @@ from tests.browser_process_fixture import synthetic_browser  # noqa: F401
     ['wait', '--load', 'networkidle'], ['screenshot', '/tmp/a.png'],
     ['screenshot', '--full', '/tmp/a.png'],
     ['get', 'title'], ['get', 'url'], ['reload'],
+    ['upload', '@e1', '/tmp/a.pdf'], ['upload', '@e1', '/tmp/a.pdf', '/tmp/b.pdf'],
 ])
 def test_public_agent_shapes(args):
     assert commands._saved_command(args, pane=False)
@@ -43,6 +44,7 @@ def test_public_pane_shapes(args):
     ['fill', '#a', '-q'], ['eval', 'document.cookie'],
     ['screenshot', '--full'], ['screenshot', '--full', '--headers'],
     ['screenshot', '--full', '/tmp/a.png', 'x'], ['screenshot', '--headers', '/tmp/a.png'],
+    ['upload', '-p', '/tmp/a.pdf'], ['upload', '@e1', 'a.pdf'], ['upload', '@e1'], ['upload', '@e1', '--headers'],
 ])
 async def test_saved_public_path_refuses_other_shapes(synthetic_browser, monkeypatch, args):
     monkeypatch.setattr(browser_launch, '_owner_key', lambda _: 'owner')

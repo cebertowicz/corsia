@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from host_access import browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity as identity
 from host_access import browser_agent_verbs, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_pane_state, browser_saved_fills, browser_step_lifecycle
+from host_access import browser_upload
 from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
 from infra.product_events import emit_product_event
 
@@ -130,6 +131,8 @@ def _saved_command(args: Sequence[str], *, pane: bool, single_dash_fill: bool = 
             command == "screenshot" and len(args) == 2 and not args[1].startswith("-") or
             tuple(args[:2]) == ("screenshot", "--full") and len(args) == 3 and not args[2].startswith("-") or
             command == "tab" and (len(args) == 1 or len(args) == 2 and args[1] not in {"new", "close"}) or
+            command == "upload" and len(args) >= 3 and not args[1].startswith("-") and
+            all(os.path.isabs(path) for path in args[2:]) or
             command in browser_agent_verbs.VERBS and browser_agent_verbs.admitted(args))
 
 
@@ -242,6 +245,11 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
                 # browser_agent_verbs), never as a fill turned into one here.
                 raise BrowserSessionError(_SAVED_DROPDOWN_REFUSAL)
             args = ("select", args[1], args[2])
+        landing = None
+        if args[0] == "upload":
+            if not guarded:
+                raise BrowserSessionError("there is no page open to upload to")
+            landing = await browser_upload.require_top_document_field(command, endpoint, args[1], timeout, thread_id)
         history = saved_sign_in and not pane and args[0] in {"back", "forward"}
         browser_pane_state.page_command_starting(thread_id, tuple(args))
         async with browser_history.after_history_move(owner, runtime, thread_id, command, active=history):
@@ -263,6 +271,9 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
     rendered = owner._model_result(result, runtime.record)
     if saved_sign_in and not pane:
         rendered = browser_agent_verbs.saved_result(args, rendered, unfinished)
+    if landing is not None and not unfinished and not rendered.startswith("Error:"):
+        # The site the reply names comes from the document the check marked, confirmed still showing after the upload.
+        rendered = await browser_upload.landed(endpoint, landing)
     if args[0] == "tab" and len(args) == 2 and args[1] != "list" and not unfinished and not rendered.startswith("Error:"):
         browser_pane_state.target_changed(thread_id)
     # Only the open that starts a session reveals the pane tab, so a tab the person closed stays shut until
