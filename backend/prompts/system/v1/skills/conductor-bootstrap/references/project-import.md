@@ -25,7 +25,7 @@ Add these as your own plan tasks before you start, so the person can watch them:
    5. What would you hand to agents right away, what do you want to see before it happens, and what should they never do?
    6. What practices or standards do you hold this work to (reviews, testing, approvals, style)?
 
-   Answers may arrive over several messages; follow up once on anything vague. Write the person's role and how they like to work into the workspace `USER.md` (if you can't write it, send the CORSIA agent the lines to add). Their role and decision rights for this project go in the charter (SKILL step 2).
+   Answers may arrive over several messages; follow up once on anything vague. What they decide for this project goes in `context/WHO-DECIDES.md` (SKILL step 2). Send the CORSIA agent anything they said about where they differ from how CORSIA works by default, for their profile (`references/alignment-files.md`).
 
 3. **Research how this work is done well.** Build on the published model step 2 found, if any; then, for this kind of work (for example a web app, a research program, a sales pipeline), look up current, credible practice: how strong teams structure it, what they check before calling something done, common failure modes. Cite sources. Note where the person's current process already matches and where it differs; differences are suggestions, never imposed.
 
@@ -34,7 +34,7 @@ Add these as your own plan tasks before you start, so the person can watch them:
    - **Sources:** each place the work lives (step 2, question 3). For each: how fresh its data is and how CORSIA can read it (a connected app, an event, a scheduled read, or not at all), and what is lost when it can't.
    - **How it could go wrong:** where coordination is likely to fail (a handoff, a stale source, a decision nobody owns, work nobody checks), each with how the project will catch or prevent it.
 
-   The Sources and How-it-could-go-wrong tables are drafts of the charter's canonical-sources table, input inventory and standing risks (SKILL step 2): once the person agrees, write each row there once and keep no second copy.
+   Once the person agrees, each Sources row goes once in the project's `shared/INDEX.md` and the input inventory (SKILL steps 2 and 3), and each How-it-could-go-wrong row becomes an item in your plan, not a line in a file. Keep no second copy.
 
 5. **Calibrate delegation.** From steps 2–4, write down three things: what agents do without asking, what they bring to the person first, and what they never do. Add the signals that should move that line later: for example, ten clean results in a row widen it; a correction or an escaped defect narrows it. These become the standing grants and approval gates in the coordination model.
 

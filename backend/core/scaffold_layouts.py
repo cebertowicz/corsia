@@ -70,7 +70,7 @@ def _project_layout(name: str, description: str) -> _Layout:
             ),
             ("AGENTS.md", _offline_connector("Codex", project=True)),
             ("CLAUDE.md", _offline_connector("Claude Code", project=True)),
-            ("context/PROJECT.md", _project_charter(name, description_text)),
+            ("context/PROJECT.md", _project_brief(name, description_text)),
             (
                 "context/COORDINATION-MODEL.md",
                 _project_coordination_model(name),
@@ -112,7 +112,7 @@ def _offline_connector(harness: str, *, project: bool) -> str:
     )
 
 
-def _project_charter(name: str, description: str) -> str:
+def _project_brief(name: str, description: str) -> str:
     """Return the project brief scaffold: purpose, goals, measures and terms."""
     return (
         f"# {name}\n\n"

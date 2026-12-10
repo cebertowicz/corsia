@@ -20,7 +20,7 @@ These files keep every agent aimed the same way: what the work is for, what come
 
 - Create a file only when it has lines of its own to hold. Create no empty file, and no other file in a `context/` or `shared/standards/` folder.
 - One standing exception: `INDEX.md` in a workspace's or a project's `shared/standards/` folder. CORSIA saves no standards file there until that index exists, and only that scope's lead or the person can create it. It lists the folder's files and holds no rule. An agent's own folder needs none.
-- One exception for now: a project's coordination model (setup step 3: `context/COORDINATION-MODEL.md` and the files of a published model the person chose). Nothing this page gives a home goes there.
+- One exception for now: a project's coordination model (setup step 3: `context/COORDINATION-MODEL.md` and the files of a published model the person chose). Nothing this page gives a home goes there, and a model's own file for one of those homes (such as a `PROJECT.md` template) is not installed: write that file from this page.
 - With one agent and no project, the set is: the profile; a one-line workspace brief; the agent's responsibility; the agent's priorities once the person says what it should solve first; the workspace's who decides once the person has said which calls they keep; its never-lines once they have said what must never happen.
 - A scope's **lead** is the CORSIA agent for the workspace and the conductor for a project.
 

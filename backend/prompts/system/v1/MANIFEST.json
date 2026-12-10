@@ -178,10 +178,10 @@
       "sha256": "ef1da5b369cdf521bc45552c9fc8ee652290bf25cc2739809a073e5721fd02ca"
     },
     {
-      "bytes": 10399,
+      "bytes": 10529,
       "kind": "skill",
       "path": "skills/conductor-bootstrap/references/alignment-files.md",
-      "sha256": "09702a485ecf435c27021382cd9eebdacd5996a5765f54f9150a379e67b3de7e"
+      "sha256": "b67ddddcfd85c71bf2a794f8e0a3beee7cb2e8dc102ef9f31cc202ac33ecf39b"
     },
     {
       "bytes": 3008,
@@ -232,16 +232,16 @@
       "sha256": "5fe60c913504b65326292b94decc9415664cf6b59d2391501239c52e34ddf847"
     },
     {
-      "bytes": 3812,
+      "bytes": 3809,
       "kind": "skill",
       "path": "skills/conductor-bootstrap/references/priorities-files.md",
-      "sha256": "70b7201a1fe1b68c696a41dae928aed305e4a754badb273944777f822ac124e8"
+      "sha256": "df1439737a065f43b7cfb413b43b83735f9da17b315d1c43630aec30f61de2b8"
     },
     {
-      "bytes": 7206,
+      "bytes": 7232,
       "kind": "skill",
       "path": "skills/conductor-bootstrap/references/project-import.md",
-      "sha256": "a2c87f88deb6100d69e5da9164010eff28a43cf02494ccd7e5fc79061c15ddb8"
+      "sha256": "f729cc813c4cdc57abdc15f177c0b5ef93d1de9ad916c9c2d144e8bbc479d226"
     },
     {
       "bytes": 13679,
