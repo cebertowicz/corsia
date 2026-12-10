@@ -68,6 +68,8 @@ BROWSER_SENT = {
     # The first button declares POST, so the form's own GET default only shows when the page sends the form itself.
     "first-post": _FORM.replace("<button id=go>", "<button id=go formmethod=post>")
     + "<script>f.addEventListener('submit', e => { e.preventDefault(); setTimeout(() => f.submit(), 50); });</script>",
+    # An element named input that isn't an HTML input (here an SVG one) is not a control the fill reads.
+    "svg": _FORM.replace("<button id=go>", "<svg><input/></svg><button id=go>"),
 }
 # A sign-in in a dialog whose first button closes it; its Sign in button uses the form's own method.
 DIALOG = ("<dialog open><form id=f action=/after><input id=pw name=pw type=password>"

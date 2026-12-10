@@ -48,7 +48,8 @@ const declares = (el, name) => Element.prototype.hasAttribute.call(el, name);
 const submits = el => el instanceof HTMLButtonElement ? own(B, 'type').call(el) === 'submit'
   : el instanceof HTMLInputElement && ['submit', 'image'].includes(type.call(el));
 const controls = form => [...form.getRootNode().querySelectorAll('button, input')]
-  .filter(el => (el instanceof HTMLButtonElement ? own(B, 'form') : owner).call(el) === form);
+  .filter(el => (el instanceof HTMLButtonElement || el instanceof HTMLInputElement)
+    && (el instanceof HTMLButtonElement ? own(B, 'form') : owner).call(el) === form);
 const submitter = form => form && controls(form).find(submits) || null;
 const action = form => {
   if (!form) return '';
