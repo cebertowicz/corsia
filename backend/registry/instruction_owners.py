@@ -154,6 +154,14 @@ def _agent_owners(file: InstructionFile, named: str | None, *, db) -> tuple[str,
     return tuple(owners)
 
 
+def owner_agents_at(path: str | Path | None, *, workspace: str | Path, db) -> tuple[str, ...] | None:
+    """The agents the owner picker offers for the document at ``path``; None when any agent may own it.
+
+    Reads a standards file's workflow from disk, so no caller asks inside a write transaction.
+    """
+    return check_owner_change(path, None, workspace=workspace, db=db).owners
+
+
 def is_allowed_owner(owner: str | None, file: InstructionFile, *, db) -> bool:
     """Whether ``owner`` (a recorded owner, or None for none) may own the file."""
     if owner is None:
@@ -298,6 +306,8 @@ class OwnerChangeCheck:
 
     path: str | None
     refusal: str | None
+    #: The agents the file may have besides the person, the default first; None when any agent may own it.
+    owners: tuple[str, ...] | None = None
 
     def moved(self, path: str | Path | None) -> bool:
         """Whether the file is no longer where it was judged; ask inside the write transaction."""
@@ -322,20 +332,21 @@ def check_owner_change(
     transaction (a standards file's workflow is resolved from disk). The tool and the rehome API
     name a document by its place, so one that moved since is not found there; the owner picker
     names it by id, so it asks the result inside the transaction whether the file moved.
-    ``to_person`` words the refusal for the owner picker.
+    ``to_person`` words the refusal for the owner picker. The result also carries the file's allowed
+    agents (``owners``), so a caller that needs both reads them once; ``new_owner`` None judges nothing.
     """
     from registry.document_supervisor import AGENT_FILE_REFUSAL, INSTRUCTION_FILE_REFUSAL, STANDARDS_FILE_REFUSAL
 
     judged = str(path) if path else None
-    file = classify(path, workspace=workspace, db=db) if path and new_owner is not None else None
-    if file is None or new_owner == UI_PRINCIPAL:
+    file = classify(path, workspace=workspace, db=db) if path else None
+    if file is None:
         return OwnerChangeCheck(judged, None)
     named = workflow_owner(file, db=db)
     owners = _agent_owners(file, named, db=db)
-    if new_owner in owners:
-        return OwnerChangeCheck(judged, None)
+    if new_owner is None or new_owner == UI_PRINCIPAL or new_owner in owners:
+        return OwnerChangeCheck(judged, None, owners)
     if to_person:
-        return OwnerChangeCheck(judged, _person_refusal(owners, db=db))
+        return OwnerChangeCheck(judged, _person_refusal(owners, db=db), owners)
     shown = display_path(file, workspace=workspace, db=db)
     if file.scope == "agent":
         refusal = AGENT_FILE_REFUSAL.format(path=shown, agent=principal_label(file.scope_id, db=db))
@@ -346,4 +357,4 @@ def check_owner_change(
         refusal = INSTRUCTION_FILE_REFUSAL.format(
             path=shown, scope=scope_label(file.scope, file.scope_id, db=db),
             lead=principal_label(owners[0] if owners else None, db=db))
-    return OwnerChangeCheck(judged, refusal)
+    return OwnerChangeCheck(judged, refusal, owners)
