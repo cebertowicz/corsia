@@ -18,7 +18,9 @@ import pytest
 from infra.platform_paths import WorkspaceSelection
 from tests.linux_sandbox_test_support import linux_sandbox_root  # noqa: F401
 from tools.host_path_policy import ProtectedHostPathPolicy
-from tools.shell_instruction_deny import SHELL_INSTRUCTION_GUIDANCE, InstructionDenies, instruction_deny_paths
+from tools.shell_instruction_deny import (
+    SHELL_INSTRUCTION_GUIDANCE, InstructionDenies, ensure_instruction_folders, instruction_deny_paths, person_owned_query,
+)
 
 AGENT = "agent-one"
 OTHER_AGENT = "agent-two"
@@ -52,11 +54,15 @@ def scope(isolated_db, tmp_path, monkeypatch):
         "workspace_agent_person": workspace / ".threads" / OTHER_AGENT / "context" / "PRIORITIES.md",
         "ordinary_shared": project / "shared" / "notes" / "plan.md",
         "person_ordinary": project / "shared" / "notes" / "mine.md",
+        # The person's, but not instruction files by the file tools' rule: not .md, or a level too deep.
+        "person_agent_text": project / ".threads" / AGENT / "context" / "notes.txt",
+        "person_agent_nested": project / ".threads" / AGENT / "context" / "old" / "PRIORITIES.md",
     }
     for path in files.values():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("original")
-    for key in ("person_priorities", "person_standard", "workspace_agent_person", "person_ordinary", "project_context"):
+    for key in ("person_priorities", "person_standard", "workspace_agent_person", "person_ordinary", "project_context",
+                "person_agent_text", "person_agent_nested"):
         service.register_write_strict("ui", str(files[key]), db=db)
     for key in ("agent_own", "agent_working", "ordinary_shared"):
         service.register_write_strict(AGENT, str(files[key]), db=db)
@@ -90,9 +96,26 @@ def test_inventory_has_shared_folders_and_only_the_persons_agent_files(scope, de
     assert set(files) == {
         scope["person_priorities"], scope["person_standard"], scope["workspace_agent_person"],
     }
-    # An agent's own file, its working files and an ordinary shared file are never listed.
-    for key in ("agent_own", "agent_working", "ordinary_shared", "person_ordinary"):
+    # An agent's own file, its working files, an ordinary shared file and the person's files in an
+    # agent's folder that the file tools don't treat as instruction files are never listed.
+    for key in ("agent_own", "agent_working", "ordinary_shared", "person_ordinary", "person_agent_text",
+                "person_agent_nested"):
         assert scope[key] not in files
+
+
+def test_configured_workspace_files_outside_context_are_listed_one_by_one(scope):
+    """A configured bootloader file is an instruction file wherever it sits, as the file tools read it."""
+    import json
+
+    workspace, db = scope["workspace"], scope["db"]
+    names = ["AGENTS.md", "context/PROFILE.md", ".", ".."]
+    db.execute("INSERT INTO settings (key, value, updated_at) VALUES ('workspace_context', ?, 't')",
+               (json.dumps({"bootloader_files": names}),))
+    folders, files = instruction_deny_paths(workspace, db)
+    assert workspace / "AGENTS.md" in files
+    # One inside context/ is already under the folder deny; the workspace itself and above are never listed.
+    assert workspace / "context" / "PROFILE.md" not in files
+    assert workspace not in files and workspace.parent not in files
 
 
 def test_unresolvable_project_adds_no_folders_and_never_raises(scope, monkeypatch):
@@ -108,12 +131,8 @@ def test_unresolvable_project_adds_no_folders_and_never_raises(scope, monkeypatc
 
 
 def test_inventory_is_one_indexed_person_query(scope):
-    plan = scope["db"].execute(
-        "EXPLAIN QUERY PLAN SELECT i.external_id FROM artifact_registrations r "
-        "CROSS JOIN artifact_identities i ON r.artifact_id = i.id WHERE r.parent_thread_id = ? "
-        "AND r.relationship_state IN ('owner-pinned','owner-active') AND i.integration = 'workspace'",
-        ("ui",),
-    ).fetchall()
+    sql, params = person_owned_query()  # the query the inventory runs, not a copy of it
+    plan = scope["db"].execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
     assert any("idx_artifact_registrations_thread" in str(tuple(row)) for row in plan)
 
 
@@ -196,6 +215,43 @@ def test_shell_guidance_names_the_rule_for_a_refused_instruction_write(scope, de
     assert policy.denial_guidance_for_paths([scope["agent_own"]]) is None
     macos = f"cp: {scope['project_context']}: Operation not permitted"
     assert SHELL_INSTRUCTION_GUIDANCE in policy.denial_guidance_for_output(macos)
+    # Any file in an instruction folder is refused, not only instruction files: the wording says so.
+    assert policy.denial_guidance_for_paths([scope["project_context"].parent / "draft.txt"])
+    assert "instruction folder" in SHELL_INSTRUCTION_GUIDANCE
+
+
+def test_each_worded_refusal_records_one_event_without_a_path(scope, denies, monkeypatch):
+    from infra import product_events
+
+    seen = []
+    monkeypatch.setattr(product_events, "emit_product_event",
+                        lambda category, action, **kw: seen.append((category, action, kw)))
+    instruction = InstructionDenies(*denies)
+    assert instruction.refusal(scope["project_context"])
+    assert instruction.refusal(scope["person_priorities"])
+    assert instruction.refusal(scope["agent_own"]) is None
+    assert seen == [
+        ("shell_instruction_deny", "refused", {"properties": {"kind": "folder"}}),
+        ("shell_instruction_deny", "refused", {"properties": {"kind": "file"}}),
+    ]
+
+
+def test_missing_instruction_folders_are_made_under_an_existing_scope_or_the_shell_fails(tmp_path, monkeypatch):
+    scope_root = tmp_path / "project"
+    scope_root.mkdir()
+    standards = scope_root / "shared" / "standards"  # shared/ is missing too
+    no_scope = tmp_path / "gone" / "context"
+    ensure_instruction_folders((standards, no_scope))
+    assert standards.is_dir()
+    assert not no_scope.parent.exists()
+    context = scope_root / "context"
+
+    def refuse(self, *args, **kwargs):
+        raise PermissionError("read-only volume")
+
+    monkeypatch.setattr(Path, "mkdir", refuse)
+    with pytest.raises(RuntimeError, match="could not be created"):
+        ensure_instruction_folders((context,))
 
 
 def test_linux_read_only_refusal_names_the_path(scope, denies, tmp_path, monkeypatch):
@@ -257,7 +313,9 @@ def test_linux_argv_binds_the_instruction_paths_read_only(linux_sandbox_root, mo
     workspace = home / "work"
     project = workspace / "projects" / "alpha"
     orphan = workspace / "projects" / "beta" / "shared" / "standards"  # its project has no shared/ folder
-    folders = [workspace / "context", workspace / "shared" / "standards", project / "context", project / "shared" / "standards", orphan]
+    unscoped = workspace / "projects" / "gamma" / "context"  # its project folder does not exist
+    folders = [workspace / "context", workspace / "shared" / "standards", project / "context",
+               project / "shared" / "standards", orphan, unscoped]
     (workspace / "projects" / "beta").mkdir(parents=True)
     for folder in (folders[0], folders[2], folders[3]):  # workspace shared/standards is missing
         folder.mkdir(parents=True)
@@ -294,10 +352,14 @@ def test_linux_argv_binds_the_instruction_paths_read_only(linux_sandbox_root, mo
     assert folders[1].is_dir()
     assert binds[str(folders[1])] == "--ro-bind"
     assert str(workspace / "shared") not in _ro_binds(argv)
-    # A missing parent is not created, and nothing above it is frozen.
-    assert not orphan.parent.exists()
-    assert str(orphan) not in binds
-    assert str(workspace / "projects" / "beta") not in _ro_binds(argv)
+    # Under an existing scope a missing parent is made too, and only the instruction folder is frozen.
+    assert orphan.is_dir()
+    assert binds[str(orphan)] == "--ro-bind"
+    assert str(orphan.parent) not in _ro_binds(argv)
+    # A scope that does not exist gets nothing made, and nothing above it is frozen.
+    assert not unscoped.parent.exists()
+    assert str(unscoped) not in binds
+    assert str(workspace / "projects") not in _ro_binds(argv)
     # The read-only mount is layered after the writable tree, so it wins for paths under it. Not
     # proven here (no bwrap): a hard link or a rename of a parent folder on Linux.
     assert argv.index(str(folders[2])) > argv.index(str(project))
