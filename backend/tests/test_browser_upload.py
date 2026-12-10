@@ -203,3 +203,15 @@ def test_copies_go_when_the_browser_closes(setup):
 def test_the_mark_is_read_back_only_from_a_successful_read(stdout, value):
     result = browser_cli.CommandResult(returncode=0, stdout=stdout, stderr="")
     assert browser_upload.read_attribute(result) == value
+
+
+def test_an_agent_that_loads_the_browser_pack_is_pointed_to_browser_upload():
+    from tools.browser_actions import BrowserClickTool
+    from tools.catalog import pack_members, tool_pack
+
+    pack = tool_pack("browser_upload")
+    assert "browser_upload" not in pack_members()["browser"]
+    assert "browser_click" in pack_members()["browser"]
+    description = BrowserClickTool.description
+    assert "browser_upload" in description
+    assert f"in the {pack} pack" in description
