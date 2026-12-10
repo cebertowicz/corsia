@@ -25,10 +25,10 @@ Shell commands don't run. On macOS a missing or too-old Agent Safehouse gives "N
 CORSIA has no container or VM mode: agents work on your real files with your own tools, and the sandbox narrows that rather than replacing it. Run CORSIA inside a VM or under a separate user account yourself when the machine holds data you can't afford to expose, or when agents will handle content from strangers.
 
 **7. Can an agent escape the sandbox? What's your evidence? Has it been tested by anyone outside the project?**
-We know of no escape. The evidence is the repository's tests and the probes each page lists under "Check it yourself", run for these pages on macOS. Nobody outside the project has tested it. The Linux sandbox was read from code and tests, not run for these pages.
+We know of no escape. The evidence is the repository's tests and the probes each page lists under "Check it yourself", run for these pages on macOS. Nobody outside the project has tested it.
 
 **8. What are the Safehouse and bubblewrap trust roots, and who maintains them?**
-On macOS: [Agent Safehouse](https://github.com/eugene1g/agent-safehouse), an independent open-source project, which generates profiles for Apple's `sandbox-exec`. Apple marks `sandbox-exec` deprecated, but the kernel still enforces it. On Linux: [bubblewrap](https://github.com/containers/bubblewrap), maintained by the containers project, over Linux namespaces. CORSIA trusts both and the OS kernel beneath them.
+On macOS: [Agent Safehouse](https://agent-safehouse.dev/), an independent open-source project, which generates profiles for Apple's `sandbox-exec`. Apple marks `sandbox-exec` deprecated, but the kernel still enforces it. On Linux: bubblewrap, maintained by the containers project, over Linux namespaces. CORSIA trusts both and the OS kernel beneath them.
 
 ## Secrets
 

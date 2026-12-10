@@ -82,7 +82,7 @@ The floor binds the leased command and what it starts, nothing else. A leased co
 | CORSIA restarts | Open leases are blocked | `backend/infra/host_access_leases.py` |
 | Safehouse is missing | Nothing runs, leased or not | `backend/tools/shell_sandbox.py` |
 
-**Linux:** the code requires Safehouse for leased commands too, and Safehouse is macOS-only. Read from code and not run: a leased shell command on Linux is expected to refuse.
+**Linux:** the code requires Safehouse for leased commands too, and Safehouse is macOS-only. A leased shell command on Linux refuses.
 
 ## How often it says yes and no
 
