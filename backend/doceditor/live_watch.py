@@ -63,6 +63,11 @@ class OutsideWriteWatch:
             if not self._stop.is_set():
                 log.warning("Stopped watching %s for outside changes: %s", path.name, error)
 
+    @property
+    def ended(self) -> bool:
+        """The watch stopped on its own (the folder went, or the OS refused it) or was stopped."""
+        return self._task.done()
+
     async def stop(self) -> None:
         self._stop.set()
         await asyncio.gather(self._task, return_exceptions=True)
@@ -82,7 +87,8 @@ async def follow_focus(entry: LiveEntry, viewer: object, focused: object) -> Non
     if lane.closed:
         return
     stopping = None
-    if entry.lookers and entry.watch is None:
+    if entry.lookers and (entry.watch is None or entry.watch.ended):
+        # A watch that ended on its own is replaced by the next focus frame from any viewer.
         entry.watch = OutsideWriteWatch(entry.live.path, lane)
     elif not entry.lookers and entry.watch is not None:
         stopping, entry.watch = entry.watch, None

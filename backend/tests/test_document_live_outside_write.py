@@ -127,6 +127,45 @@ async def test_the_watch_follows_whichever_viewer_is_looking(ownership_scope, tm
 
 
 @pytest.mark.asyncio
+async def test_a_watch_that_ended_on_its_own_is_replaced_by_the_next_focus_frame(ownership_scope, tmp_path, monkeypatch):
+    """A watch the OS stopped stays dead only until any viewer's next focus frame, not until every viewer leaves."""
+    from doceditor import live_watch
+    from ws import document_control
+    scope = ownership_scope
+    _write(scope, "lost.md", "a\n")
+    path = scope["category"] / "lost.md"
+    real, calls = live_watch.awatch, []
+
+    def refused_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("watch refused")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(live_watch, "awatch", refused_once)
+    manager = await _manager(scope, tmp_path, monkeypatch)
+    first, user, opened = await _open(scope, "lost.md")
+    second, _, _ = await _open(scope, "lost.md")
+    entry = manager.documents[opened["artifact_id"]]
+    try:
+        await _focus(first, user, opened, True)
+        dead = entry.watch
+        await asyncio.wait_for(asyncio.shield(dead._task), 5)
+        assert dead._task.done()
+        # The first viewer is still looking; the second one comes into view.
+        await _focus(second, user, opened, True)
+        assert entry.watch is not dead and not entry.watch._task.done()
+        await asyncio.sleep(0.3)
+        path.write_text("a\nwritten after the watch came back\n", encoding="utf-8")
+        await asyncio.wait_for(second.next("doc_update"), 5)
+        assert entry.live.text == "a\nwritten after the watch came back\n"
+    finally:
+        await document_control.disconnect(first)
+        await document_control.disconnect(second)
+        await manager.close()
+
+
+@pytest.mark.asyncio
 async def test_a_focus_frame_must_say_true_or_false(ownership_scope, tmp_path, monkeypatch):
     from ws import document_control
     scope = ownership_scope
