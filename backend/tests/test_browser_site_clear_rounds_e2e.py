@@ -7,21 +7,18 @@ its log to say why. This test repeats the round and records Chrome's own target 
 prints the order in which pages were created, attached, detached and closed around it.
 """
 import asyncio
-import json
 import os
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from uuid import uuid4
 
 import pytest
-import websockets
 
 from host_access import browser_cdp, browser_environment, browser_session_commands, browser_site_clear
 from host_access.browser_sessions import BrowserSessionOwner
+from tests.browser_target_timeline import Timeline
 
 ROUNDS = 12
-_EVENTS = ("Target.targetCreated", "Target.targetDestroyed", "Target.targetInfoChanged", "Target.targetCrashed")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -34,29 +31,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *_args):
         pass
-
-
-class Timeline:
-    """Chrome's target events and the test's own steps, in arrival order, with seconds since the start."""
-
-    def __init__(self):
-        self.start = time.monotonic()
-        self.rows: list[str] = []
-
-    def mark(self, text: str) -> None:
-        self.rows.append(f"{time.monotonic() - self.start:8.3f} {text}")
-
-    async def record(self, endpoint: str) -> None:
-        async with websockets.connect(endpoint, max_size=2**22) as socket:
-            await socket.send(json.dumps({"id": 1, "method": "Target.setDiscoverTargets", "params": {"discover": True}}))
-            async for raw in socket:
-                message = json.loads(raw)
-                if message.get("method") not in _EVENTS:
-                    continue
-                params = message.get("params", {})
-                info = params.get("targetInfo", params)
-                self.mark(f"chrome {message['method'].split('.')[1]} {info.get('type')} {str(info.get('targetId'))[:8]}"
-                          f" attached={info.get('attached')} opener={str(info.get('openerId'))[:8]} {info.get('url')}")
 
 
 def _debug_environment(monkeypatch):

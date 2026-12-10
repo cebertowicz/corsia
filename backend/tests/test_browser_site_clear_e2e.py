@@ -9,6 +9,7 @@ import pytest
 
 from host_access import browser_cdp, browser_environment, browser_session_commands, browser_site_clear
 from host_access.browser_sessions import BrowserSessionOwner
+from tests.browser_target_timeline import Timeline
 
 # #3776: the reopen after a site clear once stalled on `get cdp-url` with nothing in the log to say why.
 # On a failure there, print the native daemon's own debug log and Chrome's target list.
@@ -70,7 +71,7 @@ async def _target_list(browser_endpoint):
         for row in result.get("targetInfos", []))
 
 
-async def _print_browser_state(owner, name, browser_endpoint):
+async def _print_browser_state(owner, name, browser_endpoint, timeline):
     # The runtime's record, whatever its state: a busy or failed session still has its log.
     runtime = owner._sessions.get(name)
     session = runtime.record.session if runtime is not None else None
@@ -78,6 +79,8 @@ async def _print_browser_state(owner, name, browser_endpoint):
     print(_daemon_log(owner.socket_dir, session))
     print("--- #3776 Chrome targets ---")
     print(await _target_list(browser_endpoint))
+    print("--- #3776 timeline ---")
+    print("\n".join(timeline.rows))
 
 
 @pytest.mark.integration
@@ -92,6 +95,8 @@ async def test_site_clear_removes_service_worker(monkeypatch):
     site = f"http://127.0.0.1:{server.server_port}"
     name = f"site-clear-{uuid4().hex}"
     owner = BrowserSessionOwner(namespace="corsia-site-clear", instance_key=uuid4().hex)
+    timeline = Timeline()
+    recorder = None
     try:
         await owner.run(name, ("open", site), session="new")
         endpoint = await owner.page_endpoint(name)
@@ -99,19 +104,25 @@ async def test_site_clear_removes_service_worker(monkeypatch):
             result = await page.call("Runtime.evaluate", expression="(async () => { await navigator.serviceWorker.register('/sw.js'); await navigator.serviceWorker.ready; return (await navigator.serviceWorker.getRegistrations()).length; })()", awaitPromise=True, returnByValue=True)
             assert result["result"]["value"] == 1
         browser_endpoint = await browser_session_commands.browser_endpoint(owner, name)
+        recorder = asyncio.create_task(timeline.record(browser_endpoint))
         async with browser_cdp.CdpClient(browser_endpoint) as browser:
             await browser.call("Target.createTarget", url="about:blank")
+        timeline.mark("test: clear")
         await browser_site_clear.clear(browser_endpoint, site)
+        timeline.mark("test: open")
         try:
             await owner.run(name, ("open", site), session="existing")
         except Exception:
-            await _print_browser_state(owner, name, browser_endpoint)
+            timeline.mark("test: open failed")
+            await _print_browser_state(owner, name, browser_endpoint, timeline)
             raise
         endpoint = await owner.page_endpoint(name)
         async with browser_cdp.CdpClient(endpoint) as page:
             result = await page.call("Runtime.evaluate", expression="navigator.serviceWorker.getRegistrations().then(rows => rows.length)", awaitPromise=True, returnByValue=True)
             assert result["result"]["value"] == 0
     finally:
+        if recorder is not None:
+            recorder.cancel()
         await owner.close_thread(name)
         server.shutdown()
         server.server_close()
