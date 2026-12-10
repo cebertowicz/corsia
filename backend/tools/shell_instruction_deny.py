@@ -15,6 +15,7 @@ from pathlib import Path
 
 from infra.workspace_paths import WorkspaceReference
 from tools.host_path_resolution import canonical, contains
+from tools.sandbox_git import sandbox_any_case
 
 # Folders (relative to a scope root) whose files are the person's or the lead's.
 INSTRUCTION_FOLDERS = (Path("context"), Path("shared/standards"))
@@ -22,7 +23,8 @@ _THREADS = ".threads"
 _PERSON = "ui"
 SHELL_INSTRUCTION_GUIDANCE = (
     "This file is the person's or the scope lead's instruction file, so a shell command "
-    "cannot change it. Send the change as a suggestion on the file through the document tools."
+    "cannot change it. Change it with the file tools if you may edit it; if not, suggest the change "
+    "on the file."
 )
 
 
@@ -120,9 +122,18 @@ class InstructionDenies:
         return (*self.roots, *self.files)
 
     def rules(self, literal) -> list[str]:
-        """Seatbelt rules: a subpath deny per folder, a literal deny per file."""
-        return [*(f'(deny file-write* (subpath "{literal(path)}"))' for path in self.roots),
-                *(f'(deny file-write* (literal "{literal(path)}"))' for path in self.files)]
+        """Seatbelt rules: a subpath deny per folder, a literal deny per file, each also in any case.
+
+        A literal rule misses a differently cased name that doesn't exist yet: on a
+        case-insensitive volume a missing ``shared/standards`` made as ``shared/Standards``
+        would still be read as the instruction folder. ``file-link`` covers a hard link
+        made to a protected file from outside it.
+        """
+        ops = "file-write* file-link"
+        return [*(f'(deny {ops} (subpath "{literal(path)}"))' for path in self.roots),
+                *(f'(deny {ops} (regex #"^{sandbox_any_case(path)}(/.*)?$"))' for path in self.roots),
+                *(f'(deny {ops} (literal "{literal(path)}"))' for path in self.files),
+                *(f'(deny {ops} (regex #"^{sandbox_any_case(path)}$"))' for path in self.files)]
 
     def refusal(self, path: Path) -> str | None:
         """Word a refused shell write to one of these paths; file tools never call this."""

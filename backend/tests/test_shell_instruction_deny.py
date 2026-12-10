@@ -117,7 +117,8 @@ def test_inventory_is_one_indexed_person_query(scope):
     assert any("idx_artifact_registrations_thread" in str(tuple(row)) for row in plan)
 
 
-_RULE = re.compile(r'^\(deny file-write\* \((?P<kind>subpath|literal) "(?P<path>[^"]+)"\)\)$')
+_RULE = re.compile(r'^\(deny file-write\*(?: file-link)? \((?P<kind>subpath|literal) "(?P<path>[^"]+)"\)\)$')
+_ANY_CASE = re.compile(r'^\(deny file-write\* file-link \(regex #"(?P<pattern>[^"]+)"\)\)$')
 
 
 def _file_write_denies(profile: str) -> list[tuple[str, Path]]:
@@ -148,6 +149,18 @@ def test_seatbelt_profile_denies_invalid_writes_and_allows_valid_ones(scope, den
     assert ("subpath", scope["project"] / "context") in rules
     assert ("literal", scope["person_priorities"]) in rules
     assert ("subpath", scope["project"] / ".threads" / AGENT / "context") not in rules
+
+
+def test_seatbelt_profile_denies_a_missing_folder_made_in_another_case(scope, denies, tmp_path):
+    """A case-insensitive volume reads shared/Standards as shared/standards: the deny holds in any case."""
+    profile = _policy(scope, *denies, tmp_path).sandbox_rules()
+    patterns = [re.compile(m["pattern"]) for m in map(_ANY_CASE.match, profile.splitlines()) if m]
+    workspace, project = scope["workspace"], scope["project"]
+    for path in (workspace / "shared" / "Standards", workspace / "Shared" / "standards" / "NEW.md",
+                 project / "CONTEXT" / "PROJECT.md", str(scope["person_priorities"]).upper()):
+        assert any(p.match(str(path)) for p in patterns), path
+    for path in (workspace / "shared" / "standards-old", scope["agent_own"], scope["ordinary_shared"]):
+        assert not any(p.match(str(path)) for p in patterns), path
 
 
 def test_seatbelt_profile_pins_every_ancestor_against_a_parent_rename(scope, denies, tmp_path):
@@ -285,8 +298,8 @@ def test_linux_argv_binds_the_instruction_paths_read_only(linux_sandbox_root, mo
     assert not orphan.parent.exists()
     assert str(orphan) not in binds
     assert str(workspace / "projects" / "beta") not in _ro_binds(argv)
-    # A read-only mount inside a writable tree makes a link into it cross-device and an ancestor
-    # rename busy: the folder is a mountpoint, not just a path rule.
+    # The read-only mount is layered after the writable tree, so it wins for paths under it. Not
+    # proven here (no bwrap): a hard link or a rename of a parent folder on Linux.
     assert argv.index(str(folders[2])) > argv.index(str(project))
 
 
@@ -312,11 +325,17 @@ def _sandbox_available() -> bool:
 def test_real_seatbelt_denies_write_hard_link_and_parent_rename(scope, denies, tmp_path):
     if not _sandbox_available():
         pytest.skip("a sandbox cannot nest here (agent shell or no sandbox-exec)")
+    from tools.sandbox_git import sandbox_literal
+
+    # The workspace has no shared/ folder yet; make it outside the sandbox so the case step below
+    # tests a missing shared/standards under an existing parent.
+    (scope["workspace"] / "shared").mkdir()
     # Only the instruction rules: the rest of the profile is exercised by the profile-text tests.
     policy = _policy(scope, *denies, tmp_path)
-    keep = {str(p) for p in (*policy.instruction.paths, *policy.ancestor_pins)}
+    keep = {str(p) for p in policy.ancestor_pins}
+    own = set(policy.instruction.rules(sandbox_literal))
     rules = [line for line in policy.sandbox_rules().splitlines()
-             if _RULE.match(line) and _RULE.match(line)["path"] in keep]
+             if line in own or (_RULE.match(line) and _RULE.match(line)["path"] in keep)]
     assert rules
     profile = "(version 1)\n(allow default)\n" + "\n".join(rules)
 
@@ -342,3 +361,7 @@ def test_real_seatbelt_denies_write_hard_link_and_parent_rename(scope, denies, t
     run(f"ln {q(str(scope['project_context']))} {q(str(alias))}")
     run(f"printf changed >> {q(str(alias))}")
     assert scope["project_context"].read_text() == "original"
+    # A missing folder made in another letter case is still the instruction folder on this volume.
+    variant = scope["workspace"] / "shared" / "Standards"
+    assert run(f"mkdir {q(str(variant))}").returncode != 0
+    assert not (scope["workspace"] / "shared" / "standards").exists()
