@@ -231,7 +231,9 @@ def test_linux_argv_binds_the_instruction_paths_read_only(linux_sandbox_root, mo
     home = linux_sandbox_root / "home"
     workspace = home / "work"
     project = workspace / "projects" / "alpha"
-    folders = [workspace / "context", workspace / "shared" / "standards", project / "context", project / "shared" / "standards"]
+    orphan = workspace / "projects" / "beta" / "shared" / "standards"  # its project has no shared/ folder
+    folders = [workspace / "context", workspace / "shared" / "standards", project / "context", project / "shared" / "standards", orphan]
+    (workspace / "projects" / "beta").mkdir(parents=True)
     for folder in (folders[0], folders[2], folders[3]):  # workspace shared/standards is missing
         folder.mkdir(parents=True)
     (project / "context" / "PROJECT.md").write_text("original")
@@ -262,9 +264,15 @@ def test_linux_argv_binds_the_instruction_paths_read_only(linux_sandbox_root, mo
     # Invalid writes: each existing instruction folder and the person's file is a read-only mount.
     for path in (folders[0], folders[2], folders[3], person):
         assert binds[str(path)] == "--ro-bind", path
-    # The missing folder is skipped and its parent is not frozen: no ro mount of workspace shared/.
-    assert str(folders[1]) not in binds
+    # A missing folder under an existing parent is created and bound read-only, so the shell cannot
+    # make it and write there first; the parent itself stays writable.
+    assert folders[1].is_dir()
+    assert binds[str(folders[1])] == "--ro-bind"
     assert str(workspace / "shared") not in _ro_binds(argv)
+    # A missing parent is not created, and nothing above it is frozen.
+    assert not orphan.parent.exists()
+    assert str(orphan) not in binds
+    assert str(workspace / "projects" / "beta") not in _ro_binds(argv)
     # A read-only mount inside a writable tree makes a link into it cross-device and an ancestor
     # rename busy: the folder is a mountpoint, not just a path rule.
     assert argv.index(str(folders[2])) > argv.index(str(project))

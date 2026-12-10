@@ -1,6 +1,7 @@
 """Protected Linux shell wiring; Mac renderers remain independent."""
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -88,7 +89,16 @@ def shell_argv(command: str, cwd: Path, _profile=None, *, thread_id: str, polici
     # Only the backend reads or writes the workspace's Git history: hide its marker, git dir and common dir.
     workspace_git = prepare_workspace_git(path_policy.workspace)
     overlays.extend(WORKSPACE / path for path in GENERATED_WORKSPACE_PROJECTIONS)
-    # Only existing paths: a missing one would make the renderer freeze its nearest existing parent.
+    # A missing instruction folder is created first, so the shell cannot make it and write there before
+    # the next command binds it (Seatbelt's deny already covers a missing path). Only under an existing
+    # parent: a missing one would make folders the scope never had. Then bind only existing paths, since a
+    # missing one would make the renderer freeze its nearest existing parent.
+    for root in path_policy.instruction.roots:
+        if not root.exists() and root.parent.is_dir():
+            try:
+                root.mkdir(exist_ok=True)
+            except OSError as error:
+                logging.getLogger(__name__).warning("instruction folder %s not created: %s", root, error)
     overlays.extend(path for path in path_policy.instruction.paths
                     if path.exists())
     for unsupported in list_unsupported_pinned_repos(policies):
