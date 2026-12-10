@@ -27,22 +27,20 @@ Use `project_create`, not hand-made directories; it creates `context/`, `skills/
 
 ## 2. Interview, then write the charter
 
-Check published coordination models first: only the read under "Published coordination models" in step 3; that step's question and the drafting come after the interview. A fitting one shapes what you ask. Work that already lives somewhere (a folder, documents, a tracker): read it first with `references/project-import.md`. Ask the minimum; do not ask what you can read. Write `context/PROJECT.md` and `context/PRIORITIES.md` from the answers.
+Check published coordination models first: only the read under "Published coordination models" in step 3; that step's question and the drafting come after the interview. A fitting one shapes what you ask. Work that already lives somewhere (a folder, documents, a tracker): read it first with `references/project-import.md`. Ask the minimum; do not ask what you can read. Read `references/alignment-files.md`, then write the project's files from the answers, each as it defines; create no file that has nothing to hold.
 
 | Ask | Becomes |
 |---|---|
-| Outcome, for whom, why now, and how would we know? | Purpose, long-horizon goals and how each is measured |
+| Outcome, for whom, why now, and how would we know? | `context/PROJECT.md`: purpose and goals; how each is measured, under `## Project measures` |
 | What comes first now, and is there a date you have set? | `context/PRIORITIES.md`: Now and Dates, per `references/priorities-files.md` |
-| What does the owner decide, and what may agents decide alone? | Owner's position and boundaries |
-| What must never happen? | Standing risks with counterweights; safety invariants |
-| What is explicitly not this? | Non-goals |
-| Where does truth live (repos, documents, systems, people)? | Canonical-sources table |
+| What does the owner decide, and what may agents decide alone? | `context/WHO-DECIDES.md` |
+| What must never happen? | `context/SAFETY-INVARIANTS.md`. A risk to watch is an item in your plan, not a line in a file |
+| What is explicitly not this? | Part of the purpose in `context/PROJECT.md` |
+| Where does truth live (repos, documents, systems, people)? | `shared/INDEX.md`, which `context/PROJECT.md` names |
 | How much error, rework, delay, and spend is tolerable, and where is it zero? | Routing tolerance |
 | What inputs arrive, from where, and how often? | Input inventory (step 3) |
 
 If the owner cannot be interviewed, still write the charter: fill each row from evidence, mark it `ASSUMED:` with the source, list unasked questions under **Open with the owner** first in the handoff, and never invent an objective or decision right.
-
-Charter rules: goals over tactics, one canonical source per fact, no live status, short.
 
 ## 3. Coordination model
 
@@ -50,7 +48,7 @@ For each new project, before choosing, ask once: `A project has its own way of w
 
 Published coordination models: read-only `.corsia/coordination-models/INDEX.md`; fetched library blueprints sit verified in the project's `packs/<name>/<version>/`; a partial one counts as missing. If neither exists, say published models could not be read, that the proposal is from scratch and may miss published guidance, then draft. Do not claim a published model was loaded. Otherwise pick one, propose its parts, install only chosen `context/` files, headed `<!-- origin: library:<name>@<version> -->` for a blueprint; local rules go only in `context/COORDINATION-MODEL.md`, which loads last. Updates replace only installed files; if a pack is withdrawn, review what you adopted from it.
 
-Before writing it, break the work down: list the roles and recurring tasks. The sources and standing risks are already in the charter; use them from there. Write `context/COORDINATION-MODEL.md`, only what the project needs: who owns which class of work; the conductor owns cross-agent patterns, which include a failure in one workflow that a cheaper, earlier check in another agent's workflow would have caught, unless this file gives them to another owner, who then acts instead of the conductor; roster rules; the path for changes affecting the owner's commitments; work intake (inputs and cadences, standing grants, approval gate); context and memory layers (project-specific preferences live in project `context/`, written by the conductor, and never override System rules); routing defaults only where tolerance differs from the workspace spawn policy; a table of work or state to canonical route to owner and closure. Mark what is generic and what is project-specific. Keep a **Cross-thread notices** section only you write, each entry dated with an expiry.
+Before writing it, break the work down: list the roles and recurring tasks. The sources are in `shared/INDEX.md` and the risks to watch are in your plan; use them from there. Write `context/COORDINATION-MODEL.md`, only what the project needs: who owns which class of work; the conductor owns cross-agent patterns, which include a failure in one workflow that a cheaper, earlier check in another agent's workflow would have caught, unless this file gives them to another owner, who then acts instead of the conductor; roster rules; the path for changes affecting the owner's commitments; work intake (inputs and cadences, standing grants, approval gate); context and memory layers (project-specific preferences live in project `context/`, written by the conductor, and never override System rules); routing defaults only where tolerance differs from the workspace spawn policy; a table of work or state to canonical route to owner and closure. Mark what is generic and what is project-specific. Keep a **Cross-thread notices** section only you write, each entry dated with an expiry.
 
 Give each owner an outcome, a measure, and a guardrail. Prefer deterministic scripts and source evidence over self-grading, add a countermetric so a measure cannot be gamed, and record failed or reworked attempts. Track a whole-result measure for outcomes no single owner owns; the conductor keeps that accountability until it is explicitly delegated.
 
@@ -60,7 +58,7 @@ Create `shared/INDEX.md` listing the categories the project will use, each with 
 
 ## 5. Team
 
-Apply skill `agent-team-decomposition` to the roles the breakdown named: the conductor plus the fewest owners whose continuity saves more attention than it costs; finite work stays a thread. Give each agent a `RESPONSIBILITY.md` naming its outcome, authority, boundaries, inputs and cadence, measures, and sources; a `PRIORITIES.md` holding what the person says that agent should solve first (`references/priorities-files.md`), which the person approves before it counts; and its own `shared/<domain>/` category. Create threads with `delegate_create_thread`, promote them with revisioned `agent_roster_update`, and create/attach their responsibility, priorities and thread skills with `coordination_instruction_file_create`; require its next-turn delivery receipt. Apply skill `coordination-api` for these tools and conductor API setup.
+Apply skill `agent-team-decomposition` to the roles the breakdown named: the conductor plus the fewest owners whose continuity saves more attention than it costs; finite work stays a thread. Give each agent a `RESPONSIBILITY.md` as `references/alignment-files.md` defines it; a `PRIORITIES.md` once the person says what that agent should solve first (`references/priorities-files.md`), which the person approves before it counts; and its own `shared/<domain>/` category. Create threads with `delegate_create_thread`, promote them with revisioned `agent_roster_update`, and create/attach their responsibility, priorities and thread skills with `coordination_instruction_file_create`; require its next-turn delivery receipt. Apply skill `coordination-api` for these tools and conductor API setup.
 
 Choose models only from what the catalog reports ready and record tier defaults within the workspace spawn policy. The CORSIA agent and every project conductor can change authorized model profiles and setup through `corsia_api` (skill `coordination-api`). Host-access approvals, credentials, sign-in and the person's own decisions remain person-only: direct the person to their CORSIA surface.
 
