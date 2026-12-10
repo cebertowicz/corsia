@@ -379,9 +379,23 @@ async def test_a_page_with_no_website_is_refused_before_any_field_is_marked(monk
     (("", ""), {"url": PAGE, "now": ""}),
 ])
 async def test_the_upload_names_the_checked_document_only_while_it_is_still_showing(monkeypatch, after, expected):
-    monkeypatch.setattr(browser_upload, "CdpClient", _Page(after))
-    landed = await browser_upload.landed("ws://page", browser_upload.Landing("L1", PAGE))
+    opened = []
+    page = _Page(after)
+
+    def client(endpoint):
+        opened.append(endpoint)
+        return page
+
+    async def shown_now(run):
+        assert run is _runs_nothing
+        return "ws://shown-now"
+
+    monkeypatch.setattr(browser_upload, "CdpClient", client)
+    monkeypatch.setattr(browser_upload, "page_endpoint", shown_now)
+    landed = await browser_upload.landed(_runs_nothing, browser_upload.Landing("L1", PAGE))
     assert json.loads(landed) == expected
+    # Read on the page agent-browser shows after the upload (a popup can have become it), not the one checked.
+    assert opened == ["ws://shown-now"]
 
 
 @pytest.mark.asyncio
@@ -389,6 +403,28 @@ async def test_a_page_that_cant_be_read_after_the_upload_confirms_nothing(monkey
     def unreachable(_endpoint):
         raise OSError("connection refused")
 
+    async def shown_now(_run):
+        return "ws://shown-now"
+
     monkeypatch.setattr(browser_upload, "CdpClient", unreachable)
-    landed = await browser_upload.landed("ws://page", browser_upload.Landing("L1", PAGE))
+    monkeypatch.setattr(browser_upload, "page_endpoint", shown_now)
+    landed = await browser_upload.landed(_runs_nothing, browser_upload.Landing("L1", PAGE))
     assert json.loads(landed) == {"url": PAGE, "now": None}
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_cant_be_resolved_after_the_upload_confirms_nothing(monkeypatch):
+    async def unresolved(_run):
+        raise browser_upload.BrowserSessionError("This page couldn't be checked")
+
+    def never_opened(_endpoint):
+        raise AssertionError("no page is read when none could be resolved")
+
+    monkeypatch.setattr(browser_upload, "page_endpoint", unresolved)
+    monkeypatch.setattr(browser_upload, "CdpClient", never_opened)
+    landed = await browser_upload.landed(_runs_nothing, browser_upload.Landing("L1", PAGE))
+    assert json.loads(landed) == {"url": PAGE, "now": None}
+
+
+async def _runs_nothing(*_args):  # the session's command runner; landed() only hands it to the page resolver
+    raise AssertionError("landed() runs no command itself")
