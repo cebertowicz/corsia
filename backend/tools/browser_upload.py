@@ -57,13 +57,6 @@ class BrowserUploadTool(Tool):
         if (not isinstance(paths, list) or not paths or
                 not all(isinstance(path, str) and path.strip() for path in paths)):
             return "Error: browser_upload needs paths: a list of one or more files."
-        address = await _run(["get", "url"], thread_id=thread_id, notice=False)
-        if address.startswith("Error"):
-            return address
-        site = url_domain(browser_cli.rendered_field(address, "url"))
-        if site is None:
-            await _event(thread_id, "agent_upload_refused", reason="no_website")
-            return "Error: nothing was uploaded. The current page isn't a website (it has no address to upload to)."
         from host_access import browser_upload
 
         staged: list[browser_upload.StagedFile] = []
@@ -80,9 +73,10 @@ class BrowserUploadTool(Tool):
         if result.startswith("Error"):
             await asyncio.to_thread(browser_upload.discard, staged)
             return result
+        # Copies stay from here on: Chrome reads an attached file only when the page sends it.
         await _event(thread_id, "agent_upload_attached", files=len(staged))
         attached = "; ".join(f"{item.name} ({_size(item.size)})" for item in staged)
-        return f"Attached to {site}: {attached}."
+        return _reply(result, attached)
 
     async def _stage(self, path: str, thread_id: str, project_id: Any, fence: Any, staged: list) -> str | None:
         """Copy one file the caller may read into ``staged``, or return why nothing will be uploaded."""
@@ -108,6 +102,20 @@ class BrowserUploadTool(Tool):
         except OSError:
             return await _refused(thread_id, "not_a_regular_file", f"Not a regular file you can read: {path}")
         return None
+
+
+def _reply(result: str, attached: str) -> str:
+    """Name the site whose page received the files, from the document the upload's own check read (landed())."""
+    first, _, rest = result.partition("\n")
+    landing = browser_cli.json_object(first)
+    site = url_domain(landing.get("url"))
+    note = f"\n{rest}" if rest else ""
+    if site is not None and "now" not in landing:
+        return f"Attached to {site}: {attached}.{note}"
+    now = url_domain(landing.get("now"))
+    after = f"it now shows {now}" if now else "what it shows now couldn't be read"
+    return (f"Attached {attached}, but the page changed around the upload ({site or 'unknown site'} when checked; "
+            f"{after}), so it isn't known which site received the files. Check the page before going on.{note}")
 
 
 async def _refused(thread_id: str, reason: str, message: str) -> str:
