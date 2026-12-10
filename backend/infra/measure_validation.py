@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 import yaml
 
 from core.agent_kpi_formula import unfit
+from infra.measure_level_rules import check_level_fields, check_order, is_id_or_enum
 from infra.outcome_event_attributes import ATTRIBUTE_ALLOWLISTS
 
 _NAMESPACE = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
@@ -227,10 +229,6 @@ def _kind_of(events: dict[str, dict[str, Any]], event: str, key: Any) -> Any:
     return getattr(kind, "kind", kind)
 
 
-def _is_id_or_enum(kind: Any) -> bool:
-    return kind == "id" or kind == "enum" or isinstance(kind, dict) and "enum" in kind
-
-
 def _check_operand_keys(name: str, spec: dict[str, Any], context: _Context) -> None:
     formula = spec.get("formula")
     coverage = spec.get("coverage")
@@ -245,8 +243,9 @@ def _check_operand_keys(name: str, spec: dict[str, Any], context: _Context) -> N
         for index, clause in enumerate(operand.get("match", [])):
             if isinstance(clause, dict):
                 _check_where(name, clause, path + ("match", index), context)
-        _check_order(name, operand, position, context)
-        _check_level_fields(name, operand, position, formula, context)
+        kind_of, refuse = partial(_kind_of, context.events), partial(fail, context.lines)
+        check_order(name, operand, position, _event_names(operand), kind_of, refuse)
+        check_level_fields(name, operand, position, formula, _event_names(operand), kind_of, refuse)
         for field in ("latest", "first"):
             if field not in operand:
                 continue
@@ -261,51 +260,8 @@ def _check_operand_keys(name: str, spec: dict[str, Any], context: _Context) -> N
                 raise fail(context.lines, path, f"kpi {name} {field} needs one or two id or enum attributes and an event.")
             for event in names:
                 for key in keys:
-                    if not _is_id_or_enum(_kind_of(context.events, event, key)):
+                    if not is_id_or_enum(_kind_of(context.events, event, key)):
                         raise fail(context.lines, path, f"kpi {name} {field} needs id or enum attributes declared on every event.")
-
-
-def _check_order(name: str, operand: dict[str, Any], position: tuple[str, ...], context: _Context) -> None:
-    """``order`` picks the top row under ``latest``: it needs latest, and a count or num on every event."""
-    if "order" not in operand:
-        return
-    path = ("kpis", name) + position + ("order",)
-    if "latest" not in operand:
-        raise fail(context.lines, path, f"kpi {name} order needs latest to pick within; add latest: [<attribute>], or remove order.")
-    field = operand["order"]
-    for event in _event_names(operand):
-        if _kind_of(context.events, event, field) not in ("count", "num"):
-            raise fail(context.lines, path, f"kpi {name} order needs a count or num attribute declared on every event; name one, or declare {field} as a count or num.")
-
-
-def _check_level_fields(name: str, operand: dict[str, Any], position: tuple[str, ...], formula: Any,
-                        context: _Context) -> None:
-    """``per``, ``day`` and a level ``sum`` belong to the num of one formula and to no other."""
-    for field in ("per", "day"):
-        if field not in operand:
-            continue
-        path = ("kpis", name) + position + (field,)
-        if position != ("num",) or formula != "level":
-            raise fail(context.lines, path, f"kpi {name} {field} is allowed only on num of a KPI with formula level; remove it from {'.'.join(position)}, or set formula: level.")
-        names = _event_names(operand)
-        keys = operand[field] if field == "per" else [operand[field]]
-        if not isinstance(keys, list) or not 1 <= len(keys) <= 2 or not names or (
-                field == "day" and not isinstance(operand[field], str)):
-            wanted = (f"kpi {name} per needs one or two id or enum attributes and an event." if field == "per"
-                      else f"kpi {name} day needs one id attribute and an event.")
-            raise fail(context.lines, path, wanted)
-        for event in names:
-            for key in keys:
-                kind = _kind_of(context.events, event, key)
-                if field == "per" and not _is_id_or_enum(kind):
-                    raise fail(context.lines, path, f"kpi {name} per needs id or enum attributes declared on every event.")
-                if field == "day" and kind != "id":
-                    raise fail(context.lines, path, f"kpi {name} day needs an id attribute declared on every event.")
-    if formula == "level" and "sum" in operand and position == ("num",):
-        path = ("kpis", name) + position + ("sum",)
-        for event in _event_names(operand):
-            if _kind_of(context.events, event, operand["sum"]) not in ("count", "num"):
-                raise fail(context.lines, path, f"kpi {name} sum needs a count or num attribute declared on every event; name one, or declare it as a count or num.")
 
 
 def _check_version_attr(data: dict[str, Any], events: dict[str, dict[str, Any]], lines: Lines) -> None:

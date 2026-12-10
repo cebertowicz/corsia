@@ -361,7 +361,6 @@ def test_replaying_the_same_observation_changes_nothing_in_a_level_read(client, 
 def test_a_retracted_revision_holds_its_place_through_the_read_and_never_revives_the_lower_one(client, monkeypatch):
     monkeypatch.setattr("core.measurement_scope._now", lambda: datetime(2026, 12, 11, 12, tzinfo=timezone.utc))
     http, path = client
-    http, path = client
     db = get_db()
     declared(db, path, {"adoption.snapshot": SNAPSHOT_EVENT}, {"installed": SNAPSHOT_KPI})
     snapshot_day(db, "2026-12-10", 1, 100)
