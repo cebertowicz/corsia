@@ -188,7 +188,7 @@ async def test_password_probe_reads_only_search_matches_and_keeps_only_password_
     probe = await browser_cdp.page_password_probe("ws://page.test", {})
     assert probe.visible_nodes == (frozenset({77}) if visible else frozenset())
     assert probe.present_nodes == frozenset({77}) and probe.host == "accounts.example.co.uk"
-    assert set(vars(probe)) == {"visit", "host", "target", "visible_nodes", "present_nodes", "shown_nodes"}
+    assert set(vars(probe)) == {"visit", "host", "target", "visible_nodes", "present_nodes", "shown_nodes", "address"}
     assert "private-fixture-value" not in repr(probe)
     assert ("DOM.getDocument", {"depth": 0}) in calls
     assert not any(method == "DOM.getDocument" and params.get("depth") == -1 for method, params in calls)

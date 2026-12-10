@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 import websockets
 
-from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_shown
+from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_own_open, browser_shown
 from host_access.browser_cdp_targets import page_targets
 from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError
@@ -48,6 +48,7 @@ class PasswordProbe:
     target: str = ""
     present_nodes: frozenset[int] = field(kw_only=True)
     shown_nodes: frozenset[int] = field(kw_only=True)
+    address: str = field(default="", kw_only=True)  # The main frame's document digest (browser_own_open), or "".
 
 
 class CdpClient:
@@ -132,8 +133,7 @@ async def page_password_probe(endpoint: str, known: Mapping[str, frozenset[int]]
     """
     async with CdpClient(endpoint, max_size=PAGE_PROBE_MAX_MESSAGE) as cdp:
         frame = await cdp.call("Page.getFrameTree")
-        loader = loader_id(frame)
-        host = main_host(frame)
+        loader, host = loader_id(frame), main_host(frame)
         # A node seen on an earlier visit can still resolve to a box after the page navigates away,
         # which would report a password field the new page does not have.
         known_here = known.get(loader, frozenset())
@@ -141,7 +141,8 @@ async def page_password_probe(endpoint: str, known: Mapping[str, frozenset[int]]
         visible = await browser_cdp_frames.shown_keys(documents, current | known_here, _visible)
         shown = await browser_cdp_frames.shown_keys(
             await browser_cdp_frames.shown_documents(documents, visible, test := browser_shown.Shown()), visible, test)
-        return PasswordProbe(loader, host, visible, endpoint, present_nodes=frozenset(current), shown_nodes=shown)
+        return PasswordProbe(loader, host, visible, endpoint, present_nodes=frozenset(current), shown_nodes=shown,
+                             address=browser_own_open.page_address(frame))
 
 
 async def _password_inputs(cdp: browser_cdp_frames.Session) -> set[int]:
@@ -390,8 +391,7 @@ def loader_id(tree: dict) -> str:  # The main frame's loader id (its document) i
 
 
 def main_host(tree: dict) -> str:
-    url = ((tree.get("frameTree") or {}).get("frame") or {}).get("url")
-    return urlparse(url).hostname or "" if isinstance(url, str) else ""
+    return urlparse(browser_own_open.main_url(tree)).hostname or ""
 
 
 def protocol_int(value: object) -> int:

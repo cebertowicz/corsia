@@ -426,7 +426,7 @@ async def test_a_password_hidden_between_probes_is_guarded_before_the_person_ste
     assert THREAD not in lifecycle._steps
     guard = browser_control._guarded_visits[THREAD]["visit-one"]
     assert guard.seen_nodes == frozenset({42})
-    assert set(vars(page.now)) == {"visit", "host", "target", "visible_nodes", "present_nodes", "shown_nodes"}
+    assert set(vars(page.now)) == {"visit", "host", "target", "visible_nodes", "present_nodes", "shown_nodes", "address"}
     assert not any("value" in name or "text" in name for name in vars(guard))
     assert plan["events"] == ["person_step_opened"]
 
