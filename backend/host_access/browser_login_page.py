@@ -31,31 +31,54 @@ _WORLD = "corsia-saved-login"
 PAGE_ADDRESS = "page"
 
 
-# Shared by every script below: the prototypes' own getters, and the submit button, action and method of a form
-# (a submit button's own formaction or formmethod wins, as it does when the form is sent).
+# Shared by every script below: the prototypes' own getters, and the submit button and action of a form (a submit
+# button's own formaction wins, as it does when the form is sent). The method covers every way the browser can send
+# the form: by the form's own method (form.submit(), requestSubmit() with no button, Enter with no submit button) or
+# by any submit button that declares a formmethod. The buttons are every one whose form owner is the form, not
+# form.elements, which leaves out image buttons (<input type=image>) though they send the form. The method is 'get'
+# when any send path is GET, so such a form is refused;
+# otherwise the declared methods joined, '' when nothing declares one. A form that declares nothing is usually sent
+# by the page's own script (a two-step sign-in in a single-page app), and the method getter's 'get' default would
+# refuse every one.
 _HELPERS = r"""
 const own = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
 const I = HTMLInputElement.prototype, B = HTMLButtonElement.prototype, F = HTMLFormElement.prototype;
 const type = own(I, 'type'), owner = own(I, 'form'), elements = own(F, 'elements'), formAction = own(F, 'action');
-const submitter = form => form && [...elements.call(form)].find(el =>
-  el instanceof HTMLButtonElement ? own(B, 'type').call(el) === 'submit'
-    : el instanceof HTMLInputElement && ['submit', 'image'].includes(type.call(el))) || null;
-const sent = (form, attribute, name) => {
+const declares = (el, name) => Element.prototype.hasAttribute.call(el, name);
+const submits = el => el instanceof HTMLButtonElement ? own(B, 'type').call(el) === 'submit'
+  : el instanceof HTMLInputElement && ['submit', 'image'].includes(type.call(el));
+const controls = form => [...form.getRootNode().querySelectorAll('button, input')]
+  .filter(el => (el instanceof HTMLButtonElement || el instanceof HTMLInputElement)
+    && (el instanceof HTMLButtonElement ? own(B, 'form') : owner).call(el) === form);
+const submitter = form => form && controls(form).find(submits) || null;
+const action = form => {
   if (!form) return '';
   const button = submitter(form);
-  if (button && button.hasAttribute(attribute))
-    return own(button instanceof HTMLButtonElement ? B : I, 'form' + name).call(button);
-  return own(F, name.toLowerCase()).call(form);
+  return button && declares(button, 'formaction')
+    ? own(button instanceof HTMLButtonElement ? B : I, 'formAction').call(button) : formAction.call(form);
 };
-const action = form => sent(form, 'formaction', 'Action'), method = form => sent(form, 'formmethod', 'Method');
+const method = form => {
+  if (!form) return '';
+  const all = [declares(form, 'method') ? own(F, 'method').call(form) : '', ...controls(form)
+    .filter(el => submits(el) && declares(el, 'formmethod'))
+    .map(el => own(el instanceof HTMLButtonElement ? B : I, 'formMethod').call(el))];
+  return all.includes('get') ? 'get' : all.join(',');
+};
 const same = kept => kept && kept.field.isConnected && type.call(kept.field) === 'password'
   && owner.call(kept.field) === kept.form && action(kept.form) === kept.action && method(kept.form) === kept.method;
+// A form that declares no method of its own is sent by GET by whatever uses the form's method (form.submit(),
+// requestSubmit() with no button, Enter with no submit button, a button that declares no formmethod), which would put
+// a filled value in the page address. Before a fill types into such a form, the form is made to declare POST, so each
+// of those sends leaves by POST; a button that declares GET already made method() refuse the form. False when the
+// form can't be made to declare it; the fill then types nothing.
+const post = form => { if (!form || declares(form, 'method')) return true;
+  Element.prototype.setAttribute.call(form, 'method', 'post'); return own(F, 'method').call(form) === 'post'; };
 """
 
 # Finds the one shown password field in this frame (browser_shown: never one the person can't see) and keeps it, its
 # form and its username field in this isolated world. Returns counts and the resolved action URL and method only.
 _FIND = "(() => {" + _HELPERS + "const shown = " + SHOWN + ";" + r"""
-const inputs = root => { const found = [...root.querySelectorAll('input')];
+const inputs = root => { const found = [...root.querySelectorAll('input')].filter(el => el instanceof HTMLInputElement);
   for (const host of root.querySelectorAll('*')) if (host.shadowRoot) found.push(...inputs(host.shadowRoot));
   return found; };
 globalThis.__corsiaFill = null;
@@ -68,26 +91,22 @@ const scope = form ? [...elements.call(form)].filter(el => el instanceof HTMLInp
 const usable = scope.filter(el => ['text', 'email'].includes(type.call(el)) && shown(el) && !el.disabled && !el.readOnly);
 const before = usable.filter(el => field.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING);
 const user = usable.find(named) || usable.find(el => type.call(el) === 'email') || before[before.length - 1] || null;
-globalThis.__corsiaFill = {field, form, user, action: action(form), method: method(form)};
-return {passwords: 1, form: !!form, user: !!user, action: globalThis.__corsiaFill.action,
-  method: globalThis.__corsiaFill.method};
+const kept = globalThis.__corsiaFill = {field, form, user, action: action(form), method: method(form)};
+return {passwords: 1, form: !!form, user: !!user, action: kept.action, method: kept.method};
 })()"""
 
 # Types the username, then the password, each only while its field is still what was checked.
 _TYPE = "function (user, text) {" + _HELPERS + r"""
 const kept = globalThis.__corsiaFill;
 const set = Object.getOwnPropertyDescriptor(I, 'value').set;
-const put = (el, value, check) => {
-  el.focus();
-  if (!check()) return false;
-  set.call(el, value);
-  for (const name of ['input', 'change']) el.dispatchEvent(new Event(name, {bubbles: true}));
-  return true;
-};
-if (!same(kept)) return 'changed';
+const put = (el, value, check) => { el.focus(); if (!check()) return false; set.call(el, value);
+  for (const name of ['input', 'change']) el.dispatchEvent(new Event(name, {bubbles: true})); return true; };
+if (!same(kept) || !post(kept.form)) return 'changed';
+kept.method = method(kept.form);
 if (kept.user && user !== null && kept.user.isConnected)
   put(kept.user, user, () => ['text', 'email'].includes(type.call(kept.user)));
-return put(kept.field, text, () => same(kept)) ? 'typed' : 'changed';
+if (!put(kept.field, text, () => same(kept))) return 'changed';
+return 'typed';
 }"""
 
 # Submits the way the form does: Enter in a focused top-frame field, else the form's own submit button, else (a frame
@@ -155,7 +174,7 @@ async def find_form(cdp: CdpClient, site_origin: str, normalize) -> SignInForm |
         return "frame_origin"
     if answer.get("form") and (refusal := _action_refusal(answer.get("action"), site_origin)) is not None:
         return refusal
-    # A GET form would put the password in the page address, and so in history and the server's logs.
+    # A form that declares GET would put the password in the page address, and so in history and the server's logs.
     if answer.get("form") and answer.get("method") == "get":
         return "get_form"
     return SignInForm(context, frame.top, frame.session, frame.id)
@@ -280,7 +299,7 @@ const still = () => this.isConnected && type.call(this) === kind && action(owner
   && method(owner.call(this)) === how;
 if (!still()) return 'changed';
 this.focus();
-if (!still()) return 'changed';
+if (!still() || !post(owner.call(this))) return 'changed';
 Object.getOwnPropertyDescriptor(I, 'value').set.call(this, text);
 for (const name of ['input', 'change']) this.dispatchEvent(new Event(name, {bubbles: true}));
 return 'typed';
