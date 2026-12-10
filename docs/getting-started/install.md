@@ -13,7 +13,7 @@ How to put CORSIA on your computer, what it needs, and the commands you use afte
 
 ## Install
 
-**Desktop app:** download `CORSIA-<version>-aarch64.dmg` from the [latest release](https://github.com/cebertowicz/corsia/releases/latest), open it and copy CORSIA to Applications. The rest of this section installs from a source checkout instead.
+**Desktop app:** download `CORSIA-<version>-aarch64.dmg` from the [latest release](https://github.com/cebertowicz/corsia/releases/latest), open it and copy CORSIA to Applications. To verify the download before you open it, see [Supply chain](../security/supply-chain.md#check-it-yourself). The rest of this section installs from a source checkout instead.
 
 For the source install, open Terminal and run:
 

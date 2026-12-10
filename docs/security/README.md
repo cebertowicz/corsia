@@ -103,4 +103,6 @@ The full list, with what to do about each, is in [Known limits](limits.md).
 
 These pages were last checked against the code at commit `7a8c55d84`: every change since the previous check at `43a8c7780` was reviewed and the claims it touched were rechecked, but not every other claim was re-verified. "At this commit" on these pages means `7a8c55d84`. The claims on separating projects and on the workspace's Git history were rechecked later, at `0c56132e6`, from the code and its tests. On each pull request, CI checks only that the files and links a page cites still exist, not that what the page says is still true, so a later change can leave a page out of date. The pages name the source files so you can check.
 
+The "Check it yourself" probes were run on macOS. The Linux behavior on these pages was checked against the code and its tests, not run on a Linux machine.
+
 Before reporting a vulnerability, read [`SECURITY.md`](../../SECURITY.md).

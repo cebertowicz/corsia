@@ -79,7 +79,7 @@ The sandboxed shell starts with `bash --noprofile --norc`, so your shell startup
 
 ## macOS
 
-Shell commands run under [Agent Safehouse](https://agent-safehouse.dev/) 0.11.1 or later, which builds a profile for the macOS `sandbox-exec` facility. CORSIA adds its own denials to that profile for each command (`backend/tools/shell_guard.py`). If Safehouse is missing or too old, the shell refuses with "Nothing ran" rather than running unconfined (`backend/tools/shell_sandbox.py`).
+Shell commands run under [Agent Safehouse](https://github.com/eugene1g/agent-safehouse) 0.11.1 or later, which builds a profile for the macOS `sandbox-exec` facility. CORSIA adds its own denials to that profile for each command (`backend/tools/shell_guard.py`). If Safehouse is missing or too old, the shell refuses with "Nothing ran" rather than running unconfined (`backend/tools/shell_sandbox.py`).
 
 `sandbox-exec` is deprecated by Apple but still enforced by the kernel on current macOS.
 
