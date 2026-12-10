@@ -273,7 +273,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         rendered = browser_agent_verbs.saved_result(args, rendered, unfinished)
     if landing is not None and not unfinished and not rendered.startswith("Error:"):
         # The site the reply names comes from the document the check marked, confirmed still showing after the upload.
-        rendered = await browser_upload.landed(endpoint, landing)
+        rendered = await browser_upload.landed(command, landing)
     if args[0] == "tab" and len(args) == 2 and args[1] != "list" and not unfinished and not rendered.startswith("Error:"):
         browser_pane_state.target_changed(thread_id)
     # Only the open that starts a session reveals the pane tab, so a tab the person closed stays shut until
