@@ -106,7 +106,7 @@ Objective: one real body of the person's work running in CORSIA as a project. Se
 - **Yes:** if Claude Code or Codex session folders were found, raise the decision whose `task_title` is this task. A (find my projects): call `project_discovery_list` with this decision's id as `consent_decision_id` and follow `references/project-import.md`, CORSIA agent part; group folders of one body of work into one project. B, or no session folders: post `Point me to a folder, or describe your work in a sentence or two.` and add their task `Choose a folder or describe your work`. A folder: follow `references/project-import.md` from its step 3. A description: draft a name and one-line purpose, raise `Set up [name]?` with context `I'll create a project for this and hand it to its own conductor, which asks you how it should run.` and options A `Set it up`, B `Change something`, C `Not now`; on A, `project_create` without `repo_path` and hand off as in `references/project-import.md`. Then post `[name](/thread/<thread_id>) is its conductor. To come back here, use < Back to workspace, or the project switcher.`
 - **Not now:** close task 7: `You chose not now. Ask me any time.`
 
-Only an option A that names projects is consent to read session folders. Link the handoff as `[name](/thread/<thread_id>)`. Done only when the project's conductor reports its proposal.
+Only an option A that names projects is consent to read session folders. Link the handoff as `[name](/thread/<thread_id>)`. Done only when the project's conductor reports the project is set up.
 
 ## Every wake while setup is open
 

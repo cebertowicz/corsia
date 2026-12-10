@@ -208,10 +208,10 @@
       "sha256": "5390c727704a7c73f755e813fd583eb7473da73918e242cfc10d9cd9ab08bf24"
     },
     {
-      "bytes": 17888,
+      "bytes": 17897,
       "kind": "skill",
       "path": "skills/conductor-bootstrap/references/first-run.md",
-      "sha256": "c43042062a5b3966735dde76c58d98e3d1dc851667b8aede3767b9261a45b205"
+      "sha256": "2422fe0e424594cdaa8c955f12b410466170fa9b8e3f48b762e2ee71cbcc4b0f"
     },
     {
       "bytes": 991,
@@ -238,10 +238,10 @@
       "sha256": "df1439737a065f43b7cfb413b43b83735f9da17b315d1c43630aec30f61de2b8"
     },
     {
-      "bytes": 3809,
+      "bytes": 3944,
       "kind": "skill",
       "path": "skills/conductor-bootstrap/references/project-import.md",
-      "sha256": "fdf60acbcf5b9a4c2d40bfa6e186947b7726fdc32fa163ac38d79910136fc1b8"
+      "sha256": "26c89a61515467eacc4152bd72b75dd2d6709c44528a74bfac6e65d5e1acab08"
     },
     {
       "bytes": 13679,

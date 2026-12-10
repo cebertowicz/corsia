@@ -62,7 +62,7 @@ CORSIA then:
 
 The conductor is the first entry in the sidebar's agent list; its tooltip reads `<Name> Conductor — main chat for this project`, and pressing the project's name in the **Projects** list opens that chat. A repository you already work in is linked from the project's **Project settings** button, which opens **Settings → Projects** for it; **Add repository** is in its **Repositories** section. The create window has no folder field.
 
-You can also ask the CORSIA agent to set a project up. It lists projects it finds when you allow it, creates the project and hands it to the new conductor, which asks how you work before it proposes anything. Nothing starts until you approve how the project should run.
+You can also ask the CORSIA agent to set a project up. It lists projects it finds when you allow it, creates the project and hands it to the new conductor, which asks how you work, then asks whether to go ahead on its own or walk through each choice with you.
 
 Next: [Your first agent](first-agent.md).
 
