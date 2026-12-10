@@ -4,7 +4,8 @@ The shape is a two-step sign-in in a single-page app: an email form, then a pass
 an action attribute; each submit is caught by the page's script, and the password goes out in a script POST. The
 method getter answers 'get' for such a form, so the saved-login fill and the saved-item fill once refused it as a
 form that would put the password in the page address. A form that declares GET, on the form or on its submit button,
-is still refused.
+is still refused. A form that declares no method and that no script catches is sent by the browser by GET; after a
+fill, its first such send is stopped and the field emptied, so the value reaches no address.
 
 Runs only when CORSIA_TEST_CHROME names a Chrome or Chromium binary (as test_browser_item_fill_real.py). The fixture
 site is plain http on 127.0.0.1, so each test admits that one origin through the fill's https check. CI runs this file
@@ -12,6 +13,7 @@ in browser-native.yml.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -40,7 +42,11 @@ DECLARED_GET = {
     "form": "<form method=get><input id=pw type=password><button>Sign in</button></form>",
     "upper": "<form method=GET action=/find><input id=pw type=password><button>Sign in</button></form>",
     "button": "<form method=post><input id=pw type=password><button formmethod=get>Sign in</button></form>",
+    "empty": "<form method=\"\"><input id=pw type=password><button>Sign in</button></form>",
+    "unknown": "<form method=post><input id=pw type=password><button formmethod=fetch>Sign in</button></form>",
 }
+# No method and no script: the browser itself sends it, by GET.
+UNCAUGHT = "<form action=/after><input id=pw type=password><button id=go>Sign in</button></form>"
 
 
 @contextmanager
@@ -51,7 +57,8 @@ def _site():
         def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler protocol name
             requests.append(("GET", self.path, ""))
             name = self.path.lstrip("/").split(".")[0]
-            body = TWO_STEP if name == "two-step" else "<!doctype html><title>Get</title>" + DECLARED_GET.get(name, "")
+            body = TWO_STEP if name == "two-step" else "<!doctype html><title>Get</title>" + (
+                UNCAUGHT if name == "uncaught" else DECLARED_GET.get(name, ""))
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -130,6 +137,40 @@ async def test_a_saved_item_is_filled_into_a_form_that_declares_no_method(site):
             assert isinstance(field, page.ItemField), field
             assert await page.fill_item(cdp, field, VALUE) == "typed"
             assert await _read(cdp, "pw.value") == VALUE
+
+
+async def _no_address_got(cdp, requests, origin: str) -> None:
+    """After a stopped send: no navigation began, the field is empty, and no request's address carries the value."""
+    await asyncio.sleep(1)
+    assert await _read(cdp, "location.href") == f"{origin}/uncaught.html"
+    assert await _read(cdp, "pw.value") == ""
+    assert not any(path.startswith("/after") or VALUE in path for _, path, _ in requests), requests
+
+
+@pytest.mark.asyncio
+async def test_a_saved_login_typed_into_a_form_no_script_catches_is_never_sent_by_get(site):
+    origin, requests = site
+    with _chrome(f"{origin}/uncaught.html") as endpoint:
+        async with browser_cdp.CdpClient(endpoint) as cdp:
+            await _until(lambda: _ready(cdp))
+            form = await page.find_form(cdp, origin, _normalize)
+            assert isinstance(form, page.SignInForm), form
+            assert await page.type_values(cdp, form, None, VALUE) == "typed"
+            assert await page.submit(cdp, form) == "blocked"
+            await _no_address_got(cdp, requests, origin)
+
+
+@pytest.mark.asyncio
+async def test_a_saved_item_in_a_form_no_script_catches_is_never_sent_by_get_on_the_next_click(site):
+    origin, requests = site
+    with _chrome(f"{origin}/uncaught.html") as endpoint:
+        async with browser_cdp.CdpClient(endpoint) as cdp:
+            await _until(lambda: _ready(cdp))
+            field = await page.item_field(cdp, None, await _node(cdp, "pw"), origin, _normalize)
+            assert isinstance(field, page.ItemField), field
+            assert await page.fill_item(cdp, field, VALUE) == "typed"
+            await _read(cdp, "go.click(); true")
+            await _no_address_got(cdp, requests, origin)
 
 
 @pytest.mark.asyncio

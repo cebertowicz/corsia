@@ -53,6 +53,29 @@ const sent = (form, attribute, name, declared = false) => {
 const action = form => sent(form, 'formaction', 'Action'), method = form => sent(form, 'formmethod', 'Method', true);
 const same = kept => kept && kept.field.isConnected && type.call(kept.field) === 'password'
   && owner.call(kept.field) === kept.form && action(kept.form) === kept.action && method(kept.form) === kept.method;
+// A form that declares no method may still be sent by the browser itself, and so by GET, which puts the typed value
+// in the page address. After a fill, the first send of the field's form that would leave by GET is stopped and the
+// field emptied, and `state.blocked` says so; a send the page's own script took (its submit default already
+// prevented, as a single-page app's handler does) is left alone. It listens on the window, after the page's own
+// listeners on the form and document; inside a shadow root, which a submit event doesn't leave, on that root.
+const guard = (field, state) => {
+  const form = owner.call(field);
+  if (!form) return;
+  const root = form.getRootNode(), at = root instanceof ShadowRoot ? root : window;
+  const stop = event => {
+    if (event.target !== form || event.defaultPrevented) return;
+    const by = event.submitter;
+    const how = by && declares(by, 'formmethod')
+      ? own(by instanceof HTMLButtonElement ? B : I, 'formMethod').call(by) : own(F, 'method').call(form);
+    if (how !== 'get') return;
+    at.removeEventListener('submit', stop);
+    event.preventDefault();
+    Object.getOwnPropertyDescriptor(I, 'value').set.call(field, '');
+    for (const name of ['input', 'change']) field.dispatchEvent(new Event(name, {bubbles: true}));
+    state.blocked = true;
+  };
+  at.addEventListener('submit', stop);
+};
 """
 
 # Finds the one shown password field in this frame (browser_shown: never one the person can't see) and keeps it, its
@@ -90,7 +113,9 @@ const put = (el, value, check) => {
 if (!same(kept)) return 'changed';
 if (kept.user && user !== null && kept.user.isConnected)
   put(kept.user, user, () => ['text', 'email'].includes(type.call(kept.user)));
-return put(kept.field, text, () => same(kept)) ? 'typed' : 'changed';
+if (!put(kept.field, text, () => same(kept))) return 'changed';
+guard(kept.field, kept);
+return 'typed';
 }"""
 
 # Submits the way the form does: Enter in a focused top-frame field, else the form's own submit button, else (a frame
@@ -103,9 +128,12 @@ kept.field.focus();
 const focused = kept.field.getRootNode().activeElement === kept.field;
 if (window === window.top && focused) return 'enter';
 const button = submitter(kept.form);
-if (button && !button.disabled) { HTMLElement.prototype.click.call(button); return 'clicked'; }
+if (button && !button.disabled) { HTMLElement.prototype.click.call(button); return kept.blocked ? 'blocked' : 'clicked'; }
 return window !== window.top && focused && !button ? 'enter' : 'unsubmitted';
 }"""
+
+# Whether the fill's guard stopped a send that would have left by GET.
+_BLOCKED = "globalThis.__corsiaFill?.blocked === true"
 
 # The top document's focused element, read through the prototype's own getter in an isolated world.
 _TOP_FOCUS = "Object.getOwnPropertyDescriptor(Document.prototype, 'activeElement').get.call(document)"
@@ -228,7 +256,8 @@ async def type_values(cdp: CdpClient, form: SignInForm, username: str | None, te
 
 
 async def submit(cdp: CdpClient, form: SignInForm) -> str:
-    """Submit the form the way it submits: 'enter', 'clicked', 'changed' or 'unsubmitted'.
+    """Submit the form the way it submits: 'enter', 'clicked', 'changed', 'unsubmitted', or 'blocked' when the send
+    would have left by GET and the fill's guard stopped it and emptied the field.
 
     In a frame, Enter is pressed only when the frame has no submit button, the field holds the frame's focus, and the
     frame is the top frame's child whose element holds the top document's focus (`_top_focus_on`), so the page's key
@@ -241,7 +270,10 @@ async def submit(cdp: CdpClient, form: SignInForm) -> str:
         for kind in ("keyDown", "keyUp"):
             await input_call(cdp, "Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter",
                            windowsVirtualKeyCode=13, **({"text": "\r"} if kind == "keyDown" else {}))
-    return status if status in {"enter", "clicked", "changed", "unsubmitted"} else "unsubmitted"
+        if await _value(form.session or cdp, "Runtime.evaluate", expression=_BLOCKED, contextId=form.context,
+                        returnByValue=True) is True:
+            status = "blocked"
+    return status if status in {"enter", "clicked", "changed", "unsubmitted", "blocked"} else "unsubmitted"
 
 
 async def _top_focus_on(cdp: CdpClient, frame_id: str | None) -> bool:
@@ -286,6 +318,7 @@ this.focus();
 if (!still()) return 'changed';
 Object.getOwnPropertyDescriptor(I, 'value').set.call(this, text);
 for (const name of ['input', 'change']) this.dispatchEvent(new Event(name, {bubbles: true}));
+guard(this, {});
 return 'typed';
 }"""
 

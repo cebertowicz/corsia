@@ -27,6 +27,8 @@ async def test_top_form_submit_returns_enter_after_unacknowledged_key_up(monkeyp
             calls.append((method, params))
             if method == "Runtime.callFunctionOn":
                 return {"result": {"value": "enter"}}
+            if method == "Runtime.evaluate":  # the fill's guard: nothing stopped
+                return {"result": {"value": False}}
             if params["type"] == "keyUp":
                 await asyncio.Event().wait()
             return {}
