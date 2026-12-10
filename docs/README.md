@@ -1,6 +1,6 @@
 # Documentation
 
-Every section of the docs, in reading order; each section's first page lists the rest. Start with the repository [README](../README.md) for what CORSIA is, then [Get started](#get-started) to install it.
+Every section of the docs, in reading order; each section's first page lists the rest. Start with [corsia.ai](https://corsia.ai/) for what CORSIA is, then [Get started](#get-started) to install it.
 
 ## Get started
 

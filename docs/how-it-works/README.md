@@ -33,6 +33,6 @@ See the [glossary](../reference/glossary.md) for terms used throughout the docum
 
 ## What these pages do not cover
 
-- How to install or use CORSIA. See the project [README](../../README.md).
+- How to install or use CORSIA. See [Get started](../getting-started/README.md).
 - Security and the sandbox model. See [Security](../security/README.md).
 - The measurement page in the app. See [Measurement](../measurement.md); [Measuring work](measuring-work.md) covers how it is built.
