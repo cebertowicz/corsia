@@ -12,20 +12,23 @@ from infra.workspace_paths import resolve_registered_path
 from registry import models, pinning
 from registry.doc_freshness import mark_verified as mark_document_verified
 from registry.removal_events import emit_artifact_removal_event
-from tools.action_drafts import KINDS
 from tools.reviewed_drafts import draft_record_at
 
-#: Shown when hiding a document does not remove the ask its open draft makes in Activity.
+#: Shown when hiding a document does not remove the ask its open email draft makes in Activity.
 OPEN_DRAFT_NOTICE = ("That document is an open draft, so its Send ask stays in the person's list. "
                      "To take it back, call draft_withdraw with draft_id {id}.")
+#: The same, to a conversation that did not save the draft: only the saving conversation can withdraw it.
+OTHER_CONVERSATION_NOTICE = ("That document is an open email draft another conversation saved, so its Send ask "
+                             "stays in the person's list; only that conversation can take it back.")
 
 
-def _open_draft_notice(artifact_id: str, db) -> str | None:
-    """The withdraw line for a document whose file is the newest draft record and is open.
+def _open_draft_notice(artifact_id: str, actor_thread_id: str, db) -> str | None:
+    """What hiding a document cannot do, when its file is an open email draft.
 
-    Hiding a document quiets the pane, not the draft's record: the "Send:" row is
-    listed from ``action_drafts`` and stays. The hide is not refused -- the agent may
-    well mean it -- so this only says what hiding cannot do.
+    Hiding a document quiets the pane, not the draft's record: Activity lists a "Send:" row for an
+    email draft only (``draft_rows``), from ``action_drafts``, and it stays. The hide is not
+    refused -- the agent may well mean it -- so this only says what hiding cannot do, and offers
+    ``draft_withdraw`` only to the conversation that saved the draft.
     """
     row = db.execute("SELECT type, external_id, path FROM artifact_identities WHERE id=?",
                      (artifact_id,)).fetchone()
@@ -37,14 +40,12 @@ def _open_draft_notice(artifact_id: str, db) -> str | None:
         return None
     if resolved is None:
         return None
-    newest: dict | None = None
-    for kind in KINDS:
-        record = draft_record_at(Path(resolved), kind, db=db)
-        if record is not None and (newest is None or str(record["created_at"]) > str(newest["created_at"])):
-            newest = record
-    if newest is None or newest["state"] != "open":
+    record = draft_record_at(Path(resolved), "email", db=db)
+    if record is None or record["state"] != "open":
         return None
-    return OPEN_DRAFT_NOTICE.format(id=newest["id"])
+    if str(record["thread_id"]) != actor_thread_id:
+        return OTHER_CONVERSATION_NOTICE
+    return OPEN_DRAFT_NOTICE.format(id=record["id"])
 
 
 def _pane_owner_row(
@@ -135,7 +136,7 @@ def apply_artifact_update(
                         hidden=bool(kwargs.get("hidden")),
                         db=connection,
                     )
-        notice = _open_draft_notice(artifact_id, db) if kwargs.get("hidden") else None
+        notice = _open_draft_notice(artifact_id, actor_thread_id, db) if kwargs.get("hidden") else None
         return row, surfacing_changed, event, notice
     finally:
         db.close()

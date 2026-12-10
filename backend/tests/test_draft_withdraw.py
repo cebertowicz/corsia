@@ -232,6 +232,86 @@ async def test_withdraw_of_an_unregistered_file_is_fine(mail):
     assert _row(saved["draft_id"])["state"] == "discarded"
 
 
+WITHDREW = "Withdrew draft {id}. It is no longer in the person's list and won't be sent; the file stays as a record."
+NOT_CLEARED = (" Its review request couldn't be cleared, so it may still show in the person's list as a review; "
+               "settle it yourself.")
+
+
+def _lookup_raises(monkeypatch):
+    def boom(_path):
+        raise RuntimeError("registry unavailable")
+
+    monkeypatch.setattr("registry.service.find_file_identity", boom)
+
+
+def _supersede_refused(monkeypatch):
+    from doceditor.review_bar import AnswerRefused
+
+    def refuse(*_args, **_kwargs):
+        raise AnswerRefused("ask_closed", "the ask cannot be settled")
+
+    monkeypatch.setattr("registry.attention.clear_attention", refuse)
+
+
+def _clear_raises(monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("attention store unavailable")
+
+    monkeypatch.setattr("registry.attention.clear_attention", boom)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [_lookup_raises, _supersede_refused, _clear_raises],
+                         ids=["lookup_raises", "supersede_refused", "clear_attention_raises"])
+async def test_withdraw_says_when_the_review_request_could_not_be_cleared(mail, monkeypatch, fail):
+    monkeypatch.setattr("plans.public.drive_threads", AsyncMock())
+    saved = await _draft(mail)
+    artifact = _artifact(saved)
+    await asyncio.to_thread(_review_ask, mail.thread, artifact)
+    fail(monkeypatch)
+    out = await _withdraw(mail.thread, saved["draft_id"])
+    assert out == WITHDREW.format(id=saved["draft_id"]) + NOT_CLEARED
+    # The withdrawal itself stands: only the review request was left over, and the reply says so.
+    row = _row(saved["draft_id"])
+    assert (row["state"], row["discarded_by"]) == ("discarded", "agent")
+
+
+@pytest.mark.asyncio
+async def test_withdraw_stays_quiet_when_the_ask_was_already_gone(mail, monkeypatch):
+    from doceditor.review_bar import AnswerRefused
+
+    def stale(*_args, **_kwargs):
+        raise AnswerRefused("ask_stale", "no open ask")
+
+    monkeypatch.setattr("registry.attention.clear_attention", stale)
+    saved = await _draft(mail)
+    _artifact(saved)
+    assert await _withdraw(mail.thread, saved["draft_id"]) == WITHDREW.format(id=saved["draft_id"])
+
+
+@pytest.mark.asyncio
+async def test_dont_send_and_withdraw_settle_the_review_through_one_helper(mail, monkeypatch):
+    """Both closings go through ``settle_review``; a failure in it reaches each caller's own words."""
+    monkeypatch.setattr("plans.public.drive_threads", AsyncMock())
+    notice = AsyncMock(return_value=True)
+    monkeypatch.setattr("events.delivery.deliver_to_thread", notice)
+    calls: list[dict] = []
+
+    def failing(artifact_id, woken, *, source, **outcome):
+        calls.append({"source": source, **outcome})
+        return False
+
+    monkeypatch.setattr("tools.reviewed_drafts.settle_review", failing)
+    withdrawn = await _draft(mail)
+    _artifact(withdrawn)
+    assert (await _withdraw(mail.thread, withdrawn["draft_id"])).endswith(NOT_CLEARED)
+    declined = await _draft(mail, subject="Dinner")
+    assert await dont_send(_artifact(declined), _owner(mail.thread)) == {"state": "discarded"}
+    assert "Its review request couldn't be marked answered; settle it yourself." in notice.await_args.args[2]
+    assert [(call["source"], call["outcome"]) for call in calls] == [
+        ("draft-withdraw", "supersede"), ("draft-send", "answer")]
+
+
 @pytest.mark.asyncio
 async def test_withdraw_wakes_through_the_same_drive_as_the_persons_answer(mail, monkeypatch):
     drive = AsyncMock()
@@ -321,3 +401,47 @@ async def test_showing_a_drafts_document_adds_no_line(mail):
     artifact = _artifact(saved)
     out = json.loads(await ArtifactUpdateTool().execute(artifact_id=artifact, hidden=False, _thread_id=mail.thread))
     assert set(out) == {"artifact"}
+
+
+
+OTHER_NOTICE = ("That document is an open email draft another conversation saved, so its Send ask stays in the "
+                "person's list; only that conversation can take it back.")
+
+
+@pytest.mark.asyncio
+async def test_hiding_another_conversations_open_draft_does_not_offer_withdraw(mail):
+    from tests.registry_helpers import make_session
+    from tools.artifacts import ArtifactUpdateTool
+
+    saved = await _draft(mail)
+    artifact = _artifact(saved)
+    other = make_session(get_db(), prefix="other")
+    # Hiding acts on one pane: another conversation tidying the saving conversation's pane names it.
+    out = await ArtifactUpdateTool().execute(artifact_id=artifact, hidden=True, thread_id=mail.thread,
+                                             _thread_id=other)
+    assert not out.startswith("Error"), out
+    reply = json.loads(out)
+    assert reply["notice"] == OTHER_NOTICE
+    assert "draft_withdraw" not in reply["notice"]
+    assert _row(saved["draft_id"])["state"] == "open"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["invite", "message"])
+async def test_hiding_an_open_invite_or_message_draft_adds_no_line(mail, kind):
+    """Activity lists a Send row for an email draft only, so hiding another kind's document promises nothing."""
+    from registry.service import register_write
+    from tools.reviewed_drafts import save_draft
+
+    saved = await save_draft(
+        thread_id=mail.thread, kind=kind, extension=".md", prefix=f"{kind}-drafts", account_id="acct",
+        target={"account_id": "acct"}, text=f"A {kind} draft\n", draft_id=None,
+        context={"_thread_id": mail.thread}, description=f"A {kind} draft the person reviews.",
+    )
+    assert _row(saved["draft_id"])["kind"] == kind
+    path = _row(saved["draft_id"])["path"]
+    registered = register_write(mail.thread, str((mail.workspace / path).resolve()), notify=False)
+    assert registered is not None
+    reply = await _hide(mail, registered["id"])
+    assert set(reply) == {"artifact"}
+    assert _row(saved["draft_id"])["state"] == "open"

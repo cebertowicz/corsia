@@ -23,7 +23,7 @@ from infra.database import get_db
 from infra.db_async import run_in_db
 from tools.action_drafts import KINDS, DraftError, withdraw_draft
 from tools.base import Tool
-from tools.reviewed_drafts import draft_lock
+from tools.reviewed_drafts import draft_lock, settle_review_and_drive
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +33,8 @@ SENDING = "Error: That draft is being sent or its send is unconfirmed, so it can
 SENT = "Error: That draft was already sent, so it can't be withdrawn."
 PERSON_DISCARDED = "Error: The person already chose Don't send on that draft."
 ALREADY_WITHDRAWN = "Draft {id} was already withdrawn."
+#: Added to the success reply when the draft's review request could not be cleared.
+REVIEW_NOT_CLEARED = " Its review request couldn't be cleared, so it may still show in the person's list as a review; settle it yourself."
 WITHDREW = ("Withdrew draft {id}. It is no longer in the person's list and won't be sent; "
             "the file stays as a record.")
 #: The person decided nothing about the draft's review ask, so it is superseded:
@@ -88,8 +90,8 @@ class DraftWithdrawTool(Tool):
                 # UPDATE; answer where it stands now rather than claiming a withdrawal.
                 current = await run_in_db(_draft_of, draft_id, str(thread_id))
                 return NOT_FOUND if current is None else _closed_answer(current, draft_id)
-            await _supersede_review(str(draft["path"]))
-        return WITHDREW.format(id=draft_id)
+            cleared = await _supersede_review(str(draft["path"]))
+        return WITHDREW.format(id=draft_id) + (REVIEW_NOT_CLEARED if cleared is False else "")
 
 
 def _draft_of(draft_id: str, thread_id: str) -> dict[str, Any] | None:
@@ -112,41 +114,24 @@ def _closed_answer(draft: dict[str, Any], draft_id: str) -> str:
     return _CLOSED.get(str(draft["state"]), NOT_FOUND)
 
 
-async def _supersede_review(path: str) -> None:
-    """Clear any open review ask on the withdrawn draft's document, then drive who it woke."""
-    artifact_id = await run_in_db(_artifact_of, path)
-    if artifact_id is None:
-        return
-    woken: list[str] = []
-    await run_in_db(_clear_ask, artifact_id, woken)
-    if woken:
-        from plans.public import drive_threads
+async def _supersede_review(path: str) -> bool | None:
+    """Clear any open review ask on the withdrawn draft's document, then drive who it woke.
 
-        await drive_threads(woken)
+    The result is ``settle_review``'s: True cleared, None nothing to clear (no open ask, or the file is not
+    registered), False failed. A lookup that raises is a failure, never "nothing to clear".
+    """
+    try:
+        artifact_id = await run_in_db(_artifact_of, path)
+    except Exception:  # noqa: BLE001 - the withdrawal is stored; only the review lookup failed
+        log.exception("draft_withdraw path=%s: the draft's artifact could not be resolved", path)
+        return False
+    return await settle_review_and_drive(artifact_id, source="draft-withdraw", outcome="supersede",
+                                         reason=SUPERSEDE_REASON)
 
 
 def _artifact_of(path: str) -> str | None:
     """The artifact identity of the draft's file, or None when it was never registered."""
     from registry.service import find_file_identity
 
-    try:
-        found = find_file_identity(str(config.WORKSPACE / Path(path)))
-    except Exception:  # noqa: BLE001 - the withdrawal is stored; a leftover ask is logged, not fatal
-        log.exception("draft_withdraw path=%s: the draft's artifact could not be resolved", path)
-        return None
+    found = find_file_identity(str(config.WORKSPACE / Path(path)))
     return str(found["id"]) if found else None
-
-
-def _clear_ask(artifact_id: str, woken: list[str]) -> None:
-    """Supersede the ask; 'no open ask' and 'not registered' are both fine."""
-    from doceditor.review_bar import AnswerRefused
-    from registry.attention import clear_attention
-
-    try:
-        clear_attention(artifact_id, outcome="supersede", reason=SUPERSEDE_REASON, drives=woken)
-    except AnswerRefused as exc:
-        if exc.code != "ask_stale":
-            log.warning("draft_withdraw artifact=%s: the review supersede was refused (%s)",
-                        artifact_id, exc.code)
-    except Exception:  # noqa: BLE001 - the draft is already withdrawn; only the ask is left over
-        log.exception("draft_withdraw artifact=%s: superseding the review failed", artifact_id)

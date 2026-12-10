@@ -11,6 +11,8 @@ import weakref
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from core.workspace_layout import resolve_project_root, resolve_thread_working_root, resolve_workspace_root
 from infra import config
 from infra.database import get_db
@@ -116,6 +118,44 @@ def draft_record_at(path: Path, kind: str, *, db: sqlite3.Connection) -> dict[st
         (kind, relative),
     ).fetchone()
     return dict(row) if row else None
+
+
+def settle_review(artifact_id: str | None, woken: list[str], *, source: str, **outcome: Any) -> bool | None:
+    """Settle every open review request on a draft's document: the one place a draft's closing does it.
+
+    ``outcome`` is ``clear_attention``'s: ``outcome="answer", verdict=..., note=...`` for the person's Send now or
+    Don't send, ``outcome="supersede", reason=...`` for an agent's withdrawal. ``woken`` collects the threads the
+    settle woke, for ``drive_threads``. True: settled. None: no request was open (``ask_stale``), or the file is not
+    registered (``artifact_id`` is None). False: the settle failed and was logged; the caller tells the agent, because
+    the draft's own outcome is already stored and a leftover request would show in the person's list.
+    """
+    if artifact_id is None:
+        return None
+    from doceditor.review_bar import AnswerRefused
+    from registry.attention import clear_attention
+
+    try:
+        clear_attention(artifact_id, drives=woken, **outcome)
+    except AnswerRefused as exc:
+        if exc.code == "ask_stale":
+            return None
+        logger.warning("{} artifact={}: the review settle was refused ({})", source, artifact_id, exc.code)
+        return False
+    except Exception:  # noqa: BLE001 - the draft's outcome is already stored; only the review settle failed
+        logger.exception("{} artifact={}: settling the review failed", source, artifact_id)
+        return False
+    return True
+
+
+async def settle_review_and_drive(artifact_id: str | None, *, source: str, **outcome: Any) -> bool | None:
+    """``settle_review`` on the DB pool, then drive the threads it woke; the result is ``settle_review``'s."""
+    woken: list[str] = []
+    settled = await run_in_db(settle_review, artifact_id, woken, source=source, **outcome)
+    if woken:
+        from plans.public import drive_threads
+
+        await drive_threads(woken)
+    return settled
 
 
 def draft_at(path: Path, kind: str, *, db: sqlite3.Connection) -> dict[str, Any] | None:
