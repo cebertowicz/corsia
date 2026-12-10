@@ -94,7 +94,7 @@ jobs:
             backend/tests/test_browser_file_chooser_real.py \
             -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/file-chooser.log"
           # A page's file dialog reaches the pane and the person's files reach the field (#2852); a skip must not pass.
-          grep -q " 2 passed" "$RUNNER_TEMP/file-chooser.log"
+          grep -q " 5 passed" "$RUNNER_TEMP/file-chooser.log"
           mkdir -p "$RUNNER_TEMP/browser-bin"
           ln -sf "$CORSIA_NATIVE_BROWSER_BINARY" "$RUNNER_TEMP/browser-bin/agent-browser"
           PATH="$RUNNER_TEMP/browser-bin:$PATH" CORSIA_BROWSER_E2E=1 env -u CI .venv/bin/python -m pytest -c backend/pytest.ini \
