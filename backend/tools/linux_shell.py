@@ -77,7 +77,7 @@ def shell_argv(command: str, cwd: Path, _profile=None, *, thread_id: str, polici
     from infra.config import WORKSPACE
     from infra.project_repo_policy import list_unsupported_pinned_repos
     from tools.linux_workspace_git import prepare_workspace_git
-    path_policy = current_protected_host_path_policy(thread_id=thread_id)
+    path_policy = current_protected_host_path_policy(thread_id=thread_id, shell_instruction_denies=True)
     # Other projects are hidden like private roots. An absent one is skipped, not frozen: freezing
     # its parent would make a repo read-only before its worktree exists. The next command masks it.
     fenced = [form for root in path_policy.fence.roots for form in root.forms if form.exists()]
@@ -88,6 +88,9 @@ def shell_argv(command: str, cwd: Path, _profile=None, *, thread_id: str, polici
     # Only the backend reads or writes the workspace's Git history: hide its marker, git dir and common dir.
     workspace_git = prepare_workspace_git(path_policy.workspace)
     overlays.extend(WORKSPACE / path for path in GENERATED_WORKSPACE_PROJECTIONS)
+    # Only existing paths: a missing one would make the renderer freeze its nearest existing parent.
+    overlays.extend(path for path in path_policy.instruction.paths
+                    if path.exists())
     for unsupported in list_unsupported_pinned_repos(policies):
         overlays.extend(unsupported.metadata_roots)
     hidden_account = github_agent.default_home_deny(
