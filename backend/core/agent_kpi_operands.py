@@ -5,9 +5,8 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from typing import Any, Mapping, Sequence
 
-# The stored retraction marker (infra.outcome_events.TOMBSTONE) and the placeholder a level operand
-# keeps in a retracted or unmatched key's place, so an unknown key never reads as an absent one.
-RETRACTED = "retracted"
+# The placeholder a level operand keeps in place of a key whose pick failed ``where``, so an unknown key
+# never reads as an absent one.
 SUPPRESSED = "_suppressed"
 
 
@@ -92,22 +91,19 @@ def _suppressed(row: Event) -> Event:
     It carries the row's name, source time and surviving attributes, so the formula can see the key was
     observed at this position without reading any value from it.
     """
-    attrs = {key: value for key, value in row.attrs.items() if key != RETRACTED}
-    attrs[SUPPRESSED] = True
+    attrs = {**row.attrs, SUPPRESSED: True}
     return replace(row, attrs=attrs)
 
 
-def select(operand: Mapping[str, Any], facts: Sequence[Event], tombstones: Sequence[Event] = (),
-           *, keep_suppressed: bool = False) -> list[Event]:
+def select(operand: Mapping[str, Any], facts: Sequence[Event], *, keep_suppressed: bool = False) -> list[Event]:
     """Select and optionally deduplicate an operand before applying joins.
 
     ``latest`` reads each item's current row, so ``where`` applies after it: a relabelled item leaves its
     old value. ``first`` reads the earliest row that qualifies, so ``where`` applies before it.
 
-    ``tombstones`` are the retracted rows of the same events. They join the selection only under
-    ``latest`` with ``order``, where a retracted row keeps its place; the row it picks is then dropped, so
-    the key has no row. ``keep_suppressed`` (formula ``level`` only) keeps that dropped pick as a
-    placeholder instead, so the key reads as unknown rather than as absent.
+    Under ``latest`` with ``order``, a pick that fails ``where`` (a withdrawn revision) is dropped, so the
+    key has no row and an older revision never returns. ``keep_suppressed`` (formula ``level`` only) keeps
+    that dropped pick as a placeholder instead, so the key reads as unknown rather than as absent.
     """
     names = operand.get("event", [])
     names = [names] if isinstance(names, str) else names
@@ -115,8 +111,6 @@ def select(operand: Mapping[str, Any], facts: Sequence[Event], tombstones: Seque
     where = operand.get("where", {})
     if "latest" in operand:
         order = operand.get("order")
-        if order is not None:
-            rows = [*rows, *(row for row in tombstones if row.name in names)]
         if order is None:
             rows = [row for row in _one_per_key(rows, operand["latest"], newest=True) if matches_where(row, where)]
         else:
@@ -143,7 +137,7 @@ def select(operand: Mapping[str, Any], facts: Sequence[Event], tombstones: Seque
 
 def _keep_or_suppress(row: Event, where: Mapping[str, Any], keep_suppressed: bool) -> Event | None:
     """The picked row to keep: itself when it qualifies, a placeholder under level, else nothing."""
-    if not row.attrs.get(RETRACTED) and matches_where(row, where):
+    if matches_where(row, where):
         return row
     return _suppressed(row) if keep_suppressed else None
 

@@ -360,9 +360,6 @@ events:
       note: id
       state: {enum: [provisional, closed, withdrawn]}
     dedupe: [output_day, revision]
-  qa.level_key:
-    attributes: {output_day: id, revision: count, share: num}
-    dedupe: [output_day, revision, share]
 kpis:
   installed:
     title: Installed
@@ -451,16 +448,3 @@ def test_cost_of_stays_refused_on_a_level_kpi(tmp_path: Path) -> None:
     with_sum = refused(tmp_path, level_file("{event: qa.snapshot, sum: installed_total, cost_of: note}"))
     assert "cost_of needs formula ratio or count; change the formula or remove cost_of" in with_sum
 
-
-def test_a_dedupe_key_reads_back_the_attributes_that_built_it(tmp_path: Path) -> None:
-    """A retracted row keeps only its key, so the parser must recover exactly what the writer put in."""
-    from infra.measure_admission import _dedupe_key, parse_dedupe_key
-
-    text = LEVEL_FILE.replace("__BODY__", "    formula: level\n    num: {event: qa.snapshot, sum: installed_total}\n    min_n: 1\n")
-    connection = db()
-    sync_skill(connection, skill_file(tmp_path, text), text)
-    entry = REGISTRY.ensure_loaded(connection).events["qa.level_key"]
-    sent = {"output_day": "2026-12-10", "revision": 3, "share": 1.5}
-    key, problem = _dedupe_key("qa.level_key", entry, dict(sent))
-    assert problem is None and key == "qa.level_key:2026-12-10|3|1.5"
-    assert parse_dedupe_key(key, entry) == sent  # count back to int, num back to float, in declared order

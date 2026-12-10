@@ -212,7 +212,7 @@ def test_first_review_and_push_with_no_suite(client):
     assert period(result, "triggered")["value"] == 1
 
 
-# --- a `level` KPI through the read: the page's calendar, its own freshness, and retracted rows -----
+# --- a `level` KPI through the read: the page's calendar, its own freshness, and withdrawals --------
 
 SNAPSHOT_EVENT = {"attributes": {"output_day": "id", "revision": "count", "installed_total": "count",
                                  "active_1": "count", "state": {"enum": ["provisional", "closed", "withdrawn"]},
@@ -236,14 +236,6 @@ def stored(db, name, key, ts, attrs, *, agent="owner", project="p"):
                 json.dumps(attrs)))
 
 
-def retract(db, key: str) -> None:
-    """The canonical retraction: the row keeps its key and its attributes become the tombstone."""
-    from infra.outcome_events import TOMBSTONE
-
-    db.execute("UPDATE outcome_events SET retracted_at=?, attributes=? WHERE dedupe_key=?",
-               ("2026-12-11T12:00:00+00:00", TOMBSTONE, key))
-
-
 def snapshot_day(db, day, revision, total, *, state="closed", ts=None):
     stored(db, "adoption.snapshot", f"adoption.snapshot:{day}|{revision}",
            ts or f"{day}T05:00:00+00:00",
@@ -252,7 +244,7 @@ def snapshot_day(db, day, revision, total, *, state="closed", ts=None):
 
 
 def declared(db, path, events, kpis):
-    """Sync-equivalent declarations, then the registry rebuilt so a retraction can be read back."""
+    """Sync-equivalent declarations, then the registry rebuilt so admission sees them."""
     from infra.measure_registry import REGISTRY
 
     for name, spec in events.items():
@@ -358,35 +350,35 @@ def test_replaying_the_same_observation_changes_nothing_in_a_level_read(client, 
     assert (row["value"], row["n"], row["unknown"]) == (10, 1, 0)
 
 
-def test_a_retracted_revision_holds_its_place_through_the_read_and_never_revives_the_lower_one(client, monkeypatch):
+def test_a_withdrawn_revision_through_the_read_gives_no_value_and_never_revives_the_lower_one(client, monkeypatch):
     monkeypatch.setattr("core.measurement_scope._now", lambda: datetime(2026, 12, 11, 12, tzinfo=timezone.utc))
     http, path = client
     db = get_db()
     declared(db, path, {"adoption.snapshot": SNAPSHOT_EVENT}, {"installed": SNAPSHOT_KPI})
     snapshot_day(db, "2026-12-10", 1, 100)
-    snapshot_day(db, "2026-12-10", 2, 120, ts="2026-12-10T09:00:00+00:00")
-    retract(db, "adoption.snapshot:2026-12-10|2")
+    snapshot_day(db, "2026-12-10", 2, 120, state="withdrawn", ts="2026-12-10T09:00:00+00:00")
     db.commit()
     db.close()
     row = period(read(http, timezone="UTC", grain="days"), "installed", "2026-12-10")
     assert (row["value"], row["n"], row["unknown"], row["partial"]) == (None, 1, 1, True)
 
 
-def test_a_retracted_row_stays_out_of_every_path_that_does_not_pick_with_order(client, monkeypatch):
-    """The same retraction, read by a latest-without-order operand and by a plain count: invisible."""
+def test_a_retracted_row_is_gone_from_the_level_read_as_from_every_other(client, monkeypatch):
+    """Retraction is a real delete: the level read and a plain count both see only the live row."""
+    from infra.outcome_events import retract_outcome_event
+
     monkeypatch.setattr("core.measurement_scope._now", lambda: datetime(2026, 12, 11, 12, tzinfo=timezone.utc))
     http, path = client
     db = get_db()
-    latest_only = {field: value for field, value in SNAPSHOT_KPI["num"].items() if field != "order"}
     declared(db, path, {"adoption.snapshot": SNAPSHOT_EVENT},
-             {"installed": {**SNAPSHOT_KPI, "num": latest_only},
+             {"installed": SNAPSHOT_KPI,
               "days_reported": {"title": "Days", "formula": "count", "min_n": 1,
                                 "num": {"event": "adoption.snapshot"}}})
     snapshot_day(db, "2026-12-10", 1, 100)
     snapshot_day(db, "2026-12-10", 2, 120, ts="2026-12-10T09:00:00+00:00")
-    retract(db, "adoption.snapshot:2026-12-10|2")
+    assert retract_outcome_event(db, "adoption.snapshot:2026-12-10|2")
     db.commit()
     db.close()
     result = read(http, timezone="UTC", grain="days")
-    assert period(result, "installed", "2026-12-10")["value"] == 100  # only the live row was ever selected
-    assert period(result, "days_reported", "2026-12-10")["value"] == 1  # a count never sees the retracted row
+    assert period(result, "installed", "2026-12-10")["value"] == 100
+    assert period(result, "days_reported", "2026-12-10")["value"] == 1

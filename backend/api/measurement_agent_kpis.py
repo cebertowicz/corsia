@@ -11,7 +11,7 @@ from api.measurement_partial import grain_instant
 from api.measurement_scope import MeasurementScope, resolve_grain, validate_scope
 from core.agent_kpi_formula import cost_ids, evaluate, prepare, unfit
 from core.agent_kpi_operands import Event, timestamp
-from core.agent_kpi_read import definitions, event_names, facts, ordered_latest_events, tombstones
+from core.agent_kpi_read import definitions, event_names, facts
 from core.correction_attribution import attributed_facts
 from core.kpi_thread_cost import thread_costs
 from core.workflow_builtin_operands import Value, prepare_builtin, read_builtin, scoped_runs
@@ -105,11 +105,7 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
     declarations = definitions(db, agent)
     kpis = [item for item in declarations if item["kind"] == "kpi"]
     names = set().union(*(event_names(item["spec"]) for item in kpis))
-    repositories = _repositories(db, actual_project)
-    events = facts(db, agent, actual_project, declarations, names, repositories)
-    # A retracted row holds its place only where an operand picks with latest and order; no other path may see one.
-    ordered = set().union(*(ordered_latest_events(item["spec"]) for item in kpis))
-    retracted = tombstones(db, agent, actual_project, declarations, ordered, repositories) if ordered else []
+    events = facts(db, agent, actual_project, declarations, names, _repositories(db, actual_project))
     boundaries = [grain_instant(start) for start in grain.starts] + [grain_instant(grain.current_end)]
     # The page's calendar is the viewer's zone, so a KPI that names its own day is placed by these local dates.
     zone = ZoneInfo(grain.zone)
@@ -131,7 +127,7 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
                                                     prepared=prepared[workflow])
                                  for name in wanted} for start, end in windows]
                      for workflow, wanted in workflow_names.items()}
-    selections = [prepare(item["spec"], events, retracted) if ok else {} for item, ok in zip(kpis, fit)]
+    selections = [prepare(item["spec"], events) if ok else {} for item, ok in zip(kpis, fit)]
     # A cost_of operand's threads are priced once for every KPI and period.
     costs = thread_costs(db, user_id, set().union(*(cost_ids(item["spec"], chosen)
                                                     for item, chosen in zip(kpis, selections))))

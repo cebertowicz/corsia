@@ -90,17 +90,15 @@ def _labels(rows: Sequence[Event]) -> tuple[str | None, dict[str, int]]:
     return weakest, mix
 
 
-def prepare(spec: Mapping[str, Any], facts: Sequence[Event],
-            tombstones: Sequence[Event] = ()) -> dict[str, list[Event]]:
+def prepare(spec: Mapping[str, Any], facts: Sequence[Event]) -> dict[str, list[Event]]:
     """Select each operand once for all periods and versions.
 
-    ``tombstones`` are the retracted rows of the events an operand reads under ``latest`` with ``order``;
-    only that operand sees them, and only a ``level`` numerator keeps a dropped pick as a placeholder.
+    Only a ``level`` numerator keeps a pick that fails ``where`` as a placeholder.
     """
     operands = {"num": spec["num"], "den": spec.get("den", {})}
     coverage = spec.get("coverage") or {}
     operands.update({"coverage_of": coverage.get("of", {}), "coverage_labelled": coverage.get("labelled", {})})
-    return {name: select(operand, facts, tombstones, keep_suppressed=(name == "num" and spec.get("formula") == "level"))
+    return {name: select(operand, facts, keep_suppressed=(name == "num" and spec.get("formula") == "level"))
             for name, operand in operands.items()}
 
 
@@ -183,7 +181,8 @@ def _level(spec, numerator, selected, builtins, in_bucket, coverage, n, unknown,
 
     The newest row in a group is its top. Four readings give that group no value and count one unknown:
     a tie at the top with differing sums (conflicted, and the key is named), a group whose top was
-    suppressed (a retracted or unmatched pick, which no older day or revision replaces), a group whose day
+    suppressed (a pick that failed ``where``, such as a withdrawn revision, which no older day or revision
+    replaces), a group whose day
     holds no readable date, and a group seen before this period but not in it (never carried forward and
     never 0). ``n`` counts the groups with a candidate, so min_n reads the same as elsewhere.
 

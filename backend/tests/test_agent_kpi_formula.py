@@ -117,8 +117,7 @@ def test_formulas(formula, extra, expected):
 from datetime import date  # noqa: E402
 
 from core.agent_kpi_formula import prepare  # noqa: E402
-from core.agent_kpi_operands import RETRACTED, SUPPRESSED  # noqa: E402
-from core.agent_kpi_read import ordered_latest_events  # noqa: E402
+from core.agent_kpi_operands import SUPPRESSED  # noqa: E402
 
 DOWNLOADS = {"formula": "level", "min_n": 1,
              "num": {"event": "downloads", "sum": "download_count", "per": ["asset_id"]}}
@@ -144,18 +143,12 @@ def snapshot(day, revision, total=10, *, state="provisional", hour=0, month=1, *
     return Event("snapshot", at(day, hour, month), attrs, None, None, "Observed")
 
 
-def retracted_snapshot(day, revision, *, month=1):
-    """A canonically retracted row: its attributes are gone, only the dedupe pair (day, revision) survives."""
-    return Event("snapshot", at(day, 23, month), {"output_day": f"2026-{month:02d}-{day:02d}", "revision": revision,
-                                                  RETRACTED: True}, None, None, "Observed")
-
-
-def read(spec, rows, *, start=5, end=6, days=DAY, tombstones=()):
+def read(spec, rows, *, start=5, end=6, days=DAY):
     """One period through the consuming read, with the operand selected exactly as the API read selects it."""
-    return evaluate(spec, rows, at(start), at(end), selected=prepare(spec, rows, tombstones), days=days)
+    return evaluate(spec, rows, at(start), at(end), selected=prepare(spec, rows), days=days)
 
 
-# Release downloads: a cumulative level per asset, with no `latest` and so no retracted row in sight.
+# Release downloads: a cumulative level per asset.
 
 def test_level_release_reads_the_later_time_when_two_observations_arrive_reversed():
     rows = [download_at(at(6, 10), "a", 12, "obs-2"), download_at(at(5, 10), "a", 10, "obs-1")]
@@ -208,16 +201,6 @@ def test_level_release_as_of_is_the_oldest_of_the_tops_used():
     assert read(DOWNLOADS, rows, start=5, end=7)["as_of"] == at(5, 12).isoformat()
 
 
-def test_level_release_never_loads_a_retracted_observation_and_the_earlier_one_stands():
-    """This operand declares no latest + order, so a retracted row never reaches it."""
-    assert ordered_latest_events(DOWNLOADS) == set()
-    live = [download_at(at(5, 10), "a", 10, "obs-1")]
-    gone = Event("downloads", at(5, 12), {"observation_id": "obs-2", RETRACTED: True}, None, None, "Observed")
-    rows = select(DOWNLOADS["num"], live, (gone,))
-    assert [row.attrs["observation_id"] for row in rows] == ["obs-1"]
-    row = evaluate(DOWNLOADS, live, at(5), at(6), selected={"num": rows, "den": [], "coverage_of": [],
-                     "coverage_labelled": []})
-    assert (row["value"], row["as_of"]) == (10, at(5, 10).isoformat())
 
 
 def test_level_release_with_a_where_on_asset_kind_sums_only_that_kind():
@@ -246,12 +229,6 @@ def test_level_snapshot_a_withdrawn_revision_over_a_live_one_gives_no_value_and_
     assert (row["value"], row["n"], row["unknown"], row["status"], row["partial"]) == (None, 1, 1, "ok", True)
 
 
-def test_level_snapshot_a_retracted_top_revision_gives_no_value_and_the_lower_one_does_not_return():
-    rows = [snapshot(5, 1, 10), snapshot(5, 2, 12)]
-    row = read(SNAPSHOT, rows[:1], tombstones=[retracted_snapshot(5, 2)])
-    assert (row["value"], row["n"], row["unknown"], row["status"]) == (None, 1, 1, "ok")
-
-
 def test_level_snapshot_a_live_revision_above_a_withdrawal_brings_the_day_back():
     rows = [snapshot(5, 2, 10), snapshot(5, 3, 20, state="withdrawn"), snapshot(5, 4, 20, state="closed")]
     assert read(SNAPSHOT, rows)["value"] == 20
@@ -271,12 +248,6 @@ def test_level_snapshot_a_week_uses_only_the_later_day_and_every_figure_selects_
 def test_level_snapshot_the_latest_day_withdrawn_gives_neither_the_older_revision_nor_the_older_day():
     rows = [snapshot(5, 1, 10), snapshot(6, 1, 12), snapshot(6, 2, 99, state="withdrawn")]
     row = read(SNAPSHOT, rows, end=7, days=WEEK)
-    assert (row["value"], row["unknown"]) == (None, 1)
-
-
-def test_level_snapshot_the_latest_day_retracted_gives_neither_the_older_revision_nor_the_older_day():
-    rows = [snapshot(5, 1, 10), snapshot(6, 1, 12)]
-    row = read(SNAPSHOT, rows, end=7, days=WEEK, tombstones=[retracted_snapshot(6, 2)])
     assert (row["value"], row["unknown"]) == (None, 1)
 
 
@@ -304,10 +275,12 @@ def test_level_snapshot_an_unreadable_day_is_unknown_and_not_silently_dropped():
     assert (row["value"], row["unknown"], row["partial"]) == (None, 1, True)
 
 
-def test_latest_without_order_never_sees_a_tombstone_and_keeps_today_behaviour():
+def test_latest_without_order_keeps_today_behaviour_and_only_level_keeps_a_placeholder():
     rows = [snapshot(5, 1, 10), snapshot(5, 3, 99, state="withdrawn", hour=1)]
-    picked = select({"event": "snapshot", "latest": ["output_day"]}, rows, [retracted_snapshot(6, 9)])
-    assert [row.attrs["revision"] for row in picked] == [3]  # by ts, as today: no order, no tombstone, no placeholder
-    operand = {"event": "snapshot", "latest": ["output_day"], "order": "revision"}
-    marked = select(operand, [snapshot(5, 1, 10, state="closed")], [retracted_snapshot(6, 9)], keep_suppressed=True)
-    assert {row.attrs.get(SUPPRESSED, False) for row in marked} == {False, True}
+    picked = select({"event": "snapshot", "latest": ["output_day"]}, rows)
+    assert [row.attrs["revision"] for row in picked] == [3]  # by ts, as today: no order, no placeholder
+    operand = {"event": "snapshot", "latest": ["output_day"], "order": "revision",
+               "where": {"state": ["provisional", "closed"]}}
+    assert select(operand, rows) == []  # the withdrawn top drops the key; revision 1 never returns
+    marked = select(operand, rows, keep_suppressed=True)
+    assert [(row.attrs["revision"], row.attrs.get(SUPPRESSED, False)) for row in marked] == [(3, True)]
