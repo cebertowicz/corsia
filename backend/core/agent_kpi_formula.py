@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from datetime import datetime
+from collections.abc import Callable
+from datetime import date, datetime
+from functools import partial
 from typing import Any, Mapping, Sequence
 
-from core.agent_kpi_operands import Event, attribute, distinct, select
+from core.agent_kpi_operands import SUPPRESSED, Event, attribute, day_of, distinct, select
 
 _LABEL_ORDER = {"Reported by another agent": 0, "Self-reported": 1, "Imported": 2,
                 "Corroborated": 3, "Observed": 4}
@@ -14,6 +16,59 @@ _LABEL_ORDER = {"Reported by another agent": 0, "Self-reported": 1, "Imported": 
 
 def _in_bucket(rows: Sequence[Event], start: datetime, end: datetime, version: str | None) -> list[Event]:
     return [row for row in rows if start <= row.ts < end and (version is None or (row.version or "") == version)]
+
+
+def _version_ok(row: Event, version: str | None) -> bool:
+    return version is None or (row.version or "") == version
+
+
+def _in_day_bucket(rows: Sequence[Event], day_attr: str, days: tuple[date, date],
+                   version: str | None) -> list[Event]:
+    """Rows whose declared local day falls in the period, whatever their source time says.
+
+    A row whose day holds something unparseable stays in the read rather than vanishing from it; the
+    formula that sees it reads that key as unknown.
+    """
+    result = []
+    for row in rows:
+        if not _version_ok(row, version):
+            continue
+        day = day_of(row, day_attr)
+        if day is None or days[0] <= day < days[1]:
+            result.append(row)
+    return result
+
+
+def _bucketed(rows: Sequence[Event], start: datetime, end: datetime, version: str | None,
+              day_attr: str | None, days: tuple[date, date] | None) -> list[Event]:
+    """The rows of one period: by the viewer's local dates when the operand names its own day."""
+    if day_attr is None or days is None:
+        return _in_bucket(rows, start, end, version)
+    return _in_day_bucket(rows, day_attr, days, version)
+
+
+def _position(day_attr: str | None, row: Event) -> tuple[Any, datetime] | None:
+    """Where a row sits in a level series: its declared day then its source time, or its time alone.
+
+    None when the declared day holds no readable date, so an unparseable day is never ranked.
+    """
+    if day_attr is None:
+        return (row.ts, row.ts)
+    day = day_of(row, day_attr)
+    return None if day is None else (day, row.ts)
+
+
+def _seen_before(day_attr: str | None, rows: Sequence[Event], since: Any) -> bool:
+    """Whether a row sits before the period, unreadable days aside."""
+    for row in rows:
+        spot = _position(day_attr, row)
+        if spot is not None and spot[0] < since:
+            return True
+    return False
+
+
+def _key(row: Event, keys: Sequence[str]) -> tuple[Any, ...]:
+    return tuple(attribute(row, key) for key in keys)
 
 
 def _coverage(spec: Mapping[str, Any], numerator: Sequence[Event], selected: Mapping[str, Sequence[Event]],
@@ -35,12 +90,18 @@ def _labels(rows: Sequence[Event]) -> tuple[str | None, dict[str, int]]:
     return weakest, mix
 
 
-def prepare(spec: Mapping[str, Any], facts: Sequence[Event]) -> dict[str, list[Event]]:
-    """Select each operand once for all periods and versions."""
+def prepare(spec: Mapping[str, Any], facts: Sequence[Event],
+            tombstones: Sequence[Event] = ()) -> dict[str, list[Event]]:
+    """Select each operand once for all periods and versions.
+
+    ``tombstones`` are the retracted rows of the events an operand reads under ``latest`` with ``order``;
+    only that operand sees them, and only a ``level`` numerator keeps a dropped pick as a placeholder.
+    """
     operands = {"num": spec["num"], "den": spec.get("den", {})}
     coverage = spec.get("coverage") or {}
     operands.update({"coverage_of": coverage.get("of", {}), "coverage_labelled": coverage.get("labelled", {})})
-    return {name: select(operand, facts) for name, operand in operands.items()}
+    return {name: select(operand, facts, tombstones, keep_suppressed=(name == "num" and spec.get("formula") == "level"))
+            for name, operand in operands.items()}
 
 
 def _add(values: Sequence[Any]) -> tuple[Any, int]:
@@ -116,10 +177,68 @@ def _percentile(spec, numerator, selected, builtins, in_bucket, coverage, n, unk
     return (values[max(0, math.ceil(num_spec["p"] / 100 * len(values)) - 1)] if values else None), n, unknown
 
 
+def _level(spec, numerator, selected, builtins, in_bucket, coverage, n, unknown, costs, *,
+           day_attr: str | None, since: Any, version: str | None):
+    """Each key's newest value in the period, summed, and what could not be known about it.
+
+    The newest row in a group is its top. Four readings give that group no value and count one unknown:
+    a tie at the top with differing sums (conflicted, and the key is named), a group whose top was
+    suppressed (a retracted or unmatched pick, which no older day or revision replaces), a group whose day
+    holds no readable date, and a group seen before this period but not in it (never carried forward and
+    never 0). ``n`` counts the groups with a candidate, so min_n reads the same as elsewhere.
+
+    Returns value, n, unknown, plus the oldest source time among the tops used and the conflicted keys.
+    """
+    num_spec = spec["num"]
+    keys = list(num_spec.get("per") or [])
+    inside: dict[tuple[Any, ...], list[Event]] = {}
+    for row in numerator:
+        inside.setdefault(_key(row, keys), []).append(row)
+    members: dict[tuple[Any, ...], list[Event]] = {}
+    for row in selected["num"]:
+        if _version_ok(row, version):
+            members.setdefault(_key(row, keys), []).append(row)
+    contributions: list[Any] = []
+    conflicted: list[list[Any]] = []
+    as_of: datetime | None = None
+    known, unknown = 0, 0
+    for key, rows in members.items():
+        if key not in inside:
+            # Seen before this period and not in it: unknown, never the older value and never 0.
+            unknown += _seen_before(day_attr, rows, since)
+            continue
+        known += 1
+        spots: list[tuple[tuple[Any, datetime], Event]] = []
+        for row in inside[key]:
+            spot = _position(day_attr, row)
+            if spot is not None:
+                spots.append((spot, row))
+        if len(spots) != len(inside[key]):
+            unknown += 1  # a candidate here holds a day that can't be read, so the key says nothing
+            continue
+        top = max(spot for spot, _ in spots)
+        ties = [row for spot, row in spots if spot == top]
+        if any(row.attrs.get(SUPPRESSED) for row in ties):
+            unknown += 1  # the top of this key was suppressed rather than a value
+            continue
+        sums = {attribute(row, num_spec["sum"]) for row in ties}
+        if len(sums) > 1:
+            unknown += 1
+            conflicted.append(list(key))
+            continue
+        contributions.append(next(iter(sums)))
+        stamp = min(row.ts for row in ties)
+        as_of = stamp if as_of is None or stamp < as_of else as_of
+    total, missing = _add(contributions)
+    return total, known, unknown + missing, as_of.isoformat() if as_of else None, conflicted
+
+
 # The one list of KPI formulas and the fields each reads: sync refuses a KPI that `unfit`
 # names, and evaluate reads such a stored KPI as not tracked.
-_FORMULAS = {"count": (_count, ()), "ratio": (_ratio, ("den",)), "rate_per_run": (_rate_per_run, ()),
-             "share": (_share, ("num.attr", "num.values")), "percentile": (_percentile, ("num.attr", "num.p"))}
+_FORMULAS: dict[str, tuple[Callable[..., tuple[Any, ...]], tuple[str, ...]]] = {
+    "count": (_count, ()), "ratio": (_ratio, ("den",)), "rate_per_run": (_rate_per_run, ()),
+    "share": (_share, ("num.attr", "num.values")), "percentile": (_percentile, ("num.attr", "num.p")),
+    "level": (_level, ("num.sum",))}
 FORMULAS = tuple(_FORMULAS)
 
 
@@ -169,16 +288,23 @@ def _not_tracked(reason: str) -> dict[str, Any]:
 def evaluate(spec: Mapping[str, Any], facts: Sequence[Event], start: datetime, end: datetime,
              version: str | None = None, builtins: Mapping[str, Any] | None = None,
              selected: Mapping[str, Sequence[Event]] | None = None,
-             thread_costs: Mapping[str, float | None] | None = None) -> dict[str, Any]:
+             thread_costs: Mapping[str, float | None] | None = None,
+             days: tuple[date, date] | None = None) -> dict[str, Any]:
     """Compute one KPI in a period and optional version; None selects all versions.
 
     ``thread_costs`` maps a thread id to its priced cost (None: unpriced), for a ``cost_of`` operand.
+    ``days`` is the period's local first day and its local end day (exclusive) in the viewer's zone, for
+    an operand that names its own day; without it such a KPI is not tracked rather than read as a time bucket.
     """
     problem = unfit(spec)
     if problem:
         return _not_tracked(f"{problem} in the measures file, then run measure_sync")
     formula = spec["formula"]
     num_spec = spec["num"]
+    day_attr = num_spec.get("day") if formula == "level" else None
+    if day_attr is not None and days is None:
+        return _not_tracked(f"level reads its period by the local dates of attribute {day_attr}, which this read "
+                            "did not supply; ask for it with the viewer's timezone")
     selected = selected if selected is not None else prepare(spec, facts)
     builtins = builtins or {}
     needed = [op['builtin'] for op in (num_spec, spec.get('den', {})) if 'builtin' in op]
@@ -187,15 +313,21 @@ def evaluate(spec: Mapping[str, Any], facts: Sequence[Event], start: datetime, e
     reason = next((builtins[name].reason for name in needed if builtins[name].reason), None)
     if reason:
         return _not_tracked(reason)
-    raw_num = _in_bucket(selected["num"], start, end, version)
+
+    bucket = partial(_bucketed, start=start, end=end, version=version, day_attr=day_attr, days=days)
+    raw_num = bucket(selected["num"])
     numerator = distinct(raw_num, num_spec.get("distinct"))
     coverage = _coverage(spec, raw_num, selected, start, end, version)
     num_builtin = builtins.get(num_spec.get('builtin'))
     n = num_builtin.n if num_builtin else len(numerator)
     unknown = num_builtin.unknown if num_builtin else 0
-    value, n, unknown = _FORMULAS[formula][0](spec, numerator, selected, builtins,
-                                           lambda rows: _in_bucket(rows, start, end, version), coverage, n, unknown,
-                                           thread_costs or {})
+    runner: Callable[..., tuple[Any, ...]] = _FORMULAS[formula][0]
+    if formula == "level":
+        # A level needs the period itself to see a key it observed earlier, and the day it reads when set.
+        since: Any = days[0] if day_attr is not None and days is not None else start
+        runner = partial(_level, day_attr=day_attr, since=since, version=version)
+    outcome = runner(spec, numerator, selected, builtins, bucket, coverage, n, unknown, thread_costs or {})
+    value, n, unknown = outcome[0], outcome[1], outcome[2]
     label, label_mix = _labels(numerator)
     if num_builtin:
         label, label_mix = 'Observed', {'Observed': num_builtin.n}
@@ -205,6 +337,8 @@ def evaluate(spec: Mapping[str, Any], facts: Sequence[Event], start: datetime, e
     too_few = n < spec["min_n"] or no_activity
     # The raw count, for judging a lower-is-better count below min_n (its n counts a base, not these rows).
     count = value if formula == "count" and not no_activity else None
+    # A level period is only as fresh as its oldest top, and a conflicted key is named rather than hidden.
+    extra = {"as_of": outcome[3], "conflicted": outcome[4]} if formula == "level" else {}
     return {"value": None if too_few else value, "count": count, "n": n, "coverage": coverage,
             "label": label, "label_mix": label_mix, "unknown": unknown,
-            "status": "too few" if too_few else "ok", "partial": bool(unknown)}
+            "status": "too few" if too_few else "ok", "partial": bool(unknown), **extra}

@@ -156,6 +156,11 @@ def _time_problem(event_name: str, ts: str | None, entry: DeclaredEvent) -> str 
     return f"{event_name}: time {ts} is outside the window (not older than {entry.keep_days} days, not more than 5 minutes ahead); the record was dropped. Send a time inside the window, or leave time out to use now."
 
 
+# The one key format, shared by the builder below and parse_dedupe_key: a retracted row keeps its key
+# and loses its attributes, so a reader recovers them with that function and never a second format.
+_KEY_EVENT_SEP, _KEY_PART_SEP = ":", "|"
+
+
 def _dedupe_key(event_name: str, entry: DeclaredEvent, attributes: dict[str, Any]) -> tuple[str, str | None]:
     parts: list[str] = []
     bad: list[str] = []
@@ -168,9 +173,38 @@ def _dedupe_key(event_name: str, entry: DeclaredEvent, attributes: dict[str, Any
             problems.append(f'"{key}" is {"missing" if value is None else "not valid"}')
         parts.append(str(value))
     if not bad:
-        return f"{event_name}:{'|'.join(parts)}", None
+        return f"{event_name}{_KEY_EVENT_SEP}{_KEY_PART_SEP.join(parts)}", None
     needs = " and ".join([", ".join(entry.dedupe[:-1]), entry.dedupe[-1]] if len(entry.dedupe) > 1 else entry.dedupe)
     return "", f"{event_name}: dedupe needs {needs}; {', '.join(problems)}; the record was dropped. Send {', '.join(bad)} with the record."
+
+
+def parse_dedupe_key(key: str, entry: DeclaredEvent) -> dict[str, Any]:
+    """The dedupe attributes a stored ``dedupe_key`` holds, in declared order, back as attributes.
+
+    A canonically retracted outcome row keeps its key and loses its attributes, so a reader that must
+    still place the row (a KPI operand that picks with ``latest`` and ``order``) rebuilds them here.
+    ``count`` parts come back as int and ``num`` parts as float; a part the declared kind can't read
+    stays the stored text, and an attribute the key has no part for is simply absent.
+    """
+    # An id may hold ":" while a declared event name may not, so the event ends at the first separator.
+    parts = key.partition(_KEY_EVENT_SEP)[2].split(_KEY_PART_SEP)
+    attrs: dict[str, Any] = {}
+    for name, part in zip(entry.dedupe, parts):
+        kind = getattr(entry.specs.get(name), "kind", "")
+        attrs[name] = _typed_part(part, kind)
+    return attrs
+
+
+def _typed_part(part: str, kind: str) -> Any:
+    """One key part read back as its declared kind; text when the kind can't read it."""
+    try:
+        if kind == "count":
+            return int(part)
+        if kind == "num":
+            return float(part)
+    except ValueError:
+        return part
+    return part
 
 
 def _shown(value: Any) -> str:

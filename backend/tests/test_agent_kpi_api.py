@@ -61,8 +61,9 @@ def fact(db, name, day, attrs, *, source="agent", agent="owner", project="p", su
          f"2026-01-{day:02d}T12:00:00+00:00", "2026-01-20T00:00:00+00:00", subject, project, agent, json.dumps(attrs)))
 
 
-def read(client):
-    response = client.get("/agent-kpis", params={"project": "p", "agent": "owner", "timezone": "UTC", "grain": "weeks"})
+def read(client, **params):
+    query = {"project": "p", "agent": "owner", "timezone": "UTC", "grain": "weeks", **params}
+    response = client.get("/agent-kpis", params=query)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -209,3 +210,184 @@ def test_first_review_and_push_with_no_suite(client):
     result = read(http)
     assert period(result, "first")["value"] == 1
     assert period(result, "triggered")["value"] == 1
+
+
+# --- a `level` KPI through the read: the page's calendar, its own freshness, and retracted rows -----
+
+SNAPSHOT_EVENT = {"attributes": {"output_day": "id", "revision": "count", "installed_total": "count",
+                                 "active_1": "count", "state": {"enum": ["provisional", "closed", "withdrawn"]},
+                                 "computed_at": "id"},
+                  "dedupe": ["output_day", "revision"]}
+SNAPSHOT_KPI = {"title": "Installed", "formula": "level", "min_n": 1,
+                "num": {"event": "adoption.snapshot", "latest": ["output_day"], "order": "revision",
+                        "where": {"state": ["provisional", "closed"]}, "sum": "installed_total",
+                        "day": "output_day"}}
+DOWNLOADS_EVENT = {"attributes": {"observation_id": "id", "asset_id": "id", "download_count": "count",
+                                  "asset_kind": {"enum": ["installer", "updater"]}}, "dedupe": ["observation_id"]}
+DOWNLOADS_KPI = {"title": "Downloads", "formula": "level", "min_n": 1,
+                 "num": {"event": "adoption.release_downloads", "sum": "download_count", "per": ["asset_id"]}}
+
+
+def stored(db, name, key, ts, attrs, *, agent="owner", project="p"):
+    """One row with the dedupe key the admission path would have built for it."""
+    db.execute("""INSERT INTO outcome_events(id,dedupe_key,event_name,source,provenance,ts,observed_ts,
+        subject_key,project_id,agent_thread_id,attributes) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+               (key, key, name, "agent", "agent_recorded", ts, "2026-12-11T12:00:00+00:00", None, project, agent,
+                json.dumps(attrs)))
+
+
+def retract(db, key: str) -> None:
+    """The canonical retraction: the row keeps its key and its attributes become the tombstone."""
+    from infra.outcome_events import TOMBSTONE
+
+    db.execute("UPDATE outcome_events SET retracted_at=?, attributes=? WHERE dedupe_key=?",
+               ("2026-12-11T12:00:00+00:00", TOMBSTONE, key))
+
+
+def snapshot_day(db, day, revision, total, *, state="closed", ts=None):
+    stored(db, "adoption.snapshot", f"adoption.snapshot:{day}|{revision}",
+           ts or f"{day}T05:00:00+00:00",
+           {"output_day": day, "revision": revision, "installed_total": total, "active_1": total + 1,
+            "state": state, "computed_at": f"{day}T04:00:00Z"})
+
+
+def declared(db, path, events, kpis):
+    """Sync-equivalent declarations, then the registry rebuilt so a retraction can be read back."""
+    from infra.measure_registry import REGISTRY
+
+    for name, spec in events.items():
+        definition(db, path, "event", name, spec)
+    for name, spec in kpis.items():
+        definition(db, path, "kpi", name, spec)
+    REGISTRY.reset()
+    REGISTRY.rebuild(db)
+
+
+@pytest.mark.parametrize("zone", ["America/Los_Angeles", "Pacific/Kiritimati", "Pacific/Pago_Pago"])
+def test_a_snapshot_day_is_labelled_by_its_own_date_in_every_viewer_zone(client, monkeypatch, zone):
+    monkeypatch.setattr("core.measurement_scope._now", lambda: datetime(2026, 12, 11, 12, tzinfo=timezone.utc))
+    http, path = client
+    db = get_db()
+    declared(db, path, {"adoption.snapshot": SNAPSHOT_EVENT}, {"installed": SNAPSHOT_KPI})
+    snapshot_day(db, "2026-12-10", 1, 100)
+    db.commit()
+    db.close()
+    assert period(read(http, timezone=zone, grain="days"), "installed", "2026-12-10")["value"] == 100
+
+
+def test_a_snapshot_row_stamped_utc_midnight_lands_in_its_own_pacific_period(client, monkeypatch):
+    """2026-12-10T00:00Z is Dec 9 16:00 in Los Angeles; its output_day, not its time, decides the period."""
+    monkeypatch.setattr("core.measurement_scope._now", lambda: datetime(2026, 12, 11, 12, tzinfo=timezone.utc))
+    http, path = client
+    db = get_db()
+    declared(db, path, {"adoption.snapshot": SNAPSHOT_EVENT}, {"installed": SNAPSHOT_KPI})
+    snapshot_day(db, "2026-12-10", 1, 100, ts="2026-12-10T00:00:00+00:00")
+    db.commit()
+    db.close()
+    result = read(http, timezone="America/Los_Angeles", grain="days")
+    in_period = period(result, "installed", "2026-12-10")
+    assert (in_period["value"], in_period["as_of"]) == (100, "2026-12-10T00:00:00+00:00")
+    before = period(result, "installed", "2026-12-09")
+    assert (before["value"], before["unknown"]) == (None, 0)
+
+
+def test_a_dst_change_day_is_labelled_by_its_own_date(client, monkeypatch):
+    """Los Angeles falls back on 2026-11-01: a 25-hour local day still takes the rows whose day names it."""
+    monkeypatch.setattr("core.measurement_scope._now", lambda: datetime(2026, 11, 2, 12, tzinfo=timezone.utc))
+    http, path = client
+    db = get_db()
+    declared(db, path, {"adoption.snapshot": SNAPSHOT_EVENT}, {"installed": SNAPSHOT_KPI})
+    snapshot_day(db, "2026-10-31", 1, 90, ts="2026-10-31T18:00:00+00:00")
+    snapshot_day(db, "2026-11-01", 1, 100, ts="2026-10-31T23:00:00+00:00")  # still Oct 31 local time
+    db.commit()
+    db.close()
+    result = read(http, timezone="America/Los_Angeles", grain="days")
+    assert period(result, "installed", "2026-10-31")["value"] == 90
+    assert period(result, "installed", "2026-11-01")["value"] == 100
+
+
+def test_a_week_grain_gives_the_last_day_of_the_week(client, monkeypatch):
+    monkeypatch.setattr("core.measurement_scope._now", lambda: datetime(2026, 12, 11, 12, tzinfo=timezone.utc))
+    http, path = client
+    db = get_db()
+    declared(db, path, {"adoption.snapshot": SNAPSHOT_EVENT}, {"installed": SNAPSHOT_KPI})
+    snapshot_day(db, "2026-12-08", 1, 111)
+    snapshot_day(db, "2026-12-10", 1, 130)
+    db.commit()
+    db.close()
+    row = period(read(http, grain="weeks"), "installed", "2026-12-07")
+    assert (row["value"], row["as_of"]) == (130, "2026-12-10T05:00:00+00:00")
+
+
+def test_a_level_kpi_shows_as_of_and_the_conflicted_asset_in_the_body(client, monkeypatch):
+    monkeypatch.setattr("core.measurement_scope._now", lambda: datetime(2026, 12, 11, 12, tzinfo=timezone.utc))
+    http, path = client
+    db = get_db()
+    declared(db, path, {"adoption.release_downloads": DOWNLOADS_EVENT}, {"downloads_total": DOWNLOADS_KPI})
+    for key, attrs in (("adoption.release_downloads:o-1", {"observation_id": "o-1", "asset_id": "a",
+                                                           "download_count": 10, "asset_kind": "installer"}),
+                       ("adoption.release_downloads:o-2", {"observation_id": "o-2", "asset_id": "a",
+                                                           "download_count": 12, "asset_kind": "installer"}),
+                       ("adoption.release_downloads:o-3", {"observation_id": "o-3", "asset_id": "b",
+                                                           "download_count": 5, "asset_kind": "updater"})):
+        stored(db, "adoption.release_downloads", key, "2026-12-08T10:00:00+00:00", attrs)
+    db.commit()
+    db.close()
+    row = period(read(http, grain="weeks"), "downloads_total", "2026-12-07")
+    assert (row["value"], row["unknown"], row["partial"]) == (5, 1, True)
+    assert row["conflicted"] == [["a"]] and row["as_of"] == "2026-12-08T10:00:00+00:00"
+
+
+def test_replaying_the_same_observation_changes_nothing_in_a_level_read(client, monkeypatch):
+    """Amendment 2's dedupe: the second delivery is refused by the dedupe key, so the sum holds."""
+    from infra.measure_admission import admit
+
+    monkeypatch.setattr("core.measurement_scope._now", lambda: datetime(2026, 12, 11, 12, tzinfo=timezone.utc))
+    http, path = client
+    db = get_db()
+    declared(db, path, {"adoption.release_downloads": DOWNLOADS_EVENT}, {"downloads_total": DOWNLOADS_KPI})
+    line = {"observation_id": "o-1", "asset_id": "a", "download_count": 10, "asset_kind": "installer"}
+    first = admit(db, owner_thread_id="owner", event_name="adoption.release_downloads", attributes=dict(line),
+                  source="agent", provenance="agent_recorded", project_id="p", ts="2026-12-08T10:00:00+00:00")
+    second = admit(db, owner_thread_id="owner", event_name="adoption.release_downloads", attributes=dict(line),
+                   source="agent", provenance="agent_recorded", project_id="p", ts="2026-12-08T10:00:00+00:00")
+    db.commit()
+    db.close()
+    assert (first.result.inserted, second.result.inserted) == (True, False)
+    row = period(read(http, grain="weeks"), "downloads_total", "2026-12-07")
+    assert (row["value"], row["n"], row["unknown"]) == (10, 1, 0)
+
+
+def test_a_retracted_revision_holds_its_place_through_the_read_and_never_revives_the_lower_one(client, monkeypatch):
+    monkeypatch.setattr("core.measurement_scope._now", lambda: datetime(2026, 12, 11, 12, tzinfo=timezone.utc))
+    http, path = client
+    http, path = client
+    db = get_db()
+    declared(db, path, {"adoption.snapshot": SNAPSHOT_EVENT}, {"installed": SNAPSHOT_KPI})
+    snapshot_day(db, "2026-12-10", 1, 100)
+    snapshot_day(db, "2026-12-10", 2, 120, ts="2026-12-10T09:00:00+00:00")
+    retract(db, "adoption.snapshot:2026-12-10|2")
+    db.commit()
+    db.close()
+    row = period(read(http, timezone="UTC", grain="days"), "installed", "2026-12-10")
+    assert (row["value"], row["n"], row["unknown"], row["partial"]) == (None, 1, 1, True)
+
+
+def test_a_retracted_row_stays_out_of_every_path_that_does_not_pick_with_order(client, monkeypatch):
+    """The same retraction, read by a latest-without-order operand and by a plain count: invisible."""
+    monkeypatch.setattr("core.measurement_scope._now", lambda: datetime(2026, 12, 11, 12, tzinfo=timezone.utc))
+    http, path = client
+    db = get_db()
+    latest_only = {field: value for field, value in SNAPSHOT_KPI["num"].items() if field != "order"}
+    declared(db, path, {"adoption.snapshot": SNAPSHOT_EVENT},
+             {"installed": {**SNAPSHOT_KPI, "num": latest_only},
+              "days_reported": {"title": "Days", "formula": "count", "min_n": 1,
+                                "num": {"event": "adoption.snapshot"}}})
+    snapshot_day(db, "2026-12-10", 1, 100)
+    snapshot_day(db, "2026-12-10", 2, 120, ts="2026-12-10T09:00:00+00:00")
+    retract(db, "adoption.snapshot:2026-12-10|2")
+    db.commit()
+    db.close()
+    result = read(http, timezone="UTC", grain="days")
+    assert period(result, "installed", "2026-12-10")["value"] == 100  # only the live row was ever selected
+    assert period(result, "days_reported", "2026-12-10")["value"] == 1  # a count never sees the retracted row
