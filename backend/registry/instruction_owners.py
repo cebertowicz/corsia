@@ -335,7 +335,8 @@ def check_owner_change(
     ``to_person`` words the refusal for the owner picker. The result also carries the file's allowed
     agents (``owners``), so a caller that needs both reads them once; ``new_owner`` None judges nothing.
     """
-    from registry.document_supervisor import AGENT_FILE_REFUSAL, INSTRUCTION_FILE_REFUSAL, STANDARDS_FILE_REFUSAL
+    from registry.document_supervisor import (
+        AGENT_FILE_REFUSAL, INSTRUCTION_FILE_NO_LEAD_REFUSAL, INSTRUCTION_FILE_REFUSAL, STANDARDS_FILE_REFUSAL)
 
     judged = str(path) if path else None
     file = classify(path, workspace=workspace, db=db) if path else None
@@ -354,7 +355,34 @@ def check_owner_change(
         refusal = STANDARDS_FILE_REFUSAL.format(
             path=shown, workflow_ref=file.workflow_ref, workflow_owner=principal_label(named, db=db))
     else:
-        refusal = INSTRUCTION_FILE_REFUSAL.format(
-            path=shown, scope=scope_label(file.scope, file.scope_id, db=db),
-            lead=principal_label(owners[0] if owners else None, db=db))
+        scope, lead = scope_label(file.scope, file.scope_id, db=db), _agent_label(owners, db=db)
+        refusal = (INSTRUCTION_FILE_REFUSAL.format(path=shown, scope=scope, lead=lead) if lead else
+                   INSTRUCTION_FILE_NO_LEAD_REFUSAL.format(path=shown, scope=scope))
     return OwnerChangeCheck(judged, refusal, owners)
+
+
+def _agent_label(owners: tuple[str, ...], *, db) -> str | None:
+    """The first allowed owner that is an agent, by its title; None when no agent may own the file."""
+    from registry import models
+
+    agent = next((owner for owner in owners if not owner.startswith(models.project_sentinel(""))), None)
+    return None if agent is None else principal_label(agent, db=db)
+
+
+def unchosen_owner_refusal(
+    path: str | Path | None, what: str, *, owners: tuple[str, ...], workspace: str | Path, db,
+) -> str | None:
+    """The sentence refusing ``what`` for a shared `context/` or `shared/standards/` file, or None for any other file.
+
+    The caller decides when the act lacks the owner's choice. An agent's own files are never refused.
+    ``owners`` is the file's allowed agents as ``check_owner_change`` read them, so the workflow is read once.
+    """
+    from registry.document_supervisor import UNCHOSEN_OWNER_NO_LEAD_REFUSAL, UNCHOSEN_OWNER_REFUSAL
+
+    file = classify(path, workspace=workspace, db=db) if path else None
+    if file is None or file.scope == "agent":
+        return None
+    shown, who = display_path(file, workspace=workspace, db=db), _agent_label(owners, db=db)
+    if who is None:
+        return UNCHOSEN_OWNER_NO_LEAD_REFUSAL.format(path=shown, what=what)
+    return UNCHOSEN_OWNER_REFUSAL.format(path=shown, what=what, who=who)

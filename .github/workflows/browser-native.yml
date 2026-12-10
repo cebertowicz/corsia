@@ -161,14 +161,15 @@ jobs:
             "backend/tests/test_browser_shared_e2e.py::test_the_agents_own_open_leaves_a_sign_in_page_the_person_typed_on" \
             backend/tests/test_browser_login_fill_e2e.py \
             backend/tests/test_browser_item_fill_real.py \
+            backend/tests/test_browser_script_form_real.py \
             backend/tests/test_browser_upload_e2e.py \
             backend/tests/test_browser_shared_dropdown_e2e.py \
             -m integration -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/setup-steps.log"
           # A skip would pass silently; all twenty-three, the saved-login fill's nine, the saved-item fill's nine, the
-          # agent upload's four and the custom dropdown's one must actually run (the frame click and the off-screen
-          # twins run for a same-origin and a cross-site frame, the nested embed for a frame on its wrapper's site and
-          # on the page's, the select by ref with the pane closed and open).
-          grep -q " 46 passed" "$RUNNER_TEMP/setup-steps.log"
+          # script-sent sign-in's twenty, the agent upload's four and the custom dropdown's one must actually run (the
+          # frame click and the off-screen twins run for a same-origin and a cross-site frame, the nested embed for a
+          # frame on its wrapper's site and on the page's, the select by ref with the pane closed and open).
+          grep -q " 66 passed" "$RUNNER_TEMP/setup-steps.log"
       - name: Verify saved logins stay out of agent output and logs on real Chrome
         env:
           CORSIA_BROWSER_E2E: '1'

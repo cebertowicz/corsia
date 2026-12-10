@@ -96,6 +96,15 @@ async def test_an_agent_suggests_on_the_persons_context_file_and_its_accept_is_r
 
     agent = _mk_thread(integration_client, _OWNER, title="Workspace agent")
     suggestion = await _suggest(agent, context_file, "stay short", "are brief")
+    from infra.conductor import WORKSPACE_SCOPE, set_scope_coordinator
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        assert set_scope_coordinator(WORKSPACE_SCOPE, agent, db=db)
+        db.commit()
+    finally:
+        db.close()
     await _hand_to_person(suggestion["artifact_id"], agent)
 
     by_agent = await DocCommentUpdateTool().execute(

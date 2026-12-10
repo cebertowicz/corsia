@@ -11,7 +11,14 @@ NOT_THE_OWNER = "Ask the document's owner or their worker to give it to the pers
 NO_PATH = "Only documents with a path can be given to the person."
 
 
-def handover_to_person(db, routing, actor_thread_id: str, *, reason: str, causal_event_id: str | None, metadata: dict | None):
+def handover_to_person(
+    db, routing, actor_thread_id: str, *, reason: str, causal_event_id: str | None, metadata: dict | None,
+    owners: tuple[str, ...] | None = None, unchosen: str | None = None,
+):
+    """Inside the write transaction. ``owners`` and ``unchosen`` were judged before it (a standards
+    file's workflow is read from disk): the file's allowed agents, and the refusal for a shared
+    instruction file whose holder is not one of them.
+    """
     identity = routing.get("identity")
     if identity is None or identity.get("state") != "active":
         return "not_found", None
@@ -21,6 +28,8 @@ def handover_to_person(db, routing, actor_thread_id: str, *, reason: str, causal
     if not artifact.get("path") or artifact.get("type") != "document":
         return "person_error", NO_PATH
     current = artifact_owner(identity["id"], db=db)
+    if unchosen and current is not None and current != UI_PRINCIPAL and current not in (owners or ()):
+        return "person_error", unchosen
     if current is None or current.startswith("project:"):
         # A project's own document, or an unowned one: refused in a project, and unowned outside one nobody hands over.
         _, project_id = document_project(artifact["path"], workspace=config.WORKSPACE, db=db)
