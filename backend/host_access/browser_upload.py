@@ -20,9 +20,12 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+from websockets.exceptions import WebSocketException
+
 from host_access import browser_cli
-from host_access.browser_cdp import CdpClient, RunCommand
+from host_access.browser_cdp import CdpClient, RunCommand, loader_id
 from host_access.browser_dom_hit import isolated_context
+from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError
 from infra.product_events import emit_product_event
 
@@ -32,8 +35,17 @@ NOT_TOP_DOCUMENT = (
     "Error: nothing was uploaded. browser_upload attaches files only to a file field in the page itself, so the "
     "site named in the reply is the one that receives them; this target isn't one (it may be inside a frame from "
     "another site, or not a file field). Take a new snapshot and use the page's own file field.")
+NO_WEBSITE = "Error: nothing was uploaded. The current page isn't a website (it has no address to upload to)."
 _MARK = "data-corsia-upload-check"
 _CHUNK = 1024 * 1024
+
+
+@dataclass(frozen=True)
+class Landing:
+    """The document the top-document check marked: its loader (which document) and its address."""
+
+    loader: str
+    url: str
 
 
 @dataclass(frozen=True)
@@ -144,16 +156,23 @@ _UNMARK_FIELDS = """() => {
 
 
 async def require_top_document_field(run: RunCommand, endpoint: str, selector: str, timeout: float,
-                                    thread_id: str) -> None:
-    """Refuse unless the agent's target is a file field in the page's top document.
+                                    thread_id: str) -> Landing:
+    """Refuse unless the agent's target is a file field in the page's top document, and return that document.
 
     Every file field of the top document (open shadow roots included, frames not) is marked with a one-time token
     from a world of ours, then agent-browser reads the target's mark the way its upload will resolve the target.
     Only the top document's own file fields carry the token, so a field in a frame, or a target that isn't a file
-    field, reads none. The marks are removed before the upload runs.
+    field, reads none. The marks are removed before the upload runs. The document is read on the same connection
+    just before marking, so the site the reply names is the one whose fields were checked; landed() confirms it
+    still is once the upload ran.
     """
     token = secrets.token_hex(16)
     async with CdpClient(endpoint) as cdp:
+        landing = _landing(await cdp.call("Page.getFrameTree"))
+        if url_domain(landing.url) is None:
+            await asyncio.to_thread(emit_product_event, "browser_pane", "agent_upload_refused", thread_id=thread_id,
+                                    properties={"reason": "no_website"})
+            raise BrowserSessionError(NO_WEBSITE.removeprefix("Error: "))
         context = await isolated_context(cdp)
         await _call(cdp, context, _MARK_FIELDS, token)
         try:
@@ -164,6 +183,29 @@ async def require_top_document_field(run: RunCommand, endpoint: str, selector: s
         await asyncio.to_thread(emit_product_event, "browser_pane", "agent_upload_refused", thread_id=thread_id,
                                 properties={"reason": "not_top_document"})
         raise BrowserSessionError(NOT_TOP_DOCUMENT.removeprefix("Error: "))
+    return landing
+
+
+async def landed(endpoint: str, checked: Landing) -> str:
+    """The upload's result for the tool: the checked document's address, and the address now showing if it changed.
+
+    Read on the page target the upload ran on, right after it. The same document still showing means the files went
+    to the checked page's field; a different one means the page moved at some point around the upload, so the reply
+    can't say which received them. A failed read can't confirm the document either, so it reports no address now.
+    """
+    try:
+        async with CdpClient(endpoint) as cdp:
+            now = _landing(await cdp.call("Page.getFrameTree"))
+    except (BrowserSessionError, OSError, TimeoutError, WebSocketException):
+        return json.dumps({"url": checked.url, "now": None})
+    if now.loader and now.loader == checked.loader:
+        return json.dumps({"url": checked.url})
+    return json.dumps({"url": checked.url, "now": now.url})
+
+
+def _landing(tree: dict) -> Landing:
+    url = ((tree.get("frameTree") or {}).get("frame") or {}).get("url")
+    return Landing(loader_id(tree), url if isinstance(url, str) else "")
 
 
 async def _call(cdp: CdpClient, context: int, function: str, *arguments: str) -> None:

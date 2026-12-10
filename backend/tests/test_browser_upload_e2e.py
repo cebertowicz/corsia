@@ -1,5 +1,6 @@
 """browser_upload on the native browser: the page's own file field receives the agent's files, by ref and by CSS
-selector, and a file field inside another site's frame is refused with nothing attached.
+selector; a file field inside another site's frame is refused with nothing attached; and a page that moves to
+another site between the check and the upload is never named as the one that received the files.
 
 Run through the isolated host browser environment (as test_browser_login_fill_e2e):
 CORSIA_BROWSER_E2E=1 ... python -m pytest tests/test_browser_upload_e2e.py -m integration
@@ -19,6 +20,7 @@ from uuid import uuid4
 import pytest
 
 from host_access import browser_upload
+from host_access.browser_cdp import CdpClient
 from host_access.browser_sessions import BrowserSessionOwner
 from tools import browser_runtime
 from tools.browser_upload import BrowserUploadTool
@@ -149,4 +151,46 @@ async def test_a_field_in_another_sites_frame_is_refused_and_gets_nothing(agent)
         await run("eval", "document.title = 'marks=' + document.querySelectorAll('[data-corsia-upload-check]').length")
         assert "marks=0" in await _title(run)
         # A refused upload keeps no copy of the file.
+        assert not [path for path in (socket_dir / browser_upload.STAGING_FOLDER).rglob("*") if path.is_file()]
+
+
+async def test_a_page_that_moves_to_another_site_after_the_check_is_not_named_as_the_receiver(agent, monkeypatch):
+    workspace, upload, run, _socket_dir = agent
+    (workspace / "proof.pdf").write_bytes(b"%PDF-1.4 proof")
+    checked = browser_upload.require_top_document_field
+    with _site() as origin:
+        elsewhere = origin.replace("127.0.0.1", "localhost") + "/upload.html"
+
+        async def check_then_move(run_command, endpoint, selector, timeout, thread_id):
+            # The race the reply must survive: the check passes on one site, then the page loads another site
+            # that has a matching field, before the upload command runs.
+            landing = await checked(run_command, endpoint, selector, timeout, thread_id)
+            async with CdpClient(endpoint) as cdp:
+                await cdp.call("Page.navigate", url=elsewhere)
+                for _ in range(100):
+                    state = await cdp.call("Runtime.evaluate", expression="location.host + ' ' + document.readyState",
+                                           returnByValue=True)
+                    if state.get("result", {}).get("value", "").startswith("localhost") and \
+                            state["result"]["value"].endswith("complete"):
+                        break
+                    await asyncio.sleep(0.05)
+                else:
+                    raise AssertionError("the page never moved to the other site")
+            return landing
+
+        assert not (await run("open", f"{origin}/upload.html")).startswith("Error")
+        monkeypatch.setattr(browser_upload, "require_top_document_field", check_then_move)
+        reply = await upload("#top", "proof.pdf")
+        assert not reply.startswith("Attached to"), reply
+        assert "the page changed around the upload (127.0.0.1 when checked; it now shows localhost)" in reply, reply
+
+
+async def test_a_page_with_no_website_is_refused(agent):
+    workspace, upload, run, socket_dir = agent
+    (workspace / "proof.pdf").write_bytes(b"%PDF-1.4 proof")
+    with _site() as origin:
+        assert not (await run("open", f"{origin}/upload.html")).startswith("Error")
+        await run("eval", "location.href = 'about:blank'; 'ok'")
+        await asyncio.sleep(0.3)
+        assert await upload("#top", "proof.pdf") == browser_upload.NO_WEBSITE
         assert not [path for path in (socket_dir / browser_upload.STAGING_FOLDER).rglob("*") if path.is_file()]
