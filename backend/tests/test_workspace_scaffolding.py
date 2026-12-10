@@ -95,7 +95,7 @@ def test_workspace_scaffold_creates_exact_canonical_layout_and_bytes(tmp_path):
         "projects",
         ".threads",
     }
-    assert _names(workspace / "shared") == {"INDEX.md"}
+    assert _names(workspace / "shared") == {"INDEX.md", "standards"}
     assert (workspace / "INDEX.md").read_text(encoding="utf-8") == WORKSPACE_INDEX
     assert (workspace / "AGENTS.md").read_text(encoding="utf-8") == WORKSPACE_AGENTS
     assert (workspace / "CLAUDE.md").read_text(encoding="utf-8") == WORKSPACE_CLAUDE
@@ -142,7 +142,7 @@ def test_project_scaffold_creates_exact_canonical_layout_and_bytes(tmp_path):
         "source",
     }
     assert _names(project / "context") == {"PROJECT.md", "COORDINATION-MODEL.md"}
-    assert _names(project / "shared") == {"INDEX.md"}
+    assert _names(project / "shared") == {"INDEX.md", "standards"}
     assert (project / "INDEX.md").read_text(encoding="utf-8") == PROJECT_INDEX
     assert (project / "AGENTS.md").read_text(encoding="utf-8") == PROJECT_AGENTS
     assert (project / "CLAUDE.md").read_text(encoding="utf-8") == PROJECT_CLAUDE

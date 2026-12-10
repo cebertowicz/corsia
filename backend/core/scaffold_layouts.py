@@ -20,7 +20,7 @@ class _Layout:
 
 def _workspace_layout() -> _Layout:
     return _Layout(
-        directories=("context", "skills", "shared", "projects", ".threads"),
+        directories=("context", "skills", "shared", "shared/standards", "projects", ".threads"),
         files=(
             (
                 "INDEX.md",
@@ -57,7 +57,7 @@ def _workspace_layout() -> _Layout:
 def _project_layout(name: str, description: str) -> _Layout:
     description_text = description.strip() or "_(Describe this project.)_"
     return _Layout(
-        directories=("context", "skills", "shared", ".threads", "source"),
+        directories=("context", "skills", "shared", "shared/standards", ".threads", "source"),
         files=(
             (
                 "INDEX.md",
