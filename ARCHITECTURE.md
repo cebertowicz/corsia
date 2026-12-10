@@ -16,7 +16,7 @@ other runtime records.
 
 Two axes stay separate:
 
-1. **Execution provider:** `native`, `cc`, or `codex` owns the agent loop.
+1. **Execution provider:** `native`, `cc`, or `codex` carries each turn to the model.
 2. **Inference provider:** a native turn resolves a local or cloud model under
    `backend/llm/`; it does not create a second execution lifecycle.
 
