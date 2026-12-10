@@ -1,8 +1,9 @@
 """Real agent-browser proof: with the person's pane open, an agent's click opens a custom dropdown and chooses from it.
 
 A custom dropdown (no <select>) opens its list on mousedown, as many form libraries do, and an option is chosen on
-its own mousedown or on click. With the pane open an agent's click is a page-context write, which used to send only
-a click event, so the list never opened.
+its own mousedown or on click. A third opens on pointerdown and cancels it, toggling on mousedown too, so a press
+that also sent mousedown would close it again; its options choose on pointerdown. With the pane open an agent's
+click is a page-context write, which used to send only a click event, so no list opened.
 
 CORSIA_BROWSER_E2E=1 ... python -m pytest backend/tests/test_browser_shared_dropdown_e2e.py -m integration
 CI runs this file in browser-native.yml.
@@ -32,6 +33,10 @@ DROPDOWN = """<!doctype html><title>Dropdown fixture</title>
   <span id=kind-shown>Choose a kind</span>
   <ul class=list role=listbox><li id=full role=option>Full time</li><li id=part role=option>Part time</li></ul>
 </div>
+<div id=pay role=combobox aria-expanded=false tabindex=0>
+  <span id=pay-shown>Choose a schedule</span>
+  <ul class=list role=listbox><li id=weekly role=option>Weekly</li><li id=monthly role=option>Monthly</li></ul>
+</div>
 <script>
 window.events = [];
 for (const picker of document.querySelectorAll('.picker')) {
@@ -49,6 +54,14 @@ for (const option of document.querySelectorAll('#state li'))
 for (const option of document.querySelectorAll('#kind li'))
   option.addEventListener('click', () => { document.getElementById('kind-shown').textContent = option.textContent;
                                            kind.classList.remove('open'); });
+// Opens on pointerdown and cancels it, as pointer-first menu libraries do; it toggles on mousedown as well, which a
+// real press never sends after a cancelled pointerdown.
+const toggle = () => { events.push('pay:toggle'); pay.classList.toggle('open'); };
+pay.addEventListener('pointerdown', event => { if (event.target.closest('li')) return; event.preventDefault(); toggle(); });
+pay.addEventListener('mousedown', event => { if (!event.target.closest('li')) toggle(); });
+for (const option of document.querySelectorAll('#pay li'))
+  option.addEventListener('pointerdown', () => { document.getElementById('pay-shown').textContent = option.textContent;
+                                                 pay.classList.remove('open'); });
 </script>"""
 
 
@@ -85,14 +98,15 @@ async def test_with_the_pane_open_a_click_opens_a_custom_dropdown_and_chooses_an
         with _site() as origin:
             opened = await owner.run(thread_id, ("open", f"{origin}/form.html"), show_window=True, session="new")
             assert not opened.startswith("Error:"), opened
-            for picker, option in (("#state", "#or"), ("#kind", "#part")):
+            for picker, option in (("#state", "#or"), ("#kind", "#part"), ("#pay", "#monthly")):
                 assert await owner.run(thread_id, ("click", picker), session="existing") == "ok"
                 assert await cdp_value(owner, thread_id, f"document.querySelector('{picker}').classList.contains('open')")
                 assert await owner.run(thread_id, ("click", option), session="existing") == "ok"
             chosen = await cdp_value(owner, thread_id, "[shown.textContent, document.getElementById('kind-shown')"
-                                                       ".textContent, document.querySelectorAll('.open').length]")
-            assert chosen == ["Oregon", "Part time", 0]
-            assert await cdp_value(owner, thread_id, "events") == ["state:open", "kind:open"]
+                                                       ".textContent, document.getElementById('pay-shown').textContent,"
+                                                       " document.querySelectorAll('.open').length]")
+            assert chosen == ["Oregon", "Part time", "Monthly", 0]
+            assert await cdp_value(owner, thread_id, "events") == ["state:open", "kind:open", "pay:toggle"]
     finally:
         browser_control.pane_disconnected(thread_id, "pane")
         await owner.close_thread(thread_id)
