@@ -13,7 +13,7 @@ from threading import Thread
 import pytest
 import websockets
 
-from host_access import browser_cdp, browser_text_fields
+from host_access import browser_cdp, browser_field_reveal, browser_text_fields
 from tests.test_browser_frame_password_real import CHROME, _chrome, _until
 
 pytestmark = pytest.mark.skipif(not CHROME, reason="set CORSIA_TEST_CHROME to a Chrome binary")
@@ -137,7 +137,7 @@ async def _reveal(page: str, width: float, height: float, mode: str, tap: tuple[
     fields, _focused = await browser_text_fields.probe_fields(page, width, height, mode)
     # The read returns as the ease starts. Once it has surely ended, the log ends with the first frame drawn after that,
     # however late the host draws it, and a plain read finds the focused field where the reveal's read said it would end.
-    await asyncio.sleep(browser_text_fields.REVEAL_SECONDS)
+    await asyncio.sleep(browser_field_reveal.REVEAL_SECONDS)
     ended = await _eval(page, "performance.now()")
     log = await _until(lambda: _eval(page, f"__log[__log.length - 1][0] > {ended} ? __log : null"), 5)
     after, _focused = await browser_text_fields.probe_fields(page, width, height)

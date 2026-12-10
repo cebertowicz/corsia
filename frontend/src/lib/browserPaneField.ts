@@ -1,4 +1,3 @@
-import { FIELD_GAP } from './browserPaneGeometry';
 import type { TextField, TextFieldKind } from './browserPaneTouch';
 
 /** Where the canvas draws the page: its offset inside the canvas and its scale, in CSS pixels per page pixel. */
@@ -12,16 +11,6 @@ export function place(input: HTMLElement, field: TextField, canvas: HTMLCanvasEl
   left: `${canvas.offsetLeft + placement.left + field.x * placement.scale}px`, top: `${canvas.offsetTop + placement.top + field.y * placement.scale}px`,
   width: `${field.width * placement.scale}px`, height: `${field.height * placement.scale}px`
  });
-}
-
-/**
- * Whether the host will scroll a tapped field into view (browser_text_fields' cut rule, read from the pane's side): the
- * view cuts it, or it ends closer to the page's foot than the keyboard gap. Its box is then only the part in view, so a
- * lift worked out from it is not the lift it ends with.
- */
-export function revealed(field: TextField, canvas: HTMLCanvasElement, placement: Placement): boolean {
- const pageHeight = (canvas.offsetHeight - 2 * placement.top) / placement.scale;
- return pageHeight > 0 && (field.y <= 0.5 || field.y + field.height + FIELD_GAP > pageHeight - 0.5);
 }
 
 /** The invisible input a tapped field of `kind` types through, keyed for that kind and read out as `label`. */

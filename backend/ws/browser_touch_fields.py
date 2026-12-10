@@ -8,7 +8,7 @@ from typing import Awaitable, Callable, Literal
 from websockets.exceptions import WebSocketException
 
 from host_access.browser_session_state import BrowserSessionError
-from host_access.browser_text_fields import REVEAL_SECONDS
+from host_access.browser_field_reveal import REVEAL_SECONDS
 from host_access.processes import ProcessOwnerError
 
 log = logging.getLogger(__name__)

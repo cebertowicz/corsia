@@ -1,12 +1,16 @@
 import { keyMessage, reducedMotion } from './browserPaneInput';
 import { keyboardLift, watchKeyboard } from './browserPaneGeometry';
-import { fieldInput, multiLine, place, revealed, type Placement } from './browserPaneField';
+import { fieldInput, multiLine, place, type Placement } from './browserPaneField';
 import { cssVar, ms } from './popoverMotion';
 import type { PanePoint } from './browserPane';
 
 export type TextFieldKind = 'text' | 'email' | 'number' | 'tel' | 'url' | 'search' | 'password' | 'one-time-code' | 'textarea' | 'editable';
-/** `caret` is the line the caret is on, top and bottom in page pixels: the host sends it only for a focused multi-line field. */
-export type TextField = PanePoint & { width: number; height: number; kind: TextFieldKind; focused?: boolean; caret?: { top: number; bottom: number } };
+/**
+ * `caret` is the line the caret is on, top and bottom in page pixels: the host sends it only for a focused multi-line field.
+ * `cut` says the host will scroll the field into view when it is tapped (browser_text_fields' cut rule, kept only there): its
+ * box is then only the part in view, so a lift worked out from it is not the lift it ends with.
+ */
+export type TextField = PanePoint & { width: number; height: number; kind: TextFieldKind; focused?: boolean; cut?: boolean; caret?: { top: number; bottom: number } };
 
 const kinds = new Set<TextFieldKind>(['text', 'email', 'number', 'tel', 'url', 'search', 'password', 'one-time-code', 'textarea', 'editable']);
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
@@ -16,8 +20,13 @@ const names: Record<TextFieldKind, string> = {
  url: 'Web address field on the page', search: 'Search field on the page', number: 'Number field on the page', textarea: 'Text area on the page',
  editable: 'Text area on the page', text: 'Text field on the page'
 };
-// Longest a reduced-motion tap holds the stream's frames for the host's reveal, and waits for the frame after it.
+// Longest a reduced-motion tap holds the stream's frames, and a tap waits to lift, for the host's report. Derived, not
+// measured: it must outlast the host's longest reveal (browser_field_reveal.REVEAL_SECONDS, 570 ms) plus the report's trip
+// and one frame; the remaining ~400 ms is headroom for a slow link, and a report that comes later only loses the crossfade.
 const HOLD_MS = 1000;
+// How long a moved report waits for the frame that shows the move before crossfading. Derived, not measured: the screencast
+// sends a frame on each change, and the reveal assumes 30 frames a second (33 ms); 200 ms is six such frames, short enough
+// that the crossfade still reads as answering the tap.
 const NEXT_FRAME_MS = 200;
 
 /** A keyboard target for the streamed page. It keeps no text after forwarding an edit. */
@@ -40,7 +49,7 @@ export class BrowserPaneTouch {
   if (!Array.isArray(value)) return;
   this.fields = value.filter((field): field is TextField => field && typeof field === 'object' &&
    ['x', 'y', 'width', 'height'].every(key => finite(field[key])) &&
-   field.width > 0 && field.height > 0 && kinds.has(field.kind) && (field.focused === undefined || typeof field.focused === 'boolean') &&
+   field.width > 0 && field.height > 0 && kinds.has(field.kind) && (field.focused === undefined || typeof field.focused === 'boolean') && (field.cut === undefined || typeof field.cut === 'boolean') &&
    (field.caret === undefined || (multiLine(field.kind) && finite(field.caret?.top) && finite(field.caret?.bottom) && field.caret.bottom > field.caret.top)));
   const hold = this.hold;
   if (!hold || hold.fading) { this.follow(); return; }
@@ -181,7 +190,7 @@ export class BrowserPaneTouch {
 
  tap(point: PanePoint, canvas: HTMLCanvasElement, placement: Placement): void {
   const field = this.fields.find(item => point.x >= item.x && point.x < item.x + item.width && point.y >= item.y && point.y < item.y + item.height);
-  const reveal = !!field && !!canvas.parentElement && revealed(field, canvas, placement);
+  const reveal = !!field && !!canvas.parentElement && field.cut === true;
   // Its lift waits for the host's report of where the reveal leaves it (`waiting`), so the old one stays until then.
   this.close(!reveal);
   if (!field || !canvas.parentElement) return;

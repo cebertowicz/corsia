@@ -5,7 +5,7 @@ import json
 import pytest
 
 from host_access import browser_text_fields
-from host_access.browser_text_fields import REVEAL_SECONDS
+from host_access.browser_field_reveal import REVEAL, REVEAL_SECONDS
 from host_access.browser_session_state import BrowserSessionError
 from tests.browser_text_fields_fakes import BatchingFake
 from ws.browser_touch_fields import TouchFields
@@ -77,7 +77,7 @@ def page(monkeypatch, *, top=280.0, height=44.0, focus=(7,), scroll_fails=False,
                 return {'object': {'objectId': 'field-7'}}
             if method == 'Runtime.callFunctionOn':
                 assert params['objectId'] == 'field-7' and params['returnByValue'] is True and params['awaitPromise'] is True
-                if params['functionDeclaration'] != browser_text_fields._REVEAL:
+                if params['functionDeclaration'] != REVEAL:
                     return {'result': {'value': state['caret']}}
                 if not state['eased']:
                     return {'result': {'value': None}}
@@ -97,12 +97,13 @@ def page(monkeypatch, *, top=280.0, height=44.0, focus=(7,), scroll_fails=False,
 
 
 @pytest.mark.asyncio
-async def test_only_the_focused_box_carries_a_boolean_flag_and_no_identity(monkeypatch):
+async def test_boxes_carry_boolean_flags_and_no_identity(monkeypatch):
     page(monkeypatch)
     fields, focused = await browser_text_fields.probe_fields('test', 400, 300)
+    # Only the focused box says so, and a box the view cuts says a tap will reveal it.
     assert fields == [
         {'x': 10, 'y': 20, 'width': 100, 'height': 44, 'kind': 'text'},
-        {'x': 10, 'y': 280, 'width': 100, 'height': 20, 'kind': 'text', 'focused': True},
+        {'x': 10, 'y': 280, 'width': 100, 'height': 20, 'kind': 'text', 'cut': True, 'focused': True},
     ]
     assert focused == ('frame', 107)
     assert '107' not in json.dumps(fields) and 'frame' not in json.dumps(fields)
@@ -114,8 +115,9 @@ async def test_a_tap_eases_a_cut_focused_field_whole_with_the_keyboard_gap_below
     state = page(monkeypatch)
     fields, focused = await browser_text_fields.probe_fields('test', 400, 300, reveal=mode)
     # From the field's border top: its height and the gap; the view's top and bottom; where the read saw it; how long.
-    assert state['scrolls'] == [(7, [0, 52, 0, 300, 280, ms])]
+    assert state['scrolls'] == [(7, [0, 52, 0, 300, 280, ms, 1.5, 250])]
     assert 'DOM.scrollIntoViewIfNeeded' not in state['calls']
+    # The reveal's own report drops `cut`: the pane already waited for it.
     assert fields[1] == {'x': 10, 'y': 248, 'width': 100, 'height': 44, 'kind': 'text', 'focused': True}
     assert focused == ('frame', 107)
     # An eased reveal reports where the field ends as the ease starts, with no second read; an instant one reads again.
@@ -159,7 +161,7 @@ async def test_a_focus_with_no_tap_never_scrolls_the_page(monkeypatch):
 async def test_a_whole_field_too_close_to_the_bottom_for_the_gap_is_moved_up_and_one_with_room_is_not(monkeypatch):
     state = page(monkeypatch, top=250.0)
     await browser_text_fields.probe_fields('test', 400, 300, reveal='smooth')
-    assert state['scrolls'] == [(7, [0, 52, 0, 300, 250, 320])]
+    assert state['scrolls'] == [(7, [0, 52, 0, 300, 250, 320, 1.5, 250])]
     state = page(monkeypatch, top=248.0)
     fields, _focused = await browser_text_fields.probe_fields('test', 400, 300, reveal='smooth')
     assert state['scrolls'] == [] and fields[1]['y'] == 248
@@ -177,7 +179,7 @@ async def test_a_tap_on_a_cut_note_eases_it_with_its_gap_and_its_lines_left_alon
     state = page(monkeypatch, top=200.0, height=150.0, kind='textarea', parent_box=(0, 10))
     fields, _focused = await browser_text_fields.probe_fields('test', 400, 300, reveal='smooth')
     # The script starts from the note's parent, so the note's own lines never move.
-    assert state['scrolls'] == [(7, [0, 158, 0, 300, 200, 320])]
+    assert state['scrolls'] == [(7, [0, 158, 0, 300, 200, 320, 1.5, 250])]
     assert fields[1]['y'] == 142 and fields[1]['height'] == 150
 
 

@@ -1,12 +1,12 @@
 """Locate editable boxes without reading the page's values or text."""
 from __future__ import annotations
 
-import math
 from typing import Literal
 
-from host_access import browser_cdp_frames, browser_dom_hit
+from host_access import browser_cdp_frames
 from host_access.browser_cdp import Rect
 from host_access.browser_cdp_batch import BatchingCdpClient
+from host_access.browser_field_reveal import FIELD_GAP, border, ease_into_view, finite, run_on, show
 from host_access.browser_session_state import BrowserSessionError
 
 # Selectors classify without fetching any attributes, including value. Earlier kinds win.
@@ -36,9 +36,6 @@ _SELECTORS = (
 # A page with more matched nodes than this gets boxes for the first 1,000, in kind order (password first)
 # and then document order.
 _PROBED_NODE_LIMIT = 1000
-# The room the pane leaves between a raised field and the phone keyboard's top edge (FIELD_GAP in browserPaneGeometry.ts).
-# A phone pane asks the page for its own size, so a page pixel is a pane pixel.
-_FIELD_GAP = 8
 # Fields that hold more than one line: only these report where the caret's line is.
 _MULTI_LINE = frozenset({'textarea', 'editable'})
 # Run on the focused multi-line field in a world of ours. Returns the top and bottom of the line the caret is on, in its
@@ -68,80 +65,6 @@ _CARET_LINE = r"""function () {
   if (low > bottom) return null;
   return [low, low + (px(style.lineHeight) || px(style.fontSize) * 1.2)];
 }"""
-# How long a reveal's scroll takes, by mode: 'smooth' is --dur-drawer on --ease-material (cubic-bezier(0.4, 0, 0.2, 1)), the
-# ease-in-out shape of a native smooth scroll at a fixed length, under motion.md's 400 ms for a scroll to a target. Chrome's own
-# smooth scroll is not used: on Chrome for Testing 152 a 30 px scroll landed in one frame and a 300 px one took up to 460 ms.
-# 'instant' is for a viewer who asked for reduced motion: their pane hides the move inside its crossfade.
-_REVEAL_MS = {'smooth': 320, 'instant': 0}
-REVEAL_SECONDS = (_REVEAL_MS['smooth'] + 250) / 1000  # The longest a smooth reveal eases: its length, plus _REVEAL's fallback.
-# Run on a field, or on the frame element holding one, in a world of ours. From its parent outwards, across same-origin frames,
-# each scroller moves the least that shows [top + spanTop, top + spanBottom] of this element (top: its border top) inside it,
-# the outermost document's own view cut to [viewTop, viewBottom]; starting at the parent leaves a field's own lines where they
-# are. Every scroller is measured at its end, put back, then eased there together over `duration` ms, no drawn frame moving
-# more than a third of the way: at 30 frames a second the curve never moves that much, and a host drawing late shows three
-# steps, not a jump, running at most a frame or two past `duration`. A page that draws nothing lands at `duration` + 250 ms.
-# A wheel or a press stops it where it is. Returns as the ease starts [moved, left]: how far the element moves up, and how far it
-# still has to go with every scroller at its end (0 when shown). Null, moving nothing, when it is not at `expect`. Reads no text.
-_REVEAL = r"""function (spanTop, spanBottom, viewTop, viewBottom, expect, duration) {
-  const el = this, px = (value) => Number.parseFloat(value) || 0, root = (doc) => doc.scrollingElement || doc.documentElement;
-  const offset = (doc) => { const frame = doc.defaultView.frameElement; if (!frame) return 0; const style = frame.ownerDocument.defaultView.getComputedStyle(frame); return frame.getBoundingClientRect().top + frame.clientTop + px(style.paddingTop) + offset(frame.ownerDocument); };
-  const top = (node) => node.getBoundingClientRect().top + offset(node.ownerDocument);
-  const start = top(el);
-  if (!(Math.abs(start - expect) <= 1.5)) return null;
-  let low = start + spanTop, high = start + spanBottom, at = start, bounds = [viewTop, viewBottom];
-  const need = (edge, end) => low < edge ? low - edge : high > end ? Math.min(high - end, low - edge) : 0;
-  const up = (box) => box === root(box.ownerDocument) ? (box.ownerDocument.defaultView.frameElement || {}).parentElement || null : box.parentElement || box.getRootNode().host || null;
-  const edges = (box) => {
-    const doc = box.ownerDocument, view = doc.defaultView, base = offset(doc);
-    if (box !== root(doc)) { const rect = box.getBoundingClientRect(); return [base + rect.top + box.clientTop, base + rect.top + box.clientTop + box.clientHeight]; }
-    const height = view.visualViewport ? view.visualViewport.height : view.innerHeight;
-    if (view.frameElement) return [base, base + height];
-    bounds = [Math.max(viewTop, 0), Math.min(viewBottom, height)];
-    return bounds;
-  };
-  const moves = [];
-  for (let box = up(el); box; box = up(box)) {
-    const style = box.ownerDocument.defaultView.getComputedStyle(box);
-    if (box !== root(box.ownerDocument) && !(/^(auto|scroll|overlay)$/.test(style.overflowY) && box.scrollHeight > box.clientHeight)) continue;
-    const [edge, end] = edges(box), delta = need(edge, end), from = box.scrollTop;
-    if (!delta) continue;
-    box.scrollTo({ top: from + delta, behavior: 'instant' });
-    if (box.scrollTop === from) continue;
-    const now = top(el);
-    low += now - at; high += now - at; at = now;
-    moves.push([box, from, box.scrollTop]);
-  }
-  const result = [start - at, need(bounds[0], bounds[1])];
-  for (const [box, from] of moves.slice().reverse()) box.scrollTo({ top: from, behavior: 'instant' });
-  const place = (share) => { for (const [box, from, to] of moves) box.scrollTo({ top: from + (to - from) * share, behavior: 'instant' }); };
-  if (!moves.length || !(duration > 0)) { place(1); return result; }
-  const ease = (share) => { let lo = 0, hi = 1; for (let i = 0; i < 24; i++) { const t = (lo + hi) / 2; if (1.2 * t * (1 - t) * (1 - t) + 0.6 * t * t * (1 - t) + t * t * t < share) lo = t; else hi = t; } const t = (lo + hi) / 2; return 3 * t * t * (1 - t) + t * t * t; };
-  const view = el.ownerDocument.defaultView, views = new Set(moves.map(([box]) => box.ownerDocument.defaultView).concat([view]));
-  const begun = view.performance.now();
-  let done = false, timer = 0, shown = 0;
-  const finish = (share) => {
-    if (done) return;
-    done = true;
-    if (share !== null) place(share);
-    for (const each of views) { each.removeEventListener('wheel', stop, true); each.removeEventListener('pointerdown', stop, true); }
-    view.clearTimeout(timer);
-  };
-  const stop = () => finish(null);
-  const step = (now) => {
-    if (done) return;
-    const time = Math.max(0, (now - begun) / duration);
-    shown = Math.min(time >= 1 ? 1 : ease(time), shown + 1 / 3);
-    if (shown >= 1) { finish(1); return; }
-    place(shown);
-    view.requestAnimationFrame(step);
-  };
-  for (const each of views) { each.addEventListener('wheel', stop, { capture: true, passive: true }); each.addEventListener('pointerdown', stop, { capture: true, passive: true }); }
-  timer = view.setTimeout(() => finish(1), duration + 250);
-  view.requestAnimationFrame(step);
-  return result;
-}"""
-
-
 Reveal = Literal['smooth', 'instant'] | None
 
 
@@ -181,7 +104,7 @@ async def _read(endpoint: str, width: float, height: float, reveal: Reveal) -> t
             if rest is not None and holder is not None and reveal is not None:
                 # The rest of the move falls to the page around the frame, measured from the frame element's border top.
                 span = y + rest[0] - holder[1]
-                outcome = await _reveal(cdp, None, {'backendNodeId': holder[0]}, holder[1], (span, span + rest[1]), (0, 0, width, height), reveal)
+                outcome = await ease_into_view(cdp, None, {'backendNodeId': holder[0]}, holder[1], (span, span + rest[1]), (0, 0, width, height), reveal)
                 if outcome and outcome[0]:
                     scrolled = scrolled or reveal == 'instant'
                     found = [dict(field, y=field['y'] - outcome[0]) if field.get('focused') else field for field in found]
@@ -247,15 +170,6 @@ def _scroll_and_clip(metrics: dict, clip: tuple[float, float, float, float]) -> 
     return page_x, page_y, (clip[0], clip[1], min(clip[2], width), min(clip[3], height))
 
 
-def _border(model: dict | None) -> Rect | None:
-    """A batched DOM.getBoxModel reply as border_rect reads one; None when the node renders no box."""
-    border = (model or {}).get('model', {}).get('border')
-    if not isinstance(border, list) or len(border) < 8:
-        return None
-    x, y = border[0], border[1]
-    return {'x': x, 'y': y, 'width': border[2] - x, 'height': border[5] - y}
-
-
 async def _document_fields(client: BatchingCdpClient, cdp: browser_cdp_frames.Session, offset_x: float, offset_y: float,
                            clip: tuple[float, float, float, float],
                            budget: int, reveal: Reveal = None) -> tuple[list[dict], tuple[object, object] | None, int, bool, tuple[float, float] | None]:
@@ -283,7 +197,7 @@ async def _document_fields(client: BatchingCdpClient, cdp: browser_cdp_frames.Se
     in_view: list[tuple[int, str, float, float, float, float]] = []
     cut: dict[int, Rect] = {}
     for (node, kind), model in zip(matched, models):
-        rect = _border(model)
+        rect = border(model)
         if rect is None:
             continue
         left, top = max(clip[0], rect['x']), max(clip[1], rect['y'])
@@ -293,8 +207,8 @@ async def _document_fields(client: BatchingCdpClient, cdp: browser_cdp_frames.Se
             in_view.append((node, kind, left, top, right, bottom))
             # Cut by the view, or so low that the pane could not leave its gap under it above the keyboard; only a field that
             # fits the view with that gap, so showing its bottom never pushes where the person tapped out past the top.
-            low = bottom - top < rect['height'] - 0.5 or rect['y'] + rect['height'] + _FIELD_GAP > clip[3]
-            if low and rect['height'] + _FIELD_GAP <= clip[3] - clip[1]:
+            low = bottom - top < rect['height'] - 0.5 or rect['y'] + rect['height'] + FIELD_GAP > clip[3]
+            if low and rect['height'] + FIELD_GAP <= clip[3] - clip[1]:
                 cut[node] = rect
     hits = await client.call_many(cdp.session_id, 'DOM.getNodeForLocation', [
         {'x': int(scroll_x + (left + right) / 2), 'y': int(scroll_y + (top + bottom) / 2), 'includeUserAgentShadowDOM': False}
@@ -311,13 +225,17 @@ async def _document_fields(client: BatchingCdpClient, cdp: browser_cdp_frames.Se
         if hit_node != node and not (kind == 'editable' and _inside(cdp.parents, hit_node, node)):
             continue
         field = {'x': offset_x + left, 'y': offset_y + top, 'width': right - left, 'height': bottom - top, 'kind': kind}
+        if node in cut:
+            # The pane reads this to know a tap here will be revealed, so the cut rule lives only here. A boolean only.
+            field['cut'] = True
         if node in active_nodes:
             focused = (hit.get('frameId'), hit.get('backendNodeId'))
             # Only a boolean leaves the host: the pane learns which box holds the focus, never an id.
             field['focused'] = True
             if reveal is not None and node in cut:
-                moved, rest = await _show(cdp, hit.get('frameId'), node, cut[node], clip, kind in _MULTI_LINE, reveal)
+                moved, rest = await show(cdp, hit.get('frameId'), node, cut[node], clip, kind in _MULTI_LINE, reveal)
                 scrolled = moved is None or (moved != 0 and reveal == 'instant')
+                field.pop('cut')  # This report is the reveal's own: the pane already waited for it.
                 if reveal == 'smooth' and (moved or rest):
                     # The whole field where this document's ease leaves it; a scroller outside it moves it further below.
                     field['y'], field['height'] = offset_y + cut[node]['y'] - moved, cut[node]['height']
@@ -329,70 +247,9 @@ async def _document_fields(client: BatchingCdpClient, cdp: browser_cdp_frames.Se
     return fields, focused, budget, scrolled, rest
 
 
-async def _show(cdp: browser_cdp_frames.Session, frame_id: object, node: int, rect: Rect, clip: tuple[float, float, float, float],
-                multi_line: bool, mode: Literal['smooth', 'instant']) -> tuple[float | None, tuple[float, float] | None]:
-    """Scroll the focused field `node` into `clip` with the keyboard gap below it: how far it moves up (None when Chrome's
-    own reveal moved it, by an amount only a new read tells), and the span (top, height) still to show in this document's
-    view when its scrollers fell short. A field that is not where the read saw it, or a page the eased scroll can't run
-    in, falls back to Chrome's own reveal, which lands at once.
-    """
-    outcome = await _reveal(cdp, frame_id, {'nodeId': node}, rect['y'], (0, rect['height'] + _FIELD_GAP), clip, mode)
-    if outcome is None:
-        return (None if await _jump_into_view(cdp, node, rect, multi_line) else 0.0), None
-    moved, left = outcome
-    return moved, (rect['y'] - moved, rect['height'] + _FIELD_GAP) if left else None
-
-
-async def _reveal(cdp: browser_cdp_frames.Session, frame_id: object, node: dict, expect: float, span: tuple[float, float],
-                  clip: tuple[float, float, float, float], mode: Literal['smooth', 'instant']) -> tuple[float, float] | None:
-    """Run _REVEAL on `node`: (moved, left), or None when it did not run."""
-    value = await _run_on(cdp, frame_id, node, _REVEAL, span[0], span[1], clip[1], clip[3], expect, _REVEAL_MS[mode])
-    if not isinstance(value, list) or len(value) != 2 or not all(_finite(each) for each in value):
-        return None
-    return float(value[0]), float(value[1])
-
-
-async def _jump_into_view(cdp: browser_cdp_frames.Session, node: int, rect: Rect, multi_line: bool) -> bool:
-    """Scroll `node` into its view with the keyboard gap below it, Chrome moving the page the least it can; False when refused."""
-    target, x, y = node, 0.0, 0.0
-    parent = cdp.parents.get(node) if multi_line else None
-    if parent is not None:
-        # A textarea scrolls its own lines, and Chrome clips the rect to that scroller before moving the page, which loses
-        # the gap; the parent is asked to show the same rect instead, measured from its own border box.
-        try:
-            outer = _border(await cdp.call('DOM.getBoxModel', nodeId=parent))
-        except BrowserSessionError:
-            outer = None
-        if outer is not None:
-            target, x, y = parent, rect['x'] - outer['x'], rect['y'] - outer['y']
-    try:
-        await cdp.call('DOM.scrollIntoViewIfNeeded', nodeId=target,
-                       rect={'x': x, 'y': y, 'width': rect['width'], 'height': rect['height'] + _FIELD_GAP})
-    except BrowserSessionError:
-        return False
-    return True
-
-
 async def _caret_line(cdp: browser_cdp_frames.Session, frame_id: object, node: int) -> tuple[float, float] | None:
     """The focused multi-line field's caret line (top, bottom) in its document's viewport pixels; None when unknown."""
-    value = await _run_on(cdp, frame_id, {'nodeId': node}, _CARET_LINE)
-    if not isinstance(value, list) or len(value) != 2 or not all(_finite(edge) for edge in value) or value[1] <= value[0]:
+    value = await run_on(cdp, frame_id, {'nodeId': node}, _CARET_LINE)
+    if not isinstance(value, list) or len(value) != 2 or not all(finite(edge) for edge in value) or value[1] <= value[0]:
         return None
     return float(value[0]), float(value[1])
-
-
-async def _run_on(cdp: browser_cdp_frames.Session, frame_id: object, node: dict, declaration: str, *args: float) -> object:
-    """Run `declaration` on `node` (nodeId or backendNodeId) in a world of ours in its frame, waiting for a promise it
-    returns: its value, or None when it failed."""
-    try:
-        context = await browser_dom_hit.isolated_context(cdp, frame_id if isinstance(frame_id, str) else None)
-        resolved = await cdp.call('DOM.resolveNode', executionContextId=context, **node)
-        outcome = await cdp.call('Runtime.callFunctionOn', objectId=browser_dom_hit.remote_object_id(resolved), functionDeclaration=declaration,
-                                 arguments=[{'value': arg} for arg in args], returnByValue=True, awaitPromise=True, silent=True)
-    except BrowserSessionError:
-        return None
-    return (outcome.get('result') or {}).get('value') if 'exceptionDetails' not in outcome else None
-
-
-def _finite(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)

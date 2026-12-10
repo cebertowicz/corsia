@@ -138,9 +138,11 @@ describe("a tapped field's reveal", () => {
 
 describe('the lift for a field the host scrolls into view', () => {
  // A 393 x 852 window whose pane starts 120 px down, a 732 px page in it, and a keyboard leaving 472 px above it.
- const cut = { x: 0, y: 700, width: 300, height: 32, kind: 'textarea' as const };
+ // The host marks the box its view cuts; the pane takes the mark rather than judging the box itself.
+ const cut = { x: 0, y: 700, width: 300, height: 32, kind: 'textarea' as const, cut: true };
  // Where the host's ease leaves it: whole, a 420 px note, taller than the 352 px between the pane's top and the keyboard.
- const end = { ...cut, y: 300, height: 420, focused: true };
+ // The reveal's own report carries no mark.
+ const end = { x: 0, y: 300, width: 300, height: 420, kind: 'textarea' as const, focused: true };
  let lifts: string[];
  beforeEach(() => {
   vi.stubGlobal('innerHeight', 852);
@@ -151,7 +153,7 @@ describe('the lift for a field the host scrolls into view', () => {
   const set = wrapper.style.setProperty.bind(wrapper.style);
   vi.spyOn(wrapper.style, 'setProperty').mockImplementation((name, value, priority) => { if (name === '--pane-lift') lifts.push(String(value)); set(name, value, priority); });
  });
- const tapCut = (touch: BrowserPaneTouch) => { touch.setFields([cut, { ...cut, y: 40, height: 44 }]); touch.tap({ x: 5, y: 710 }, canvas, { left: 0, top: 0, scale: 1 }); };
+ const tapCut = (touch: BrowserPaneTouch) => { touch.setFields([cut, { ...end, y: 40, height: 44, focused: undefined }]); touch.tap({ x: 5, y: 710 }, canvas, { left: 0, top: 0, scale: 1 }); };
 
  it('moves once, to where the field ends, when the host reports it: never to the cut box first', () => {
   reduced = false;
@@ -170,7 +172,7 @@ describe('the lift for a field the host scrolls into view', () => {
  it('keeps an open keyboard\'s lift as it is until then, and lifts from the cut box if no report comes within a second', () => {
   reduced = false;
   const touch = new BrowserPaneTouch(vi.fn());
-  touch.setFields([cut, { ...cut, y: 400, height: 44 }]);
+  touch.setFields([cut, { ...cut, y: 400, height: 44, cut: undefined }]);
   touch.tap({ x: 5, y: 410 }, canvas, { left: 0, top: 0, scale: 1 });
   // A whole field lifts at once: 520 + 44 + 8 - 472.
   expect(lifts).toEqual(['100px']);
