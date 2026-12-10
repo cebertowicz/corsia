@@ -386,24 +386,9 @@ async def test_a_get_sign_in_form_is_refused_before_any_read_and_is_the_persons_
     _never_shown(world, caplog, text)
 
 
-@pytest.mark.asyncio
-async def test_a_send_stopped_because_it_would_leave_by_get_is_the_persons_step(world, monkeypatch, caplog):
-    async def blocked(*_args):
-        return "blocked"
-
-    monkeypatch.setattr(page, "submit", blocked)
-    text = await fill.fill_saved_login(THREAD, world.login_id)
-    lead = fill.REFUSED["get_sent"].format(site=SITE)
-    assert text == f"{lead} {browser_control.PERSON_STEP}{browser_control.seen_by_person(THREAD)}"
-    assert world.owner.declared == ["Sign in to example.com yourself."]
-    # The value was typed, so the fill's result is recorded, as unknown, exactly once.
-    assert _audit(world.login_id) == ["unknown"]
-    _never_shown(world, caplog, text)
-
-
 # Every status _fill can end in: find_form's refusals, type_values's and the fill's own.
 STATUSES = ["signed_in", "rejected", "not_clean", "unknown", "no_field", "http_frame", "frame_origin",
-            "form_action", "insecure_action", "get_form", "changed", "no_grant", "page", "unsubmitted", "get_sent"]
+            "form_action", "insecure_action", "get_form", "changed", "no_grant", "page", "unsubmitted"]
 
 
 @pytest.mark.asyncio

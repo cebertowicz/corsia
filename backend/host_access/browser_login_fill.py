@@ -59,13 +59,11 @@ REFUSED = {
              "where it is."),
     "uncertain": ("The saved login for {site} ({username}) may have been typed into the page, and its form may have "
                   "been sent: the page didn't respond as expected. Take a snapshot to see where the page is."),
-    "get_sent": ("The saved login for {site} was typed but not sent: the page would have sent its form by GET, putting "
-                 "the password in the page address, so the send was stopped and the password field emptied."),
     "unsubmitted": ("The saved login for {site} was filled, but its form couldn't be sent. Take a snapshot and "
                     "use the page's sign-in button."),
 }
 # Statuses whose line leads the person's own sign-in step.
-_PERSON_SIGNS_IN = {"not_clean": NOT_CLEAN, "get_form": REFUSED["get_form"], "get_sent": REFUSED["get_sent"]}
+_PERSON_SIGNS_IN = {"not_clean": NOT_CLEAN, "get_form": REFUSED["get_form"]}
 # The ends after which the sign-in's result is known and recorded by its own result function.
 _RESULT_KNOWN = frozenset({"signed_in", "rejected"})
 
@@ -236,8 +234,6 @@ async def _fill_on(cdp: browser_cdp.CdpClient, thread_id: str, login: saved_logi
                 if sent in {"enter", "clicked"}:
                     status = "unknown"
                     status = await _settled(endpoint, domain, requests, frozenset({page_site} - {""}))
-                elif sent == "blocked":
-                    status = "get_sent"
                 else:
                     status = "unsubmitted"
             return status

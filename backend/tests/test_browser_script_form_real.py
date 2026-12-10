@@ -4,8 +4,10 @@ The shape is a two-step sign-in in a single-page app: an email form, then a pass
 an action attribute; each submit is caught by the page's script, and the password goes out in a script POST. The
 method getter answers 'get' for such a form, so the saved-login fill and the saved-item fill once refused it as a
 form that would put the password in the page address. A form that declares GET, on the form or on its submit button,
-is still refused. A form that declares no method and that no script catches is sent by the browser by GET; after a
-fill, its first such send is stopped and the field emptied, so the value reaches no address.
+is still refused. A form that declares no method and that no script takes is sent by the browser itself; a fill makes
+it declare POST before typing, so however the browser comes to send it (a click, Enter, the page's own form.submit()
+after it stopped the submit, a listener that stops the submit event, an input listener that sends at once), the value
+goes in the request body and never in an address.
 
 Runs only when CORSIA_TEST_CHROME names a Chrome or Chromium binary (as test_browser_item_fill_real.py). The fixture
 site is plain http on 127.0.0.1, so each test admits that one origin through the fill's https check. CI runs this file
@@ -13,7 +15,6 @@ in browser-native.yml.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -45,8 +46,17 @@ DECLARED_GET = {
     "empty": "<form method=\"\"><input id=pw type=password><button>Sign in</button></form>",
     "unknown": "<form method=post><input id=pw type=password><button formmethod=fetch>Sign in</button></form>",
 }
-# No method and no script: the browser itself sends it, by GET.
-UNCAUGHT = "<form action=/after><input id=pw type=password><button id=go>Sign in</button></form>"
+# No method, and the browser itself sends the form; without the fill's POST each would put the value in the address.
+_FORM = "<form id=f action=/after><input id=pw name=pw type=password><button id=go>Sign in</button></form>"
+BROWSER_SENT = {
+    "uncaught": _FORM,
+    # The page stops the submit, then sends the form itself, which fires no submit event.
+    "deferred": _FORM + "<script>f.addEventListener('submit', e => { e.preventDefault(); setTimeout(() => f.submit(), 50); });</script>",
+    # A page listener stops the submit event from reaching any later listener, and doesn't prevent the send.
+    "stopped": _FORM + "<script>f.addEventListener('submit', e => e.stopPropagation());</script>",
+    # The page sends the form as soon as the field changes, before the fill could do anything after typing.
+    "auto": _FORM + "<script>pw.addEventListener('input', () => f.requestSubmit());</script>",
+}
 
 
 @contextmanager
@@ -58,7 +68,7 @@ def _site():
             requests.append(("GET", self.path, ""))
             name = self.path.lstrip("/").split(".")[0]
             body = TWO_STEP if name == "two-step" else "<!doctype html><title>Get</title>" + (
-                UNCAUGHT if name == "uncaught" else DECLARED_GET.get(name, ""))
+                BROWSER_SENT.get(name) or DECLARED_GET.get(name, ""))
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -139,29 +149,34 @@ async def test_a_saved_item_is_filled_into_a_form_that_declares_no_method(site):
             assert await _read(cdp, "pw.value") == VALUE
 
 
-async def _no_address_got(cdp, requests, origin: str) -> None:
-    """After a stopped send: no navigation began, the field is empty, and no request's address carries the value."""
-    await asyncio.sleep(1)
-    assert await _read(cdp, "location.href") == f"{origin}/uncaught.html"
-    assert await _read(cdp, "pw.value") == ""
-    assert not any(path.startswith("/after") or VALUE in path for _, path, _ in requests), requests
+async def _sent_by_post(cdp, requests) -> None:
+    """The browser sent the form by POST with the value in its body, and no request's address carries the value."""
+    async def posted():
+        return True if any(method == "POST" and path == "/after" for method, path, _ in requests) else None
+
+    await _until(posted)
+    assert VALUE in next(body for method, path, body in requests if method == "POST" and path == "/after")
+    assert not any(VALUE in path for _, path, _ in requests), requests
+    assert VALUE not in await _read(cdp, "location.href")
 
 
 @pytest.mark.asyncio
-async def test_a_saved_login_typed_into_a_form_no_script_catches_is_never_sent_by_get(site):
+@pytest.mark.parametrize("shape", sorted(BROWSER_SENT))
+async def test_a_saved_login_in_a_form_the_browser_sends_is_sent_by_post(site, shape):
     origin, requests = site
-    with _chrome(f"{origin}/uncaught.html") as endpoint:
+    with _chrome(f"{origin}/{shape}.html") as endpoint:
         async with browser_cdp.CdpClient(endpoint) as cdp:
             await _until(lambda: _ready(cdp))
             form = await page.find_form(cdp, origin, _normalize)
             assert isinstance(form, page.SignInForm), form
             assert await page.type_values(cdp, form, None, VALUE) == "typed"
-            assert await page.submit(cdp, form) == "blocked"
-            await _no_address_got(cdp, requests, origin)
+            if shape != "auto":  # the page sent it on input
+                assert await page.submit(cdp, form) in {"enter", "clicked"}
+            await _sent_by_post(cdp, requests)
 
 
 @pytest.mark.asyncio
-async def test_a_saved_item_in_a_form_no_script_catches_is_never_sent_by_get_on_the_next_click(site):
+async def test_a_saved_item_in_a_form_the_browser_sends_is_sent_by_post_on_the_next_click(site):
     origin, requests = site
     with _chrome(f"{origin}/uncaught.html") as endpoint:
         async with browser_cdp.CdpClient(endpoint) as cdp:
@@ -170,24 +185,7 @@ async def test_a_saved_item_in_a_form_no_script_catches_is_never_sent_by_get_on_
             assert isinstance(field, page.ItemField), field
             assert await page.fill_item(cdp, field, VALUE) == "typed"
             await _read(cdp, "go.click(); true")
-            await _no_address_got(cdp, requests, origin)
-
-
-@pytest.mark.asyncio
-async def test_a_saved_login_after_a_saved_item_in_the_same_form_still_finds_its_send_stopped(site):
-    # A second fill's guard on the same form once read the first guard's stop as the page's script taking the send.
-    origin, requests = site
-    with _chrome(f"{origin}/uncaught.html") as endpoint:
-        async with browser_cdp.CdpClient(endpoint) as cdp:
-            await _until(lambda: _ready(cdp))
-            field = await page.item_field(cdp, None, await _node(cdp, "pw"), origin, _normalize)
-            assert isinstance(field, page.ItemField), field
-            assert await page.fill_item(cdp, field, VALUE) == "typed"
-            form = await page.find_form(cdp, origin, _normalize)
-            assert isinstance(form, page.SignInForm), form
-            assert await page.type_values(cdp, form, None, VALUE) == "typed"
-            assert await page.submit(cdp, form) == "blocked"
-            await _no_address_got(cdp, requests, origin)
+            await _sent_by_post(cdp, requests)
 
 
 @pytest.mark.asyncio
