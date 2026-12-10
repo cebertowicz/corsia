@@ -248,10 +248,11 @@ async def test_a_saved_profile_launch_drops_pages_a_closed_session_left_before_i
         synthetic_browser, chrome154, monkeypatch):
     # #3834: A's browser closed with a filled page; Chrome restored it into B's launch on the same
     # profile, and B's first navigation overwrote it. B must start on a blank page of its own.
-    from host_access import browser_cdp
+    from host_access import browser_cdp, browser_site_clear
     fake = synthetic_browser
     chrome = _RestoredTabs(fake)
     monkeypatch.setattr(browser_cdp, "CdpClient", chrome)
+    monkeypatch.setattr(browser_session_launch, "close_restored_pages", browser_site_clear.close_restored_pages)
     await fake.owner.run("b", ["open", "about:blank"])
     assert fake.owner._sessions["b"].record.profile == str(browser_launch.profile_dir("b"))
     assert chrome.pages == {"blank": "about:blank"}

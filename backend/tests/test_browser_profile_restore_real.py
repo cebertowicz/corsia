@@ -14,7 +14,8 @@ from threading import Thread
 
 import pytest
 
-from host_access import browser_cdp, browser_chrome, browser_cli, browser_executables, browser_launch
+from host_access import (browser_cdp, browser_chrome, browser_cli, browser_executables, browser_launch,
+                         browser_session_launch, browser_site_clear)
 from host_access.browser_cdp_targets import page_targets
 from host_access.processes import PROCESS_OWNER
 from tests.browser_process_fixture import synthetic_browser  # noqa: F401
@@ -71,6 +72,14 @@ async def test_a_closed_sessions_page_never_reaches_the_next_session_on_the_save
     monkeypatch.setattr(browser_launch, "chrome_major", lambda chrome: "154")
     monkeypatch.setattr(browser_launch, "_owner_key", lambda thread_id: "restore-proof-owner")
     monkeypatch.setattr(PROCESS_OWNER, "browser_sessions", lambda: fake.owner)
+    started_with = []
+
+    async def reset_pages(endpoint):
+        # What Chrome put back before the reset: the proof that --restore-last-session restores pages.
+        started_with.extend(await _urls(endpoint))
+        await browser_site_clear.close_restored_pages(endpoint)
+
+    monkeypatch.setattr(browser_session_launch, "close_restored_pages", reset_pages)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Form)
     Thread(target=server.serve_forever, daemon=True).start()
     form = f"http://127.0.0.1:{server.server_port}/form"
@@ -86,6 +95,8 @@ async def test_a_closed_sessions_page_never_reaches_the_next_session_on_the_save
         await fake.owner.run("b", ["open", "about:blank"])
         b = fake.owner._sessions["b"]
         assert b.record.profile == profile
+        # Headless Chrome restored A's page into B's launch (#3834's mechanism); if not, the diagnosis is wrong.
+        assert any(url.startswith(form) for url in started_with), f"Chrome restored no page of A's: {started_with}"
         deadline = time.monotonic() + _WATCH_SECONDS
         while True:
             urls = await _urls(b.chrome.endpoint)
