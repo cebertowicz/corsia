@@ -73,8 +73,8 @@ def _debug_environment(monkeypatch):
 
 async def _register_worker(owner, name):
     async with browser_cdp.CdpClient(await owner.page_endpoint(name)) as page:
-        result = await page.call("Runtime.evaluate", expression="(async () => { await navigator.serviceWorker.register('/sw.js'); await navigator.serviceWorker.ready; return 1; })()", awaitPromise=True, returnByValue=True)
-    assert result["result"]["value"] == 1
+        result = await page.call("Runtime.evaluate", expression="(async () => { await navigator.serviceWorker.register('/sw.js'); await navigator.serviceWorker.ready; return location.href; })()", awaitPromise=True, returnByValue=True)
+    assert result["result"].get("value", "").startswith("http://127.0.0.1:"), result
 
 
 @pytest.mark.integration
@@ -96,12 +96,15 @@ async def test_each_command_after_a_site_clear_answers(monkeypatch):
         endpoint = await browser_session_commands.browser_endpoint(owner, name)
         recorder = asyncio.create_task(timeline.record(endpoint))
         await asyncio.sleep(0.5)
-        # As in the single-round test: one extra page opened from outside the daemon.
-        async with browser_cdp.CdpClient(endpoint) as browser:
-            await browser.call("Target.createTarget", url="about:blank")
         for round_number in range(ROUNDS):
             await _register_worker(owner, name)
-            timeline.mark(f"test round {round_number}: clear")
+            if round_number == 0:
+                # As in the single-round test: one extra page opened from outside the daemon, after the
+                # worker is registered: on CI the daemon's current page became that new page (#3776).
+                timeline.mark("test: outside about:blank")
+                async with browser_cdp.CdpClient(endpoint) as browser:
+                    await browser.call("Target.createTarget", url="about:blank")
+            timeline.mark(f"test round {round_number}: daemon page {await _current(owner, name)}; clear")
             await browser_site_clear.clear(endpoint, site)
             timeline.mark(f"test round {round_number}: open")
             try:
@@ -110,7 +113,7 @@ async def test_each_command_after_a_site_clear_answers(monkeypatch):
                 timeline.mark(f"test round {round_number}: open failed")
                 await _after_stall(owner, name, timeline)
                 raise
-            timeline.mark(f"test round {round_number}: open answered")
+            timeline.mark(f"test round {round_number}: open answered, daemon page {await _current(owner, name)}")
     finally:
         if recorder is not None:
             recorder.cancel()
@@ -120,6 +123,11 @@ async def test_each_command_after_a_site_clear_answers(monkeypatch):
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+async def _current(owner, name):
+    """The daemon's current page, as the first 8 characters of its target id (the timeline's form)."""
+    return (await owner.page_endpoint(name)).rsplit("/", 1)[-1][:8]
 
 
 async def _after_stall(owner, name, timeline):
