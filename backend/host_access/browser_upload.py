@@ -2,12 +2,15 @@
 
 The agent-browser daemon opens the files it uploads outside the agent's sandbox. So the tool never hands it a path
 the agent could still change: each file is opened once without following a link, checked to be a regular file, and
-copied from that descriptor into a folder under the browser's socket root, which every agent sandbox denies
-(browser_ports.sandbox_rules). Chrome reads an attached file when the page sends it, not when it is attached, so a
-copy stays until the thread's browser closes.
+copied from that descriptor into a folder inside this backend's own browser socket folder, under the socket root that
+every agent sandbox denies (browser_ports.sandbox_rules). Chrome reads an attached file when the page sends it, not
+when it is attached, so a copy stays until the thread's browser closes; a refused or failed call removes its own
+copies at once. If the backend stops without closing its browsers, the next backend's dead-owner sweep
+(browser_orphan.close_dead_sessions) closes those browsers and removes this folder with them.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -20,8 +23,8 @@ from pathlib import Path
 from host_access import browser_cli
 from host_access.browser_cdp import CdpClient, RunCommand
 from host_access.browser_dom_hit import isolated_context
-from host_access.browser_ports import SOCKET_ROOT
 from host_access.browser_session_state import BrowserSessionError
+from infra.product_events import emit_product_event
 
 log = logging.getLogger(__name__)
 
@@ -42,17 +45,18 @@ class StagedFile:
     size: int
 
 
-def _staging_root() -> Path:
-    from host_access import browser_identity
+STAGING_FOLDER = "uploads"
 
-    browser_identity.ensure_private_dir(SOCKET_ROOT)
-    root = SOCKET_ROOT / "uploads"
-    root.mkdir(mode=0o700, exist_ok=True)
-    return root
+
+def _owner_dir() -> Path:
+    """This backend's own browser socket folder, which the dead-owner sweep clears once this backend is gone."""
+    from host_access.processes import PROCESS_OWNER
+
+    return PROCESS_OWNER.browser_sessions().socket_dir
 
 
 def _thread_dir(thread_id: str) -> Path:
-    return _staging_root() / hashlib.sha256(thread_id.encode()).hexdigest()[:24]
+    return _owner_dir() / STAGING_FOLDER / hashlib.sha256(thread_id.encode()).hexdigest()[:24]
 
 
 def stage(thread_id: str, fd: int, name: str) -> StagedFile:
@@ -61,32 +65,62 @@ def stage(thread_id: str, fd: int, name: str) -> StagedFile:
     Takes ownership of ``fd``. Each copy gets its own folder, so two files with the same name never collide.
     """
     try:
+        from host_access import browser_identity
+
         thread_dir = _thread_dir(thread_id)
-        thread_dir.mkdir(mode=0o700, exist_ok=True)
+        browser_identity.ensure_private_dir(thread_dir.parent.parent)
+        thread_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         folder = thread_dir / secrets.token_hex(8)
         folder.mkdir(mode=0o700)
         copy = folder / name
         size = 0
-        with os.fdopen(fd, "rb") as source:
-            fd = -1
-            target = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-            with os.fdopen(target, "wb") as sink:
-                while chunk := source.read(_CHUNK):
-                    sink.write(chunk)
-                    size += len(chunk)
+        try:
+            with os.fdopen(fd, "rb") as source:
+                fd = -1
+                target = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                with os.fdopen(target, "wb") as sink:
+                    while chunk := source.read(_CHUNK):
+                        sink.write(chunk)
+                        size += len(chunk)
+        except BaseException:
+            _remove(folder, "a copy that failed")
+            raise
         return StagedFile(copy=copy, name=name, size=size)
     finally:
         if fd >= 0:
             os.close(fd)
 
 
+def discard(staged: list[StagedFile]) -> None:
+    """Delete the copies a refused or failed call made; the browser never got them."""
+    for item in staged:
+        _remove(item.copy.parent, "a refused upload")
+
+
 def drop_thread(thread_id: str) -> None:
     """Delete the thread's staged copies once its browser has closed."""
+    from host_access.processes import ProcessOwnerError
+
     try:
-        path = SOCKET_ROOT / "uploads" / hashlib.sha256(thread_id.encode()).hexdigest()[:24]
-        shutil.rmtree(path, ignore_errors=True)
-    except Exception:  # noqa: BLE001 - cleanup never fails a close
-        log.warning("browser upload copies could not be removed for a closed browser")
+        path = _thread_dir(thread_id)
+    except ProcessOwnerError:
+        log.info("no browser owner, so no upload copies to remove for a closed browser")
+        return
+    _remove(path, "a closed browser")
+
+
+def drop_owner(owner_dir: Path) -> None:
+    """Delete a dead backend's staged copies; its browsers are already closed."""
+    _remove(owner_dir / STAGING_FOLDER, "a backend that stopped")
+
+
+def _remove(path: Path, whose: str) -> None:
+    try:
+        shutil.rmtree(path)
+    except FileNotFoundError:
+        return
+    except OSError as error:  # cleanup never fails the call or the close it follows
+        log.warning("browser upload copies could not be removed for %s: %s", whose, type(error).__name__)
 
 
 _MARK_FIELDS = """(token) => {
@@ -108,7 +142,8 @@ _UNMARK_FIELDS = """() => {
 }""" % (_MARK, json.dumps(_MARK))
 
 
-async def require_top_document_field(run: RunCommand, endpoint: str, selector: str) -> None:
+async def require_top_document_field(run: RunCommand, endpoint: str, selector: str, timeout: float,
+                                    thread_id: str) -> None:
     """Refuse unless the agent's target is a file field in the page's top document.
 
     Every file field of the top document (open shadow roots included, frames not) is marked with a one-time token
@@ -121,10 +156,12 @@ async def require_top_document_field(run: RunCommand, endpoint: str, selector: s
         context = await isolated_context(cdp)
         await _call(cdp, context, _MARK_FIELDS, token)
         try:
-            result = await run(("get", "attr", selector, _MARK), 10)
+            result = await run(("get", "attr", selector, _MARK), timeout)
         finally:
             await _call(cdp, context, _UNMARK_FIELDS)
     if read_attribute(result) != token:
+        await asyncio.to_thread(emit_product_event, "browser_pane", "agent_upload_refused", thread_id=thread_id,
+                                properties={"reason": "not_top_document"})
         raise BrowserSessionError(NOT_TOP_DOCUMENT.removeprefix("Error: "))
 
 

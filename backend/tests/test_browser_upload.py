@@ -25,7 +25,13 @@ PAGE = "https://shop.example.com/checkout"
 
 
 @pytest.fixture
-def setup(tmp_path, monkeypatch):
+def events() -> list[tuple[str, dict]]:
+    """The product events the tool emitted, as (action, properties)."""
+    return []
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch, events):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     other = tmp_path / "other-project"
@@ -40,8 +46,10 @@ def setup(tmp_path, monkeypatch):
             return f'{{"url": "{PAGE}"}}'
         return "ok"
 
-    monkeypatch.setattr(browser_upload, "SOCKET_ROOT", staging)
+    monkeypatch.setattr(browser_upload, "_owner_dir", lambda: staging)
     monkeypatch.setattr(upload_tool, "_run", run)
+    monkeypatch.setattr(upload_tool, "emit_product_event",
+                        lambda category, action, **kwargs: events.append((action, kwargs["properties"])))
     monkeypatch.setattr("tools.project_fence._event", lambda *args, **kwargs: None)
     monkeypatch.setattr("tools.sandbox_config.is_path_allowed", lambda *args, **kwargs: True)
     monkeypatch.setattr("tools.project_fence.fence_for_thread",
@@ -53,12 +61,16 @@ async def _upload(workspace: Path, selector: str, *paths: str) -> str:
     return await BrowserUploadTool(workspace=workspace).execute(selector=selector, paths=list(paths), _thread_id=THREAD)
 
 
+def _copies(staging: Path) -> list[Path]:
+    return [path for path in staging.rglob("*") if path.is_file()]
+
+
 def _uploads(calls) -> list[list[str]]:
     return [call for call in calls if call and call[0] == "upload"]
 
 
 @pytest.mark.asyncio
-async def test_files_are_copied_out_of_reach_and_the_reply_names_each_file_its_size_and_the_site(setup):
+async def test_files_are_copied_out_of_reach_and_the_reply_names_each_file_its_size_and_the_site(setup, events):
     workspace, _other, staging, calls = setup
     (workspace / "proof.pdf").write_bytes(b"%PDF-1.4 proof")
     (workspace / "docs").mkdir()
@@ -75,6 +87,7 @@ async def test_files_are_copied_out_of_reach_and_the_reply_names_each_file_its_s
     assert len(set(copies)) == 2 and [path.name for path in copies] == ["proof.pdf", "proof.pdf"]
     assert [path.read_bytes() for path in copies] == [b"%PDF-1.4 proof", b"x" * 2048]
     assert str(workspace) not in reply
+    assert events == [("agent_upload_attached", {"files": 2})]
 
 
 @pytest.mark.asyncio
@@ -91,12 +104,13 @@ async def test_a_plain_text_address_names_its_site_too(setup, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_file_in_another_project_is_refused(setup):
+async def test_a_file_in_another_project_is_refused(setup, events):
     workspace, other, _staging, calls = setup
     (other / "secret.pdf").write_bytes(b"secret")
     reply = await _upload(workspace, "@e1", str(other / "secret.pdf"))
     assert reply.startswith("Error: nothing was uploaded.") and "outside your scope" in reply
     assert not _uploads(calls)
+    assert events == [("agent_upload_refused", {"reason": "out_of_scope"})]
 
 
 @pytest.mark.asyncio
@@ -149,11 +163,44 @@ async def test_a_named_pipe_is_refused_without_waiting_for_a_writer(setup):
 
 
 @pytest.mark.asyncio
-async def test_a_missing_file_stops_the_whole_upload(setup):
-    workspace, *_rest, calls = setup
+async def test_a_missing_file_stops_the_whole_upload_and_keeps_no_copy(setup):
+    workspace, _other, staging, calls = setup
     (workspace / "a.txt").write_text("a")
     reply = await _upload(workspace, "@e1", "a.txt", "missing.txt")
     assert reply == "Error: nothing was uploaded. File not found: missing.txt"
+    assert not _uploads(calls)
+    assert not _copies(staging)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_upload_keeps_no_copy(setup, monkeypatch):
+    workspace, _other, staging, calls = setup
+    (workspace / "a.txt").write_text("a")
+
+    async def run(args, **_kwargs):
+        calls.append(list(args))
+        if args[:2] == ["get", "url"]:
+            return PAGE
+        return "Error: the field isn't there"
+
+    monkeypatch.setattr(upload_tool, "_run", run)
+    assert await _upload(workspace, "@e1", "a.txt") == "Error: the field isn't there"
+    assert len(_uploads(calls)) == 1 and not _copies(staging)
+
+
+@pytest.mark.asyncio
+async def test_a_copy_the_backend_cannot_make_is_not_blamed_on_the_agents_file(setup, monkeypatch, caplog):
+    workspace, _other, staging, calls = setup
+    (workspace / "a.txt").write_text("a")
+
+    def full_disk(*_args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(browser_upload, "stage", full_disk)
+    reply = await _upload(workspace, "@e1", "a.txt")
+    assert reply.startswith("Error: nothing was uploaded. The file couldn't be copied for the browser")
+    assert "a.txt" not in reply
+    assert "could not copy a file for the browser" in caplog.text
     assert not _uploads(calls)
 
 
@@ -180,6 +227,8 @@ async def test_a_page_with_no_website_is_refused(setup, monkeypatch):
     reply = await _upload(workspace, "@e1", "a.txt")
     assert reply.startswith("Error: nothing was uploaded.")
     assert not _uploads(calls)
+    # The page is checked before any file is copied.
+    assert calls == [["get", "url"]]
 
 
 def test_copies_go_when_the_browser_closes(setup):
@@ -191,6 +240,38 @@ def test_copies_go_when_the_browser_closes(setup):
     assert staged.copy.read_text() == "a" and staged.size == 1
     browser_upload.drop_thread(THREAD)
     assert not staged.copy.exists() and kept.copy.exists()
+
+
+def test_a_stopped_backends_copies_go_with_its_dead_session_sweep_and_a_live_ones_stay(tmp_path, monkeypatch):
+    from host_access import browser_orphan, browser_owner_lock
+
+    root = tmp_path / "root"
+    root.mkdir(mode=0o700)
+    source = tmp_path / "a.txt"
+    source.write_text("a")
+    copies = {}
+    for name in ("dead-owner", "live-owner"):
+        owner = root / name
+        owner.mkdir(mode=0o700)
+        (owner / browser_owner_lock.LOCK_NAME).touch(mode=0o600)
+        monkeypatch.setattr(browser_upload, "_owner_dir", lambda owner=owner: owner)
+        copies[name] = browser_upload.stage(THREAD, os.open(source, os.O_RDONLY), "a.txt").copy
+    live_lock = browser_owner_lock.acquire(root / "live-owner", create=False)
+    try:
+        browser_orphan.close_dead_sessions(root / "own", root=root)
+    finally:
+        browser_owner_lock.release(live_lock)
+    assert not (root / "dead-owner" / browser_upload.STAGING_FOLDER).exists()
+    assert copies["live-owner"].read_text() == "a"
+
+
+def test_a_cleanup_that_fails_is_logged(setup, monkeypatch, caplog):
+    def refuse(_path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(browser_upload.shutil, "rmtree", refuse)
+    browser_upload.drop_thread(THREAD)
+    assert "browser upload copies could not be removed for a closed browser: PermissionError" in caplog.text
 
 
 @pytest.mark.parametrize(("stdout", "value"), [

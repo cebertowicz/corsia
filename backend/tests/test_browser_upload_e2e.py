@@ -87,6 +87,7 @@ async def agent(isolated_db, tmp_path, monkeypatch):
 
     monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
     monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
+    monkeypatch.setattr(browser_upload, "_owner_dir", lambda: owner.socket_dir)
     monkeypatch.setattr("tools.project_fence._event", lambda *args, **kwargs: None)
     monkeypatch.setattr("tools.sandbox_config.is_path_allowed", lambda *args, **kwargs: True)
     monkeypatch.setattr("tools.project_fence.fence_for_thread", lambda thread_id: Fence((), thread_id))
@@ -98,7 +99,7 @@ async def agent(isolated_db, tmp_path, monkeypatch):
     async def run(*args: str) -> str:
         return await browser_runtime._run(list(args), thread_id=thread)
 
-    yield workspace, upload, run
+    yield workspace, upload, run, owner.socket_dir
     await owner.close_thread(thread)
     await owner.shutdown()
 
@@ -120,7 +121,7 @@ async def _title(run) -> str:
 
 
 async def test_the_pages_own_field_receives_the_files_by_ref_and_by_selector(agent):
-    workspace, upload, run = agent
+    workspace, upload, run, _socket_dir = agent
     (workspace / "proof.pdf").write_bytes(b"%PDF-1.4 proof")
     (workspace / "notes.txt").write_text("notes")
     with _site() as origin:
@@ -134,7 +135,7 @@ async def test_the_pages_own_field_receives_the_files_by_ref_and_by_selector(age
 
 
 async def test_a_field_in_another_sites_frame_is_refused_and_gets_nothing(agent):
-    workspace, upload, run = agent
+    workspace, upload, run, socket_dir = agent
     (workspace / "proof.pdf").write_bytes(b"%PDF-1.4 proof")
     with _site() as origin:
         assert not (await run("open", f"{origin}/upload.html")).startswith("Error")
@@ -147,3 +148,5 @@ async def test_a_field_in_another_sites_frame_is_refused_and_gets_nothing(agent)
         # The check leaves no mark on the page's own fields.
         await run("eval", "document.title = 'marks=' + document.querySelectorAll('[data-corsia-upload-check]').length")
         assert "marks=0" in await _title(run)
+        # A refused upload keeps no copy of the file.
+        assert not [path for path in (socket_dir / browser_upload.STAGING_FOLDER).rglob("*") if path.is_file()]

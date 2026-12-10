@@ -248,7 +248,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         if args[0] == "upload":
             if not guarded:
                 raise BrowserSessionError("there is no page open to upload to")
-            await browser_upload.require_top_document_field(command, endpoint, args[1])
+            await browser_upload.require_top_document_field(command, endpoint, args[1], timeout, thread_id)
         history = saved_sign_in and not pane and args[0] in {"back", "forward"}
         browser_pane_state.page_command_starting(thread_id, tuple(args))
         async with browser_history.after_history_move(owner, runtime, thread_id, command, active=history):
