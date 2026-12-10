@@ -8,6 +8,7 @@ the earlier line instead of adding another.
 
 _Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
 
+- A document you have on screen now shows a change made to its file outside CORSIA (by a shell command, git or another app) within about a second, and a document in a tab you aren't looking at catches up when you look at it again. Before, the open document kept showing the old text with nothing to say it had changed.
 - A model server you added by address with an API key now shows its download progress and cache status, and its downloads can be cancelled. Before, those requests went out without the key and came back empty.
 - Adding oMLX on another Mac now has an optional API key field, so a Mac running oMLX with a key can be added there and keep oMLX's own model controls, instead of going through the other-provider-by-address form. The key is stored on this computer and is not shown again. A Mac that refuses the add with a 401 or 403 now says oMLX needs an API key (or that the one typed didn’t work) instead of showing the raw status.
 - Agents can attach files to a website's upload field in the shared browser, with the new browser_upload tool. An agent can attach only files it can already read in its own work, and only to a field in the page itself, not one inside a frame from another site, so the site its reply names is the one that receives them. The reply names each file, its size and the site.
