@@ -270,10 +270,19 @@ async def submit(cdp: CdpClient, form: SignInForm) -> str:
         for kind in ("keyDown", "keyUp"):
             await input_call(cdp, "Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter",
                            windowsVirtualKeyCode=13, **({"text": "\r"} if kind == "keyDown" else {}))
-        if await _value(form.session or cdp, "Runtime.evaluate", expression=_BLOCKED, contextId=form.context,
-                        returnByValue=True) is True:
+        if await _stopped(cdp, form):
             status = "blocked"
     return status if status in {"enter", "clicked", "changed", "unsubmitted", "blocked"} else "unsubmitted"
+
+
+async def _stopped(cdp: CdpClient, form: SignInForm) -> bool:
+    """Whether the fill's guard stopped the Enter's send. A stopped send leaves the document, and so the fill's world,
+    in place; once a send went out the page may already have left it, and a read that fails says it was not stopped."""
+    try:
+        return await _value(form.session or cdp, "Runtime.evaluate", expression=_BLOCKED, contextId=form.context,
+                            returnByValue=True) is True
+    except BrowserSessionError:
+        return False
 
 
 async def _top_focus_on(cdp: CdpClient, frame_id: str | None) -> bool:

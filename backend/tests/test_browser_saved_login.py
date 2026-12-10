@@ -41,6 +41,26 @@ async def test_top_form_submit_returns_enter_after_unacknowledged_key_up(monkeyp
     assert "input acknowledgement timed out: Input.dispatchKeyEvent keyUp" in caplog.text
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("read", "status"), [("left", "enter"), ("stopped", "blocked"), ("sent", "enter")])
+async def test_an_enter_send_is_blocked_only_when_the_guard_says_so(read, status):
+    """After Enter, a page that left its document (the fill's world gone, so the read fails) was not stopped."""
+    from host_access import browser_login_page
+    from host_access.browser_session_state import BrowserSessionError
+
+    class Client:
+        async def call(self, method, **params):
+            if method == "Runtime.callFunctionOn":
+                return {"result": {"value": "enter"}}
+            if method == "Runtime.evaluate":
+                if read == "left":
+                    raise BrowserSessionError("This page couldn't be checked")
+                return {"result": {"value": read == "stopped"}}
+            return {}
+
+    assert await browser_login_page.submit(Client(), browser_login_page.SignInForm(1, True)) == status
+
+
 THREAD = "thread-fill"
 PERSON = "person"
 REAL_MAY_FILL = saved_login_scope.may_fill
