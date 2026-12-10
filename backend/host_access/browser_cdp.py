@@ -2,16 +2,15 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Mapping, Sequence, cast
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import urlparse
 
 import websockets
 
-from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_shown
+from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_own_open, browser_shown
 from host_access.browser_cdp_targets import page_targets
 from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError
@@ -41,8 +40,6 @@ class PasswordProbe:
 
     ``target`` is the page target probed, so a probe of another tab never settles the step open on this one.
     ``shown_nodes`` (browser_shown): visible ones the person can see; the step decides on them, the guard on visible.
-    ``address`` is a digest of the main frame's document address (document_address), never the address, which
-    can carry page data in its query; "" when unknown.
     """
 
     visit: str
@@ -51,7 +48,7 @@ class PasswordProbe:
     target: str = ""
     present_nodes: frozenset[int] = field(kw_only=True)
     shown_nodes: frozenset[int] = field(kw_only=True)
-    address: str = field(default="", kw_only=True)
+    address: str = field(default="", kw_only=True)  # The main frame's document digest (browser_own_open), or "".
 
 
 class CdpClient:
@@ -136,8 +133,7 @@ async def page_password_probe(endpoint: str, known: Mapping[str, frozenset[int]]
     """
     async with CdpClient(endpoint, max_size=PAGE_PROBE_MAX_MESSAGE) as cdp:
         frame = await cdp.call("Page.getFrameTree")
-        loader = loader_id(frame)
-        host = main_host(frame)
+        loader, host = loader_id(frame), main_host(frame)
         # A node seen on an earlier visit can still resolve to a box after the page navigates away,
         # which would report a password field the new page does not have.
         known_here = known.get(loader, frozenset())
@@ -146,7 +142,7 @@ async def page_password_probe(endpoint: str, known: Mapping[str, frozenset[int]]
         shown = await browser_cdp_frames.shown_keys(
             await browser_cdp_frames.shown_documents(documents, visible, test := browser_shown.Shown()), visible, test)
         return PasswordProbe(loader, host, visible, endpoint, present_nodes=frozenset(current), shown_nodes=shown,
-                             address=document_address(main_url(frame)))
+                             address=browser_own_open.page_address(frame))
 
 
 async def _password_inputs(cdp: browser_cdp_frames.Session) -> set[int]:
@@ -394,26 +390,8 @@ def loader_id(tree: dict) -> str:  # The main frame's loader id (its document) i
     return loader if isinstance(loader, str) else ""
 
 
-def main_url(tree: dict) -> str:  # The main frame's address in a getFrameTree result (no #fragment), or "".
-    url = ((tree.get("frameTree") or {}).get("frame") or {}).get("url")
-    return url if isinstance(url, str) else ""
-
-
 def main_host(tree: dict) -> str:
-    return urlparse(main_url(tree)).hostname or ""
-
-
-def document_address(url: str) -> str:
-    """A one-way digest of the document a URL names, or "" for no URL.
-
-    Scheme and host are case-folded and an empty path is "/", as Chrome reports them; the #fragment is left out,
-    since changing only the fragment keeps the same document.
-    """
-    if not url:
-        return ""
-    parts = urlsplit(url)
-    key = "\n".join((parts.scheme.lower(), parts.netloc.lower(), parts.path or "/", parts.query))
-    return hashlib.sha256(key.encode()).hexdigest()
+    return urlparse(browser_own_open.main_url(tree)).hostname or ""
 
 
 def protocol_int(value: object) -> int:

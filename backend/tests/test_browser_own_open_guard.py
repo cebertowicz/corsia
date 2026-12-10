@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from host_access import browser_cdp, browser_control, browser_pane_state, browser_steps
+from host_access import browser_cdp, browser_control, browser_own_open, browser_pane_state, browser_steps
 from host_access import browser_step_lifecycle as lifecycle
 from tests.browser_process_fixture import synthetic_browser  # noqa: F401
 
@@ -53,10 +53,10 @@ def page(synthetic_browser, monkeypatch):
     async def probe(endpoint, _known):
         if not state["shows"]:
             return browser_cdp.PasswordProbe("blank-visit", "", frozenset(), endpoint, present_nodes=frozenset(),
-                                             shown_nodes=frozenset(), address=browser_cdp.document_address("about:blank"))
+                                             shown_nodes=frozenset(), address=browser_own_open.document_address("about:blank"))
         nodes = frozenset({FIELD})
         return browser_cdp.PasswordProbe("leftover-visit", "leftover.test", nodes, endpoint, present_nodes=nodes,
-                                         shown_nodes=nodes, address=browser_cdp.document_address(LEFTOVER))
+                                         shown_nodes=nodes, address=browser_own_open.document_address(LEFTOVER))
 
     async def open_step(thread_id, step):
         step.node_id = f"step-{len(state['opened'])}"
@@ -204,7 +204,7 @@ async def test_once_the_person_signed_in_the_open_runs_as_the_read_rule_lists_it
     ("", REQUESTED, False),
 ])
 def test_leaving_means_another_document_and_an_unknown_address_is_not_leaving(page_url, requested, leaves):
-    address = browser_cdp.document_address(page_url)
-    assert browser_control.leaves_page(address, requested) is leaves
+    address = browser_own_open.document_address(page_url)
+    assert browser_own_open.leaves_page(address, requested) is leaves
     # The probe keeps a digest, never the address itself.
     assert page_url == "" or page_url not in address
