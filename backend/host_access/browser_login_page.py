@@ -55,20 +55,26 @@ const same = kept => kept && kept.field.isConnected && type.call(kept.field) ===
   && owner.call(kept.field) === kept.form && action(kept.form) === kept.action && method(kept.form) === kept.method;
 // After a fill, the first send of the field's form that would leave by GET (putting the value in the address) is
 // stopped, the field emptied and `state.blocked` set; a send the page's script took (default prevented) is left alone.
-// It listens on the window, after the page's form and document listeners, or on the form's shadow root.
+// It listens on the window, after the page's form and document listeners, or on the form's shadow root. One guard per
+// form holds every filled field, so no fill's guard reads another fill's stop as the page's script taking the send.
+const guards = globalThis.__corsiaGuards || (globalThis.__corsiaGuards = new WeakMap());
 const guard = (field, state) => {
   const form = owner.call(field), root = form && form.getRootNode(), at = root instanceof ShadowRoot ? root : window;
-  const stop = event => {
+  const kept = form && (guards.get(form) || {filled: []});
+  if (!kept || (kept.filled.push([field, state]) && kept.at === at)) return;
+  kept.at?.removeEventListener('submit', kept.stop);
+  kept.at = at; guards.set(form, kept);
+  kept.stop = event => {
     const by = event.submitter;
     if (event.target !== form || event.defaultPrevented || (by && declares(by, 'formmethod')
       ? own(by instanceof HTMLButtonElement ? B : I, 'formMethod').call(by) : own(F, 'method').call(form)) !== 'get') return;
-    at.removeEventListener('submit', stop);
-    event.preventDefault();
-    Object.getOwnPropertyDescriptor(I, 'value').set.call(field, '');
-    for (const name of ['input', 'change']) field.dispatchEvent(new Event(name, {bubbles: true}));
-    state.blocked = true;
+    at.removeEventListener('submit', kept.stop); guards.delete(form); event.preventDefault();
+    for (const [each, filled] of kept.filled) {
+      Object.getOwnPropertyDescriptor(I, 'value').set.call(each, ''); filled.blocked = true;
+      for (const name of ['input', 'change']) each.dispatchEvent(new Event(name, {bubbles: true}));
+    }
   };
-  if (form) at.addEventListener('submit', stop);
+  at.addEventListener('submit', kept.stop);
 };
 """
 
@@ -88,22 +94,16 @@ const scope = form ? [...elements.call(form)].filter(el => el instanceof HTMLInp
 const usable = scope.filter(el => ['text', 'email'].includes(type.call(el)) && shown(el) && !el.disabled && !el.readOnly);
 const before = usable.filter(el => field.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING);
 const user = usable.find(named) || usable.find(el => type.call(el) === 'email') || before[before.length - 1] || null;
-globalThis.__corsiaFill = {field, form, user, action: action(form), method: method(form)};
-return {passwords: 1, form: !!form, user: !!user, action: globalThis.__corsiaFill.action,
-  method: globalThis.__corsiaFill.method};
+const kept = globalThis.__corsiaFill = {field, form, user, action: action(form), method: method(form)};
+return {passwords: 1, form: !!form, user: !!user, action: kept.action, method: kept.method};
 })()"""
 
 # Types the username, then the password, each only while its field is still what was checked.
 _TYPE = "function (user, text) {" + _HELPERS + r"""
 const kept = globalThis.__corsiaFill;
 const set = Object.getOwnPropertyDescriptor(I, 'value').set;
-const put = (el, value, check) => {
-  el.focus();
-  if (!check()) return false;
-  set.call(el, value);
-  for (const name of ['input', 'change']) el.dispatchEvent(new Event(name, {bubbles: true}));
-  return true;
-};
+const put = (el, value, check) => { el.focus(); if (!check()) return false; set.call(el, value);
+  for (const name of ['input', 'change']) el.dispatchEvent(new Event(name, {bubbles: true})); return true; };
 if (!same(kept)) return 'changed';
 if (kept.user && user !== null && kept.user.isConnected)
   put(kept.user, user, () => ['text', 'email'].includes(type.call(kept.user)));

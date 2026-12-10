@@ -174,6 +174,23 @@ async def test_a_saved_item_in_a_form_no_script_catches_is_never_sent_by_get_on_
 
 
 @pytest.mark.asyncio
+async def test_a_saved_login_after_a_saved_item_in_the_same_form_still_finds_its_send_stopped(site):
+    # A second fill's guard on the same form once read the first guard's stop as the page's script taking the send.
+    origin, requests = site
+    with _chrome(f"{origin}/uncaught.html") as endpoint:
+        async with browser_cdp.CdpClient(endpoint) as cdp:
+            await _until(lambda: _ready(cdp))
+            field = await page.item_field(cdp, None, await _node(cdp, "pw"), origin, _normalize)
+            assert isinstance(field, page.ItemField), field
+            assert await page.fill_item(cdp, field, VALUE) == "typed"
+            form = await page.find_form(cdp, origin, _normalize)
+            assert isinstance(form, page.SignInForm), form
+            assert await page.type_values(cdp, form, None, VALUE) == "typed"
+            assert await page.submit(cdp, form) == "blocked"
+            await _no_address_got(cdp, requests, origin)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("shape", sorted(DECLARED_GET))
 async def test_a_form_that_declares_get_is_still_refused_and_left_empty(site, shape):
     origin, _ = site
