@@ -150,6 +150,32 @@ def test_an_unlimited_bound_account_is_kept_even_with_rollover_on(bound):
     assert request.vendor_account_id == default["id"]
 
 
+@pytest.mark.parametrize("switch", [True, False])
+def test_an_account_chosen_during_a_running_turn_is_not_taken_by_a_fork(bound, switch):
+    """A person's mid-turn choice applies from the next claim; a fork keeps the bound account, as the fold gate checks."""
+    db, default, second = bound
+    _policy(db, default, second, switch=switch)
+    db.execute("UPDATE thread_vendor_accounts SET pending_account_id=? WHERE thread_id=? AND provider=?",
+               (second["id"], THREAD, PROVIDER))
+    db.commit()
+
+    request = _bind(_Request(THREAD, "fork-pending", _target()))
+    assert request.vendor_account_id == default["id"]
+
+
+def test_a_thread_whose_project_row_is_gone_is_refused(bound):
+    from connections.account_policy import PROJECT_POLICY_MISSING, AccountAdmissionError
+    from infra.vendor_turn_binding import fork_account_id
+
+    db, _default, _second = bound
+    db.execute("UPDATE threads SET project_id='no-such-project' WHERE id=?", (THREAD,))
+    db.commit()
+
+    with pytest.raises(AccountAdmissionError) as refused:
+        fork_account_id(THREAD, PROVIDER, MODEL, db=db)
+    assert refused.value.reason == PROJECT_POLICY_MISSING
+
+
 @pytest.mark.parametrize("moved", [True, False])
 def test_artifact_review_takes_a_warm_source_only_on_the_threads_own_account(bound, monkeypatch, moved):
     """The warm source is the reviewer's live session on its bound account; a moved review starts cold."""
