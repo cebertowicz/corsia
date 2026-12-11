@@ -54,7 +54,15 @@ DECLARED_GET = {
     # A button outside the form that names it with form= sends it too.
     "outside": "<form id=f method=post><input id=pw type=password><button>Sign in</button></form>"
     "<button form=f formmethod=get>Find account</button>",
+    # A control named like the form's own methods doesn't hide its GET from the check.
+    "named-get": "<form method=get><input type=hidden name=getRootNode><input type=hidden name=parentElement>"
+    "<input id=pw type=password><button>Sign in</button></form>",
 }
+# Controls named like the methods and getters the fill and the shown test read on a form, and page elements named
+# like the document's; each would stand in for the real one if read straight off the form or the document.
+NAMED = ("<input type=hidden name=getRootNode><input type=hidden name=parentElement><input type=hidden name=assignedSlot>"
+         "<input type=hidden name=getBoundingClientRect><input type=hidden name=clientHeight>")
+DOCUMENT_NAMED = "<img name=querySelectorAll alt=\"\"><img name=activeElement alt=\"\">"
 # No method, and the browser itself sends the form; without the fill's POST each would put the value in the address.
 _FORM = "<form id=f action=/after><input id=pw name=pw type=password><button id=go>Sign in</button></form>"
 BROWSER_SENT = {
@@ -70,6 +78,15 @@ BROWSER_SENT = {
     + "<script>f.addEventListener('submit', e => { e.preventDefault(); setTimeout(() => f.submit(), 50); });</script>",
     # An element named input that isn't an HTML input (here an SVG one) is not a control the fill reads.
     "svg": _FORM.replace("<button id=go>", "<svg><input/></svg><button id=go>"),
+    "named": DOCUMENT_NAMED + _FORM.replace("<button id=go>", NAMED + "<button id=go>"),
+}
+# The same named controls in a form inside a box 0 px high that hides its overflow: the person can't see the field.
+_CLIP = '<div style="height:0;overflow:hidden">'
+HIDDEN = {
+    "hidden-named": _CLIP + _FORM.replace("<button id=go>", NAMED + "<button id=go>") + "</div>",
+    # A control outside the box, tied to the form with form=, stands in for the form's parentElement: read off the
+    # form, the walk would climb from that control to the page and never meet the box.
+    "hidden-outside": _CLIP + _FORM + "</div><input type=hidden form=f name=parentElement>",
 }
 # A sign-in in a dialog whose first button closes it; its Sign in button uses the form's own method.
 DIALOG = ("<dialog open><form id=f action=/after><input id=pw name=pw type=password>"
@@ -85,7 +102,7 @@ def _site():
             requests.append(("GET", self.path, ""))
             name = self.path.lstrip("/").split(".")[0]
             body = TWO_STEP if name == "two-step" else "<!doctype html><title>Get</title>" + (
-                DIALOG if name == "dialog" else BROWSER_SENT.get(name) or DECLARED_GET.get(name, ""))
+                DIALOG if name == "dialog" else HIDDEN.get(name) or BROWSER_SENT.get(name) or DECLARED_GET.get(name, ""))
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -243,4 +260,16 @@ async def test_a_form_that_declares_get_is_still_refused_and_left_empty(site, sh
             await _until(lambda: _ready(cdp))
             assert await page.find_form(cdp, origin, _normalize) == "get_form"
             assert await page.item_field(cdp, None, await _node(cdp, "pw"), origin, _normalize) == "get_form"
+            assert await _read(cdp, "pw.value") == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", sorted(HIDDEN))
+async def test_a_hidden_field_in_a_form_with_controls_named_like_its_methods_is_not_found(site, shape):
+    # The walk up from the field must reach the clipping box past the form, not a control standing in for its parent.
+    origin, _ = site
+    with _chrome(f"{origin}/{shape}.html") as endpoint:
+        async with browser_cdp.CdpClient(endpoint) as cdp:
+            await _until(lambda: _ready(cdp))
+            assert await page.find_form(cdp, origin, _normalize) == "no_field"
             assert await _read(cdp, "pw.value") == ""

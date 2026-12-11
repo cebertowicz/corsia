@@ -45,9 +45,15 @@ const own = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
 const I = HTMLInputElement.prototype, B = HTMLButtonElement.prototype, F = HTMLFormElement.prototype;
 const type = own(I, 'type'), owner = own(I, 'form'), elements = own(F, 'elements'), formAction = own(F, 'action');
 const declares = (el, name) => Element.prototype.hasAttribute.call(el, name);
+// A form's controls and a document's named elements can stand in for their methods (a control named getRootNode,
+// an <img name=querySelectorAll>), so the document and shadow-root methods are read through their prototypes too.
+const root = el => Node.prototype.getRootNode.call(el);
+const DOC = scope => scope instanceof Document ? Document.prototype : ShadowRoot.prototype;
+const all = (scope, selector) => DOC(scope).querySelectorAll.call(scope, selector);
+const focusedIn = scope => own(DOC(scope), 'activeElement').call(scope);
 const submits = el => el instanceof HTMLButtonElement ? own(B, 'type').call(el) === 'submit'
   : el instanceof HTMLInputElement && ['submit', 'image'].includes(type.call(el));
-const controls = form => [...form.getRootNode().querySelectorAll('button, input')]
+const controls = form => [...all(root(form), 'button, input')]
   .filter(el => (el instanceof HTMLButtonElement || el instanceof HTMLInputElement)
     && (el instanceof HTMLButtonElement ? own(B, 'form') : owner).call(el) === form);
 const submitter = form => form && controls(form).find(submits) || null;
@@ -78,8 +84,9 @@ const post = form => { if (!form || declares(form, 'method')) return true;
 # Finds the one shown password field in this frame (browser_shown: never one the person can't see) and keeps it, its
 # form and its username field in this isolated world. Returns counts and the resolved action URL and method only.
 _FIND = "(() => {" + _HELPERS + "const shown = " + SHOWN + ";" + r"""
-const inputs = root => { const found = [...root.querySelectorAll('input')].filter(el => el instanceof HTMLInputElement);
-  for (const host of root.querySelectorAll('*')) if (host.shadowRoot) found.push(...inputs(host.shadowRoot));
+const shadow = own(Element.prototype, 'shadowRoot');
+const inputs = scope => { const found = [...all(scope, 'input')].filter(el => el instanceof HTMLInputElement);
+  for (const host of all(scope, '*')) { const inner = shadow.call(host); if (inner) found.push(...inputs(inner)); }
   return found; };
 globalThis.__corsiaFill = null;
 const passwords = inputs(document).filter(el => type.call(el) === 'password' && shown(el));
@@ -87,7 +94,7 @@ const named = el => /(^|\s)username(\s|$)/i.test(el.getAttribute('autocomplete')
 if (passwords.length !== 1) return {passwords: passwords.length,
   users: inputs(document).filter(el => shown(el) && (type.call(el) === 'email' || named(el))).length};
 const field = passwords[0], form = owner.call(field);
-const scope = form ? [...elements.call(form)].filter(el => el instanceof HTMLInputElement) : inputs(field.getRootNode());
+const scope = form ? [...elements.call(form)].filter(el => el instanceof HTMLInputElement) : inputs(root(field));
 const usable = scope.filter(el => ['text', 'email'].includes(type.call(el)) && shown(el) && !el.disabled && !el.readOnly);
 const before = usable.filter(el => field.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING);
 const user = usable.find(named) || usable.find(el => type.call(el) === 'email') || before[before.length - 1] || null;
@@ -116,7 +123,7 @@ _SUBMIT = "function () {" + _HELPERS + r"""
 const kept = globalThis.__corsiaFill;
 if (!same(kept)) return 'changed';
 kept.field.focus();
-const focused = kept.field.getRootNode().activeElement === kept.field;
+const focused = focusedIn(root(kept.field)) === kept.field;
 if (window === window.top && focused) return 'enter';
 const button = submitter(kept.form);
 if (button && !button.disabled) { HTMLElement.prototype.click.call(button); return 'clicked'; }
