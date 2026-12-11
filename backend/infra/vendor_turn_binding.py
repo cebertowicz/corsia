@@ -54,20 +54,29 @@ def turn_account_id(thread_id: str, model: str, *, db) -> str | None:
     return selected_account_id(thread_id, provider, model=model, db=db) if provider else None
 
 
-def fork_account_id(thread_id: str, writer_harness: str, *, db=None) -> str | None:
-    """Read a detached fork writer's account independently of the source Turn.
+def fork_account_id(thread_id: str, writer_harness: str, model: str, *, db=None) -> str | None:
+    """The account a detached fork of ``model`` runs on: the one a new turn of it would take.
 
-    Fork admission does not rebind the source thread. An existing writer-vendor
-    binding is stable; an unbound writer uses the actual default launch route.
-    Runtime passes this same frozen identity to the launch owner.
+    That is the thread's binding, moved where rollover is on for the thread's scope
+    (its project, else the workspace) and the bound account cannot run ``model``. An account a
+    person chose during a running turn is not taken: it applies from the thread's next claim,
+    and the checkpoint fold gate checks the bound account. Fork admission does not rebind the
+    source thread. Runtime passes this same frozen identity to the launch owner,
+    which refuses it if it is unusable.
     """
     if writer_harness not in VENDORS:
         return None
     connection = db or get_db()
     try:
-        from connections.account_policy import chosen_account_id
+        from connections.account_policy import scoped_turn_account, thread_binding, thread_project_scopes
 
-        return chosen_account_id(thread_id, writer_harness, db=connection)
+        # A thread whose project row is gone refuses here, as admission will.
+        project = thread_project_scopes(thread_id, None, db=connection)[0]
+        row = thread_binding(thread_id, writer_harness, db=connection)
+        binding = None if row is None else {"account_id": row["account_id"], "pending_account_id": None}
+        identity, _reason = scoped_turn_account(writer_harness, thread_id=thread_id, project=project,
+                                                account_id=None, model=model, db=connection, binding=binding)
+        return identity
     finally:
         if db is None:
             connection.close()

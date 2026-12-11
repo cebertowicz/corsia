@@ -32,7 +32,8 @@ async def bind_usage(request, *, source, freeze_binding, record_call):
     account_id = None
     try:
         account_id = (request.vendor_account_id if request.vendor_account_bound else
-                      await run_in_db(fork_account_id, request.thread_id, request.target.harness))
+                      await run_in_db(fork_account_id, request.thread_id, request.target.harness,
+                                      request.target.catalog_id))
         binding, errors = await freeze_binding(request, account_id)
         for error in errors:
             await defect("binding", error)
