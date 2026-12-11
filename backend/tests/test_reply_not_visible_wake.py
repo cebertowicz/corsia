@@ -15,7 +15,8 @@ import pytest
 
 from automation.plan_liveness_terminal import on_thread_turn_complete
 from automation.turn_end_effects import record_turn_end
-from infra.reply_not_visible_wake import EVENT, comment_nudge_text, nudge_text
+from infra.reply_not_visible_text import comment_nudge_text, nudge_text
+from infra.reply_not_visible_wake import EVENT
 
 pytestmark = pytest.mark.focus_nudge
 
@@ -113,6 +114,27 @@ def test_the_text_is_the_approved_wording() -> None:
         "necessary or expected, DO NOT SEND AN UPDATE. Instead, answer with exactly NO_REPLY "
         "and nothing else."
     )
+
+
+def test_a_long_hidden_reply_is_quoted_by_its_opening_only() -> None:
+    from infra.reply_not_visible_text import QUOTE_LIMIT as _QUOTE_LIMIT
+    from infra.reply_not_visible_text import first_run_nudge_text as _first_run_nudge_text
+
+    reply = "Here is the plan.\n\n" + " ".join(f"step{n} done" for n in range(400))
+    expected = ' Your last words, which they did not see, began: "Here is the plan. step0 done'
+    for text in (nudge_text("1:19", reply), _first_run_nudge_text(reply)):
+        quote = text.split("began: \"", 1)[1].split("…\"", 1)[0]
+        assert expected in text
+        assert len(quote) <= _QUOTE_LIMIT
+        assert reply.replace("\n\n", " ").startswith(quote + " ")  # cut at a word
+        assert "step399" not in text
+        assert text.endswith("answer with exactly NO_REPLY and nothing else.")
+    # A reply long only through its spacing is quoted whole, on one line.
+    spaced = "Done." + " " * _QUOTE_LIMIT + "Merged."
+    assert nudge_text("1:19", spaced).count('see: "Done. Merged."') == 1
+    # One unbroken word is cut at the limit.
+    word = "x" * (_QUOTE_LIMIT * 2)
+    assert f'began: "{"x" * _QUOTE_LIMIT}…"' in nudge_text("1:19", word)
 
 
 def test_the_comment_wake_names_the_comments_and_asks_for_a_tagged_update() -> None:
