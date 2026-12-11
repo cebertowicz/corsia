@@ -8,6 +8,7 @@ from __future__ import annotations
 # CI captures each admitted version on cold start and process resume.
 CAPTURED_CODEX_VERSIONS = frozenset({
     "codex-cli 0.162.1", "codex-cli 0.163.0", "codex-cli 0.164.0", "codex-cli 0.165.0",
+    "codex-cli 0.177.1",
 })
 
 

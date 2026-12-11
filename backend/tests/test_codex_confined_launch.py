@@ -58,7 +58,7 @@ async def test_unknown_version_refuses_before_worker_or_auth_access(tmp_path, mo
     display_version = version.removeprefix("codex-cli ") or "(version unknown)"
     assert str(error.value) == (
         f"Couldn’t start this read-only agent on Codex {display_version}: "
-        "read-only agents work only on Codex 0.162.1, 0.163.0, 0.164.0 and 0.165.0. "
+        "read-only agents work only on Codex 0.162.1, 0.163.0, 0.164.0, 0.165.0 and 0.177.1. "
         "Switch Codex to one of those, or choose another model."
     )
     assert session._proc is None

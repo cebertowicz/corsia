@@ -103,7 +103,7 @@ jobs:
           done
           echo "CORSIA_CODEX_CAPTURE_ROOT=$capture_root" >> "$GITHUB_ENV"
           # The loop ends on the newest version, which the other stock-CLI proofs use.
-          npm install --global @anthropic-ai/claude-code@2.1.296 "@openai/codex@$version"
+          npm install --global @anthropic-ai/claude-code@2.1.341 "@openai/codex@$version"
           claude --version
           codex --version
 
@@ -211,7 +211,7 @@ jobs:
           set -e
           # The newest version read-only agents admit, from the same list the capture uses.
           newest=$(python backend/subagents/codex_versions.py | awk '{print $NF}')
-          npm install --global @anthropic-ai/claude-code@2.1.296 "@openai/codex@$newest"
+          npm install --global @anthropic-ai/claude-code@2.1.341 "@openai/codex@$newest"
           claude --version
           codex --version
 
