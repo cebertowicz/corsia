@@ -112,6 +112,9 @@ def _plan_state(
             },
             {key: execution["causes"] for key, execution in projected.items()},
         ),
+        set_aside_reason=parked_work.set_aside_reason(
+            execution["causes"] for execution in executions
+        ),
     )
     memo[plan_id] = state
     return state
