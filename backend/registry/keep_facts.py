@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 
 from infra.database import get_db, write_transaction
-from registry.keep_paths import canonical_path
+from infra.path_resolve import resolve_with_memo
 
 log = logging.getLogger(__name__)
 
@@ -79,8 +79,8 @@ def refresh_for_thread(thread_id: str) -> bool:
                               JOIN artifact_registrations r ON r.artifact_id=i.id
                               WHERE {where}''', (thread_id, *params)).fetchall()
         paths = [row[4] for row in rows if row[4] and '://' not in row[4]]
-        parents: dict[Path, Path] = {}
-        resolved = {path: canonical_path(path, parents) for path in paths}
+        memo: dict[Path, Path] = {}
+        resolved = {path: resolve_with_memo(path, memo) for path in paths}
         previous = cached_states(db, list(resolved.values()))
         generation = db.execute('SELECT value FROM file_keep_generation WHERE singleton=1').fetchone()[0]
         areas = WorkAreas(db)

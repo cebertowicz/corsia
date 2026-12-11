@@ -71,7 +71,7 @@ def _protected_repo_policies(
     ]
 
 
-def _resolved_path(path: Path, cache: dict | None = None) -> Path:
+def resolved_path(path: Path, cache: dict | None = None) -> Path:
     """Resolve ``path``; with a per-request cache, each directory above it once."""
     if cache is None:
         return path.expanduser().resolve(strict=False)
@@ -90,7 +90,7 @@ def registered_repo_for_path(
     cache: dict | None = None,
 ) -> RepoPolicy | None:
     """Return the most-specific registered repository containing ``path``."""
-    resolved = _resolved_path(path, cache)
+    resolved = resolved_path(path, cache)
     policies = (
         policies
         if policies is not None
@@ -107,7 +107,7 @@ def registered_repo_for_path(
     matches = [
         policy
         for policy in policies
-        if _is_within(resolved, _resolved_path(policy.path, cache))
+        if _is_within(resolved, resolved_path(policy.path, cache))
     ]
     return max(matches, key=lambda policy: len(policy.path.parts), default=None)
 
@@ -116,8 +116,8 @@ def _verified_worktree_root_and_gitdir(
     path: Path, repo_root: Path, *, cache: dict | None = None,
 ) -> tuple[Path, Path] | None:
     """Return a linked-worktree root and gitdir after reciprocal-marker proof."""
-    repo = _resolved_path(repo_root, cache)
-    resolved = _resolved_path(path, cache)
+    repo = resolved_path(repo_root, cache)
+    resolved = resolved_path(path, cache)
     try:
         relative = resolved.relative_to(repo)
     except ValueError:
@@ -151,7 +151,7 @@ def repo_worktree_branch(
     if verified is None:
         return None
     worktree, gitdir = verified
-    repo = _resolved_path(repo_root, cache)
+    repo = resolved_path(repo_root, cache)
     if (repo / ".git" / "reftable").exists():
         return worktree, None
     try:

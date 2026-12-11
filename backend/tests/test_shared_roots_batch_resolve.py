@@ -1,7 +1,7 @@
 """A batch path resolve visits each directory once and answers as before.
 
 ``resolve_with_memo`` and its two callers (``is_under_shared_roots`` with
-``memo=...`` and the sandbox's per-request ``_resolved_path``) must give
+``memo=...`` and the sandbox's per-request ``resolved_path``) must give
 exactly what the plain per-path ``Path.resolve`` gives, for every shape of path
 a registry row or a sandbox check can hold.
 """
@@ -15,7 +15,7 @@ import pytest
 
 from infra.path_resolve import resolve_with_memo
 from registry.shared_principals import is_under_shared_roots
-from tools.sandbox_config import _resolved_path
+from tools.sandbox_config import resolved_path
 
 
 @pytest.fixture
@@ -101,15 +101,15 @@ def test_sandbox_request_cache_matches_plain_resolve(tree: dict[str, Path]) -> N
     cache: dict = {}
     for path in _cases(tree):
         plain = Path(path)
-        assert _resolved_path(plain, cache) == plain.expanduser().resolve(strict=False), path
-        assert _resolved_path(plain, cache) == _resolved_path(plain), path
+        assert resolved_path(plain, cache) == plain.expanduser().resolve(strict=False), path
+        assert resolved_path(plain, cache) == resolved_path(plain), path
 
 
 def test_sandbox_request_cache_keeps_a_preseeded_answer(tree: dict[str, Path]) -> None:
     entry = tree["shared"] / "docs" / "a.md"
     seeded = Path("/seeded/by/the/worktree/listing")
     cache: dict = {("sandbox-resolved-path", str(entry)): seeded}
-    assert _resolved_path(entry, cache) == seeded
+    assert resolved_path(entry, cache) == seeded
 
 
 def test_each_directory_is_visited_once_per_batch(tree: dict[str, Path], monkeypatch) -> None:
@@ -137,3 +137,18 @@ def test_each_directory_is_visited_once_per_batch(tree: dict[str, Path], monkeyp
     assert realpaths == [docs.anchor]
     assert len(links) == len(docs.parts) - 1 + len(names)
     assert len(set(links)) == len(links)
+
+
+def test_unreadable_leaf_is_returned_without_raising(tmp_path, monkeypatch):
+    """A leaf whose lstat is refused resolves as a plain name, as realpath does."""
+    parent = tmp_path.resolve()
+    denied = str(parent / "unreadable.md")
+    real_lstat = os.lstat
+
+    def denied_lstat(path, *args, **kwargs):
+        if os.fspath(path) == denied:
+            raise PermissionError("unreadable leaf")
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", denied_lstat)
+    assert resolve_with_memo(tmp_path / "unreadable.md", {}) == Path(denied)

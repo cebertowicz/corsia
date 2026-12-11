@@ -106,7 +106,7 @@ def test_unresolved_registration_keeps_entry_and_live_predicate(db, tmp_path):
 
 def test_parent_cached_paths_preserve_symlinked_root_and_leaf(tmp_path):
     from pathlib import Path
-    from registry.keep_paths import canonical_path
+    from infra.path_resolve import resolve_with_memo
 
     root = tmp_path / 'work-area'
     root.mkdir()
@@ -116,12 +116,14 @@ def test_parent_cached_paths_preserve_symlinked_root_and_leaf(tmp_path):
     entry.write_text('result')
     link = root / 'link'
     link.symlink_to(entry)
-    parents = {}
-    assert canonical_path(alias / 'entry', parents) == entry.resolve()
-    assert canonical_path(alias / 'link', parents) == entry.resolve()
-    assert len(parents) == 1
+    memo = {}
+    assert resolve_with_memo(alias / 'entry', memo) == entry.resolve()
+    directories = len(memo)
+    assert resolve_with_memo(alias / 'link', memo) == entry.resolve()
+    # The shared directories were resolved once; the second path adds only its leaf.
+    assert len(memo) == directories + 1
     if Path('/var').resolve() == Path('/private/var'):
-        assert canonical_path('/var/tmp/keep-alias-test', {}) == Path('/private/var/tmp/keep-alias-test')
+        assert resolve_with_memo('/var/tmp/keep-alias-test', {}) == Path('/private/var/tmp/keep-alias-test')
 
 
 def test_unresolved_person_registration_excludes_entry(db, tmp_path):

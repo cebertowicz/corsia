@@ -8,9 +8,9 @@ import sqlite3
 
 from core.project_context import project_row_folder
 from infra import config
+from infra.path_resolve import resolve_with_memo
 from infra.project_repo_policy import RepoPolicyQueryError, list_registered_repo_policies
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
-from registry.keep_paths import canonical_path
 from registry.shared_principals import UI_PRINCIPAL
 
 log = logging.getLogger(__name__)
@@ -113,9 +113,9 @@ class WorkAreas:
         if not self.valid:
             return {}
         locations = {}
-        parents: dict[Path, Path] = {}
+        memo: dict[Path, Path] = {}
         for path in paths:
-            candidate = resolved[str(path)] if resolved is not None else canonical_path(path, parents)
+            candidate = resolved[str(path)] if resolved is not None else resolve_with_memo(path, memo)
             result = self._entry(candidate)
             if result and not any(_overlaps(result[1], repo) for repo in self.repos):
                 locations[str(path)] = result
@@ -132,7 +132,7 @@ class WorkAreas:
                     (UI_PRINCIPAL, *OWNER_REGISTRATION_STATES),
                 ).fetchall()
                 for row in rows:
-                    owned = canonical_path(row[0], parents)
+                    owned = resolve_with_memo(row[0], memo)
                     for root, entry in unique:
                         if owned == entry or entry in owned.parents or (owned in entry.parents and (owned == root or root in owned.parents)):
                             excluded.add(entry)
