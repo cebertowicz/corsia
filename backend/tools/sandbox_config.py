@@ -17,6 +17,7 @@ import shutil
 from pathlib import Path
 
 from infra.config import WORKSPACE
+from infra.path_resolve import resolve_with_memo
 from infra.project_repo_policy import (
     RepoPolicy,
     list_registered_repo_policies,
@@ -71,14 +72,13 @@ def _protected_repo_policies(
 
 
 def _resolved_path(path: Path, cache: dict | None = None) -> Path:
-    """Resolve ``path`` once when a caller owns a per-request cache."""
+    """Resolve ``path``; with a per-request cache, each directory above it once."""
+    if cache is None:
+        return path.expanduser().resolve(strict=False)
     key = ("sandbox-resolved-path", str(path))
-    if cache is not None and key in cache:
-        return cache[key]
-    resolved = path.expanduser().resolve(strict=False)
-    if cache is not None:
-        cache[key] = resolved
-    return resolved
+    if key not in cache:
+        cache[key] = resolve_with_memo(path, cache.setdefault("sandbox-resolve-memo", {}))
+    return cache[key]
 
 
 def registered_repo_for_path(
