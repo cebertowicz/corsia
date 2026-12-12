@@ -22,6 +22,18 @@ function shortcut(event: KeyboardEvent, keys: string[]): boolean {
  * and the desktop app. */
 export function isPasteKey(event: KeyboardEvent): boolean { return shortcut(event, ['v']); }
 
+/**
+ * Text the system wrote into the key box with no key press: a filled-in code from Messages, a keyboard or AutoFill
+ * suggestion. Keys are sent as keys and their default is stopped, so any text in the box got there another way, and
+ * goes to the page as one insertion. The box is always emptied. An input method's composition is left as it was.
+ */
+export function insertedText(box: HTMLTextAreaElement, event: Event): string | null {
+ const text = box.value;
+ box.value = '';
+ const edit = event as InputEvent;
+ return !text || edit.isComposing || edit.inputType?.includes('Composition') ? null : text;
+}
+
 export function clipboardKey<T>(event: KeyboardEvent, get: () => BrowserPaneClipboard<T>, fail: (error: string, cut: boolean) => void, clear: () => void = () => {}): boolean {
  const key = event.key.toLowerCase();
  if (!shortcut(event, ['c', 'x', 'v'])) return false;
