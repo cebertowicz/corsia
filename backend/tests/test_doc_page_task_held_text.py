@@ -197,6 +197,56 @@ def test_only_the_framing_loses_the_settling_promise_and_everyones_words_stay_as
     assert description.count(SETTLES_CLAUSE) == 1 + len(framings)
 
 
+def _framing_paragraph(description: str) -> str:
+    (framing,) = [part for part in description.split("\n\n") if part.startswith(REVIEW_BLOCK)]
+    return framing
+
+
+@pytest.mark.parametrize("fields", [
+    {"path": "/workspace/shared/Other.md", "requester": "Requester"},
+    {"path": "/workspace/shared/PRD.md", "requester": "Someone else"},
+])
+def test_a_persons_paragraph_shaped_like_a_framing_with_other_values_stays_as_written(review_env, fields):
+    db, aid = review_env
+    root = _root(db, aid)
+    page = _review(db, aid)["node_id"]
+    lookalike = REVIEW_FRAMING.format(quiet="two minutes", **fields)
+    assert lookalike not in service.get_node(page, db=db).description
+
+    _person_reply(db, aid, root, f"Is this the text you got?\n\n{lookalike}\n\nIt is what I see.")
+    # A later batch joins while the person's words are already held on the task.
+    _person_reply(db, aid, root, "And one more point.")
+
+    description = service.get_node(page, db=db).description
+    assert f"\n\n{lookalike}\n\n" in description and description.count(lookalike) == 1
+    assert description.count(SETTLES_CLAUSE) == 1
+
+
+def test_a_framing_written_with_another_quiet_wording_is_left_and_the_task_says_it_wont_settle(review_env, monkeypatch):
+    from plans import review_request_framing as framings
+
+    db, aid = review_env
+    root = _root(db, aid)
+    page = _review(db, aid)["node_id"]
+    written = _framing_paragraph(service.get_node(page, db=db).description)
+    monkeypatch.setattr(feedback_batches, "AGENT_QUIET", 180)
+
+    _person_reply(db, aid, root)
+
+    description = service.get_node(page, db=db).description
+    assert _framing_paragraph(description) == written
+    assert description.endswith(f"\n\n{framings.NO_LONGER_SETTLES_NOTE}")
+    assert description.count(framings.NO_LONGER_SETTLES_NOTE) == 1
+
+    _person_reply(db, aid, root, "And one more point.")
+
+    again = service.get_node(page, db=db).description
+    assert _framing_paragraph(again) == written
+    assert "And one more point." in again
+    assert again.endswith(f"\n\n{framings.NO_LONGER_SETTLES_NOTE}")
+    assert again.count(framings.NO_LONGER_SETTLES_NOTE) == 1
+
+
 def test_the_settling_clause_is_the_review_framings_own():
     assert SETTLES_CLAUSE in REVIEW_FRAMING
 

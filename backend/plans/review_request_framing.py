@@ -1,7 +1,7 @@
 """Approved, product-generic framing for a document review task."""
 from __future__ import annotations
 
-import re
+from collections.abc import Iterable
 from typing import Any
 
 REVIEW_PROVENANCE = "document.review_request"
@@ -30,6 +30,11 @@ WITHDRAWN_WHILE_OPEN_NOTE = (
     "{requester} withdrew their request to review this page ({time}). Skip that request "
     "above; the other open items on this task still stand."
 )
+# Closes a description whose framing still promises to settle but can't be found exactly to drop it.
+NO_LONGER_SETTLES_NOTE = (
+    "This task now also holds other comments or edits, so it does not settle by itself. "
+    "Close it once they are answered."
+)
 STOPPED_DELIVERY_NOTE = (
     "{evidence} This step was stopped then, so it did not settle by itself. Do not "
     "review again: once it resumes, mark it done with that delivery as the evidence."
@@ -40,41 +45,45 @@ def note_block(request: Any) -> str:
     return NOTE_LABEL.format(requester=request["requester_display"], time=request["created_at"], note=request["note"])
 
 
-def _fill(template: str) -> str:
-    """``template`` as a pattern, whatever one-line text fills its fields."""
-    parts = re.split(r"(\{\w+\})", template)
-    return "".join("[^\n]*?" if re.fullmatch(r"\{\w+\}", part) else re.escape(part) for part in parts)
-
-
-def _framing_paragraph(template: str, clause: str) -> re.Pattern[str]:
-    """A whole paragraph written from ``template``, its ``clause`` captured where the template puts it."""
-    before, after = template.split(clause)
-    return re.compile(rf"(?:\A|(?<=\n\n))({_fill(before)}){re.escape(clause)}({_fill(after)})(?=\n\n|\Z)")
-
-
-_FRAMING_PARAGRAPH = _framing_paragraph(REVIEW_FRAMING, SETTLES_CLAUSE)
-
-
-def without_settling(text: str) -> str:
-    """``text`` with the settles-by-itself clause dropped from each review framing paragraph written in it.
-
-    Only the clause's own place in a whole framing paragraph changes. Anyone's words elsewhere, a
-    comment or a requester's note, stay exactly as written even where they repeat the clause.
-    """
-    return _FRAMING_PARAGRAPH.sub(lambda framing: f"{framing[1]}.{framing[2]}", text)
-
-
-def description(path: str, request: Any, *, settles: bool = True) -> str:
-    """The review's framing and note; without the settles-by-itself clause unless the task can settle by itself."""
+def quiet_wording() -> str:
+    """How long an agent's comments wait before they reach the owner, in words."""
     from doceditor import feedback_batches
 
     seconds = feedback_batches.AGENT_QUIET
     words = {1: "one", 2: "two", 3: "three"}
     if seconds % 60 == 0:
         minutes = seconds // 60
-        quiet = f"{words.get(minutes, str(minutes))} minute{'s' if minutes != 1 else ''}"
-    else:
-        quiet = f"{seconds} seconds"
-    framing = REVIEW_FRAMING if settles else REVIEW_FRAMING.replace(SETTLES_CLAUSE, ".")
-    text = framing.format(path=path, requester=request["requester_display"], quiet=quiet)
+        return f"{words.get(minutes, str(minutes))} minute{'s' if minutes != 1 else ''}"
+    return f"{seconds} seconds"
+
+
+def framing(path: str, requester: str, *, settles: bool = True) -> str:
+    """One review's framing paragraph, with the settles-by-itself clause unless the task can't settle by itself."""
+    template = REVIEW_FRAMING if settles else REVIEW_FRAMING.replace(SETTLES_CLAUSE, ".")
+    return template.format(path=path, requester=requester, quiet=quiet_wording())
+
+
+def without_settling(held: str, blocks: str, reviews: Iterable[tuple[str, str]]) -> str:
+    """The description once ``blocks`` join a task that no longer settles by itself.
+
+    ``reviews`` is the (path, requester) of each review request already on the task. A whole
+    paragraph of ``held`` byte-identical to one of their framings as written loses its
+    settles-by-itself clause; nothing else in it changes. A review whose framing isn't found
+    either way gets NO_LONGER_SETTLES_NOTE instead, once, kept at the end.
+    """
+    paragraphs = held.split("\n\n") if held else []
+    noted = NO_LONGER_SETTLES_NOTE in paragraphs
+    for path, requester in reviews:
+        settling, settled = framing(path, requester), framing(path, requester, settles=False)
+        if settling in paragraphs:
+            paragraphs = [settled if paragraph == settling else paragraph for paragraph in paragraphs]
+        elif settled not in paragraphs:
+            noted = True
+    kept = [paragraph for paragraph in paragraphs if paragraph != NO_LONGER_SETTLES_NOTE]
+    return "\n\n".join([*kept, blocks, *([NO_LONGER_SETTLES_NOTE] if noted else [])])
+
+
+def description(path: str, request: Any, *, settles: bool = True) -> str:
+    """The review's framing and note; without the settles-by-itself clause unless the task can settle by itself."""
+    text = framing(path, request["requester_display"], settles=settles)
     return f"{text}\n\n{note_block(request)}" if request["note"] else text

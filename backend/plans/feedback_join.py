@@ -28,7 +28,7 @@ from typing import Any, NamedTuple
 
 from infra.write_effects import after_commit
 from plans import mutations, notifications, service
-from plans.feedback_items import batch_value, load_feedback_items
+from plans.feedback_items import artifact_row, batch_value, load_feedback_items
 from plans.node_states import _TERMINAL_STATES, unarchived_sql
 from plans.plan_write import transaction
 from plans.review_request_framing import REVIEW_PROVENANCE, without_settling
@@ -120,6 +120,24 @@ def held_items(delivered: list[tuple[Any, list[dict[str, Any]]]]) -> list[dict[s
     return held
 
 
+def _reviews_on(db, node_id: str) -> list[tuple[str, str]]:
+    """The (path, requester) each review placed on the task wrote its framing with.
+
+    A review is placed on a task by its request's ``node_id``, whether it opened the task or joined it.
+    Each is read the way ``escalate_fork`` names it for ``review_request_framing.description``.
+    """
+    from doceditor.review_requests import requester_name
+
+    rows = db.execute("SELECT * FROM doc_review_requests WHERE node_id=? ORDER BY created_at,id", (node_id,)).fetchall()
+    placed = []
+    for row in rows:
+        artifact = artifact_row(db, str(row["artifact_id"]))
+        if artifact is not None:
+            requester = requester_name(db, row) or "the requester"
+            placed.append((str(artifact["path"] or artifact["external_id"]), requester))
+    return placed
+
+
 def join(
     db, node_id: str, *, title: str, acceptance: str, blocks: str, intent: str | None, provenance: str,
     settles: bool = True,
@@ -128,19 +146,21 @@ def join(
 
     ``acceptance`` is recounted over everything the task now holds, as its title is.
     ``intent`` restates the task's intent when the person's new comments change
-    what it must answer; None leaves it as it is. Unless the task ``settles`` by itself, a review
-    framing already in its description loses its settles-by-itself clause.
+    what it must answer; None leaves it as it is. Unless the task ``settles`` by itself, the framing
+    of each review already on it loses its settles-by-itself clause
+    (``review_request_framing.without_settling``).
     """
     with transaction(db) as connection:
         node = service._node_row(connection, node_id)
         held = str(node["description"] or "")
-        held = held if settles else without_settling(held)
+        described = (f"{held}\n\n{blocks}".lstrip() if settles
+                     else without_settling(held, blocks, _reviews_on(connection, node_id)))
         restated: dict[str, Any] = {} if intent is None else {"intent": intent}
         # A task parked in Later comes back: the person is waiting on it now. The flip's
         # event carries this provenance, which says why.
         back: dict[str, Any] = {"later": False} if node["later"] else {}
         mutations.edit_node(
-            node_id, title=title, acceptance_criteria=acceptance, description=f"{held}\n\n{blocks}".lstrip(),
+            node_id, title=title, acceptance_criteria=acceptance, description=described,
             **restated, **back, provenance=provenance, db=connection,
         )
         plan_id = str(node["plan_id"])
