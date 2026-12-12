@@ -48,9 +48,9 @@ def edit(isolated_db, monkeypatch):
 
 
 def _update(ctx, base: str, key: str | None = None, dialect: str = "openai") -> dict:
-    from api.network_servers import UpdateExternalServerBody
+    from api.network_servers import UpdateServerBody
 
-    body = UpdateExternalServerBody(base_url=base, dialect=dialect, api_key=key)
+    body = UpdateServerBody(base_url=base, dialect=dialect, api_key=key)
     return asyncio.run(ctx.helpers.update_external_server(ctx.sid, body))
 
 
