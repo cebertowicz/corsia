@@ -194,10 +194,10 @@ async def get_daemon_model_settings(server_id: str, model_id: str):
         raise HTTPException(400, detail=f"{server['provider']} doesn't support per-model settings")
     result = await provider_module.get_model_settings({"server_id": server_id}, model_id)
     if not result.get("ok"):
-        message = str(result.get("message", ""))
-        if message.startswith("Model not found"):
-            raise HTTPException(404, detail=message)
-        log.warning("Could not read model settings: %s", message)
+        status = result.get("status", 502)
+        if status in (404, 503):  # an unknown model, or the admin call's own fixed reason
+            raise HTTPException(status, detail=result.get("message"))
+        log.warning("Could not read model settings: %s", result.get("message"))
         raise HTTPException(502, detail="Couldn’t read this model’s settings. Try again.")
     return {k: v for k, v in result.items() if k != "ok"}
 
