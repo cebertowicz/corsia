@@ -6,7 +6,7 @@ from typing import Any
 
 from core.corrections_recording import SOURCE_KIND_DOC_COMMENT
 from plans import person_input
-from plans.feedback_items import batch_value
+from plans.feedback_items import batch_value, wake_key
 from plans.feedback_nodes import item_blocks
 
 
@@ -50,9 +50,10 @@ def wake_page_holder(db, node_id: str, landed: list[tuple[Any, list[dict[str, An
 
     said = [item for _batch, item in pairs if item["kind"] == "comment"]
     first = said[0] if said else (person or agents)[0][1]
-    # An edit-only wake has no comment to name, so it is keyed by its first batch.
     first_batch = landed[0][0]
-    about = str(said[0]["id"]) if said else str(batch_value(first_batch, "id"))
+    # Named by the batches it carries: a comment re-opened into a later batch is a new wake, never the
+    # first one again, and the batch is given to main only once a turn takes that new wake.
+    about = wake_key([str(batch_value(batch, "id")) for batch, _items in landed])
     authors = tuple(dict.fromkeys(_agent_name(batch, item) for batch, item in agents))
     return person_input.joined_reply(
         db, node_id,

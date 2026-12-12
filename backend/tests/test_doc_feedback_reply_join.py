@@ -466,7 +466,7 @@ def test_agent_reply_wake_is_its_own_kind_and_names_the_agent(isolated_db):
         assert db.execute(
             "SELECT COUNT(*) FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:intent_input:%'",
         ).fetchone()[0] == 0
-        assert wake["id"] == f"plan-wake:page_input:{first['id']}:doc_comment:{reply['id']}"
+        assert wake["id"] == f"plan-wake:page_input:{first['id']}:doc_comment:{batch['id']}"
         assert json.loads(wake["metadata"])["event_type"] == "plan.page_input"
         from prompts.plan_wakes import WAKE_CHIPS
         assert WAKE_CHIPS["plan.page_input"] == "Another agent's comments may affect a running task"
