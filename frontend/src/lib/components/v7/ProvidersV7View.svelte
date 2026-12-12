@@ -22,6 +22,7 @@
 	import ProviderRow from './ProviderRow.svelte';
 	import ProviderModelsBody from './ProviderModelsBody.svelte';
 	import ProviderSettingsModal from './ProviderSettingsModal.svelte';
+	import type { ProviderSettingsTab } from './providerSettingsTypes';
 	import AddProviderModal from './AddProviderModal.svelte';
 	import type { HostGroup, HostProvider } from '$lib/stores/providersV7';
 	import type { ProviderEntry } from '$lib/stores/providers';
@@ -36,6 +37,7 @@
 
 	const expanded = new SvelteSet<string>();
 	let openProvider = $state<HostProvider | null>(null);
+	let openTab = $state<ProviderSettingsTab | undefined>(undefined);
 	let showAdd = $state(false);
 	let toggleError = $state('');
 	let sources = $state<ModelSource[]>([]);
@@ -124,7 +126,8 @@
 		loadModels();
 	}
 
-	function handleSettings(p: HostProvider) {
+	function handleSettings(p: HostProvider, tab?: ProviderSettingsTab) {
+		openTab = tab;
 		openProvider = p;
 	}
 
@@ -252,6 +255,7 @@
 					onSetup={isLocalSetup && localSource?.eligible !== false && !localSetupBusy && !setupRunning ? () => startLocalSetup() : undefined}
 					onToggleEnable={() => handleToggleEnable(p)}
 					onSettings={() => handleSettings(p)}
+					onKey={() => handleSettings(p, 'advanced')}
 					onToggleExpand={() => { if (!isLocalSetup) toggleExpand(key); }}
 				>
 					{#snippet body()}
@@ -281,6 +285,7 @@
 {#if openProvider}
 	<ProviderSettingsModal
 		provider={openProvider}
+		initialTab={openTab}
 		onClose={() => openProvider = null}
 	/>
 {/if}

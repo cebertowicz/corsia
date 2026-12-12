@@ -19,11 +19,15 @@ from llm.network_endpoints import (
     is_cloud_external,
     upsert_endpoint,
 )
-from llm.server_observation import observation_generation, record_discovery, record_reachable, record_unreachable
+from llm.server_observation import forget_key_refusal, observation_generation, record_discovery
 
 log = logging.getLogger(__name__)
 
 HEALTH_SWEEP_INTERVAL = 10
+# How long one probe of a LAN server may take before the sweep counts it unreachable. A
+# server on the same network answers in milliseconds; 5 s is the line between slow and
+# gone that the sweep has always used, and a person waiting on a Save waits no longer.
+PROBE_TIMEOUT_SECONDS = 5.0
 
 _LOADED_BY_SERVER: dict[str, set[str]] = {}
 
@@ -210,6 +214,7 @@ def remove_server(server_id: str) -> bool:
         _mark_server_models_unavailable(server_id, row["provider"], db=db)
         remove_server_key(server_id, db=db)
     _LOADED_BY_SERVER.pop(server_id, None)
+    forget_key_refusal(server_id)
     return True
 
 
@@ -236,6 +241,7 @@ def set_server_enabled(server_id: str, enabled: bool) -> bool:
             )
     if not enabled:
         _LOADED_BY_SERVER.pop(server_id, None)
+        forget_key_refusal(server_id)
     return True
 
 
@@ -252,10 +258,20 @@ async def _sweep_all_servers() -> None:
     servers = await run_in_db(get_servers)
     if not servers:
         return
-    async with httpx.AsyncClient(timeout=5.0) as client:
+    async with httpx.AsyncClient(timeout=PROBE_TIMEOUT_SECONDS) as client:
         for server in servers:
             if server.get("status") != "disabled":
                 await _sweep_one(client, server)
+
+
+async def sweep_now(server: dict) -> dict:
+    """Probe one server now rather than at the next sweep; its row as it then stands.
+
+    A server turned off or removed is not probed, the sweep loop's own rule: no source revives it."""
+    if server.get("status") not in ("disabled", "removed"):
+        async with httpx.AsyncClient(timeout=PROBE_TIMEOUT_SECONDS) as client:
+            await _sweep_one(client, server)
+    return await run_in_db(get_server, server["id"]) or server
 
 
 async def _sweep_one(client: httpx.AsyncClient, server: dict) -> None:
@@ -282,44 +298,9 @@ async def _sweep_external(client: httpx.AsyncClient, server: dict) -> None:
 
 async def _sweep_managed(client: httpx.AsyncClient, server: dict) -> None:
     """Ping known endpoints and aggregate the managed (oMLX) server status."""
-    from llm.providers.omlx_public_probe import probe_registered_status
+    from llm.managed_sweep import sweep_managed
 
-    sid = server["id"]
-    generation = observation_generation(sid)
-    port = server["port"]
-    endpoints = await run_in_db(get_endpoints, sid)
-
-    any_ok = False
-    fastest_latency: int | None = None
-    latest_data: dict | None = None
-
-    for endpoint in endpoints:
-        result = await probe_registered_status(client, sid, endpoint["host"], port)
-        if result is None:
-            continue
-        host, latency_ms, latest_data = result
-        await run_in_db(
-            upsert_endpoint, sid, host, ok=True, latency_ms=latency_ms,
-            generation=generation,
-        )
-        any_ok = True
-        if fastest_latency is None or latency_ms < fastest_latency:
-            fastest_latency = latency_ms
-
-    if any_ok and latest_data is not None:
-        loaded = latest_data.get("loaded_models") or []
-        await record_reachable(
-            server,
-            loaded={m for m in loaded if isinstance(m, str) and m},
-            generation=generation,
-            latency_ms=fastest_latency,
-            # oMLX reports the memory its loaded models use, in bytes.
-            memory_used_mb=int(latest_data.get("model_memory_used") or 0) // (1024 ** 2),
-            gpu_info=latest_data.get("device"),
-            machine_id=latest_data.get("machine_id"),
-        )
-    else:
-        await record_unreachable(server, generation=generation)
+    await sweep_managed(client, server)
 
 
 def _record_server_offline(server: dict, provider: str, generation: int | None = None) -> bool:
