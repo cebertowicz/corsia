@@ -1,6 +1,6 @@
 """Schema 221 -> 222: the page claim table, and the answered, edit-checked and given columns, added to existing rows.
 
-An edit already delivered before the step is not owed a check and keeps an unknown check time (O32);
+An edit already delivered before the step is not owed a check and keeps an unknown check time;
 everything else keeps its values.
 """
 import sqlite3
@@ -11,12 +11,12 @@ from infra.migration_221_to_222_page_claims import migrate_221_to_222
 from infra.schema import SCHEMA_VERSION
 from tests.plan_writer_authorizer import _original_connect
 
-_EDIT_CHECKED = (",\n        -- The edit this batch held was checked at the clean end of the run it was given to (O6).\n        edit_checked_at TEXT,"
-                 "\n        -- The run this batch was last given to: a side run's fork id or the main run's turn id (O25).\n        given_run TEXT,"
-                 "\n        -- The input that carried it live to the main run: the turn that takes that input was given it (O26).\n        given_message_id TEXT,"
+_EDIT_CHECKED = (",\n        -- The edit this batch held was checked at the clean end of the run it was given to.\n        edit_checked_at TEXT,"
+                 "\n        -- The run this batch was last given to: a side run's fork id or the main run's turn id.\n        given_run TEXT,"
+                 "\n        -- The input that carried it live to the main run: the turn that takes that input was given it.\n        given_message_id TEXT,"
                  "\n        -- 0 only for an edit delivered before schema 222 had a check step: no run is asked to check it,"
-                 "\n        -- and its check time is unknown (O32).\n        check_owed INTEGER NOT NULL DEFAULT 1")
-_ANSWERED = "\n        -- The recipient replied in the item's thread, resolved, decided or acknowledged it (O6).\n        answered_at TEXT,"
+                 "\n        -- and its check time is unknown.\n        check_owed INTEGER NOT NULL DEFAULT 1")
+_ANSWERED = "\n        -- The recipient replied in the item's thread, resolved, decided or acknowledged it.\n        answered_at TEXT,"
 
 
 def _version_221() -> sqlite3.Connection:

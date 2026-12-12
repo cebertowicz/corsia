@@ -1,10 +1,10 @@
-"""Start, run and end one comment side run through the shared disposable-fork handles (O3, O13).
+"""Start, run and end one comment side run through the shared disposable-fork handles.
 
 The page claim names the run (``doc_page_claims.fork_id``) and commits before ``start`` is
 submitted (``doceditor.page_claims``). The run starts cold from the agent's history, the review
 fork's admission path; warm reuse of the provider cache waits for PR C. Its clean end releases the
 claim with the re-read; a failure releases it without one, or blocks the page at an account usage
-limit (O16).
+limit.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from core.fork_runtime import ForkHandle, forget, handles
 
 logger = logging.getLogger(__name__)
 _starting: set[str] = set()
-# Page and comment writes per running side run: the end's news row counts them, and O15's note
+# Page and comment writes per running side run: the end's news row counts them, and the progress note
 # lists each while main is on related work. A restart ends every side run, so memory is enough.
 _steps: dict[str, Counter] = {}
 
@@ -33,7 +33,7 @@ class SideRunNotStartable(RuntimeError):
 
 
 def _cold_request(fork_id: str):
-    """The run's cold request: the agent's latest checkpoint and sealed tail, and the O13 instruction."""
+    """The run's cold request: the agent's latest checkpoint and sealed tail, and the side run's instruction."""
     from core.artifact_review_source import bounded_review_history
     from core.checkpoint_render import render_prior_checkpoint
     from core.fork_admission import build_cold_fork_admission
@@ -74,7 +74,7 @@ def _cold_request(fork_id: str):
 
 
 def _instruction(db, fork_id: str) -> tuple[str, str]:
-    """The O13 text for the run's page, and the agent's thread; raises once the claim is gone."""
+    """The side run's instruction for its page, and the agent's thread; raises once the claim is gone."""
     from doceditor import feedback_answered
     from doceditor.side_run_scope import page_of
     from plans import public
@@ -172,7 +172,7 @@ async def _side_run(fork_id: str, request: Any, cancel_event: asyncio.Event) -> 
 
 
 async def record_step(fork_id: str, tool: str, arguments: dict[str, Any]) -> None:
-    """Count one page or comment write the run made, and tell main if it is on related work (O15).
+    """Count one page or comment write the run made, and tell main if it is on related work.
 
     The write has already succeeded, so a failure to tell main is logged, never returned to the run.
     """
@@ -316,8 +316,8 @@ def startup_side_runs() -> list[str]:
 
 
 async def reconcile_startup_side_runs() -> list[str]:
-    """No side run survives a restart: let go of every side run's page at startup without a re-read
-    (MAP 3.6); its items stay open on the task for the agent's next break, and the reconcile starts no
+    """No side run survives a restart: let go of every side run's page at startup without a re-read;
+    its items stay open on the task for the agent's next break, and the reconcile starts no
     run itself."""
     fork_ids = await _in_db(startup_side_runs)
     for fork_id in fork_ids:

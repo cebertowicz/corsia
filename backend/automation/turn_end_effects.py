@@ -72,7 +72,7 @@ def _record_turn_end(
                             )
                         with span("feedback"):
                             pending.drives.extend(close_for_turn_end(connection, thread_id))
-                            # O35: a clean end checks the edits main was given on a page it holds.
+                            # A clean end checks the edits main was given on a page it holds.
                             main_turn_end(connection, thread_id,
                                           clean=outcome.get("outcome", "completed") == "completed")
                         own_plans = public.thread_plan_ids(thread_id, db=connection)

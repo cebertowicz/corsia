@@ -105,7 +105,7 @@ def test_a_re_keyed_batch_answers_the_review_request_that_sits_on_the_live_ident
     feedback_batches.close_due(FAR_FUTURE, db=db)
     (batch,) = batches(db)
     assert (batch["artifact_id"], batch["state"]) == (live, "delivered")
-    # The comment reached the owner at once; the reviewer's turn end finishes the review (O24).
+    # The comment reached the owner at once; the reviewer's turn end finishes the review.
     assert stored(db, result["id"])["state"] == "handed_back"
     _reviewer_turn_end(db)
     assert stored(db, result["id"])["state"] == "submitted"
@@ -136,7 +136,7 @@ def test_migrated_project_recipient_rekeys_before_settling_live_person_review(re
     assert not feedback_batches.retry_batch(db, batch['id'])[0]
     assert (batch["artifact_id"], batch["recipient_id"], batch["delivery_outcome"]) == (live, "ui", "ui")
     if state == 'open':
-        # A delivery that closed at once does not finish the review; the reviewer's turn end does (O24).
+        # A delivery that closed at once does not finish the review; the reviewer's turn end does.
         assert stored(db, result["id"])["state"] == "handed_back"
         _reviewer_turn_end(db)
     # A retry that delivers with no reviewer turn running finishes it through the same turn-end step.

@@ -38,7 +38,7 @@ def _after(value: str, seconds: int) -> str:
 def new_deadline(author_kind: str, delivery_policy: str, now: str, *, edit: bool = False) -> str:
     """When a batch closes: an agent's at once, a person's comment after a short idle, an edit once they pause.
 
-    An agent's batch is due when written; the sweep woken after its commit delivers it (page rule 3).
+    An agent's batch is due when written; the sweep woken after its commit delivers it.
     """
     if author_kind == "agent":
         return now

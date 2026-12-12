@@ -1,6 +1,6 @@
-"""Rule 3: the page task's one claim decides which run of its agent hears what lands (O4, O11, O16, O34).
+"""The page task's one claim decides which run of its agent hears what lands.
 
-Each delivery routes in the delivery's own write transaction, in rule 3's order: a run that holds
+Each delivery routes in the delivery's own write transaction, in routing order: a run that holds
 the page hears it (main now; a side run's item waits on the task), else a free agent or one on
 related work takes the page with its main run, else a side run takes it with everything owed.
 """
@@ -56,7 +56,7 @@ def test_a_task_just_selected_for_a_free_agent_is_main_s_without_a_wake(isolated
 
 
 def test_a_free_agent_takes_the_page_and_its_main_run_is_woken_with_what_landed(isolated_db, started):
-    """O11: no running turn, so the main run takes the page; the batch is given to the wake's message."""
+    """No running turn, so the main run takes the page; the batch is given to the wake's message."""
     db = get_db()
     try:
         artifact_id, root, nodes = _busy_elsewhere(db)
@@ -82,7 +82,7 @@ def test_a_free_agent_takes_the_page_and_its_main_run_is_woken_with_what_landed(
 
 
 def test_an_agent_on_unrelated_work_hands_the_page_to_one_side_run_with_everything_owed(isolated_db, started):
-    """O4: running on unrelated work, so a side run takes the page and is given every owed batch."""
+    """Running on unrelated work, so a side run takes the page and is given every owed batch."""
     db = get_db()
     try:
         artifact_id, root, nodes = _busy_elsewhere(db)
@@ -106,7 +106,7 @@ def test_an_agent_on_unrelated_work_hands_the_page_to_one_side_run_with_everythi
 
 
 def test_an_agent_on_related_work_takes_the_page_with_its_main_run(isolated_db, started):
-    """Rule 3 order 2: its selection is the page task, so main takes the page and hears it now."""
+    """Its selection is the page task, so main takes the page and hears it now."""
     db = get_db()
     try:
         seed_thread(db, "owner")
@@ -151,7 +151,7 @@ def test_while_a_side_run_holds_the_page_an_item_waits_and_unrelated_main_gets_o
 
 
 def test_a_side_run_s_page_writes_no_news_row_for_main_on_related_work(isolated_db, started):
-    """MAP 3.4 and O34 limit 2: main on related work stays a side run's page; no news row, no wake."""
+    """Main on related work stays a side run's page; no news row, no wake."""
     db = get_db()
     try:
         seed_thread(db, "owner")
@@ -173,7 +173,7 @@ def test_a_side_run_s_page_writes_no_news_row_for_main_on_related_work(isolated_
 
 
 def test_a_blocked_page_keeps_the_item_on_the_task_for_the_next_break(isolated_db, started):
-    """O16: no run holds a blocked page and none may start; the item waits and main hears it at its break."""
+    """No run holds a blocked page and none may start; the item waits and main hears it at its break."""
     db = get_db()
     try:
         seed_thread(db, "owner")
@@ -220,7 +220,7 @@ def test_a_take_lost_to_another_writer_routes_to_the_run_that_won(isolated_db, s
 
 
 def test_two_deliveries_at_once_take_one_claim_and_start_at_most_one_side_run(isolated_db, started):
-    """MAP 3.1: deliveries serialize on the write lock; the second finds the first's claim and goes to it."""
+    """Deliveries serialize on the write lock; the second finds the first's claim and goes to it."""
     db = get_db()
     try:
         artifact_id, root, nodes = _busy_elsewhere(db)
@@ -230,7 +230,7 @@ def test_two_deliveries_at_once_take_one_claim_and_start_at_most_one_side_run(is
         open_turn(db, "owner")
         pending = []
         for _ in range(2):
-            _row, feedback = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Steve",
+            _row, feedback = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Sam",
                                          parent_id=root["id"])
             pending.append(feedback["batch_ids"])
     finally:

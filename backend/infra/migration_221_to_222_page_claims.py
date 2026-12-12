@@ -1,13 +1,13 @@
 """Schema 221 -> 222: the page claim, and what is answered on a page task.
 
-``doc_page_claims`` is the one run that has a page task's items (page rule 3, O5), and
-``doc_page_news`` what happened on a page task that the agent's next break note tells it (O34).
-``doc_feedback_batch_items.answered_at`` marks an item its recipient answered (O6), and
+``doc_page_claims`` is the one run that has a page task's items, and
+``doc_page_news`` what happened on a page task that the agent's next break note tells it.
+``doc_feedback_batch_items.answered_at`` marks an item its recipient answered, and
 ``doc_feedback_batches.edit_checked_at`` an edit checked at the clean end of the run it was
-given to; ``given_run`` and ``given_message_id`` say which run that was (O25, O26). An index on
+given to; ``given_run`` and ``given_message_id`` say which run that was. An index on
 ``doc_feedback_batches.delivered_node_id`` serves what a page task still owes. Existing rows
 keep their values with the new columns empty, with one exception: an edit already delivered
-before this step gets ``check_owed=0`` (O32). The old rules delivered it with no check step, so
+before this step gets ``check_owed=0``. The old rules delivered it with no check step, so
 no run would ever check it and it would hold its task open forever; it is not asked to be checked
 now, and its check time stays unknown (NULL), since nobody checked it. An edit still waiting in
 an open batch keeps ``check_owed=1`` and is given to the run that next takes the page.

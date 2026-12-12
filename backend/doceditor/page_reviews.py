@@ -1,6 +1,6 @@
-"""Reviews on a page task, as the page's one claim sees them (O44).
+"""Reviews on a page task, as the page's one claim sees them.
 
-A review asked of an agent that already has a task for the page follows rule 3 like anything
+A review asked of an agent that already has a task for the page is routed like anything
 else landing there: the run that has the page hears it, the main run takes it when free or on
 related work, and only on unrelated work does a review side run (the review fork) take the page.
 A review fork holds the page's claim as its fork for as long as it runs, so no second run of the
@@ -19,7 +19,7 @@ import uuid
 
 PAGE_TASK = "page_task"
 # A review fork that stopped at an account usage limit (the side runs' SideRunUsageLimit): its page
-# is blocked until the agent's next break (O16).
+# is blocked until the agent's next break.
 USAGE_LIMIT = "usage_limit"
 
 
@@ -52,7 +52,7 @@ def claim_running(db, thread_id: str, node_id: str, artifact_id: str | None = No
 
 
 def route(db, thread_id: str, node_id: str, fork_id: str) -> tuple[str, bool]:
-    """Rule 3 for a review just asked on a page task its reviewer has: (holder, whether this review's
+    """Routing for a review just asked on a page task its reviewer has: (holder, whether this review's
     own fork took the page). Runs in the request's write transaction."""
     from doceditor import page_claims
 
@@ -70,7 +70,7 @@ def route(db, thread_id: str, node_id: str, fork_id: str) -> tuple[str, bool]:
 
 
 def land(connection, request_id: str, page: str) -> None:
-    """A review asked of an agent with a task for the page follows rule 3 (O44): its own fork only on
+    """A review asked of an agent with a task for the page is routed: its own fork only on
     unrelated work, else it joins the page's task, and main hears it now when main has the page."""
     from doceditor import page_claims
     from doceditor.review_requests import hand_to_task
@@ -88,9 +88,9 @@ def land(connection, request_id: str, page: str) -> None:
 
 def let_go(connection, row, *, at_limit: bool, withdrawn: bool = False) -> None:
     """A review fork that ends unfinished lets go of its page as a failed side run does: no last read,
-    and the failure starts no run (MAP 3.5, O40 (a)); at an account usage limit the page is blocked
-    until the reviewer's next break (O16). Only a withdrawn fork (``withdrawn``, set by cancel) hands
-    what is open on the page task on by rule 3 at this release (O44). ``row`` is the request as it
+    and the failure starts no run; at an account usage limit the page is blocked
+    until the reviewer's next break. Only a withdrawn fork (``withdrawn``, set by cancel) hands
+    what is open on the page task on to be routed at this release. ``row`` is the request as it
     stood before this write; a request that was not forked holds nothing."""
     from doceditor import page_claims
 
@@ -116,8 +116,8 @@ def give_main(db, thread_id: str, node_id: str, *, wake: bool) -> None:
 
 def give_back(db, thread_id: str, node_id: str) -> bool:
     """Main lets go of the page for unrelated work: a review it was given and has not submitted is an
-    open item, so it waits on the task again with a new fork id and follows rule 3 (O11, O35 (2),
-    O44). A submitted review is done and stays. True when one went back."""
+    open item, so it waits on the task again with a new fork id and is routed again.
+    A submitted review is done and stays. True when one went back."""
     return db.execute(
         "UPDATE doc_review_requests SET fork_id=? WHERE reviewer_thread_id=? AND node_id=? AND state='handed_back' "
         "AND reason=? AND fork_id IS NULL", (str(uuid.uuid4()), thread_id, node_id, PAGE_TASK),
@@ -133,7 +133,7 @@ def wake_main(db, node_id: str, row) -> None:
 
 def start_waiting(db, thread_id: str, node_id: str) -> bool:
     """A side run takes the page and a review waits there: that run is the review's own fork, in the
-    review fork kind (O44 (4)). False when another writer took the page first."""
+    review fork kind. False when another writer took the page first."""
     from doceditor import page_claims
     from doceditor.review_lifecycle import transition
     from infra.write_effects import after_commit

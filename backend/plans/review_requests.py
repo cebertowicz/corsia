@@ -91,7 +91,7 @@ def settle_node(connection, node_id: str, *, evidence: str, provenance: str, ver
 
 
 def append_note_once(db, node_id: str, text: str, *, event: str, key: str, value: str, provenance: str) -> None:
-    """Append a note to an open task through the notes' one path, once per ``value`` (O40, as O23's notes).
+    """Append a note to an open task through the notes' one path, once per ``value``.
 
     The append advances the node's revision (``touch_node``), so an edit made from an older read
     conflicts rather than overwriting the note. A finished task is left as it is.

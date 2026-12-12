@@ -9,7 +9,7 @@ from plan_execution_helpers import open_turn
 
 def person_reply(db, artifact_id: str, root_id: str) -> dict:
     """The person's reply in a thread, delivered now as the due sweep does."""
-    row, feedback = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Steve", parent_id=root_id)
+    row, feedback = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Sam", parent_id=root_id)
     feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
     return row
 

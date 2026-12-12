@@ -367,7 +367,7 @@ def test_mixed_batch_orders_items_and_renders_conditional_title_acceptance_and_i
         assert node.description.count("Comment ") == 2
         assert first["id"] in node.description and second["id"] in node.description
         # No note calls it queued (was: "... is queued in your plan; nothing to do now."): the new
-        # task's selection carries it to the owner (rule 3).
+        # task's selection carries it to the owner.
         assert db.execute(
             "SELECT COUNT(*) FROM context_change_journal WHERE object_id='owner' AND summary LIKE '%is queued%'"
         ).fetchone()[0] == 0

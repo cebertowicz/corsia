@@ -1,9 +1,9 @@
-"""What happened on a page task while the agent's main run did not hear it live (O34).
+"""What happened on a page task while the agent's main run did not hear it live.
 
 A row is either an item that landed while a side run or a blocked row had the page (``landed``)
 or a side run's end (``side_run``). The thread's next break reads its rows into one note and
 deletes them (``doceditor.page_breaks``). A row is written only when the main run is not hearing
-the same thing live (O34 limit 2).
+the same thing live.
 
 What bounds the rows: each break deletes every row of its thread, whether or not the page task has
 settled since, so a thread holds at most the rows written since its last break. An archived thread
@@ -33,7 +33,7 @@ def drop_for_thread(db, thread_id: str) -> None:
 
 
 def item_lines(db, items: list[dict], artifact_id: str) -> str:
-    """The items as the finish refusal lists them (O29): one line per comment, suggestion or edit."""
+    """The items as the finish refusal lists them: one line per comment, suggestion or edit."""
     from plans.public import artifact_name, excerpt
 
     doc = artifact_name(db, artifact_id)

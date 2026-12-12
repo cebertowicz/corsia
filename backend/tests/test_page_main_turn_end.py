@@ -1,4 +1,4 @@
-"""A main turn's end checks the edits main was given, only while it holds the page (O35 (2), (3)).
+"""A main turn's end checks the edits main was given, only while it holds the page.
 
 Each test ends turns through the turn end's one write (``automation.turn_end_effects``), as every
 harness does.
@@ -42,7 +42,7 @@ def _edit(db, artifact_id: str) -> str:
     with write_transaction(db, scope="test_main_turn_end_edit") as connection:
         batch_id = feedback_batch_edits.record_edit(
             connection, artifact_id=artifact_id, recipient_id="owner", author_kind="user",
-            author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Steve",
+            author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Sam",
             path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
         )
     feedback_batches.deliver_person_comment(db, [batch_id], artifact_id)
@@ -54,7 +54,7 @@ def _wake_with(db, batch_ids: list[str], *, taken_by: str | None) -> str:
     from infra.input_admission import accept_thread_input
 
     message_id = f"plan-wake:test:{uuid.uuid4().hex[:8]}"
-    accept_thread_input("owner", role="user", content="Steve edited the page.", intent="apply_now",
+    accept_thread_input("owner", role="user", content="Sam edited the page.", intent="apply_now",
                         message_id=message_id, db=db)
     if taken_by is not None:
         db.execute("UPDATE messages SET active_turn_id=? WHERE id=?", (taken_by, message_id))
@@ -98,7 +98,7 @@ def _on_its_page(db) -> tuple[str, str]:
 
 
 def test_a_failed_turn_checks_nothing_and_the_next_clean_turn_on_the_page_checks_it(isolated_db):
-    """O35 (3): T0 is given an edit and fails; T1 stays on the page task; finish allowed after T1's end."""
+    """T0 is given an edit and fails; T1 stays on the page task; finish allowed after T1's end."""
     db = get_db()
     try:
         artifact_id, page = _on_its_page(db)
@@ -107,7 +107,7 @@ def test_a_failed_turn_checks_nothing_and_the_next_clean_turn_on_the_page_checks
         _turn_end("error")
         assert _checked(db, edit) is None
 
-        # T1: the edit was given to main, so O7 lets main finish; its clean end checks the edit.
+        # T1: the edit was given to main, so the finish check lets main finish; its clean end checks the edit.
         _finish(db, page)
         assert service._node_row(db, page)["state"] == "accepted"
         page_breaks.on_break("owner", page, page_breaks.RELEASE)
@@ -135,7 +135,7 @@ def test_a_turn_that_finishes_the_page_and_then_fails_checks_nothing_and_lets_th
 
 
 def test_a_running_turn_s_page_task_still_owes_an_edit_main_was_not_given(isolated_db):
-    """T0 failed and was never given the edit (its wake is still queued): O7 refuses the finish."""
+    """T0 failed and was never given the edit (its wake is still queued): the finish check refuses it."""
     db = get_db()
     try:
         artifact_id, page = _on_its_page(db)
@@ -151,7 +151,7 @@ def test_a_running_turn_s_page_task_still_owes_an_edit_main_was_not_given(isolat
 
 def test_after_a_failed_turn_main_moving_to_unrelated_work_hands_the_edit_to_a_side_run_unchecked(
         isolated_db, started):
-    """O35 (3): T0 fails, then main moves to unrelated work: the edit goes to a side run, not checked."""
+    """T0 fails, then main moves to unrelated work: the edit goes to a side run, not checked."""
     db = get_db()
     try:
         artifact_id, _root, nodes = busy_elsewhere(db)
@@ -173,7 +173,7 @@ def test_after_a_failed_turn_main_moving_to_unrelated_work_hands_the_edit_to_a_s
         row = db.execute("SELECT given_run, edit_checked_at FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()
         assert (row["given_run"], row["edit_checked_at"]) == (claim["fork_id"], None)
 
-        # The unrelated turn's clean end checks nothing (O32: no made-up checks).
+        # The unrelated turn's clean end checks nothing (no made-up checks).
         _turn_end("completed")
         assert _checked(db, edit) is None
     finally:

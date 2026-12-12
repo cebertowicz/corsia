@@ -303,7 +303,7 @@ def may_cancel(db, artifact, row, actor: ReviewActor) -> bool:
 def hand_to_task(connection, row, *, note: str | None, state: str, reason: str, keep_fork: bool = False) -> dict:
     """Put a forked request on its reviewer's task for the page, joining the page's one task, and
     hand it back with ``reason``. A request already on an open task stays there. ``keep_fork`` keeps
-    the fork id a waiting review would run as (O44). Returns the request as the task reads it."""
+    the fork id a waiting review would run as. Returns the request as the task reads it."""
     from doceditor.page_breaks import settled
 
     request = {**dict(row), "requester_display": requester_name(connection, row) or "the requester", "note": note}
@@ -323,8 +323,8 @@ def escalate_fork(db, request_id: str, *, reason: str = "limit",
     """Turn an unfinished fork into the established reviewer node exactly once.
 
     A fork that held its page's claim lets go with no last read, and the failure starts no run, whatever
-    the reason; at an account usage limit the page is blocked until the reviewer's next break (O16,
-    O40 (a), O44).
+    the reason; at an account usage limit the page is blocked until the reviewer's
+    next break.
     """
     from doceditor import page_reviews
 

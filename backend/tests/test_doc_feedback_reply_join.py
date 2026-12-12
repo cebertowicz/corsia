@@ -188,7 +188,7 @@ def test_multiple_tagged_reply_contexts_name_each_root_when_cut(isolated_db):
 
 
 def test_person_reply_to_a_task_handed_then_released_joins_it_and_wakes_the_free_owner(isolated_db):
-    """Page rule 1: the reply joins the page's task (was: its own task). Rule 3 (O11): the owner has no
+    """The reply joins the page's task (was: its own task). The owner has no
     running turn, so its main run has the page and is woken with the reply (was: no wake)."""
     from plans import admission
 
@@ -421,7 +421,7 @@ _ANSWER = "Answer comment {comment_id} in its thread before you finish this task
 
 
 def test_person_reply_wake_reads_exactly_as_before(isolated_db):
-    """O37: the person's wake is unchanged, byte for byte: its line, the answer line and their words as intent."""
+    """The person's wake is unchanged, byte for byte: its line, the answer line and their words as intent."""
     db = get_db()
     try:
         artifact_id, root, first = _working_task(db)
@@ -446,7 +446,7 @@ def test_person_reply_wake_reads_exactly_as_before(isolated_db):
 
 
 def test_agent_reply_wake_is_its_own_kind_and_names_the_agent(isolated_db):
-    """O37/O38: another agent's reply is evidence to weigh, named by display name, never the person's words."""
+    """Another agent's reply is evidence to weigh, named by display name, never the person's words."""
     from plans.feedback_items import load_feedback_items
     from plans.feedback_wake import wake_page_holder
 
@@ -480,14 +480,14 @@ def test_agent_reply_wake_is_its_own_kind_and_names_the_agent(isolated_db):
 
 
 def test_a_wake_with_both_gets_both_lines_and_only_the_persons_words_as_intent(isolated_db):
-    """O37: a mixed wake keeps the person's kind; the agent's items ride as evidence beside their words."""
+    """A mixed wake keeps the person's kind; the agent's items ride as evidence beside their words."""
     from plans.feedback_items import load_feedback_items
     from plans.feedback_wake import wake_page_holder
 
     db = get_db()
     try:
         artifact_id, root, first = _working_task(db)
-        said, _ = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Steve",
+        said, _ = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Sam",
                               parent_id=root["id"])
         agent, _ = add_comment(db, artifact_id, parent_id=root["id"])
         person_batch = _batch_of(db, said["id"])

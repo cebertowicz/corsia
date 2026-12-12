@@ -36,7 +36,7 @@ from plans.review_request_framing import REVIEW_PROVENANCE
 # The provenance a feedback task and its document link carry.
 PROVENANCE = "document.feedback_batch"
 
-# O7: an agent's own finish of a page task while it still owes something there.
+# An agent's own finish of a page task while it still owes something there.
 UNANSWERED_FINISH = (
     "This task can't be marked done or sent for review yet. It still holds:\n{items}\n"
     "Answer each comment: reply to it, resolve it, acknowledge it, or accept or reject its suggestion. "
@@ -123,10 +123,10 @@ def excerpt(text: str, limit: int = 80) -> str:
 
 
 def refuse_unanswered_finish(db, node_id: str, operation: str) -> None:
-    """Refuse an agent's mark_done or request_review on its page task while it owes something there (O7).
+    """Refuse an agent's mark_done or request_review on its page task while it owes something there.
 
-    The caller is the agent's main run: a side run has no plan tools (O3), and main is one run for
-    edits whatever turn it is in (O35). It owes the comment items not yet answered, and edits that
+    The caller is the agent's main run: a side run has no plan tools, and main is one run for
+    edits whatever turn it is in. It owes the comment items not yet answered, and edits that
     reached the task but were not given to main; main's clean end checks the edits it was given
     (``doceditor.feedback_answered``). The caller's run is never read from the claim, so an edit
     given to a side run holds the task open until that run's clean release checks it.
@@ -143,7 +143,7 @@ def refuse_unanswered_finish(db, node_id: str, operation: str) -> None:
 
 
 def owed_lines(db, comments: list[dict[str, Any]], edits: list[dict[str, Any]]) -> str:
-    """What a page task owes, one line per comment, suggestion or edit (O29): the finish refusal's
+    """What a page task owes, one line per comment, suggestion or edit: the finish refusal's
     list and a side run's open items read the same."""
     names: dict[str, str] = {}
 

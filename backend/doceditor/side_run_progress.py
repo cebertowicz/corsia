@@ -1,8 +1,8 @@
-"""What a side run tells its agent's main run while main is on related work (O15, O39 (5), O41 (3), O43).
+"""What a side run tells its agent's main run while main is on related work.
 
 Each step of the run that changed the page or a comment adds one line to a single unread note; the
 run's end adds its closing line. Main on unrelated work, or free, hears none of it live: the run's end
-leaves a news row for its next break instead (O34 (2)). Every call runs inside the caller's write.
+leaves a news row for its next break instead. Every call runs inside the caller's write.
 """
 
 from __future__ import annotations

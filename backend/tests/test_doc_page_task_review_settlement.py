@@ -6,7 +6,7 @@ close the comments that task also holds, and their settlement must not end the
 review early.
 
 A review reaches the page task two ways, and every case runs on both: routed there at once when
-the reviewer's main run is free (O44), or escalated from the review fork that held the page while
+the reviewer's main run is free, or escalated from the review fork that held the page while
 the reviewer was on unrelated work.
 """
 
@@ -37,7 +37,7 @@ def route(request):
 def _shared_page_task(db, aid, route):
     """The reviewer's page task holding another agent's reply, then the review joined into it by ``route``."""
     if route == "escalated":
-        # The reviewer works a task for another document, so the review runs in its own fork (rule 3).
+        # The reviewer works a task for another document, so the review runs in its own fork.
         add_person_comment(db, seed_document(db, "reviewer", name="Other.md"))
     root, _ = add_comment(db, aid, author_id="reviewer", author="Reviewer")
     for batch in batches(db, state="open"):

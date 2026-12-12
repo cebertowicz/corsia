@@ -270,7 +270,7 @@ from plans.feedback_nodes import create_feedback_node, create_review_node, settl
 from plans.feedback_wake import wake_page_holder, wake_page_review
 # The break note and a side run's progress note for the agent's main run (doceditor's page breaks).
 from plans.plan_wake_runs import append_page_news, append_side_run_progress
-# Whether the agent's current task is related to a page's task (doceditor's page claim, rule 3).
+# Whether the agent's current task is related to a page's task (doceditor's page claim).
 from plans.related_work import to_page_task as related_to_page_task
 from plans.person_comment_task import (
     PROVENANCE as PERSON_COMMENT_TASK, comment_tasks, covering_asks, document_retired as close_retired_comment_task,

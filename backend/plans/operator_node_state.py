@@ -119,7 +119,7 @@ def shown_condition(node: dict) -> str:
         quiet_block=is_quiet(node), unactionable_user_block=unactionable_user_hold(node),
         # On a leaf, a working label over a resting condition with no working child comes only from a
         # held page claim (display_from_facts). A parent's label may be branch_display's roll-up of
-        # its descendants (it then has branch_progress), so a parent never infers a claim (O36).
+        # its descendants (it then has branch_progress), so a parent never infers a claim.
         page_claim_held=(
             node.get("branch_progress") is None and label == "working"
             and condition in _RESTING_CONDITIONS
@@ -244,7 +244,7 @@ def project(
     if titles is None:
         titles = {node["id"]: node["title"] for node, _plan in node_plans}
     executions = admission.project_many(node_plans, db=db, memo=memo)
-    # A page a run holds shows its task working (O30): one read, carried by the display alone.
+    # A page a run holds shows its task working: one read, carried by the display alone.
     claimed = page_claims.held(db, [node["id"] for node, _plan in node_plans])
     stops = operator_stopped.nodes(node_plans, executor_by_node, executions, db=db)
     commitment_costs, node_costs, initiatives = node_time.operator_costs(facts.project_costs(

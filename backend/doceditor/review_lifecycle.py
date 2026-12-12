@@ -44,7 +44,7 @@ def transition(db, request_id: str, state: str, *, reason: str | None = None) ->
         return ReviewTransition()
     from doceditor.page_reviews import PAGE_TASK
 
-    # A review routed to its reviewer's page task was never handed back, so it is no outcome (O44).
+    # A review routed to its reviewer's page task was never handed back, so it is no outcome.
     if state != "forked" and not (state == "handed_back" and reason == PAGE_TASK):
         after_commit(db, lambda: emit_product_event(
             "documents", f"review_{state}", properties={"request_id": request_id, "reason": reason},
@@ -134,7 +134,7 @@ def _submit_request(db, row, batch_id: str | None) -> ReviewTransition:
             from doceditor import page_claims
 
             # A review fork's clean end lets go of its page through the side runs' release, with
-            # its last read (O44).
+            # its last read.
             page_claims.release_side_run(db, str(row["fork_id"]), note=None, writes=0)
     artifact = models.get_artifact(row["artifact_id"], db=db)
     if artifact is not None:
@@ -220,7 +220,7 @@ def submit_without_batch(
 
 
 # The reviewer's own finish: ``submit: true`` on a comment, or its turn ending. A comment
-# reaches the owner at once (page rule 3), so an ordinary delivery never finishes a review.
+# reaches the owner at once, so an ordinary delivery never finishes a review.
 FINISHING_CLOSES = frozenset({"submit", "turn_end"})
 
 
@@ -249,7 +249,7 @@ def settle_for_batch(db, batch) -> tuple[str, ...]:
 def finish_at_turn_end(db, reviewer_id: str) -> tuple[str, ...]:
     """Submit the reviewer's continuation reviews whose feedback already reached the owner, as its turn ends.
 
-    This is where a continuation's submit on an ordinary delivery moved (O24). Comments go at once,
+    This is where a continuation's submit on an ordinary delivery moved. Comments go at once,
     so by turn end a review's batches are usually delivered and none is left for
     ``close_for_turn_end`` to close. Each review whose latest delivered batch from the reviewer holds
     feedback written after its hand-back is submitted with that batch, whatever else is still

@@ -1,4 +1,4 @@
-"""Page rule 3: a reviewer's comments reach the owner at once; the review finishes only when the reviewer does."""
+"""A reviewer's comments reach the owner at once; the review finishes only when the reviewer does."""
 
 from datetime import datetime, timedelta, timezone
 

@@ -1,4 +1,4 @@
-"""A page task reads as working while a run of its agent has the page (O30).
+"""A page task reads as working while a run of its agent has the page.
 
 The fact is display only: the full and compact reads show the row working, and admission,
 eligibility and selection read nothing of it, so the main run keeps (or can take) the page task.
@@ -150,7 +150,7 @@ _CAUSES = {
 
 def test_a_parent_row_never_infers_a_claim_from_a_rolled_up_working_label():
     """branch_display labels a parent working when any descendant works, whatever the parent's own
-    condition, so only a leaf reads 'working over a resting condition' as a held claim (O36)."""
+    condition, so only a leaf reads 'working over a resting condition' as a held claim."""
     lines = []
     for cause, causes in _CAUSES.items():
         for ask in (False, True):

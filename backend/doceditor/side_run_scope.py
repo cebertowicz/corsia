@@ -1,4 +1,4 @@
-"""Bind a comment side run's every tool call to its page claim and its page (O3 conditions 1 and 4).
+"""Bind a comment side run's every tool call to its page claim and its page.
 
 The claim row is read by the fork id on every call, so once the claim is gone (released, blocked
 or taken by a restart's reconcile) every call is refused, reads included. Page writes and comment
@@ -31,7 +31,7 @@ def page_of(db, fork_id: str):
 
 
 def authorize_tool(request, name: str, arguments: dict) -> None:
-    """Return when the side run may make this call; raise ``PermissionError`` with the whole refusal otherwise (O40)."""
+    """Return when the side run may make this call; raise ``PermissionError`` with the whole refusal otherwise."""
     from doceditor.comments import thread_root_on
     from infra.database import get_db
     from prompts.comment_side_run import PAGE_GONE_REFUSAL, SCOPE_REFUSAL

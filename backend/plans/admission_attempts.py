@@ -314,7 +314,7 @@ def release(node_id: str, reason: str, *, db) -> bool:
 
 
 def _after_break(db, executor: str, node_id: str, kind: str) -> None:
-    """The agent's break, as its page tasks see it, once this transition commits (O12).
+    """The agent's break, as its page tasks see it, once this transition commits.
 
     The one plans -> doceditor call: doceditor reads it in its own transaction, never inside this one.
     A transition written in a transaction no ``write_transaction`` owns has no commit to wait for, so

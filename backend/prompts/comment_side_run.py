@@ -1,9 +1,9 @@
-"""What a comment side run reads, and the notes its end leaves for the agent's main run (O13, O14).
+"""What a comment side run reads, and the notes its end leaves for the agent's main run.
 
 The side run is the same agent started from its saved memory, working one page while its main run
 works on something else. Every can and can't in ``INSTRUCTION`` is enforced by the
 ``comment_side_run`` fork kind: its tool list has no plan tools, and its executor refuses writes
-outside the page and its comments (O33 fix 1).
+outside the page and its comments.
 """
 
 from __future__ import annotations
@@ -26,24 +26,24 @@ If you're told a write merged with the person's typing, read the page again and 
 
 Work off this page (another file, your plan, starting a worker) is for your main run, which may be changing those things now. End your last message with a section headed "For the agent:" that lists it. Leave the section out if there is none."""
 
-# The heading the side run ends its last message with (O14).
+# The heading the side run ends its last message with.
 NOTE_HEADING = "For the agent:"
 
-# O39 (1): the fixed lines around each note the end handler appends to the page task's description.
+# The fixed lines around each note the end handler appends to the page task's description.
 # A later side run's description leaves out everything from an opening line through its closing line
-# (O33 fix 3); text written after a note survives.
+#; text written after a note survives.
 NOTE_FIRST_LINE = "For the agent, from a side run on {doc}:"
 NOTE_LAST_LINE = "End of the side run's note."
 _NOTE_MARK = NOTE_FIRST_LINE.split("{doc}")[0]
 
-# O40: the general line answers only a tool outside the allowlist; a scope refusal names the page
+# The general line answers only a tool outside the allowlist; a scope refusal names the page
 # and stands alone, and a run that lost its page is told what to do next.
 TOOL_REFUSAL = "A side run can read files, and can change only its page and that page's comments."
 SCOPE_REFUSAL = "This side run can change only {doc} and its comments. It can still read files."
 PAGE_GONE_REFUSAL = (
     "This side run no longer has its page, so it can't change anything. End now with your note for the agent."
 )
-#: ``{tokens}`` is "token" or "tokens" for ``{excess}`` (O40: this kind's plural is correct).
+#: ``{tokens}`` is "token" or "tokens" for ``{excess}`` (this kind's plural is correct).
 OVER_ROOM_TEXT = (
     "{excess} {tokens} over the remaining side-run room and was not sent; "
     "answer what you can on the page now and end with your note for the agent."
@@ -83,7 +83,7 @@ def note_from(body: str) -> str | None:
 
 
 def note_block(doc: str, note: str) -> str:
-    """The block the end handler appends to the page task's description (O14, O39 (1))."""
+    """The block the end handler appends to the page task's description."""
     return "\n".join([NOTE_FIRST_LINE.format(doc=doc), note.strip(), NOTE_LAST_LINE])
 
 
@@ -94,7 +94,7 @@ def count(n: int, one: str, many: str | None = None) -> str:
 
 def side_run_news(*, doc: str, task: str, answered: int, comments: int, checked: int, writes: int,
                   open_lines: str, note: str | None) -> str:
-    """The 'side_run' row a clean end leaves for the main run's next break (O34 (1), O39 (2)).
+    """The 'side_run' row a clean end leaves for the main run's next break.
 
     A clause whose count is zero is left out.
     """
@@ -117,10 +117,10 @@ def side_run_news(*, doc: str, task: str, answered: int, comments: int, checked:
 
 
 def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str, new_run: bool = False) -> str:
-    """What a failed side run's end tells the main run (O39 (3)).
+    """What a failed side run's end tells the main run.
 
     A stop at an account usage limit is told by the break that unblocks the page, which says who has
-    the page now: the main run, or a new side run when main's new work is unrelated (O41).
+    the page now: the main run, or a new side run when main's new work is unrelated.
     """
     if at_limit:
         text = (f"A side run of yours on {doc} stopped at an account usage limit. What it wrote stays. "
@@ -132,7 +132,7 @@ def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str, ne
     return text
 
 
-# O39 (4): the break note's first line; each page's group follows under its own heading.
+# The break note's first line; each page's group follows under its own heading.
 BREAK_NOTE_HEADER = "Since your last break, on pages you didn't have:"
 BREAK_NOTE_PAGE = "{doc} (task \u201c{task}\u201d):"
 
@@ -140,8 +140,8 @@ BREAK_NOTE_PAGE = "{doc} (task \u201c{task}\u201d):"
 def break_note(groups: list[tuple[str, str, list[str], str | None]]) -> str:
     """One note for everything the main run didn't hear live, one group per page, oldest first.
 
-    Each group is (doc, task, lines, answered): its rows as they were written, then the O28 line when
-    that page's task owes nothing (O39 (4)).
+    Each group is (doc, task, lines, answered): its rows as they were written, then the all-answered line when
+    that page's task owes nothing.
     """
     parts = [BREAK_NOTE_HEADER]
     for doc, task, lines, answered in groups:
@@ -149,7 +149,7 @@ def break_note(groups: list[tuple[str, str, list[str], str | None]]) -> str:
     return "\n\n".join(parts)
 
 
-# O15, O39 (5), O43: the note main hears while it is on related work and a side run has the page. A
+# The note main hears while it is on related work and a side run has the page. A
 # run's first note opens with PROGRESS_FIRST; a note after main took the earlier one lists only what is
 # new, so it opens with PROGRESS_LATER. Steps are appended; the one exception is the count on the single
 # changed-the-page line, raised where that line first appeared, and covering only this note's changes.
@@ -171,7 +171,7 @@ _TIMES_PREFIX = STEP_PAGE_CHANGED + " ("
 
 
 def progress_note(previous: str | None, line: str, *, doc: str, first: bool) -> str:
-    """The O15 note with ``line`` added: a new note when ``previous`` is None (the first of the run
+    """The progress note with ``line`` added: a new note when ``previous`` is None (the first of the run
     when ``first``), else ``previous`` with the line appended, or its page-change count raised."""
     lines = (previous if previous is not None else (PROGRESS_FIRST if first else PROGRESS_LATER).format(doc=doc)
              ).split("\n")
@@ -186,7 +186,7 @@ def progress_note(previous: str | None, line: str, *, doc: str, first: bool) -> 
 
 
 def progress_end(*, finished: bool, open_lines: str) -> str:
-    """The closing line(s) of the O15 note: a clean end, or a failure with what is still open (O29)."""
+    """The closing line(s) of the progress note: a clean end, or a failure with what is still open."""
     if finished:
         return PROGRESS_FINISHED
     return PROGRESS_STOPPED + (f"\n{open_lines}" if open_lines else "")

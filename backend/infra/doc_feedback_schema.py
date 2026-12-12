@@ -29,14 +29,14 @@ DOC_FEEDBACK_SCHEMA_SQL = """
         author_result_notified_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        -- The edit this batch held was checked at the clean end of the run it was given to (O6).
+        -- The edit this batch held was checked at the clean end of the run it was given to.
         edit_checked_at TEXT,
-        -- The run this batch was last given to: a side run's fork id or the main run's turn id (O25).
+        -- The run this batch was last given to: a side run's fork id or the main run's turn id.
         given_run TEXT,
-        -- The input that carried it live to the main run: the turn that takes that input was given it (O26).
+        -- The input that carried it live to the main run: the turn that takes that input was given it.
         given_message_id TEXT,
         -- 0 only for an edit delivered before schema 222 had a check step: no run is asked to check it,
-        -- and its check time is unknown (O32).
+        -- and its check time is unknown.
         check_owed INTEGER NOT NULL DEFAULT 1
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_feedback_batches_open
@@ -55,7 +55,7 @@ DOC_FEEDBACK_SCHEMA_SQL = """
         event TEXT CHECK (event IS NULL OR event='reopened'),
         event_at TEXT,
         event_by TEXT,
-        -- The recipient replied in the item's thread, resolved, decided or acknowledged it (O6).
+        -- The recipient replied in the item's thread, resolved, decided or acknowledged it.
         answered_at TEXT,
         PRIMARY KEY (batch_id, comment_id)
     );
@@ -98,9 +98,9 @@ BATCH_DELIVERED_NODE_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_doc_feedback_batches_delivered_node ON doc_feedback_batches(delivered_node_id)"
 )
 
-# The one run that has a page task's items (page rule 3, O5): the agent's main run (one run
-# whatever turn it is in, O35), a side run (its fork id), or no run while a failed side run waits
-# for the agent's next break ('blocked', O16).
+# The one run that has a page task's items: the agent's main run (one run
+# whatever turn it is in), a side run (its fork id), or no run while a failed side run waits
+# for the agent's next break ('blocked').
 # Taken in the delivery's write transaction and let go by the release + re-read step; the page
 # task's node id is the key, so one row is the claim. Created by migration 221 -> 222, not by the
 # 71 -> 72 fragment above.
@@ -116,7 +116,7 @@ PAGE_CLAIMS_SCHEMA_SQL = """
     CREATE INDEX IF NOT EXISTS idx_doc_page_claims_thread ON doc_page_claims(thread_id, holder);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_page_claims_fork ON doc_page_claims(fork_id) WHERE fork_id IS NOT NULL;
 
-    -- What happened on a page task while the agent's main run did not hear it live (O34): an item
+    -- What happened on a page task while the agent's main run did not hear it live: an item
     -- that landed while a side run or a blocked row had the page ('landed'), or a side run's end
     -- ('side_run'). The thread's next break reads its rows into one note and deletes them in the
     -- same transaction. A hard thread delete drops them with the thread. (No semicolons in these

@@ -1,4 +1,4 @@
-"""An attempt's start or release reaches the agent's break only once it has committed (O12, O42).
+"""An attempt's start or release reaches the agent's break only once it has committed.
 
 ``admission_attempts.insert`` and ``release`` are reached from five sites in ``plans.admission``:
 ``select`` (the insert, and the release of an invalid selection it replaces), ``release``,

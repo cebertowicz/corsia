@@ -191,8 +191,8 @@ def shown_condition_from_facts(
 ) -> str:
     """One shown-condition adapter for full nodes and narrow facts.
 
-    ``page_claim_held``: a run of the agent has this page task's page, so it shows as running
-    (O30). Display only: admission, eligibility and selection never read it.
+    ``page_claim_held``: a run of the agent has this page task's page, so it shows as running.
+    Display only: admission, eligibility and selection never read it.
     """
     if label == "working" and (condition == "running" or child_working or page_claim_held):
         return "running"

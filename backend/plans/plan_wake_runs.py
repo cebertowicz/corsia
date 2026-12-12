@@ -1,4 +1,4 @@
-"""Plan wakes that carry a page's news or a side run's progress (doceditor's page breaks, O15, O34).
+"""Plan wakes that carry a page's news or a side run's progress (doceditor's page breaks).
 
 Part of the one plan-wake writer (``plans.plan_wake``): every new wake here is appended through
 ``plan_wake.append``, with its identity, recipient checks and projection. The one thing added is
@@ -17,13 +17,13 @@ SIDE_RUN_PROGRESS = "side_run_progress"
 
 def append_page_news(db, *, recipient: str, subject_id: str, revision: str, plan_id: str,
                      content: str) -> str | None:
-    """The break note for a thread's pages (O34): one ``PAGE_NEWS`` wake, named by its newest row."""
+    """The break note for a thread's pages: one ``PAGE_NEWS`` wake, named by its newest row."""
     return append(db, recipient=recipient, kind=PAGE_NEWS, subject_id=subject_id, revision=revision,
                   plan_id=plan_id, content=content)
 
 
 def append_side_run_progress(db, *, recipient: str, node_id: str, fork_id: str, plan_id: str, extend) -> str | None:
-    """A side run's progress for its agent's main run on related work (O15): one unread wake per run."""
+    """A side run's progress for its agent's main run on related work: one unread wake per run."""
     return coalesce(db, recipient=recipient, kind=SIDE_RUN_PROGRESS, subject_id=node_id, run=fork_id,
                     plan_id=plan_id, extend=extend)
 
@@ -33,7 +33,7 @@ _UNREAD = "delivery_state='queued' AND active_turn_id IS NULL"
 
 
 def coalesce(db, *, recipient: str, kind: str, subject_id: str, run: str, plan_id: str, extend) -> str | None:
-    """Add to the one unread wake of ``kind`` about ``subject_id`` for ``run``, or append a new one (O15, O41 (3)).
+    """Add to the one unread wake of ``kind`` about ``subject_id`` for ``run``, or append a new one.
 
     ``extend(previous, first)`` returns the wake's text: ``previous`` is the unread wake's text, or None
     for a new wake, which is the run's first when ``first``. The unread wake is changed only while

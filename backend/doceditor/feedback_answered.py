@@ -1,14 +1,14 @@
-"""What a page task still owes its run: unanswered comment items and unchecked edits (O6, O7, O25, O28).
+"""What a page task still owes its run: unanswered comment items and unchecked edits.
 
 An item is answered when its recipient replies in its thread, resolves it, decides it or
 acknowledges it; the hooks in those four writers call ``mark_thread``. An item whose thread is
 resolved, or a suggestion that is decided, is not owed either, whoever did it (the person
-included). An edit delivered before schema 222 had a check step is not owed one (``check_owed=0``,
-O32) and is read by nothing here. Any other edit is checked at the clean end of the run it was given to: ``give`` records that
+included). An edit delivered before schema 222 had a check step is not owed one (``check_owed=0``)
+and is read by nothing here. Any other edit is checked at the clean end of the run it was given to: ``give`` records that
 run (or, for live delivery to the main run, the message that carries it) on every give path, and
 the claim's release calls ``mark_edits_checked`` before its re-read, so an edit that landed during
 the run and was never given to it stays open for the re-read. The agent's main run is one run for
-edits (``MAIN``, O35), whatever turn it is in: it was given a live-delivered edit only once one of
+edits (``MAIN``), whatever turn it is in: it was given a live-delivered edit only once one of
 its turns took that message (``messages.active_turn_id``); a wake still queued is not a give. When
 main lets go of the page for unrelated work, ``return_main_edits`` puts the edits it never checked
 back to open, so no unrelated turn marks them. A delivered batch held an edit
@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 # A delivered batch on the page task that held an edit nobody has checked yet. An edit delivered
-# before schema 222 is not owed a check (``check_owed=0``, O32): never given, owed or counted.
+# before schema 222 is not owed a check (``check_owed=0``): never given, owed or counted.
 _UNCHECKED_EDIT = """b.delivered_node_id=? AND b.state='delivered' AND b.check_owed=1 AND b.edit_checked_at IS NULL
     AND b.item_count > (SELECT COUNT(*) FROM doc_feedback_batch_items i WHERE i.batch_id=b.id)"""
 
@@ -48,7 +48,7 @@ def mark_thread(db, comment_id: str, actor_id: str | None) -> int:
     ).rowcount
 
 
-# The agent's main run, whichever of its turns is running (O35).
+# The agent's main run, whichever of its turns is running.
 MAIN = "main"
 
 # The batch was given to the main run: by name (taken at a break), or in a live message one of its
@@ -90,8 +90,8 @@ def mark_edits_checked(db, node_id: str, run: str) -> int:
 
 
 def return_main_edits(db, node_id: str) -> int:
-    """When main lets go of the page for unrelated work (O11): its edits not checked yet go back to
-    open, given to no run, so they follow rule 3 like anything else still open (O35 limit 2)."""
+    """When main lets go of the page for unrelated work: its edits not checked yet go back to
+    open, given to no run, so they are routed like anything else still open."""
     return db.execute(
         f"""UPDATE doc_feedback_batches SET given_run=NULL, given_message_id=NULL
             WHERE id IN (SELECT b.id FROM doc_feedback_batches b WHERE {_UNCHECKED_EDIT}
@@ -102,7 +102,7 @@ def return_main_edits(db, node_id: str) -> int:
 
 def return_edits(db, node_id: str, run: str) -> int:
     """A side run that failed checked nothing: the edits given to it go back to open, given to no run,
-    so the run that next has the page is given them (O31: a refusal is never permanent)."""
+    so the run that next has the page is given them (a refusal is never permanent)."""
     return db.execute(
         f"""UPDATE doc_feedback_batches SET given_run=NULL
             WHERE id IN (SELECT b.id FROM doc_feedback_batches b WHERE {_UNCHECKED_EDIT} AND b.given_run IS ?)""",
@@ -150,17 +150,17 @@ def owed_batches(db, node_id: str) -> list[str]:
 
 def owed_at_finish(db, node_id: str, run: str | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """What keeps the calling run (``MAIN``, or a side run's fork id) from finishing the page task
-    (O7): unanswered comment items, and edits not given to that run. The caller's own clean end
+    (the finish check): unanswered comment items, and edits not given to that run. The caller's own clean end
     checks the edits it was given, so they do not count; the claim is never read here."""
     return unanswered(db, node_id), unchecked_edits(db, node_id, except_run=run)
 
-# O28: the break note's closing line, appended only when the task owes nothing at the moment the note is built.
+# The break note's closing line, appended only when the task owes nothing at the moment the note is built.
 ALL_ANSWERED = "Everything on {doc} is answered, so you can mark “{task}” done now."
 
 
 def all_answered_line(db, node_id: str, *, doc: str, task: str) -> str | None:
-    """The break note's last line (O28): only when nothing on the page task is owed to the main
-    run, by the same read as O7. Something that lands after the note is built is covered by O7's
+    """The break note's last line: only when nothing on the page task is owed to the main
+    run, by the same read as the finish check. Anything landing after the note is built gets the finish check's
     refusal; no line takes this back."""
     comments, edits = owed_at_finish(db, node_id, MAIN)
     if comments or edits:

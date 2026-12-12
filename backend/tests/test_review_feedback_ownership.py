@@ -79,7 +79,7 @@ def test_ended_continuation_quiet_closer_delivers_all_ordinary_comments(review_e
 
 @pytest.mark.parametrize("reason", ["limit", "target_unavailable"])
 def test_quiet_delivery_of_the_forks_own_comments_does_not_answer_its_continuation(review_env, reason):
-    """The continuation's own comment goes to the owner at once and does not finish it; its turn end does (O24)."""
+    """The continuation's own comment goes to the owner at once and does not finish it; its turn end does."""
     db, aid = review_env
     row = request(db, aid)
     fork_comment(db, aid, row["id"])

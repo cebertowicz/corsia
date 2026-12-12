@@ -1,7 +1,7 @@
-"""A review asked of an agent with a task for the page follows rule 3, and a review fork holds the
-page's one claim while it runs (O44).
+"""A review asked of an agent with a task for the page is routed like anything else, and a review fork holds the
+page's one claim while it runs.
 
-The reviewer's page task is opened by the person replying to the reviewer's comment, as page rule 1
+The reviewer's page task is opened by the person replying to the reviewer's comment, the way any reply
 does it. Each test then sets who has the page and where the reviewer's main run is.
 """
 
@@ -165,7 +165,7 @@ def test_a_review_landing_while_a_side_run_has_the_page_waits_and_then_runs_as_a
     assert stored(db, result["id"])["node_id"] == page
     assert public.get_node(page, db=db).description.count("A review of `") == 1
     assert _nodes(db) == count
-    # A failed run starts no run by itself (MAP 3.5, O40 (a)): a review fork that fails at its step
+    # A failed run starts no run by itself: a review fork that fails at its step
     # limit lets the page go with no re-read, though the person's reply is still open there.
     assert runs == {"side": [], "review": [result["id"]]}
     assert db.execute("SELECT COUNT(*) FROM doc_page_claims WHERE node_id=?", (page,)).fetchone()[0] == 0
@@ -296,7 +296,7 @@ def test_a_review_fork_stopping_at_an_account_limit_leaves_the_page_blocked(revi
     assert runs["side"] == []
 
 
-def test_a_withdrawn_review_fork_lets_go_with_no_last_read_and_whats_open_goes_by_rule_3(review_env, runs):
+def test_a_withdrawn_review_fork_lets_go_with_no_last_read_and_whats_open_is_routed_again(review_env, runs):
     db, aid = review_env
     result, page = _fork_holding_new_page(db, aid)
     actor = reviews.ReviewActor("agent", "requester", "requester", "owner-token", "Requester")

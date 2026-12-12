@@ -116,7 +116,7 @@ async def preserve_on_shutdown(fork_id: str) -> None:
 
 def provider_failure(harness: str, detail: str, cause: str | None = None) -> None:
     """A review's provider error cannot count as its successful submission; an account usage limit
-    is named as one, as a comment side run's is, so its page is blocked until the next break (O44)."""
+    is named as one, as a comment side run's is, so its page is blocked until the next break."""
     from core.comment_side_run_kind import provider_failure as side_run_failure
 
     side_run_failure(harness, detail, cause)

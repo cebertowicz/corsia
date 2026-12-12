@@ -1,4 +1,4 @@
-"""Waking the agent working a page task with what just landed on its page (O37, O38)."""
+"""Waking the agent working a page task with what just landed on its page."""
 
 from __future__ import annotations
 
@@ -14,10 +14,10 @@ def wake_page_holder(db, node_id: str, landed: list[tuple[Any, list[dict[str, An
     """Wake the agent working a page task with what just landed on it, in one wake however many batches.
 
     ``landed`` is (batch, items) pairs, oldest first: main taking a page that owes several batches hears
-    them all in one wake (O40 (d)). Returns the wake's input id, or None when the task has no one to wake.
+    them all in one wake. Returns the wake's input id, or None when the task has no one to wake.
     The person's items are their words and may bear on the task's
-    intent; another agent's are evidence to weigh, named by the agent's display name (O37). A wake
-    with only agents' items is its own kind, so the person's transcript doesn't say they spoke (O38).
+    intent; another agent's are evidence to weigh, named by the agent's display name. A wake
+    with only agents' items is its own kind, so the person's transcript doesn't say they spoke.
     """
     def by_person(batch: Any, item: dict[str, Any]) -> bool:
         # An edit, and a comment reopened into this batch, are the batch author's act.
@@ -64,10 +64,10 @@ def wake_page_holder(db, node_id: str, landed: list[tuple[Any, list[dict[str, An
 
 
 def wake_page_review(db, node_id: str, request: Any) -> str | None:
-    """Wake the agent working a page task with a review just asked of it there (O44), in one wake.
+    """Wake the agent working a page task with a review just asked of it there, in one wake.
 
     The wake carries the review's framing as the task now holds it. Another agent's ask is evidence
-    to weigh, named by that agent (O37's line and O38's kind); the person's ask is their words.
+    to weigh, named by that agent; the person's ask is their words.
     Returns the wake's input id, or None when the task has no one to wake.
     """
     from plans.feedback_items import artifact_row

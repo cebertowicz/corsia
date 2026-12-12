@@ -1,9 +1,9 @@
-"""The comment side run's fork policy: what it may call, and where each call may reach (O3).
+"""The comment side run's fork policy: what it may call, and where each call may reach.
 
 The tool list is the review kind's read tools, the page writes (``edit_file``, ``multi_edit``) and
-the comment tools; no plan tools and no other writes (O33 fix 1). Every call goes through
+the comment tools; no plan tools and no other writes. Every call goes through
 ``doceditor.side_run_scope``, bound to the run's claim and page. Page writes run through the same
-registry, and so the same live-editor merge, as a foreground agent's write (condition 2).
+registry, and so the same live-editor merge, as a foreground agent's write.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ _PAGE_WRITES = frozenset({"edit_file", "multi_edit"})
 
 
 class SideRunUsageLimit(ProviderForkRejected):
-    """The side run stopped at an account usage limit: its page is blocked until the next break (O16)."""
+    """The side run stopped at an account usage limit: its page is blocked until the next break."""
 
 
 def unwrap_side_run_tool(name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -54,7 +54,7 @@ async def execute_side_run_tool(
     try:
         await run_in_db(authorize_tool, request, target, target_arguments)
     except PermissionError as error:
-        # The scope refusal is whole: it names the page, so the general line is not added (O40).
+        # The scope refusal is whole: it names the page, so the general line is not added.
         return str(error)
     with tool_invocation_context(None), without_host_lease():
         result = await await_or_cancel(agent.tools.execute(name, arguments), cancel_event)
@@ -85,7 +85,7 @@ async def _failed(fork_id: str, error=None, **_kwargs) -> None:
 
 
 async def _shutdown(fork_id: str) -> None:
-    """Leave the claim to startup's reconcile; shutdown wakes no one (MAP 3.6)."""
+    """Leave the claim to startup's reconcile; shutdown wakes no one."""
 
 
 async def _bind_usage(request):

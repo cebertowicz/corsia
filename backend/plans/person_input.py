@@ -29,7 +29,7 @@ class Source:
 
 @dataclass(frozen=True)
 class AgentItems:
-    """Other agents' items in a page wake (O37): their display names, and the items' blocks."""
+    """Other agents' items in a page wake: their display names, and the items' blocks."""
 
     authors: tuple[str, ...]
     blocks: str
@@ -62,7 +62,7 @@ def joined_reply(db, node_id: str, source: Source, comment_ids: list[str], *, co
     """Wake the owner working a task that new items on its page just joined.
 
     ``source`` names the wake and, when ``person``, carries the person's words; ``agents`` adds
-    other agents' items, which are evidence and never the task's intent (O37).
+    other agents' items, which are evidence and never the task's intent.
     """
     from plans import admission_projection
 

@@ -1,4 +1,4 @@
-"""The comment side run: its kind, its scope, its instruction and its end (O3, O13, O14, O16, O33, O39)."""
+"""The comment side run: its kind, its scope, its instruction and its end."""
 
 from __future__ import annotations
 
@@ -44,14 +44,14 @@ def _person_edit(db, artifact_id: str) -> str:
     with write_transaction(db, scope="test_side_run_edit") as connection:
         batch_id = feedback_batch_edits.record_edit(
             connection, artifact_id=artifact_id, recipient_id="owner", author_kind="user",
-            author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Steve",
+            author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Sam",
             path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
         )
     feedback_batches.deliver_person_comment(db, [batch_id], artifact_id)
     return batch_id
 
 
-# --- the kind (O3, O33 fix 1, condition 6) ------------------------------------------------------
+# --- the kind -----------------------------------------------------------------------------------
 
 
 def test_the_side_run_kind_has_no_plan_tools_and_no_other_writes():
@@ -65,7 +65,7 @@ def test_the_side_run_kind_has_no_plan_tools_and_no_other_writes():
 
 
 def test_the_review_kind_is_unchanged():
-    """Condition 6: building the side run touched nothing on the review kind."""
+    """Building the side run touched nothing on the review kind."""
     from core import artifact_review_capture as capture
     from core.artifact_review_fork_kind import ARTIFACT_REVIEW_KIND, execute_review_tool
     from core.artifact_review_usage import bind_usage
@@ -98,13 +98,13 @@ def test_a_plan_tool_or_another_write_is_refused_before_it_reaches_any_tool():
                             ("tool_call", {"name": "plan_update", "arguments": {}})):
         result = asyncio.run(execute_fork_tool(COMMENT_SIDE_RUN_KIND, request, None, asyncio.Event(), name, arguments))
         assert result == COMMENT_SIDE_RUN_KIND.tool_refusal
-    # O40: a tool outside the allowlist gets the general line alone, whole.
+    # A tool outside the allowlist gets the general line alone, whole.
     assert COMMENT_SIDE_RUN_KIND.tool_refusal == (
         "A side run can read files, and can change only its page and that page's comments.")
 
 
 def test_the_over_room_line_says_1_token_and_2_tokens_and_the_older_kinds_are_byte_identical():
-    """O40: this kind's plural is correct; the checkpoint and review kinds keep their text ('1 tokens')."""
+    """This kind's plural is correct; the checkpoint and review kinds keep their text ('1 tokens')."""
     from core.artifact_review_fork_kind import ARTIFACT_REVIEW_KIND
     from core.checkpoint_fork_kind import CHECKPOINT_KIND
     from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
@@ -142,7 +142,7 @@ def test_only_an_account_usage_limit_is_named_a_limit():
     assert not isinstance(other.value, SideRunUsageLimit)
 
 
-# --- scope (conditions 1 and 4) -----------------------------------------------------------------
+# --- scope --------------------------------------------------------------------------------------
 
 
 def test_page_writes_bind_by_real_path_and_refuse_a_symlink_a_relative_path_and_another_file(
@@ -228,11 +228,11 @@ def test_the_executor_returns_the_scope_refusal_naming_the_page(isolated_db, sta
     result = asyncio.run(execute_side_run_tool(
         SimpleNamespace(tools=NeverCalled()), "edit_file", {"path": "/elsewhere.md"}, asyncio.Event(),
         _request(fork_id)))
-    # O40: the scope refusal names the page and stands alone, without the general line.
+    # The scope refusal names the page and stands alone, without the general line.
     assert result == f"This side run can change only {_doc(fork_id)} and its comments. It can still read files."
 
 
-# --- instruction (O13, O33, condition 5) --------------------------------------------------------
+# --- instruction --------------------------------------------------------------------------------
 
 
 def test_the_instruction_holds_the_task_its_open_items_and_says_never_change_the_person_s_edits(
@@ -272,7 +272,7 @@ def test_the_note_is_the_for_the_agent_section_of_the_last_message():
     assert text.note_from("For the agent:\n  ") is None
 
 
-# --- strings (O39) ------------------------------------------------------------------------------
+# --- strings ------------------------------------------------------------------------------------
 
 
 def test_the_side_run_row_reads_whole_with_plurals_and_no_zero_clauses():
@@ -297,7 +297,7 @@ def test_the_stopped_rows_read_whole():
     assert text.side_run_stopped(doc="Doc", task="T", at_limit=False, open_lines="- an edit on Doc, not checked yet") == (
         "A side run of yours on Doc stopped before it finished. What it wrote stays. Still open on \u201cT\u201d:\n"
         "- an edit on Doc, not checked yet")
-    # O41: the break that unblocks the page says who has it now.
+    # The break that unblocks the page says who has it now.
     assert text.side_run_stopped(doc="Doc", task="T", at_limit=True, open_lines="- x") == (
         "A side run of yours on Doc stopped at an account usage limit. What it wrote stays. The page is yours "
         "now. Still open on \u201cT\u201d:\n- x")
@@ -308,7 +308,7 @@ def test_the_stopped_rows_read_whole():
         "A side run of yours on Doc stopped before it finished. What it wrote stays.")
 
 
-# --- the end (MAP 3.2, 3.5, O14, O16, O25, O33, O34) --------------------------------------------
+# --- the end ------------------------------------------------------------------------------------
 
 
 def test_a_clean_end_checks_its_edits_leaves_its_note_and_a_news_row_and_lets_go(isolated_db, started):
@@ -335,7 +335,7 @@ def test_a_clean_end_checks_its_edits_leaves_its_note_and_a_news_row_and_lets_go
         db.close()
 
 
-def test_what_landed_while_the_run_held_the_page_goes_through_rule_3_at_its_release(isolated_db, started):
+def test_what_landed_while_the_run_held_the_page_is_routed_again_at_its_release(isolated_db, started):
     """The re-read takes only batches never given to the releasing run; still on unrelated work, a new run."""
     db = get_db()
     try:
@@ -362,7 +362,7 @@ def test_nothing_new_since_the_run_started_leaves_the_page_free(isolated_db, sta
 
 
 def test_main_on_related_work_gets_no_news_row_at_the_end(isolated_db, started):
-    """O34 limit 2: main hears a side run through its O15 note when on related work."""
+    """Main hears a side run through its progress note when on related work."""
     db = get_db()
     try:
         seed_thread(db, "owner")
@@ -397,14 +397,14 @@ def test_a_failed_run_returns_its_edits_without_a_re_read(isolated_db, started, 
         assert db.execute("SELECT given_run FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()[0] is None
         assert feedback_answered.unchecked_edits(db, page)
         news = db.execute("SELECT text FROM doc_page_news WHERE node_id=? AND kind='side_run'", (page,)).fetchone()
-        # O41: a stop at a limit is told by the break that unblocks the page, so it leaves no row here.
+        # A stop at a limit is told by the break that unblocks the page, so it leaves no row here.
         assert news is None if at_limit else "Still open on " in news[0]
     finally:
         db.close()
 
 
 def test_a_rolled_back_delivery_starts_no_side_run(isolated_db, started):
-    """O39 (b): the run starts only once the claim that names it commits."""
+    """The run starts only once the claim that names it commits."""
     from doceditor.page_claims import route
     from plans import public
     from page_claim_helpers import busy_elsewhere
@@ -444,7 +444,7 @@ def test_startup_lets_go_of_every_side_run_without_starting_one(isolated_db, sta
 
 
 def test_side_run_spend_is_recorded_as_its_own_source(isolated_db, started, monkeypatch):
-    """Condition 3: spend binds the way a review's does, under the side run's own source."""
+    """Spend binds the way a review's does, under the side run's own source."""
     from core import comment_side_run_runtime, fork_usage
 
     seen = {}
@@ -460,7 +460,7 @@ def test_side_run_spend_is_recorded_as_its_own_source(isolated_db, started, monk
     assert all(value is None for value in seen["binding"][0].values()) and seen["binding"][1] == ()
 
 
-# --- condition 2: page writes go through the live editor ----------------------------------------
+# --- page writes go through the live editor -----------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -498,11 +498,11 @@ async def test_a_side_run_write_merges_with_the_person_s_typing(ownership_scope,
         await manager.close()
 
 
-# --- O40 ----------------------------------------------------------------------------------------
+# --- after a run: notes, wakes and failures -----------------------------------------------------
 
 
 def test_the_note_goes_once_per_run_through_the_notes_path_and_a_stale_edit_conflicts(isolated_db, started):
-    """O40 (c): the note advances the task's revision, so an edit from an older read can't overwrite it."""
+    """The note advances the task's revision, so an edit from an older read can't overwrite it."""
     from plans import mutations, public
     from plans.errors import RevisionConflict
 
@@ -527,7 +527,7 @@ def test_the_note_goes_once_per_run_through_the_notes_path_and_a_stale_edit_conf
 
 
 def test_main_taking_the_page_hears_three_owed_batches_in_one_wake(isolated_db, started):
-    """O40 (d): one wake carries every batch that landed while the run held the page."""
+    """One wake carries every batch that landed while the run held the page."""
     from plan_execution_helpers import finish_turn
 
     db = get_db()
@@ -553,7 +553,7 @@ def test_main_taking_the_page_hears_three_owed_batches_in_one_wake(isolated_db, 
 
 
 def test_a_step_limit_failure_starts_no_new_run(isolated_db, started):
-    """O40 (a): a failed run never starts another run by itself, even with something owed."""
+    """A failed run never starts another run by itself, even with something owed."""
     from core.comment_side_run_runtime import failed
     from core.fork_runtime import ForkStepLimitReached
 
@@ -573,7 +573,7 @@ def test_a_step_limit_failure_starts_no_new_run(isolated_db, started):
 
 
 def test_a_failed_run_s_edit_stays_unchecked_and_goes_to_the_next_holder(isolated_db, started):
-    """O40 (b) with O25: the next run that has the page is given the edit the failed run left."""
+    """The next run that has the page is given the edit the failed run left."""
     db = get_db()
     try:
         artifact_id, root, page, _first = side_run_page(db)
@@ -594,7 +594,7 @@ def test_a_failed_run_s_edit_stays_unchecked_and_goes_to_the_next_holder(isolate
 
 
 def test_a_blocked_page_survives_a_restart(isolated_db, started):
-    """O40 (f): startup's reconcile lets go of running side runs only, never an O16 blocked row."""
+    """Startup's reconcile lets go of running side runs only, never a blocked row."""
     from core.comment_side_run_runtime import reconcile_startup_side_runs
 
     db = get_db()

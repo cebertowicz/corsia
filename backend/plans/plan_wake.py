@@ -45,7 +45,7 @@ REVIEW_FAILED = "review_failed"
 INTENT_REVISED = "intent_revised"
 #: The person's new words may bear on a running task this thread owns (``plans.person_input``).
 INTENT_INPUT = "intent_input"
-#: Only other agents' items landed on a page task this thread is working (``plans.person_input``, O38).
+#: Only other agents' items landed on a page task this thread is working (``plans.person_input``).
 PAGE_INPUT = "page_input"
 #: A task one of this thread's tasks depends on settled: in another plan, or
 #: failed or closed by someone else in its own (``plans.cross_plan``).

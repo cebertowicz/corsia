@@ -1,9 +1,9 @@
-"""The one claim on a page task: which run of its agent has the page (rule 3).
+"""The one claim on a page task: which run of its agent has the page.
 
 A row in ``doc_page_claims`` is keyed by the page task's node id. ``holder`` is ``main`` (the
-agent's main run, one run whatever turn it is in, O35), ``fork`` (a side run, ``fork_id``)
+agent's main run, one run whatever turn it is in), ``fork`` (a side run, ``fork_id``)
 or ``blocked`` (a side run failed at a limit: no run holds and none may start until the thread's
-next break, O16).
+next break).
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ _HELD = "SELECT node_id FROM doc_page_claims WHERE holder IN ('main','fork')"
 
 
 def held(db, node_ids) -> set[str]:
-    """The page tasks among ``node_ids`` whose page a run holds now (O30: the row reads as working).
+    """The page tasks among ``node_ids`` whose page a run holds now (the row reads as working).
 
     One query whatever the number of nodes: the table holds one row per page being worked, so it is
     read whole and matched here, never one query per node or an id list past SQLite's variable limit.
@@ -26,7 +26,7 @@ def held(db, node_ids) -> set[str]:
     return {str(row[0]) for row in db.execute(_HELD)} & wanted
 
 MAIN, FORK, BLOCKED = "main", "fork", "blocked"
-# Where the agent's main run is when something lands on a page no run holds (rule 3, O4).
+# Where the agent's main run is when something lands on a page no run holds.
 FREE, RELATED, UNRELATED = "free", "related", "unrelated"
 
 
@@ -51,7 +51,7 @@ def take(db, node_id: str, thread_id: str, who: str, fork_id: str | None = None)
 
 
 def main_state(db, thread_id: str, node_id: str) -> str:
-    """Free (no running turn), related (its selection is the page task or related to it) or unrelated (O4)."""
+    """Free (no running turn), related (its selection is the page task or related to it) or unrelated."""
     from core.artifact_review_runtime import has_running_turn
     from plans import public
 
@@ -64,7 +64,7 @@ def main_state(db, thread_id: str, node_id: str) -> str:
 
 
 def route(db, recipient: str, node_id: str, batch, items: list[dict], *, selected: bool = False) -> str:
-    """Hand what just landed on the page task to the run that takes it, in rule 3's order; return the holder.
+    """Hand what just landed on the page task to the run that takes it, in routing order; return the holder.
 
     Runs in the delivery's write transaction, after the batch joined or opened the task:
     - a run has the page: main hears it now; a side run's item waits on the task until that run
@@ -76,7 +76,7 @@ def route(db, recipient: str, node_id: str, batch, items: list[dict], *, selecte
     - no run has it and the agent is on unrelated work: a side run takes the page with every item the
       task still owes, and starts once this transaction commits.
     A blocked page (a side run failed at a limit) keeps the item on the task for the agent's next break.
-    A review fork that started before the task existed has the page (O44): the item waits for it.
+    A review fork that started before the task existed has the page: the item waits for it.
     """
     from doceditor import page_news, page_reviews
 
@@ -102,12 +102,12 @@ def route(db, recipient: str, node_id: str, batch, items: list[dict], *, selecte
 
 
 def take_free(db, thread_id: str, node_id: str, landed: list[tuple], *, wake: bool) -> str | None:
-    """Take a page no run has (rule 3 orders 2 to 4); None when another writer took it first.
+    """Take a page no run has (main if related or free, else a side run); None when another writer took it first.
 
     ``landed`` is what the main run hears now if it takes the page: (batch, items) pairs, all in one
-    wake (O40 (d)). A side run is given every batch the task owes, ``landed`` included (a batch landing
+    wake. A side run is given every batch the task owes, ``landed`` included (a batch landing
     now is not linked to the task until its delivery commits), and starts after commit.
-    A review waiting on the task (O44) goes with the page: main is given it, and a side run is that
+    A review waiting on the task goes with the page: main is given it, and a side run is that
     review's own fork, which is given no batch (they wait for its release). A review fork already
     running on the page has it.
     """
@@ -152,12 +152,12 @@ def page_artifact(db, node_id: str) -> str | None:
 
 
 def release_side_run(db, fork_id: str, *, note: str | None, writes: int) -> str | None:
-    """A side run's clean end, in one write transaction (MAP 3.2, O14, O25, O33, O34).
+    """A side run's clean end, in one write transaction.
 
     Marks checked the edits it was given, appends its note for the agent to the page task, leaves a
     news row for the main run's next break unless main is on related work, and lets go of the page.
     Then the re-read: a batch the task owes that was never given to this run (it landed while the
-    run held the page), and a review that waited on the task (O44), go through rule 3 again; what
+    run held the page), and a review that waited on the task, are routed again; what
     this run was given and left open waits for the main run, as the run was told. A review fork
     lets go here too, with no note and no writes counted. Returns the new holder, or None when the
     page is free.
@@ -176,10 +176,10 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int) -> str 
     if note:
         from prompts.comment_side_run import note_block
 
-        # Once per run, through the notes' one path (O40): it advances the task's revision.
+        # Once per run, through the notes' one path: it advances the task's revision.
         public.append_task_note(db, node_id, note_block(doc, note), event="side_run_note_appended", key="fork_id",
                                 value=fork_id, provenance="document.side_run")
-    # Main on related work hears the end in its O15 note; otherwise, or if it can't be told, a row waits.
+    # Main on related work hears the end in its progress note; otherwise, or if it can't be told, a row waits.
     if side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(finished=True, open_lines="")) is None:
         page_news.add(db, thread_id=thread_id, node_id=node_id, kind="side_run",
                       text=_side_run_news(db, node_id, fork_id, doc=doc, note=note, writes=writes))
@@ -189,8 +189,8 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int) -> str 
 
 def reroute(db, thread_id: str, node_id: str, fork_id: str) -> str | None:
     """The re-read once ``fork_id`` has let go: a batch the task owes that was never given to that run
-    (it landed while the run held the page), and a review that waited on the task (O44), go through
-    rule 3 again. Returns the new holder, or None when the page stays free."""
+    (it landed while the run held the page), and a review that waited on the task, are routed
+    again. Returns the new holder, or None when the page stays free."""
     from doceditor import page_reviews
 
     landed = _never_given(db, node_id, fork_id)
@@ -200,12 +200,12 @@ def reroute(db, thread_id: str, node_id: str, fork_id: str) -> str | None:
 
 
 def fail_side_run(db, fork_id: str, *, at_limit: bool) -> bool:
-    """A side run that failed: no re-read (MAP 3.5). At an account usage limit the page is blocked
-    until the thread's next break (O16); otherwise it is let go. Either way the edits it never checked
+    """A side run that failed: no re-read. At an account usage limit the page is blocked
+    until the thread's next break; otherwise it is let go. Either way the edits it never checked
     go back to open, so the run that next has the page is given them and no finish stays refused
-    (O31). Main on related work gets no news row; it hears the end through the O15 note (O34 (2)).
+    for good. Main on related work gets no news row; it hears the end through its progress note.
     A blocked page's line is written by the break that unblocks it, which knows who then has the
-    page (O41), so a stop at a limit leaves no row and no O15 line here."""
+    page, so a stop at a limit leaves no row and no progress line here."""
     from doceditor import feedback_answered, page_news, side_run_progress
     from prompts.comment_side_run import progress_end
 
@@ -232,10 +232,10 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool) -> bool:
 
 
 def main_turn_end(db, thread_id: str, *, clean: bool) -> int:
-    """O35 (2), (3): a main turn's clean end marks checked the edits given to main (by name, or in a
+    """A main turn's clean end marks checked the edits given to main (by name, or in a
     message one of its turns took) on each page main holds while its selection is that page task or
     related work. A failed turn, or main with no selection or on unrelated work, marks nothing: an
-    unrelated turn never checks an edit (O32). A page task settled while main held it (O7 let main
+    unrelated turn never checks an edit. A page task settled while main held it (the finish check let main
     finish because this end checks its edits) is marked on a clean end whatever the selection is now,
     and its row goes on any end. Runs in the turn end's write; one indexed read when main holds no
     page. Returns the number of edits marked."""
@@ -264,7 +264,7 @@ def _side_run_news(db, node_id: str, fork_id: str, *, doc: str, note: str | None
            JOIN doc_feedback_batches b ON b.id=i.batch_id WHERE b.delivered_node_id=? AND b.given_run IS ?""",
         (node_id, fork_id),
     ).fetchone()
-    # An edit is checked, not answered (O29): the run's clean end has just marked the ones it was given.
+    # An edit is checked, not answered: the run's clean end has just marked the ones it was given.
     checked = db.execute(
         """SELECT COUNT(*) FROM doc_feedback_batches b WHERE b.delivered_node_id=? AND b.given_run IS ?
            AND b.edit_checked_at IS NOT NULL
@@ -276,7 +276,7 @@ def _side_run_news(db, node_id: str, fork_id: str, *, doc: str, note: str | None
 
 
 def open_lines(db, node_id: str) -> str:
-    """What the page task still owes the main run, as O29 lines; empty when nothing is owed."""
+    """What the page task still owes the main run, one line per item; empty when nothing is owed."""
     from doceditor import feedback_answered
     from plans import public
 
@@ -312,7 +312,7 @@ def _value(batch, key: str) -> str:
 
 def _wake_main(db, node_id: str, landed: list[tuple]) -> None:
     """Wake the main run once with every landed batch; it is given them once one of its turns takes the
-    wake (O35)."""
+    wake."""
     from doceditor import feedback_answered
     from plans import public
 

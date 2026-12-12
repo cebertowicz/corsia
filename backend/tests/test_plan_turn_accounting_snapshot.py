@@ -452,5 +452,5 @@ def test_turn_start_read_count_is_flat_for_eligible_work(db):
     # +9 (measured 122 -> 131): the app's pick reads the open top-level order and
     # readiness once, so it never passes ready work ranked above (#3160).
     # +1 (measured 131 -> 132): the projection's one read of held page claims, so a page task
-    # a run is working shows as working (O30).
+    # a run is working shows as working.
     assert hundred == one <= 132

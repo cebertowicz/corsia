@@ -188,7 +188,7 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
     # fixture loads those real schemas rather than a hand-copied subset.
     conn.executescript(ARTIFACT_IDENTITY_SCHEMA_SQL)
     conn.executescript(STRUCTURED_PLAN_SCHEMA_SQL)
-    # Archive drops the thread's page news (O34).
+    # Archive drops the thread's page news.
     conn.executescript(PAGE_CLAIMS_SCHEMA_SQL)
     return conn
 
@@ -2277,7 +2277,7 @@ def _seed_page_news(db, *thread_ids: str) -> None:
 
 
 def test_archiving_a_thread_drops_its_page_news_and_only_its_own(tmp_path):
-    """An archived thread takes no more breaks, so no note reads its page news (O34)."""
+    """An archived thread takes no more breaks, so no note reads its page news."""
     db = _db()
     _add_session(db, "s1", state="active", last_activity=NOW - timedelta(days=1))
     _add_session(db, "s2", state="active", last_activity=NOW - timedelta(days=1))

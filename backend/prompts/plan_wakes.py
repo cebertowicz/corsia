@@ -47,7 +47,7 @@ WAKE_INTENT_REVISED = (
 )
 WAKE_INTENT_INPUT = ("[CORSIA plan] New words from the person may bear on {title} (revision {requirements_revision}). "
                      "If they change the task, revise its intent and add these words; if not, carry on.")
-#: The same wake's line for another agent's items on the page (O37): evidence to weigh, never intent.
+#: The same wake's line for another agent's items on the page: evidence to weigh, never intent.
 WAKE_PAGE_INPUT = ("[CORSIA plan] New on {title} (revision {requirements_revision}) from {author}: "
                    "weigh it against the source as your next step, then carry on.")
 #: Added to ``WAKE_INTENT_INPUT`` once per reply that joined a task its owner is working (``plans.feedback_join``).

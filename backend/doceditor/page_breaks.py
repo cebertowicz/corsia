@@ -1,20 +1,20 @@
-"""The agent's break, as its page tasks see it (O11, O12, O16, O28, O31, O34, O39 (4), O41).
+"""The agent's break, as its page tasks see it.
 
 A break is a plans attempt transition for the agent's thread: a task selected (``START``) or let go
 (``RELEASE``: settled, set aside or switched). Plans calls ``on_break`` once the transition has
 committed (``plans.admission_attempts``), never inside its transaction. Here, in one write
 transaction of its own:
 
-- a page the main run holds while its new work is unrelated is let go (O11): the edits it never
-  checked go back to open, and what the task still owes follows rule 3, so a side run takes it;
+- a page the main run holds while its new work is unrelated is let go: the edits it never
+  checked go back to open, and what the task still owes is routed again, so a side run takes it;
   a settled page main holds stays until main's turn ends (``page_claims.main_turn_end``);
-- a page a side run left blocked at an account usage limit (O16) is unblocked and follows rule 3
+- a page a side run left blocked at an account usage limit is unblocked and routed again
   from the main run's new state: main takes it on related work or when free, a new side run on
-  unrelated work (O41), at most one per page per break;
-- main starting a page task no run holds takes the page and is given what the task owes (O31:
-  'take at the break'), so a finish refused for an edit nobody was given is never refused for good;
+  unrelated work, at most one per page per break;
+- main starting a page task no run holds takes the page and is given what the task owes
+  at the break, so a finish refused for an edit nobody was given is never refused for good;
 - everything the main run did not hear live (``doc_page_news``) goes into one note, grouped by
-  page, oldest first, and the rows are deleted in the same transaction that queues it (O34 (3)).
+  page, oldest first, and the rows are deleted in the same transaction that queues it.
 
 A thread with no claim, no news and no page task starting gets one read and no write. A failure is
 logged and swallowed: the plan transition has already committed and must not be undone by it.
@@ -37,7 +37,7 @@ _ANYTHING = """SELECT EXISTS(SELECT 1 FROM doc_page_claims WHERE thread_id=?)
 
 
 def on_break(executor: str, node_id: str, kind: str) -> None:
-    """Run the agent's break for its page tasks, after the plan transition committed (O12)."""
+    """Run the agent's break for its page tasks, after the plan transition committed."""
     from infra.database import get_db, write_transaction
 
     try:
@@ -63,7 +63,7 @@ def _break(db, thread_id: str, node_id: str, kind: str) -> None:
         page = str(claim["node_id"])
         if settled(db, page):
             # A side run keeps its row until it ends, and main until its turn ends: that end checks
-            # the edits main was given, which let it finish (O7, O35 (3)).
+            # the edits main was given, which let it finish.
             if claim["holder"] == page_claims.BLOCKED:
                 db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (page,))
             continue
@@ -85,8 +85,8 @@ def settled(db, node_id: str) -> bool:
 
 
 def _main_lets_go(db, thread_id: str, page: str) -> None:
-    """O11: main keeps the page on the page task, related work, or when free; on unrelated work it lets
-    go, and its open items follow rule 3: what the task owes, and a review it has not submitted (O44)."""
+    """Main keeps the page on the page task, related work, or when free; on unrelated work it lets
+    go, and its open items are routed again: what the task owes, and a review it has not submitted."""
     from doceditor import feedback_answered, page_claims, page_reviews
 
     if page_claims.main_state(db, thread_id, page) != page_claims.UNRELATED:
@@ -98,7 +98,7 @@ def _main_lets_go(db, thread_id: str, page: str) -> None:
 
 
 def _unblock(db, thread_id: str, page: str) -> str:
-    """O16, O41: the blocked row goes and the page follows rule 3 from main's new state; returns the
+    """The blocked row goes and the page is routed again from main's new state; returns the
     limit line for the note, which says what happened at this break."""
     from doceditor import feedback_answered, page_claims, page_reviews
     from prompts.comment_side_run import side_run_stopped
@@ -115,8 +115,8 @@ def _unblock(db, thread_id: str, page: str) -> str:
 
 
 def _take_at_start(db, thread_id: str, page: str) -> None:
-    """O31: main starting a page task no run holds takes the page with everything the task owes,
-    a review waiting there included (O44); a review fork already running on the page keeps it."""
+    """Main starting a page task no run holds takes the page with everything the task owes,
+    a review waiting there included; a review fork already running on the page keeps it."""
     from doceditor import feedback_answered, page_claims, page_reviews
 
     if page_reviews.claim_running(db, thread_id, page):
@@ -129,7 +129,7 @@ def _take_at_start(db, thread_id: str, page: str) -> None:
 
 
 def _give_main(db, page: str) -> None:
-    """Take at the break: main is given every batch the task owes, by name (O35)."""
+    """Take at the break: main is given every batch the task owes, by name."""
     from doceditor import feedback_answered
 
     feedback_answered.give(db, feedback_answered.owed_batches(db, page), run=feedback_answered.MAIN)
@@ -145,7 +145,7 @@ def _names(db, page: str) -> tuple[str, str]:
 
 
 def _note(db, thread_id: str, limits: dict[str, str]) -> None:
-    """One note with everything main did not hear live, then the rows go, in this transaction (O34 (3))."""
+    """One note with everything main did not hear live, then the rows go, in this transaction."""
     from doceditor import feedback_answered
     from plans import public
     from prompts.comment_side_run import break_note

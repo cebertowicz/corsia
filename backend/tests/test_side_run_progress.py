@@ -1,4 +1,4 @@
-"""The note main hears while it is on related work and a side run has the page (O15, O39 (5), O41 (3), O43)."""
+"""The note main hears while it is on related work and a side run has the page."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ def _take(db, message_id: str) -> None:
     db.commit()
 
 
-# --- the strings, whole (O39 (5), O43) -----------------------------------------------------------
+# --- the strings, whole --------------------------------------------------------------------------
 
 
 def test_the_first_note_reads_whole():
@@ -107,7 +107,7 @@ def test_the_closing_lines_read_whole():
 
 
 def test_page_changes_count_where_the_line_first_appeared_and_other_lines_keep_their_order():
-    """O43 (3): a page change between two other step lines."""
+    """A page change between two other step lines."""
     note = None
     for line in ["- replied to comment c1", "- changed the page", "- resolved comment c2",
                  "- changed the page", "- changed the page", "- accepted suggestion s1"]:
@@ -117,7 +117,7 @@ def test_page_changes_count_where_the_line_first_appeared_and_other_lines_keep_t
         "- accepted suggestion s1"]
 
 
-# --- one unread note per run (O15, O41 (3)) ------------------------------------------------------
+# --- one unread note per run ---------------------------------------------------------------------
 
 
 def test_steps_merge_into_the_one_unread_note_and_the_count_rises(isolated_db):
@@ -180,7 +180,7 @@ def test_a_run_without_its_page_tells_nothing(isolated_db):
         db.close()
 
 
-# --- the end (O34 (2), O39 (5), O41) -------------------------------------------------------------
+# --- the end -------------------------------------------------------------------------------------
 
 
 def test_a_clean_end_closes_the_note_and_leaves_no_news_row(isolated_db, started):
@@ -227,7 +227,7 @@ def test_a_stop_at_a_limit_adds_no_closing_line_its_break_tells_it(isolated_db, 
 
 
 def test_an_end_main_cannot_be_told_of_leaves_the_news_row(isolated_db, started, monkeypatch):
-    """Worst case a duplicate, never a loss (O34 (3))."""
+    """Worst case a duplicate, never a loss."""
     from plans import public
 
     db = get_db()

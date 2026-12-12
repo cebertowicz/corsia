@@ -1,4 +1,4 @@
-"""The agent's break, as its page tasks see it (O11, O16, O28, O31, O34, O39 (4), O41).
+"""The agent's break, as its page tasks see it.
 
 A break is a plans attempt transition for the agent's thread; ``doceditor.page_breaks.on_break``
 runs once it has committed. Each test sets the page up, commits, and breaks.
@@ -65,7 +65,7 @@ def _person_edit(db, artifact_id: str) -> str:
     with write_transaction(db, scope="test_page_break_edit") as connection:
         batch_id = feedback_batch_edits.record_edit(
             connection, artifact_id=artifact_id, recipient_id="owner", author_kind="user",
-            author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Steve",
+            author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Sam",
             path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
         )
     feedback_batches.deliver_person_comment(db, [batch_id], artifact_id)
@@ -165,7 +165,7 @@ def test_a_break_with_no_claim_no_news_and_no_page_task_reads_once_and_writes_no
     assert len(reads) == 2
 
 
-# --- O11: main lets go of a page when it moves to unrelated work ---------------------------------
+# --- main lets go of a page when it moves to unrelated work --------------------------------------
 
 
 def test_main_moving_to_unrelated_work_lets_go_and_a_side_run_takes_what_is_owed(isolated_db, started):
@@ -204,7 +204,7 @@ def test_main_on_its_page_task_keeps_the_page(isolated_db, started):
         db.close()
 
 
-# --- O16, O41: a blocked page follows rule 3 at the break ----------------------------------------
+# --- a blocked page is routed again at the break -------------------------------------------------
 
 
 @pytest.mark.parametrize("running", [False, True], ids=["free", "related"])
@@ -258,7 +258,7 @@ def test_a_blocked_page_with_main_on_unrelated_work_starts_exactly_one_side_run(
         db.close()
 
 
-# --- O31: an edit given to no one is taken at the break that starts the page task ----------------
+# --- an edit given to no one is taken at the break that starts the page task ---------------------
 
 
 def test_an_edit_given_to_no_one_is_taken_when_main_starts_the_page_task_and_the_finish_is_allowed(
@@ -288,7 +288,7 @@ def test_an_edit_given_to_no_one_is_taken_when_main_starts_the_page_task_and_the
         db.close()
 
 
-# --- O34, O39 (4), O28: one note, grouped by page, then the rows go -----------------------------
+# --- one note, grouped by page, then the rows go ------------------------------------------------
 
 
 def test_the_note_groups_rows_by_page_oldest_first_with_the_all_answered_line_once_per_page(
@@ -380,7 +380,7 @@ def test_a_failed_queue_write_leaves_the_rows_and_is_logged_not_raised(isolated_
 
 def test_closing_the_page_task_keeps_mains_claim_until_its_turn_ends(isolated_db, started):
     """The real hook: the close's release commits and its break runs; main's claim on the settled task
-    stays until main's turn ends, whose clean end checks the edits main was given (O35 (3))."""
+    stays until main's turn ends, whose clean end checks the edits main was given."""
     from automation.plan_liveness_terminal import on_thread_turn_complete
     from automation.turn_end_effects import _record_turn_end
 
