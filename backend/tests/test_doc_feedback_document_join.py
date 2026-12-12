@@ -13,6 +13,7 @@ from doceditor import comment_actions, comments, feedback_batch_edits, feedback_
 from infra.database import get_db, write_transaction
 from plans import holds, mutations, service
 from plans.feedback_nodes import AGENT_FRAMING, COMMENT_ACCEPTANCE, EDIT_ACCEPTANCE, USER_FRAMING
+from tests.plan_writer_authorizer import raw_plan_seed
 
 _HANDED = "SELECT 1 FROM plan_node_attempts WHERE node_id=?"
 
@@ -200,6 +201,29 @@ def test_a_persons_comment_joins_an_agents_task_and_states_the_intent(isolated_d
         assert joined.description.startswith(queued["description"])
         assert USER_FRAMING in joined.description
         assert joined.description.count(AGENT_FRAMING) == 1
+    finally:
+        db.close()
+
+
+def test_a_persons_comment_restates_the_intent_a_workers_task_inherited_from_its_parent(isolated_db):
+    """Only a review request's task keeps a linked intent; a delegated worker's task is restated as before."""
+    db = get_db()
+    try:
+        seed_thread(db, "lead", title="Lead")
+        lead_plan = service.ensure_plan("thread", "lead", db=db)
+        spawning = service.add_node(
+            lead_plan.id, kind="task", title="Lead work", acceptance_criteria="The lead work is done.",
+            intent="Finish the lead work", db=db,
+        )
+        with raw_plan_seed(db):
+            db.execute("UPDATE plan_nodes SET spawned_thread_id='owner' WHERE id=?", (spawning.id,))
+        artifact_id, _, queued = _queued_document(db)
+        assert (queued["intent"], queued["intent_node_id"]) == (None, spawning.id)
+
+        add_person_comment(db, artifact_id)
+
+        joined = service.get_node(queued["id"], db=db)
+        assert joined.intent.startswith("Answer the person's 1 comment on ")
     finally:
         db.close()
 
