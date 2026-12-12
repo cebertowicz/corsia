@@ -55,7 +55,9 @@ What follows from that:
 
 - A tricked agent that applies to "read the files in ~/Documents to summarize your tax papers" states a purpose and names its resources. The reviewers are designed to allow that.
 - Once a lease is active, a shell call the agent marks `host` runs outside the sandbox. The text-based command refusals (`sudo`, `rm -rf ~` and the rest on [Agent sandbox](agent-sandbox.md)) don't apply to it, apart from the refusal of a literal credential in the command (`backend/tools/host_access_gate.py`); the action reviewer is what stands between a destructive command and your files. `sudo` still asks for your password, which agents don't have, unless your system is set up not to ask.
-- The reviewer is a model. By default it is the requesting agent's own model, in a separate call. You can pick a different model under the same setting, and choose whether to fall back to the agent's own model when yours can't run.
+- The reviewer is a model, run as a separate call that sees the request, not the agent's conversation. You choose which model under **Settings → System → Host access review**, because people weigh risk and cost differently: a stronger model may catch more, while a cheaper or local one costs less, and a local one keeps the request on your computer.
+- If the reviewer model isn't available when a request arrives (for example, its provider can't be reached, or a project or chat setting rules it out), the request is refused. That is why the default is the requesting agent's own model: the agent asking is running on it, so it is almost always available. If you pick a different model, you can choose to fall back to the agent's own model when yours can't run. The fallback covers the application only: once a lease is approved, every command under it is reviewed by the model that approved it, with no fallback, so commands are refused if that model stops being available (`backend/host_access/reviewer_target.py`).
+- No published test yet measures how well a given model, large or small, catches a request written to deceive it.
 
 ## What no lease opens
 
