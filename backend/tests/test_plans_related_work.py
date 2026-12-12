@@ -1,4 +1,4 @@
-"""Page rule 3: related work is the same top-level item, a dependency between the branches, or the page's owner."""
+"""Related work is the same top-level item, a dependency between the branches, or the page's owner."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ def test_different_top_level_items_without_an_edge_are_unrelated(isolated_db):
 
 
 def test_a_dependency_on_an_ancestor_relates_the_branches_both_ways(isolated_db):
-    """O19: an edge between any node on one task's chain and any node on the other's."""
+    """An edge between any node on one task's chain and any node on the other's."""
     db = get_db()
     try:
         plan = _plan(db)
@@ -98,7 +98,7 @@ def test_one_big_top_level_item_makes_everything_related(isolated_db):
 
 
 def test_the_page_owner_counts_as_related_to_its_page_task(isolated_db):
-    """O1 option A: the page's task sits beside its owner, yet working the owner is related work."""
+    """The page's task sits beside its owner, yet working the owner is related work."""
     db = get_db()
     try:
         plan = _plan(db)

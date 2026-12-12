@@ -346,7 +346,7 @@ def create_review_node(db, reviewer_thread_id: str, request: Any) -> FeedbackNod
     path = str(artifact["path"] or artifact["external_id"])
     page = feedback_join.page_task(db, reviewer_thread_id, artifact_id)
     if page is not None:
-        # The reviewer already has the page's one task: the review joins it (page rule 1).
+        # The reviewer already has the page's one task: the review joins it.
         node = service._node_row(db, page)
         acceptance = str(node["acceptance_criteria"] or "")
         feedback_join.join(

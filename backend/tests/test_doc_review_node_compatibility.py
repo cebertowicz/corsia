@@ -98,7 +98,7 @@ def test_nonterminal_settlement_failure_rolls_back_delivery_and_request(review_e
 
 
 def test_an_escalated_review_joins_the_reviewers_open_task_for_the_page(review_env):
-    """Page rule 1 (review failures): the review joins the page's one task, not a new one."""
+    """An escalated review joins the page's one task, not a new one."""
     from doc_feedback_helpers import feedback_nodes
     from plans.review_request_framing import REVIEW_ACCEPTANCE
 
@@ -107,7 +107,7 @@ def test_an_escalated_review_joins_the_reviewers_open_task_for_the_page(review_e
     root, _ = add_comment(db, aid, author_id="reviewer", author="Reviewer")
     for batch in batches(db, state="open"):
         feedback_batches.close_batch(db, batch["id"], "quiet")
-    _, feedback = add_comment(db, aid, author_kind="user", author_id=None, author="Steve", parent_id=root["id"])
+    _, feedback = add_comment(db, aid, author_kind="user", author_id=None, author="Sam", parent_id=root["id"])
     feedback_batches.deliver_person_comment(db, feedback["batch_ids"], aid)
     (page,) = feedback_nodes(db, "reviewer")
     count = db.execute("SELECT COUNT(*) FROM plan_nodes").fetchone()[0]

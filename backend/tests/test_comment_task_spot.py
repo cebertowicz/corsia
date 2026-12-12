@@ -144,7 +144,7 @@ def test_no_owning_task_and_no_current_task_appends_as_before(isolated_db):
 
 
 def test_no_owning_task_goes_right_after_the_branch_being_worked(isolated_db):
-    """Page rule 2: with no owner, right after the branch the agent is working in (was: last)."""
+    """With no owner, the page's task goes right after the branch the agent is working in (was: last)."""
     db = get_db()
     try:
         seed_thread(db, "owner")
@@ -172,14 +172,14 @@ def test_no_owning_task_goes_right_after_the_branch_being_worked(isolated_db):
 
 
 def test_a_task_that_asked_the_person_to_review_the_page_owns_it(isolated_db):
-    """Page rule 2: the review ask's link counts as owning; the page's task sits right after it, not inside."""
+    """The review ask's link counts as owning; the page's task sits right after it, not inside."""
     db = get_db()
     try:
         seed_thread(db, "owner")
         seed_thread(db, "author", title="Reviewer")
         plan = service.ensure_plan("thread", "owner", db=db)
         _task(plan.id, "First", db)
-        asking = _task(plan.id, "Ask Steve to review the page", db)
+        asking = _task(plan.id, "Ask Sam to review the page", db)
         _task(plan.id, "Third", db)
         artifact_id = seed_document(db, "owner")
         artifact_links.link(asking, artifact_id, "attention", actor_id=None, provenance="test", db=db)
@@ -188,7 +188,7 @@ def test_a_task_that_asked_the_person_to_review_the_page_owns_it(isolated_db):
         node_id = _agent_batch(db, artifact_id)
         node = service.get_node(node_id, db=db)
 
-        assert _top(db, plan.id) == ["First", "Ask Steve to review the page", node.title, "Third"]
+        assert _top(db, plan.id) == ["First", "Ask Sam to review the page", node.title, "Third"]
         assert node.parent_id is None
     finally:
         db.close()
@@ -201,7 +201,7 @@ def test_a_result_link_still_owns_before_a_review_ask(isolated_db):
         seed_thread(db, "author", title="Reviewer")
         plan = service.ensure_plan("thread", "owner", db=db)
         writing = _task(plan.id, "Write the page", db)
-        asking = _task(plan.id, "Ask Steve to review the page", db)
+        asking = _task(plan.id, "Ask Sam to review the page", db)
         artifact_id = seed_document(db, "owner")
         artifact_links.link(asking, artifact_id, "attention", actor_id=None, provenance="test", db=db)
         artifact_links.link(writing, artifact_id, "result", actor_id=None, provenance="test", db=db)
@@ -210,13 +210,13 @@ def test_a_result_link_still_owns_before_a_review_ask(isolated_db):
         node_id = _agent_batch(db, artifact_id)
         title = service.get_node(node_id, db=db).title
 
-        assert _top(db, plan.id) == ["Write the page", title, "Ask Steve to review the page"]
+        assert _top(db, plan.id) == ["Write the page", title, "Ask Sam to review the page"]
     finally:
         db.close()
 
 
 def test_working_the_owning_task_keeps_its_selection(isolated_db):
-    """O1 option A: the page's task goes beside the owner, so the owner keeps no children and stays selected."""
+    """The page's task goes beside the owner, so the owner keeps no children and stays selected."""
     db = get_db()
     try:
         seed_thread(db, "owner")

@@ -188,7 +188,7 @@ def test_multiple_tagged_reply_contexts_name_each_root_when_cut(isolated_db):
 
 
 def test_person_reply_to_a_task_handed_then_released_joins_it_without_a_wake(isolated_db):
-    """Page rule 1: the reply joins the page's task (was: its own task); not being worked, it wakes no one."""
+    """The reply joins the page's task (was: its own task); not being worked, it wakes no one."""
     from plans import admission
 
     db = get_db()
@@ -212,7 +212,7 @@ def test_person_reply_to_a_task_handed_then_released_joins_it_without_a_wake(iso
 
 
 def test_agent_replies_join_the_task_its_owner_is_working(isolated_db):
-    """Page rule 1: an agent's replies join the page's one task (was: their own task)."""
+    """An agent's replies join the page's one task (was: their own task)."""
     db = get_db()
     try:
         seed_thread(db, "owner")
@@ -248,7 +248,7 @@ def test_reply_after_the_task_finished_gets_its_own_task(isolated_db):
 
 
 def test_reply_to_a_parked_task_joins_it(isolated_db):
-    """Page rule 1: a held task takes the reply and keeps its hold (was: its own task)."""
+    """A held task takes the reply and keeps its hold (was: its own task)."""
     db = get_db()
     try:
         artifact_id, root, first = _queued_thread(db)
@@ -271,7 +271,7 @@ def test_reply_to_a_parked_task_joins_it(isolated_db):
 
 
 def test_reply_to_a_task_set_aside_in_later_joins_it_and_brings_it_back(isolated_db):
-    """Page rule 1: a parked task comes back when something joins it (was: its own task)."""
+    """A parked task comes back when something joins it (was: its own task)."""
     db = get_db()
     try:
         artifact_id, root, first = _queued_thread(db)

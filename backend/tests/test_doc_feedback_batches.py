@@ -31,7 +31,7 @@ def add_user_edit(db, artifact_id: str, recipient_id: str = "owner") -> None:
 
 
 def test_person_comments_join_the_one_task_for_the_page(isolated_db):
-    """Page rule 1: all three share the page's one task (was: the first's task, then a queued one)."""
+    """All three share the page's one task (was: the first's task, then a queued one)."""
     db = get_db()
     try:
         seed_thread(db, "owner", title="Documents")
@@ -116,7 +116,7 @@ def test_user_comment_delivers_immediately_and_client_replay_is_a_noop(isolated_
 
 
 def test_comment_while_the_pages_task_is_selected_joins_it_without_a_second_selection(isolated_db):
-    """Page rule 1: the second comment joins the selected task and reaches its owner as input (was: a queued task)."""
+    """The second comment joins the selected task and reaches its owner as input (was: a queued task)."""
     db = get_db()
     try:
         seed_thread(db, "owner")

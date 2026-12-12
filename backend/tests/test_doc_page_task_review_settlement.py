@@ -1,7 +1,7 @@
 """A review on the page's one task ends alone; whichever input finishes last accepts the task.
 
-Page rule 1: the task is done only when everything in it is answered. A review
-joins the reviewer's page task (rules 1-3), so its submit or cancel must not
+The page's one task is done only when everything in it is answered. A review
+joins the reviewer's page task, so its submit or cancel must not
 close the comments that task also holds, and their settlement must not end the
 review early.
 """
