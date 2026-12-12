@@ -28,7 +28,7 @@ from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
 from registry import models, service, view
 from registry.doc_freshness import mark_verified
-from registry.identity_bridge import OWNER_REGISTRATION_STATES
+from registry.identity_bridge import PANE_REGISTRATION_STATES
 from registry.shared_principals import UI_PRINCIPAL
 
 router = APIRouter(prefix="/api", tags=["registry"])
@@ -87,7 +87,13 @@ class ArtifactKeepPatch(BaseModel):
 
 @router.patch("/artifacts/{artifact_id}/keep")
 async def patch_artifact_keep(artifact_id: str, token: str, body: ArtifactKeepPatch):
-    """Restart the Keep period for an owned artifact."""
+    """Restart the Keep period for any file this thread's Files list shows.
+
+    Keep is offered on every row with a leave date, and the list shows subscribed
+    rows too, so the route takes the list's own registration states. A shared
+    workspace or project file (sentinel owner) is readable by any signed-in
+    person, so its access is this thread's own row.
+    """
     user = authenticate(token)
     if not user:
         raise HTTPException(401)
@@ -104,11 +110,11 @@ async def patch_artifact_keep(artifact_id: str, token: str, body: ArtifactKeepPa
                 if get_thread_for_user(body.thread_id, user["id"], db=db) is None:
                     return None
                 owner = models.get_artifact(artifact_id, db=db)
-                if (owner is None or is_owner_sentinel(owner["parent_thread_id"])
-                        or not may_access_artifact(owner["parent_thread_id"], user["id"], db=db)):
+                if owner is None or (not is_owner_sentinel(owner["parent_thread_id"])
+                                     and not may_access_artifact(owner["parent_thread_id"], user["id"], db=db)):
                     return None
                 row = normalized_row_by_id(db, artifact_id, parent_thread_id=body.thread_id,
-                                           registration_states=OWNER_REGISTRATION_STATES)
+                                           registration_states=PANE_REGISTRATION_STATES)
                 if row is None or not keep_artifact(artifact_id, kind="person", by_id=user["id"],
                                                     source="manual", db=db):
                     return None

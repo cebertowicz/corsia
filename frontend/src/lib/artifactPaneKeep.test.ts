@@ -1,9 +1,9 @@
 /**
  * artifactPaneKeep.test.ts
  *
- * Keep's save path, held against pinning's: one route call then a pane re-read,
- * and no message of its own either way — the approved design gives Keep no error
- * state, and the row's own leave date is the feedback while the save lands.
+ * Keep's save path: one route call then a pane re-read either way, and no message
+ * of its own: the approved design gives Keep no error state, and the row's own
+ * leave date is the feedback. A failed save is logged, never swallowed.
  */
 
 import { get } from 'svelte/store';
@@ -43,13 +43,17 @@ describe('keepArtifact', () => {
 		expect(get(toasts)).toHaveLength(0);
 	});
 
-	it('says nothing on failure and re-reads nothing — the leave date is still the truth', async () => {
-		vi.mocked(setArtifactKept).mockRejectedValueOnce(new Error('keep failed'));
+	it('logs a failed save and still re-reads, so the row shows the server answer', async () => {
+		const failure = new Error('keep failed');
+		vi.mocked(setArtifactKept).mockRejectedValueOnce(failure);
+		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const reload = vi.fn();
 
 		await keepArtifact('artifact-1', 'thread-1', reload);
 
 		expect(get(toasts)).toHaveLength(0);
-		expect(reload).not.toHaveBeenCalled();
+		expect(logged).toHaveBeenCalledWith('Keep failed', failure);
+		expect(reload).toHaveBeenCalledTimes(1);
+		logged.mockRestore();
 	});
 });

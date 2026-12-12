@@ -207,8 +207,8 @@
 	}
 
 	// Keep restarts how long a file lasts, on the same in-flight map as Pin and
-	// Remove so a row still takes one mutation at a time. It reports nothing
-	// itself: the row's own leave date is the feedback, until the re-read lands.
+	// Remove so a row still takes one mutation at a time. It shows nothing
+	// itself: the re-read always runs, and the row's own leave date is the feedback.
 	function keepRow(artifactId: string) {
 		void setRowKept(artifactId);
 	}
