@@ -116,15 +116,15 @@ def side_run_news(*, doc: str, task: str, answered: int, comments: int, checked:
     return text
 
 
-def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str, new_run: bool = False) -> str:
+def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str) -> str:
     """What a failed side run's end tells the main run.
 
-    A stop at an account usage limit is told by the break that unblocks the page, which says who has
-    the page now: the main run, or a new side run when main's new work is unrelated.
+    A stop at an account usage limit is told by the break that unblocks the page, where the main run
+    takes the page itself.
     """
     if at_limit:
         text = (f"A side run of yours on {doc} stopped at an account usage limit. What it wrote stays. "
-                + ("A new side run has the page." if new_run else "The page is yours now."))
+                "The page is yours now.")
     else:
         text = f"A side run of yours on {doc} stopped before it finished. What it wrote stays."
     if open_lines:

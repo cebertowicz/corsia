@@ -204,7 +204,7 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool) -> bool:
     until the thread's next break; otherwise it is let go. Either way the edits it never checked
     go back to open, so the run that next has the page is given them and no finish stays refused
     for good. Main on related work gets no news row; it hears the end through its progress note.
-    A blocked page's line is written by the break that unblocks it, which knows who then has the
+    A blocked page's line is written by the break that unblocks it, where the main run takes the
     page, so a stop at a limit leaves no row and no progress line here."""
     from doceditor import feedback_answered, page_news, side_run_progress
     from prompts.comment_side_run import progress_end

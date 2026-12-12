@@ -185,7 +185,9 @@ def test_a_waiting_review_goes_to_a_free_main_run_at_the_release(review_env, run
     assert runs == {"side": [], "review": []}
 
 
-def test_a_review_waiting_on_a_blocked_page_runs_as_a_review_fork_at_the_break(review_env, runs):
+def test_a_review_waiting_on_a_blocked_page_goes_to_main_at_the_break(review_env, runs):
+    # After a run stopped at a limit, the agent takes the page itself at its next break, even when
+    # that break is for unrelated work: no review fork starts.
     db, aid = review_env
     busy = _busy(db)
     page, _root = _page(db, aid)
@@ -196,9 +198,11 @@ def test_a_review_waiting_on_a_blocked_page_runs_as_a_review_fork_at_the_break(r
 
     page_breaks.on_break("reviewer", busy, page_breaks.START)
 
-    assert runs == {"side": [], "review": [result["id"]]}
-    assert stored(db, result["id"])["state"] == "forked"
-    assert page_claims.holder(db, page)["fork_id"] == result["fork_id"]
+    assert runs == {"side": [], "review": []}
+    row = stored(db, result["id"])
+    assert (row["state"], row["node_id"], row["fork_id"]) == ("handed_back", page, None)
+    claim = page_claims.holder(db, page)
+    assert (claim["holder"], claim["fork_id"]) == (page_claims.MAIN, None)
 
 
 def _given_to_main(db, aid) -> tuple[str, str, dict]:

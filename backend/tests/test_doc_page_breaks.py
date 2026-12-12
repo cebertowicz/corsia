@@ -234,7 +234,8 @@ def test_a_blocked_page_goes_to_main_when_free_or_on_related_work(isolated_db, s
         db.close()
 
 
-def test_a_blocked_page_with_main_on_unrelated_work_starts_exactly_one_side_run(isolated_db, started):
+def test_a_blocked_page_goes_to_main_at_a_break_into_unrelated_work_and_starts_no_side_run(isolated_db, started):
+    """After a stop at a limit nothing on the page starts a run; at the next break the agent takes it itself."""
     db = get_db()
     try:
         comment, page, busy = _busy(db)
@@ -243,15 +244,15 @@ def test_a_blocked_page_with_main_on_unrelated_work_starts_exactly_one_side_run(
 
         page_breaks.on_break("owner", busy, page_breaks.START)
 
-        holder, fork_id = _holder(db, page)
-        assert holder == "fork" and started == [fork_id]
-        assert _given(db, page) == {fork_id}
+        assert _holder(db, page) == ("main", None)
+        assert started == []
+        assert _given(db, page) == {"main"}
         ((_id, content),) = _notes(db)
         assert content == (
             "Since your last break, on pages you didn't have:\n\n"
             f"Design (task “{TASK}”):\n"
             "A side run of yours on Design stopped at an account usage limit. What it wrote stays. "
-            f"A new side run has the page. Still open on “{TASK}”:\n"
+            f"The page is yours now. Still open on “{TASK}”:\n"
             f'- comment {comment["id"]} on Design: "Please check this point."'
         )
     finally:

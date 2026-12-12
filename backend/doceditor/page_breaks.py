@@ -8,9 +8,9 @@ transaction of its own:
 - a page the main run holds while its new work is unrelated is let go: the edits it never
   checked go back to open, and what the task still owes is routed again, so a side run takes it;
   a settled page main holds stays until main's turn ends (``page_claims.main_turn_end``);
-- a page a side run left blocked at an account usage limit is unblocked and routed again
-  from the main run's new state: main takes it on related work or when free, a new side run on
-  unrelated work, at most one per page per break;
+- a page a side run left blocked at an account usage limit is unblocked, and the main run takes
+  it with whatever the task owes, whatever its new work: after a limit nothing on the page starts
+  a run, and the agent takes it itself at its next break;
 - main starting a page task no run holds takes the page and is given what the task owes
   at the break, so a finish refused for an edit nobody was given is never refused for good;
 - everything the main run did not hear live (``doc_page_news``) goes into one note, grouped by
@@ -72,7 +72,7 @@ def _break(db, thread_id: str, node_id: str, kind: str) -> None:
         elif claim["holder"] == page_claims.BLOCKED:
             limits[page] = _unblock(db, thread_id, page)
     if kind == START and page_claims.holder(db, node_id) is None and not settled(db, node_id):
-        _take_at_start(db, thread_id, node_id)
+        _main_takes(db, thread_id, node_id)
     _note(db, thread_id, limits)
 
 
@@ -98,25 +98,21 @@ def _main_lets_go(db, thread_id: str, page: str) -> None:
 
 
 def _unblock(db, thread_id: str, page: str) -> str:
-    """The blocked row goes and the page is routed again from main's new state; returns the
-    limit line for the note, which says what happened at this break."""
-    from doceditor import feedback_answered, page_claims, page_reviews
+    """The blocked row goes and main takes the page if anything is owed, whatever its new work; no
+    run is started. Returns the limit line for the note."""
+    from doceditor import page_claims
     from prompts.comment_side_run import side_run_stopped
 
     db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND holder='blocked'", (page,))
-    holder = None
-    if feedback_answered.owed_batches(db, page) or page_reviews.waiting(db, thread_id, page) is not None:
-        holder = page_claims.take_free(db, thread_id, page, [], wake=False)
-        if holder == page_claims.MAIN:
-            _give_main(db, page)
+    _main_takes(db, thread_id, page)
     doc, task = _names(db, page)
-    return side_run_stopped(doc=doc, task=task, at_limit=True, open_lines=page_claims.open_lines(db, page),
-                            new_run=holder == page_claims.FORK)
+    return side_run_stopped(doc=doc, task=task, at_limit=True, open_lines=page_claims.open_lines(db, page))
 
 
-def _take_at_start(db, thread_id: str, page: str) -> None:
-    """Main starting a page task no run holds takes the page with everything the task owes,
-    a review waiting there included; a review fork already running on the page keeps it."""
+def _main_takes(db, thread_id: str, page: str) -> None:
+    """Main takes a page no run holds with everything the task owes, a review waiting there
+    included: when it starts the page task, or at the break after a side run stopped at a limit.
+    A review fork already running on the page keeps it."""
     from doceditor import feedback_answered, page_claims, page_reviews
 
     if page_reviews.claim_running(db, thread_id, page):

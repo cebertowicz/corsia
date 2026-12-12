@@ -297,13 +297,10 @@ def test_the_stopped_rows_read_whole():
     assert text.side_run_stopped(doc="Doc", task="T", at_limit=False, open_lines="- an edit on Doc, not checked yet") == (
         "A side run of yours on Doc stopped before it finished. What it wrote stays. Still open on \u201cT\u201d:\n"
         "- an edit on Doc, not checked yet")
-    # The break that unblocks the page says who has it now.
+    # The break that unblocks the page gives it to main.
     assert text.side_run_stopped(doc="Doc", task="T", at_limit=True, open_lines="- x") == (
         "A side run of yours on Doc stopped at an account usage limit. What it wrote stays. The page is yours "
         "now. Still open on \u201cT\u201d:\n- x")
-    assert text.side_run_stopped(doc="Doc", task="T", at_limit=True, open_lines="- x", new_run=True) == (
-        "A side run of yours on Doc stopped at an account usage limit. What it wrote stays. A new side run "
-        "has the page. Still open on \u201cT\u201d:\n- x")
     assert text.side_run_stopped(doc="Doc", task="T", at_limit=False, open_lines="") == (
         "A side run of yours on Doc stopped before it finished. What it wrote stays.")
 
