@@ -1,0 +1,184 @@
+"""A page task's title, acceptance and framing say what everything it holds needs, in any order it arrived.
+
+A review and the person's comments can share the reviewer's one task for the page. Whichever came
+first, the task keeps the review's acceptance and requester, the intent of whoever opened it, and
+never tells the agent it settles by itself while it holds something only the agent can close.
+"""
+
+from __future__ import annotations
+
+from doc_feedback_helpers import add_comment, batches, feedback_nodes
+from doceditor import feedback_batches, review_requests as reviews
+from plans import admission, public, service
+from plans.feedback_nodes import COMMENT_ACCEPTANCE
+from plans.review_request_framing import REVIEW_ACCEPTANCE, REVIEW_FRAMING, SETTLES_CLAUSE, without_settling
+from test_doc_review_requests import review_env, stored  # noqa: F401 (fixture)
+
+REQUESTER = reviews.ReviewActor("agent", "requester", "requester", "owner-token", "Requester")
+SECOND = reviews.ReviewActor("agent", "second", "second", "owner-token", "Second")
+REVIEW_BLOCK = "A review of `"
+
+
+def _requester_task(db) -> str:
+    plan = service.ensure_plan("thread", "requester", db=db)
+    node = service.add_node(plan.id, kind="task", title="Ship it", acceptance_criteria="Shipped", db=db)
+    service.transition_node(node.id, "active", db=db)
+    db.commit()
+    return node.id
+
+
+def _busy_reviewer(db) -> None:
+    """The reviewer is working another task, so its page task waits and is not being worked."""
+    plan = service.ensure_plan("thread", "reviewer", db=db)
+    node = service.add_node(plan.id, kind="task", title="Other work", acceptance_criteria="Done", db=db)
+    service.transition_node(node.id, "active", db=db)
+    admission.start(node.id, expected_revision=service.get_node(node.id, db=db).revision,
+                    actor_id="reviewer", provenance="test", db=db)
+    db.commit()
+
+
+def _review(db, aid, actor=REQUESTER, *, key="k1", live_node_id=None) -> dict:
+    """A review asked of the reviewer, as the reviewer's page task holds it.
+
+    With a task for the page already, the review joins it at once; otherwise its fork stops at its
+    limit, which puts it on a new page task.
+    """
+    row = reviews.request_review(db, aid, "reviewer", actor, "Check claims", key, live_node_id=live_node_id)
+    if stored(db, row["id"])["state"] == "forked":
+        return reviews.escalate_fork(db, row["id"])
+    return stored(db, row["id"])
+
+
+def _root(db, aid) -> str:
+    """A comment the reviewer left before any review was asked of it; it goes to the page's owner."""
+    root, _ = add_comment(db, aid, author_id="reviewer", author="Reviewer")
+    for batch in batches(db, state="open"):
+        feedback_batches.close_batch(db, batch["id"], "quiet")
+    return str(root["id"])
+
+
+def _person_reply(db, aid, root: str) -> None:
+    """The person replies to the reviewer's comment, which reaches the reviewer's page task."""
+    _row, feedback = add_comment(db, aid, author_kind="user", author_id=None, author="Sam", parent_id=root)
+    feedback_batches.deliver_person_comment(db, feedback["batch_ids"], aid)
+
+
+def _page(db) -> str:
+    (page,) = feedback_nodes(db, "reviewer")
+    return str(page["id"])
+
+
+def test_a_person_joining_a_review_task_keeps_the_review_and_the_requesters_intent(review_env):
+    db, aid = review_env
+    root = _root(db, aid)
+    _busy_reviewer(db)
+    page = _review(db, aid, live_node_id=_requester_task(db))["node_id"]
+    linked = service.get_node(page, db=db).intent_node_id
+    assert linked
+
+    _person_reply(db, aid, root)
+
+    node = service.get_node(page, db=db)
+    assert _delivered_to(db) == {page}
+    assert (node.intent_node_id, node.intent) == (linked, None)
+    assert node.acceptance_criteria == f"{COMMENT_ACCEPTANCE} {REVIEW_ACCEPTANCE}"
+
+
+def test_a_review_task_a_person_joins_names_both_and_drops_the_settling_promise(review_env):
+    db, aid = review_env
+    root = _root(db, aid)
+    page = _review(db, aid)["node_id"]
+    assert SETTLES_CLAUSE in service.get_node(page, db=db).description
+
+    _person_reply(db, aid, root)
+
+    node = service.get_node(page, db=db)
+    assert node.title == "Review PRD for Requester and answer Sam"
+    assert SETTLES_CLAUSE not in node.description
+    assert "if you don't, it finishes when your turn ends.\n" in node.description
+
+
+def test_a_review_joining_a_persons_task_names_both_and_never_promises_to_settle(review_env):
+    db, aid = review_env
+    _person_reply(db, aid, _root(db, aid))
+    page = _page(db)
+
+    assert _review(db, aid)["node_id"] == page
+
+    node = service.get_node(page, db=db)
+    assert node.title == "Review PRD for Requester and answer Sam"
+    assert node.acceptance_criteria == f"{COMMENT_ACCEPTANCE} {REVIEW_ACCEPTANCE}"
+    assert node.description.count(REVIEW_BLOCK) == 1
+    assert SETTLES_CLAUSE not in node.description
+    assert "if you don't, it finishes when your turn ends.\n\nRequester's note (context from Requester" in node.description
+
+
+def test_a_second_review_after_a_person_joined_a_review_task_never_promises_to_settle(review_env):
+    db, aid = review_env
+    root = _root(db, aid)
+    page = _review(db, aid)["node_id"]
+    _person_reply(db, aid, root)
+    # The first review ends; the person's reply keeps the task open for the next one.
+    add_comment(db, aid, author_id="reviewer", author="Reviewer", submit=True)
+    assert service.get_node(page, db=db).state == "active"
+
+    assert _review(db, aid, SECOND, key="k2")["node_id"] == page
+
+    node = service.get_node(page, db=db)
+    assert node.title == "Review PRD for Requester and Second and answer Sam"
+    assert node.acceptance_criteria == f"{COMMENT_ACCEPTANCE} {REVIEW_ACCEPTANCE}"
+    assert node.description.count(REVIEW_BLOCK) == 2
+    assert SETTLES_CLAUSE not in node.description
+
+
+def test_a_review_joining_an_agents_task_still_settles_by_itself(review_env):
+    # Guard: a task holding only another agent's comments does settle by itself, so the promise stays.
+    db, aid = review_env
+    root, _ = add_comment(db, aid, author_id="reviewer", author="Reviewer")
+    add_comment(db, aid, author_id="second", author="Second", parent_id=root["id"])
+    for batch in batches(db, state="open"):
+        feedback_batches.close_batch(db, batch["id"], "quiet")
+    page = _page(db)
+
+    assert _review(db, aid)["node_id"] == page
+
+    assert SETTLES_CLAUSE in service.get_node(page, db=db).description
+
+
+def test_a_request_placed_on_a_joined_task_is_placed_once(review_env):
+    db, aid = review_env
+    _person_reply(db, aid, _root(db, aid))
+    page = _page(db)
+    request_id = _review(db, aid)["id"]
+    request = {**stored(db, request_id), "requester_display": "Requester"}
+    events = db.execute("SELECT COUNT(*) FROM plan_node_events WHERE node_id=?", (page,)).fetchone()[0]
+    links = db.execute("SELECT COUNT(*) FROM plan_node_artifact_links WHERE node_id=?", (page,)).fetchone()[0]
+
+    again = public.create_review_node(db, "reviewer", request)
+
+    assert (again.node_id, again.created) == (page, False)
+    assert service.get_node(page, db=db).description.count(REVIEW_BLOCK) == 1
+    assert db.execute("SELECT COUNT(*) FROM plan_node_events WHERE node_id=?", (page,)).fetchone()[0] == events
+    assert db.execute("SELECT COUNT(*) FROM plan_node_artifact_links WHERE node_id=?", (page,)).fetchone()[0] == links
+
+
+def test_the_settling_clause_is_the_review_framings_own():
+    assert SETTLES_CLAUSE in REVIEW_FRAMING
+
+
+def test_a_review_framing_written_before_this_one_also_loses_its_settling_promise():
+    earlier = (
+        "Your comments reach the owner when you pass `submit: true` on your last comment, "
+        "or about two minutes after it; this task then settles by itself, so do not close it.\n\nNext"
+    )
+
+    assert without_settling(earlier) == (
+        "Your comments reach the owner when you pass `submit: true` on your last comment, "
+        "or about two minutes after it.\n\nNext"
+    )
+
+
+def _delivered_to(db) -> set[str]:
+    """The tasks the person's batches to the reviewer were delivered into."""
+    return {str(row[0]) for row in db.execute(
+        "SELECT delivered_node_id FROM doc_feedback_batches WHERE recipient_id='reviewer' AND author_kind='user'")}

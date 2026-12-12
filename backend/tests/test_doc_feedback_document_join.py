@@ -186,14 +186,16 @@ def test_a_persons_comment_joins_an_agents_task_and_states_the_intent(isolated_d
     db = get_db()
     try:
         artifact_id, _, queued = _queued_document(db)
-        assert queued["intent"] is None
+        assert (queued["intent"], queued["intent_node_id"]) == (None, None)
 
         person, _ = add_person_comment(db, artifact_id)
 
         assert len(feedback_nodes(db, "owner")) == 2
         joined = service.get_node(queued["id"], db=db)
         assert joined.title.startswith("Reviewer and Steve left 2 comments on")
+        # A task with no intent link has its intent restated from the person's comments.
         assert joined.intent.startswith("Answer the person's 1 comment on ")
+        assert joined.intent_node_id is None
         assert f"Comment {person['id']}" in joined.description
         assert joined.description.startswith(queued["description"])
         assert USER_FRAMING in joined.description

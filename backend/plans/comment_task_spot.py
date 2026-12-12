@@ -12,8 +12,7 @@ a result, else the newest task that asked the person to review it. A task inside
 a workflow run lands after the run, so the run's steps keep their order. With no
 owning task in the plan, the task goes in as its own item right after the
 top-level item the recipient is working in now; with no current task either, it
-goes last. ``_parent`` is the one place that says whether the page's task goes
-beside its owner or inside it. Nothing here writes.
+goes last. Nothing here writes.
 """
 
 from __future__ import annotations
@@ -84,15 +83,6 @@ def _kind(db, node_id: str) -> int:
     return AGENT if review is not None else OTHER
 
 
-def _parent(owner) -> str | None:
-    """The parent the page's task goes under: beside its owner, as the owner's next sibling.
-
-    The one inside-or-beside choice. Inside would be ``owner["id"]`` here, except
-    for an owner that is the person's own ask, which a page's task never goes inside.
-    """
-    return owner["parent_id"]
-
-
 def _current_item(db, plan_id: str):
     """The top-level item holding the plan owner's current task, or None."""
     from plans import related_work, selection_validity
@@ -116,17 +106,11 @@ def spot(db, plan_id: str, artifact_id: str, *, person: bool) -> tuple[bool, str
     open children (the position ``plans.node_creation`` takes), or last there
     when it is None.
     """
-    owner = owner_outside_runs(db, plan_id, artifact_id)
-    if owner is not None:
-        parent_id = _parent(owner)
-    else:
-        owner = _current_item(db, plan_id)
-        if owner is None:
-            return False, None, None
-        parent_id = None
-    if parent_id != owner["parent_id"]:
-        # Inside the owner, it is the owner's last step.
-        return True, parent_id, None
+    owner = owner_outside_runs(db, plan_id, artifact_id) or _current_item(db, plan_id)
+    if owner is None:
+        return False, None, None
+    # Beside its owner, as the owner's next sibling.
+    parent_id = owner["parent_id"]
     siblings = db.execute(
         "SELECT id, order_key FROM plan_nodes WHERE plan_id=? AND parent_id IS ? "
         f"AND {aggregates.open_siblings_sql(db)} ORDER BY order_key, id",

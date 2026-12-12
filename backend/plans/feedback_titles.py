@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from plans import service
-from plans.feedback_items import feedback_item_counts
+from plans.feedback_items import batch_value, feedback_item_counts
 
 
 def comment_phrases(items: list[dict[str, Any]]) -> list[str]:
@@ -61,3 +61,33 @@ def task_title(authors: list[str], document: str, items: list[dict[str, Any]]) -
     else:
         suffix = f" left {' and '.join(phrases)} on {document}"
     return trim_title(author + suffix, suffix)
+
+
+def _named(names: list[str], noun: str) -> str:
+    names = list(dict.fromkeys(names))
+    return names[0] if len(names) == 1 else " and ".join(names) if len(names) == 2 else f"{len(names)} {noun}"
+
+
+def held_text(db, node_id: str, document: str, acceptance: str, authors: list[str], delivered,
+              held: list[dict[str, Any]], *, person: bool, requester: str | None = None) -> tuple[str, str, bool]:
+    """The page task's title and acceptance from everything it holds, batches and reviews alike, and
+    whether it settles by itself. ``acceptance`` is the batches' own.
+
+    ``requester`` asked for a review joining now, whose request does not name the task yet; ``person``
+    when a person's batch joins now. A task holding a person's batch or an edit never settles by
+    itself: its owner closes it once everything on it is answered.
+    """
+    from doceditor.review_requests import requester_name
+    from plans.review_request_framing import REVIEW_ACCEPTANCE
+
+    rows = db.execute("SELECT * FROM doc_review_requests WHERE node_id=? AND state<>'withdrawn' "
+                      "ORDER BY created_at,id", (node_id,)).fetchall()
+    requesters = [requester_name(db, row) or "the requester" for row in rows] + ([requester] if requester else [])
+    acceptance = " ".join(part for part in (acceptance, REVIEW_ACCEPTANCE if requesters else "") if part)
+    title = task_title(authors, document, held)
+    if requesters:
+        answer = f" and answer {_named(authors, 'authors')}" if authors else ""
+        title = trim_title(f"Review {document} for {_named(requesters, 'requesters')}{answer}", "")
+    settles = not person and not any(item["kind"] == "edit" for item in held) and not any(
+        batch_value(row, "author_kind") == "user" for row, _items in delivered)
+    return title, acceptance, settles

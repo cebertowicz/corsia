@@ -31,7 +31,7 @@ from plans import mutations, notifications, service
 from plans.feedback_items import artifact_name, batch_value, load_feedback_items
 from plans.node_states import _TERMINAL_STATES, unarchived_sql
 from plans.plan_write import transaction
-from plans.review_request_framing import REVIEW_PROVENANCE
+from plans.review_request_framing import REVIEW_PROVENANCE, without_settling
 
 # The provenance a feedback task and its document link carry.
 PROVENANCE = "document.feedback_batch"
@@ -163,21 +163,25 @@ def owed_lines(db, comments: list[dict[str, Any]], edits: list[dict[str, Any]]) 
 
 def join(
     db, node_id: str, *, title: str, acceptance: str, blocks: str, intent: str | None, provenance: str,
+    settles: bool = True,
 ) -> None:
     """Add a batch's items to the task through the node's one amend path, bringing it back from Later.
 
     ``acceptance`` is recounted over everything the task now holds, as its title is.
     ``intent`` restates the task's intent when the person's new comments change
-    what it must answer; None leaves it as it is.
+    what it must answer; None leaves it as it is. Unless the task ``settles`` by itself, a review
+    framing already in its description loses its settles-by-itself clause.
     """
     with transaction(db) as connection:
         node = service._node_row(connection, node_id)
+        held = str(node["description"] or "")
+        held = held if settles else without_settling(held)
         restated: dict[str, Any] = {} if intent is None else {"intent": intent}
         # A task parked in Later comes back: the person is waiting on it now. The flip's
         # event carries this provenance, which says why.
         back: dict[str, Any] = {"later": False} if node["later"] else {}
         mutations.edit_node(
-            node_id, title=title, acceptance_criteria=acceptance, description=f"{node['description'] or ''}\n\n{blocks}".lstrip(),
+            node_id, title=title, acceptance_criteria=acceptance, description=f"{held}\n\n{blocks}".lstrip(),
             **restated, **back, provenance=provenance, db=connection,
         )
         plan_id = str(node["plan_id"])
