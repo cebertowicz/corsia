@@ -146,6 +146,21 @@ describe('the Deleted group', () => {
 		expect(children.querySelectorAll('.row.disabled')).toHaveLength(2);
 		expect(children.querySelector('button.row.openable')).toBeNull();
 	});
+
+	it('shows an eye only the day, and tells a reader the file is gone', () => {
+		mountPane(paneData());
+
+		groupButton('Deleted').click();
+		flushSync();
+
+		const first = [...host.querySelectorAll('.group-children')].at(-1)!.querySelector('.row-outer')!;
+		// FK7: the day on its own is decoration next to the file, so it is hidden and the
+		// row's name carries what happened — the file's name plus "Deleted" and the day.
+		expect(first.querySelector('.meta.reason')?.getAttribute('aria-hidden')).toBe('true');
+		expect(first.querySelector('.sr-only')?.textContent).toBe(`Deleted ${localDay(2026, 11, 29)}`);
+		expect(first.querySelector('.name')?.textContent).toBe('scratch-numbers.csv');
+		expect(first.textContent).toContain(`Deleted ${localDay(2026, 11, 29)}`);
+	});
 });
 
 describe('Keep from the list', () => {

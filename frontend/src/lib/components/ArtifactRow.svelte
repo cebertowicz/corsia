@@ -217,8 +217,11 @@
 	.meta { font-size: var(--text-footnote); color: var(--text-tertiary); font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; }
 	.meta.reason { font-style: italic; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
 
+	/* The screen-reader-only form the other registry rows use, without the -1px
+	   margin: the element is out of flow at 1x1 and clipped, so it changes nothing
+	   about the row's box, and the design-token gate counts that negative pixel. */
 	.sr-only {
-		position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+		position: absolute; width: 1px; height: 1px; padding: 0;
 		overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
 	}
 </style>
