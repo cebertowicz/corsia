@@ -1,8 +1,9 @@
 """Read an agent's declared KPI values from Measurement's event store."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -106,6 +107,8 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
     names = set().union(*(event_names(item["spec"]) for item in kpis))
     events = facts(db, agent, actual_project, declarations, names, _repositories(db, actual_project))
     boundaries = [grain_instant(start) for start in grain.starts] + [grain_instant(grain.current_end)]
+    # The page's calendar is the viewer's zone, so a KPI that names its own day is placed by these local dates.
+    zone = ZoneInfo(grain.zone)
     now = datetime.now(timezone.utc)
     workflow_names: dict[str, set[str]] = {}
     # A KPI the evaluator can't compute selects no operands; evaluate reads it as not tracked.
@@ -142,17 +145,18 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
         periods = []
         for index, period in enumerate((*grain.periods, grain.current)):
             start, end = windows[index]
+            days: tuple[date, date] = (start.astimezone(zone).date(), end.astimezone(zone).date())
             builtin_results = {name: builtin_reads[item['workflow']][index][name] for name in builtin_names}
             value = evaluate(spec, events, start, end,
                              builtins={name: _builtin_value(result, None) for name, result in builtin_results.items()},
-                             selected=selected, thread_costs=costs)
+                             selected=selected, thread_costs=costs, days=days)
             value["partial"] |= now < settles_at(end, spec)
             by_version = []
             for version in versions:
                 part = evaluate(spec, events, start, end, version["version"],
                                 builtins={name: _builtin_value(result, version['version'])
                                           for name, result in builtin_results.items()}, selected=selected,
-                                thread_costs=costs)
+                                thread_costs=costs, days=days)
                 part["partial"] |= now < settles_at(end, spec)
                 by_version.append({"version": version["version"], **part})
             periods.append({"period": period, **value, "versions": by_version})

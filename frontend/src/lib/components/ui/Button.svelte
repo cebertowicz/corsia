@@ -72,7 +72,7 @@
 	.btn.loading { cursor: wait; }
 	.btn[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
 	@media (prefers-reduced-motion: reduce) { .btn:not(:disabled):active { transform: none; } }
-	@media (max-width: 768px) {
+	@media (max-width: 768px), (pointer: coarse) {
 		.btn::after { content: ''; position: absolute; border-radius: inherit; }
 		/* The inset counts from inside the 1px border, so the area is height - 2 + 2 * inset: sm 28 - 2 + 18 = 44, md 32 - 2 + 14 = 44. */
 		.btn.md::after { inset: -7px; }

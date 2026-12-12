@@ -513,11 +513,18 @@ async def test_back_to_a_fragment_address_after_a_held_page_loads_a_new_document
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_the_agents_own_open_leaves_a_sign_in_page_the_person_typed_on(monkeypatch):
+async def test_the_agents_own_open_leaves_a_sign_in_page_the_person_typed_on(tmp_path, monkeypatch):
     """#3817: with no task open, the person types on a sign-in page; browser_open to another address leaves it
     with no task, returns nothing they typed, and back loads that page fresh, its field empty."""
     if os.environ.get("CORSIA_BROWSER_E2E") != "1":
         pytest.skip("set CORSIA_BROWSER_E2E=1 in the isolated host browser environment")
+    from host_access import browser_session_launch
+
+    # The person's shared browser runs on its saved profile; back and forward load a held page fresh only there.
+    async def saved_profile(_thread_id):
+        return str(tmp_path / "profile"), None
+
+    monkeypatch.setattr(browser_session_launch, "resolve_profile", saved_profile)
     steps: list[str] = []
     _quiet_password_steps(monkeypatch, steps)
     typed = "typed-by-person-3817"

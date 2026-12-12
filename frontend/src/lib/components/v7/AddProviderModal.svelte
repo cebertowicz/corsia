@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { Button, Field, IconButton, Modal } from '$lib/components/ui';
+	import { OMLX_KEY_HINT, OMLX_KEY_LABEL, OMLX_KEY_PLACEHOLDER } from './omlxKeyCopy';
 	import { providers, type ProviderEntry } from '$lib/stores/providers';
 	import { addNetworkServer, parseModelIds } from '$lib/stores/networkServers';
 	import { loadHostGroups } from '$lib/stores/providersV7';
@@ -201,8 +202,8 @@
 		<Field label="Port" hint="leave empty for default ({defaultPort})">
 			<input placeholder={`${defaultPort}`} bind:value={remotePort} />
 		</Field>
-		<Field label="API key" labelFor="omlx-remote-key" hint="Stored on this computer only. Never shown again.">
-			<input id="omlx-remote-key" aria-describedby="omlx-remote-key-hint" type="password" placeholder="(leave empty when oMLX needs no key)" bind:value={remoteKey} />
+		<Field label={OMLX_KEY_LABEL} labelFor="omlx-remote-key" hint={OMLX_KEY_HINT}>
+			<input id="omlx-remote-key" aria-describedby="omlx-remote-key-hint" type="password" placeholder={OMLX_KEY_PLACEHOLDER} bind:value={remoteKey} />
 		</Field>
 		<Field label="Name">
 			<input placeholder="(optional — uses the address)" bind:value={remoteName} />

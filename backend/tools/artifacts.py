@@ -200,11 +200,11 @@ class ArtifactUpdateTool(Tool):
             return f"Error: {exc}"
         if result is None:
             return "Error: Artifact not found"
-        row, surfacing_changed, event = result
+        row, surfacing_changed, event, notice = result
         if surfacing_changed and event is not None:
             broadcast_artifact_removal_event(event)
         service.notify_changed(row)
-        return to_json({"artifact": row})
+        return to_json({"artifact": row, **({"notice": notice} if notice else {})})
 
 
 class ArtifactReconcileTool(Tool):

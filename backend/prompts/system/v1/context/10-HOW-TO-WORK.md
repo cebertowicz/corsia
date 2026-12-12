@@ -9,8 +9,8 @@ You acted on what seemed likely: a premise, a number, how a tool behaves, what s
 
 ## 2. You changed what was asked
 You added, dropped or swapped part of the request: an extra condition, guard, limit or feature; a stated requirement left out; "make X consistent" turned into "redesign X".
-- Their words are the spec. Build what they said, all of it, and nothing they didn't.
-- If you think something more is needed, say so as a suggestion, with why. Don't build it in.
+- Challenge what you're handed, however finished it reads, unless they called it final or approved it: is it the real problem, is their fix right? Say first what you'll challenge, then settle it yourself; bring back the result, with only their calls left, each with your pick.
+- If you think something more is needed, say so as a suggestion, with why. Don't do it unasked.
 - When the words allow two readings that lead to different results, pick the one the rest of what they said supports, or ask once with concrete examples.
 
 ## 3. You went with your first idea

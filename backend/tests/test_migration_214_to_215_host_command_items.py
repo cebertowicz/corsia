@@ -33,7 +33,7 @@ def _at_214(db):
 
 
 def test_upgrade_from_214_matches_fresh_database_and_old_leases_list_none():
-    assert SCHEMA_VERSION == 220
+    assert SCHEMA_VERSION == 221
     assert MIGRATIONS[214] is migrate_214_to_215
     assert 214 in ADDITIVE_STEPS
     with closing(sqlite3.connect(":memory:")) as fresh, closing(sqlite3.connect(":memory:")) as old:
@@ -41,7 +41,7 @@ def test_upgrade_from_214_matches_fresh_database_and_old_leases_list_none():
         _at_214(old)
         assert "saved_items" not in [row[0] for row in _shape(old)[0]]
         result = migrate_to_current(old, SCHEMA_VERSION)
-        assert (result.migrated, result.from_version, result.to_version) == (True, 214, 220)
+        assert (result.migrated, result.from_version, result.to_version) == (True, 214, 221)
         assert _shape(old) == _shape(fresh)
         assert old.execute("SELECT saved_items FROM host_access_leases WHERE id='old'").fetchone() == (None,)
 

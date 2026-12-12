@@ -6,9 +6,9 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
+from infra.path_resolve import resolve_with_memo
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 from registry.keep_areas import WorkAreas, entry_ancestors
-from registry.keep_paths import canonical_path
 from registry.keep_walk import entry_facts
 
 
@@ -43,7 +43,7 @@ def collect_marks(db, locations: list[tuple[Path, Path]], *, areas: WorkAreas) -
     ).fetchall()
     records = [(row[0], row[1], row[2]) for row in keep_rows]
     records += [(row[0], row[1], 'registration') for row in registration_rows]
-    parents: dict[Path, Path] = {}
+    memo: dict[Path, Path] = {}
     # Look each mark up in two maps instead of testing it against every entry: the
     # entries a mark is at or under, and the entries it is a folder-level mark above.
     by_entry: dict[Path, list[tuple[Path, Path]]] = {}
@@ -59,7 +59,7 @@ def collect_marks(db, locations: list[tuple[Path, Path]], *, areas: WorkAreas) -
             if ancestor == root:
                 break
     for path, at, source in records:
-        mark = canonical_path(path, parents) if source == 'registration' else Path(path)
+        mark = resolve_with_memo(path, memo) if source == 'registration' else Path(path)
         matched: dict[tuple[Path, Path], None] = {}
         for candidate in (mark, *mark.parents):
             for pair in by_entry.get(candidate, ()):

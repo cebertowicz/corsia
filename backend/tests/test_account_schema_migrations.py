@@ -918,6 +918,9 @@ def test_genuine_deployed80_upgrades_to_fresh83_once_and_keeps_every_row(tmp_pat
         # 219 -> 220 creates Keep state and backfills person activity.
         from infra.migration_219_to_220_file_keep import migrate_219_to_220
         migrate_219_to_220(db)
+        # 220 -> 221 adds the draft withdrawal column.
+        from infra.migration_220_to_221_draft_discarded_by import migrate_220_to_221
+        migrate_220_to_221(db)
         db.commit()
         with closing(sqlite3.connect(":memory:")) as fresh:
             initialize_schema(fresh)
@@ -1051,7 +1054,7 @@ def test_the_ladder_keeps_stored_names_at_78_and_the_account_steps_after_it() ->
     from infra.migration_82_to_83_account_rollover import migrate_82_to_83
     from infra.migration_166_to_167_uniform_signin import migrate_166_to_167
 
-    assert SCHEMA_VERSION == 220
+    assert SCHEMA_VERSION == 221
     assert MIGRATIONS[_LADDER_END] is migrate_166_to_167
     assert (MIGRATIONS[78], MIGRATIONS[79], MIGRATIONS[80], MIGRATIONS[81]) == (migrate_78_to_79, migrate_79_to_80, migrate_80_to_81, migrate_81_to_82)
     assert MIGRATIONS[82] is migrate_82_to_83

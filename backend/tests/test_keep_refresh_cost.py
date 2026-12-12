@@ -80,7 +80,7 @@ def _reference_marks(db, locations, areas):
     """The pairwise rule collect_marks must keep: every mark tested against every entry."""
     from pathlib import Path
     from registry.identity_bridge import OWNER_REGISTRATION_STATES
-    from registry.keep_paths import canonical_path
+    from infra.path_resolve import resolve_with_memo
     from registry.keep_state import _date
 
     states = ','.join('?' for _ in OWNER_REGISTRATION_STATES)
@@ -93,9 +93,9 @@ def _reference_marks(db, locations, areas):
     rows += [(r[0], r[1], r[2]) for r in db.execute('SELECT path,kept_at,source FROM file_keeps')]
     unique = list(dict.fromkeys(locations))
     result = {entry: [] for _, entry in unique}
-    parents = {}
+    memo = {}
     for path, at, source in rows:
-        mark = canonical_path(path, parents) if source == 'registration' else Path(path)
+        mark = resolve_with_memo(path, memo) if source == 'registration' else Path(path)
         for root, entry in unique:
             if source == 'registration' and areas.is_working_root(root) and (mark == root or root in mark.parents):
                 continue

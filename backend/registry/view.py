@@ -322,7 +322,7 @@ def checkpoint_pane_rows(db, thread_id: str) -> list[dict]:
     ).fetchall()
     now = datetime.now(timezone.utc)
     roots = shared_roots(workspace=config.WORKSPACE, db=db)
-    parents: dict = {}  # one resolve per directory for the whole batch
+    memo: dict = {}  # one resolve per directory for the whole batch
     result = []
     for raw in rows:
         row = dict(raw)
@@ -331,7 +331,7 @@ def checkpoint_pane_rows(db, thread_id: str) -> list[dict]:
         if (
             row["relationship_state"] in OWNER_REGISTRATION_STATES
             and path
-            and is_under_shared_roots(path, roots, parents=parents)
+            and is_under_shared_roots(path, roots, memo=memo)
         ):
             metadata = parse_metadata(row["metadata"])
             row["update_trigger"] = metadata.get("update_trigger")

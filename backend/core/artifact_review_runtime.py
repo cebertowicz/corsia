@@ -145,17 +145,26 @@ async def _source(request):
     from core.fork_render import capture_warm_fork_source
     from infra.database import get_db
 
-    def busy():
+    def cold_only():
         db = get_db()
         try:
-            return db.execute(
+            if db.execute(
                 "SELECT 1 FROM active_turns WHERE thread_id=? AND status='running' LIMIT 1",
                 (request.thread_id,),
-            ).fetchone() is not None
+            ).fetchone() is not None:
+                return True
+            # The warm source is the reviewer's live session on the thread's bound account;
+            # a review that rolled over to another account starts cold instead.
+            if request.vendor_account_id is None:
+                return False
+            from connections.account_policy import thread_binding
+
+            binding = thread_binding(request.thread_id, request.target.harness, db=db)
+            return binding is not None and str(binding["account_id"]) != request.vendor_account_id
         finally:
             db.close()
 
-    if await asyncio.to_thread(busy):
+    if await asyncio.to_thread(cold_only):
         return request
     source = await capture_warm_fork_source(
         request.thread_id, request.cold_source.projection.sealed_boundary, target=request.target,
@@ -214,7 +223,8 @@ async def _review(request_id: str, request: Any, cancel_event: asyncio.Event) ->
             building = True
             _row, request = await asyncio.to_thread(_cold_request, request_id)
             building = False
-        request = await ARTIFACT_REVIEW_KIND.usage_binder(await _source(request))
+        # The account comes first: whether the warm source is usable depends on it.
+        request = await _source(await ARTIFACT_REVIEW_KIND.usage_binder(request))
         from core.fork_runtime import invoke_fork
 
         result = await invoke_fork(request, cancel_event, kind=ARTIFACT_REVIEW_KIND)
