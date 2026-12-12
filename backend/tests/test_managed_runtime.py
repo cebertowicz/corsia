@@ -246,3 +246,11 @@ def test_persons_working_command_wins(monkeypatch, tmp_path):
     monkeypatch.setattr(managed_runtime, "ensure_runtime", lambda *_args, **_kwargs: pytest.fail("must not download"))
 
     assert managed_runtime.command_path("npx", path=str(executable.parent)) == str(executable)
+
+
+def test_shipped_codex_is_admitted_for_read_only_agents():
+    # Read-only agents refuse any Codex outside the captured list, so a pin bump must add it there too.
+    from subagents.codex_versions import captured_versions
+    from tools import managed_runtime
+
+    assert managed_runtime._CODEX_VERSION in captured_versions()
