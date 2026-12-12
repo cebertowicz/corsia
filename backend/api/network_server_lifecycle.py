@@ -183,6 +183,25 @@ async def get_daemon_model_runtime_info(
     return {k: v for k, v in result.items() if k != "ok"}
 
 
+@router.get("/{server_id}/models/{model_id:path}/settings")
+async def get_daemon_model_settings(server_id: str, model_id: str):
+    """One model's saved per-model settings (output cap, idle timeout, pin and the rest): the read of what the PUT below writes."""
+    server = await run_in_db(nd.get_server, server_id)
+    if not server:
+        raise HTTPException(404, detail="Server not found")
+    provider_module = for_provider(server["provider"])
+    if not hasattr(provider_module, "get_model_settings"):
+        raise HTTPException(400, detail=f"{server['provider']} doesn't support per-model settings")
+    result = await provider_module.get_model_settings({"server_id": server_id}, model_id)
+    if not result.get("ok"):
+        message = str(result.get("message", ""))
+        if message.startswith("Model not found"):
+            raise HTTPException(404, detail=message)
+        log.warning("Could not read model settings: %s", message)
+        raise HTTPException(502, detail="Couldn’t read this model’s settings. Try again.")
+    return {k: v for k, v in result.items() if k != "ok"}
+
+
 @router.put("/{server_id}/models/{model_id:path}/settings")
 async def update_daemon_model_settings(
     server_id: str, model_id: str, body: dict,

@@ -227,7 +227,7 @@ async def get_model_settings(cfg: dict, model_id: str) -> dict[str, Any]:
                     _OMLX_FIELD_ALIASES_REVERSE.get(k, k): v
                     for k, v in raw.items()
                 }
-                return {"ok": True, "settings": public, "thinking_default": m.get("thinking_default")}
+                return {"ok": True, "settings": display_safe(public), "thinking_default": m.get("thinking_default")}
         return {"ok": False, "message": f"Model not found: {model_id}"}
     except Exception as e:
         return {"ok": False, "message": str(e)}
