@@ -71,6 +71,37 @@ _UNLISTED: dict[str, str | None] = {}
 _GENERATION: dict[str, int] = {}
 
 
+# Why a remote oMLX server's last sweep found no address answering: ``needed`` (401/403 with
+# no key sent) or ``refused`` (401/403 with the saved key). The managed sweep is its one
+# writer and replaces it whole on every pass, so it holds only what the latest pass saw.
+# Kept in memory because that pass runs every 10s; disabling or removing a server drops it,
+# as they drop the observed model set.
+_KEY_REFUSAL: dict[str, str] = {}
+
+
+def key_refusal(server_id: str) -> str | None:
+    """``needed`` or ``refused`` when the server's last sweep was refused for its key, else None."""
+    return _KEY_REFUSAL.get(server_id)
+
+
+def set_key_refusal(server_id: str, cause: str | None) -> None:
+    """Replace the server's cause with what this sweep saw; tell subscribers when it changed."""
+    before = _KEY_REFUSAL.get(server_id)
+    if cause is None:
+        _KEY_REFUSAL.pop(server_id, None)
+    else:
+        _KEY_REFUSAL[server_id] = cause
+    if cause != before:
+        from llm import network_discovery as nd
+
+        nd._notify_models_changed_safe()
+
+
+def forget_key_refusal(server_id: str) -> None:
+    """Drop the cause of a server that was turned off or removed; no sweep reads it again."""
+    _KEY_REFUSAL.pop(server_id, None)
+
+
 def observation_generation(server_id: str) -> int:
     """The current generation, captured before an asynchronous probe or load."""
     return _GENERATION.get(server_id, 0)

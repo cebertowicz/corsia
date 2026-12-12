@@ -6,22 +6,37 @@ import asyncio
 
 import httpx
 
-from llm.network_endpoints import mgmt_status_url, probe_endpoint
+from llm.network_endpoints import mgmt_status_url, probe_endpoint_status
 from llm.providers.omlx_public_auth import OmlxPublicAuthError, public_headers
+
+
+async def probe_registered_with_cause(
+    client: httpx.AsyncClient, server_id: str, host: str, port: int,
+) -> tuple[tuple[str, int, dict | None] | None, str | None]:
+    """Probe one registered oMLX status endpoint with its current public key.
+
+    Returns the reading (None when unhealthy) and why the endpoint refused it for its key:
+    ``needed`` (401/403, no key sent), ``refused`` (401/403 with the saved key), else None.
+    """
+    url = mgmt_status_url(host, port)
+    try:
+        headers = await public_headers({"server_id": server_id}, url=url)
+    except OmlxPublicAuthError:
+        return None, None
+    result, status = await probe_endpoint_status(
+        client, host=host, url=url, headers=headers, external=False,
+    )
+    if status not in (401, 403):
+        return result, None
+    return result, "refused" if "Authorization" in headers else "needed"
 
 
 async def probe_registered_status(
     client: httpx.AsyncClient, server_id: str, host: str, port: int,
 ) -> tuple[str, int, dict | None] | None:
-    """Probe one registered oMLX status endpoint with its current public key."""
-    url = mgmt_status_url(host, port)
-    try:
-        headers = await public_headers({"server_id": server_id}, url=url)
-    except OmlxPublicAuthError:
-        return None
-    return await probe_endpoint(
-        client, host=host, url=url, headers=headers, external=False,
-    )
+    """:func:`probe_registered_with_cause` for a caller that needs only the reading."""
+    result, _cause = await probe_registered_with_cause(client, server_id, host, port)
+    return result
 
 
 async def probe_registered_statuses(

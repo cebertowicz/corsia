@@ -3,13 +3,15 @@
 	import {
 		updateProvider, deleteProvider, testProvider,
 	} from '$lib/stores/providers';
-	import { removeNetworkServer, testNetworkServer } from '$lib/stores/networkServers';
+	import { changeOmlxServerKey, removeNetworkServer, testNetworkServer } from '$lib/stores/networkServers';
 	import { hostGroups, loadHostGroups, type HostProvider } from '$lib/stores/providersV7';
 	import { Button, Field, Message, Modal } from '$lib/components/ui';
 	import ConfirmDialog from '../ConfirmDialog.svelte';
 	import CostPanel from './CostPanel.svelte';
 	import ExternalProviderSettings from './ExternalProviderSettings.svelte';
 	import OmlxServerInfoPanel from './OmlxServerInfoPanel.svelte';
+	import { finishOmlxKeyChange } from './omlxKeyDone';
+	import { OMLX_KEY_DELETE, OMLX_KEY_HINT, OMLX_KEY_LABEL, OMLX_KEY_PLACEHOLDER, OMLX_KEY_SAVED_PLACEHOLDER } from './omlxKeyCopy';
 
 	import ProviderEndpointsTab from './ProviderEndpointsTab.svelte';
 	import ProviderSettingsHeader from './ProviderSettingsHeader.svelte';
@@ -41,7 +43,12 @@
 	);
 
 	let activeTab = $state<ProviderSettingsTab>(initialTab ?? 'overview');
-	onMount(() => { if (providerProp.type === 'harness') activeTab = 'accounts'; });
+	// What opened this dialog; read before the dialog moves focus, so it can be given back when it is gone.
+	let opener: HTMLElement | null = null;
+	onMount(() => {
+		if (providerProp.type === 'harness') activeTab = 'accounts';
+		opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+	});
 	let actionError = $state('');
 	let actionMessage = $state('');
 	let busy = $state(false);
@@ -77,7 +84,11 @@
 		editApiBaseInitialized = true;
 	});
 
-	function clearMessages() { actionError = ''; actionMessage = ''; }
+	// Why the oMLX key field's Save failed: red text under the field itself.
+	let keyError = $state('');
+	let savingKey = $state(false);
+
+	function clearMessages() { actionError = ''; actionMessage = ''; keyError = ''; }
 
 	async function handleTest() {
 		clearMessages(); busy = true;
@@ -132,6 +143,23 @@
 			busy = false;
 		}
 	}
+
+	// The key of oMLX on another computer; CORSIA's own oMLX keeps its key out of the person's hands.
+	let omlxKey = $state('');
+	const hasOmlxKeyField = $derived(provider.name === 'omlx' && !!provider.server && provider.server.kind !== 'external' && provider.server.corsia_omlx !== true);
+
+	async function handleOmlxKey(change: { api_key: string } | { clear_key: true }) {
+		if (!provider.server) return;
+		clearMessages(); busy = true; savingKey = 'api_key' in change;
+		const r = await changeOmlxServerKey(provider.server.id, change);
+		busy = false; savingKey = false;
+		if (!r.ok) { keyError = r.message ?? 'Couldn’t save the API key. Try again.'; return; }
+		omlxKey = '';
+		await finishOmlxKeyChange(provider.server.id, 'api_key' in change, opener, onClose);
+	}
+
+	let confirmingKeyDelete = $state(false);
+	const serverName = $derived(provider.server?.instance_name || provider.label);
 
 	// An in-app dialog, not window.confirm: an embedded web view may never show the
 	// native one and answer false, so Remove silently did nothing.
@@ -224,7 +252,7 @@
 
 </script>
 
-<Modal size="md" onClose={onClose}>
+<Modal size="md" ariaLabelledBy="provider-settings-title" initialFocus={initialTab === 'advanced' && hasOmlxKeyField ? '#omlx-server-key' : undefined} onClose={onClose}>
 	{#snippet head()}
 		<ProviderSettingsHeader {provider} {tabs} bind:activeTab {onClose} />
 	{/snippet}
@@ -280,12 +308,38 @@
 		{:else if hasServer && provider.server?.kind === 'external'}
 			<ExternalProviderSettings server={provider.server} />
 		{:else if hasServer && provider.name === 'omlx' && provider.server}
-			<OmlxServerInfoPanel serverId={provider.server.id} />
+			{#if hasOmlxKeyField}
+				<Field label={OMLX_KEY_LABEL} labelFor="omlx-server-key" error={keyError}>
+					{#snippet trailing()}
+						<span class="key-actions">
+						<Button size="sm" variant="primary" loading={savingKey} disabled={busy || !omlxKey.trim()} onclick={() => handleOmlxKey({ api_key: omlxKey.trim() })}>{savingKey ? 'Saving…' : 'Save'}</Button>
+						</span>
+					{/snippet}
+					<input id="omlx-server-key" class="key-input" type="password" placeholder={provider.server.has_key ? OMLX_KEY_SAVED_PLACEHOLDER : OMLX_KEY_PLACEHOLDER} bind:value={omlxKey} aria-describedby="omlx-server-key-hint" />
+				</Field>
+				<!-- Delete key sits apart from Save: a different effect, never beside it. -->
+				<div class="key-foot">
+					<span class="key-foot-hint" id="omlx-server-key-hint">{keyError ? '' : OMLX_KEY_HINT}</span>
+					{#if provider.server?.has_key}<span class="key-delete"><Button size="sm" variant="ghost" disabled={busy} onclick={() => (confirmingKeyDelete = true)}>{OMLX_KEY_DELETE.action}</Button></span>{/if}
+				</div>
+			{/if}
+			<!-- While the server refuses its key its flags cannot be read; the row and the field above already say why. -->
+			{#if !provider.server.key_problem}<OmlxServerInfoPanel serverId={provider.server.id} />{/if}
 		{:else if hasServer}
 			<p class="hint">{provider.label} is added manually by host:port. Its settings are changed on that server, not here.</p>
 		{/if}
 	{/if}
 </Modal>
+
+<ConfirmDialog
+	open={confirmingKeyDelete}
+	title={OMLX_KEY_DELETE.title(serverName)}
+	description={OMLX_KEY_DELETE.description}
+	confirmLabel={OMLX_KEY_DELETE.action}
+	destructive
+	onConfirm={() => { confirmingKeyDelete = false; void handleOmlxKey({ clear_key: true }); }}
+	onCancel={() => (confirmingKeyDelete = false)}
+/>
 
 <ConfirmDialog
 	open={confirmingRemove}
@@ -299,7 +353,7 @@
 
 <style>
 	.actions {
-		display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap;
+		display: flex; gap: var(--space-2); margin-top: var(--space-4); flex-wrap: wrap;
 		align-items: center;
 	}
 
@@ -311,6 +365,27 @@
 		border: 1px solid var(--border-subtle);
 		border-radius: var(--radius-sm);
 		margin: 10px 0;
+	}
+
+	.key-actions { display: inline-flex; align-items: center; gap: var(--space-2); }
+	/* The hint line, with Delete key at its far end. Wide, it sits under the label column, as far from Save as the row allows. */
+	.key-foot {
+		display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+		padding: var(--space-1) 0 var(--space-3); border-bottom: 1px solid var(--border-subtle);
+	}
+	.key-foot-hint { font-size: var(--text-footnote); color: var(--text-tertiary); min-width: 0; }
+	.key-delete { flex: none; }
+	/* The foot closes the field: the field's own divider and bottom room move to it. */
+	:global(.field:has(+ .key-foot)) { border-bottom: 0; padding-bottom: 0; }
+	/* 45.0625em is 721px: media queries cannot read tokens, and em is what the rest of the app uses for a breakpoint. */
+	@media (min-width: 45.0625em) {
+		.key-foot { display: grid; grid-template-columns: var(--field-label-column) 1fr; column-gap: var(--field-column-gap); }
+		.key-foot-hint { grid-column: 2; grid-row: 1; }
+		.key-delete { grid-column: 1; grid-row: 1; justify-self: start; }
+	}
+	/* A key is typed on a phone: the field is the 44px touch target (--touch-target); with a mouse it keeps every other field's height. */
+	@media (max-width: 48em), (pointer: coarse) {
+		:global(.field .c) input.key-input { height: var(--touch-target); }
 	}
 
 	@media (max-width: 480px) {

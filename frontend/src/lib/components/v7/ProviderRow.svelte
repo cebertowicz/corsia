@@ -4,6 +4,7 @@
 	import type { Snippet } from 'svelte';
 	import { providerEnabled, type HostProvider } from '$lib/stores/providersV7';
 	import { Spinner, Toggle } from '$lib/components/ui';
+	import { OMLX_KEY_ROW_LINE } from './omlxKeyCopy';
 
 	interface Props {
 		provider: HostProvider;
@@ -11,6 +12,8 @@
 		hasLoaded?: boolean;
 		onToggleEnable?: () => void;
 		onSettings?: () => void;
+		/** Opens the place to enter the API key, from the row's key line. */
+		onKey?: () => void;
 		onToggleExpand?: () => void;
 		body?: Snippet;
 		/** The local setup row replaces settings and enable controls with one existing setup action or its refusal. */
@@ -28,6 +31,7 @@
 		hasLoaded = false,
 		onToggleEnable,
 		onSettings,
+		onKey,
 		onToggleExpand,
 		body,
 		setupLabel,
@@ -41,6 +45,8 @@
 	// Harness cards have account settings, but the provider-wide enable hold is not
 	// implemented yet. Keep its switch hidden until that state has a real owner.
 	const configurable = $derived(provider.type !== 'harness');
+	// oMLX on another computer refused its key (or wants one): say so, since the dot alone reads as unreachable.
+	const keyLine = $derived(provider.server?.key_problem ? OMLX_KEY_ROW_LINE[provider.server.key_problem] : null);
 	const discoveryWarning = $derived.by(() => {
 		const discovery = provider.server?.metadata?.discovery;
 		if (provider.server?.kind !== 'external' || !discovery) return '';
@@ -110,7 +116,11 @@
 		<div class="pr-footer">{@render footer()}</div>
 	{/if}
 
-	{#if discoveryWarning}
+	{#if keyLine}
+		<p class="discovery-warning" role="status">{keyLine.text}
+			{#if onKey}<button type="button" class="warning-action" onclick={onKey}>{keyLine.action}</button>{/if}
+		</p>
+	{:else if discoveryWarning}
 		<p class="discovery-warning" role="status">{discoveryWarning}</p>
 	{/if}
 
@@ -208,6 +218,19 @@
 		color: var(--amber-text);
 		line-height: 1.45;
 	}
+	/* Room above, so the row's gear (28px, above) and this line's action each keep a full 44px press area without overlapping. */
+	.discovery-warning:has(.warning-action) { margin-top: var(--space-2); }
+
+	/* The line stays compact; the press area is the 44px touch target (--touch-target), drawn out from the text. A neighbouring control sits above it, so it never takes that control's taps. */
+	.warning-action {
+		position: relative;
+		padding: 0; border: 0; background: transparent; color: var(--accent-text);
+		font: inherit; cursor: pointer; margin-left: var(--space-2);
+	}
+	/* Top and bottom percentages are of the action's own height, so the area is exactly --touch-target tall whatever the text size. */
+	.warning-action::after { content: ''; position: absolute; inset: calc((var(--touch-target) - 100%) / -2) calc(-1 * var(--space-2)); }
+	.warning-action:hover { color: var(--text-primary); }
+	.warning-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 
 	.ico-btn {
 		display: inline-flex; align-items: center; justify-content: center;

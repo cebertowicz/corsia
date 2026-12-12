@@ -68,7 +68,7 @@ def test_a_listing_endpoint_is_never_asked_for_a_reply(isolated_db, monkeypatch)
 
 def test_an_edit_without_a_list_preserves_ids_without_inference(isolated_db, monkeypatch) -> None:
     from api.network_server_helpers import update_external_server
-    from api.network_servers import UpdateExternalServerBody
+    from api.network_servers import UpdateServerBody
     from llm import network_discovery as nd
 
     _quiet(monkeypatch)
@@ -77,7 +77,7 @@ def test_an_edit_without_a_list_preserves_ids_without_inference(isolated_db, mon
     sid = _add()["server_id"]
     changed_base = "https://token-plan.example.com/compatible-mode"
     result = asyncio.run(update_external_server(
-        sid, UpdateExternalServerBody(base_url=changed_base),
+        sid, UpdateServerBody(base_url=changed_base),
     ))
     assert result["ok"] is True
     stored = nd.get_server_metadata(sid)

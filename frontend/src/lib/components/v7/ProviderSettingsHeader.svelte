@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { IconButton } from '$lib/components/ui';
 	import type { HostProvider } from '$lib/stores/providersV7';
+	import MiddleName from '$lib/components/MiddleName.svelte';
 	import type { ProviderSettingsTab } from './providerSettingsTypes';
 
 	interface Props {
@@ -17,12 +18,14 @@
 		onClose,
 	}: Props = $props();
 
-	// Every External endpoint shares a dialect label; its own name tells them apart.
-	const title = $derived(
-		provider.server?.kind === 'external' && provider.server.instance_name
-			? provider.server.instance_name
-			: provider.label,
-	);
+	// Every External endpoint shares a dialect label: its own name tells them apart. oMLX on another computer reads "oMLX on" over its
+	// server's name; every other server keeps its provider's label. A long name shortens in the middle and keeps its last word.
+	const serverName = $derived(provider.server?.instance_name?.trim() ?? '');
+	const external = $derived(provider.server?.kind === 'external');
+	const remoteOmlx = $derived(provider.name === 'omlx' && !!provider.server && !external && provider.server.corsia_omlx !== true);
+	const named = $derived(serverName !== '' && serverName !== provider.label && (external || remoteOmlx));
+	const prefix = $derived(named && remoteOmlx ? `${provider.label} on ` : '');
+	const lastWord = $derived(serverName.includes(' ') ? serverName.slice(serverName.lastIndexOf(' ') + 1) : undefined);
 	// Grouping a loopback endpoint with this computer does not establish that its
 	// models are local. The backend supplies that fact, or the person marks it private.
 	const showTypeTag = $derived(
@@ -33,7 +36,7 @@
 <header class="head">
 	<div class="title">
 		<span class="dot {provider.statusDot}"></span>
-		<span>{title}</span>
+		<span class="title-text" class:stacked={prefix !== ''} id="provider-settings-title">{#if prefix}<span class="title-prefix">{prefix}</span><span class="title-name" title={serverName}><MiddleName name={serverName} tail={lastWord} /></span>{:else if named}{serverName}{:else}{provider.label}{/if}</span>
 		{#if showTypeTag}<span class="type-tag {provider.type}">{provider.type === 'cloud' ? 'API' : provider.type}</span>{/if}
 	</div>
 	<IconButton ariaLabel="Close" onclick={onClose}>
@@ -52,13 +55,18 @@
 		padding: 18px 22px;
 	}
 	.title {
-		flex: 1;
+		flex: 1; min-width: 0;
 		display: flex; align-items: center; gap: 10px;
 		font-size: var(--text-body); font-weight: 600;
 		letter-spacing: -0.01em;
 		color: var(--text-primary);
 	}
 
+	.title-text { display: flex; min-width: 0; white-space: pre; }
+	/* "oMLX on" over the server's name: the name has the whole line, and when it still cuts it keeps its last word, which tells servers apart. */
+	.title-text.stacked { flex-direction: column; }
+	.title-name { display: flex; min-width: 0; }
+	.title-prefix { font-size: var(--text-footnote); font-weight: var(--fw-medium); color: var(--text-tertiary); }
 	.dot {
 		width: 8px; height: 8px; border-radius: var(--radius-circle); flex-shrink: 0;
 	}

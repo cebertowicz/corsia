@@ -64,7 +64,8 @@
 	/* A grid, so the cut name's floor is its min-content: a wrapper that keeps its automatic minimum never squeezes the name
 	   below it (and a wrapper with min-width 0 still can). */
 	.name { display: grid; grid-auto-flow: column; grid-template-columns: minmax(0, max-content); min-width: 0; white-space: nowrap; }
-	.name-head { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+	/* `pre` keeps a space that ends the head ("east " + "wing"); as the last thing in its own box it would otherwise collapse and join the words. */
+	.name-head { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 	/* A name cut in the middle keeps its first letter and the ellipsis, so a short row never shows only the tail. */
 	.name.cut { grid-template-columns: minmax(1.8em, max-content) max-content; }
 	/* The hidden whole name and the measured cut share one cell; the floor keeps a first letter, the ellipsis and the suffix. */
