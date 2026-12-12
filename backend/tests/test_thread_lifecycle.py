@@ -28,6 +28,7 @@ from infra.schema import (
     STRUCTURED_PLAN_SCHEMA_SQL,
 )
 from infra.chat_comment_schema import CHAT_COMMENT_SCHEMA_SQL
+from infra.doc_feedback_schema import PAGE_CLAIMS_SCHEMA_SQL
 from infra.checkpoint_schema import CHECKPOINT_SCHEMA_SQL
 from infra.continuity_schema import CONTINUITY_SCHEMA_SQL
 from infra.continuity_staging import STAGING_SCHEMA_SQL
@@ -187,6 +188,8 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
     # fixture loads those real schemas rather than a hand-copied subset.
     conn.executescript(ARTIFACT_IDENTITY_SCHEMA_SQL)
     conn.executescript(STRUCTURED_PLAN_SCHEMA_SQL)
+    # Archive drops the thread's page news (O34).
+    conn.executescript(PAGE_CLAIMS_SCHEMA_SQL)
     return conn
 
 
@@ -2258,3 +2261,39 @@ def test_purge_destroys_continuity_with_the_transcript(tmp_path):
     assert db.execute(
         "SELECT COUNT(*) FROM lesson_placement_checks WHERE thread_id='s1'"
     ).fetchone()[0] == 0
+
+
+def _page_news(db) -> list[str]:
+    return [row[0] for row in db.execute("SELECT thread_id FROM doc_page_news ORDER BY thread_id")]
+
+
+def _seed_page_news(db, *thread_ids: str) -> None:
+    for thread_id in thread_ids:
+        db.execute(
+            "INSERT INTO doc_page_news(id,thread_id,node_id,kind,text,created_at) VALUES (?,?,'n','landed','x','t')",
+            (f"news-{thread_id}", thread_id),
+        )
+    db.commit()
+
+
+def test_archiving_a_thread_drops_its_page_news_and_only_its_own(tmp_path):
+    """An archived thread takes no more breaks, so no note reads its page news (O34)."""
+    db = _db()
+    _add_session(db, "s1", state="active", last_activity=NOW - timedelta(days=1))
+    _add_session(db, "s2", state="active", last_activity=NOW - timedelta(days=1))
+    _seed_page_news(db, "s1", "s2")
+
+    assert set_user_archive_state(db, "s1", archived=True, now=NOW) is True
+    assert _page_news(db) == ["s2"]
+
+
+def test_the_dormancy_archive_drops_page_news_too(tmp_path):
+    db = _db()
+    _add_session(db, "s1", state="dormant", dormant_at=NOW - timedelta(days=31),
+                 last_activity=NOW - timedelta(days=45))
+    _add_session(db, "s2", state="active", last_activity=NOW - timedelta(days=1))
+    _seed_page_news(db, "s1", "s2")
+
+    report = run_retention_sweep(db, now=NOW, config=CFG, workspace=tmp_path)
+    assert report.archived == ["s1"]
+    assert _page_news(db) == ["s2"]

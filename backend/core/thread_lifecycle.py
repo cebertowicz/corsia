@@ -188,6 +188,7 @@ def set_user_archive_state(
             _rehome_on_end(db, sid, "archived")
             _withdraw_owned_decisions(db, sid, reason="owner thread archived")
             invalidate_markers_for_archive(db, sid)
+            _drop_page_news(db, sid)
             from plans import public
             public.on_child_thread_archived(db, sid, archived_at=timestamp)
         else:
@@ -225,6 +226,14 @@ def _apply_archive(db, sid: str, now: datetime, reason: str) -> None:
     if cursor.rowcount:
         _rehome_on_end(db, sid, "archived")
         _withdraw_owned_decisions(db, sid, reason="owner thread archived")
+        _drop_page_news(db, sid)
+
+
+def _drop_page_news(db, sid: str) -> None:
+    """An archived thread takes no more breaks, so no note will read its page news (O34)."""
+    from doceditor import page_news
+
+    page_news.drop_for_thread(db, sid)
 
 
 def _apply_purge(db, sid: str, now: datetime) -> None:
