@@ -42,6 +42,9 @@ WAKE_INTENT_REVISED = (
 )
 WAKE_INTENT_INPUT = ("[CORSIA plan] New words from the person may bear on {title} (revision {requirements_revision}). "
                      "If they change the task, revise its intent and add these words; if not, carry on.")
+#: The same wake's line for another agent's items on the page (O37): evidence to weigh, never intent.
+WAKE_PAGE_INPUT = ("[CORSIA plan] New on {title} (revision {requirements_revision}) from {author}: "
+                   "weigh it against the source as your next step, then carry on.")
 #: Added to ``WAKE_INTENT_INPUT`` once per reply that joined a task its owner is working (``plans.feedback_join``).
 INTENT_INPUT_ANSWER_REPLY = "Answer comment {comment_id} in its thread before you finish this task."
 #: The revision_requested text for a delegated worker, which works a step seeded in its own plan.
@@ -287,6 +290,7 @@ WAKE_CHIPS = {
     "plan.review_failed": "A review failed; its revision is yours",
     "plan.intent_revised": "A task’s goal changed",
     "plan.intent_input": "What you said may affect a running task",
+    "plan.page_input": "Another agent's comments may affect a running task",
     "plan.prerequisite_settled": "A task you depend on settled",
     "plan.later_review": "Your Later tasks are due for review",
     "plan.conductor_task_settled": "A task you added settled",

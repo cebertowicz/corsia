@@ -234,7 +234,7 @@ def create_feedback_node(
     Every batch joins the recipient's one open task for the page when it has one,
     whoever wrote it and whatever it holds (``plans.feedback_join``). When its owner
     is working on that task, the owner keeps its selection and receives a wake with
-    the person's comments; otherwise the person's new comments restate the task's intent from the
+    what joined (``wake_page_holder``); otherwise the person's new comments restate the task's intent from the
     person's comments the task holds, and agents' comments stay listed items. A
     joining batch of comments brings its author kind's framing unless an earlier batch there from the same
     kind of author held comments. The title names everyone who wrote what the task holds.
@@ -261,26 +261,7 @@ def create_feedback_node(
             intent=_document_comment_intent(_person_comments(batch, held), document) if restate else None,
             provenance=PROVENANCE,
         )
-        contexts = [str(item["thread_context"]) for item in loaded if item.get("thread_context")]
-        wake_blocks = item_blocks(batch, [{key: value for key, value in item.items() if key != "thread_context"}
-                                          for item in loaded])
-        if len(contexts) > 1:
-            from prompts.plan_tools import bounded_text
-            roots = dict.fromkeys(str(item["parent_id"]) for item in loaded if item.get("thread_context"))
-            marker = '… threads cut; read each with ' + ', '.join(
-                f'doc_comments_list(comment_id="{root}")' for root in roots
-            )
-            if len(marker.encode("utf-8")) > person_input.WORDS_MAX_BYTES:
-                marker = '… threads cut; read them with doc_comments_list per thread'
-            contexts = [bounded_text("\n\n".join(contexts), person_input.WORDS_MAX_BYTES,
-                                     measure=lambda value: len(value.encode("utf-8")), marker=marker)]
-        said = [item for item in loaded if item["kind"] == "comment"]
-        woke = joined.working and person_input.joined_reply(
-            db, joined.node_id,
-            person_input.Source(SOURCE_KIND_DOC_COMMENT, str(said[0]["id"]), (wake_blocks,),
-                                str(said[0]["sort_at"]), recipient_thread_id, None),
-            [str(item["id"]) for item in said], context=contexts[0] if contexts else "",
-        ) is not None
+        woke = joined.working and wake_page_holder(db, joined.node_id, batch, loaded) is not None
         return FeedbackNodeResult(joined.node_id, (), False, woke)
     count = _person_comments(batch, loaded)
     return _create_linked_node(
@@ -290,6 +271,60 @@ def create_feedback_node(
         intent=_document_comment_intent(count, document) if count else None,
         person=batch_value(batch, "author_kind") == "user",
     )
+
+
+def wake_page_holder(db, node_id: str, batch: Any, items: list[dict[str, Any]]) -> str | None:
+    """Wake the agent working a page task with what just landed on it.
+
+    Returns the wake's input id, or None when the task has no one to wake. The person's items are their words and may bear on the task's
+    intent; another agent's are evidence to weigh, named by the agent's display name (O37). A wake
+    with only agents' items is its own kind, so the person's transcript doesn't say they spoke (O38).
+    """
+    batch_kind = str(batch_value(batch, "author_kind"))
+
+    def by_person(item: dict[str, Any]) -> bool:
+        # An edit, and a comment reopened into this batch, are the batch author's act.
+        if item["kind"] != "comment" or item.get("event") == "reopened":
+            return batch_kind == "user"
+        return item.get("author_kind") == "user"
+
+    person = [item for item in items if by_person(item)]
+    agents = [item for item in items if not by_person(item)]
+    contexts = [str(item["thread_context"]) for item in person if item.get("thread_context")]
+    if len(contexts) > 1:
+        from prompts.plan_tools import bounded_text
+        roots = dict.fromkeys(str(item["parent_id"]) for item in person if item.get("thread_context"))
+        marker = '… threads cut; read each with ' + ', '.join(
+            f'doc_comments_list(comment_id="{root}")' for root in roots
+        )
+        if len(marker.encode("utf-8")) > person_input.WORDS_MAX_BYTES:
+            marker = '… threads cut; read them with doc_comments_list per thread'
+        contexts = [bounded_text("\n\n".join(contexts), person_input.WORDS_MAX_BYTES,
+                                 measure=lambda value: len(value.encode("utf-8")), marker=marker)]
+
+    def blocks(part: list[dict[str, Any]]) -> str:
+        return item_blocks(batch, [{key: value for key, value in item.items() if key != "thread_context"}
+                                   for item in part]) if part else ""
+
+    said = [item for item in items if item["kind"] == "comment"]
+    first = said[0] if said else (person or agents)[0]
+    # An edit-only batch has no comment to name, so its wake is keyed by the batch.
+    about = str(said[0]["id"]) if said else str(batch_value(batch, "id"))
+    authors = tuple(dict.fromkeys(_agent_name(batch, item) for item in agents))
+    return person_input.joined_reply(
+        db, node_id,
+        person_input.Source(SOURCE_KIND_DOC_COMMENT, about, (blocks(person),), str(first["sort_at"]),
+                            str(batch_value(batch, "recipient_id")), None),
+        [str(item["id"]) for item in said], context=contexts[0] if contexts else "",
+        agents=person_input.AgentItems(authors, blocks(agents)) if agents else None, person=bool(person),
+    )
+
+
+def _agent_name(batch: Any, item: dict[str, Any]) -> str:
+    """The agent's display name for a wake line; an untitled agent's stored name is its thread id."""
+    name = str((item.get("author") if item["kind"] == "comment" else item.get("actor_display")) or "").strip()
+    ids = {str(item.get("author_thread_id") or ""), str(batch_value(batch, "author_id") or "")}
+    return "another agent" if not name or name in ids else name
 
 
 def _person_comments(batch, items) -> int:
