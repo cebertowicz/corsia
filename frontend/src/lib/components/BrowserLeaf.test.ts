@@ -339,6 +339,29 @@ describe('BrowserLeaf clipboard shortcuts', () => {
   expect(typed.defaultPrevented).toBe(true);
   expect(socket.sent).toContainEqual(expect.objectContaining({ type: 'input_keyboard', key: 'a' }));
  });
+ it.each(['insertReplacementText', 'insertText', ''])('forwards text the system puts in the key box with no key press (%s), such as a filled-in code', async inputType => {
+  const { canvas, socket } = render();
+  await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
+  canvas.dispatchEvent(pointer('pointerdown', 20, 35, 'mouse'));
+  canvas.dispatchEvent(pointer('pointerup', 20, 35, 'mouse'));
+  const keys = host.querySelector<HTMLTextAreaElement>('textarea.pane-keys')!;
+  // The system's code suggestion writes into the focused box itself: no keydown reaches the pane.
+  keys.value = '997176';
+  keys.dispatchEvent(new InputEvent('input', { bubbles: true, inputType }));
+  expect(socket.sent).toContainEqual({ type: 'clipboard_paste', text: '997176' });
+  expect(keys.value).toBe('');
+ });
+ it('leaves composition text as it was: an input method is not part of this repair', async () => {
+  const { canvas, socket } = render();
+  await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
+  canvas.dispatchEvent(pointer('pointerdown', 20, 35, 'mouse'));
+  canvas.dispatchEvent(pointer('pointerup', 20, 35, 'mouse'));
+  const keys = host.querySelector<HTMLTextAreaElement>('textarea.pane-keys')!;
+  keys.value = 'x';
+  keys.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertCompositionText', isComposing: true }));
+  expect(socket.sent.filter(message => message.type === 'clipboard_paste')).toEqual([]);
+  expect(keys.value).toBe('');
+ });
  it.each(['touch', 'pen'])('keeps keyboard focus on the canvas after a %s press, so no on-screen keyboard opens', async pointerType => {
   const { canvas } = render();
   await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));

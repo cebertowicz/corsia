@@ -286,6 +286,19 @@
 		if (text && socket?.readyState === WebSocket.OPEN) { paneErrors.set('clipboard', null); send({ type: 'clipboard_paste', text }); }
 	}
 
+	/**
+	 * Text the system wrote into the key box with no key press: a filled-in code from Messages, a keyboard or AutoFill
+	 * suggestion. Keys are sent as keys and their default is stopped, so any text in the box got there another way, and
+	 * goes to the page as one insertion. An input method's composition is left as it was.
+	 */
+	function insertedText(event: Event) {
+		const text = keyTarget.value;
+		keyTarget.value = '';
+		const edit = event as InputEvent;
+		if (!text || edit.isComposing || edit.inputType?.includes('Composition')) return;
+		if (socket?.readyState === WebSocket.OPEN) send({ type: 'clipboard_paste', text });
+	}
+
 	async function go(targetUrl = url) {
 		// An open browser navigates through the pane's stream, the same page target the agent acts on.
 		if (streaming && socket?.readyState === WebSocket.OPEN) {
@@ -375,7 +388,7 @@
 			</span>
 		{/if}
 		<!-- The host's own menu would swallow the right button's release and leave it held on the page. -->
-		<textarea bind:this={keyTarget} class="pane-keys" aria-label="Type into the shared browser" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown={event => sendKey(event, true)} onkeyup={event => sendKey(event, true)} onpaste={pastePage} oninput={() => { keyTarget.value = ''; }}></textarea>
+		<textarea bind:this={keyTarget} class="pane-keys" aria-label="Type into the shared browser" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown={event => sendKey(event, true)} onkeyup={event => sendKey(event, true)} onpaste={pastePage} oninput={insertedText}></textarea>
 		<canvas bind:this={canvas} tabindex="-1" aria-label="Shared browser" onfocus={() => { if (!touchFocus) keyTarget.focus({ preventScroll: true }); }} onpointerdown={sendMouse} onpointerup={sendMouse} onpointercancel={sendMouse} onpointermove={sendMouse} oncontextmenu={event => event.preventDefault()} onwheel={sendWheel} onkeydown={event => sendKey(event)} onkeyup={event => sendKey(event)}></canvas>
 		<BrowserPageStatus status={pageStatus} {streaming} {ended} onreconnect={connect} onretry={() => void go()} onundo={paneErrors.canUndoCut ? () => { socket?.send(JSON.stringify({ type: 'clipboard_undo' })); paneErrors.resetUndo(); } : undefined} />
 		<!-- Once the person is typing into a page field, the field itself is what the notice asked for; on a short phone the notice would cover it. -->
