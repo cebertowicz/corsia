@@ -15,6 +15,8 @@ requested, not unfinished.
 
 from __future__ import annotations
 
+import uuid
+
 PAGE_TASK = "page_task"
 # A review fork that stopped at an account usage limit (the side runs' SideRunUsageLimit): its page
 # is blocked until the agent's next break (O16).
@@ -86,12 +88,20 @@ def land(connection, request_id: str, page: str) -> None:
 
 def let_go(connection, row, *, at_limit: bool) -> None:
     """A review fork that ends unfinished (failed, escalated or withdrawn) lets go of its page as a
-    failed side run does: no last read, and at an account usage limit the page is blocked (O16, O44).
-    ``row`` is the request as it stood before this write; a request that was not forked holds nothing."""
+    failed side run does: no last read. At an account usage limit the page is blocked and what is
+    open there waits for the reviewer's next break (O16); otherwise what is open on the page task
+    goes by rule 3 at this release (O44). ``row`` is the request as it stood before this write; a
+    request that was not forked holds nothing."""
     from doceditor import page_claims
 
-    if row["state"] == "forked" and row["fork_id"]:
-        page_claims.fail_side_run(connection, str(row["fork_id"]), at_limit=at_limit)
+    if row["state"] != "forked" or not row["fork_id"]:
+        return
+    fork_id = str(row["fork_id"])
+    claim = connection.execute(
+        "SELECT node_id, thread_id FROM doc_page_claims WHERE fork_id=? AND holder='fork'", (fork_id,),
+    ).fetchone()
+    if page_claims.fail_side_run(connection, fork_id, at_limit=at_limit) and not at_limit:
+        page_claims.reroute(connection, str(claim["thread_id"]), str(claim["node_id"]), fork_id)
 
 
 def give_main(db, thread_id: str, node_id: str, *, wake: bool) -> None:
@@ -102,6 +112,16 @@ def give_main(db, thread_id: str, node_id: str, *, wake: bool) -> None:
     db.execute("UPDATE doc_review_requests SET fork_id=NULL WHERE id=?", (row["id"],))
     if wake:
         wake_main(db, node_id, row)
+
+
+def give_back(db, thread_id: str, node_id: str) -> bool:
+    """Main lets go of the page for unrelated work: a review it was given and has not submitted is an
+    open item, so it waits on the task again with a new fork id and follows rule 3 (O11, O35 (2),
+    O44). A submitted review is done and stays. True when one went back."""
+    return db.execute(
+        "UPDATE doc_review_requests SET fork_id=? WHERE reviewer_thread_id=? AND node_id=? AND state='handed_back' "
+        "AND reason=? AND fork_id IS NULL", (str(uuid.uuid4()), thread_id, node_id, PAGE_TASK),
+    ).rowcount > 0
 
 
 def wake_main(db, node_id: str, row) -> None:

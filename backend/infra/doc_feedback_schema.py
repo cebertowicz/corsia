@@ -92,6 +92,11 @@ ITEM_ANSWERED_COLUMN_SQL = "ALTER TABLE doc_feedback_batch_items ADD COLUMN answ
 BATCH_GIVEN_RUN_COLUMN_SQL = "ALTER TABLE doc_feedback_batches ADD COLUMN given_run TEXT"
 BATCH_GIVEN_MESSAGE_COLUMN_SQL = "ALTER TABLE doc_feedback_batches ADD COLUMN given_message_id TEXT"
 BATCH_CHECK_OWED_COLUMN_SQL = "ALTER TABLE doc_feedback_batches ADD COLUMN check_owed INTEGER NOT NULL DEFAULT 1"
+# The batches a page task holds, read by what it still owes at every take and break; added by
+# migration 221 -> 222 and by the fresh schema, not by the 71 -> 72 fragment above.
+BATCH_DELIVERED_NODE_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_doc_feedback_batches_delivered_node ON doc_feedback_batches(delivered_node_id)"
+)
 
 # The one run that has a page task's items (page rule 3, O5): the agent's main run (one run
 # whatever turn it is in, O35), a side run (its fork id), or no run while a failed side run waits

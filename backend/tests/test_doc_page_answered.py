@@ -10,6 +10,7 @@ send it for review while it owes either, judged by the main run, never by who ho
 from __future__ import annotations
 
 import dataclasses
+import re
 import uuid
 from pathlib import Path
 
@@ -443,6 +444,33 @@ def test_a_live_wake_excuses_its_edit_only_once_a_main_turn_took_it(isolated_db)
         _take(db, message_id, "turn-1")
         _finish(db, node_id, actor=MAIN_T1)
         assert service._node_row(db, node_id)["state"] == "accepted"
+    finally:
+        db.close()
+
+
+class _Recorded:
+    """Passes each statement through to the database and keeps it with its parameters."""
+
+    def __init__(self, db):
+        self.db, self.statements = db, []
+
+    def execute(self, sql, params=()):
+        self.statements.append((sql, tuple(params)))
+        return self.db.execute(sql, params)
+
+
+def test_the_owed_read_finds_a_page_tasks_batches_by_index(isolated_db):
+    db = get_db()
+    try:
+        artifact_id, _, node_id = _page(db)
+        _person_edit(db, artifact_id)
+        recorded = _Recorded(db)
+        assert len(feedback_answered.owed_batches(recorded, node_id)) == 2
+        # Its two reads, the comment items and the edits: each finds the batches by page task.
+        assert len(recorded.statements) == 2
+        for sql, params in recorded.statements:
+            plan = " | ".join(str(row[3]) for row in db.execute(f"EXPLAIN QUERY PLAN {sql}", params))
+            assert re.search(r"USING (COVERING )?INDEX idx_doc_feedback_batches_delivered_node\b", plan), plan
     finally:
         db.close()
 

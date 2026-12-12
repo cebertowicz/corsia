@@ -4,7 +4,8 @@
 ``doc_page_news`` what happened on a page task that the agent's next break note tells it (O34).
 ``doc_feedback_batch_items.answered_at`` marks an item its recipient answered (O6), and
 ``doc_feedback_batches.edit_checked_at`` an edit checked at the clean end of the run it was
-given to; ``given_run`` and ``given_message_id`` say which run that was (O25, O26). Existing rows
+given to; ``given_run`` and ``given_message_id`` say which run that was (O25, O26). An index on
+``doc_feedback_batches.delivered_node_id`` serves what a page task still owes. Existing rows
 keep their values with the new columns empty, with one exception: an edit already delivered
 before this step gets ``check_owed=0`` (O32). The old rules delivered it with no check step, so
 no run would ever check it and it would hold its task open forever; it is not asked to be checked
@@ -22,6 +23,7 @@ import time
 
 from infra.doc_feedback_schema import (
     BATCH_CHECK_OWED_COLUMN_SQL,
+    BATCH_DELIVERED_NODE_INDEX_SQL,
     BATCH_EDIT_CHECKED_COLUMN_SQL,
     BATCH_GIVEN_MESSAGE_COLUMN_SQL,
     BATCH_GIVEN_RUN_COLUMN_SQL,
@@ -55,6 +57,7 @@ def migrate_221_to_222(conn) -> None:
         if "check_owed" not in columns and "doc_feedback_batch_items" in tables:
             changed = conn.execute(_DELIVERED_EDITS).rowcount
         total = conn.execute("SELECT COUNT(*) FROM doc_feedback_batches").fetchone()[0]
+        conn.execute(BATCH_DELIVERED_NODE_INDEX_SQL)
     if "doc_feedback_batch_items" in tables and "answered_at" not in {
             row[1] for row in conn.execute("PRAGMA table_info(doc_feedback_batch_items)")}:
         conn.execute(ITEM_ANSWERED_COLUMN_SQL)

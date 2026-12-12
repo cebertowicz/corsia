@@ -184,6 +184,13 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int) -> str 
         page_news.add(db, thread_id=thread_id, node_id=node_id, kind="side_run",
                       text=_side_run_news(db, node_id, fork_id, doc=doc, note=note, writes=writes))
     db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND fork_id=?", (node_id, fork_id))
+    return reroute(db, thread_id, node_id, fork_id)
+
+
+def reroute(db, thread_id: str, node_id: str, fork_id: str) -> str | None:
+    """The re-read once ``fork_id`` has let go: a batch the task owes that was never given to that run
+    (it landed while the run held the page), and a review that waited on the task (O44), go through
+    rule 3 again. Returns the new holder, or None when the page stays free."""
     from doceditor import page_reviews
 
     landed = _never_given(db, node_id, fork_id)

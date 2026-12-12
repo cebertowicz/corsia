@@ -85,14 +85,15 @@ def settled(db, node_id: str) -> bool:
 
 
 def _main_lets_go(db, thread_id: str, page: str) -> None:
-    """O11: main keeps the page on the page task, related work, or when free; on unrelated work it lets go."""
-    from doceditor import feedback_answered, page_claims
+    """O11: main keeps the page on the page task, related work, or when free; on unrelated work it lets
+    go, and its open items follow rule 3: what the task owes, and a review it has not submitted (O44)."""
+    from doceditor import feedback_answered, page_claims, page_reviews
 
     if page_claims.main_state(db, thread_id, page) != page_claims.UNRELATED:
         return
     feedback_answered.return_main_edits(db, page)
     db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND holder='main'", (page,))
-    if feedback_answered.owed_batches(db, page):
+    if page_reviews.give_back(db, thread_id, page) or feedback_answered.owed_batches(db, page):
         page_claims.take_free(db, thread_id, page, [], wake=False)
 
 

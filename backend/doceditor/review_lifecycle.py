@@ -42,7 +42,10 @@ def transition(db, request_id: str, state: str, *, reason: str | None = None) ->
     ).rowcount
     if not changed:
         return ReviewTransition()
-    if state != "forked":
+    from doceditor.page_reviews import PAGE_TASK
+
+    # A review routed to its reviewer's page task was never handed back, so it is no outcome (O44).
+    if state != "forked" and not (state == "handed_back" and reason == PAGE_TASK):
         after_commit(db, lambda: emit_product_event(
             "documents", f"review_{state}", properties={"request_id": request_id, "reason": reason},
         ))

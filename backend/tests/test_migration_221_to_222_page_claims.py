@@ -76,6 +76,16 @@ def test_the_claim_table_and_its_indexes_exist():
         ("plan_nodes", "node_id", "id", "NO ACTION", "CASCADE", "NONE")]
 
 
+def test_the_batches_get_an_index_by_page_task():
+    db = _version_221()
+    migrate_221_to_222(db)
+    db.commit()
+    indexes = {row[1]: row[2] for row in db.execute("PRAGMA index_list(doc_feedback_batches)")}
+    assert indexes["idx_doc_feedback_batches_delivered_node"] == 0
+    assert [row[2] for row in db.execute("PRAGMA index_info(idx_doc_feedback_batches_delivered_node)")] == [
+        "delivered_node_id"]
+
+
 def test_existing_rows_keep_their_values_with_the_new_columns_empty():
     db = _version_221()
     batches, items = _rows(db, "doc_feedback_batches"), _rows(db, "doc_feedback_batch_items")

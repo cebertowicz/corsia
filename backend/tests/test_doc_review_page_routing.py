@@ -165,7 +165,11 @@ def test_a_review_landing_while_a_side_run_has_the_page_waits_and_then_runs_as_a
     assert stored(db, result["id"])["node_id"] == page
     assert public.get_node(page, db=db).description.count("A review of `") == 1
     assert _nodes(db) == count
-    assert page_claims.holder(db, page) is None
+    # Not an account usage limit, so the person's open reply goes by rule 3 now: on unrelated work,
+    # a comment side run. The failed review itself does not run again.
+    assert (len(runs["side"]), runs["review"]) == (1, [result["id"]])
+    claim = page_claims.holder(db, page)
+    assert (claim["holder"], claim["fork_id"]) == (page_claims.FORK, runs["side"][0])
 
 
 def test_a_waiting_review_goes_to_a_free_main_run_at_the_release(review_env, runs):
@@ -196,6 +200,59 @@ def test_a_review_waiting_on_a_blocked_page_runs_as_a_review_fork_at_the_break(r
     assert runs == {"side": [], "review": [result["id"]]}
     assert stored(db, result["id"])["state"] == "forked"
     assert page_claims.holder(db, page)["fork_id"] == result["fork_id"]
+
+
+def _given_to_main(db, aid) -> tuple[str, str, dict]:
+    """A free reviewer's main run is given a review on its page task, then starts a turn on its task
+    for another document. Returns that task, the page task and the request."""
+    busy = _busy(db)
+    page, _root = _page(db, aid)
+    result = request(db, aid)
+    assert (result["state"], result["reason"], result["fork_id"]) == ("handed_back", page_reviews.PAGE_TASK, None)
+    assert page_claims.holder(db, page)["holder"] == page_claims.MAIN
+    open_turn(db, "reviewer")
+    return busy, page, result
+
+
+def test_a_review_main_has_not_submitted_waits_again_when_main_goes_to_unrelated_work(review_env, runs):
+    db, aid = review_env
+    busy, page, result = _given_to_main(db, aid)
+
+    page_breaks.on_break("reviewer", busy, page_breaks.START)
+
+    row = stored(db, result["id"])
+    assert (row["state"], row["node_id"]) == ("forked", page)
+    assert row["fork_id"]
+    assert runs == {"side": [], "review": [result["id"]]}
+    claim = page_claims.holder(db, page)
+    assert (claim["holder"], claim["fork_id"]) == (page_claims.FORK, row["fork_id"])
+
+
+def test_a_review_main_submitted_stays_when_main_goes_to_unrelated_work(review_env, runs):
+    db, aid = review_env
+    busy, page, result = _given_to_main(db, aid)
+    add_comment(db, aid, author_id="reviewer", author="Reviewer", submit=True)
+    assert stored(db, result["id"])["state"] == "submitted"
+
+    page_breaks.on_break("reviewer", busy, page_breaks.START)
+
+    row = stored(db, result["id"])
+    assert (row["state"], row["fork_id"]) == ("submitted", None)
+    assert runs["review"] == []
+
+
+def test_a_review_routed_to_the_page_task_is_no_handed_back_outcome(review_env, monkeypatch):
+    from infra import product_events
+
+    db, aid = review_env
+    page, _root = _page(db, aid)
+    events: list[tuple] = []
+    monkeypatch.setattr(product_events, "emit_product_event", lambda *args, **kwargs: events.append(args))
+
+    result = request(db, aid)
+
+    assert (result["state"], result["reason"], result["node_id"]) == ("handed_back", page_reviews.PAGE_TASK, page)
+    assert [args for args in events if args[0] == "documents" and args[1].startswith("review_")] == []
 
 
 def _fork_holding_new_page(db, aid) -> tuple[dict, str]:
@@ -240,15 +297,19 @@ def test_a_review_fork_stopping_at_an_account_limit_leaves_the_page_blocked(revi
     assert runs["side"] == []
 
 
-def test_a_review_fork_that_fails_or_is_withdrawn_lets_go_with_no_last_read(review_env, runs):
+def test_a_withdrawn_review_fork_lets_go_with_no_last_read_and_whats_open_goes_by_rule_3(review_env, runs):
     db, aid = review_env
     result, page = _fork_holding_new_page(db, aid)
     actor = reviews.ReviewActor("agent", "requester", "requester", "owner-token", "Requester")
 
     reviews.cancel(db, result["id"], actor)
 
-    assert page_claims.holder(db, page) is None
-    assert runs["side"] == []
+    # The person's reply waiting on the page is not read by the withdrawn fork; it starts a comment
+    # side run at this release, since the reviewer's main run is on unrelated work.
+    assert stored(db, result["id"])["state"] == "withdrawn"
+    assert (len(runs["side"]), runs["review"]) == (1, [])
+    claim = page_claims.holder(db, page)
+    assert (claim["holder"], claim["fork_id"]) == (page_claims.FORK, runs["side"][0])
 
 
 def test_an_account_usage_limit_names_the_review_failure():
