@@ -7,6 +7,8 @@ never tells the agent it settles by itself while it holds something only the age
 
 from __future__ import annotations
 
+import pytest
+
 from doc_feedback_helpers import add_comment, batches, feedback_nodes
 from doceditor import feedback_batches, review_requests as reviews
 from plans import admission, public, service
@@ -37,9 +39,9 @@ def _busy_reviewer(db) -> None:
     db.commit()
 
 
-def _review(db, aid, actor=REQUESTER, *, key="k1", live_node_id=None) -> dict:
+def _review(db, aid, actor=REQUESTER, *, key="k1", live_node_id=None, note="Check claims") -> dict:
     """A review asked of the reviewer whose fork stops at its limit, so it goes to the reviewer's page task."""
-    row = reviews.request_review(db, aid, "reviewer", actor, "Check claims", key, live_node_id=live_node_id)
+    row = reviews.request_review(db, aid, "reviewer", actor, note, key, live_node_id=live_node_id)
     return reviews.escalate_fork(db, row["id"])
 
 
@@ -51,9 +53,9 @@ def _root(db, aid) -> str:
     return str(root["id"])
 
 
-def _person_reply(db, aid, root: str) -> None:
+def _person_reply(db, aid, root: str, body: str = "Please check this point.") -> None:
     """The person replies to the reviewer's comment, which reaches the reviewer's page task."""
-    _row, feedback = add_comment(db, aid, author_kind="user", author_id=None, author="Sam", parent_id=root)
+    _row, feedback = add_comment(db, aid, author_kind="user", author_id=None, author="Sam", parent_id=root, body=body)
     feedback_batches.deliver_person_comment(db, feedback["batch_ids"], aid)
 
 
@@ -154,6 +156,45 @@ def test_a_request_placed_on_a_joined_task_is_placed_once(review_env):
     assert service.get_node(page, db=db).description.count(REVIEW_BLOCK) == 1
     assert db.execute("SELECT COUNT(*) FROM plan_node_events WHERE node_id=?", (page,)).fetchone()[0] == events
     assert db.execute("SELECT COUNT(*) FROM plan_node_artifact_links WHERE node_id=?", (page,)).fetchone()[0] == links
+
+
+# Someone's own words that repeat the clause: the person's comment and the requester's note.
+PERSON_WORDS = f"You wrote{SETTLES_CLAUSE} Is that still right?"
+REQUESTER_NOTE = f"Check whether it is true that{SETTLES_CLAUSE}"
+
+
+def _person_joins_a_review(db, aid) -> str:
+    root = _root(db, aid)
+    page = _review(db, aid, note=REQUESTER_NOTE)["node_id"]
+    _person_reply(db, aid, root, PERSON_WORDS)
+    return page
+
+
+def _review_joins_the_persons_task(db, aid) -> str:
+    _person_reply(db, aid, _root(db, aid), PERSON_WORDS)
+    page = _page(db)
+    assert _review(db, aid, note=REQUESTER_NOTE)["node_id"] == page
+    return page
+
+
+def _second_review_after_the_person(db, aid) -> str:
+    page = _person_joins_a_review(db, aid)
+    add_comment(db, aid, author_id="reviewer", author="Reviewer", submit=True)
+    assert _review(db, aid, SECOND, key="k2", note=REQUESTER_NOTE)["node_id"] == page
+    return page
+
+
+@pytest.mark.parametrize("order", [_person_joins_a_review, _review_joins_the_persons_task, _second_review_after_the_person])
+def test_only_the_framing_loses_the_settling_promise_and_everyones_words_stay_as_written(review_env, order):
+    db, aid = review_env
+
+    description = service.get_node(order(db, aid), db=db).description
+
+    framings = [part for part in description.split("\n\n") if part.startswith(REVIEW_BLOCK)]
+    assert framings and all(SETTLES_CLAUSE not in framing for framing in framings)
+    assert f"Feedback: {PERSON_WORDS}" in description and description.count(PERSON_WORDS) == 1
+    assert description.count(f"):\n{REQUESTER_NOTE}") == len(framings)
+    assert description.count(SETTLES_CLAUSE) == 1 + len(framings)
 
 
 def test_the_settling_clause_is_the_review_framings_own():

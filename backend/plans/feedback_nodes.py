@@ -106,7 +106,6 @@ def _authors(
     return list(dict.fromkeys(names.values()))
 
 
-
 def _joined_blocks(batch: Any, items: list[dict[str, Any]], delivered: list[tuple[Any, list[dict[str, Any]]]]) -> str:
     """The batch's items for the task it joins, with its own framing unless an earlier batch there from its kind of author held comments."""
     blocks = item_blocks(batch, items)

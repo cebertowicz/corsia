@@ -1,6 +1,7 @@
 """Approved, product-generic framing for a document review task."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 REVIEW_PROVENANCE = "document.review_request"
@@ -39,9 +40,28 @@ def note_block(request: Any) -> str:
     return NOTE_LABEL.format(requester=request["requester_display"], time=request["created_at"], note=request["note"])
 
 
+def _fill(template: str) -> str:
+    """``template`` as a pattern, whatever one-line text fills its fields."""
+    parts = re.split(r"(\{\w+\})", template)
+    return "".join("[^\n]*?" if re.fullmatch(r"\{\w+\}", part) else re.escape(part) for part in parts)
+
+
+def _framing_paragraph(template: str, clause: str) -> re.Pattern[str]:
+    """A whole paragraph written from ``template``, its ``clause`` captured where the template puts it."""
+    before, after = template.split(clause)
+    return re.compile(rf"(?:\A|(?<=\n\n))({_fill(before)}){re.escape(clause)}({_fill(after)})(?=\n\n|\Z)")
+
+
+_FRAMING_PARAGRAPH = _framing_paragraph(REVIEW_FRAMING, SETTLES_CLAUSE)
+
+
 def without_settling(text: str) -> str:
-    """``text`` with every review framing's settles-by-itself clause dropped."""
-    return text.replace(SETTLES_CLAUSE, ".")
+    """``text`` with the settles-by-itself clause dropped from each review framing paragraph written in it.
+
+    Only the clause's own place in a whole framing paragraph changes. Anyone's words elsewhere, a
+    comment or a requester's note, stay exactly as written even where they repeat the clause.
+    """
+    return _FRAMING_PARAGRAPH.sub(lambda framing: f"{framing[1]}.{framing[2]}", text)
 
 
 def description(path: str, request: Any, *, settles: bool = True) -> str:
@@ -55,6 +75,6 @@ def description(path: str, request: Any, *, settles: bool = True) -> str:
         quiet = f"{words.get(minutes, str(minutes))} minute{'s' if minutes != 1 else ''}"
     else:
         quiet = f"{seconds} seconds"
-    text = REVIEW_FRAMING.format(path=path, requester=request["requester_display"], quiet=quiet)
-    text = text if settles else without_settling(text)
+    framing = REVIEW_FRAMING if settles else REVIEW_FRAMING.replace(SETTLES_CLAUSE, ".")
+    text = framing.format(path=path, requester=request["requester_display"], quiet=quiet)
     return f"{text}\n\n{note_block(request)}" if request["note"] else text
