@@ -121,6 +121,19 @@ export function formatDateTime(iso: string): string {
 	} catch { return ''; }
 }
 
+/** The day alone, as a Files row names it: "Dec 7". Empty for a time it cannot read. */
+export function dayLabel(iso: string): string {
+	const d = parseUTC(iso);
+	if (Number.isNaN(d.getTime())) return '';
+	return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+/** When a file that isn't kept leaves, as its row shows it in place of "2d ago": "Leaves Dec 7". */
+export function leaveLabel(iso: string): string {
+	const day = dayLabel(iso);
+	return day ? `Leaves ${day}` : '';
+}
+
 export function relLabel(iso: string): string {
 	const d = parseUTC(iso);
 	const t = d.getTime();
