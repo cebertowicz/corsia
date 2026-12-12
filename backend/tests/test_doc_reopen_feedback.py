@@ -286,7 +286,7 @@ def test_reresolve_keeps_other_open_reopened_items(isolated_db):
 
 
 def test_feedback_title_matches_delivery_categories_for_mixed_batch():
-    from plans.feedback_nodes import _title
+    from plans.feedback_titles import task_title
 
     items = [
         {"kind": "edit"},
@@ -294,7 +294,7 @@ def test_feedback_title_matches_delivery_categories_for_mixed_batch():
         {"kind": "comment", "event": "reopened"},
     ]
 
-    assert _title(["A"], "d", items) == (
+    assert task_title(["A"], "d", items) == (
         "A edited d and left 1 comment and 1 re-opened comment"
     )
 

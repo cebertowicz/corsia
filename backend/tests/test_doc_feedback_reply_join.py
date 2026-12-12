@@ -1,4 +1,8 @@
-"""A reply to a comment joins the open task its thread already has, rather than making a second."""
+"""A reply to a comment joins the page's one open task, rather than making a second.
+
+Fixtures keep the owner busy with a task for another document, so the page's own
+task is still queued when the case starts.
+"""
 
 from __future__ import annotations
 
@@ -24,10 +28,10 @@ def _person_reply(db, artifact_id: str, root_id: str, body: str = "Also the seco
 
 
 def _queued_thread(db) -> tuple[str, dict, object]:
-    """A document whose owner is busy with one comment's task while a second comment's task waits."""
+    """A document whose task waits while its owner is busy with another document's task."""
     seed_thread(db, "owner")
     artifact_id = seed_document(db, "owner")
-    add_person_comment(db, artifact_id)
+    add_person_comment(db, seed_document(db, "owner"))
     root, _ = add_person_comment(db, artifact_id)
     busy, first = feedback_nodes(db, "owner")
     selected = "SELECT 1 FROM plan_node_attempts WHERE node_id=?"
@@ -183,8 +187,8 @@ def test_multiple_tagged_reply_contexts_name_each_root_when_cut(isolated_db):
         db.close()
 
 
-def test_person_reply_to_a_task_handed_then_released_gets_its_own_task(isolated_db):
-    """A task its owner picked up and put down is not being worked, so the reply is not folded into it."""
+def test_person_reply_to_a_task_handed_then_released_joins_it_without_a_wake(isolated_db):
+    """Page rule 1: the reply joins the page's task (was: its own task); not being worked, it wakes no one."""
     from plans import admission
 
     db = get_db()
@@ -196,9 +200,10 @@ def test_person_reply_to_a_task_handed_then_released_gets_its_own_task(isolated_
         admission.release(first["id"], "set_aside", db=db)
         db.commit()
 
-        _person_reply(db, artifact_id, root["id"])
+        reply = _person_reply(db, artifact_id, root["id"])
 
-        assert len(feedback_nodes(db, "owner")) == 2
+        assert [node["id"] for node in feedback_nodes(db, "owner")] == [first["id"]]
+        assert f"Comment {reply['id']}" in service.get_node(first["id"], db=db).description
         assert db.execute(
             "SELECT COUNT(*) FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:intent_input:%'",
         ).fetchone()[0] == 0
@@ -206,22 +211,23 @@ def test_person_reply_to_a_task_handed_then_released_gets_its_own_task(isolated_
         db.close()
 
 
-def test_agent_reply_to_a_task_its_owner_is_working_gets_its_own_task_and_the_next_joins_that(isolated_db):
-    """An agent's reply carries no wake, so it never joins a worked task; past one, the next open task takes it."""
+def test_agent_replies_join_the_task_its_owner_is_working(isolated_db):
+    """Page rule 1: an agent's replies join the page's one task (was: their own task)."""
     db = get_db()
     try:
         seed_thread(db, "owner")
         seed_thread(db, "author", title="Reviewer")
         artifact_id = seed_document(db, "owner")
         root = _agent_batch(db, artifact_id)
-        _agent_batch(db, artifact_id, parent_id=root["id"])
-        first, queued = feedback_nodes(db, "owner")
+        (first,) = feedback_nodes(db, "owner")
+        assert db.execute("SELECT 1 FROM plan_node_attempts WHERE node_id=?", (first["id"],)).fetchone()
 
+        reply = _agent_batch(db, artifact_id, parent_id=root["id"])
         later = _agent_batch(db, artifact_id, parent_id=root["id"])
 
-        assert [node["id"] for node in feedback_nodes(db, "owner")] == [first["id"], queued["id"]]
-        assert f"Comment {later['id']}" in service.get_node(queued["id"], db=db).description
-        assert service.get_node(first["id"], db=db).description == first["description"]
+        assert [node["id"] for node in feedback_nodes(db, "owner")] == [first["id"]]
+        description = service.get_node(first["id"], db=db).description
+        assert f"Comment {reply['id']}" in description and f"Comment {later['id']}" in description
     finally:
         db.close()
 
@@ -241,8 +247,8 @@ def test_reply_after_the_task_finished_gets_its_own_task(isolated_db):
         db.close()
 
 
-def test_reply_to_a_parked_task_gets_its_own_task(isolated_db):
-    """A parked task would not see the reply until its own wake, so the reply is not hidden in it."""
+def test_reply_to_a_parked_task_joins_it(isolated_db):
+    """Page rule 1: a held task takes the reply and keeps its hold (was: its own task)."""
     db = get_db()
     try:
         artifact_id, root, first = _queued_thread(db)
@@ -252,25 +258,31 @@ def test_reply_to_a_parked_task_gets_its_own_task(isolated_db):
         )
         db.commit()
 
-        _person_reply(db, artifact_id, root["id"])
+        reply = _person_reply(db, artifact_id, root["id"])
 
-        assert len(feedback_nodes(db, "owner")) == 3
+        assert len(feedback_nodes(db, "owner")) == 2
+        assert f"Comment {reply['id']}" in service.get_node(first["id"], db=db).description
+        assert db.execute(
+            "SELECT 1 FROM plan_node_holds WHERE node_id=? AND cleared_at IS NULL", (first["id"],),
+        ).fetchone() is not None
     finally:
         db.close()
 
 
 
-def test_reply_to_a_task_set_aside_in_later_gets_its_own_task(isolated_db):
-    """A task in Later is never picked up, so a reply is not hidden in it."""
+def test_reply_to_a_task_set_aside_in_later_joins_it_and_brings_it_back(isolated_db):
+    """Page rule 1: a parked task comes back when something joins it (was: its own task)."""
     db = get_db()
     try:
         artifact_id, root, first = _queued_thread(db)
         mutations.edit_node(first["id"], later=True, reason="test", provenance="test", db=db)
         db.commit()
 
-        _person_reply(db, artifact_id, root["id"])
+        reply = _person_reply(db, artifact_id, root["id"])
 
-        assert len(feedback_nodes(db, "owner")) == 3
+        assert len(feedback_nodes(db, "owner")) == 2
+        joined = service.get_node(first["id"], db=db)
+        assert f"Comment {reply['id']}" in joined.description and not joined.later
     finally:
         db.close()
 
@@ -288,7 +300,7 @@ def test_agent_task_holding_a_joined_reply_settles_only_once_the_reply_is_settle
         seed_thread(db, "owner")
         seed_thread(db, "author", title="Reviewer")
         artifact_id = seed_document(db, "owner")
-        _agent_batch(db, artifact_id)
+        _agent_batch(db, seed_document(db, "owner"))
         root = _agent_batch(db, artifact_id, replacement="New")
         busy, first = feedback_nodes(db, "owner")
         assert db.execute("SELECT 1 FROM plan_node_attempts WHERE node_id=?", (first["id"],)).fetchone() is None
@@ -328,13 +340,14 @@ def test_reply_batch_made_first_but_delivered_last_still_settles_the_task_it_joi
             early = _agent_batch(db, artifact_id, parent_id=root["id"])
         (late_batch,) = [row for row in batches(db) if row["state"] == "undelivered"]
         later = _agent_batch(db, artifact_id, parent_id=root["id"])
-        _, task = feedback_nodes(db, "owner")
+        (task,) = feedback_nodes(db, "owner")
 
         feedback_batches.retry_batch(db, late_batch["id"])
 
         assert db.execute(
             "SELECT delivered_node_id FROM doc_feedback_batches WHERE id=?", (late_batch["id"],),
         ).fetchone()[0] == task["id"]
+        comments.update(root["id"], {"resolved": True}, db=db)
         comments.update(early["id"], {"resolved": True}, db=db)
         assert service.get_node(task["id"], db=db).state != "accepted"
         comments.update(later["id"], {"resolved": True}, db=db)
@@ -350,7 +363,7 @@ def test_joined_title_still_counts_an_edit_the_first_batch_carried(isolated_db):
         seed_thread(db, "owner")
         seed_thread(db, "author", title="Reviewer")
         artifact_id = seed_document(db, "owner")
-        _agent_batch(db, artifact_id)
+        _agent_batch(db, seed_document(db, "owner"))
         root, _ = add_comment(db, artifact_id)
         feedback_batch_edits.record_edit(
             db, artifact_id=artifact_id, recipient_id="owner", author_kind="agent", author_id="author",

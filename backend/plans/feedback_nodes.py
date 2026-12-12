@@ -11,10 +11,10 @@ from doceditor.comment_resolve_rule import PERSON_COMMENT_RESOLVE_RULE
 from core.corrections_recording import SOURCE_KIND_DOC_COMMENT
 from plans import admission, artifact_links, feedback_join, intent_creation, person_input, review_requests, service
 from plans.feedback_items import (
-    artifact_name, artifact_row, batch_value, feedback_display, feedback_item_counts, feedback_kind_counts,
+    artifact_name, artifact_row, batch_value, feedback_display, feedback_kind_counts,
     load_feedback_items,
 )
-from plans.feedback_titles import comment_phrases, trim_title
+from plans.feedback_titles import task_title, trim_title
 from plans.plan_write import transaction
 
 PROVENANCE = feedback_join.PROVENANCE
@@ -77,34 +77,6 @@ class FeedbackNodeResult:
     selected_threads: tuple[str, ...]
     created: bool
     woke: bool = False
-
-
-def _title(authors: list[str], document: str, items: list[dict[str, Any]]) -> str:
-    """The task's title: who wrote what it holds, and what, without saying anyone did what they did not.
-
-    One author is named with what they did. Several authors (a count past two) are named
-    together, and once the task holds an edit they only "left feedback", which is true of each;
-    comment counts alone are true of the group.
-    """
-    edits, ordinary, reopened = feedback_item_counts(items)
-    phrases = comment_phrases(items)
-    if len(authors) == 1:
-        author = authors[0]
-    elif len(authors) == 2:
-        author = " and ".join(authors)
-    else:
-        author = f"{len(authors)} authors"
-    if edits and len(authors) > 1:
-        suffix = f" left feedback on {document}"
-    elif edits:
-        suffix = f" edited {document}"
-        if phrases:
-            suffix += f" and left {' and '.join(phrases)}"
-    elif reopened and not ordinary:
-        suffix = f" re-opened {reopened} comment{'s' if reopened != 1 else ''} on {document}"
-    else:
-        suffix = f" left {' and '.join(phrases)} on {document}"
-    return trim_title(author + suffix, suffix)
 
 
 # The line item_blocks writes for a person's edit; delivery deletes the edit itself, so this keeps its name.
@@ -259,11 +231,10 @@ def create_feedback_node(
 ) -> FeedbackNodeResult:
     """Create one queued recipient-plan task, idempotently keyed by batch id.
 
-    A batch of new top-level comments joins the document's open task its owner has
-    not started, whoever wrote the comments there; a batch of replies whose comment thread already has an open task
-    joins that task instead (``plans.feedback_join``). When its owner is working on
-    a thread's task, the owner keeps its selection and receives a wake with the
-    reply; otherwise the person's new comments restate the task's intent from the
+    Every batch joins the recipient's one open task for the page when it has one,
+    whoever wrote it and whatever it holds (``plans.feedback_join``). When its owner
+    is working on that task, the owner keeps its selection and receives a wake with
+    the person's comments; otherwise the person's new comments restate the task's intent from the
     person's comments the task holds, and agents' comments stay listed items. A
     joining batch of comments brings its author kind's framing unless an earlier batch there from the same
     kind of author held comments. The title names everyone who wrote what the task holds.
@@ -285,7 +256,7 @@ def create_feedback_node(
         blocks = _joined_blocks(batch, loaded, delivered)
         restate = not joined.working and _person_comments(batch, loaded)
         feedback_join.join(
-            db, joined.node_id, title=_title(_authors(db, delivered, batch, author, description), document, held),
+            db, joined.node_id, title=task_title(_authors(db, delivered, batch, author, description), document, held),
             acceptance=_acceptance(held), blocks=blocks,
             intent=_document_comment_intent(_person_comments(batch, held), document) if restate else None,
             provenance=PROVENANCE,
@@ -303,17 +274,18 @@ def create_feedback_node(
                 marker = '… threads cut; read them with doc_comments_list per thread'
             contexts = [bounded_text("\n\n".join(contexts), person_input.WORDS_MAX_BYTES,
                                      measure=lambda value: len(value.encode("utf-8")), marker=marker)]
+        said = [item for item in loaded if item["kind"] == "comment"]
         woke = joined.working and person_input.joined_reply(
             db, joined.node_id,
-            person_input.Source(SOURCE_KIND_DOC_COMMENT, str(loaded[0]["id"]), (wake_blocks,),
-                                str(loaded[0]["sort_at"]), recipient_thread_id, None),
-            [str(item["id"]) for item in loaded], context=contexts[0] if contexts else "",
+            person_input.Source(SOURCE_KIND_DOC_COMMENT, str(said[0]["id"]), (wake_blocks,),
+                                str(said[0]["sort_at"]), recipient_thread_id, None),
+            [str(item["id"]) for item in said], context=contexts[0] if contexts else "",
         ) is not None
         return FeedbackNodeResult(joined.node_id, (), False, woke)
     count = _person_comments(batch, loaded)
     return _create_linked_node(
         db, recipient_thread_id, artifact_id, batch_id, PROVENANCE,
-        title=_title([author], document, loaded), acceptance=_acceptance(loaded),
+        title=task_title([author], document, loaded), acceptance=_acceptance(loaded),
         description=_description(batch, loaded),
         intent=_document_comment_intent(count, document) if count else None,
         person=batch_value(batch, "author_kind") == "user",
@@ -363,7 +335,7 @@ def _create_linked_node(db, recipient_thread_id, artifact_id, source_id, provena
 
 
 def create_review_node(db, reviewer_thread_id: str, request: Any) -> FeedbackNodeResult:
-    """Use the same trusted non-preemptive creation route, keyed by request ID."""
+    """Join the reviewer's open task for the page, or open one by the same trusted route, keyed by request ID."""
     from plans.review_request_framing import REVIEW_ACCEPTANCE, REVIEW_PROVENANCE, description
 
     request_id, artifact_id = str(request["id"]), str(request["artifact_id"])
@@ -372,6 +344,17 @@ def create_review_node(db, reviewer_thread_id: str, request: Any) -> FeedbackNod
         return FeedbackNodeResult(existing, (), False)
     artifact = artifact_row(db, artifact_id)
     path = str(artifact["path"] or artifact["external_id"])
+    page = feedback_join.page_task(db, reviewer_thread_id, artifact_id)
+    if page is not None:
+        # The reviewer already has the page's one task: the review joins it (page rule 1).
+        node = service._node_row(db, page)
+        acceptance = str(node["acceptance_criteria"] or "")
+        feedback_join.join(
+            db, page, title=str(node["title"]),
+            acceptance=acceptance if REVIEW_ACCEPTANCE in acceptance else f"{acceptance} {REVIEW_ACCEPTANCE}".strip(),
+            blocks=description(path, request), intent=None, provenance=REVIEW_PROVENANCE,
+        )
+        return FeedbackNodeResult(page, (), False)
     full = f"Review {artifact_name(db, artifact_id)} for {request['requester_display']}"
     return _create_linked_node(
         db, reviewer_thread_id, artifact_id, request_id, REVIEW_PROVENANCE,
