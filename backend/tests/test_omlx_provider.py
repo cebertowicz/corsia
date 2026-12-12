@@ -218,34 +218,30 @@ def test_load_model_on_a_keyless_server_uses_the_public_route(monkeypatch):
     assert all("/admin/" not in url for _, url, _ in router.calls)
 
 
-def test_load_model_falls_back_to_admin_when_the_public_route_is_missing(monkeypatch):
-    from llm.providers import omlx_endpoints
-
-    omlx_endpoints._sessions.clear()
-    router = _Router({
-        ("POST", "/admin/api/models/qwen3-7b/load"): _resp(200, {"status": "loaded"}),
-    })
-    _patch_httpx(monkeypatch, router)
-    out = asyncio.run(omlx.load_model(CFG_WITH_KEY, "qwen3-7b"))
-    assert out["ok"] is True
-    assert out["status"] == "loaded"
-    assert [url.split(":8000", 1)[1] for _, url, _ in router.calls] == [
-        "/v1/models/qwen3-7b/load", "/admin/api/login", "/admin/api/models/qwen3-7b/load",
-    ]
-
-
-def test_load_model_refused_everywhere_reports_the_public_answer(monkeypatch):
+def test_load_model_refused_reports_the_public_answer_and_never_signs_in(monkeypatch):
     from llm.providers import omlx_endpoints
 
     omlx_endpoints._sessions.clear()
     router = _Router({
         # oMLX 0.8.5's public routes answer OpenAI's error shape (seen on a disposable server).
         ("POST", "/v1/models/qwen3-7b/load"): _resp(401, {"error": {"message": "Invalid API key", "type": "authentication_error"}}),
-        ("POST", "/admin/api/login"): _resp(401, {"detail": "Invalid API key"}),
+        ("POST", "/admin/api/login"): _resp(200, {}),
     })
     _patch_httpx(monkeypatch, router)
     out = asyncio.run(omlx.load_model(CFG_WITH_KEY, "qwen3-7b"))
     assert out == {"ok": False, "status": 401, "message": "Invalid API key"}
+    assert all("/admin/" not in url for _, url, _ in router.calls)
+
+
+def test_load_model_of_an_unknown_model_reports_the_404_and_never_signs_in(monkeypatch):
+    router = _Router({
+        ("POST", "/v1/models/nope/load"): _resp(404, {"error": {"message": "Model not found: nope", "type": "invalid_request_error"}}),
+        ("POST", "/admin/api/login"): _resp(200, {}),
+    })
+    _patch_httpx(monkeypatch, router)
+    out = asyncio.run(omlx.load_model(CFG_WITH_KEY, "nope"))
+    assert out == {"ok": False, "status": 404, "message": "Model not found: nope"}
+    assert all("/admin/" not in url for _, url, _ in router.calls)
 
 
 def test_load_model_passes_on_the_servers_refusal_and_status(monkeypatch):
@@ -276,14 +272,15 @@ def test_unload_model_prefers_public_path(monkeypatch):
     assert all("/admin/" not in url for _, url, _ in router.calls)
 
 
-def test_unload_model_falls_back_to_admin_on_401(monkeypatch):
+def test_unload_model_refused_reports_the_public_answer_and_never_signs_in(monkeypatch):
     router = _Router({
         ("POST", "/v1/models/qwen3-7b/unload"): _resp(401),
         ("POST", "/admin/api/models/qwen3-7b/unload"): _resp(200, {"status": "unloaded"}),
     })
     _patch_httpx(monkeypatch, router)
     out = asyncio.run(omlx.unload_model(CFG_WITH_KEY, "qwen3-7b"))
-    assert out["ok"] is True
+    assert out["ok"] is False
+    assert all("/admin/" not in url for _, url, _ in router.calls)
 
 
 

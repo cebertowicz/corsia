@@ -195,24 +195,16 @@ async def setup_admin_key(cfg: dict, key: str) -> bool:
 async def post_model_route(
     cfg: dict, api_base: str, model_key: str, action: str, *, timeout: float,
 ) -> httpx.Response:
-    """POST ``/v1/models/{id}/{action}``; on 401/403/404 try the admin route once.
+    """POST ``/v1/models/{id}/{action}`` on oMLX's public route; its answer stands.
 
-    oMLX's public load and unload routes (``verify_api_key``, omlx/server.py,
-    present since 0.7.1rc1) accept the server's main key or any of its sub keys.
+    oMLX's public load and unload routes (``verify_api_key``, omlx/server.py)
+    accept the server's main key or any of its sub keys, and every oMLX CORSIA
+    supports has them (checked in the 0.7.0, 0.7.1rc1, 0.7.3 and 0.8.0 sources).
     Its admin routes need a session that only the main key can open (``login``,
-    omlx/admin/routes.py: "sub keys must not grant admin login"). So the public
-    route is the one that works with whatever key the person registered; the
-    admin route stays for servers that answer the public one with a refusal.
+    omlx/admin/routes.py: "sub keys must not grant admin login"), so they are
+    not used here: a refusal or a missing model is the public route's answer.
     """
     url = f"{api_base}/models/{model_key}/{action}"
     headers = await public_headers(cfg, url=url)
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(url, headers=headers)
-    if resp.status_code not in (401, 403, 404):
-        return resp
-    try:
-        return await admin_request(
-            cfg, "POST", f"/models/{model_key}/{action}", json={}, timeout=timeout,
-        )
-    except OmlxAdminError:
-        return resp  # no key or no sign-in: the public route's answer stands
+        return await client.post(url, headers=headers)
