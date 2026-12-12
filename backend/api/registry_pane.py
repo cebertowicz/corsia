@@ -4,9 +4,10 @@ Split out from ``api/registry.py`` so that module stays inside its code-health
 budget, following the same precedent as ``api/registry_ownership.py``.
 
 - ``GET /api/threads/{id}/artifacts`` — the hierarchical thread pane payload
-  (``nodes`` / ``needs_attention`` / ``history`` / ``removed``; see ``registry.view``). The
+  (``nodes`` / ``needs_attention`` / ``history``; see ``registry.view``). The
   read itself is side-effect free; safe reconcile repair is scheduled as a
-  background task once the response is sent.
+  background task once the response is sent. The rows cleanup removed are not a
+  second list: the view puts them in the ``Deleted`` group inside ``nodes``.
 - ``GET`` / ``POST /api/threads/{id}/artifacts/reconcile`` — reconcile
   preview (read-only dry-run) and apply (idempotent repair).
 - ``POST /api/artifacts/{id}/relocate`` — identity-preserving local file move.

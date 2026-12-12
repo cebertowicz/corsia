@@ -19,7 +19,7 @@ from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from infra.database import get_db  # noqa: E402
-from registry import models  # noqa: E402
+from registry import models, pane_layout  # noqa: E402
 from tests.registry_helpers import make_session  # noqa: E402
 
 
@@ -88,8 +88,8 @@ def test_pane_get_response_shape_has_no_total(pane_client):
 
     body = pane_client.get(f"/api/threads/{sid}/artifacts?token=pane-token").json()
 
-    assert set(body) == {"nodes", "needs_attention", "history", "removed"}
-    assert body["removed"] == []
+    assert set(body) == {"nodes", "needs_attention", "history"}
+    assert not [n for n in body["nodes"] if n.get("key") == pane_layout.DELETED_GROUP_KEY]
 
 
 def test_pane_get_requires_auth_and_ownership(pane_client):

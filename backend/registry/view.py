@@ -3,7 +3,10 @@
 The pane is a typed projection of artifacts only — no ``threads.spawned_by``
 query, no subagent/session rows. Live worktree files collapse under a derived
 worktree-group node (Git built in via the grouping-provider registry); every
-visible row carries a backend-resolved presentation descriptor.
+visible row carries a backend-resolved presentation descriptor. The one
+non-artifact node is the collapsed ``Deleted`` group at the very end: what
+cleanup removed from this pane in the last 30 days, drawn from
+``registry.keep_removals`` and absent when nothing left.
 
 Assembling the pane is strictly read-only: it may read verified linked-worktree
 Git metadata for grouping but spawns no Git process and mutates nothing, so a
@@ -24,7 +27,7 @@ from datetime import datetime, timezone
 import infra.config as config
 from infra.database import get_db
 from infra.project_repo_policy import list_registered_repo_policies
-from registry import grouping, presentation
+from registry import grouping, pane_layout, presentation
 from registry.doc_freshness import freshness
 from registry.identity_bridge import (
     OWNER_REGISTRATION_STATES,
@@ -63,7 +66,6 @@ def pane_for_thread(thread_id: str) -> dict:
 
     attention_ids = {item["artifact_id"] for item in needs_attention}
     groups: dict[str, dict] = {}
-    group_sort: dict[str, str] = {}
     top_level: list[dict] = []
     for a, item in visible:
         assignment = groups_and_paths.get(a.get("path"), (None, None))[0]
@@ -82,34 +84,31 @@ def pane_for_thread(thread_id: str) -> dict:
                 "children": [],
             }
             groups[assignment.key] = group
-            group_sort[assignment.key] = ""
         group["children"].append(item)
         group["file_count"] += 1
         group["attention"] = group["attention"] or item["id"] in attention_ids
-        group_sort[assignment.key] = max(group_sort[assignment.key], item["updated_at"] or "")
 
-    # Pinned rows sort above the rest, recency ordering the rest and each tier.
-    # A pinned file inside a worktree group leads its group rather than being
-    # lifted out of it: the group is how the user reads those paths, and
-    # promoting one child would strand it from the branch it belongs to.
+    # One approved order, settled in ``registry.pane_layout`` so every reader of
+    # ``nodes`` sees the same list: pinned rows first, then the rows that stay for
+    # now (last change first), then the rows that leave (latest leave date first,
+    # so the soonest to leave sits last). A pinned file inside a worktree group
+    # leads its group rather than being lifted out of it — the group is how the
+    # user reads those paths — and the group itself is placed by that leading row.
     for group in groups.values():
-        group["children"].sort(
-            key=lambda c: (c.get("pinned", False), c.get("updated_at") or ""),
-            reverse=True,
-        )
+        pane_layout.sort_rows(group["children"])
 
     nodes = top_level + list(groups.values())
-    nodes.sort(
-        key=lambda n: (
-            n.get("pinned", False),
-            n.get("updated_at") or group_sort.get(n.get("key", ""), "") or "",
-        ),
-        reverse=True,
-    )
+    pane_layout.sort_nodes(nodes)
+
+    # FK7: approved file keep and cleanup design, project owner's decision 2026-12-01.
+    # What cleanup took from this pane is a collapsed group at the very end, and
+    # only while something is in it (the 30-day cut is ``removed_for_thread``'s).
+    deleted = pane_layout.deleted_group(removed)
+    if deleted is not None:
+        nodes.append(deleted)
     return {
         "nodes": nodes,
         "needs_attention": needs_attention,
-        "removed": removed,
         # One-release stale-client compatibility; no producer or History lane.
         "history": [],
     }
