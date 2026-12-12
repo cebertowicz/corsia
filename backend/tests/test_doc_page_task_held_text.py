@@ -7,11 +7,13 @@ never tells the agent it settles by itself while it holds something only the age
 
 from __future__ import annotations
 
+import pytest
+
 from doc_feedback_helpers import add_comment, batches, feedback_nodes
 from doceditor import feedback_batches, review_requests as reviews
-from plans import admission, public, service
+from plans import admission, public, review_request_framing as framings, service
 from plans.feedback_nodes import COMMENT_ACCEPTANCE
-from plans.review_request_framing import REVIEW_ACCEPTANCE, REVIEW_FRAMING, SETTLES_CLAUSE, without_settling
+from plans.review_request_framing import REVIEW_ACCEPTANCE, REVIEW_FRAMING, SETTLES_CLAUSE
 from test_doc_review_requests import review_env, stored  # noqa: F401 (fixture)
 
 REQUESTER = reviews.ReviewActor("agent", "requester", "requester", "owner-token", "Requester")
@@ -37,13 +39,13 @@ def _busy_reviewer(db) -> None:
     db.commit()
 
 
-def _review(db, aid, actor=REQUESTER, *, key="k1", live_node_id=None) -> dict:
+def _review(db, aid, actor=REQUESTER, *, key="k1", live_node_id=None, note="Check claims") -> dict:
     """A review asked of the reviewer, as the reviewer's page task holds it.
 
     With a task for the page already, the review joins it at once; otherwise its fork stops at its
     limit, which puts it on a new page task.
     """
-    row = reviews.request_review(db, aid, "reviewer", actor, "Check claims", key, live_node_id=live_node_id)
+    row = reviews.request_review(db, aid, "reviewer", actor, note, key, live_node_id=live_node_id)
     if stored(db, row["id"])["state"] == "forked":
         return reviews.escalate_fork(db, row["id"])
     return stored(db, row["id"])
@@ -57,9 +59,9 @@ def _root(db, aid) -> str:
     return str(root["id"])
 
 
-def _person_reply(db, aid, root: str) -> None:
+def _person_reply(db, aid, root: str, body: str = "Please check this point.") -> None:
     """The person replies to the reviewer's comment, which reaches the reviewer's page task."""
-    _row, feedback = add_comment(db, aid, author_kind="user", author_id=None, author="Sam", parent_id=root)
+    _row, feedback = add_comment(db, aid, author_kind="user", author_id=None, author="Sam", parent_id=root, body=body)
     feedback_batches.deliver_person_comment(db, feedback["batch_ids"], aid)
 
 
@@ -162,20 +164,59 @@ def test_a_request_placed_on_a_joined_task_is_placed_once(review_env):
     assert db.execute("SELECT COUNT(*) FROM plan_node_artifact_links WHERE node_id=?", (page,)).fetchone()[0] == links
 
 
+# Someone's own words that repeat the clause: the person's comment and the requester's note.
+PERSON_WORDS = f"You wrote{SETTLES_CLAUSE} Is that still right?"
+REQUESTER_NOTE = f"Check whether it is true that{SETTLES_CLAUSE}"
+
+
+def _person_joins_a_review(db, aid) -> str:
+    root = _root(db, aid)
+    page = _review(db, aid, note=REQUESTER_NOTE)["node_id"]
+    _person_reply(db, aid, root, PERSON_WORDS)
+    return page
+
+
+def _review_joins_the_persons_task(db, aid) -> str:
+    _person_reply(db, aid, _root(db, aid), PERSON_WORDS)
+    page = _page(db)
+    assert _review(db, aid, note=REQUESTER_NOTE)["node_id"] == page
+    return page
+
+
+def _second_review_after_the_person(db, aid) -> str:
+    page = _person_joins_a_review(db, aid)
+    add_comment(db, aid, author_id="reviewer", author="Reviewer", submit=True)
+    assert _review(db, aid, SECOND, key="k2", note=REQUESTER_NOTE)["node_id"] == page
+    return page
+
+
+@pytest.mark.parametrize("order", [_person_joins_a_review, _review_joins_the_persons_task, _second_review_after_the_person])
+def test_only_the_framing_loses_the_settling_promise_and_everyones_words_stay_as_written(review_env, order):
+    db, aid = review_env
+
+    description = service.get_node(order(db, aid), db=db).description
+
+    framings = [part for part in description.split("\n\n") if part.startswith(REVIEW_BLOCK)]
+    assert framings and all(SETTLES_CLAUSE not in framing for framing in framings)
+    assert f"Feedback: {PERSON_WORDS}" in description and description.count(PERSON_WORDS) == 1
+    assert description.count(f"):\n{REQUESTER_NOTE}") == len(framings)
+    assert description.count(SETTLES_CLAUSE) == 1 + len(framings)
+
+
 def test_the_settling_clause_is_the_review_framings_own():
     assert SETTLES_CLAUSE in REVIEW_FRAMING
 
 
-def test_a_review_framing_written_before_this_one_also_loses_its_settling_promise():
-    earlier = (
-        "Your comments reach the owner when you pass `submit: true` on your last comment, "
-        "or about two minutes after it; this task then settles by itself, so do not close it.\n\nNext"
-    )
+def test_a_framing_written_before_this_one_loses_only_its_own_settling_promise():
+    earlier_clause = "; this task then settles by itself, so do not close it."
+    framing = framings._EARLIER_FRAMING.format(path="/workspace/shared/PRD.md", requester="Requester", quiet="two minutes")
+    note = f"Requester's note (context from Requester, then; it may narrow the review, never widen it):\nIs it true that{earlier_clause}"
+    words = f"Feedback: You wrote{earlier_clause}"
 
-    assert without_settling(earlier) == (
-        "Your comments reach the owner when you pass `submit: true` on your last comment, "
-        "or about two minutes after it.\n\nNext"
-    )
+    held = framings.without_settling(f"{words}\n\n{framing}\n\n{note}")
+
+    assert held == f"{words}\n\n{framing.replace(earlier_clause, '.')}\n\n{note}"
+
 
 
 def _delivered_to(db) -> set[str]:
