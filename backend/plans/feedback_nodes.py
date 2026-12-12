@@ -12,7 +12,7 @@ from core.corrections_recording import SOURCE_KIND_DOC_COMMENT
 from plans import admission, artifact_links, feedback_join, intent_creation, person_input, review_requests, service
 from plans.feedback_items import (
     artifact_name, artifact_row, batch_value, feedback_display, feedback_kind_counts,
-    load_feedback_items,
+    load_feedback_items, wake_key,
 )
 from plans.feedback_titles import task_title, trim_title
 from plans.plan_write import transaction
@@ -277,7 +277,7 @@ def create_feedback_node(
         said = [item for item in loaded if item["kind"] == "comment"]
         woke = joined.working and person_input.joined_reply(
             db, joined.node_id,
-            person_input.Source(SOURCE_KIND_DOC_COMMENT, str(said[0]["id"]), (wake_blocks,),
+            person_input.Source(SOURCE_KIND_DOC_COMMENT, wake_key([batch_id]), (wake_blocks,),
                                 str(said[0]["sort_at"]), recipient_thread_id, None),
             [str(item["id"]) for item in said], context=contexts[0] if contexts else "",
         ) is not None

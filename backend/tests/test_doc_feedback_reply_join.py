@@ -111,7 +111,9 @@ def test_person_reply_joins_the_task_its_owner_is_working_and_wakes_the_owner(is
         (wake,) = db.execute(
             "SELECT id,content,metadata FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:intent_input:%'",
         ).fetchall()
-        assert wake["id"] == f"plan-wake:intent_input:{first['id']}:doc_comment:{reply['id']}"
+        reply_batch = db.execute("SELECT batch_id FROM doc_feedback_batch_items WHERE comment_id=?",
+                                 (reply["id"],)).fetchone()[0]
+        assert wake["id"] == f"plan-wake:intent_input:{first['id']}:doc_comment:{reply_batch}"
         assert json.loads(wake["metadata"])["event_type"] == "plan.intent_input"
         line, payload = wake["content"].split("\n", 1)
         assert line.endswith(INTENT_INPUT_ANSWER_REPLY.format(comment_id=reply["id"]))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,19 @@ from registry.shared_edit_classification import combine_capped_diffs, capped_uni
 
 def batch_value(batch: Any, key: str) -> Any:
     return batch[key] if hasattr(batch, "keys") else getattr(batch, key)
+
+
+def wake_key(batch_ids: list[str]) -> str:
+    """What a page wake is named by: the delivery it carries, never a comment in it.
+
+    One batch is its own id; several are a digest of their sorted ids, prefixed so it can never read
+    as a batch or comment id. The same batches give the same key, so handing them over again is the
+    same wake; a comment re-opened into a later batch is a new one.
+    """
+    if len(batch_ids) == 1:
+        return batch_ids[0]
+    digest = hashlib.sha256("\n".join(sorted(batch_ids)).encode()).hexdigest()[:16]
+    return f"batches-{digest}"
 
 
 def artifact_row(db, artifact_id: str):
