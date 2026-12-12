@@ -150,10 +150,14 @@ def display_from_facts(
     child_working: bool = False,
     executor_stopped: bool = False,
     worker_needs_input: bool = False,
+    page_claim_held: bool = False,
 ) -> dict[str, str]:
     """Reduce compact lifecycle facts into the canonical four-state display.
 
     ``asks_user`` is ``asks_user_from_facts``: a pause defers an ask's attention, never its look.
+    ``page_claim_held``: a run of the agent has this page task's page (``doceditor.page_claims``), so
+    the row reads as working the way a working delegated child makes it.
+    Display only: admission and eligibility never read it.
     A task in Later asks no one (Later design PS1): look and attention.
     """
     if state in TERMINAL_DISPLAY:
@@ -172,7 +176,7 @@ def display_from_facts(
         }
     if executor_stopped and condition == "running":
         return {"label_key": "waiting", "tone_key": "waiting"}
-    if condition == "running" or child_working:
+    if condition == "running" or child_working or page_claim_held:
         return {"label_key": "working", "tone_key": "active"}
     if condition in {"waiting", "paused", "blocked", "ready"}:
         # Ready work nobody is moving waits its turn: an agent moves one task

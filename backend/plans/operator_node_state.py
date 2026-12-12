@@ -23,6 +23,8 @@ from plans.operator_display_state import (
 #: PLANS-CANONICAL-STATE-MATRIX display matrix. A review raised before a pause
 #: stays current while a plan or item pause defers its ask (``ask_deferred``).
 CURRENT_CONDITIONS = frozenset({"running", "waiting", "blocked", "review"})
+#: Conditions that read Waiting unless something else works the row: a working child or a held page claim.
+_RESTING_CONDITIONS = frozenset({"ready", "waiting", "blocked", "paused"})
 ATTEMPT_HISTORY_LIMIT = 20
 _EMPTY_ATTEMPTS = {"attempt_count": 0, "friction_count": 0, "revision_round": 0}
 
@@ -114,15 +116,26 @@ def shown_condition(node: dict) -> str:
         condition, label=label,
         child_working=(label == "working" and condition != "running" and _child_plan_working(node["execution"])),
         quiet_block=is_quiet(node), unactionable_user_block=unactionable_user_hold(node),
+        # On a leaf, a working label over a resting condition with no working child comes only from a
+        # held page claim (display_from_facts). A parent's label may be branch_display's roll-up of
+        # its descendants (it then has branch_progress), so a parent never infers a claim (O36).
+        page_claim_held=(
+            node.get("branch_progress") is None and label == "working"
+            and condition in _RESTING_CONDITIONS
+        ),
     )
 
 
 def shown_condition_from_facts(
     condition: str, *, label: str, child_working: bool, quiet_block: bool,
-    unactionable_user_block: bool,
+    unactionable_user_block: bool, page_claim_held: bool = False,
 ) -> str:
-    """One shown-condition adapter for full nodes and narrow facts."""
-    if label == "working" and (condition == "running" or child_working):
+    """One shown-condition adapter for full nodes and narrow facts.
+
+    ``page_claim_held``: a run of the agent has this page task's page, so it shows as running
+    (O30). Display only: admission, eligibility and selection never read it.
+    """
+    if label == "working" and (condition == "running" or child_working or page_claim_held):
         return "running"
     if label == "waiting":
         if condition == "running":
@@ -168,6 +181,7 @@ def _status_reason(
 
 def _display(
     node: dict, execution: dict, review: dict | None, *, asks_user: bool, stopped: str | None = None,
+    page_claim_held: bool = False,
 ) -> dict[str, str]:
     return display_from_facts(
         str(node["state"]),
@@ -182,6 +196,7 @@ def _display(
             cause.get("reason_key") == "worker_needs_input"
             for cause in execution["causes"]
         ),
+        page_claim_held=page_claim_held,
     )
 
 
@@ -247,6 +262,10 @@ def project(
     if titles is None:
         titles = {node["id"]: node["title"] for node, _plan in node_plans}
     executions = admission.project_many(node_plans, db=db, memo=memo)
+    from doceditor import page_claims
+
+    # A page a run holds shows its task working (O30): one read, carried by the display alone.
+    claimed = page_claims.held(db, [node["id"] for node, _plan in node_plans])
     stops = operator_stopped.nodes(node_plans, executor_by_node, executions, db=db)
     commitment_costs, node_costs, initiatives = node_time.operator_costs(facts.project_costs(
         node_plans, db=db, now=now or datetime.now(timezone.utc), wanted=costs,
@@ -270,7 +289,10 @@ def project(
                 **intent_by_node.get(node["id"], operator_intent.EMPTY),
                 "executor": _executor(executor_id, node, labels),
                 "execution": execution,
-                "display": _display(node, execution, review, asks_user=asks_user, stopped=stopped),
+                "display": _display(
+                    node, execution, review, asks_user=asks_user, stopped=stopped,
+                    page_claim_held=node["id"] in claimed,
+                ),
                 "status_reason": settled_because.get(node["id"]) or _status_reason(
                     execution, sequenced_after, stopped, deferred_ask=paused_ask) or _sent_back(node),
                 "evidence": evidence.get(node["id"]),
