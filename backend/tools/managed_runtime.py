@@ -49,7 +49,7 @@ _GH_VERSION = "2.102.0"
 # The agents' Claude Code and Codex: each maker's own per-platform npm package, fetched
 # directly (no npm at run time). Move a version only after the vendor-dependency check.
 _CLAUDE_CODE_VERSION = "2.1.341"
-_CODEX_VERSION = "0.177.1"
+_CODEX_VERSION = "0.177.3"
 _NPM = "https:" "//registry.npmjs.org"
 
 
@@ -87,10 +87,10 @@ RUNTIME_PINS: dict[str, dict[str, RuntimePin]] = {
         "linux-arm64": _claude_pin("linux-arm64", "34f4c0f456b5fb3feecf773ce7dc6fcf0a3e7cf2b208d8e5faf7a3c46d78134d7204b5c0b11852eb33d35d21f5b580c3fabd5df2e9a9f760340ffd0ec8c87020"),
     },
     "codex": {
-        "arm64": _codex_pin("darwin-arm64", "aarch64-apple-darwin", "7e4b7adbffbd99edb8fe1938aa1011ff54d96b7db10ce22393d1b7906d85d7295ca29b0a327bc694a10b90b93789224bf1702443f33b85960612f41dc006cd3c"),
-        "x86_64": _codex_pin("darwin-x64", "x86_64-apple-darwin", "c65b1e15a74c334eaabfbc3560195b8106340dbec816ce2ce8479ced82a5762a23f57888934f67ca10481dab4156d9379d858acda535e9efde9ad2f09e2c1097"),
-        "linux-x86_64": _codex_pin("linux-x64", "x86_64-unknown-linux-musl", "31cf943962c9ba98665f56f5f7e55b7c41759c6b2560886b2394699faf4b4450e669d6620b71b27dc57beb2ed56d3ffb9a1f3f2af933f5146fb6471e868e5519"),
-        "linux-arm64": _codex_pin("linux-arm64", "aarch64-unknown-linux-musl", "47d1abc920cc0b80207de054a7e6cc24c39fc545705db210ba437151b3269ccda0e40ffe3f1722aebae9af15e64927965cf5844f79b80c749d76d57224c967cb"),
+        "arm64": _codex_pin("darwin-arm64", "aarch64-apple-darwin", "ff8ac53da72c86d1ca9a94629e683ada159bc2ccf407a5b283da1b44676a331ad1ccc30818881aaae76a67b989418d866ce6bb746db9d560d7f0bc2ad73184a3"),
+        "x86_64": _codex_pin("darwin-x64", "x86_64-apple-darwin", "a1fcf2787bcfa4ea8cb5c9745b5a73dd2a9a0b898fb073547bec396a032a3c4fabbb57b12fec37256a6fa32c540a8e57fe4a04ecbc2fbd65b4cdb24fb55491f8"),
+        "linux-x86_64": _codex_pin("linux-x64", "x86_64-unknown-linux-musl", "97a6afcc1039de78e5e427de6c635ad8f37fb186fb42b34c81be7df0ff52460a4699e98d195aeddc8796f0ebf8642b1974cce4a19be5f3dee607347e463cd19a"),
+        "linux-arm64": _codex_pin("linux-arm64", "aarch64-unknown-linux-musl", "50aa4eb9e158b924336fd834d38b4b1e0ac66d34c1490f4d554e4038bc48faead091a5dac8a2ab1148f9489b6799d9a6f000d26e848808d213dc4529970a173c"),
     },
     "gws": {
         "arm64": RuntimePin(_GWS_VERSION, f"https://github.com/googleworkspace/cli/releases/download/v{_GWS_VERSION}/google-workspace-cli-aarch64-apple-darwin.tar.gz", GWS_MAC_ARM64_SHA256, "tar.gz", "gws"),
