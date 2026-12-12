@@ -12,10 +12,10 @@ from tests.test_plan_activity_index import _actor, _task, db  # noqa: F401  (fix
 from tests.test_plan_activity_owner_parity import assert_header_parity
 
 
-def _claim(db, node_id: str, *, holder: str = "fork", fork_id: str | None = "fork-1", turn_id: str | None = None):
+def _claim(db, node_id: str, *, holder: str = "fork", fork_id: str | None = "fork-1"):
     db.execute(
-        "INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,turn_id,claimed_at) VALUES (?,?,?,?,?,'t')",
-        (node_id, "moving", holder, fork_id, turn_id),
+        "INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,claimed_at) VALUES (?,?,?,?,'t')",
+        (node_id, "moving", holder, fork_id),
     )
 
 
@@ -95,7 +95,7 @@ def test_fifty_page_tasks_cost_one_claim_query_on_each_read(db):
 def test_main_holding_the_page_keeps_its_selection_of_the_page_task(db):
     plan, task = _page_task(db)
     admission.select(task.id, actor_id="moving", provenance="test", db=db)
-    _claim(db, task.id, holder="main", fork_id=None, turn_id="turn-1")
+    _claim(db, task.id, holder="main", fork_id=None)
 
     selection = selection_validity.attributed_selection(db, "moving")
     assert selection is not None and str(selection["node_id"]) == task.id

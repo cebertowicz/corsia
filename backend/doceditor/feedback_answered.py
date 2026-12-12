@@ -5,10 +5,13 @@ acknowledges it; the hooks in those four writers call ``mark_thread``. An item w
 resolved, or a suggestion that is decided, is not owed either, whoever did it (the person
 included). An edit delivered before schema 222 had a check step is not owed one (``check_owed=0``,
 O32) and is read by nothing here. Any other edit is checked at the clean end of the run it was given to: ``give`` records that
-run (or, for live delivery to a main run, the message the run takes it in) on every give path, and
+run (or, for live delivery to the main run, the message that carries it) on every give path, and
 the claim's release calls ``mark_edits_checked`` before its re-read, so an edit that landed during
-the run and was never given to it stays open for the re-read. A main run was given a live-delivered
-edit only once it took that message (``messages.active_turn_id``). A delivered batch held an edit
+the run and was never given to it stays open for the re-read. The agent's main run is one run for
+edits (``MAIN``, O35), whatever turn it is in: it was given a live-delivered edit only once one of
+its turns took that message (``messages.active_turn_id``); a wake still queued is not a give. When
+main lets go of the page for unrelated work, ``return_main_edits`` puts the edits it never checked
+back to open, so no unrelated turn marks them. A delivered batch held an edit
 when its count exceeds its comment rows, the rule ``plans.feedback_join`` reads; the edit's own row
 is gone once it is delivered. Nothing here is shown to the person; the agent's break note ends with
 ``ALL_ANSWERED`` when the task owes nothing.
@@ -45,15 +48,25 @@ def mark_thread(db, comment_id: str, actor_id: str | None) -> int:
     ).rowcount
 
 
-# The batch was given to run ``?``: by name, or in a message that run took. ``IS`` keeps it
-# true-or-false when ``given_run`` is NULL, so ``NOT`` of it still matches a batch never given.
-_GIVEN_TO = """(b.given_run IS ? OR EXISTS(SELECT 1 FROM messages m
-    WHERE m.id=b.given_message_id AND m.active_turn_id=?))"""
+# The agent's main run, whichever of its turns is running (O35).
+MAIN = "main"
+
+# The batch was given to the main run: by name (taken at a break), or in a live message one of its
+# turns took. A side run's batches carry its fork id.
+_GIVEN_TO_MAIN = """(b.given_run IS 'main' OR EXISTS(SELECT 1 FROM messages m
+    WHERE m.id=b.given_message_id AND m.active_turn_id IS NOT NULL))"""
+
+
+def _given_to(run: str) -> tuple[str, tuple[str, ...]]:
+    """SQL that is true when the batch was given to ``run``; ``IS`` keeps it true-or-false when
+    ``given_run`` is NULL, so ``NOT`` of it still matches a batch never given."""
+    return (_GIVEN_TO_MAIN, ()) if run == MAIN else ("(b.given_run IS ?)", (run,))
 
 
 def give(db, batch_ids: list[str], *, run: str | None = None, message_id: str | None = None) -> None:
-    """Record who was given these batches: ``run`` (a side run's fork id or the main run's turn id),
-    or ``message_id``, the message a live delivery to the main run wrote; exactly one of them."""
+    """Record who was given these batches: ``run`` (a side run's fork id, or ``MAIN`` when the main
+    run takes the page at a break), or ``message_id``, the message a live delivery to the main run
+    wrote; exactly one of them."""
     if (run is None) == (message_id is None):
         raise ValueError("give takes exactly one of run or message_id")
     if not batch_ids:
@@ -68,10 +81,22 @@ def give(db, batch_ids: list[str], *, run: str | None = None, message_id: str | 
 
 def mark_edits_checked(db, node_id: str, run: str) -> int:
     """At a run's clean end: mark checked the page task's edits that were given to ``run``."""
+    given, params = _given_to(run)
     return db.execute(
         f"""UPDATE doc_feedback_batches SET edit_checked_at=?
-            WHERE id IN (SELECT b.id FROM doc_feedback_batches b WHERE {_UNCHECKED_EDIT} AND {_GIVEN_TO})""",
-        (_now(), node_id, run, run),
+            WHERE id IN (SELECT b.id FROM doc_feedback_batches b WHERE {_UNCHECKED_EDIT} AND {given})""",
+        (_now(), node_id, *params),
+    ).rowcount
+
+
+def return_main_edits(db, node_id: str) -> int:
+    """When main lets go of the page for unrelated work (O11): its edits not checked yet go back to
+    open, given to no run, so they follow rule 3 like anything else still open (O35 limit 2)."""
+    return db.execute(
+        f"""UPDATE doc_feedback_batches SET given_run=NULL, given_message_id=NULL
+            WHERE id IN (SELECT b.id FROM doc_feedback_batches b WHERE {_UNCHECKED_EDIT}
+                         AND (b.given_run IS 'main' OR b.given_message_id IS NOT NULL))""",
+        (node_id,),
     ).rowcount
 
 
@@ -97,7 +122,8 @@ def unchecked_edits(db, node_id: str, *, except_run: str | None = None) -> list[
     given to that run."""
     where, params = _UNCHECKED_EDIT, [node_id]
     if except_run is not None:
-        where, params = f"{where} AND NOT {_GIVEN_TO}", [node_id, except_run, except_run]
+        given, given_params = _given_to(except_run)
+        where, params = f"{where} AND NOT {given}", [node_id, *given_params]
     rows = db.execute(
         f"""SELECT b.id AS batch_id, b.artifact_id FROM doc_feedback_batches b
             WHERE {where} ORDER BY b.created_at, b.id""",
@@ -107,20 +133,20 @@ def unchecked_edits(db, node_id: str, *, except_run: str | None = None) -> list[
 
 
 def owed_at_finish(db, node_id: str, run: str | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """What keeps the calling run (a side run's fork id, or the main run's turn id) from finishing
-    the page task (O7): unanswered comment items, and edits not given to that run. The caller's own
-    clean end checks the edits it was given, so they do not count; the claim is never read here."""
+    """What keeps the calling run (``MAIN``, or a side run's fork id) from finishing the page task
+    (O7): unanswered comment items, and edits not given to that run. The caller's own clean end
+    checks the edits it was given, so they do not count; the claim is never read here."""
     return unanswered(db, node_id), unchecked_edits(db, node_id, except_run=run)
 
 # O28: the break note's closing line, appended only when the task owes nothing at the moment the note is built.
 ALL_ANSWERED = "Everything on {doc} is answered, so you can mark “{task}” done now."
 
 
-def all_answered_line(db, node_id: str, run: str | None, *, doc: str, task: str) -> str | None:
-    """The break note's last line (O28): only when nothing on the page task is owed to ``run``, the
-    main run's turn id, by the same read as O7. Something that lands after the note is built is
-    covered by O7's refusal; no line takes this back."""
-    comments, edits = owed_at_finish(db, node_id, run)
+def all_answered_line(db, node_id: str, *, doc: str, task: str) -> str | None:
+    """The break note's last line (O28): only when nothing on the page task is owed to the main
+    run, by the same read as O7. Something that lands after the note is built is covered by O7's
+    refusal; no line takes this back."""
+    comments, edits = owed_at_finish(db, node_id, MAIN)
     if comments or edits:
         return None
     return ALL_ANSWERED.format(doc=doc, task=task)

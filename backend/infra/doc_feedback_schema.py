@@ -93,8 +93,9 @@ BATCH_GIVEN_RUN_COLUMN_SQL = "ALTER TABLE doc_feedback_batches ADD COLUMN given_
 BATCH_GIVEN_MESSAGE_COLUMN_SQL = "ALTER TABLE doc_feedback_batches ADD COLUMN given_message_id TEXT"
 BATCH_CHECK_OWED_COLUMN_SQL = "ALTER TABLE doc_feedback_batches ADD COLUMN check_owed INTEGER NOT NULL DEFAULT 1"
 
-# The one run that has a page task's items (page rule 3, O5): the agent's main run, a side run
-# (its fork id), or no run while a failed side run waits for the agent's next break ('blocked', O16).
+# The one run that has a page task's items (page rule 3, O5): the agent's main run (one run
+# whatever turn it is in, O35), a side run (its fork id), or no run while a failed side run waits
+# for the agent's next break ('blocked', O16).
 # Taken in the delivery's write transaction and let go by the release + re-read step; the page
 # task's node id is the key, so one row is the claim. Created by migration 221 -> 222, not by the
 # 71 -> 72 fragment above.
@@ -104,7 +105,6 @@ PAGE_CLAIMS_SCHEMA_SQL = """
         thread_id TEXT NOT NULL,
         holder TEXT NOT NULL CHECK (holder IN ('main','fork','blocked')),
         fork_id TEXT,
-        turn_id TEXT,
         claimed_at TEXT NOT NULL,
         CHECK ((holder='fork') = (fork_id IS NOT NULL))
     );

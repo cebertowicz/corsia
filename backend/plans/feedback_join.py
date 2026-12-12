@@ -121,20 +121,21 @@ def _excerpt(text: str, limit: int = 80) -> str:
     return line if len(line) <= limit else line[: limit - 1] + "…"
 
 
-def refuse_unanswered_finish(db, node_id: str, operation: str, run: str | None) -> None:
+def refuse_unanswered_finish(db, node_id: str, operation: str) -> None:
     """Refuse an agent's mark_done or request_review on its page task while it owes something there (O7).
 
-    ``run`` is the calling run's turn id. It owes the comment items not yet answered, and edits
-    that reached the task but were not given to that run; the run's clean end checks the edits it
-    was given (``doceditor.feedback_answered``). The caller's run is never read from the claim, so
-    an edit given to a side run holds the task open until that run's clean release checks it.
+    The caller is the agent's main run: a side run has no plan tools (O3), and main is one run for
+    edits whatever turn it is in (O35). It owes the comment items not yet answered, and edits that
+    reached the task but were not given to main; main's clean end checks the edits it was given
+    (``doceditor.feedback_answered``). The caller's run is never read from the claim, so an edit
+    given to a side run holds the task open until that run's clean release checks it.
     Closing the task without finishing it, and the person's own actions, are not refused.
     """
     if operation not in ("mark_done", "request_review"):
         return
     from doceditor import feedback_answered
 
-    comments, edits = feedback_answered.owed_at_finish(db, node_id, run)
+    comments, edits = feedback_answered.owed_at_finish(db, node_id, feedback_answered.MAIN)
     if not comments and not edits:
         return
     names: dict[str, str] = {}

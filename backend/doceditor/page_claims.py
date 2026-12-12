@@ -1,7 +1,7 @@
 """The one claim on a page task: which run of its agent has the page (rule 3).
 
 A row in ``doc_page_claims`` is keyed by the page task's node id. ``holder`` is ``main`` (the
-agent's main run, ``turn_id`` once its turn takes the page), ``fork`` (a side run, ``fork_id``)
+agent's main run, one run whatever turn it is in, O35), ``fork`` (a side run, ``fork_id``)
 or ``blocked`` (a side run failed at a limit: no run holds and none may start until the thread's
 next break, O16).
 """

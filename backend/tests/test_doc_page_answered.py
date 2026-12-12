@@ -2,9 +2,9 @@
 
 An item is answered when its recipient replies in its thread, resolves it, decides it or
 acknowledges it. An edit is checked at the clean end of the run it was given to, and only that
-run's edits; a live delivery to the main run is given to the turn that took its message. An agent
-can't mark its page task done or send it for review while it owes either, judged by the calling
-run, never by who holds the page.
+run's edits. The main run is one run for edits whatever turn it is in (O35); a live delivery to it
+is a give only once one of its turns took the message. An agent can't mark its page task done or
+send it for review while it owes either, judged by the main run, never by who holds the page.
 """
 
 from __future__ import annotations
@@ -23,8 +23,9 @@ from plans import service
 from plans.boundary import PlanActor, mutate
 
 OWNER = PlanActor("owner", "owner-token", None)
-# The owner's main run, turn 1: the run a plan call's O7 check is judged by.
+# The owner's main run, in its turn 1: a plan call's O7 check is judged by the main run (O35).
 MAIN_T1 = dataclasses.replace(OWNER, turn_id="turn-1")
+MAIN = feedback_answered.MAIN
 
 
 def _page(db) -> tuple[str, dict, str]:
@@ -62,10 +63,10 @@ def _person_edit(db, artifact_id: str) -> str:
     return batch_id
 
 
-def _claim(db, node_id: str, *, holder: str = "fork", fork_id: str | None = "fork-1", turn_id: str | None = None) -> None:
+def _claim(db, node_id: str, *, holder: str = "fork", fork_id: str | None = "fork-1") -> None:
     db.execute(
-        "INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,turn_id,claimed_at) VALUES (?,?,?,?,?,'t')",
-        (node_id, "owner", holder, fork_id, turn_id),
+        "INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,claimed_at) VALUES (?,?,?,?,'t')",
+        (node_id, "owner", holder, fork_id),
     )
     db.commit()
 
@@ -213,21 +214,45 @@ def test_only_the_releasing_runs_edits_are_marked_checked(isolated_db):
         db.close()
 
 
-def test_a_live_wake_the_turn_never_took_stays_unchecked_at_its_clean_end(isolated_db):
+def test_a_live_wake_no_main_turn_took_stays_unchecked_at_mains_clean_end(isolated_db):
     db = get_db()
     try:
         artifact_id, _, node_id = _page(db)
         edit = _person_edit(db, artifact_id)
         message_id = _live_wake(db, [edit])
 
-        # Turn 1 ends cleanly before it took the wake: the edit was never in front of it.
-        assert feedback_answered.mark_edits_checked(db, node_id, "turn-1") == 0
+        # A main turn ends cleanly before any turn took the wake: the edit was never in front of main.
+        assert feedback_answered.mark_edits_checked(db, node_id, MAIN) == 0
         assert [e["batch_id"] for e in feedback_answered.unchecked_edits(db, node_id)] == [edit]
 
+        # Any later main turn that takes it was given it: main is one run (O35).
         _take(db, message_id, "turn-2")
-        assert feedback_answered.mark_edits_checked(db, node_id, "turn-1") == 0
-        assert feedback_answered.mark_edits_checked(db, node_id, "turn-2") == 1
+        assert feedback_answered.mark_edits_checked(db, node_id, "fork-1") == 0
+        assert feedback_answered.mark_edits_checked(db, node_id, MAIN) == 1
         assert feedback_answered.unchecked_edits(db, node_id) == []
+    finally:
+        db.close()
+
+
+def test_main_letting_go_puts_only_its_unchecked_edits_back_to_open(isolated_db):
+    """O35 limit 2: at the O11 release, main's edits it never checked are given to no run again;
+    a checked edit and a side run's edit stay as they are."""
+    db = get_db()
+    try:
+        artifact_id, _, node_id = _page(db)
+        by_name, by_message, checked, sides = (_person_edit(db, artifact_id) for _ in range(4))
+        feedback_answered.give(db, [by_name, checked], run=MAIN)
+        _take(db, _live_wake(db, [by_message]), "turn-1")
+        feedback_answered.give(db, [sides], run="fork-1")
+        db.execute("UPDATE doc_feedback_batches SET edit_checked_at='t' WHERE id=?", (checked,))
+
+        assert feedback_answered.return_main_edits(db, node_id) == 2
+
+        rows = {row["id"]: (row["given_run"], row["given_message_id"]) for row in db.execute(
+            "SELECT id,given_run,given_message_id FROM doc_feedback_batches WHERE delivered_node_id=?", (node_id,))}
+        assert rows[by_name] == rows[by_message] == (None, None)
+        assert rows[checked] == (MAIN, None) and rows[sides] == ("fork-1", None)
+        assert feedback_answered.mark_edits_checked(db, node_id, MAIN) == 0
     finally:
         db.close()
 
@@ -275,10 +300,10 @@ def test_an_upgrade_owes_no_check_for_edits_delivered_before_it_and_makes_up_no_
         # (a)
         assert tuple(batch(old)[key] for key in ("state", "delivered_node_id", "updated_at")) == delivered_before
         assert (batch(old)["check_owed"], batch(old)["edit_checked_at"]) == (0, None)
-        assert feedback_answered.owed_at_finish(db, node_id, "turn-1") == ([], [])
-        feedback_answered.give(db, [old], run="turn-1")
+        assert feedback_answered.owed_at_finish(db, node_id, MAIN) == ([], [])
+        feedback_answered.give(db, [old], run=MAIN)
         assert batch(old)["given_run"] is None
-        assert feedback_answered.mark_edits_checked(db, node_id, "turn-1") == 0
+        assert feedback_answered.mark_edits_checked(db, node_id, MAIN) == 0
         assert batch(old)["edit_checked_at"] is None
         assert batch(waiting)["check_owed"] == 1
         db.commit()
@@ -288,11 +313,11 @@ def test_an_upgrade_owes_no_check_for_edits_delivered_before_it_and_makes_up_no_
         assert [e["batch_id"] for e in feedback_answered.unchecked_edits(db, node_id)] == [waiting]
         with pytest.raises(service.PlanError):
             _finish(db, node_id, actor=MAIN_T1)
-        feedback_answered.give(db, [waiting], run="turn-1")
-        assert batch(waiting)["given_run"] == "turn-1"
+        feedback_answered.give(db, [waiting], run=MAIN)
+        assert batch(waiting)["given_run"] == MAIN
 
         # (c)
-        assert feedback_answered.mark_edits_checked(db, node_id, "turn-1") == 1
+        assert feedback_answered.mark_edits_checked(db, node_id, MAIN) == 1
         assert batch(waiting)["edit_checked_at"] is not None
         assert batch(old)["edit_checked_at"] is None
         _finish(db, node_id, actor=MAIN_T1)
@@ -358,28 +383,26 @@ def test_the_refusal_names_each_comment_suggestion_and_unchecked_edit_whole(isol
         db.close()
 
 
-def test_an_edit_not_given_to_the_calling_run_refuses_and_one_given_to_it_does_not(isolated_db):
+def test_an_edit_not_given_to_main_refuses_and_one_given_to_main_does_not(isolated_db):
     db = get_db()
     try:
         artifact_id, comment, node_id = _page(db)
         _reply(db, artifact_id, comment["id"])
         edit = _person_edit(db, artifact_id)
-        _claim(db, node_id, holder="main", fork_id=None, turn_id="turn-1")
+        _claim(db, node_id, holder="main", fork_id=None)
 
         with pytest.raises(service.PlanError) as refused:
             _finish(db, node_id, actor=MAIN_T1)
         assert "- an edit on " in str(refused.value)
         assert "comment " not in str(refused.value).split("\n", 1)[1]
 
-        feedback_answered.give(db, [edit], run="turn-0")
+        feedback_answered.give(db, [edit], run="fork-0")
         with pytest.raises(service.PlanError):
             _finish(db, node_id, actor=MAIN_T1)
 
-        feedback_answered.give(db, [edit], run="turn-1")
-        # A call with no run of its own is never excused by the claim's run.
-        with pytest.raises(service.PlanError):
-            _finish(db, node_id)
-        _finish(db, node_id, actor=MAIN_T1)
+        # Given to main (taken at a break): any main turn may finish, whichever turn it is (O35).
+        feedback_answered.give(db, [edit], run=MAIN)
+        _finish(db, node_id, actor=dataclasses.replace(OWNER, turn_id="turn-2"))
         assert service._node_row(db, node_id)["state"] == "accepted"
     finally:
         db.close()
@@ -406,7 +429,7 @@ def test_main_cannot_finish_on_a_side_runs_edit_until_that_run_releases_cleanly(
         db.close()
 
 
-def test_a_live_wake_excuses_its_edit_only_for_the_turn_that_took_it(isolated_db):
+def test_a_live_wake_excuses_its_edit_only_once_a_main_turn_took_it(isolated_db):
     db = get_db()
     try:
         artifact_id, comment, node_id = _page(db)
@@ -426,7 +449,7 @@ def test_a_live_wake_excuses_its_edit_only_for_the_turn_that_took_it(isolated_db
 
 
 def _all_answered(db, node_id: str) -> str | None:
-    return feedback_answered.all_answered_line(db, node_id, "turn-1", doc="Design.md", task="Comments on Design.md")
+    return feedback_answered.all_answered_line(db, node_id, doc="Design.md", task="Comments on Design.md")
 
 
 def test_the_break_note_says_the_task_can_be_closed_only_when_nothing_is_owed(isolated_db):

@@ -225,7 +225,7 @@ def _dispatch_settlement(operation: str, params: dict[str, Any], actor, common, 
     workflow_fields.refuse_unready_close(db, node_id, operation, by_agent=actor.kind == "thread")
     if acting:
         from plans import feedback_join
-        feedback_join.refuse_unanswered_finish(db, node_id, operation, actor.turn_id)
+        feedback_join.refuse_unanswered_finish(db, node_id, operation)
     from plans import review_settle
     review_settle.check_verdict(db, node_id, acting, params.get("verdict"), operation=operation)
     if operation == "mark_done":
