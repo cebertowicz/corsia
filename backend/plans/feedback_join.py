@@ -47,7 +47,7 @@ UNANSWERED_FINISH = (
 # The page task: the recipient's oldest open task linked to the page as its input,
 # by a feedback delivery or a review that escalated to a task.
 _PAGE_TASK = f"""
-    SELECT l.node_id FROM plan_node_artifact_links l
+    SELECT l.node_id, l.provenance FROM plan_node_artifact_links l
       JOIN plan_nodes n ON n.id=l.node_id
       JOIN plans p ON p.id=n.plan_id
      WHERE l.artifact_id=? AND l.role='input' AND l.provenance IN (?,?)
@@ -58,17 +58,26 @@ _PAGE_TASK = f"""
 
 
 class Join(NamedTuple):
-    """The page's open task a batch joins; ``working`` when its owner is on it now and the batch carries the person's comments."""
+    """The page's open task a batch joins.
+
+    ``working`` when its owner is on it now and the batch carries the person's comments;
+    ``by_review`` when a review request opened it.
+    """
 
     node_id: str
     working: bool
+    by_review: bool
+
+
+def _page_link(db, recipient_thread_id: str, artifact_id: str) -> Any:
+    return db.execute(_PAGE_TASK, (
+        artifact_id, PROVENANCE, REVIEW_PROVENANCE, recipient_thread_id, *sorted(_TERMINAL_STATES),
+    )).fetchone()
 
 
 def page_task(db, recipient_thread_id: str, artifact_id: str) -> str | None:
     """The recipient's one open task for the page, or None."""
-    row = db.execute(_PAGE_TASK, (
-        artifact_id, PROVENANCE, REVIEW_PROVENANCE, recipient_thread_id, *sorted(_TERMINAL_STATES),
-    )).fetchone()
+    row = _page_link(db, recipient_thread_id, artifact_id)
     return str(row["node_id"]) if row else None
 
 
@@ -85,8 +94,11 @@ def joining_task(
     db, recipient_thread_id: str, batch: Any, items: list[dict[str, Any]],
 ) -> Join | None:
     """The page's open task the batch joins, or None when the recipient has none for the page yet."""
-    node_id = page_task(db, recipient_thread_id, str(batch_value(batch, "artifact_id")))
-    return None if node_id is None else Join(node_id, _being_worked(db, node_id, batch, items))
+    row = _page_link(db, recipient_thread_id, str(batch_value(batch, "artifact_id")))
+    if row is None:
+        return None
+    node_id = str(row["node_id"])
+    return Join(node_id, _being_worked(db, node_id, batch, items), row["provenance"] == REVIEW_PROVENANCE)
 
 
 def delivered_task(db, batch_id: str) -> str | None:

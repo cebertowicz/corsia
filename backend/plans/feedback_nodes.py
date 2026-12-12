@@ -251,8 +251,8 @@ def create_feedback_node(
         delivered = feedback_join.earlier(db, joined.node_id, batch)
         held = feedback_join.held_items(delivered) + loaded
         blocks = _joined_blocks(batch, loaded, delivered)
-        # Whoever opened the task keeps its intent: a task linked to another's intent is not restated.
-        restate = not joined.working and _person_comments(batch, loaded) and not node["intent_node_id"]
+        # A review request's task keeps the requester's intent; every other task is restated.
+        restate = not joined.working and _person_comments(batch, loaded) and not joined.by_review
         title, acceptance, settles = held_text(
             db, joined.node_id, document, _acceptance(held), _authors(db, delivered, batch, author, str(node["description"] or "")),
             delivered, held, person=batch_value(batch, "author_kind") == "user",
