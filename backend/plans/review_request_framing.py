@@ -19,6 +19,14 @@ REVIEW_FRAMING = (
     "reach the owner when you pass `submit: true` on your last comment, or about "
     "{quiet} after it; this task then settles by itself, so do not close it."
 )
+OPEN_INPUT_DELIVERY_NOTE = (
+    "{evidence} This task still has unanswered comments or another open review, so it "
+    "stays open until those are answered."
+)
+WITHDRAWN_WHILE_OPEN_NOTE = (
+    "{requester} withdrew their request to review this page ({time}). Skip that request "
+    "above; the other open items on this task still stand."
+)
 STOPPED_DELIVERY_NOTE = (
     "{evidence} This step was stopped then, so it did not settle by itself. Do not "
     "review again: once it resumes, mark it done with that delivery as the evidence."
