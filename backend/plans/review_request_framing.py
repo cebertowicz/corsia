@@ -19,6 +19,8 @@ REVIEW_FRAMING = (
     "reach the owner when you pass `submit: true` on your last comment, or about "
     "{quiet} after it; this task then settles by itself, so do not close it."
 )
+# Untrue on a task holding a person's batch or an edit: nothing settles that task, its owner closes it.
+SETTLES_CLAUSE = "; this task then settles by itself, so do not close it."
 OPEN_INPUT_DELIVERY_NOTE = (
     "{evidence} This task still has unanswered comments or another open review, so it "
     "stays open until those are answered."
@@ -37,7 +39,13 @@ def note_block(request: Any) -> str:
     return NOTE_LABEL.format(requester=request["requester_display"], time=request["created_at"], note=request["note"])
 
 
-def description(path: str, request: Any) -> str:
+def without_settling(text: str) -> str:
+    """``text`` with every review framing's settles-by-itself clause dropped."""
+    return text.replace(SETTLES_CLAUSE, ".")
+
+
+def description(path: str, request: Any, *, settles: bool = True) -> str:
+    """The review's framing and note; without the settles-by-itself clause unless the task can settle by itself."""
     from doceditor import feedback_batches
 
     seconds = feedback_batches.AGENT_QUIET
@@ -48,4 +56,5 @@ def description(path: str, request: Any) -> str:
     else:
         quiet = f"{seconds} seconds"
     text = REVIEW_FRAMING.format(path=path, requester=request["requester_display"], quiet=quiet)
+    text = text if settles else without_settling(text)
     return f"{text}\n\n{note_block(request)}" if request["note"] else text

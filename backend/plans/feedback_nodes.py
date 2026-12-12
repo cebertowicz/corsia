@@ -14,7 +14,7 @@ from plans.feedback_items import (
     artifact_name, artifact_row, batch_value, feedback_display, feedback_kind_counts,
     load_feedback_items, wake_key,
 )
-from plans.feedback_titles import task_title, trim_title
+from plans.feedback_titles import held_text, task_title, trim_title
 from plans.plan_write import transaction
 
 PROVENANCE = feedback_join.PROVENANCE
@@ -88,12 +88,12 @@ _PERSON_EDIT_LINE = re.compile(
 def _authors(
     db, delivered: list[tuple[Any, list[dict[str, Any]]]], batch: Any, author: str, description: str,
 ) -> list[str]:
-    """Everyone who wrote what the task holds, in the order they first wrote.
+    """Everyone who wrote what the task holds, in the order they first wrote; ``batch`` is the one joining now, if any.
 
     A person's edit-only batch has no items left once delivered, so it is named from the edit line
     the task's description kept, not from the generic fallback.
     """
-    current = str(batch_value(batch, "author_id"))
+    current = None if batch is None else str(batch_value(batch, "author_id"))
     names: dict[str, str] = {}
     for row, items in delivered:
         author_id = str(batch_value(row, "author_id"))
@@ -101,8 +101,10 @@ def _authors(
             continue
         kept = _PERSON_EDIT_LINE.search(description) if not items and batch_value(row, "author_kind") == "user" else None
         names[author_id] = author if author_id == current else kept.group(1) if kept else feedback_display(db, row, items)[0]
-    names[current] = author
+    if current is not None:
+        names[current] = author
     return list(dict.fromkeys(names.values()))
+
 
 
 def _joined_blocks(batch: Any, items: list[dict[str, Any]], delivered: list[tuple[Any, list[dict[str, Any]]]]) -> str:
@@ -250,16 +252,20 @@ def create_feedback_node(
     author, document = feedback_display(db, batch, loaded)
     joined = feedback_join.joining_task(db, recipient_thread_id, batch, loaded)
     if joined is not None:
-        description = str(service._node_row(db, joined.node_id)["description"] or "")
+        node = service._node_row(db, joined.node_id)
         delivered = feedback_join.earlier(db, joined.node_id, batch)
         held = feedback_join.held_items(delivered) + loaded
         blocks = _joined_blocks(batch, loaded, delivered)
-        restate = not joined.working and _person_comments(batch, loaded)
+        # Whoever opened the task keeps its intent: a task linked to another's intent is not restated.
+        restate = not joined.working and _person_comments(batch, loaded) and not node["intent_node_id"]
+        title, acceptance, settles = held_text(
+            db, joined.node_id, document, _acceptance(held), _authors(db, delivered, batch, author, str(node["description"] or "")),
+            delivered, held, person=batch_value(batch, "author_kind") == "user",
+        )
         feedback_join.join(
-            db, joined.node_id, title=task_title(_authors(db, delivered, batch, author, description), document, held),
-            acceptance=_acceptance(held), blocks=blocks,
+            db, joined.node_id, title=title, acceptance=acceptance, blocks=blocks,
             intent=_document_comment_intent(_person_comments(batch, held), document) if restate else None,
-            provenance=PROVENANCE,
+            provenance=PROVENANCE, settles=settles,
         )
         contexts = [str(item["thread_context"]) for item in loaded if item.get("thread_context")]
         wake_blocks = item_blocks(batch, [{key: value for key, value in item.items() if key != "thread_context"}
@@ -335,10 +341,19 @@ def _create_linked_node(db, recipient_thread_id, artifact_id, source_id, provena
 
 
 def create_review_node(db, reviewer_thread_id: str, request: Any) -> FeedbackNodeResult:
-    """Join the reviewer's open task for the page, or open one by the same trusted route, keyed by request ID."""
+    """Join the reviewer's open task for the page, or open one by the same trusted route; once per request.
+
+    Its one caller, ``escalate_fork``, makes this call and writes the task into the request's
+    ``node_id`` in one write transaction, behind its check that the request is still forked, so a
+    request is placed once by construction. A request whose ``node_id`` already names an open task
+    gets that task back; one that opened its own task is also found by that task's request-keyed link.
+    """
     from plans.review_request_framing import REVIEW_ACCEPTANCE, REVIEW_PROVENANCE, description
 
     request_id, artifact_id = str(request["id"]), str(request["artifact_id"])
+    placed = db.execute("SELECT node_id FROM doc_review_requests WHERE id=?", (request_id,)).fetchone()
+    if placed and placed["node_id"] and service._node_row(db, placed["node_id"])["state"] not in service._TERMINAL_STATES:
+        return FeedbackNodeResult(str(placed["node_id"]), (), False)
     existing = _existing(db, reviewer_thread_id, request_id, REVIEW_PROVENANCE)
     if existing is not None:
         return FeedbackNodeResult(existing, (), False)
@@ -347,12 +362,16 @@ def create_review_node(db, reviewer_thread_id: str, request: Any) -> FeedbackNod
     page = feedback_join.page_task(db, reviewer_thread_id, artifact_id)
     if page is not None:
         # The reviewer already has the page's one task: the review joins it.
-        node = service._node_row(db, page)
-        acceptance = str(node["acceptance_criteria"] or "")
+        delivered = feedback_join.earlier(db, page, {"id": ""})
+        held = feedback_join.held_items(delivered)
+        title, acceptance, settles = held_text(
+            db, page, artifact_name(db, artifact_id), _acceptance(held),
+            _authors(db, delivered, None, "", str(service._node_row(db, page)["description"] or "")),
+            delivered, held, person=False, requester=str(request["requester_display"]),
+        )
         feedback_join.join(
-            db, page, title=str(node["title"]),
-            acceptance=acceptance if REVIEW_ACCEPTANCE in acceptance else f"{acceptance} {REVIEW_ACCEPTANCE}".strip(),
-            blocks=description(path, request), intent=None, provenance=REVIEW_PROVENANCE,
+            db, page, title=title, acceptance=acceptance, blocks=description(path, request, settles=settles),
+            intent=None, provenance=REVIEW_PROVENANCE, settles=settles,
         )
         return FeedbackNodeResult(page, (), False)
     full = f"Review {artifact_name(db, artifact_id)} for {request['requester_display']}"
