@@ -52,10 +52,43 @@ function removedRow(id: string, name: string, leftDaysAgo: number) {
 	};
 }
 
+/**
+ * The approved arrangement, restated for the mocked list so a look-only frame cannot draw a
+ * list the server would not send: pinned rows first, then rows with no leave date by last
+ * change, then rows that leave with the latest date first, and the `Deleted` group last. A
+ * group is placed by the row that leads it. This mirrors `backend/registry/pane_layout.py`,
+ * whose real behaviour `flows/files-list-leave-dates.spec.ts` proves on a live backend, and
+ * both states of this list go through it, so keeping a row cannot leave it in its old place.
+ */
+function arrange(nodes: Record<string, any>[]): Record<string, any>[] {
+	const lead = (node: Record<string, any>) => (node.kind === 'worktree-group' ? node.children[0] : node);
+	const tier = (row: Record<string, any>) => (row.pinned ? 0 : row.leave_date ? 2 : 1);
+	// Times are compared as numbers, never as strings: this list is ordered across a calendar
+	// year boundary on purpose, and a comparison that reads text is one format change away
+	// from disagreeing with a calendar.
+	const time = (value: unknown) => {
+		const ms = typeof value === 'string' ? Date.parse(value) : Number.NaN;
+		return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms;
+	};
+	const recency = (row: Record<string, any>) =>
+		(!row.pinned && row.leave_date ? time(row.leave_date) : time(row.updated_at));
+	// Two passes, as the backend does: the second pass is stable, so each tier keeps the recency
+	// order the first pass gave it.
+	const orderRows = (rows: Record<string, any>[], of = (row: Record<string, any>) => row) => {
+		rows.sort((x, y) => recency(of(y)) - recency(of(x)));
+		rows.sort((a, b) => tier(of(a)) - tier(of(b)));
+	};
+	for (const node of nodes) if (node.kind === 'worktree-group') orderRows(node.children);
+	const removed = nodes.filter((n) => n.kind === 'worktree-group' && n.key === 'deleted');
+	const listed = nodes.filter((n) => !(n.kind === 'worktree-group' && n.key === 'deleted'));
+	orderRows(listed, lead);
+	return [...listed, ...removed];
+}
+
 /** `keptInstead` is the list after the person keeps the pricing comparison. */
 function payload(keptInstead = false) {
 	return {
-		nodes: [
+		nodes: arrange([
 			row('k1', 'launch-checklist.md', { changedDaysAgo: 0.1, kept: true, leavesInDays: null, pinned: true }),
 			{
 				kind: 'worktree-group', key: 'wt-onboarding', label: 'onboarding-copy · onboarding-copy',
@@ -66,6 +99,12 @@ function payload(keptInstead = false) {
 				],
 			},
 			row('k2', 'q4-budget.csv', { changedDaysAgo: 2, kept: true, leavesInDays: null }),
+			// Deliberately out of product range: no real entry of this session's waits a year, and
+			// an unkept entry leaves 7 days after it last changed. It is here because the leave day
+			// falls in the next calendar year, so the list is ordered across a year boundary in
+			// front of the camera and the assertion below compares the drawn order against parsed
+			// times. FK5's window and FK1's 7 days are the unit tests' with a fixed clock.
+			row('l0', 'multi-year-roadmap.md', { changedDaysAgo: 40, kept: false, leavesInDays: 400 }),
 			// Kept 80 days ago and unchanged since: inside its last 14, so the date shows again (FK5).
 			row('l1', 'vendor-contacts.md', { changedDaysAgo: 80, kept: true, leavesInDays: 10 }),
 			keptInstead
@@ -81,7 +120,7 @@ function payload(keptInstead = false) {
 					removedRow('d3', 'supplier-list-2025.md', 21),
 				],
 			},
-		],
+		]),
 		needs_attention: [],
 	};
 }
@@ -110,6 +149,69 @@ async function openSessionList(page: Page, title: string, width: number): Promis
 	const paneWidth = async () => (await page.locator('aside.pane').boundingBox())?.width ?? 0;
 	if (await paneWidth() < 40) await page.getByRole('button', { name: 'Toggle panel' }).click();
 	await expect.poll(paneWidth).toBeGreaterThan(200);
+	// The dev build stamp is not part of the list, and a reload drops an injected style, so it
+	// is hidden on every open instead of once at the start.
+	await page.addStyleTag({ content: '.version-overlay { display: none !important; }' });
+	// The frames show the repository group open in every moment, and a reload closes
+	// it again, so opening it belongs with opening the list.
+	const group = page.getByRole('button', { name: /onboarding-copy/ });
+	if (await group.getAttribute('aria-expanded') !== 'true') await group.click();
+	await expect(group).toHaveAttribute('aria-expanded', 'true');
+}
+
+/**
+ * What every frame must show, checked on the page against the list it was drawn from: the
+ * pinned row first, then the rows that stay, then the rows that leave in leave-time order
+ * (compared as times, so a leave day in another calendar year cannot slip), the repository
+ * group open, the `Deleted` group last, no leave date on a working copy, and no dev build
+ * stamp in the picture. This file draws 30 frames, so the rule runs at every shot instead of
+ * being left to the fixture.
+ */
+async function assertDrawnAsListed(
+	page: Page,
+	served: Record<string, any>[],
+	deletedOpen = false,
+): Promise<void> {
+	const drawn = await page.evaluate(() => {
+		const groups = [...document.querySelectorAll('.group-row')].map((group) => ({
+			label: group.querySelector('.group-label')?.textContent ?? '',
+			expanded: group.getAttribute('aria-expanded'),
+		}));
+		const rows = [...document.querySelectorAll('.row-outer')].map((row) => ({
+			name: row.querySelector('.name')?.textContent ?? '',
+			meta: row.querySelector('.meta')?.textContent ?? '',
+			// A row cleanup removed is greyed and opens nothing: that is how its rows read.
+			removed: !!row.querySelector('.row.disabled'),
+			inGroup: !!row.closest('.group-children'),
+		}));
+		const stamp = [...document.querySelectorAll<HTMLElement>('.version-overlay')]
+			.some((node) => node.offsetParent !== null);
+		return { groups, rows, stamp };
+	});
+	// The order rule read on the list itself. A group is placed as one block by the row that
+	// leads it, so a group's children are not compared against rows outside their group.
+	const listed = drawn.rows.filter((row) => !row.removed && !row.inGroup);
+	const misplaced = listed.findIndex((row, index) => row.meta.startsWith('Leaves')
+		&& listed.slice(index + 1).some((later) => !later.meta.startsWith('Leaves')));
+	expect(misplaced, `a row that leaves sits above one that stays: ${listed
+		.map((row) => `${row.name}|${row.meta}`).join(' , ')}`).toBe(-1);
+	expect(listed.at(0)?.name, 'the pinned row does not lead the list').toBe('launch-checklist.md');
+	// The rows that leave, in the order the picture shows them, against the times in the list
+	// they were drawn from. Text order would put this year's December after next January.
+	const shown = listed.filter((row) => row.meta.startsWith('Leaves')).map((row) => row.name);
+	const expected = served
+		.filter((node) => node.kind === 'artifact' && node.leave_date)
+		.sort((a, b) => Date.parse(b.leave_date) - Date.parse(a.leave_date))
+		.map((node) => node.name);
+	expect(shown, 'the rows that leave are not in leave-time order').toEqual(expected);
+	// A registered repository's working copy is never cleaned, so no row in the group shows one.
+	expect(drawn.rows.filter((row) => row.inGroup && row.meta.startsWith('Leaves'))
+		.map((row) => `${row.name}|${row.meta}`), 'a working copy shows a leave date').toEqual([]);
+	expect(drawn.groups.at(-1)?.label).toContain('Deleted');
+	expect(drawn.groups.at(-1)?.expanded).toBe(deletedOpen ? 'true' : 'false');
+	expect(drawn.groups.find((group) => group.label.includes('onboarding-copy'))?.expanded,
+		'the repository group is drawn open, as the reviewed frames show it').toBe('true');
+	expect(drawn.stamp, 'the dev build stamp stays out of the frame').toBe(false);
 }
 
 for (const scheme of ['light', 'dark'] as const) {
@@ -131,8 +233,8 @@ for (const scheme of ['light', 'dark'] as const) {
 
 				await page.setViewportSize({ width: w, height: h });
 				await openSessionList(page, sessionTitle, w);
-				await page.addStyleTag({ content: '.version-overlay { display: none !important; }' });
-				const shot = (name: string) => {
+				const shot = async (name: string, deletedOpen = false) => {
+					await assertDrawnAsListed(page, answer.nodes, deletedOpen);
 					const file = path.join(framesOut, `${name}-${w}-${scheme}.png`);
 					return w > 768
 						? page.locator('aside.pane').screenshot({ path: file, animations: 'disabled' })
@@ -141,7 +243,6 @@ for (const scheme of ['light', 'dark'] as const) {
 				const rowOf = (name: string) => page.locator('.row-outer').filter({ hasText: name });
 
 				// Four different days in one column, and the rows that stay showing change times.
-				await page.getByRole('button', { name: /onboarding-copy/ }).click();
 				await expect(rowOf('vendor-contacts.md').locator('.meta')).toHaveText(`Leaves ${localDay(10)}`);
 				await expect(rowOf('pricing-comparison.md').locator('.meta')).toHaveText(`Leaves ${localDay(6)}`);
 				await expect(rowOf('customer-interview-notes-november-round-two.md').locator('.meta'))
@@ -180,7 +281,7 @@ for (const scheme of ['light', 'dark'] as const) {
 					'scratch-numbers.csv', 'old-agenda.md', 'supplier-list-2025.md',
 				]);
 				await deleted.locator('.row-outer').last().scrollIntoViewIfNeeded();
-				await shot('e-deleted');
+				await shot('e-deleted', true);
 			});
 		}
 	});
