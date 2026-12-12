@@ -1,0 +1,126 @@
+"""What a page task still owes its run: unanswered comment items and unchecked edits (O6, O7, O25, O28).
+
+An item is answered when its recipient replies in its thread, resolves it, decides it or
+acknowledges it; the hooks in those four writers call ``mark_thread``. An item whose thread is
+resolved, or a suggestion that is decided, is not owed either, whoever did it (the person
+included). An edit delivered before schema 222 had a check step is not owed one (``check_owed=0``,
+O32) and is read by nothing here. Any other edit is checked at the clean end of the run it was given to: ``give`` records that
+run (or, for live delivery to a main run, the message the run takes it in) on every give path, and
+the claim's release calls ``mark_edits_checked`` before its re-read, so an edit that landed during
+the run and was never given to it stays open for the re-read. A main run was given a live-delivered
+edit only once it took that message (``messages.active_turn_id``). A delivered batch held an edit
+when its count exceeds its comment rows, the rule ``plans.feedback_join`` reads; the edit's own row
+is gone once it is delivered. Nothing here is shown to the person; the agent's break note ends with
+``ALL_ANSWERED`` when the task owes nothing.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+# A delivered batch on the page task that held an edit nobody has checked yet. An edit delivered
+# before schema 222 is not owed a check (``check_owed=0``, O32): never given, owed or counted.
+_UNCHECKED_EDIT = """b.delivered_node_id=? AND b.state='delivered' AND b.check_owed=1 AND b.edit_checked_at IS NULL
+    AND b.item_count > (SELECT COUNT(*) FROM doc_feedback_batch_items i WHERE i.batch_id=b.id)"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def mark_thread(db, comment_id: str, actor_id: str | None) -> int:
+    """Mark answered every delivered item in the comment's thread that was given to ``actor_id``."""
+    if not actor_id:
+        return 0
+    root = db.execute("SELECT COALESCE(parent_id,id) FROM doc_comments WHERE id=?", (comment_id,)).fetchone()
+    if root is None:
+        return 0
+    return db.execute(
+        """UPDATE doc_feedback_batch_items SET answered_at=?
+           WHERE answered_at IS NULL
+             AND comment_id IN (SELECT id FROM doc_comments WHERE id=? OR parent_id=?)
+             AND batch_id IN (SELECT id FROM doc_feedback_batches WHERE state='delivered' AND recipient_id=?)""",
+        (_now(), root[0], root[0], actor_id),
+    ).rowcount
+
+
+# The batch was given to run ``?``: by name, or in a message that run took. ``IS`` keeps it
+# true-or-false when ``given_run`` is NULL, so ``NOT`` of it still matches a batch never given.
+_GIVEN_TO = """(b.given_run IS ? OR EXISTS(SELECT 1 FROM messages m
+    WHERE m.id=b.given_message_id AND m.active_turn_id=?))"""
+
+
+def give(db, batch_ids: list[str], *, run: str | None = None, message_id: str | None = None) -> None:
+    """Record who was given these batches: ``run`` (a side run's fork id or the main run's turn id),
+    or ``message_id``, the message a live delivery to the main run wrote; exactly one of them."""
+    if (run is None) == (message_id is None):
+        raise ValueError("give takes exactly one of run or message_id")
+    if not batch_ids:
+        return
+    marks = ",".join("?" for _ in batch_ids)
+    db.execute(
+        f"""UPDATE doc_feedback_batches SET given_run=?, given_message_id=?
+            WHERE state='delivered' AND check_owed=1 AND id IN ({marks})""",
+        (run, message_id, *batch_ids),
+    )
+
+
+def mark_edits_checked(db, node_id: str, run: str) -> int:
+    """At a run's clean end: mark checked the page task's edits that were given to ``run``."""
+    return db.execute(
+        f"""UPDATE doc_feedback_batches SET edit_checked_at=?
+            WHERE id IN (SELECT b.id FROM doc_feedback_batches b WHERE {_UNCHECKED_EDIT} AND {_GIVEN_TO})""",
+        (_now(), node_id, run, run),
+    ).rowcount
+
+
+def unanswered(db, node_id: str) -> list[dict[str, Any]]:
+    """The page task's comment items still owed, oldest first; ``suggestion`` marks a suggestion's root."""
+    rows = db.execute(
+        """SELECT i.batch_id, i.comment_id, c.body, b.artifact_id,
+                  (c.id=r.id AND c.replacement IS NOT NULL) AS suggestion
+           FROM doc_feedback_batch_items i
+           JOIN doc_feedback_batches b ON b.id=i.batch_id
+           JOIN doc_comments c ON c.id=i.comment_id
+           JOIN doc_comments r ON r.id=COALESCE(c.parent_id,c.id)
+           WHERE b.delivered_node_id=? AND b.state='delivered' AND i.answered_at IS NULL
+             AND r.resolved=0 AND NOT (c.id=r.id AND r.decision IS NOT NULL)
+           ORDER BY c.created_at, i.comment_id""",
+        (node_id,),
+    )
+    return [dict(row) for row in rows]
+
+
+def unchecked_edits(db, node_id: str, *, except_run: str | None = None) -> list[dict[str, Any]]:
+    """The page task's edits not yet checked, oldest first; with ``except_run``, leaving out those
+    given to that run."""
+    where, params = _UNCHECKED_EDIT, [node_id]
+    if except_run is not None:
+        where, params = f"{where} AND NOT {_GIVEN_TO}", [node_id, except_run, except_run]
+    rows = db.execute(
+        f"""SELECT b.id AS batch_id, b.artifact_id FROM doc_feedback_batches b
+            WHERE {where} ORDER BY b.created_at, b.id""",
+        params,
+    )
+    return [dict(row) for row in rows]
+
+
+def owed_at_finish(db, node_id: str, run: str | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """What keeps the calling run (a side run's fork id, or the main run's turn id) from finishing
+    the page task (O7): unanswered comment items, and edits not given to that run. The caller's own
+    clean end checks the edits it was given, so they do not count; the claim is never read here."""
+    return unanswered(db, node_id), unchecked_edits(db, node_id, except_run=run)
+
+# O28: the break note's closing line, appended only when the task owes nothing at the moment the note is built.
+ALL_ANSWERED = "Everything on {doc} is answered, so you can mark “{task}” done now."
+
+
+def all_answered_line(db, node_id: str, run: str | None, *, doc: str, task: str) -> str | None:
+    """The break note's last line (O28): only when nothing on the page task is owed to ``run``, the
+    main run's turn id, by the same read as O7. Something that lands after the note is built is
+    covered by O7's refusal; no line takes this back."""
+    comments, edits = owed_at_finish(db, node_id, run)
+    if comments or edits:
+        return None
+    return ALL_ANSWERED.format(doc=doc, task=task)

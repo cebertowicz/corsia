@@ -28,13 +28,21 @@ from typing import Any, NamedTuple
 
 from infra.write_effects import after_commit
 from plans import mutations, notifications, service
-from plans.feedback_items import batch_value, load_feedback_items
+from plans.feedback_items import artifact_name, batch_value, load_feedback_items
 from plans.node_states import _TERMINAL_STATES, unarchived_sql
 from plans.plan_write import transaction
 from plans.review_request_framing import REVIEW_PROVENANCE
 
 # The provenance a feedback task and its document link carry.
 PROVENANCE = "document.feedback_batch"
+
+# O7: an agent's own finish of a page task while it still owes something there.
+UNANSWERED_FINISH = (
+    "This task can't be marked done or sent for review yet. It still holds:\n{items}\n"
+    "Answer each comment: reply to it, resolve it, acknowledge it, or accept or reject its suggestion. "
+    "Then try again. An edit not checked yet goes to whichever run of yours next has the page, and your "
+    "next break note says when this task can be marked done."
+)
 
 # The page task: the recipient's oldest open task linked to the page as its input,
 # by a feedback delivery or a review that escalated to a task.
@@ -106,6 +114,43 @@ def held_items(delivered: list[tuple[Any, list[dict[str, Any]]]]) -> list[dict[s
     for row, items in delivered:
         held += items + ([{"kind": "edit"}] if int(row["item_count"]) > len(items) else [])
     return held
+
+
+def _excerpt(text: str, limit: int = 80) -> str:
+    line = " ".join(str(text or "").split())
+    return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
+def refuse_unanswered_finish(db, node_id: str, operation: str, run: str | None) -> None:
+    """Refuse an agent's mark_done or request_review on its page task while it owes something there (O7).
+
+    ``run`` is the calling run's turn id. It owes the comment items not yet answered, and edits
+    that reached the task but were not given to that run; the run's clean end checks the edits it
+    was given (``doceditor.feedback_answered``). The caller's run is never read from the claim, so
+    an edit given to a side run holds the task open until that run's clean release checks it.
+    Closing the task without finishing it, and the person's own actions, are not refused.
+    """
+    if operation not in ("mark_done", "request_review"):
+        return
+    from doceditor import feedback_answered
+
+    comments, edits = feedback_answered.owed_at_finish(db, node_id, run)
+    if not comments and not edits:
+        return
+    names: dict[str, str] = {}
+
+    def name(artifact_id: str) -> str:
+        if artifact_id not in names:
+            names[artifact_id] = artifact_name(db, artifact_id)
+        return names[artifact_id]
+
+    lines = [
+        f"- {'suggestion' if c['suggestion'] else 'comment'} {c['comment_id']} on {name(c['artifact_id'])}: "
+        f"\"{_excerpt(c['body'])}\""
+        for c in comments
+    ]
+    lines += [f"- an edit on {name(e['artifact_id'])}, not checked yet" for e in edits]
+    raise service.PlanError(UNANSWERED_FINISH.format(items="\n".join(lines)))
 
 
 def join(

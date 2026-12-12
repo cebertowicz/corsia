@@ -1,0 +1,463 @@
+"""What a page task still owes its run: answered items, checked edits, and the finish they gate (O6, O7, O25, O26, O28).
+
+An item is answered when its recipient replies in its thread, resolves it, decides it or
+acknowledges it. An edit is checked at the clean end of the run it was given to, and only that
+run's edits; a live delivery to the main run is given to the turn that took its message. An agent
+can't mark its page task done or send it for review while it owes either, judged by the calling
+run, never by who holds the page.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import uuid
+from pathlib import Path
+
+import pytest
+
+from doc_feedback_helpers import add_comment, add_person_comment, feedback_nodes, seed_document, seed_thread
+from doceditor import comment_actions, comments, feedback_answered, feedback_batch_edits, feedback_batches
+from doceditor.comment_state_updates import update_comment
+from infra.database import get_db, write_transaction
+from plans import service
+from plans.boundary import PlanActor, mutate
+
+OWNER = PlanActor("owner", "owner-token", None)
+# The owner's main run, turn 1: the run a plan call's O7 check is judged by.
+MAIN_T1 = dataclasses.replace(OWNER, turn_id="turn-1")
+
+
+def _page(db) -> tuple[str, dict, str]:
+    """The owner's page task holding one comment from the person; returns (document, comment, task)."""
+    seed_thread(db, "owner")
+    seed_thread(db, "other", title="Editor")
+    artifact_id = seed_document(db, "owner")
+    comment, _ = add_person_comment(db, artifact_id)
+    (node,) = feedback_nodes(db, "owner")
+    return artifact_id, comment, str(node["id"])
+
+
+def _reply(db, artifact_id: str, parent_id: str, *, author_kind: str = "agent", thread_id: str | None = "owner") -> dict:
+    with write_transaction(db, scope="test_page_answered_reply") as connection:
+        return comments.create(
+            artifact_id, body="Done, see the change.", author="Owner", author_kind=author_kind,
+            author_thread_id=thread_id if author_kind == "agent" else None, parent_id=parent_id,
+            client_id=str(uuid.uuid4())[:12], db=connection,
+        )
+
+
+def _answered(db, comment_id: str) -> list:
+    return [row[0] for row in db.execute(
+        "SELECT answered_at FROM doc_feedback_batch_items WHERE comment_id=?", (comment_id,))]
+
+
+def _person_edit(db, artifact_id: str) -> str:
+    with write_transaction(db, scope="test_page_answered_edit") as connection:
+        batch_id = feedback_batch_edits.record_edit(
+            connection, artifact_id=artifact_id, recipient_id="owner", author_kind="user",
+            author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Steve",
+            path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
+        )
+    feedback_batches.deliver_person_comment(db, [batch_id], artifact_id)
+    return batch_id
+
+
+def _claim(db, node_id: str, *, holder: str = "fork", fork_id: str | None = "fork-1", turn_id: str | None = None) -> None:
+    db.execute(
+        "INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,turn_id,claimed_at) VALUES (?,?,?,?,?,'t')",
+        (node_id, "owner", holder, fork_id, turn_id),
+    )
+    db.commit()
+
+
+def _finish(db, node_id: str, operation: str = "mark_done", *, actor: PlanActor = OWNER) -> dict:
+    node = service._node_row(db, node_id)
+    params = {"node_id": node_id, "expected_revision": node["revision"], "evidence": "Answered on the page."}
+    if operation == "mark_done":
+        params["verification_result"] = "passed"
+    return mutate(
+        str(node["plan_id"]), operation, params, actor=actor, provenance="test.page_answered",
+        mutation_id=uuid.uuid4().hex, db=db,
+    ).result
+
+
+def _live_wake(db, batch_ids: list[str]) -> str:
+    """A live delivery to the owner's main run: its queued message, given the batches, not yet taken."""
+    from infra.input_admission import accept_thread_input
+
+    message_id = f"plan-wake:test:{uuid.uuid4().hex[:8]}"
+    accept_thread_input("owner", role="user", content="Steve edited the page.", intent="apply_now",
+                        message_id=message_id, db=db)
+    db.commit()
+    feedback_answered.give(db, batch_ids, message_id=message_id)
+    return message_id
+
+
+def _take(db, message_id: str, turn_id: str) -> None:
+    """The main run's turn takes the queued message, as ``assign_turn`` records it."""
+    db.execute("UPDATE messages SET active_turn_id=? WHERE id=?", (turn_id, message_id))
+    db.commit()
+
+
+# --- O6: answered ---------------------------------------------------------------------------
+
+
+def test_the_recipients_reply_answers_its_thread_and_others_replies_do_not(isolated_db):
+    db = get_db()
+    try:
+        artifact_id, comment, node_id = _page(db)
+        assert _answered(db, comment["id"]) == [None]
+
+        _reply(db, artifact_id, comment["id"], thread_id="other")
+        _reply(db, artifact_id, comment["id"], author_kind="user")
+        assert _answered(db, comment["id"]) == [None]
+        assert [item["comment_id"] for item in feedback_answered.unanswered(db, node_id)] == [comment["id"]]
+
+        _reply(db, artifact_id, comment["id"])
+        assert _answered(db, comment["id"])[0] is not None
+        assert feedback_answered.unanswered(db, node_id) == []
+    finally:
+        db.close()
+
+
+def test_resolving_acknowledging_or_deciding_answers_the_thread(isolated_db):
+    db = get_db()
+    try:
+        artifact_id, resolved, node_id = _page(db)
+        acked, _ = add_person_comment(db, artifact_id)
+        suggestion, _ = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Steve",
+                                    replacement="better words")
+        feedback_batches.deliver_person_comment(
+            db, [row["id"] for row in db.execute("SELECT id FROM doc_feedback_batches WHERE state='open'")], artifact_id)
+        assert all(_answered(db, c["id"]) == [None] for c in (resolved, acked, suggestion))
+
+        with write_transaction(db, scope="test_page_answered_resolve") as connection:
+            update_comment(connection, resolved["id"], {"resolved": True}, actor_thread_id="owner")
+            update_comment(connection, acked["id"], {"acked": True}, actor_thread_id="owner")
+            comment_actions.record_decision(
+                suggestion["id"], decision="accept", decided_by="Owner", decided_by_thread_id="owner", db=connection)
+
+        assert all(_answered(db, c["id"])[0] is not None for c in (resolved, acked, suggestion))
+        assert feedback_answered.unanswered(db, node_id) == []
+    finally:
+        db.close()
+
+
+def test_a_thread_the_person_resolved_is_not_owed_but_stays_unanswered(isolated_db):
+    db = get_db()
+    try:
+        _, comment, node_id = _page(db)
+        comments.update(comment["id"], {"resolved": True}, db=db)
+        assert _answered(db, comment["id"]) == [None]
+        assert feedback_answered.unanswered(db, node_id) == []
+    finally:
+        db.close()
+
+
+def test_a_reply_after_a_decision_is_still_owed(isolated_db):
+    """A decided suggestion that already had replies stays open; the person's next reply is a new question."""
+    db = get_db()
+    try:
+        seed_thread(db, "owner")
+        artifact_id = seed_document(db, "owner")
+        suggestion, _ = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Steve",
+                                    replacement="better words")
+        feedback_batches.deliver_person_comment(
+            db, [row["id"] for row in db.execute("SELECT id FROM doc_feedback_batches WHERE state='open'")], artifact_id)
+        (node,) = feedback_nodes(db, "owner")
+        _reply(db, artifact_id, suggestion["id"], thread_id="other")
+        with write_transaction(db, scope="test_page_answered_decide") as connection:
+            comment_actions.record_decision(
+                suggestion["id"], decision="reject", decided_by="Steve", decided_by_thread_id=None, db=connection)
+        later, _ = add_person_comment_reply(db, artifact_id, suggestion["id"])
+
+        assert [item["comment_id"] for item in feedback_answered.unanswered(db, str(node["id"]))] == [later["id"]]
+    finally:
+        db.close()
+
+
+def add_person_comment_reply(db, artifact_id: str, parent_id: str) -> tuple[dict, dict]:
+    row, feedback = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Steve", parent_id=parent_id)
+    if feedback["batch_ids"]:
+        feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+    return row, feedback
+
+
+# --- O25: given and checked edits -----------------------------------------------------------
+
+
+def test_only_the_releasing_runs_edits_are_marked_checked(isolated_db):
+    db = get_db()
+    try:
+        artifact_id, _, node_id = _page(db)
+        given = _person_edit(db, artifact_id)
+        landed = _person_edit(db, artifact_id)
+        other_run = _person_edit(db, artifact_id)
+        comment_only = db.execute(
+            "SELECT batch_id FROM doc_feedback_batch_items LIMIT 1").fetchone()[0]
+        _claim(db, node_id)
+        feedback_answered.give(db, [given, comment_only], run="fork-1")
+        feedback_answered.give(db, [other_run], run="fork-0")
+
+        assert feedback_answered.mark_edits_checked(db, node_id, "fork-1") == 1
+
+        checked = {row["id"]: row["edit_checked_at"] for row in db.execute(
+            "SELECT id,edit_checked_at FROM doc_feedback_batches WHERE delivered_node_id=?", (node_id,))}
+        assert checked[given] is not None
+        assert checked[landed] is None and checked[other_run] is None
+        # A batch that held only comments has no edit to check.
+        assert checked[comment_only] is None
+        assert [edit["batch_id"] for edit in feedback_answered.unchecked_edits(db, node_id)] == [landed, other_run]
+        assert [edit["batch_id"] for edit in feedback_answered.unchecked_edits(db, node_id, except_run="fork-0")] == [landed]
+    finally:
+        db.close()
+
+
+def test_a_live_wake_the_turn_never_took_stays_unchecked_at_its_clean_end(isolated_db):
+    db = get_db()
+    try:
+        artifact_id, _, node_id = _page(db)
+        edit = _person_edit(db, artifact_id)
+        message_id = _live_wake(db, [edit])
+
+        # Turn 1 ends cleanly before it took the wake: the edit was never in front of it.
+        assert feedback_answered.mark_edits_checked(db, node_id, "turn-1") == 0
+        assert [e["batch_id"] for e in feedback_answered.unchecked_edits(db, node_id)] == [edit]
+
+        _take(db, message_id, "turn-2")
+        assert feedback_answered.mark_edits_checked(db, node_id, "turn-1") == 0
+        assert feedback_answered.mark_edits_checked(db, node_id, "turn-2") == 1
+        assert feedback_answered.unchecked_edits(db, node_id) == []
+    finally:
+        db.close()
+
+
+def test_give_records_only_delivered_batches(isolated_db):
+    db = get_db()
+    try:
+        seed_thread(db, "owner")
+        artifact_id = seed_document(db, "owner")
+        add_comment(db, artifact_id, author_kind="user", author_id=None, author="Steve")
+        (open_batch,) = [row["id"] for row in db.execute("SELECT id FROM doc_feedback_batches WHERE state='open'")]
+        feedback_answered.give(db, [open_batch], run="fork-1")
+        assert db.execute("SELECT given_run FROM doc_feedback_batches WHERE id=?", (open_batch,)).fetchone()[0] is None
+    finally:
+        db.close()
+
+
+def test_an_upgrade_owes_no_check_for_edits_delivered_before_it_and_makes_up_no_check_time(isolated_db):
+    """O32, on the full schema: (a) an edit delivered before 222 keeps its delivery, has no check
+    time, is not owed, not given and not counted checked; (b) one still waiting is owed once
+    delivered and is given like any other; (c) its check after the upgrade carries a real time."""
+    from infra.migration_221_to_222_page_claims import _DELIVERED_EDITS
+
+    db = get_db()
+    try:
+        artifact_id, comment, node_id = _page(db)
+        _reply(db, artifact_id, comment["id"])
+        old = _person_edit(db, artifact_id)
+        with write_transaction(db, scope="test_page_answered_waiting_edit") as connection:
+            waiting = feedback_batch_edits.record_edit(
+                connection, artifact_id=artifact_id, recipient_id="owner", author_kind="user",
+                author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Steve",
+                path=Path("/workspace/shared/Design.md"), before=b"new\n", after=b"newer\n",
+            )
+        delivered_before = tuple(db.execute(
+            "SELECT state, delivered_node_id, updated_at FROM doc_feedback_batches WHERE id=?", (old,)).fetchone())
+        # The step's backfill over these rows as 221 left them (adding the column and running it
+        # only once are covered on a 221 stand-in in test_migration_221_to_222_page_claims).
+        db.execute(_DELIVERED_EDITS)
+        db.commit()
+
+        def batch(batch_id):
+            return db.execute("SELECT * FROM doc_feedback_batches WHERE id=?", (batch_id,)).fetchone()
+
+        # (a)
+        assert tuple(batch(old)[key] for key in ("state", "delivered_node_id", "updated_at")) == delivered_before
+        assert (batch(old)["check_owed"], batch(old)["edit_checked_at"]) == (0, None)
+        assert feedback_answered.owed_at_finish(db, node_id, "turn-1") == ([], [])
+        feedback_answered.give(db, [old], run="turn-1")
+        assert batch(old)["given_run"] is None
+        assert feedback_answered.mark_edits_checked(db, node_id, "turn-1") == 0
+        assert batch(old)["edit_checked_at"] is None
+        assert batch(waiting)["check_owed"] == 1
+        db.commit()
+
+        # (b)
+        feedback_batches.deliver_person_comment(db, [waiting], artifact_id)
+        assert [e["batch_id"] for e in feedback_answered.unchecked_edits(db, node_id)] == [waiting]
+        with pytest.raises(service.PlanError):
+            _finish(db, node_id, actor=MAIN_T1)
+        feedback_answered.give(db, [waiting], run="turn-1")
+        assert batch(waiting)["given_run"] == "turn-1"
+
+        # (c)
+        assert feedback_answered.mark_edits_checked(db, node_id, "turn-1") == 1
+        assert batch(waiting)["edit_checked_at"] is not None
+        assert batch(old)["edit_checked_at"] is None
+        _finish(db, node_id, actor=MAIN_T1)
+        assert service._node_row(db, node_id)["state"] == "accepted"
+    finally:
+        db.close()
+
+
+def test_give_takes_exactly_one_of_a_run_or_a_message():
+    with pytest.raises(ValueError):
+        feedback_answered.give(None, ["b"])
+    with pytest.raises(ValueError):
+        feedback_answered.give(None, ["b"], run="turn-1", message_id="m")
+
+
+# --- O7: the agent's finish ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("operation", ["mark_done", "request_review"])
+def test_an_agent_cannot_finish_its_page_task_while_a_comment_is_unanswered(isolated_db, operation):
+    db = get_db()
+    try:
+        artifact_id, comment, node_id = _page(db)
+
+        with pytest.raises(service.PlanError) as refused:
+            _finish(db, node_id, operation)
+        assert str(refused.value).startswith("This task can't be marked done or sent for review yet.")
+        assert f"comment {comment['id']} on " in str(refused.value)
+
+        _reply(db, artifact_id, comment["id"])
+        _finish(db, node_id, operation)
+        assert service._node_row(db, node_id)["state"] in {"accepted", "review_requested"}
+    finally:
+        db.close()
+
+
+def test_the_refusal_names_each_comment_suggestion_and_unchecked_edit_whole(isolated_db):
+    """O29: the whole refusal, one line per kind: a comment, a suggestion's root, an edit not checked yet."""
+    from plans.feedback_items import artifact_name
+
+    db = get_db()
+    try:
+        artifact_id, comment, node_id = _page(db)
+        suggestion, _ = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Steve",
+                                    replacement="better words")
+        feedback_batches.deliver_person_comment(
+            db, [row["id"] for row in db.execute("SELECT id FROM doc_feedback_batches WHERE state='open'")], artifact_id)
+        _person_edit(db, artifact_id)
+        doc = artifact_name(db, artifact_id)
+
+        with pytest.raises(service.PlanError) as refused:
+            _finish(db, node_id, actor=MAIN_T1)
+        assert str(refused.value) == (
+            "This task can't be marked done or sent for review yet. It still holds:\n"
+            f"- comment {comment['id']} on {doc}: \"Please check this point.\"\n"
+            f"- suggestion {suggestion['id']} on {doc}: \"Please check this point.\"\n"
+            f"- an edit on {doc}, not checked yet\n"
+            "Answer each comment: reply to it, resolve it, acknowledge it, or accept or reject its suggestion. "
+            "Then try again. An edit not checked yet goes to whichever run of yours next has the page, and your "
+            "next break note says when this task can be marked done."
+        )
+    finally:
+        db.close()
+
+
+def test_an_edit_not_given_to_the_calling_run_refuses_and_one_given_to_it_does_not(isolated_db):
+    db = get_db()
+    try:
+        artifact_id, comment, node_id = _page(db)
+        _reply(db, artifact_id, comment["id"])
+        edit = _person_edit(db, artifact_id)
+        _claim(db, node_id, holder="main", fork_id=None, turn_id="turn-1")
+
+        with pytest.raises(service.PlanError) as refused:
+            _finish(db, node_id, actor=MAIN_T1)
+        assert "- an edit on " in str(refused.value)
+        assert "comment " not in str(refused.value).split("\n", 1)[1]
+
+        feedback_answered.give(db, [edit], run="turn-0")
+        with pytest.raises(service.PlanError):
+            _finish(db, node_id, actor=MAIN_T1)
+
+        feedback_answered.give(db, [edit], run="turn-1")
+        # A call with no run of its own is never excused by the claim's run.
+        with pytest.raises(service.PlanError):
+            _finish(db, node_id)
+        _finish(db, node_id, actor=MAIN_T1)
+        assert service._node_row(db, node_id)["state"] == "accepted"
+    finally:
+        db.close()
+
+
+def test_main_cannot_finish_on_a_side_runs_edit_until_that_run_releases_cleanly(isolated_db):
+    db = get_db()
+    try:
+        artifact_id, comment, node_id = _page(db)
+        _reply(db, artifact_id, comment["id"])
+        edit = _person_edit(db, artifact_id)
+        _claim(db, node_id, fork_id="fork-1")
+        feedback_answered.give(db, [edit], run="fork-1")
+
+        with pytest.raises(service.PlanError) as refused:
+            _finish(db, node_id, actor=MAIN_T1)
+        assert "- an edit on " in str(refused.value)
+
+        # The side run's clean release checks the edit it was given; then main may finish.
+        assert feedback_answered.mark_edits_checked(db, node_id, "fork-1") == 1
+        _finish(db, node_id, actor=MAIN_T1)
+        assert service._node_row(db, node_id)["state"] == "accepted"
+    finally:
+        db.close()
+
+
+def test_a_live_wake_excuses_its_edit_only_for_the_turn_that_took_it(isolated_db):
+    db = get_db()
+    try:
+        artifact_id, comment, node_id = _page(db)
+        _reply(db, artifact_id, comment["id"])
+        message_id = _live_wake(db, [_person_edit(db, artifact_id)])
+
+        with pytest.raises(service.PlanError):
+            _finish(db, node_id, actor=MAIN_T1)
+        _take(db, message_id, "turn-1")
+        _finish(db, node_id, actor=MAIN_T1)
+        assert service._node_row(db, node_id)["state"] == "accepted"
+    finally:
+        db.close()
+
+
+# --- O28: the break note's last line ----------------------------------------------------------
+
+
+def _all_answered(db, node_id: str) -> str | None:
+    return feedback_answered.all_answered_line(db, node_id, "turn-1", doc="Design.md", task="Comments on Design.md")
+
+
+def test_the_break_note_says_the_task_can_be_closed_only_when_nothing_is_owed(isolated_db):
+    db = get_db()
+    try:
+        artifact_id, comment, node_id = _page(db)
+        # One open item: no line.
+        assert _all_answered(db, node_id) is None
+
+        _reply(db, artifact_id, comment["id"])
+        assert _all_answered(db, node_id) == (
+            "Everything on Design.md is answered, so you can mark “Comments on Design.md” done now.")
+
+        # One unchecked edit, given to a side run: no line for the main run.
+        edit = _person_edit(db, artifact_id)
+        feedback_answered.give(db, [edit], run="fork-1")
+        assert _all_answered(db, node_id) is None
+        feedback_answered.mark_edits_checked(db, node_id, "fork-1")
+        assert _all_answered(db, node_id) is not None
+    finally:
+        db.close()
+
+
+def test_closing_the_page_task_is_not_refused(isolated_db):
+    db = get_db()
+    try:
+        _, _, node_id = _page(db)
+        node = service._node_row(db, node_id)
+        mutate(str(node["plan_id"]), "close_node",
+               {"node_id": node_id, "expected_revision": node["revision"], "reason": "Not needed."},
+               actor=OWNER, provenance="test.page_answered", mutation_id=uuid.uuid4().hex, db=db)
+        assert service._node_row(db, node_id)["state"] == service.CLOSED
+    finally:
+        db.close()
