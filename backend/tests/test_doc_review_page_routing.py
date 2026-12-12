@@ -165,11 +165,10 @@ def test_a_review_landing_while_a_side_run_has_the_page_waits_and_then_runs_as_a
     assert stored(db, result["id"])["node_id"] == page
     assert public.get_node(page, db=db).description.count("A review of `") == 1
     assert _nodes(db) == count
-    # Not an account usage limit, so the person's open reply goes by rule 3 now: on unrelated work,
-    # a comment side run. The failed review itself does not run again.
-    assert (len(runs["side"]), runs["review"]) == (1, [result["id"]])
-    claim = page_claims.holder(db, page)
-    assert (claim["holder"], claim["fork_id"]) == (page_claims.FORK, runs["side"][0])
+    # A failed run starts no run by itself (MAP 3.5, O40 (a)): a review fork that fails at its step
+    # limit lets the page go with no re-read, though the person's reply is still open there.
+    assert runs == {"side": [], "review": [result["id"]]}
+    assert db.execute("SELECT COUNT(*) FROM doc_page_claims WHERE node_id=?", (page,)).fetchone()[0] == 0
 
 
 def test_a_waiting_review_goes_to_a_free_main_run_at_the_release(review_env, runs):

@@ -322,8 +322,9 @@ def escalate_fork(db, request_id: str, *, reason: str = "limit",
                   state: Literal["handed_back", "failed"] | None = None) -> dict | None:
     """Turn an unfinished fork into the established reviewer node exactly once.
 
-    A fork that held its page's claim lets go with no last read; at an account usage limit the page
-    is blocked until the reviewer's next break (O16, O44).
+    A fork that held its page's claim lets go with no last read, and the failure starts no run, whatever
+    the reason; at an account usage limit the page is blocked until the reviewer's next break (O16,
+    O40 (a), O44).
     """
     from doceditor import page_reviews
 
@@ -355,7 +356,7 @@ def cancel(db, request_id: str, actor: ReviewActor) -> dict:
         transition(connection, request_id, "withdrawn")
         from doceditor import page_reviews
 
-        page_reviews.let_go(connection, row, at_limit=False)
+        page_reviews.let_go(connection, row, at_limit=False, withdrawn=True)
         if row["state"] in FALLBACK_STATES:
             # On the page's one task, a cancel ends only this review while anything else there is open.
             if feedback_settlement.holds_other_open_input(connection, row["node_id"], request_id=row["id"]):

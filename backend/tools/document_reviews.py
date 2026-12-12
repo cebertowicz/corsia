@@ -17,7 +17,7 @@ from tools.delegation import _require_context, _tool_schema
 from tools.document_comment_target import json_result as _json, resolve_doc_target as _resolve_doc_target
 
 TOOL_DESCRIPTION = (
-    "Ask an agent whose scope this document touches to review it. Asks the reviewer for a review. "
+    "Ask an agent whose scope this document touches to review it. "
     "It runs as a short private review, or, if the reviewer is already working on this document, "
     "as part of that work. Its comments on this document reach the owner. "
     "If the review cannot finish, it becomes a reviewer plan task. The reviewer comments; it does not do the work. Ask only about a "

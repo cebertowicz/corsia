@@ -86,12 +86,12 @@ def land(connection, request_id: str, page: str) -> None:
         public.wake_page_review(connection, page, request)
 
 
-def let_go(connection, row, *, at_limit: bool) -> None:
-    """A review fork that ends unfinished (failed, escalated or withdrawn) lets go of its page as a
-    failed side run does: no last read. At an account usage limit the page is blocked and what is
-    open there waits for the reviewer's next break (O16); otherwise what is open on the page task
-    goes by rule 3 at this release (O44). ``row`` is the request as it stood before this write; a
-    request that was not forked holds nothing."""
+def let_go(connection, row, *, at_limit: bool, withdrawn: bool = False) -> None:
+    """A review fork that ends unfinished lets go of its page as a failed side run does: no last read,
+    and the failure starts no run (MAP 3.5, O40 (a)); at an account usage limit the page is blocked
+    until the reviewer's next break (O16). Only a withdrawn fork (``withdrawn``, set by cancel) hands
+    what is open on the page task on by rule 3 at this release (O44). ``row`` is the request as it
+    stood before this write; a request that was not forked holds nothing."""
     from doceditor import page_claims
 
     if row["state"] != "forked" or not row["fork_id"]:
@@ -99,8 +99,8 @@ def let_go(connection, row, *, at_limit: bool) -> None:
     fork_id = str(row["fork_id"])
     claim = connection.execute(
         "SELECT node_id, thread_id FROM doc_page_claims WHERE fork_id=? AND holder='fork'", (fork_id,),
-    ).fetchone()
-    if page_claims.fail_side_run(connection, fork_id, at_limit=at_limit) and not at_limit:
+    ).fetchone() if withdrawn else None
+    if page_claims.fail_side_run(connection, fork_id, at_limit=at_limit) and claim is not None:
         page_claims.reroute(connection, str(claim["thread_id"]), str(claim["node_id"]), fork_id)
 
 
