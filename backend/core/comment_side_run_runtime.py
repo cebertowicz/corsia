@@ -172,8 +172,37 @@ async def _side_run(fork_id: str, request: Any, cancel_event: asyncio.Event) -> 
 
 
 async def record_step(fork_id: str, tool: str, arguments: dict[str, Any]) -> None:
-    """Count one page or comment write the run made."""
+    """Count one page or comment write the run made, and tell main if it is on related work (O15).
+
+    The write has already succeeded, so a failure to tell main is logged, never returned to the run.
+    """
+    from doceditor.side_run_progress import step_line
+
     _steps.setdefault(fork_id, Counter())[tool] += 1
+    line = step_line(tool, arguments)
+    if line is None:
+        return
+    try:
+        await _drive(await _in_db(_progress, fork_id, line))
+    except Exception:
+        logger.exception("side run progress note failed fork_id=%s", fork_id)
+
+
+def _progress(fork_id: str, line: str) -> list[str]:
+    """Add the step to main's note; a new wake (not one merged while unread) is driven after commit."""
+    from doceditor import side_run_progress
+    from infra.database import get_db, write_transaction
+    from plans import public
+
+    db = get_db()
+    try:
+        woken: list[str] = []
+        with write_transaction(db, scope="comment_side_run_progress") as connection:
+            with public.collect_wake_recipients(connection, woken):
+                side_run_progress.on_step(connection, fork_id, line)
+        return woken
+    finally:
+        db.close()
 
 
 def _writes(fork_id: str) -> int:
@@ -199,8 +228,9 @@ async def failed(fork_id: str, error=None) -> None:
         logger.warning("comment side run ended fork_id=%s at_limit=%s", fork_id, at_limit)
     else:
         logger.error("comment side run failed fork_id=%s", fork_id, exc_info=error)
-    await _in_db(_fail, fork_id, at_limit)
+    woken = await _in_db(_fail, fork_id, at_limit)
     _steps.pop(fork_id, None)
+    await _drive(woken)
 
 
 def _release(fork_id: str, note: str | None, writes: int) -> list[str]:
@@ -222,12 +252,15 @@ def _release(fork_id: str, note: str | None, writes: int) -> list[str]:
 def _fail(fork_id: str, at_limit: bool) -> list[str]:
     from doceditor import page_claims
     from infra.database import get_db, write_transaction
+    from plans import public
 
     db = get_db()
     try:
+        woken: list[str] = []
         with write_transaction(db, scope="comment_side_run_fail") as connection:
-            page_claims.fail_side_run(connection, fork_id, at_limit=at_limit)
-        return []
+            with public.collect_wake_recipients(connection, woken):
+                page_claims.fail_side_run(connection, fork_id, at_limit=at_limit)
+        return woken
     finally:
         db.close()
 

@@ -116,13 +116,77 @@ def side_run_news(*, doc: str, task: str, answered: int, comments: int, checked:
     return text
 
 
-def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str) -> str:
-    """The row a failed side run leaves (O39 (3)); at an account usage limit the page is blocked (O16)."""
+def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str, new_run: bool = False) -> str:
+    """What a failed side run's end tells the main run (O39 (3)).
+
+    A stop at an account usage limit is told by the break that unblocks the page, which says who has
+    the page now: the main run, or a new side run when main's new work is unrelated (O41).
+    """
     if at_limit:
         text = (f"A side run of yours on {doc} stopped at an account usage limit. What it wrote stays. "
-                "The page is yours from this break.")
+                + ("A new side run has the page." if new_run else "The page is yours now."))
     else:
         text = f"A side run of yours on {doc} stopped before it finished. What it wrote stays."
     if open_lines:
         text += f" Still open on \u201c{task}\u201d:\n{open_lines}"
     return text
+
+
+# O39 (4): the break note's first line; each page's group follows under its own heading.
+BREAK_NOTE_HEADER = "Since your last break, on pages you didn't have:"
+BREAK_NOTE_PAGE = "{doc} (task \u201c{task}\u201d):"
+
+
+def break_note(groups: list[tuple[str, str, list[str], str | None]]) -> str:
+    """One note for everything the main run didn't hear live, one group per page, oldest first.
+
+    Each group is (doc, task, lines, answered): its rows as they were written, then the O28 line when
+    that page's task owes nothing (O39 (4)).
+    """
+    parts = [BREAK_NOTE_HEADER]
+    for doc, task, lines, answered in groups:
+        parts.append("\n".join([BREAK_NOTE_PAGE.format(doc=doc, task=task), *lines, *([answered] if answered else [])]))
+    return "\n\n".join(parts)
+
+
+# O15, O39 (5), O43: the note main hears while it is on related work and a side run has the page. A
+# run's first note opens with PROGRESS_FIRST; a note after main took the earlier one lists only what is
+# new, so it opens with PROGRESS_LATER. Steps are appended; the one exception is the count on the single
+# changed-the-page line, raised where that line first appeared, and covering only this note's changes.
+PROGRESS_FIRST = ("Your side run on {doc} has the page until it ends. Don't change the page or its comments "
+                  "until then. So far it has:")
+PROGRESS_LATER = ("Your side run on {doc} still has the page. Don't change the page or its comments until it "
+                  "ends. Since the last note it has:")
+STEP_PAGE_CHANGED = "- changed the page"
+STEP_PAGE_CHANGED_TIMES = "- changed the page ({n} times)"
+STEP_REPLIED = "- replied to comment {id}"
+STEP_RESOLVED = "- resolved comment {id}"
+STEP_ACKNOWLEDGED = "- acknowledged comment {id}"
+STEP_ACCEPTED = "- accepted suggestion {id}"
+STEP_REJECTED = "- rejected suggestion {id}"
+STEP_COMMENTED = "- commented on the page"
+PROGRESS_FINISHED = "- finished. The page is yours now."
+PROGRESS_STOPPED = "- stopped before it finished. What it wrote stays, and the page is yours now."
+_TIMES_PREFIX = STEP_PAGE_CHANGED + " ("
+
+
+def progress_note(previous: str | None, line: str, *, doc: str, first: bool) -> str:
+    """The O15 note with ``line`` added: a new note when ``previous`` is None (the first of the run
+    when ``first``), else ``previous`` with the line appended, or its page-change count raised."""
+    lines = (previous if previous is not None else (PROGRESS_FIRST if first else PROGRESS_LATER).format(doc=doc)
+             ).split("\n")
+    if line == STEP_PAGE_CHANGED:
+        for at, old in enumerate(lines):
+            if old == STEP_PAGE_CHANGED or (old.startswith(_TIMES_PREFIX) and old.endswith(" times)")):
+                times = 1 if old == STEP_PAGE_CHANGED else int(old[len(_TIMES_PREFIX):-len(" times)")])
+                lines[at] = STEP_PAGE_CHANGED_TIMES.format(n=times + 1)
+                return "\n".join(lines)
+    lines.append(line)
+    return "\n".join(lines)
+
+
+def progress_end(*, finished: bool, open_lines: str) -> str:
+    """The closing line(s) of the O15 note: a clean end, or a failure with what is still open (O29)."""
+    if finished:
+        return PROGRESS_FINISHED
+    return PROGRESS_STOPPED + (f"\n{open_lines}" if open_lines else "")

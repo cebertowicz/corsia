@@ -58,10 +58,14 @@ def _escalate_in_db(request_id: str, reason: str, *, state: Literal["handed_back
 
 def failure_reason(error) -> str:
     """Classify without persisting provider output or credential material."""
+    from core.comment_side_run_kind import SideRunUsageLimit
     from core.fork_codex_control import ForkItemLimitReached
     from core.fork_runtime import ForkStepLimitReached
     from core.fork_failures import ForkBinaryResolutionError, ForkCredentialsUnavailable
+    from doceditor.page_reviews import USAGE_LIMIT
 
+    if isinstance(error, SideRunUsageLimit):
+        return USAGE_LIMIT
     if isinstance(error, ForkItemLimitReached):
         return "completed_item_missing_identity" if error.identity_missing else "limit"
     if isinstance(error, ReviewForkFailure):
@@ -111,10 +115,11 @@ async def preserve_on_shutdown(fork_id: str) -> None:
 
 
 def provider_failure(harness: str, detail: str, cause: str | None = None) -> None:
-    """A review's provider error cannot count as its successful submission."""
-    from core.fork_types import ProviderForkRejected
+    """A review's provider error cannot count as its successful submission; an account usage limit
+    is named as one, as a comment side run's is, so its page is blocked until the next break (O44)."""
+    from core.comment_side_run_kind import provider_failure as side_run_failure
 
-    raise ProviderForkRejected(detail)
+    side_run_failure(harness, detail, cause)
 
 
 async def review_end_handler(request_id: str, result=None) -> None:

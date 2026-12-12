@@ -264,10 +264,12 @@ from plans.artifact_links import link as link_node_artifact
 from plans.artifact_links import linked_node_for_artifact
 from plans.user_step_instructions import read_for_artifact as person_step_instructions
 from plans.feedback_items import artifact_name, feedback_display, feedback_item_counts, load_feedback_items
-from plans.feedback_join import excerpt, owed_lines
+from plans.feedback_join import excerpt, owed_lines, page_task
 from plans.review_requests import append_note_once as append_task_note
 from plans.feedback_nodes import create_feedback_node, create_review_node, settle_feedback_node
-from plans.feedback_wake import wake_page_holder
+from plans.feedback_wake import wake_page_holder, wake_page_review
+# The break note and a side run's progress note for the agent's main run (doceditor's page breaks).
+from plans.plan_wake_runs import append_page_news, append_side_run_progress
 # Whether the agent's current task is related to a page's task (doceditor's page claim, rule 3).
 from plans.related_work import to_page_task as related_to_page_task
 from plans.person_comment_task import (

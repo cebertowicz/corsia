@@ -1,0 +1,258 @@
+"""A review asked of an agent with a task for the page follows rule 3, and a review fork holds the
+page's one claim while it runs (O44).
+
+The reviewer's page task is opened by the person replying to the reviewer's comment, as page rule 1
+does it. Each test then sets who has the page and where the reviewer's main run is.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from doc_feedback_helpers import add_comment, add_person_comment, batches, feedback_nodes, seed_document
+from doceditor import feedback_batches, page_breaks, page_claims, page_reviews, review_lifecycle
+from doceditor import review_requests as reviews
+from infra.database import write_transaction
+from page_claim_helpers import person_reply
+from plan_execution_helpers import open_turn
+from plans import public
+from test_doc_review_requests import fork_comment, request, review_env, stored  # noqa: F401 (fixture)
+
+REVIEW_WAKES = "SELECT content FROM messages WHERE thread_id='reviewer' AND id LIKE 'plan-wake:page_input:%'"
+
+
+@pytest.fixture
+def runs(monkeypatch):
+    """The runs a release or break started, by kind; none really starts."""
+    started: dict[str, list[str]] = {"side": [], "review": []}
+    monkeypatch.setattr(page_claims, "start_side_run", started["side"].append)
+    monkeypatch.setattr(page_reviews, "start_review_run", started["review"].append)
+    return started
+
+
+def _busy(db) -> str:
+    """The reviewer works a task for another document it owns; returns that task's id."""
+    add_person_comment(db, seed_document(db, "reviewer", name="Other.md"))
+    (busy,) = feedback_nodes(db, "reviewer")
+    return str(busy["id"])
+
+
+def _page(db, aid: str) -> tuple[str, dict]:
+    """The reviewer's page task for the PRD, opened by the person's reply to its comment; no run has
+    the page. Returns the task's id and the reviewer's root comment."""
+    root, _ = add_comment(db, aid, author_id="reviewer", author="Reviewer")
+    for batch in batches(db, state="open"):
+        feedback_batches.close_batch(db, batch["id"], "quiet")
+    person_reply(db, aid, root["id"])
+    page = str(feedback_nodes(db, "reviewer")[-1]["id"])
+    _claim(db, page, None)
+    return page, root
+
+
+def _claim(db, node_id: str, holder: str | None, fork_id: str | None = None) -> None:
+    db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (node_id,))
+    if holder is not None:
+        db.execute("INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,claimed_at) VALUES (?,?,?,?,'t')",
+                   (node_id, "reviewer", holder, fork_id))
+    db.commit()
+
+
+def _nodes(db) -> int:
+    return db.execute("SELECT COUNT(*) FROM plan_nodes").fetchone()[0]
+
+
+def _release(db, fork_id: str) -> str | None:
+    with write_transaction(db, scope="test_review_release") as connection:
+        return page_claims.release_side_run(connection, fork_id, note=None, writes=0)
+
+
+def test_a_reviewer_whose_main_run_has_the_page_gets_no_fork_and_hears_the_review(review_env, runs):
+    db, aid = review_env
+    page, _root = _page(db, aid)
+    _claim(db, page, page_claims.MAIN)
+    count = _nodes(db)
+
+    result = request(db, aid)
+
+    assert (result["state"], result["reason"], result["node_id"], result["fork_id"]) == (
+        "handed_back", page_reviews.PAGE_TASK, page, None)
+    assert result["outcome"] == "open"
+    assert _nodes(db) == count
+    assert dict(page_claims.holder(db, page))["holder"] == page_claims.MAIN
+    (wake,) = [row[0] for row in db.execute(REVIEW_WAKES)]
+    task = public.get_node(page, db=db)
+    assert wake.startswith(
+        f"[CORSIA plan] New on {task.title} (revision {task.requirements_revision}) from Requester: "
+        "weigh it against the source as your next step, then carry on.\n\nA review of `")
+    assert "Requester's note (context from Requester," in wake and "Check claims" in wake
+    assert task.description.count("A review of `") == 1
+    assert runs == {"side": [], "review": []}
+
+
+def test_a_free_reviewer_takes_the_page_and_the_review_joins_its_task(review_env):
+    db, aid = review_env
+    page, _root = _page(db, aid)
+
+    result = request(db, aid)
+
+    assert (result["state"], result["reason"], result["node_id"], result["fork_id"]) == (
+        "handed_back", page_reviews.PAGE_TASK, page, None)
+    assert page_claims.holder(db, page)["holder"] == page_claims.MAIN
+
+
+def test_a_reviewer_on_unrelated_work_reviews_in_its_own_fork_which_holds_the_page(review_env):
+    db, aid = review_env
+    _busy(db)
+    page, _root = _page(db, aid)
+    open_turn(db, "reviewer")
+
+    result = request(db, aid)
+
+    assert (result["state"], result["node_id"]) == ("forked", None)
+    claim = page_claims.holder(db, page)
+    assert (claim["holder"], claim["fork_id"]) == (page_claims.FORK, result["fork_id"])
+
+
+def test_a_review_with_no_page_task_forks_as_before(review_env):
+    db, aid = review_env
+
+    result = request(db, aid)
+
+    row = stored(db, result["id"])
+    assert {key: row[key] for key in ("state", "reason", "node_id", "requesting_node_id", "note", "requester_kind")} == {
+        "state": "forked", "reason": None, "node_id": None, "requesting_node_id": None, "note": "Check claims",
+        "requester_kind": "agent"}
+    assert row["fork_id"]
+    assert db.execute("SELECT COUNT(*) FROM doc_page_claims").fetchone()[0] == 0
+    assert _nodes(db) == 0
+
+
+def test_a_page_task_review_main_finishes_is_submitted_through_the_lifecycle(review_env):
+    db, aid = review_env
+    page, _root = _page(db, aid)
+    result = request(db, aid)
+    assert result["state"] == "handed_back"
+
+    add_comment(db, aid, author_id="reviewer", author="Reviewer", submit=True)
+
+    assert stored(db, result["id"])["state"] == "submitted"
+
+
+def test_a_review_landing_while_a_side_run_has_the_page_waits_and_then_runs_as_a_review_fork(review_env, runs):
+    db, aid = review_env
+    _busy(db)
+    page, _root = _page(db, aid)
+    _claim(db, page, page_claims.FORK, "other-run")
+    open_turn(db, "reviewer")
+    count = _nodes(db)
+
+    result = request(db, aid)
+
+    assert (result["state"], result["reason"], result["node_id"]) == ("handed_back", page_reviews.PAGE_TASK, page)
+    assert result["fork_id"]
+    assert db.execute(REVIEW_WAKES).fetchall() == []
+    assert _nodes(db) == count
+
+    assert _release(db, "other-run") == page_claims.FORK
+
+    assert runs == {"side": [], "review": [result["id"]]}
+    assert stored(db, result["id"])["state"] == "forked"
+    claim = page_claims.holder(db, page)
+    assert (claim["holder"], claim["fork_id"]) == (page_claims.FORK, result["fork_id"])
+
+    # That fork failing keeps the review on the task it already joined: no second copy, no new task.
+    reviews.escalate_fork(db, result["id"], reason="limit")
+    assert stored(db, result["id"])["node_id"] == page
+    assert public.get_node(page, db=db).description.count("A review of `") == 1
+    assert _nodes(db) == count
+    assert page_claims.holder(db, page) is None
+
+
+def test_a_waiting_review_goes_to_a_free_main_run_at_the_release(review_env, runs):
+    db, aid = review_env
+    page, _root = _page(db, aid)
+    _claim(db, page, page_claims.FORK, "other-run")
+    result = request(db, aid)
+    assert stored(db, result["id"])["fork_id"]
+
+    assert _release(db, "other-run") == page_claims.MAIN
+
+    assert stored(db, result["id"])["fork_id"] is None
+    assert len(db.execute(REVIEW_WAKES).fetchall()) == 1
+    assert runs == {"side": [], "review": []}
+
+
+def test_a_review_waiting_on_a_blocked_page_runs_as_a_review_fork_at_the_break(review_env, runs):
+    db, aid = review_env
+    busy = _busy(db)
+    page, _root = _page(db, aid)
+    _claim(db, page, page_claims.BLOCKED)
+    result = request(db, aid)
+    assert stored(db, result["id"])["state"] == "handed_back"
+    open_turn(db, "reviewer")
+
+    page_breaks.on_break("reviewer", busy, page_breaks.START)
+
+    assert runs == {"side": [], "review": [result["id"]]}
+    assert stored(db, result["id"])["state"] == "forked"
+    assert page_claims.holder(db, page)["fork_id"] == result["fork_id"]
+
+
+def _fork_holding_new_page(db, aid) -> tuple[dict, str]:
+    """A review fork runs while the reviewer is on unrelated work and had no task for the page; the
+    person replies to the fork's comment, which opens the page task. Returns the request and the task."""
+    _busy(db)
+    open_turn(db, "reviewer")
+    result = request(db, aid)
+    fork_comment(db, aid, result["id"])
+    for batch in batches(db, state="open"):
+        feedback_batches.close_batch(db, batch["id"], "quiet")
+    root = db.execute("SELECT id FROM doc_comments WHERE author_thread_id='reviewer' ORDER BY created_at DESC").fetchone()
+    person_reply(db, aid, root["id"])
+    return result, str(feedback_nodes(db, "reviewer")[-1]["id"])
+
+
+def test_a_comment_during_a_review_fork_starts_no_second_run_and_is_read_at_its_release(review_env, runs):
+    db, aid = review_env
+    result, page = _fork_holding_new_page(db, aid)
+
+    claim = page_claims.holder(db, page)
+    assert (claim["holder"], claim["fork_id"]) == (page_claims.FORK, result["fork_id"])
+    assert runs["side"] == []
+
+    with write_transaction(db, scope="test_review_fork_end") as connection:
+        review_lifecycle.submit_without_batch(connection, aid, "reviewer", fork_end=True)
+
+    assert stored(db, result["id"])["state"] == "submitted"
+    assert len(runs["side"]) == 1
+    claim = page_claims.holder(db, page)
+    assert (claim["holder"], claim["fork_id"]) == (page_claims.FORK, runs["side"][0])
+
+
+def test_a_review_fork_stopping_at_an_account_limit_leaves_the_page_blocked(review_env, runs):
+    db, aid = review_env
+    result, page = _fork_holding_new_page(db, aid)
+
+    reviews.escalate_fork(db, result["id"], reason=page_reviews.USAGE_LIMIT)
+
+    claim = page_claims.holder(db, page)
+    assert (claim["holder"], claim["fork_id"]) == (page_claims.BLOCKED, None)
+    assert runs["side"] == []
+
+
+def test_a_review_fork_that_fails_or_is_withdrawn_lets_go_with_no_last_read(review_env, runs):
+    db, aid = review_env
+    result, page = _fork_holding_new_page(db, aid)
+    actor = reviews.ReviewActor("agent", "requester", "requester", "owner-token", "Requester")
+
+    reviews.cancel(db, result["id"], actor)
+
+    assert page_claims.holder(db, page) is None
+    assert runs["side"] == []
+
+
+def test_an_account_usage_limit_names_the_review_failure():
+    from core.artifact_review_capture import failure_reason
+    from core.comment_side_run_kind import SideRunUsageLimit
+
+    assert failure_reason(SideRunUsageLimit("usage limit")) == page_reviews.USAGE_LIMIT

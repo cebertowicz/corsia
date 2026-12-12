@@ -297,9 +297,13 @@ def test_the_stopped_rows_read_whole():
     assert text.side_run_stopped(doc="Doc", task="T", at_limit=False, open_lines="- an edit on Doc, not checked yet") == (
         "A side run of yours on Doc stopped before it finished. What it wrote stays. Still open on \u201cT\u201d:\n"
         "- an edit on Doc, not checked yet")
+    # O41: the break that unblocks the page says who has it now.
     assert text.side_run_stopped(doc="Doc", task="T", at_limit=True, open_lines="- x") == (
         "A side run of yours on Doc stopped at an account usage limit. What it wrote stays. The page is yours "
-        "from this break. Still open on \u201cT\u201d:\n- x")
+        "now. Still open on \u201cT\u201d:\n- x")
+    assert text.side_run_stopped(doc="Doc", task="T", at_limit=True, open_lines="- x", new_run=True) == (
+        "A side run of yours on Doc stopped at an account usage limit. What it wrote stays. A new side run "
+        "has the page. Still open on \u201cT\u201d:\n- x")
     assert text.side_run_stopped(doc="Doc", task="T", at_limit=False, open_lines="") == (
         "A side run of yours on Doc stopped before it finished. What it wrote stays.")
 
@@ -393,7 +397,8 @@ def test_a_failed_run_returns_its_edits_without_a_re_read(isolated_db, started, 
         assert db.execute("SELECT given_run FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()[0] is None
         assert feedback_answered.unchecked_edits(db, page)
         news = db.execute("SELECT text FROM doc_page_news WHERE node_id=? AND kind='side_run'", (page,)).fetchone()
-        assert ("account usage limit" in news[0]) is at_limit and "Still open on " in news[0]
+        # O41: a stop at a limit is told by the break that unblocks the page, so it leaves no row here.
+        assert news is None if at_limit else "Still open on " in news[0]
     finally:
         db.close()
 

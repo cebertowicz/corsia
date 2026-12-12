@@ -63,6 +63,28 @@ def wake_page_holder(db, node_id: str, landed: list[tuple[Any, list[dict[str, An
     )
 
 
+def wake_page_review(db, node_id: str, request: Any) -> str | None:
+    """Wake the agent working a page task with a review just asked of it there (O44), in one wake.
+
+    The wake carries the review's framing as the task now holds it. Another agent's ask is evidence
+    to weigh, named by that agent (O37's line and O38's kind); the person's ask is their words.
+    Returns the wake's input id, or None when the task has no one to wake.
+    """
+    from plans.feedback_items import artifact_row
+    from plans.review_request_framing import REVIEW_PROVENANCE, description
+
+    artifact = artifact_row(db, str(request["artifact_id"]))
+    framing = description(str(artifact["path"] or artifact["external_id"]), request)
+    person = request["requester_kind"] == "user"
+    return person_input.joined_reply(
+        db, node_id,
+        person_input.Source(REVIEW_PROVENANCE, str(request["id"]), (framing,) if person else (),
+                            str(request["created_at"]), str(request["reviewer_thread_id"]), None),
+        [], agents=None if person else person_input.AgentItems((str(request["requester_display"]),), framing),
+        person=person,
+    )
+
+
 def _agent_name(batch: Any, item: dict[str, Any]) -> str:
     """The agent's display name for a wake line; an untitled agent's stored name is its thread id."""
     name = str((item.get("author") if item["kind"] == "comment" else item.get("actor_display")) or "").strip()

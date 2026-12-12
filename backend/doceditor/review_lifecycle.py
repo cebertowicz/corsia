@@ -114,19 +114,25 @@ def _submit_request(db, row, batch_id: str | None) -> ReviewTransition:
     if not result.changed:
         return result
     woken: list[str] = []
-    if row["node_id"] is not None:
-        with public.collect_wake_recipients(db, woken), \
-                write_transaction(db, scope="settle_review_task") as connection:
-            evidence = (
-                f"Document review comments delivered to the owner in batch {batch_id}."
-                if batch_id else "Document review submitted to the owner."
-            )
-            # The page's one task may hold others' comments too; this review then
-            # ends alone, and the requester hears below either way.
-            public.settle_review_node(
-                connection, row["node_id"], evidence=evidence, provenance="document.review_request",
-                others_open=holds_other_open_input(connection, row["node_id"], request_id=row["id"]),
-            )
+    with public.collect_wake_recipients(db, woken):
+        if row["node_id"] is not None:
+            with write_transaction(db, scope="settle_review_task") as connection:
+                evidence = (
+                    f"Document review comments delivered to the owner in batch {batch_id}."
+                    if batch_id else "Document review submitted to the owner."
+                )
+                # The page's one task may hold others' comments too; this review then
+                # ends alone, and the requester hears below either way.
+                public.settle_review_node(
+                    connection, row["node_id"], evidence=evidence, provenance="document.review_request",
+                    others_open=holds_other_open_input(connection, row["node_id"], request_id=row["id"]),
+                )
+        if row["state"] == "forked" and row["fork_id"]:
+            from doceditor import page_claims
+
+            # A review fork's clean end lets go of its page through the side runs' release, with
+            # its last read (O44).
+            page_claims.release_side_run(db, str(row["fork_id"]), note=None, writes=0)
     artifact = models.get_artifact(row["artifact_id"], db=db)
     if artifact is not None:
         notify_change(db, row, artifact)
