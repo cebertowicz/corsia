@@ -38,11 +38,16 @@ PROVENANCE = "document.feedback_batch"
 
 # An agent's own finish of a page task while it still owes something there.
 UNANSWERED_FINISH = (
-    "This task can't be marked done or sent for review yet. It still holds:\n{items}\n"
-    "Answer each comment: reply to it, resolve it, acknowledge it, or accept or reject its suggestion. "
-    "Then try again. An edit not checked yet goes to whichever run of yours next has the page, and your "
-    "next break note says when this task can be marked done."
+    "This task can't be marked done or sent for review yet. It still holds:\n{items}\n{next} Then try again."
 )
+ANSWER_EACH = "Answer each comment: reply to it, resolve it, acknowledge it, or accept or reject its suggestion."
+EDIT_FIRST = "Each edit not checked yet says what has to happen first."
+# What frees an edit not given to main, by where it is now; each line follows "- an edit on {doc}, not checked yet: ".
+EDIT_SIDE_RUN_CHECKING = "a side run of yours has the page and is checking it"
+EDIT_AFTER_SIDE_RUN = "it waits until the side run of yours that has the page ends"
+EDIT_AFTER_LIMIT = "a side run of yours stopped at a usage limit; you're given it when you next start, set aside, finish or switch a task"
+EDIT_IN_MESSAGE = "it's in a message for your next turn, and you're given it when that turn takes the message"
+EDIT_AT_START = "you're given it when you next start this task"
 
 # The page task: the recipient's oldest open task linked to the page as its input,
 # by a feedback delivery or a review that escalated to a task.
@@ -151,12 +156,35 @@ def refuse_unanswered_finish(db, node_id: str, operation: str) -> None:
     comments, edits = feedback_answered.owed_at_finish(db, node_id, feedback_answered.MAIN)
     if not comments and not edits:
         return
-    raise service.PlanError(UNANSWERED_FINISH.format(items=owed_lines(db, comments, edits)))
+    steps = " ".join(([ANSWER_EACH] if comments else []) + ([EDIT_FIRST] if edits else []))
+    raise service.PlanError(UNANSWERED_FINISH.format(
+        items=owed_lines(db, comments, edits, freed_by=_freed_by(db, node_id, edits)), next=steps))
 
 
-def owed_lines(db, comments: list[dict[str, Any]], edits: list[dict[str, Any]]) -> str:
+def _freed_by(db, node_id: str, edits: list[dict[str, Any]]) -> dict[str, str]:
+    """For each edit main may not finish on, what gives it to a run that checks it, by the page's claim now."""
+    from doceditor import page_claims
+
+    claim = page_claims.holder(db, node_id)
+    reasons: dict[str, str] = {}
+    for edit in edits:
+        if claim is not None and claim["holder"] == page_claims.FORK:
+            mine = edit.get("given_run") is not None and edit["given_run"] == claim["fork_id"]
+            reasons[edit["batch_id"]] = EDIT_SIDE_RUN_CHECKING if mine else EDIT_AFTER_SIDE_RUN
+        elif claim is not None and claim["holder"] == page_claims.BLOCKED:
+            reasons[edit["batch_id"]] = EDIT_AFTER_LIMIT
+        elif edit.get("given_message_id"):
+            reasons[edit["batch_id"]] = EDIT_IN_MESSAGE
+        else:
+            reasons[edit["batch_id"]] = EDIT_AT_START
+    return reasons
+
+
+def owed_lines(db, comments: list[dict[str, Any]], edits: list[dict[str, Any]], *,
+               freed_by: dict[str, str] | None = None) -> str:
     """What a page task owes, one line per comment, suggestion or edit: the finish refusal's
-    list and a side run's open items read the same."""
+    list and a side run's open items read the same. ``freed_by`` (the refusal's) ends each edit's
+    line with what has to happen before it stops holding the task."""
     names: dict[str, str] = {}
 
     def name(artifact_id: str) -> str:
@@ -169,7 +197,8 @@ def owed_lines(db, comments: list[dict[str, Any]], edits: list[dict[str, Any]]) 
         f"\"{excerpt(c['body'])}\""
         for c in comments
     ]
-    lines += [f"- an edit on {name(e['artifact_id'])}, not checked yet" for e in edits]
+    lines += [f"- an edit on {name(e['artifact_id'])}, not checked yet"
+              + (f": {freed_by[e['batch_id']]}" if freed_by and e["batch_id"] in freed_by else "") for e in edits]
     return "\n".join(lines)
 
 

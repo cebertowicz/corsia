@@ -418,7 +418,7 @@ def _working_task(db) -> tuple[str, dict, dict]:
 _PERSON_LINE = ("[CORSIA plan] New words from the person may bear on {title} (revision {revision}). "
                 "If they change the task, revise its intent and add these words; if not, carry on.")
 _AGENT_LINE = ("[CORSIA plan] New on {title} (revision {revision}) from {author}: "
-               "weigh it against the source as your next step, then carry on.")
+               "weigh it against the page and what the page was written from as your next step, then carry on.")
 _ANSWER = "Answer comment {comment_id} in its thread before you finish this task."
 
 

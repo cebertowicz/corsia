@@ -11,8 +11,10 @@ transaction of its own:
 - a page a side run left blocked at an account usage limit is unblocked, and the main run takes
   it with whatever the task owes, whatever its new work: after a limit nothing on the page starts
   a run, and the agent takes it itself at its next break;
-- main starting a page task no run holds takes the page and is given what the task owes
-  at the break, so a finish refused for an edit nobody was given is never refused for good;
+- main starting a page task is given what the task owes by name at the break: it takes a page no
+  run holds, and keeps one it already holds (a delivery that selected the task for a free agent
+  took the page without giving it anything), so a finish refused for an edit nobody was given is
+  never refused for good; a batch a live wake carries is given when a turn takes that wake;
 - everything the main run did not hear live (``doc_page_news``) goes into one note, grouped by
   page, oldest first, and the rows are deleted in the same transaction that queues it.
 
@@ -71,8 +73,12 @@ def _break(db, thread_id: str, node_id: str, kind: str) -> None:
             _main_lets_go(db, thread_id, page)
         elif claim["holder"] == page_claims.BLOCKED:
             limits[page] = _unblock(db, thread_id, page)
-    if kind == START and page_claims.holder(db, node_id) is None and not settled(db, node_id):
-        _main_takes(db, thread_id, node_id)
+    if kind == START and not settled(db, node_id):
+        claim = page_claims.holder(db, node_id)
+        if claim is None:
+            main_takes(db, thread_id, node_id)
+        elif claim["holder"] == page_claims.MAIN:
+            _give_main(db, node_id, unwoken_only=True)
     _note(db, thread_id, limits)
 
 
@@ -104,14 +110,15 @@ def _unblock(db, thread_id: str, page: str) -> str:
     from prompts.comment_side_run import side_run_stopped
 
     db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND holder='blocked'", (page,))
-    _main_takes(db, thread_id, page)
+    main_takes(db, thread_id, page)
     doc, task = _names(db, page)
     return side_run_stopped(doc=doc, task=task, at_limit=True, open_lines=page_claims.open_lines(db, page))
 
 
-def _main_takes(db, thread_id: str, page: str) -> None:
+def main_takes(db, thread_id: str, page: str) -> None:
     """Main takes a page no run holds with everything the task owes, a review waiting there
-    included: when it starts the page task, or at the break after a side run stopped at a limit.
+    included: when it starts the page task, at the break after a side run stopped at a limit, or
+    when a side run failed short of a limit while main is free or on related work.
     A review fork already running on the page keeps it."""
     from doceditor import feedback_answered, page_claims, page_reviews
 
@@ -124,11 +131,17 @@ def _main_takes(db, thread_id: str, page: str) -> None:
         page_reviews.give_main(db, thread_id, page, wake=False)
 
 
-def _give_main(db, page: str) -> None:
-    """Take at the break: main is given every batch the task owes, by name."""
+def _give_main(db, page: str, *, unwoken_only: bool = False) -> None:
+    """Take at the break: main is given every batch the task owes, by name. With ``unwoken_only``
+    (main already held the page), a batch a live wake carries is left to be given when a turn takes it."""
     from doceditor import feedback_answered
 
-    feedback_answered.give(db, feedback_answered.owed_batches(db, page), run=feedback_answered.MAIN)
+    owed = feedback_answered.owed_batches(db, page)
+    if unwoken_only and owed:
+        marks = ",".join("?" for _ in owed)
+        owed = [str(row[0]) for row in db.execute(
+            f"SELECT id FROM doc_feedback_batches WHERE id IN ({marks}) AND given_message_id IS NULL", owed)]
+    feedback_answered.give(db, owed, run=feedback_answered.MAIN)
 
 
 def _names(db, page: str) -> tuple[str, str]:

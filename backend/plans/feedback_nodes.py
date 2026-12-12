@@ -165,6 +165,9 @@ def item_blocks(batch: Any, items: list[dict[str, Any]]) -> str:
             if item.get("replacement") is not None:
                 label = "Suggested insertion after the quote" if item.get("insert_after") else "Suggested replacement"
                 lines.append(f"{label}: {item['replacement']}")
+        elif item.get("delivered"):
+            lines = [f"Edit by {item['actor_display']} on {item['doc']}, already applied; "
+                     "its diff is in this task's description."]
         else:
             lines = [
                 (

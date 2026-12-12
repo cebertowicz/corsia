@@ -166,3 +166,15 @@ def test_a_mixed_reopen_and_edit_is_not_checked_by_a_clean_end_until_its_own_wak
         assert _batch(db, mixed)["edit_checked_at"] is not None
     finally:
         db.close()
+
+
+def test_a_wake_with_nothing_to_show_writes_nothing_and_does_not_raise(isolated_db):
+    from plans.feedback_wake import wake_page_holder
+
+    db = get_db()
+    try:
+        _artifact, task = _main_holds_its_page(db)
+        assert wake_page_holder(db, task, []) is None
+        assert wake_page_holder(db, task, [({"id": "b", "recipient_id": "owner"}, [])]) is None
+    finally:
+        db.close()

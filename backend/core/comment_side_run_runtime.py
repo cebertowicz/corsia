@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import Counter
 from dataclasses import replace
 from typing import Any
 
-from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND, SideRunUsageLimit
+from core.artifact_review_runtime import REVIEW_WALL_SECONDS
+from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
+from core.fork_failures import at_usage_limit
 from core.fork_runtime import ForkHandle, forget, handles
 
 logger = logging.getLogger(__name__)
@@ -23,9 +26,12 @@ _starting: set[str] = set()
 # Page and comment writes per running side run: the end's news row counts them, and the progress note
 # lists each while main is on related work. A restart ends every side run, so memory is enough.
 _steps: dict[str, Counter] = {}
+# For the run's one end line: when it started, and what its provider calls measured.
+_started: dict[str, float] = {}
+_spend: dict[str, Counter] = {}
 
-# The review wall: past it the run stops and its page goes back as after any failure.
-SIDE_RUN_WALL_SECONDS = 30 * 60
+# The review wall, the same limit: past it the run stops and its page goes back as after any failure.
+SIDE_RUN_WALL_SECONDS = REVIEW_WALL_SECONDS
 
 
 class SideRunNotStartable(RuntimeError):
@@ -118,6 +124,7 @@ async def start(fork_id: str) -> None:
             return
         cancel_event = asyncio.Event()
         _steps[fork_id] = Counter()
+        _started[fork_id] = time.monotonic()
         task = asyncio.create_task(_run(fork_id, request, cancel_event))
         handles[fork_id] = ForkHandle(task, cancel_event, request.thread_id, kind=COMMENT_SIDE_RUN_KIND,
                                       request=request)
@@ -217,20 +224,42 @@ async def ended(fork_id: str, result=None) -> None:
     note = note_from(str(getattr(result, "raw_body", "") or ""))
     writes = _writes(fork_id)
     woken = await _in_db(_release, fork_id, note, writes)
-    _steps.pop(fork_id, None)
+    _forget(fork_id)
     await _drive(woken)
 
 
 async def failed(fork_id: str, error=None) -> None:
     """A run that failed or couldn't start: let the page go without a re-read, or block it at a limit."""
-    at_limit = isinstance(error, SideRunUsageLimit)
+    at_limit = at_usage_limit(error)
     if error is None or at_limit:
         logger.warning("comment side run ended fork_id=%s at_limit=%s", fork_id, at_limit)
     else:
         logger.error("comment side run failed fork_id=%s", fork_id, exc_info=error)
-    woken = await _in_db(_fail, fork_id, at_limit)
-    _steps.pop(fork_id, None)
+    woken = await _in_db(_fail, fork_id, at_limit, "usage_limit" if at_limit else "wall" if error is None else "failed")
+    _forget(fork_id)
     await _drive(woken)
+
+
+def _forget(fork_id: str) -> None:
+    for kept in (_steps, _started, _spend):
+        kept.pop(fork_id, None)
+
+
+def _log_end(db, fork_id: str, outcome: str) -> None:
+    """One INFO line per side run, read before its end changes what it was given: how it ended, whether a
+    person's or only agents' items started it, how long it ran, how many items it was given, and its spend
+    as recorded on the agent (not the page task)."""
+    batches = db.execute("SELECT author_kind, item_count FROM doc_feedback_batches WHERE given_run=?",
+                         (fork_id,)).fetchall()
+    started, spend = _started.get(fork_id), _spend.get(fork_id) or Counter()
+    logger.info(
+        "comment side run end fork_id=%s outcome=%s trigger=%s seconds=%s items=%d tokens_in=%d tokens_out=%d "
+        "tokens_cached=%d calls=%d cost_usd=%.6f",
+        fork_id, outcome, "person" if any(row["author_kind"] == "user" for row in batches) else "agent",
+        "-" if started is None else round(time.monotonic() - started), sum(int(row["item_count"]) for row in batches),
+        spend["prompt_tokens"], spend["completion_tokens"], spend["cache_read_tokens"], spend["calls"],
+        spend["cost_micro_usd"] / 1_000_000,
+    )
 
 
 def _release(fork_id: str, note: str | None, writes: int) -> list[str]:
@@ -240,6 +269,7 @@ def _release(fork_id: str, note: str | None, writes: int) -> list[str]:
 
     db = get_db()
     try:
+        _log_end(db, fork_id, "clean")
         woken: list[str] = []
         with write_transaction(db, scope="comment_side_run_release") as connection:
             with public.collect_wake_recipients(connection, woken):
@@ -249,13 +279,14 @@ def _release(fork_id: str, note: str | None, writes: int) -> list[str]:
         db.close()
 
 
-def _fail(fork_id: str, at_limit: bool) -> list[str]:
+def _fail(fork_id: str, at_limit: bool, outcome: str) -> list[str]:
     from doceditor import page_claims
     from infra.database import get_db, write_transaction
     from plans import public
 
     db = get_db()
     try:
+        _log_end(db, fork_id, outcome)
         woken: list[str] = []
         with write_transaction(db, scope="comment_side_run_fail") as connection:
             with public.collect_wake_recipients(connection, woken):
@@ -289,6 +320,11 @@ async def bind_usage(request):
         return dict.fromkeys(PLAN_FIELDS), ()
 
     async def record_call(request, account_id, call_key, model, measured):
+        spend = _spend.setdefault(request.fork_id, Counter())
+        spend["calls"] += 1
+        for key in ("prompt_tokens", "completion_tokens", "cache_read_tokens"):
+            spend[key] += int(measured.get(key) or 0)
+        spend["cost_micro_usd"] += round(float(measured.get("cost_usd") or 0) * 1_000_000)
         return await _in_db_kw(record_fork_call, request.fork_id, request.thread_id, call_key, model, measured,
                                vendor_account_id=account_id, now_iso=utc_now_iso(), source="comment_side_run")
 
@@ -321,5 +357,5 @@ async def reconcile_startup_side_runs() -> list[str]:
     run itself."""
     fork_ids = await _in_db(startup_side_runs)
     for fork_id in fork_ids:
-        await _in_db(_fail, fork_id, False)
+        await _in_db(_fail, fork_id, False, "interrupted")
     return fork_ids

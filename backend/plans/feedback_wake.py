@@ -26,6 +26,8 @@ def wake_page_holder(db, node_id: str, landed: list[tuple[Any, list[dict[str, An
         return item.get("author_kind") == "user"
 
     pairs = [(batch, item) for batch, items in landed for item in items]
+    if not pairs:
+        return None
     person = [(batch, item) for batch, item in pairs if by_person(batch, item)]
     agents = [(batch, item) for batch, item in pairs if not by_person(batch, item)]
     contexts = [str(item["thread_context"]) for _batch, item in person if item.get("thread_context")]

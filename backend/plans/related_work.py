@@ -44,8 +44,14 @@ def _linked(db, ours: list[str], theirs: list[str]) -> bool:
 
 
 def related(db, node_id: str, other_id: str) -> bool:
-    """Whether two tasks share a top-level item in one plan, or a dependency links their branches."""
-    ours, theirs = _chain(db, node_id), _chain(db, other_id)
+    """Whether two tasks share a top-level item in one plan, or a dependency links their branches.
+
+    Each branch is the task's live chain (``plans.aggregates.ancestors``): it stops below an archived
+    ancestor, so an archived item relates nothing under it.
+    """
+    from plans.aggregates import ancestors
+
+    ours, theirs = ancestors(db, node_id), ancestors(db, other_id)
     if not ours or not theirs:
         return False
     if ours[-1]["plan_id"] == theirs[-1]["plan_id"] and ours[-1]["id"] == theirs[-1]["id"]:

@@ -43,6 +43,30 @@ def test_tasks_under_one_top_level_item_are_related(isolated_db):
         db.close()
 
 
+def test_an_archived_item_relates_nothing_under_it_and_an_edge_to_it_relates_nothing(isolated_db):
+    """Each branch stops below an archived ancestor, as the plan's own aggregates do."""
+    db = get_db()
+    try:
+        plan = _plan(db)
+        item = _node(db, plan, "Item", kind="phase")
+        one = _node(db, plan, "One", parent_id=_node(db, plan, "Left", parent_id=item, kind="phase"))
+        two = _node(db, plan, "Two", parent_id=_node(db, plan, "Right", parent_id=item, kind="phase"))
+        other = _node(db, plan, "Other", parent_id=_node(db, plan, "Elsewhere", kind="phase"))
+        assert related_work.related(db, one, two)
+
+        from tests.plan_writer_authorizer import raw_plan_seed
+
+        with raw_plan_seed(db):
+            db.execute("UPDATE plan_nodes SET archived_at='2026-12-12T00:00:00+00:00' WHERE id=?", (item,))
+        db.commit()
+        _depends(db, other, item)
+
+        assert not related_work.related(db, one, two) and not related_work.related(db, two, one)
+        assert not related_work.related(db, one, other)
+    finally:
+        db.close()
+
+
 def test_different_top_level_items_without_an_edge_are_unrelated(isolated_db):
     db = get_db()
     try:

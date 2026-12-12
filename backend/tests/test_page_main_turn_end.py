@@ -233,3 +233,25 @@ def test_a_thread_holding_no_page_reads_once_at_its_turn_end(isolated_db, monkey
             assert page_claims.main_turn_end(connection, "owner", clean=True) == 0
     finally:
         db.close()
+
+
+def test_an_edit_in_the_delivery_that_selects_the_task_is_given_to_main_at_its_start(isolated_db):
+    """A free agent's first delivery is an edit: it opens and selects the page task, and main takes the
+    page with no wake. The start gives main the edit by name, so a clean turn end checks it and the
+    finish is allowed."""
+    db = get_db()
+    try:
+        seed_thread(db, "owner")
+        artifact_id = seed_document(db, "owner")
+        edit = _edit(db, artifact_id)
+        (node,) = feedback_nodes(db, "owner")
+        page = str(node["id"])
+        assert page_claims.holder(db, page)["holder"] == page_claims.MAIN
+        assert db.execute("SELECT given_run FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()[0] == "main"
+
+        _turn_end("completed")
+        assert _checked(db, edit) is not None
+        _finish(db, page)
+        assert service._node_row(db, page)["state"] == "accepted"
+    finally:
+        db.close()

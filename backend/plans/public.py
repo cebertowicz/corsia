@@ -263,7 +263,9 @@ from plans.artifact_links import link as link_node_artifact
 # The task a PR's review starts from (Agent Substrate's review start, with intent_of).
 from plans.artifact_links import linked_node_for_artifact
 from plans.user_step_instructions import read_for_artifact as person_step_instructions
-from plans.feedback_items import artifact_name, feedback_display, feedback_item_counts, load_feedback_items
+from plans.feedback_items import (
+    artifact_name, feedback_display, feedback_item_counts, load_feedback_items, with_delivered_edit,
+)
 from plans.feedback_join import excerpt, owed_lines, page_task
 from plans.review_requests import append_note_once as append_task_note
 from plans.feedback_nodes import create_feedback_node, create_review_node, settle_feedback_node

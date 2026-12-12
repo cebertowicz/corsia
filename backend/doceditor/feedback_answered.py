@@ -135,7 +135,7 @@ def unchecked_edits(db, node_id: str, *, except_run: str | None = None) -> list[
         given, given_params = _given_to(except_run)
         where, params = f"{where} AND NOT {given}", [node_id, *given_params]
     rows = db.execute(
-        f"""SELECT b.id AS batch_id, b.artifact_id FROM doc_feedback_batches b
+        f"""SELECT b.id AS batch_id, b.artifact_id, b.given_run, b.given_message_id FROM doc_feedback_batches b
             WHERE {where} ORDER BY b.created_at, b.id""",
         params,
     )

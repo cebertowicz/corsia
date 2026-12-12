@@ -155,7 +155,7 @@ def display_from_facts(
     """Reduce compact lifecycle facts into the canonical four-state display.
 
     ``asks_user`` is ``asks_user_from_facts``: a pause defers an ask's attention, never its look.
-    ``page_claim_held``: a run of the agent has this page task's page (``doceditor.page_claims``), so
+    ``page_claim_held``: a side run of the agent has this page task's page (``doceditor.page_claims``), so
     the row reads as working the way a working delegated child makes it.
     Display only: admission and eligibility never read it.
     A task in Later asks no one (Later design PS1): look and attention.
@@ -191,7 +191,7 @@ def shown_condition_from_facts(
 ) -> str:
     """One shown-condition adapter for full nodes and narrow facts.
 
-    ``page_claim_held``: a run of the agent has this page task's page, so it shows as running.
+    ``page_claim_held``: a side run of the agent has this page task's page, so it shows as running.
     Display only: admission, eligibility and selection never read it.
     """
     if label == "working" and (condition == "running" or child_working or page_claim_held):

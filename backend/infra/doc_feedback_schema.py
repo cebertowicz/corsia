@@ -31,7 +31,7 @@ DOC_FEEDBACK_SCHEMA_SQL = """
         updated_at TEXT NOT NULL,
         -- The edit this batch held was checked at the clean end of the run it was given to.
         edit_checked_at TEXT,
-        -- The run this batch was last given to: a side run's fork id or the main run's turn id.
+        -- The run this batch was last given to: a side run's fork id, or 'main' for the main run (any of its turns).
         given_run TEXT,
         -- The input that carried it live to the main run: the turn that takes that input was given it.
         given_message_id TEXT,

@@ -368,7 +368,10 @@ def test_the_refusal_names_each_comment_suggestion_and_unchecked_edit_whole(isol
                                     replacement="better words")
         feedback_batches.deliver_person_comment(
             db, [row["id"] for row in db.execute("SELECT id FROM doc_feedback_batches WHERE state='open'")], artifact_id)
-        _person_edit(db, artifact_id)
+        edit = _person_edit(db, artifact_id)
+        db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (node_id,))
+        db.execute("UPDATE doc_feedback_batches SET given_run=NULL, given_message_id=NULL WHERE id=?", (edit,))
+        db.commit()
         doc = artifact_name(db, artifact_id)
 
         with pytest.raises(service.PlanError) as refused:
@@ -377,10 +380,58 @@ def test_the_refusal_names_each_comment_suggestion_and_unchecked_edit_whole(isol
             "This task can't be marked done or sent for review yet. It still holds:\n"
             f"- comment {comment['id']} on {doc}: \"Please check this point.\"\n"
             f"- suggestion {suggestion['id']} on {doc}: \"Please check this point.\"\n"
-            f"- an edit on {doc}, not checked yet\n"
+            f"- an edit on {doc}, not checked yet: you're given it when you next start this task\n"
             "Answer each comment: reply to it, resolve it, acknowledge it, or accept or reject its suggestion. "
-            "Then try again. An edit not checked yet goes to whichever run of yours next has the page, and your "
-            "next break note says when this task can be marked done."
+            "Each edit not checked yet says what has to happen first. Then try again."
+        )
+    finally:
+        db.close()
+
+
+_FREED_BY = {
+    "a side run has it": "a side run of yours has the page and is checking it",
+    "a side run has the page": "it waits until the side run of yours that has the page ends",
+    "blocked": "a side run of yours stopped at a usage limit; you're given it when you next start, set aside, finish or switch a task",
+    "in a message": "it's in a message for your next turn, and you're given it when that turn takes the message",
+    "main, given nothing": "you're given it when you next start this task",
+    "no run": "you're given it when you next start this task",
+}
+
+
+@pytest.mark.parametrize("state", list(_FREED_BY))
+def test_each_edit_line_says_what_frees_it_for_each_claim_state(isolated_db, state):
+    """The whole refusal for an edit alone, per claim state; the line is the only thing that changes."""
+    from plans.feedback_items import artifact_name
+
+    db = get_db()
+    try:
+        artifact_id, comment, node_id = _page(db)
+        _reply(db, artifact_id, comment["id"])
+        edit = _person_edit(db, artifact_id)
+        db.execute("UPDATE doc_feedback_batches SET given_run=NULL, given_message_id=NULL WHERE id=?", (edit,))
+        db.commit()
+        if state == "a side run has it":
+            _claim(db, node_id)
+            feedback_answered.give(db, [edit], run="fork-1")
+        elif state == "a side run has the page":
+            _claim(db, node_id)
+        elif state == "blocked":
+            _claim(db, node_id, holder="blocked", fork_id=None)
+        elif state == "in a message":
+            _claim(db, node_id, holder="main", fork_id=None)
+            _live_wake(db, [edit])
+        elif state == "main, given nothing":
+            _claim(db, node_id, holder="main", fork_id=None)
+        else:
+            db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (node_id,))
+        db.commit()
+
+        with pytest.raises(service.PlanError) as refused:
+            _finish(db, node_id, actor=MAIN_T1)
+        assert str(refused.value) == (
+            "This task can't be marked done or sent for review yet. It still holds:\n"
+            f"- an edit on {artifact_name(db, artifact_id)}, not checked yet: {_FREED_BY[state]}\n"
+            "Each edit not checked yet says what has to happen first. Then try again."
         )
     finally:
         db.close()

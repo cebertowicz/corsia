@@ -64,8 +64,9 @@ def test_the_side_run_kind_has_no_plan_tools_and_no_other_writes():
     assert not any(name.startswith("plan_") for name in COMMENT_SIDE_RUN_KIND.tool_allowlist)
 
 
-def test_the_review_kind_is_unchanged():
-    """Building the side run touched nothing on the review kind."""
+def test_the_review_kind_keeps_its_policy_and_names_a_usage_limit_like_a_side_run():
+    """The review kind's tools, texts and handlers are its own; its provider failure now names an
+    account usage limit (``ForkUsageLimit``), which its failure path records as reason usage_limit."""
     from core import artifact_review_capture as capture
     from core.artifact_review_fork_kind import ARTIFACT_REVIEW_KIND, execute_review_tool
     from core.artifact_review_usage import bind_usage
@@ -87,6 +88,12 @@ def test_the_review_kind_is_unchanged():
     assert ARTIFACT_REVIEW_KIND.usage_binder is bind_usage
     assert ARTIFACT_REVIEW_KIND.shutdown_handler is capture.preserve_on_shutdown
     assert ARTIFACT_REVIEW_KIND.provider_failure is capture.provider_failure
+    from core.fork_failures import ForkUsageLimit
+
+    with pytest.raises(ForkUsageLimit) as limited:
+        capture.provider_failure("codex", "limit", "usageLimitExceeded")
+    assert type(limited.value) is ForkUsageLimit
+    assert capture.failure_reason(limited.value) == "usage_limit"
 
 
 def test_a_plan_tool_or_another_write_is_refused_before_it_reaches_any_tool():
@@ -100,7 +107,8 @@ def test_a_plan_tool_or_another_write_is_refused_before_it_reaches_any_tool():
         assert result == COMMENT_SIDE_RUN_KIND.tool_refusal
     # A tool outside the allowlist gets the general line alone, whole.
     assert COMMENT_SIDE_RUN_KIND.tool_refusal == (
-        "A side run can read files, and can change only its page and that page's comments.")
+        "A side run can read files, and can change only its page and that page's comments. "
+        "Leave anything else for your main run in your \"For the agent:\" note.")
 
 
 def test_the_over_room_line_says_1_token_and_2_tokens_and_the_older_kinds_are_byte_identical():
@@ -132,14 +140,41 @@ def test_a_comment_tool_reached_through_tool_call_is_unwrapped_for_the_allowlist
 
 
 def test_only_an_account_usage_limit_is_named_a_limit():
-    from core.comment_side_run_kind import SideRunUsageLimit, provider_failure
+    from core.artifact_review_capture import failure_reason
+    from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
+    from core.fork_failures import ForkUsageLimit, at_usage_limit, provider_failure
     from core.fork_types import ProviderForkRejected
 
-    with pytest.raises(SideRunUsageLimit):
+    assert COMMENT_SIDE_RUN_KIND.provider_failure is provider_failure
+    with pytest.raises(ForkUsageLimit) as limited:
         provider_failure("codex", "limit", "usageLimitExceeded")
     with pytest.raises(ProviderForkRejected) as other:
         provider_failure("codex", "boom", "process_exited")
-    assert not isinstance(other.value, SideRunUsageLimit)
+    assert not isinstance(other.value, ForkUsageLimit)
+    assert at_usage_limit(limited.value) and not at_usage_limit(other.value) and not at_usage_limit(None)
+    assert failure_reason(limited.value) == "usage_limit"
+    assert failure_reason(other.value) == "provider_error:ProviderForkRejected"
+
+
+@pytest.mark.parametrize(("reason", "blocked"), [("usage_limited", True), ("signed_out", False)])
+def test_an_admission_refusal_blocks_the_page_only_when_the_account_is_usage_limited(
+        isolated_db, started, reason, blocked):
+    """Signed out (or any other hold) lets the page go like any failure; neither news text names a usage limit
+    the account didn't hit."""
+    from connections.account_policy import AccountAdmissionError
+    from core import comment_side_run_runtime as runtime
+
+    db = get_db()
+    try:
+        _artifact, _root, page, fork_id = side_run_page(db)
+        asyncio.run(runtime.failed(fork_id, AccountAdmissionError(reason)))
+        claim = page_claims.holder(db, page)
+        assert (claim is not None and claim["holder"] == "blocked") is blocked
+        news = [row[0] for row in db.execute("SELECT text FROM doc_page_news WHERE node_id=?", (page,))]
+        assert not any("usage limit" in line for line in news)
+        assert (news == []) is blocked
+    finally:
+        db.close()
 
 
 # --- scope --------------------------------------------------------------------------------------
@@ -254,6 +289,8 @@ def test_the_instruction_holds_the_task_its_open_items_and_says_never_change_the
     assert instruction.startswith("You are a side run of yourself: the same agent")
     assert "You have no plan tools." in instruction
     assert "Check that each one fits the rest of the page, and change nothing in it." in instruction
+    assert ("correct it, except the person's own edits (next paragraph).\n\nThe person's own edits are already "
+            "applied.") in instruction
     assert f"- comment {root['id']} on " in instruction
     assert "Update the index." not in instruction and text.NOTE_LAST_LINE not in instruction
 
@@ -462,33 +499,39 @@ def test_side_run_spend_is_recorded_as_its_own_source(isolated_db, started, monk
 
 @pytest.mark.asyncio
 async def test_a_side_run_write_merges_with_the_person_s_typing(ownership_scope, tmp_path, monkeypatch):
-    """The executor hands the write to the same edit tool a foreground write uses, which writes through
-    the live document; the person's concurrent typing survives. The registry hop is a stand-in here."""
-    from core.comment_side_run_kind import execute_side_run_tool
+    """The fork's tool path hands the write, through a real registry and the thread the fork names, to the
+    same edit tool a foreground write uses, which writes through the live document; the person's concurrent
+    typing survives. Only the host gate is stubbed, as in the other live-document registry tests."""
+    from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
+    from core.fork_tools import execute_fork_tool
     from doceditor import side_run_scope
     from doceditor.live_store import BrowserMessage
     from doceditor.live_text import clone
     from tests.test_document_live_file_tools import opened
     from tools.filesystem_edit import EditFileTool
+    from tools import host_access_gate
+    from tools.registry import ToolRegistry
 
+    async def ordinary(**_kwargs):
+        return host_access_gate.HostActionAuthorization()
+
+    monkeypatch.setattr(host_access_gate, "authorize_host_action", ordinary)
     scope = ownership_scope
-    manager, entry, context = await opened(scope, tmp_path, monkeypatch)
+    manager, entry, _context = await opened(scope, tmp_path, monkeypatch)
     monkeypatch.setattr(side_run_scope, "authorize_tool", lambda *_args: None)
-
-    class Registry:
-        async def execute(self, name, arguments):
-            assert name == "edit_file"
-            return await EditFileTool(workspace=scope["workspace"]).execute(**arguments, **context)
+    registry = ToolRegistry()
+    registry.register(EditFileTool(workspace=scope["workspace"]))
 
     try:
         client = clone(entry.live.doc.get_update())
         vector = client.get_state()
         client["text"].insert(0, "USER ")
         entry.live.receive(BrowserMessage("typing", client.get_update(vector)))
-        result = await execute_side_run_tool(
-            SimpleNamespace(tools=Registry()), "edit_file",
-            {"path": str(entry.live.path), "old_string": "second", "new_string": "last"}, asyncio.Event(),
-            SimpleNamespace(fork_id="fork-1", thread_id=scope["owner"], working_dir=str(tmp_path)))
+        result = await execute_fork_tool(
+            COMMENT_SIDE_RUN_KIND,
+            SimpleNamespace(fork_id="fork-1", thread_id=scope["owner"], working_dir=str(tmp_path)),
+            registry, asyncio.Event(), "edit_file",
+            {"path": str(entry.live.path), "old_string": "second", "new_string": "last"})
         assert not result.startswith("Error")
         assert entry.live.text == "USER a b\nlast\n" == entry.live.path.read_text()
     finally:
@@ -569,6 +612,28 @@ def test_a_step_limit_failure_starts_no_new_run(isolated_db, started):
         db.close()
 
 
+def test_a_failed_run_hands_a_free_main_the_page_with_its_edit_by_name_and_starts_no_run(isolated_db, started):
+    from plan_execution_helpers import finish_turn
+
+    db = get_db()
+    try:
+        artifact_id, _root, page, _first = side_run_page(db)
+        db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (page,))
+        db.commit()
+        edit = _person_edit(db, artifact_id)
+        fork_id = started[-1]
+        finish_turn(db, "turn-1")
+        assert page_claims.main_state(db, "owner", page) == page_claims.FREE
+        with write_transaction(db, scope="test_fail") as connection:
+            assert page_claims.fail_side_run(connection, fork_id, at_limit=False)
+        claim = page_claims.holder(db, page)
+        assert (claim["holder"], claim["fork_id"]) == ("main", None)
+        assert db.execute("SELECT given_run FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()[0] == "main"
+        assert started[-1] == fork_id
+    finally:
+        db.close()
+
+
 def test_a_failed_run_s_edit_stays_unchecked_and_goes_to_the_next_holder(isolated_db, started):
     """The next run that has the page is given the edit the failed run left."""
     db = get_db()
@@ -608,3 +673,106 @@ def test_a_blocked_page_survives_a_restart(isolated_db, started):
         assert claim["holder"] == "blocked" and claim["fork_id"] is None and started == [fork_id]
     finally:
         db.close()
+
+
+def _release_to_free_main(db, fork_id: str, note: str | None) -> tuple[str | None, set[str]]:
+    """Main's turn ends, then the run releases; returns the new holder and the wakes it wrote."""
+    from plan_execution_helpers import finish_turn
+
+    finish_turn(db, "turn-1")
+    wakes = "SELECT id FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:%' " \
+        "AND id NOT LIKE 'plan-wake:work_selected:%'"
+    before = {row[0] for row in db.execute(wakes)}
+    with write_transaction(db, scope="test_release") as connection:
+        holder = page_claims.release_side_run(connection, fork_id, note=note, writes=0)
+    return holder, {row[0] for row in db.execute(wakes)} - before
+
+
+def _content(db, message_id: str) -> str:
+    return str(db.execute("SELECT content FROM messages WHERE id=?", (message_id,)).fetchone()[0])
+
+
+def test_an_edit_only_batch_that_landed_during_the_run_is_routed_at_release_and_the_note_survives(
+        isolated_db, started):
+    """The edit's own row is gone once delivered; the re-read still carries it, and main's wake names it."""
+    from plans import public
+
+    db = get_db()
+    try:
+        artifact_id, _root, page, fork_id = side_run_page(db)
+        edit = _person_edit(db, artifact_id)
+        assert db.execute("SELECT given_run FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()[0] is None
+
+        holder, wakes = _release_to_free_main(db, fork_id, "Update INDEX.md")
+
+        assert holder == "main"
+        doc = public.artifact_name(db, artifact_id)
+        description = public.get_node(page, db=db).description
+        assert description.endswith(text.note_block(doc, "Update INDEX.md"))
+        assert "Edit by Sam (1 save" in description and "+new" in description
+        (wake,) = wakes
+        assert f"Edit by the user on {doc}, already applied; its diff is in this task's description." \
+            in _content(db, wake)
+        given = db.execute("SELECT given_message_id FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()[0]
+        assert given == wake
+    finally:
+        db.close()
+
+
+def test_a_mixed_batch_that_landed_during_the_run_names_its_edit_in_main_s_wake(isolated_db, started):
+    """A comment and an edit in one batch: main is given both, and its wake shows both."""
+    from plans import public
+
+    db = get_db()
+    try:
+        artifact_id, root, page, fork_id = side_run_page(db)
+        with write_transaction(db, scope="test_side_run_mixed") as connection:
+            edit = feedback_batch_edits.record_edit(
+                connection, artifact_id=artifact_id, recipient_id="owner", author_kind="user",
+                author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Sam",
+                path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
+            )
+        reply, feedback = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Sam",
+                                      parent_id=root["id"], body="And this line too.")
+        assert feedback["batch_ids"] == [edit]
+        feedback_batches.deliver_person_comment(db, [edit], artifact_id)
+
+        holder, wakes = _release_to_free_main(db, fork_id, None)
+
+        assert holder == "main"
+        (wake,) = wakes
+        content = _content(db, wake)
+        doc = public.artifact_name(db, artifact_id)
+        assert "And this line too." in content
+        assert f"Edit by the user on {doc}, already applied; its diff is in this task's description." in content
+    finally:
+        db.close()
+
+
+def test_each_side_run_end_logs_one_info_line_with_its_outcome_trigger_items_and_spend(
+        isolated_db, started, caplog):
+    import logging
+    from collections import Counter
+
+    from core import comment_side_run_runtime as runtime
+
+    db = get_db()
+    try:
+        _artifact, _root, _page, fork_id = side_run_page(db)
+        runtime._spend[fork_id] = Counter(calls=2, prompt_tokens=900, completion_tokens=40, cache_read_tokens=800,
+                                          cost_micro_usd=1500)
+        with caplog.at_level(logging.INFO, logger=runtime.__name__):
+            asyncio.run(runtime.failed(fork_id, RuntimeError("boom")))
+        (line,) = [record.getMessage() for record in caplog.records if "comment side run end" in record.getMessage()]
+        assert line == (f"comment side run end fork_id={fork_id} outcome=failed trigger=person seconds=- items=2 "
+                        "tokens_in=900 tokens_out=40 tokens_cached=800 calls=2 cost_usd=0.001500")
+        assert fork_id not in runtime._spend
+    finally:
+        db.close()
+
+
+def test_the_side_run_wall_is_the_review_wall():
+    from core.artifact_review_runtime import REVIEW_WALL_SECONDS
+    from core.comment_side_run_runtime import SIDE_RUN_WALL_SECONDS
+
+    assert SIDE_RUN_WALL_SECONDS == REVIEW_WALL_SECONDS

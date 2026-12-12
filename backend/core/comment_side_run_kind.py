@@ -11,8 +11,8 @@ from __future__ import annotations
 from typing import Any
 
 from core.checkpoint_fork_kind import FORK_STEP_LIMITS
+from core.fork_failures import provider_failure
 from core.fork_runtime import ForkKind
-from core.fork_types import ProviderForkRejected
 from prompts.comment_side_run import OVER_ROOM_TEXT, TOOL_REFUSAL
 
 SIDE_RUN_TOOL_ALLOWLIST = frozenset({
@@ -22,10 +22,6 @@ SIDE_RUN_TOOL_ALLOWLIST = frozenset({
 })
 _WRAPPED = frozenset({"doc_comments_list", "doc_comment_create", "doc_comment_update"})
 _PAGE_WRITES = frozenset({"edit_file", "multi_edit"})
-
-
-class SideRunUsageLimit(ProviderForkRejected):
-    """The side run stopped at an account usage limit: its page is blocked until the next break."""
 
 
 def unwrap_side_run_tool(name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -61,15 +57,6 @@ async def execute_side_run_tool(
     if not is_error_result(result) and (target in _PAGE_WRITES or target in _WRAPPED - {"doc_comments_list"}):
         await record_step(request.fork_id, target, target_arguments)
     return result
-
-
-def provider_failure(harness: str, detail: str, cause: str | None = None) -> None:
-    """A provider error never counts as a clean end; an account usage limit is named as one."""
-    from llm.error_cause import harness_cause_kind
-
-    if harness_cause_kind(harness, cause, detail) == "usage_limit":
-        raise SideRunUsageLimit(detail)
-    raise ProviderForkRejected(detail)
 
 
 async def _end(fork_id: str, result=None) -> None:

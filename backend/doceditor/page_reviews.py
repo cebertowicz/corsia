@@ -18,7 +18,7 @@ from __future__ import annotations
 import uuid
 
 PAGE_TASK = "page_task"
-# A review fork that stopped at an account usage limit (the side runs' SideRunUsageLimit): its page
+# A review fork that stopped at an account usage limit (core.fork_failures.ForkUsageLimit): its page
 # is blocked until the agent's next break.
 USAGE_LIMIT = "usage_limit"
 

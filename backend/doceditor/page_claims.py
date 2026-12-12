@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import uuid
 
-# Only a run holds the page; a blocked row is a wait, not a run.
-_HELD = "SELECT node_id FROM doc_page_claims WHERE holder IN ('main','fork')"
+# Only a side run moves the task while holding its page. Main's claim lasts between its turns, so the
+# task's own condition says whether main is moving it; a blocked row is a wait, not a run.
+_HELD = "SELECT node_id FROM doc_page_claims WHERE holder='fork'"
 
 
 def held(db, node_ids) -> set[str]:
-    """The page tasks among ``node_ids`` whose page a run holds now (the row reads as working).
+    """The page tasks among ``node_ids`` whose page a side run holds now (the row reads as working).
 
     One query whatever the number of nodes: the table holds one row per page being worked, so it is
     read whole and matched here, never one query per node or an id list past SQLite's variable limit.
@@ -201,9 +202,12 @@ def reroute(db, thread_id: str, node_id: str, fork_id: str) -> str | None:
 
 def fail_side_run(db, fork_id: str, *, at_limit: bool) -> bool:
     """A side run that failed: no re-read. At an account usage limit the page is blocked
-    until the thread's next break; otherwise it is let go. Either way the edits it never checked
-    go back to open, so the run that next has the page is given them and no finish stays refused
-    for good. Main on related work gets no news row; it hears the end through its progress note.
+    until the thread's next break. Otherwise main free or on related work takes the page with what
+    the task owes, by name, so the progress line's "the page is yours now" holds and main can finish
+    the task; with main on unrelated work the page is let go, and a failure never starts a run.
+    Either way the edits it never checked go back to open, so the run that next has the page is given
+    them and no finish stays refused for good. Main on related work gets no news row; it hears the
+    end through its progress note.
     A blocked page's line is written by the break that unblocks it, where the main run takes the
     page, so a stop at a limit leaves no row and no progress line here."""
     from doceditor import feedback_answered, page_news, side_run_progress
@@ -228,6 +232,10 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool) -> bool:
                    (node_id, fork_id))
     else:
         db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND fork_id=?", (node_id, fork_id))
+        if main_state(db, thread_id, node_id) != UNRELATED:
+            from doceditor.page_breaks import main_takes
+
+            main_takes(db, thread_id, node_id)
     return True
 
 
@@ -291,7 +299,10 @@ def task_title(db, node_id: str) -> str:
 
 
 def _never_given(db, node_id: str, fork_id: str) -> list[tuple]:
-    """The owed batches that landed while ``fork_id`` held the page, each with its items, oldest first."""
+    """The owed batches that landed while ``fork_id`` held the page, each with its items, oldest first.
+
+    Delivery has already moved an edit into the task's description, so its item is one line pointing there.
+    """
     from doceditor import feedback_answered
     from plans import public
 
@@ -303,7 +314,7 @@ def _never_given(db, node_id: str, fork_id: str) -> list[tuple]:
         f"SELECT * FROM doc_feedback_batches WHERE id IN ({marks}) AND given_run IS NOT ? ORDER BY created_at, id",
         (*owed, fork_id),
     ).fetchall()
-    return [(row, public.load_feedback_items(db, row)) for row in rows]
+    return [(row, public.with_delivered_edit(db, row, public.load_feedback_items(db, row))) for row in rows]
 
 
 def _value(batch, key: str) -> str:

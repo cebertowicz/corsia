@@ -74,6 +74,13 @@ def test_a_blocked_row_is_no_run_and_does_not_read_working(db):
     assert _shown(db, plan, task.id)[:2] == ("waiting", "ready")
 
 
+def test_a_main_claim_with_no_running_turn_reads_waiting(db):
+    """Main holds the page between turns: its own condition says whether it moves, not the claim."""
+    plan, task = _page_task(db)
+    _claim(db, task.id, holder="main", fork_id=None)
+    assert _shown(db, plan, task.id) == ("waiting", "ready", "pending_ready", "waiting", "pending_ready")
+
+
 def test_fifty_page_tasks_cost_one_claim_query_on_each_read(db):
     plan = service.ensure_plan("thread", "moving", db=db)
     tasks = [_task(plan.id, f"Page {index}", db=db) for index in range(50)]

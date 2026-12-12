@@ -45,7 +45,7 @@ def _apply_owner_facts(by_plan: dict[str, list[dict]], *, db) -> None:
             "has_user_block": not_moving.user_blocker(placed),
             "has_user_pause": pause is not None and user_steering.is_user_pause(pause),
             "has_attention": node_id in attention,
-            # A run of the agent has this page task's page: the row reads as working (display only).
+            # A side run of the agent has this page task's page: the row reads as working (display only).
             "page_claim_held": node_id in claimed,
             "wait_deadline": deadlines[0] if deadlines else None,
             "wait_deadline_latest": deadlines[1] if deadlines else None,

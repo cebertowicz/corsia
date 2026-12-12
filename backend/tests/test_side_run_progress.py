@@ -63,8 +63,8 @@ def test_the_first_note_reads_whole():
     note = text.progress_note(None, "- replied to comment c1", doc="Design", first=True)
     note = text.progress_note(note, "- changed the page", doc="Design", first=True)
     assert note == (
-        "Your side run on Design has the page until it ends. Don't change the page or its comments until "
-        "then. So far it has:\n- replied to comment c1\n- changed the page")
+        "Your side run on Design (you, started from your saved memory to work that page) has the page until it ends. "
+        "Don't change the page or its comments until then. So far it has:\n- replied to comment c1\n- changed the page")
 
 
 def test_a_later_note_opens_with_what_is_new_since_the_last_one():
@@ -129,8 +129,8 @@ def test_steps_merge_into_the_one_unread_note_and_the_count_rises(isolated_db):
         assert _step(db, "- changed the page") == first
         (wake,) = _wakes(db)
         assert wake["content"] == (
-            f"Your side run on {doc} has the page until it ends. Don't change the page or its comments until "
-            "then. So far it has:\n- changed the page (2 times)\n- replied to comment c1")
+            f"Your side run on {doc} (you, started from your saved memory to work that page) has the page until it ends. "
+            "Don't change the page or its comments until then. So far it has:\n- changed the page (2 times)\n- replied to comment c1")
         meta = db.execute("SELECT metadata, delivery_intent FROM messages WHERE id=?", (first,)).fetchone()
         assert '"plan.side_run_progress"' in meta["metadata"] and meta["delivery_intent"] == "apply_now"
     finally:
@@ -208,6 +208,35 @@ def test_a_failure_closes_the_note_with_what_is_still_open(isolated_db, started)
         assert lines[1] == "- stopped before it finished. What it wrote stays, and the page is yours now."
         assert lines[2].startswith("- ") and len(lines) == 3
         assert db.execute("SELECT COUNT(*) FROM doc_page_news").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
+def test_a_failure_while_main_works_the_page_task_gives_main_the_page_and_its_edit(isolated_db, started):
+    """"The page is yours now" holds: main has the page with the edit by name, so its finish isn't refused for it."""
+    from pathlib import Path
+
+    from doceditor import feedback_answered, feedback_batch_edits, feedback_batches
+
+    db = get_db()
+    try:
+        _doc, page, artifact_id = _related(db)
+        with write_transaction(db, scope="test_side_run_edit") as connection:
+            edit = feedback_batch_edits.record_edit(
+                connection, artifact_id=artifact_id, recipient_id="owner", author_kind="user",
+                author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Sam",
+                path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
+            )
+        feedback_batches.deliver_person_comment(db, [edit], artifact_id)
+        with write_transaction(db, scope="test_give") as connection:
+            feedback_answered.give(connection, [edit], run=FORK)
+        with write_transaction(db, scope="test_fail") as connection:
+            assert page_claims.fail_side_run(connection, FORK, at_limit=False)
+        claim = page_claims.holder(db, page)
+        assert (claim["holder"], claim["fork_id"]) == ("main", None)
+        assert db.execute("SELECT given_run FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()[0] == "main"
+        assert feedback_answered.owed_at_finish(db, page, feedback_answered.MAIN)[1] == []
+        assert started == []
     finally:
         db.close()
 

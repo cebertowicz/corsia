@@ -83,7 +83,7 @@ def test_a_reviewer_whose_main_run_has_the_page_gets_no_fork_and_hears_the_revie
     task = public.get_node(page, db=db)
     assert wake.startswith(
         f"[CORSIA plan] New on {task.title} (revision {task.requirements_revision}) from Requester: "
-        "weigh it against the source as your next step, then carry on.\n\nA review of `")
+        "weigh it against the page and what the page was written from as your next step, then carry on.\n\nA review of `")
     assert "Requester's note (context from Requester," in wake and "Check claims" in wake
     assert task.description.count("A review of `") == 1
     assert runs == {"side": [], "review": []}
@@ -317,6 +317,6 @@ def test_a_withdrawn_review_fork_lets_go_with_no_last_read_and_whats_open_is_rou
 
 def test_an_account_usage_limit_names_the_review_failure():
     from core.artifact_review_capture import failure_reason
-    from core.comment_side_run_kind import SideRunUsageLimit
+    from core.fork_failures import ForkUsageLimit
 
-    assert failure_reason(SideRunUsageLimit("usage limit")) == page_reviews.USAGE_LIMIT
+    assert failure_reason(ForkUsageLimit("usage limit")) == page_reviews.USAGE_LIMIT

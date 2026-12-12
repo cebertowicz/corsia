@@ -16,7 +16,7 @@ Your task for this page is "{task}". Here is what it holds, as it arrived:
 Still open:
 {open_lines}
 
-Work the page the way you would in your main run: look things up, answer, rewrite the text, accept or reject suggestions, and make the decisions asked for. If you find anything on the page wrong, including something already answered, correct it.
+Work the page the way you would in your main run: look things up, answer, rewrite the text, accept or reject suggestions, and make the decisions asked for. If you find anything on the page wrong, including something already answered, correct it, except the person's own edits (next paragraph).
 
 The person's own edits are already applied. Check that each one fits the rest of the page, and change nothing in it. If one doesn't fit, say so in a comment on that text.
 
@@ -30,15 +30,18 @@ Work off this page (another file, your plan, starting a worker) is for your main
 NOTE_HEADING = "For the agent:"
 
 # The fixed lines around each note the end handler appends to the page task's description.
-# A later side run's description leaves out everything from an opening line through its closing line
-#; text written after a note survives.
+# A later side run's description leaves out everything from an opening line through its closing line;
+# text written after a note survives.
 NOTE_FIRST_LINE = "For the agent, from a side run on {doc}:"
 NOTE_LAST_LINE = "End of the side run's note."
 _NOTE_MARK = NOTE_FIRST_LINE.split("{doc}")[0]
 
 # The general line answers only a tool outside the allowlist; a scope refusal names the page
 # and stands alone, and a run that lost its page is told what to do next.
-TOOL_REFUSAL = "A side run can read files, and can change only its page and that page's comments."
+TOOL_REFUSAL = (
+    "A side run can read files, and can change only its page and that page's comments. "
+    "Leave anything else for your main run in your \"For the agent:\" note."
+)
 SCOPE_REFUSAL = "This side run can change only {doc} and its comments. It can still read files."
 PAGE_GONE_REFUSAL = (
     "This side run no longer has its page, so it can't change anything. End now with your note for the agent."
@@ -132,8 +135,11 @@ def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str) ->
     return text
 
 
-# The break note's first line; each page's group follows under its own heading.
-BREAK_NOTE_HEADER = "Since your last break, on pages you didn't have:"
+# The break note's first line, which says what a side run is; each page's group follows under its own heading.
+BREAK_NOTE_HEADER = (
+    "A side run is you, started from your saved memory to work one page. "
+    "Since you last started, set aside, finished or switched a task, on pages a side run of yours had or that were waiting:"
+)
 BREAK_NOTE_PAGE = "{doc} (task \u201c{task}\u201d):"
 
 
@@ -153,8 +159,8 @@ def break_note(groups: list[tuple[str, str, list[str], str | None]]) -> str:
 # run's first note opens with PROGRESS_FIRST; a note after main took the earlier one lists only what is
 # new, so it opens with PROGRESS_LATER. Steps are appended; the one exception is the count on the single
 # changed-the-page line, raised where that line first appeared, and covering only this note's changes.
-PROGRESS_FIRST = ("Your side run on {doc} has the page until it ends. Don't change the page or its comments "
-                  "until then. So far it has:")
+PROGRESS_FIRST = ("Your side run on {doc} (you, started from your saved memory to work that page) has the page "
+                  "until it ends. Don't change the page or its comments until then. So far it has:")
 PROGRESS_LATER = ("Your side run on {doc} still has the page. Don't change the page or its comments until it "
                   "ends. Since the last note it has:")
 STEP_PAGE_CHANGED = "- changed the page"
