@@ -520,7 +520,7 @@ def test_a_feedback_task_reaches_a_busy_owner_in_the_close_that_selects_it(isola
 
 
 def test_feedback_sent_after_a_batch_was_delivered_joins_the_pages_one_task(isolated_db):
-    """Page rule 1: later feedback on the same page joins its one open task.
+    """Later feedback on the same page joins its one open task.
 
     The join appends the new batch's block to the task; the first block is kept
     as it was, and another agent's feedback leaves the task's intent as it was.

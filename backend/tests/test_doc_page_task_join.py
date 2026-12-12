@@ -1,4 +1,4 @@
-"""Page rule 1: every recipient keeps one open task per page, and everything new joins it."""
+"""Every recipient keeps one open task per page, and everything new joins it."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def _edit(db, artifact_id: str, *, author_kind: str = "agent") -> None:
         batch_id = feedback_batch_edits.record_edit(
             connection, artifact_id=artifact_id, recipient_id="owner", author_kind=author_kind,
             author_id=feedback_batches.USER_AUTHOR_ID if person else "author",
-            actor_display="Steve" if person else "Reviewer",
+            actor_display="Sam" if person else "Reviewer",
             path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
         )
     if person:
@@ -129,7 +129,7 @@ def test_each_recipient_keeps_its_own_one_task(isolated_db):
 
         for _ in range(3):
             row, feedback = add_comment(
-                db, artifact_id, author_kind="user", author_id=None, author="Steve", parent_id=root["id"],
+                db, artifact_id, author_kind="user", author_id=None, author="Sam", parent_id=root["id"],
             )
             feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
 
@@ -171,7 +171,7 @@ def test_a_joined_task_keeps_its_armed_wait(isolated_db):
 
 
 def test_a_task_awaiting_review_takes_the_comment_and_keeps_its_state(isolated_db):
-    """O8: every open state joins, review_requested included, and the join never changes the state."""
+    """Every open state joins, review_requested included, and the join never changes the state."""
     db = get_db()
     try:
         seed_thread(db, "owner")

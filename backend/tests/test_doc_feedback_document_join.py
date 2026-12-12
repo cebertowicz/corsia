@@ -91,7 +91,7 @@ def test_person_comments_before_the_owner_starts_share_one_task_with_restated_in
 
 
 def test_comment_after_the_task_was_handed_joins_it_and_reaches_its_owner(isolated_db):
-    """Page rule 1: a started task no longer turns new comments away (was: its own task)."""
+    """A started task no longer turns new comments away (was: its own task)."""
     db = get_db()
     try:
         seed_thread(db, "owner")
@@ -114,7 +114,7 @@ def test_comment_after_the_task_was_handed_joins_it_and_reaches_its_owner(isolat
 
 
 def test_comment_joins_a_waiting_task_and_leaves_its_wait(isolated_db):
-    """Page rule 1: a waiting task takes the comment and keeps its hold (was: its own task)."""
+    """A waiting task takes the comment and keeps its hold (was: its own task)."""
     db = get_db()
     try:
         artifact_id, _, queued = _queued_document(db)
@@ -169,7 +169,7 @@ def test_comments_from_two_authors_give_a_title_that_names_both(isolated_db):
 
 
 def test_a_suggestion_joins_the_pages_task(isolated_db):
-    """Page rule 1: suggestions join too (was: its own task)."""
+    """Suggestions join too (was: its own task)."""
     db = get_db()
     try:
         artifact_id, _, queued = _queued_document(db)
@@ -299,7 +299,7 @@ def test_a_later_comment_from_an_earlier_author_keeps_the_names_in_first_seen_or
 
 
 def test_comment_joins_a_task_set_aside_in_later_and_brings_it_back(isolated_db):
-    """Page rule 1: a parked task comes back when something joins it (was: its own task)."""
+    """A parked task comes back when something joins it (was: its own task)."""
     db = get_db()
     try:
         artifact_id, _, queued = _queued_document(db)
