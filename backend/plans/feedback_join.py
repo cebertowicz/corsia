@@ -45,7 +45,8 @@ EDIT_FIRST = "Each edit not checked yet says what has to happen first."
 # What frees an edit not given to main, by where it is now; each line follows "- an edit on {doc}, not checked yet: ".
 EDIT_SIDE_RUN_CHECKING = "a side run of yours has the page and is checking it"
 EDIT_AFTER_SIDE_RUN = "it waits until the side run of yours that has the page ends"
-EDIT_AFTER_LIMIT = "a side run of yours stopped at a usage limit; you're given it when you next start, set aside, finish or switch a task"
+EDIT_AFTER_LIMIT = ("a side run of yours stopped at a usage limit; set this task aside and start it again, "
+                    "or switch tasks, and you're given it then")
 EDIT_IN_MESSAGE = "it's in a message for your next turn, and you're given it when that turn takes the message"
 EDIT_AT_START = "you're given it when you next start this task"
 

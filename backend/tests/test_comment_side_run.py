@@ -749,23 +749,31 @@ def test_a_mixed_batch_that_landed_during_the_run_names_its_edit_in_main_s_wake(
         db.close()
 
 
+@pytest.mark.parametrize(("costs", "shown"), [
+    ((0.001, 0.0005), "0.001500"),  # a metered model
+    ((None, None), "-"),  # a subscription seat records no cost
+    ((0.0, 0.0), "0.000000"),  # a local model's intentional zero
+    ((None, 0.001), "0.001000"),  # any recorded cost is shown
+])
 def test_each_side_run_end_logs_one_info_line_with_its_outcome_trigger_items_and_spend(
-        isolated_db, started, caplog):
+        isolated_db, started, caplog, costs, shown):
     import logging
-    from collections import Counter
 
     from core import comment_side_run_runtime as runtime
 
     db = get_db()
     try:
         _artifact, _root, _page, fork_id = side_run_page(db)
-        runtime._spend[fork_id] = Counter(calls=2, prompt_tokens=900, completion_tokens=40, cache_read_tokens=800,
-                                          cost_micro_usd=1500)
+        runtime.add_spend(fork_id, {"prompt_tokens": 500, "completion_tokens": 25, "cache_read_tokens": 0,
+                                    "cache_creation_tokens": 3000, "cost_usd": costs[0]})
+        runtime.add_spend(fork_id, {"prompt_tokens": 400, "completion_tokens": 15, "cache_read_tokens": 800,
+                                    "cache_creation_tokens": None, "cost_usd": costs[1]})
         with caplog.at_level(logging.INFO, logger=runtime.__name__):
             asyncio.run(runtime.failed(fork_id, RuntimeError("boom")))
         (line,) = [record.getMessage() for record in caplog.records if "comment side run end" in record.getMessage()]
         assert line == (f"comment side run end fork_id={fork_id} outcome=failed trigger=person seconds=- items=2 "
-                        "tokens_in=900 tokens_out=40 tokens_cached=800 calls=2 cost_usd=0.001500")
+                        f"tokens_in=900 tokens_out=40 tokens_cached=800 tokens_cache_write=3000 calls=2 "
+                        f"cost_usd={shown}")
         assert fork_id not in runtime._spend
     finally:
         db.close()

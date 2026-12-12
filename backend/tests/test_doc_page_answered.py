@@ -391,7 +391,8 @@ def test_the_refusal_names_each_comment_suggestion_and_unchecked_edit_whole(isol
 _FREED_BY = {
     "a side run has it": "a side run of yours has the page and is checking it",
     "a side run has the page": "it waits until the side run of yours that has the page ends",
-    "blocked": "a side run of yours stopped at a usage limit; you're given it when you next start, set aside, finish or switch a task",
+    "blocked": ("a side run of yours stopped at a usage limit; set this task aside and start it again, "
+                "or switch tasks, and you're given it then"),
     "in a message": "it's in a message for your next turn, and you're given it when that turn takes the message",
     "main, given nothing": "you're given it when you next start this task",
     "no run": "you're given it when you next start this task",

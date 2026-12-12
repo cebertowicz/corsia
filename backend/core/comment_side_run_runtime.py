@@ -248,18 +248,34 @@ def _forget(fork_id: str) -> None:
 def _log_end(db, fork_id: str, outcome: str) -> None:
     """One INFO line per side run, read before its end changes what it was given: how it ended, whether a
     person's or only agents' items started it, how long it ran, how many items it was given, and its spend
-    as recorded on the agent (not the page task)."""
+    as recorded on the agent (not the page task). cost_usd is - when no call recorded a cost (a
+    subscription seat), and 0.000000 only when calls recorded a zero (a local model)."""
     batches = db.execute("SELECT author_kind, item_count FROM doc_feedback_batches WHERE given_run=?",
                          (fork_id,)).fetchall()
     started, spend = _started.get(fork_id), _spend.get(fork_id) or Counter()
     logger.info(
         "comment side run end fork_id=%s outcome=%s trigger=%s seconds=%s items=%d tokens_in=%d tokens_out=%d "
-        "tokens_cached=%d calls=%d cost_usd=%.6f",
+        "tokens_cached=%d tokens_cache_write=%d calls=%d cost_usd=%s",
         fork_id, outcome, "person" if any(row["author_kind"] == "user" for row in batches) else "agent",
         "-" if started is None else round(time.monotonic() - started), sum(int(row["item_count"]) for row in batches),
-        spend["prompt_tokens"], spend["completion_tokens"], spend["cache_read_tokens"], spend["calls"],
-        spend["cost_micro_usd"] / 1_000_000,
+        *(spend[key] for key in _TOKEN_KEYS), spend["calls"],
+        f"{spend['cost_micro_usd'] / 1_000_000:.6f}" if spend["costed"] else "-",
     )
+
+
+# The four disjoint token buckets a call reports (core.measurement_token_contract.TOKEN_BUCKETS), in end-line order.
+_TOKEN_KEYS = ("prompt_tokens", "completion_tokens", "cache_read_tokens", "cache_creation_tokens")
+
+
+def add_spend(fork_id: str, measured: dict) -> None:
+    """Count one call's measured spend toward its side run's end line."""
+    spend = _spend.setdefault(fork_id, Counter())
+    spend["calls"] += 1
+    for key in _TOKEN_KEYS:
+        spend[key] += int(measured.get(key) or 0)
+    if measured.get("cost_usd") is not None:
+        spend["costed"] += 1
+        spend["cost_micro_usd"] += round(float(measured["cost_usd"]) * 1_000_000)
 
 
 def _release(fork_id: str, note: str | None, writes: int) -> list[str]:
@@ -320,11 +336,7 @@ async def bind_usage(request):
         return dict.fromkeys(PLAN_FIELDS), ()
 
     async def record_call(request, account_id, call_key, model, measured):
-        spend = _spend.setdefault(request.fork_id, Counter())
-        spend["calls"] += 1
-        for key in ("prompt_tokens", "completion_tokens", "cache_read_tokens"):
-            spend[key] += int(measured.get(key) or 0)
-        spend["cost_micro_usd"] += round(float(measured.get("cost_usd") or 0) * 1_000_000)
+        add_spend(request.fork_id, measured)
         return await _in_db_kw(record_fork_call, request.fork_id, request.thread_id, call_key, model, measured,
                                vendor_account_id=account_id, now_iso=utc_now_iso(), source="comment_side_run")
 
