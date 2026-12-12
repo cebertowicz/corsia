@@ -80,6 +80,21 @@ def test_undelivered_batch_stays_open_then_retry_settles(review_env):
     assert public.get_node(result["node_id"], db=db).state == "accepted"
 
 
+def test_a_continuation_whose_feedback_never_delivers_stays_open_at_turn_end(review_env):
+    """Failed for good with nothing delivered: the review stays open, as on dev."""
+    db, aid = review_env
+    result = request(db, aid)
+    db.execute("UPDATE threads SET lifecycle_state='archived',archived_reason='user' WHERE id='owner'")
+    db.commit()
+    add_comment(db, aid, author_id="reviewer")
+    feedback_batches.close_due("9999-12-31T00:00:00+00:00", db=db)
+    with write_transaction(db, scope="test_reviewer_turn_end") as connection:
+        feedback_batches.close_for_turn_end(connection, "reviewer")
+    assert batches(db)[0]["state"] == "undelivered"
+    assert stored(db, result["id"])["state"] == "handed_back"
+    assert public.review_is_open(db, result["node_id"])
+
+
 def test_nonterminal_settlement_failure_rolls_back_delivery_and_request(review_env, monkeypatch):
     db, aid = review_env
     result = request(db, aid)

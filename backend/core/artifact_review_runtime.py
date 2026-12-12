@@ -141,6 +141,13 @@ def cancel(fork_id: str) -> None:
     cancel_fork(fork_id)
 
 
+def has_running_turn(db, thread_id: str) -> bool:
+    """Whether the thread has a running turn: read by a review fork's cold start and a review's finish on retry."""
+    return db.execute(
+        "SELECT 1 FROM active_turns WHERE thread_id=? AND status='running' LIMIT 1", (thread_id,),
+    ).fetchone() is not None
+
+
 async def _source(request):
     from core.fork_render import capture_warm_fork_source
     from infra.database import get_db
@@ -148,10 +155,7 @@ async def _source(request):
     def cold_only():
         db = get_db()
         try:
-            if db.execute(
-                "SELECT 1 FROM active_turns WHERE thread_id=? AND status='running' LIMIT 1",
-                (request.thread_id,),
-            ).fetchone() is not None:
+            if has_running_turn(db, request.thread_id):
                 return True
             # The warm source is the reviewer's live session on the thread's bound account;
             # a review that rolled over to another account starts cold instead.

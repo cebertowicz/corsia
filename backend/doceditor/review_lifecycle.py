@@ -210,17 +210,23 @@ def submit_without_batch(
     return _submit_request(db, row, batch_id) if row is not None else ReviewTransition()
 
 
+# The reviewer's own finish: ``submit: true`` on a comment, or its turn ending. A comment
+# reaches the owner at once (page rule 3), so an ordinary delivery never finishes a review.
+FINISHING_CLOSES = frozenset({"submit", "turn_end"})
+
+
 def settle_for_batch(db, batch) -> tuple[str, ...]:
-    """Answer a pending request only from ordinary feedback delivered to its owner."""
+    """Answer a pending request from feedback delivered to its owner when the reviewer finished it."""
     from registry import models
 
     if batch["author_kind"] != "agent":
         return ()
     delivered = db.execute(
-        "SELECT state,delivery_outcome FROM doc_feedback_batches WHERE id=?", (batch["id"],),
+        "SELECT state,delivery_outcome,closed_reason FROM doc_feedback_batches WHERE id=?", (batch["id"],),
     ).fetchone()
     if (delivered is None or delivered["state"] != "delivered"
-            or delivered["delivery_outcome"] not in {"node", "ui"}):
+            or delivered["delivery_outcome"] not in {"node", "ui"}
+            or delivered["closed_reason"] not in FINISHING_CLOSES):
         return ()
     artifact = models.get_artifact(batch["artifact_id"], db=db)
     if artifact is None or batch["recipient_id"] != artifact["parent_thread_id"]:
@@ -229,6 +235,40 @@ def settle_for_batch(db, batch) -> tuple[str, ...]:
     if row is None or row["state"] not in FALLBACK_STATES or not _continued(db, row, batch["id"]):
         return ()
     return _submit_request(db, row, batch["id"]).woken
+
+
+def finish_at_turn_end(db, reviewer_id: str) -> tuple[str, ...]:
+    """Submit the reviewer's continuation reviews whose feedback already reached the owner, as its turn ends.
+
+    This is where a continuation's submit on an ordinary delivery moved (O24). Comments go at once,
+    so by turn end a review's batches are usually delivered and none is left for
+    ``close_for_turn_end`` to close. Each review whose latest delivered batch from the reviewer holds
+    feedback written after its hand-back is submitted with that batch, whatever else is still
+    undelivered; with nothing delivered it stays open. A retry that delivers once the reviewer's
+    turn has ended runs this same step (``feedback_batches.retry_batch``).
+    """
+    from registry import models
+
+    woken: list[str] = []
+    rows = db.execute(
+        "SELECT * FROM doc_review_requests WHERE reviewer_thread_id=? AND state IN ('handed_back','failed') "
+        "ORDER BY created_at,id", (reviewer_id,),
+    ).fetchall()
+    for row in rows:
+        if not is_open(db, row):
+            continue
+        artifact = models.get_artifact(row["artifact_id"], db=db)
+        if artifact is None:
+            continue
+        batches = db.execute(
+            "SELECT id FROM doc_feedback_batches WHERE author_kind='agent' AND author_id=? AND artifact_id=? "
+            "AND recipient_id=? AND state='delivered' AND delivery_outcome IN ('node','ui') "
+            "ORDER BY updated_at DESC,id DESC", (reviewer_id, row["artifact_id"], artifact["parent_thread_id"]),
+        ).fetchall()
+        batch_id = next((batch["id"] for batch in batches if _continued(db, row, batch["id"])), None)
+        if batch_id is not None:
+            woken.extend(_submit_request(db, row, batch_id).woken)
+    return tuple(woken)
 
 
 def _continued(db, row, batch_id: str) -> bool:
