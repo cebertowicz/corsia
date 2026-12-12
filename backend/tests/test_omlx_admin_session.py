@@ -88,11 +88,13 @@ def test_a_refused_sign_in_reports_the_status_and_nothing_secret(omlx):
     assert KEY not in str(caught.value)
 
 
-def test_model_load_uses_the_same_cookie_path(omlx):
+def test_model_load_falls_back_to_the_same_cookie_path_when_the_public_route_refuses(omlx):
     result = asyncio.run(omlx_lifecycle.load_model(CFG, "some-model"))
 
     assert result["ok"] is True
-    assert omlx.paths == ["/admin/api/login", "/admin/api/models/some-model/load"]
+    assert omlx.paths == [
+        "/v1/models/some-model/load", "/admin/api/login", "/admin/api/models/some-model/load",
+    ]
     assert omlx.requests[-1][2] == "omlx_admin_session=session-1" and omlx.requests[-1][3] == ""
 
 

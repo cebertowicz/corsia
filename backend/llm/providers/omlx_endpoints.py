@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from llm.network_urls import http_origin
+from llm.providers.omlx_public_auth import public_headers
 
 _TIMEOUT = 10.0
 
@@ -189,3 +190,29 @@ async def setup_admin_key(cfg: dict, key: str) -> bool:
     if response.status_code == 400:
         return False
     raise OmlxAdminError(f"oMLX could not set its admin key (oMLX HTTP {response.status_code})")
+
+
+async def post_model_route(
+    cfg: dict, api_base: str, model_key: str, action: str, *, timeout: float,
+) -> httpx.Response:
+    """POST ``/v1/models/{id}/{action}``; on 401/403/404 try the admin route once.
+
+    oMLX's public load and unload routes (``verify_api_key``, omlx/server.py,
+    present since 0.7.1rc1) accept the server's main key or any of its sub keys.
+    Its admin routes need a session that only the main key can open (``login``,
+    omlx/admin/routes.py: "sub keys must not grant admin login"). So the public
+    route is the one that works with whatever key the person registered; the
+    admin route stays for servers that answer the public one with a refusal.
+    """
+    url = f"{api_base}/models/{model_key}/{action}"
+    headers = await public_headers(cfg, url=url)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        resp = await client.post(url, headers=headers)
+    if resp.status_code not in (401, 403, 404):
+        return resp
+    try:
+        return await admin_request(
+            cfg, "POST", f"/models/{model_key}/{action}", json={}, timeout=timeout,
+        )
+    except OmlxAdminError:
+        return resp  # no key or no sign-in: the public route's answer stands
