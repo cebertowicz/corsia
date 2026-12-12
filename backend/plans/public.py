@@ -263,8 +263,13 @@ from plans.artifact_links import link as link_node_artifact
 # The task a PR's review starts from (Agent Substrate's review start, with intent_of).
 from plans.artifact_links import linked_node_for_artifact
 from plans.user_step_instructions import read_for_artifact as person_step_instructions
-from plans.feedback_items import feedback_display, feedback_item_counts, load_feedback_items
+from plans.feedback_items import artifact_name, feedback_display, feedback_item_counts, load_feedback_items
+from plans.feedback_join import excerpt, owed_lines
+from plans.review_requests import append_note_once as append_task_note
 from plans.feedback_nodes import create_feedback_node, create_review_node, settle_feedback_node
+from plans.feedback_wake import wake_page_holder
+# Whether the agent's current task is related to a page's task (doceditor's page claim, rule 3).
+from plans.related_work import to_page_task as related_to_page_task
 from plans.person_comment_task import (
     PROVENANCE as PERSON_COMMENT_TASK, comment_tasks, covering_asks, document_retired as close_retired_comment_task,
     documents_with_open_task as documents_with_open_comment_task, reconcile as reconcile_person_comment_task,

@@ -1,0 +1,292 @@
+"""Start, run and end one comment side run through the shared disposable-fork handles (O3, O13).
+
+The page claim names the run (``doc_page_claims.fork_id``) and commits before ``start`` is
+submitted (``doceditor.page_claims``). The run starts cold from the agent's history, the review
+fork's admission path; warm reuse of the provider cache waits for PR C. Its clean end releases the
+claim with the re-read; a failure releases it without one, or blocks the page at an account usage
+limit (O16).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import Counter
+from dataclasses import replace
+from typing import Any
+
+from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND, SideRunUsageLimit
+from core.fork_runtime import ForkHandle, forget, handles
+
+logger = logging.getLogger(__name__)
+_starting: set[str] = set()
+# Page and comment writes per running side run: the end's news row counts them, and O15's note
+# lists each while main is on related work. A restart ends every side run, so memory is enough.
+_steps: dict[str, Counter] = {}
+
+# The review wall: past it the run stops and its page goes back as after any failure.
+SIDE_RUN_WALL_SECONDS = 30 * 60
+
+
+class SideRunNotStartable(RuntimeError):
+    """The claim or its page is gone, or the agent's model or history can't start a run."""
+
+
+def _cold_request(fork_id: str):
+    """The run's cold request: the agent's latest checkpoint and sealed tail, and the O13 instruction."""
+    from core.artifact_review_source import bounded_review_history
+    from core.checkpoint_render import render_prior_checkpoint
+    from core.fork_admission import build_cold_fork_admission
+    from core.fork_render import fork_binary
+    from core.fork_types import ColdForkSource
+    from infra.checkpoint_queries import current_installed
+    from infra.database import get_db
+    from llm.resolution import ModelUnavailableError, resolve_thread_target
+    from subagents.codex_runtime_support import resolve_working_dir
+    from subagents.harness_tool_bridge import build_tool_registry
+
+    db = get_db()
+    try:
+        instruction, thread_id = _instruction(db, fork_id)
+        thread = db.execute("SELECT * FROM threads WHERE id=?", (thread_id,)).fetchone()
+        if thread is None:
+            raise SideRunNotStartable("thread")
+        try:
+            target = resolve_thread_target(str(thread["model"] or ""), thread_id=thread_id, db=db)
+        except ModelUnavailableError as error:
+            raise SideRunNotStartable("target_unavailable") from error
+        if not target.available:
+            raise SideRunNotStartable("target_unavailable")
+        previous = current_installed(thread_id, db=db)
+        projection = bounded_review_history(thread_id, previous, db=db)
+        if projection.sealed_boundary is None:
+            raise SideRunNotStartable("no_sealed_boundary")
+        protected = ({"role": "user", "content": render_prior_checkpoint(previous)},) if previous else ()
+        request = build_cold_fork_admission(
+            fork_id=fork_id, thread_id=thread_id, target=target, kind=COMMENT_SIDE_RUN_KIND,
+            instruction=instruction, source=ColdForkSource(projection, protected),
+            working_dir=resolve_working_dir(thread["project_id"], db),
+            reasoning_effort=thread["reasoning_effort"], binary=fork_binary(target, db), carried_tokens=0,
+        )
+        return replace(request, tool_registry=build_tool_registry(request.working_dir))
+    finally:
+        db.close()
+
+
+def _instruction(db, fork_id: str) -> tuple[str, str]:
+    """The O13 text for the run's page, and the agent's thread; raises once the claim is gone."""
+    from doceditor import feedback_answered
+    from doceditor.side_run_scope import page_of
+    from plans import public
+    from prompts.comment_side_run import instruction
+
+    page = page_of(db, fork_id)
+    if page is None:
+        raise SideRunNotStartable("claim_gone")
+    node = public.get_node(str(page["node_id"]), db=db)
+    comments, edits = feedback_answered.unanswered(db, node.id), feedback_answered.unchecked_edits(db, node.id)
+    text = instruction(
+        doc=page["doc"], task=node.title, description=str(node.description or ""),
+        open_lines=public.owed_lines(db, comments, edits) if comments or edits else "",
+    )
+    return text, str(page["thread_id"])
+
+
+def _already_started(fork_id: str) -> bool:
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        row = db.execute("SELECT 1 FROM doc_page_claims WHERE fork_id=? AND holder='fork'", (fork_id,)).fetchone()
+        return row is None or fork_id in handles
+    finally:
+        db.close()
+
+
+async def start(fork_id: str) -> None:
+    """Register exactly one run for a committed side-run claim; a run that can't start lets the page go."""
+    if fork_id in _starting:
+        return
+    _starting.add(fork_id)
+    try:
+        if await asyncio.to_thread(_already_started, fork_id):
+            return
+        try:
+            request = await asyncio.to_thread(_cold_request, fork_id)
+        except Exception as error:
+            await failed(fork_id, error)
+            return
+        cancel_event = asyncio.Event()
+        _steps[fork_id] = Counter()
+        task = asyncio.create_task(_run(fork_id, request, cancel_event))
+        handles[fork_id] = ForkHandle(task, cancel_event, request.thread_id, kind=COMMENT_SIDE_RUN_KIND,
+                                      request=request)
+        task.add_done_callback(lambda done: forget(fork_id, done))
+    finally:
+        _starting.discard(fork_id)
+
+
+async def _run(fork_id: str, request: Any, cancel_event: asyncio.Event) -> None:
+    expired = asyncio.Event()
+
+    def expire() -> None:
+        expired.set()
+        cancel_event.set()
+
+    timer = asyncio.get_running_loop().call_later(SIDE_RUN_WALL_SECONDS, expire)
+    try:
+        await _side_run(fork_id, request, cancel_event)
+    except asyncio.CancelledError:
+        task = asyncio.current_task()
+        if not expired.is_set() or (task is not None and task.cancelling()):
+            raise
+    finally:
+        timer.cancel()
+    if expired.is_set():
+        await failed(fork_id, None)
+
+
+async def _side_run(fork_id: str, request: Any, cancel_event: asyncio.Event) -> None:
+    try:
+        from core.checkpoint_runtime import await_checkpoint
+        from core.fork_runtime import invoke_fork
+        from infra.checkpoint_queries import active_for_thread
+
+        active = await asyncio.to_thread(active_for_thread, request.thread_id)
+        if active is not None:
+            from core.fork_native_tools import await_or_cancel
+
+            await await_or_cancel(await_checkpoint(active.id), cancel_event)
+            request = await asyncio.to_thread(_cold_request, fork_id)
+        request = await COMMENT_SIDE_RUN_KIND.usage_binder(request)
+        result = await invoke_fork(request, cancel_event, kind=COMMENT_SIDE_RUN_KIND)
+        if not cancel_event.is_set():
+            await COMMENT_SIDE_RUN_KIND.end_handler(fork_id, result)
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        if not cancel_event.is_set():
+            await COMMENT_SIDE_RUN_KIND.limit_or_failure_handler(fork_id, error)
+        else:
+            logger.warning("comment side run raised after cancel fork_id=%s", fork_id, exc_info=error)
+
+
+async def record_step(fork_id: str, tool: str, arguments: dict[str, Any]) -> None:
+    """Count one page or comment write the run made."""
+    _steps.setdefault(fork_id, Counter())[tool] += 1
+
+
+def _writes(fork_id: str) -> int:
+    steps = _steps.get(fork_id) or Counter()
+    return steps["edit_file"] + steps["multi_edit"]
+
+
+async def ended(fork_id: str, result=None) -> None:
+    """The run's clean end: release the page with the re-read, and drive whoever that woke."""
+    from prompts.comment_side_run import note_from
+
+    note = note_from(str(getattr(result, "raw_body", "") or ""))
+    writes = _writes(fork_id)
+    woken = await _in_db(_release, fork_id, note, writes)
+    _steps.pop(fork_id, None)
+    await _drive(woken)
+
+
+async def failed(fork_id: str, error=None) -> None:
+    """A run that failed or couldn't start: let the page go without a re-read, or block it at a limit."""
+    at_limit = isinstance(error, SideRunUsageLimit)
+    if error is None or at_limit:
+        logger.warning("comment side run ended fork_id=%s at_limit=%s", fork_id, at_limit)
+    else:
+        logger.error("comment side run failed fork_id=%s", fork_id, exc_info=error)
+    await _in_db(_fail, fork_id, at_limit)
+    _steps.pop(fork_id, None)
+
+
+def _release(fork_id: str, note: str | None, writes: int) -> list[str]:
+    from doceditor import page_claims
+    from infra.database import get_db, write_transaction
+    from plans import public
+
+    db = get_db()
+    try:
+        woken: list[str] = []
+        with write_transaction(db, scope="comment_side_run_release") as connection:
+            with public.collect_wake_recipients(connection, woken):
+                page_claims.release_side_run(connection, fork_id, note=note, writes=writes)
+        return woken
+    finally:
+        db.close()
+
+
+def _fail(fork_id: str, at_limit: bool) -> list[str]:
+    from doceditor import page_claims
+    from infra.database import get_db, write_transaction
+
+    db = get_db()
+    try:
+        with write_transaction(db, scope="comment_side_run_fail") as connection:
+            page_claims.fail_side_run(connection, fork_id, at_limit=at_limit)
+        return []
+    finally:
+        db.close()
+
+
+async def _in_db(function, *args):
+    from infra.db_async import run_in_db
+
+    return await run_in_db(function, *args)
+
+
+async def _drive(threads: list[str]) -> None:
+    if threads:
+        from plans import public
+
+        await public.drive_threads(threads)
+
+
+async def bind_usage(request):
+    """Record the run's spend on the agent's thread the way a review's is (no plan binding yet)."""
+    from core import fork_usage
+    from infra.fork_usage import record_fork_call
+    from infra.time import utc_now_iso
+    from infra.turn_usage_receipts import PLAN_FIELDS
+
+    async def unattributed(_request, _account_id):
+        return dict.fromkeys(PLAN_FIELDS), ()
+
+    async def record_call(request, account_id, call_key, model, measured):
+        return await _in_db_kw(record_fork_call, request.fork_id, request.thread_id, call_key, model, measured,
+                               vendor_account_id=account_id, now_iso=utc_now_iso(), source="comment_side_run")
+
+    return await fork_usage.bind_usage(
+        request, source="comment_side_run", freeze_binding=unattributed, record_call=record_call,
+    )
+
+
+async def _in_db_kw(function, *args, **kwargs):
+    from infra.db_async import run_in_db
+
+    return await run_in_db(function, *args, **kwargs)
+
+
+def startup_side_runs() -> list[str]:
+    """Every side-run claim: none survives a restart."""
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        return [str(row[0]) for row in db.execute(
+            "SELECT fork_id FROM doc_page_claims WHERE holder='fork' ORDER BY claimed_at, node_id")]
+    finally:
+        db.close()
+
+
+async def reconcile_startup_side_runs() -> list[str]:
+    """No side run survives a restart: let go of every side run's page at startup without a re-read
+    (MAP 3.6); its items stay open on the task for the agent's next break, and the reconcile starts no
+    run itself."""
+    fork_ids = await _in_db(startup_side_runs)
+    for fork_id in fork_ids:
+        await _in_db(_fail, fork_id, False)
+    return fork_ids

@@ -1,0 +1,72 @@
+"""Bind a comment side run's every tool call to its page claim and its page (O3 conditions 1 and 4).
+
+The claim row is read by the fork id on every call, so once the claim is gone (released, blocked
+or taken by a restart's reconcile) every call is refused, reads included. Page writes and comment
+tools must name the page: a path resolves against the run's working folder and is compared by its
+real path, so a relative path, a symlink or another file that is not the page is refused, the way
+``review_fork_scope.authorize_tool`` binds a review's document.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+_PAGE_WRITES = frozenset({"edit_file", "multi_edit"})
+
+
+def page_of(db, fork_id: str):
+    """The side run's claim joined to its page (``artifact_id``, ``path``, ``doc``), or None once it is gone."""
+    from doceditor import page_claims
+    from plans import public
+
+    claim = db.execute("SELECT * FROM doc_page_claims WHERE fork_id=? AND holder='fork'", (fork_id,)).fetchone()
+    if claim is None:
+        return None
+    artifact_id = page_claims.page_artifact(db, str(claim["node_id"]))
+    if artifact_id is None:
+        return None
+    artifact = db.execute("SELECT path FROM artifact_identities WHERE id=?", (artifact_id,)).fetchone()
+    return {**dict(claim), "artifact_id": artifact_id, "path": artifact["path"] if artifact else None,
+            "doc": public.artifact_name(db, artifact_id)}
+
+
+def authorize_tool(request, name: str, arguments: dict) -> None:
+    """Return when the side run may make this call; raise ``PermissionError`` with the whole refusal otherwise (O40)."""
+    from doceditor.comments import thread_root_on
+    from infra.database import get_db
+    from prompts.comment_side_run import PAGE_GONE_REFUSAL, SCOPE_REFUSAL
+
+    db = get_db()
+    try:
+        page = page_of(db, request.fork_id)
+        if page is None or page["thread_id"] != request.thread_id:
+            raise PermissionError(PAGE_GONE_REFUSAL)
+        refusal = SCOPE_REFUSAL.format(doc=page["doc"])
+        if name in _PAGE_WRITES:
+            if not _is_page(arguments.get("path"), page["path"], request.working_dir):
+                raise PermissionError(refusal)
+            return
+        if not name.startswith("doc_"):
+            return
+        if arguments.get("doc_path") and not _is_page(arguments["doc_path"], page["path"], request.working_dir):
+            raise PermissionError(refusal)
+        if arguments.get("artifact_id") and arguments["artifact_id"] != page["artifact_id"]:
+            raise PermissionError(refusal)
+        for key in ("parent_id", "comment_id"):
+            if arguments.get(key) and thread_root_on(db, arguments[key], page["artifact_id"]) is None:
+                raise PermissionError(refusal)
+        named = arguments.get("doc_path") or arguments.get("artifact_id") or arguments.get("parent_id") \
+            or arguments.get("comment_id")
+        if not named:
+            raise PermissionError(refusal)
+    finally:
+        db.close()
+
+
+def _is_page(selected, page_path, working_dir) -> bool:
+    if not selected or not page_path:
+        return False
+    chosen = Path(str(selected)).expanduser()
+    if not chosen.is_absolute():
+        chosen = Path(working_dir) / chosen
+    return chosen.resolve() == Path(page_path).resolve()

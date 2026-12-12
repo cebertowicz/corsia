@@ -30,3 +30,18 @@ def add(db, *, thread_id: str, node_id: str, kind: str, text: str, batch_id: str
 def drop_for_thread(db, thread_id: str) -> None:
     """Drop an archived thread's news: no break will read it (the thread's lifecycle cleanup calls this)."""
     db.execute("DELETE FROM doc_page_news WHERE thread_id=?", (thread_id,))
+
+
+def item_lines(db, items: list[dict], artifact_id: str) -> str:
+    """The items as the finish refusal lists them (O29): one line per comment, suggestion or edit."""
+    from plans.public import artifact_name, excerpt
+
+    doc = artifact_name(db, artifact_id)
+    lines = []
+    for item in items:
+        if item["kind"] != "comment":
+            lines.append(f"- an edit on {doc}, not checked yet")
+            continue
+        suggestion = not item.get("parent_id") and item.get("replacement") is not None
+        lines.append(f"- {'suggestion' if suggestion else 'comment'} {item['id']} on {doc}: \"{excerpt(item['body'])}\"")
+    return "\n".join(lines)

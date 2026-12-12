@@ -306,6 +306,9 @@ async def _start_runtime_services() -> None:
     from core.artifact_review_capture import reconcile_startup_reviews
 
     await reconcile_startup_reviews()
+    from core.comment_side_run_runtime import reconcile_startup_side_runs
+
+    await reconcile_startup_side_runs()
     from connections.mailhost.check import settle_after_restart
 
     await settle_after_restart()

@@ -90,6 +90,19 @@ def settle_node(connection, node_id: str, *, evidence: str, provenance: str, ver
     _notify(connection, node["plan_id"])
 
 
+def append_note_once(db, node_id: str, text: str, *, event: str, key: str, value: str, provenance: str) -> None:
+    """Append a note to an open task through the notes' one path, once per ``value`` (O40, as O23's notes).
+
+    The append advances the node's revision (``touch_node``), so an edit made from an older read
+    conflicts rather than overwriting the note. A finished task is left as it is.
+    """
+    with transaction(db) as connection:
+        node = service._node_row(connection, _current(connection, node_id))
+        if node["state"] in service._TERMINAL_STATES:
+            return
+        _note_once(connection, node, text, event, key, value, provenance)
+
+
 def note_review_withdrawn(db, node_id: str, request) -> None:
     """Tell the page's task that one review in it was withdrawn, once per request; only appends.
 

@@ -120,10 +120,10 @@ def test_person_reply_joins_the_task_its_owner_is_working_and_wakes_the_owner(is
         assert facts["words"].startswith(f"Comment {reply['id']}") and "Also the second point." in facts["words"]
         from plans.person_input import WORDS_MAX_BYTES
         assert len(facts["words"].encode()) <= WORDS_MAX_BYTES
-        # The reply is not queued, so no note says it is.
+        # Nothing notes a delivery as queued any more: the page claim decides who hears it.
         assert db.execute(
             "SELECT COUNT(*) FROM context_change_journal WHERE object_id='owner' AND summary LIKE '%is queued%'",
-        ).fetchone()[0] == 1
+        ).fetchone()[0] == 0
     finally:
         db.close()
 
@@ -187,8 +187,9 @@ def test_multiple_tagged_reply_contexts_name_each_root_when_cut(isolated_db):
         db.close()
 
 
-def test_person_reply_to_a_task_handed_then_released_joins_it_without_a_wake(isolated_db):
-    """Page rule 1: the reply joins the page's task (was: its own task); not being worked, it wakes no one."""
+def test_person_reply_to_a_task_handed_then_released_joins_it_and_wakes_the_free_owner(isolated_db):
+    """Page rule 1: the reply joins the page's task (was: its own task). Rule 3 (O11): the owner has no
+    running turn, so its main run has the page and is woken with the reply (was: no wake)."""
     from plans import admission
 
     db = get_db()
@@ -206,7 +207,7 @@ def test_person_reply_to_a_task_handed_then_released_joins_it_without_a_wake(iso
         assert f"Comment {reply['id']}" in service.get_node(first["id"], db=db).description
         assert db.execute(
             "SELECT COUNT(*) FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:intent_input:%'",
-        ).fetchone()[0] == 0
+        ).fetchone()[0] == 1
     finally:
         db.close()
 
@@ -447,7 +448,7 @@ def test_person_reply_wake_reads_exactly_as_before(isolated_db):
 def test_agent_reply_wake_is_its_own_kind_and_names_the_agent(isolated_db):
     """O37/O38: another agent's reply is evidence to weigh, named by display name, never the person's words."""
     from plans.feedback_items import load_feedback_items
-    from plans.feedback_nodes import wake_page_holder
+    from plans.feedback_wake import wake_page_holder
 
     db = get_db()
     try:
@@ -455,7 +456,7 @@ def test_agent_reply_wake_is_its_own_kind_and_names_the_agent(isolated_db):
         reply, _ = add_comment(db, artifact_id, parent_id=root["id"])
         batch = _batch_of(db, reply["id"])
 
-        assert wake_page_holder(db, first["id"], batch, load_feedback_items(db, batch)) is not None
+        assert wake_page_holder(db, first["id"], [(batch, load_feedback_items(db, batch))]) is not None
         db.commit()
 
         node = service.get_node(first["id"], db=db)
@@ -481,7 +482,7 @@ def test_agent_reply_wake_is_its_own_kind_and_names_the_agent(isolated_db):
 def test_a_wake_with_both_gets_both_lines_and_only_the_persons_words_as_intent(isolated_db):
     """O37: a mixed wake keeps the person's kind; the agent's items ride as evidence beside their words."""
     from plans.feedback_items import load_feedback_items
-    from plans.feedback_nodes import wake_page_holder
+    from plans.feedback_wake import wake_page_holder
 
     db = get_db()
     try:
@@ -492,7 +493,7 @@ def test_a_wake_with_both_gets_both_lines_and_only_the_persons_words_as_intent(i
         person_batch = _batch_of(db, said["id"])
         items = load_feedback_items(db, person_batch) + load_feedback_items(db, _batch_of(db, agent["id"]))
 
-        assert wake_page_holder(db, first["id"], person_batch, items) is not None
+        assert wake_page_holder(db, first["id"], [(person_batch, items)]) is not None
         db.commit()
 
         node = service.get_node(first["id"], db=db)
@@ -515,7 +516,7 @@ def test_a_wake_with_both_gets_both_lines_and_only_the_persons_words_as_intent(i
 
 
 def test_an_untitled_agent_is_never_named_by_its_thread_id():
-    from plans.feedback_nodes import _agent_name
+    from plans.feedback_wake import _agent_name
 
     batch = {"author_id": "t-1"}
     assert _agent_name(batch, {"kind": "comment", "author": "t-1", "author_thread_id": "t-1"}) == "another agent"

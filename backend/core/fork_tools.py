@@ -9,6 +9,25 @@ from typing import Any
 from tools.catalog import normalize_tool_name
 
 
+# Kinds whose document writes a foreground agent reaches through tool_call: the module and the
+# function that resolve such a call to the tool it names, for the allowlist check.
+_UNWRAPS = {
+    "artifact_review": ("core.artifact_review_fork_kind", "unwrap_review_tool"),
+    "comment_side_run": ("core.comment_side_run_kind", "unwrap_side_run_tool"),
+}
+
+
+def unwrap_for_kind(kind, name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The tool a call names under ``kind``'s unwrap, or the call itself for a kind without one."""
+    found = _UNWRAPS.get(kind.name)
+    if found is None:
+        return name, arguments
+    import importlib
+
+    module, function = found
+    return getattr(importlib.import_module(module), function)(name, arguments)
+
+
 async def execute_fork_tool(kind, request, registry, cancel_event, name, arguments):
     """Apply the kind before dispatch; its executor owns mutation scope."""
     from core.fork_native_tools import log_tool_call
@@ -18,11 +37,7 @@ async def execute_fork_tool(kind, request, registry, cancel_event, name, argumen
     if cancel_event.is_set():
         raise asyncio.CancelledError
     name = normalize_tool_name(name)
-    target = name
-    if kind.name == "artifact_review":
-        from core.artifact_review_fork_kind import unwrap_review_tool
-
-        target, _ = unwrap_review_tool(name, arguments)
+    target, _ = unwrap_for_kind(kind, name, arguments)
     if target not in kind.tool_allowlist:
         log_tool_call(request, kind, name, arguments, "refused", kind.tool_refusal)
         return kind.tool_refusal

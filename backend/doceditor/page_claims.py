@@ -8,6 +8,8 @@ next break, O16).
 
 from __future__ import annotations
 
+import uuid
+
 # Only a run holds the page; a blocked row is a wait, not a run.
 _HELD = "SELECT node_id FROM doc_page_claims WHERE holder IN ('main','fork')"
 
@@ -22,3 +24,250 @@ def held(db, node_ids) -> set[str]:
     if not wanted:
         return set()
     return {str(row[0]) for row in db.execute(_HELD)} & wanted
+
+MAIN, FORK, BLOCKED = "main", "fork", "blocked"
+# Where the agent's main run is when something lands on a page no run holds (rule 3, O4).
+FREE, RELATED, UNRELATED = "free", "related", "unrelated"
+
+
+def holder(db, node_id: str):
+    """The page task's claim row, or None when no run has the page."""
+    return db.execute("SELECT * FROM doc_page_claims WHERE node_id=?", (node_id,)).fetchone()
+
+
+def take(db, node_id: str, thread_id: str, who: str, fork_id: str | None = None) -> bool:
+    """Take the page task's one claim in a single step; True only for the run that won it.
+
+    Runs inside the caller's write transaction. Two deliveries in the same second serialize on the
+    write lock, so the second finds the row and goes to its holder instead.
+    """
+    from datetime import datetime, timezone
+
+    return db.execute(
+        "INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,claimed_at) VALUES (?,?,?,?,?) "
+        "ON CONFLICT(node_id) DO NOTHING",
+        (node_id, thread_id, who, fork_id, datetime.now(timezone.utc).isoformat()),
+    ).rowcount == 1
+
+
+def main_state(db, thread_id: str, node_id: str) -> str:
+    """Free (no running turn), related (its selection is the page task or related to it) or unrelated (O4)."""
+    from core.artifact_review_runtime import has_running_turn
+    from plans import public
+
+    if not has_running_turn(db, thread_id):
+        return FREE
+    selection = public.attributed_selection(db, thread_id)
+    if selection is not None and public.related_to_page_task(db, str(selection["node_id"]), node_id):
+        return RELATED
+    return UNRELATED
+
+
+def route(db, recipient: str, node_id: str, batch, items: list[dict], *, selected: bool = False) -> str:
+    """Hand what just landed on the page task to the run that takes it, in rule 3's order; return the holder.
+
+    Runs in the delivery's write transaction, after the batch joined or opened the task:
+    - a run has the page: main hears it now; a side run's item waits on the task until that run
+      lets go (before side runs take input mid-run), and the main run is told at its next break
+      unless it is on related work;
+    - no run has it and the agent is free or on related work: main takes the page and hears it now,
+      unless this delivery just selected the task for it, whose selection already carries the items
+      (main is given them when it starts the task, at that break);
+    - no run has it and the agent is on unrelated work: a side run takes the page with every item the
+      task still owes, and starts once this transaction commits.
+    A blocked page (a side run failed at a limit) keeps the item on the task for the agent's next break.
+    """
+    from doceditor import page_news
+
+    batch_id, artifact_id = _value(batch, "id"), _value(batch, "artifact_id")
+    for _attempt in range(2):
+        claim = holder(db, node_id)
+        if claim is None:
+            taken = _take_free(db, recipient, node_id, [(batch, items)], wake=not selected)
+            if taken is not None:
+                return taken
+            continue
+        if claim["holder"] == MAIN:
+            _wake_main(db, node_id, [(batch, items)])
+            return MAIN
+        if claim["holder"] == BLOCKED or main_state(db, recipient, node_id) != RELATED:
+            page_news.add(db, thread_id=recipient, node_id=node_id, kind="landed", batch_id=batch_id,
+                          text=page_news.item_lines(db, items, artifact_id))
+        return str(claim["holder"])
+    # A take is lost only to a row another writer committed first, which the re-read finds.
+    raise RuntimeError(f"page claim on {node_id} was neither taken nor found")
+
+
+def _take_free(db, thread_id: str, node_id: str, landed: list[tuple], *, wake: bool) -> str | None:
+    """Take a page no run has (rule 3 orders 2 to 4); None when another writer took it first.
+
+    ``landed`` is what the main run hears now if it takes the page: (batch, items) pairs, all in one
+    wake (O40 (d)). A side run is given every batch the task owes, ``landed`` included (a batch landing
+    now is not linked to the task until its delivery commits), and starts after commit.
+    """
+    from doceditor import feedback_answered
+    from infra.write_effects import after_commit
+
+    if main_state(db, thread_id, node_id) == UNRELATED:
+        fork_id = str(uuid.uuid4())
+        if not take(db, node_id, thread_id, FORK, fork_id):
+            return None
+        landing = [_value(batch, "id") for batch, _items in landed]
+        owed = list(dict.fromkeys([*landing, *feedback_answered.owed_batches(db, node_id)]))
+        feedback_answered.give(db, owed, run=fork_id)
+        after_commit(db, lambda: start_side_run(fork_id))
+        return FORK
+    if not take(db, node_id, thread_id, MAIN):
+        return None
+    if wake and landed:
+        _wake_main(db, node_id, landed)
+    return MAIN
+
+
+def page_artifact(db, node_id: str) -> str | None:
+    """The page a page task is for: the document its latest delivered batch is on.
+
+    The claim row keeps no artifact (flag 8); a batch re-keyed to its document's live identity
+    carries that identity, so the latest one names the page as it is now.
+    """
+    row = db.execute(
+        "SELECT artifact_id FROM doc_feedback_batches WHERE delivered_node_id=? ORDER BY created_at DESC, id DESC LIMIT 1",
+        (node_id,),
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
+def release_side_run(db, fork_id: str, *, note: str | None, writes: int) -> str | None:
+    """A side run's clean end, in one write transaction (MAP 3.2, O14, O25, O33, O34).
+
+    Marks checked the edits it was given, appends its note for the agent to the page task, leaves a
+    news row for the main run's next break unless main is on related work, and lets go of the page.
+    Then the re-read: a batch the task owes that was never given to this run (it landed while the
+    run held the page) goes through rule 3 again; what this run was given and left open waits for
+    the main run, as the run was told. Returns the new holder, or None when the page is free.
+    """
+    from doceditor import feedback_answered, page_news
+    from plans import public
+
+    claim = db.execute("SELECT * FROM doc_page_claims WHERE fork_id=? AND holder='fork'", (fork_id,)).fetchone()
+    if claim is None:
+        return None
+    node_id, thread_id = str(claim["node_id"]), str(claim["thread_id"])
+    artifact_id = page_artifact(db, node_id)
+    doc = public.artifact_name(db, artifact_id) if artifact_id else "the page"
+    feedback_answered.mark_edits_checked(db, node_id, fork_id)
+    if note:
+        from prompts.comment_side_run import note_block
+
+        # Once per run, through the notes' one path (O40): it advances the task's revision.
+        public.append_task_note(db, node_id, note_block(doc, note), event="side_run_note_appended", key="fork_id",
+                                value=fork_id, provenance="document.side_run")
+    if main_state(db, thread_id, node_id) != RELATED:
+        page_news.add(db, thread_id=thread_id, node_id=node_id, kind="side_run",
+                      text=_side_run_news(db, node_id, fork_id, doc=doc, note=note, writes=writes))
+    db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND fork_id=?", (node_id, fork_id))
+    landed = _never_given(db, node_id, fork_id)
+    if not landed:
+        return None
+    return _take_free(db, thread_id, node_id, landed, wake=True)
+
+
+def fail_side_run(db, fork_id: str, *, at_limit: bool) -> bool:
+    """A side run that failed: no re-read (MAP 3.5). At an account usage limit the page is blocked
+    until the thread's next break (O16); otherwise it is let go. Either way the edits it never checked
+    go back to open, so the run that next has the page is given them and no finish stays refused
+    (O31). Main on related work gets no news row; it hears the end through the O15 note (O34 (2))."""
+    from doceditor import feedback_answered, page_news
+
+    claim = db.execute("SELECT * FROM doc_page_claims WHERE fork_id=? AND holder='fork'", (fork_id,)).fetchone()
+    if claim is None:
+        return False
+    node_id, thread_id = str(claim["node_id"]), str(claim["thread_id"])
+    feedback_answered.return_edits(db, node_id, fork_id)
+    from plans import public
+    from prompts.comment_side_run import side_run_stopped
+
+    if main_state(db, thread_id, node_id) != RELATED:
+        artifact_id = page_artifact(db, node_id)
+        doc = public.artifact_name(db, artifact_id) if artifact_id else "the page"
+        page_news.add(db, thread_id=thread_id, node_id=node_id, kind="side_run", text=side_run_stopped(
+            doc=doc, task=_task_title(db, node_id), at_limit=at_limit, open_lines=_open_lines(db, node_id)))
+    if at_limit:
+        db.execute("UPDATE doc_page_claims SET holder='blocked', fork_id=NULL WHERE node_id=? AND fork_id=?",
+                   (node_id, fork_id))
+    else:
+        db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND fork_id=?", (node_id, fork_id))
+    return True
+
+
+def _side_run_news(db, node_id: str, fork_id: str, *, doc: str, note: str | None, writes: int) -> str:
+    from prompts.comment_side_run import side_run_news
+
+    comments, answered = db.execute(
+        """SELECT COUNT(*), COUNT(i.answered_at) FROM doc_feedback_batch_items i
+           JOIN doc_feedback_batches b ON b.id=i.batch_id WHERE b.delivered_node_id=? AND b.given_run IS ?""",
+        (node_id, fork_id),
+    ).fetchone()
+    # An edit is checked, not answered (O29): the run's clean end has just marked the ones it was given.
+    checked = db.execute(
+        """SELECT COUNT(*) FROM doc_feedback_batches b WHERE b.delivered_node_id=? AND b.given_run IS ?
+           AND b.edit_checked_at IS NOT NULL
+           AND b.item_count > (SELECT COUNT(*) FROM doc_feedback_batch_items i WHERE i.batch_id=b.id)""",
+        (node_id, fork_id),
+    ).fetchone()[0]
+    return side_run_news(doc=doc, task=_task_title(db, node_id), answered=answered, comments=comments,
+                         checked=checked, writes=writes, open_lines=_open_lines(db, node_id), note=note)
+
+
+def _open_lines(db, node_id: str) -> str:
+    """What the page task still owes the main run, as O29 lines; empty when nothing is owed."""
+    from doceditor import feedback_answered
+    from plans import public
+
+    comments, edits = feedback_answered.owed_at_finish(db, node_id, feedback_answered.MAIN)
+    return public.owed_lines(db, comments, edits) if comments or edits else ""
+
+
+def _task_title(db, node_id: str) -> str:
+    from plans import public
+
+    return str(public.get_node(node_id, db=db).title)
+
+
+def _never_given(db, node_id: str, fork_id: str) -> list[tuple]:
+    """The owed batches that landed while ``fork_id`` held the page, each with its items, oldest first."""
+    from doceditor import feedback_answered
+    from plans import public
+
+    owed = feedback_answered.owed_batches(db, node_id)
+    if not owed:
+        return []
+    marks = ",".join("?" for _ in owed)
+    rows = db.execute(
+        f"SELECT * FROM doc_feedback_batches WHERE id IN ({marks}) AND given_run IS NOT ? ORDER BY created_at, id",
+        (*owed, fork_id),
+    ).fetchall()
+    return [(row, public.load_feedback_items(db, row)) for row in rows]
+
+
+def _value(batch, key: str) -> str:
+    return str(batch[key] if hasattr(batch, "keys") else getattr(batch, key))
+
+
+def _wake_main(db, node_id: str, landed: list[tuple]) -> None:
+    """Wake the main run once with every landed batch; it is given them once one of its turns takes the
+    wake (O35)."""
+    from doceditor import feedback_answered
+    from plans import public
+
+    message_id = public.wake_page_holder(db, node_id, landed)
+    if message_id is not None:
+        feedback_answered.give(db, [_value(batch, "id") for batch, _items in landed], message_id=message_id)
+
+
+def start_side_run(fork_id: str) -> None:
+    """Submit the side run to the app loop once the claim that names it has committed."""
+    import infra.app_loop as app_loop
+    from core.comment_side_run_runtime import start
+
+    app_loop.submit(start(fork_id))

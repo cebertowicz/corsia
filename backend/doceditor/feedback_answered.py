@@ -100,6 +100,16 @@ def return_main_edits(db, node_id: str) -> int:
     ).rowcount
 
 
+def return_edits(db, node_id: str, run: str) -> int:
+    """A side run that failed checked nothing: the edits given to it go back to open, given to no run,
+    so the run that next has the page is given them (O31: a refusal is never permanent)."""
+    return db.execute(
+        f"""UPDATE doc_feedback_batches SET given_run=NULL
+            WHERE id IN (SELECT b.id FROM doc_feedback_batches b WHERE {_UNCHECKED_EDIT} AND b.given_run IS ?)""",
+        (node_id, run),
+    ).rowcount
+
+
 def unanswered(db, node_id: str) -> list[dict[str, Any]]:
     """The page task's comment items still owed, oldest first; ``suggestion`` marks a suggestion's root."""
     rows = db.execute(
@@ -130,6 +140,12 @@ def unchecked_edits(db, node_id: str, *, except_run: str | None = None) -> list[
         params,
     )
     return [dict(row) for row in rows]
+
+
+def owed_batches(db, node_id: str) -> list[str]:
+    """The page task's batches that still owe something: an unanswered item or an unchecked edit."""
+    ids = [row["batch_id"] for row in unanswered(db, node_id)] + [row["batch_id"] for row in unchecked_edits(db, node_id)]
+    return list(dict.fromkeys(str(batch_id) for batch_id in ids))
 
 
 def owed_at_finish(db, node_id: str, run: str | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

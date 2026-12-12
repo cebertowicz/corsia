@@ -185,6 +185,28 @@ def display_from_facts(
     return {"label_key": "working", "tone_key": "active"}
 
 
+def shown_condition_from_facts(
+    condition: str, *, label: str, child_working: bool, quiet_block: bool,
+    unactionable_user_block: bool, page_claim_held: bool = False,
+) -> str:
+    """One shown-condition adapter for full nodes and narrow facts.
+
+    ``page_claim_held``: a run of the agent has this page task's page, so it shows as running
+    (O30). Display only: admission, eligibility and selection never read it.
+    """
+    if label == "working" and (condition == "running" or child_working or page_claim_held):
+        return "running"
+    if label == "waiting":
+        if condition == "running":
+            # A provider-reset deadline is displayed as a wait while the
+            # selected Turn remains durable. Every roll-up follows the shown
+            # condition instead of treating it as ready work.
+            return "waiting"
+        if condition == "blocked" and (quiet_block or unactionable_user_block):
+            return "waiting"
+    return condition
+
+
 def queued_reason(node: dict) -> str | None:
     """Why a presented leaf that nothing blocks is not moving, or ``None``."""
     if node["display"]["label_key"] != "waiting" or node["execution"]["condition"] != "ready":

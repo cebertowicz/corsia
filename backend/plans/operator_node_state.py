@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime, timezone
 
+from doceditor import page_claims
 from plans import admission, node_states, node_time, operator_stopped, service, user_steering, wait_causes
 from plans.admission_projection import executor_of
 from plans import operator_node_facts as facts, operator_intent
 from plans.operator_display_state import (
     NODE_LABEL_KEYS, PLAN_LABEL_KEYS, TERMINAL_DISPLAY, TONE_KEYS, _HUMAN_REVIEWS,
     ask_deferred, display_from_facts, node_paused, plan_paused, retired_display,
-    review_deferred, row_asks_user,
+    review_deferred, row_asks_user, shown_condition_from_facts,
 )
 #: Leaves whose shown condition makes them current work. Being current does
 #: not open a path by itself: the sheet opens a current leaf's path only while
@@ -126,28 +127,6 @@ def shown_condition(node: dict) -> str:
     )
 
 
-def shown_condition_from_facts(
-    condition: str, *, label: str, child_working: bool, quiet_block: bool,
-    unactionable_user_block: bool, page_claim_held: bool = False,
-) -> str:
-    """One shown-condition adapter for full nodes and narrow facts.
-
-    ``page_claim_held``: a run of the agent has this page task's page, so it shows as running
-    (O30). Display only: admission, eligibility and selection never read it.
-    """
-    if label == "working" and (condition == "running" or child_working or page_claim_held):
-        return "running"
-    if label == "waiting":
-        if condition == "running":
-            # A provider-reset deadline is displayed as a wait while the
-            # selected Turn remains durable. Every roll-up follows the shown
-            # condition instead of treating it as ready work.
-            return "waiting"
-        if condition == "blocked" and (quiet_block or unactionable_user_block):
-            return "waiting"
-    return condition
-
-
 #: Conditions whose first cause is the specific thing a row names.
 _REASONED_CONDITIONS = frozenset({"waiting", "blocked", "paused"})
 
@@ -181,7 +160,7 @@ def _status_reason(
 
 def _display(
     node: dict, execution: dict, review: dict | None, *, asks_user: bool, stopped: str | None = None,
-    page_claim_held: bool = False,
+    claimed: set[str] | frozenset[str] = frozenset(),
 ) -> dict[str, str]:
     return display_from_facts(
         str(node["state"]),
@@ -196,7 +175,14 @@ def _display(
             cause.get("reason_key") == "worker_needs_input"
             for cause in execution["causes"]
         ),
-        page_claim_held=page_claim_held,
+        page_claim_held=node["id"] in claimed,
+    )
+
+
+def _details(projected, node_plans, executor_by_node, *, lean: bool, scoped: bool, db):
+    """The rows' detail facts (``facts.detail``), or none for a ``lean`` read."""
+    return facts.NO_DETAIL if lean else facts.detail(
+        projected, node_plans, executor_by_node, limit=ATTEMPT_HISTORY_LIMIT, db=db, scoped=scoped,
     )
 
 
@@ -253,17 +239,11 @@ def project(
     node_plans = [(node, item.plan) for item in projected for node in item.nodes]
     intent_by_node = {} if lean else operator_intent.read([str(node["id"]) for node, _plan in node_plans], db=db)
     executor_by_node = {node["id"]: executor_of(node, plan) for node, plan in node_plans}
-    labels, history, attempt_counts, evidence, changed, settled_because, later_because = (
-        facts.NO_DETAIL if lean else facts.detail(
-            projected, node_plans, executor_by_node, limit=ATTEMPT_HISTORY_LIMIT, db=db,
-            scoped=detail_ids is not None,
-        )
-    )
+    labels, history, attempt_counts, evidence, changed, settled_because, later_because = _details(
+        projected, node_plans, executor_by_node, lean=lean, scoped=detail_ids is not None, db=db)
     if titles is None:
         titles = {node["id"]: node["title"] for node, _plan in node_plans}
     executions = admission.project_many(node_plans, db=db, memo=memo)
-    from doceditor import page_claims
-
     # A page a run holds shows its task working (O30): one read, carried by the display alone.
     claimed = page_claims.held(db, [node["id"] for node, _plan in node_plans])
     stops = operator_stopped.nodes(node_plans, executor_by_node, executions, db=db)
@@ -289,10 +269,7 @@ def project(
                 **intent_by_node.get(node["id"], operator_intent.EMPTY),
                 "executor": _executor(executor_id, node, labels),
                 "execution": execution,
-                "display": _display(
-                    node, execution, review, asks_user=asks_user, stopped=stopped,
-                    page_claim_held=node["id"] in claimed,
-                ),
+                "display": _display(node, execution, review, asks_user=asks_user, stopped=stopped, claimed=claimed),
                 "status_reason": settled_because.get(node["id"]) or _status_reason(
                     execution, sequenced_after, stopped, deferred_ask=paused_ask) or _sent_back(node),
                 "evidence": evidence.get(node["id"]),

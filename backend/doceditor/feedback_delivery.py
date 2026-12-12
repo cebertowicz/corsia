@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from doceditor import comment_recipients, image_regions
+from doceditor import comment_recipients, image_regions, page_claims
 from infra.passive_changes import append_thread_context_note
 from infra.send_types import SendRejected
 from infra.thread_inputs import thread_admission_state
@@ -70,33 +70,6 @@ def _count_phrases(items: list[dict[str, Any]]) -> tuple[str, str]:
     if reopened:
         parts.append(f"{reopened} re-opened comment{'s' if reopened != 1 else ''}")
     return ", ".join(parts), " and ".join(parts)
-
-
-def queued_note(
-    db,
-    recipient_id: str,
-    batch: Any,
-    *,
-    items: list[dict[str, Any]] | None = None,
-) -> None:
-    """Append the fixed non-preemptive recipient note for one delivered batch."""
-    loaded = items if items is not None else load_feedback_items(db, batch)
-    author, document = feedback_display(db, batch, loaded)
-    queued_phrase, _ = _count_phrases(loaded)
-    append_thread_context_note(
-        db,
-        thread_id=recipient_id,
-        summary=(
-            f"Feedback from {author} on {document} ({queued_phrase}) is queued in your plan; "
-            "nothing to do now."
-        ),
-        details={"batch_id": _value(batch, "id"), "artifact_id": _value(batch, "artifact_id")},
-        actor_thread_id=(
-            str(_value(batch, "author_id"))
-            if _value(batch, "author_kind") == "agent"
-            else None
-        ),
-    )
 
 
 def undelivered_note(
@@ -223,9 +196,9 @@ def deliver_claimed(db, batch: Any) -> DeliveryResult:
     )
     comment_recipients.prepare_notification(db, items, recipient)
     created = create_feedback_node(db, recipient, batch, items=items)
-    # A reply that joined the task its owner is working woke that owner; it is not queued.
-    if not created.woke:
-        queued_note(db, recipient, batch, items=items)
+    # The page's one claim decides which run hears it now (rule 3); nothing else notes the delivery.
+    page_claims.route(db, recipient, created.node_id, batch, items,
+                      selected=created.created and recipient in created.selected_threads)
     return DeliveryResult(
         outcome="node",
         node_id=created.node_id,

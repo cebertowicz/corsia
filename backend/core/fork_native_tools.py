@@ -225,6 +225,15 @@ def log_tool_call(request: ProviderForkRequest, kind: ForkKind, name: Any, argum
     )
 
 
+def _over_room_reply(kind: ForkKind, result: str, excess: int) -> str:
+    """The reply sent in place of a result that would not fit the remaining room."""
+    # ``tokens`` is unused by the kinds whose text predates it, so theirs stay byte-identical.
+    return (
+        f"Error: this result ({len(result)} characters) is "
+        + kind.over_room_text.format(excess=excess, tokens="token" if excess == 1 else "tokens")
+    )
+
+
 async def run_tool_calls(
     agent: Any,
     response: Any,
@@ -248,10 +257,9 @@ async def run_tool_calls(
             return False
         for call in response.tool_calls:
             name, arguments = call.name, call.arguments
-            if kind.name == "artifact_review":
-                from core.artifact_review_fork_kind import unwrap_review_tool
+            from core.fork_tools import unwrap_for_kind
 
-                name, arguments = unwrap_review_tool(name, arguments)
+            name, arguments = unwrap_for_kind(kind, name, arguments)
             if name not in kind.tool_allowlist:
                 result = kind.tool_refusal
                 outcome = "refused"
@@ -289,10 +297,7 @@ async def run_tool_calls(
                 room = await asyncio.to_thread(
                     input_room, request, messages, tools, 0, measured,
                 )
-                reply["content"] = (
-                    f"Error: this result ({len(result)} characters) is "
-                    + kind.over_room_text.format(excess=room.counted - room.bound)
-                )
+                reply["content"] = _over_room_reply(kind, result, room.counted - room.bound)
                 log_tool_call(request, kind, call.name, call.arguments, "over_room", result)
                 if not await input_fits_off_loop(request, messages, tools, 0, measured):
                     return False

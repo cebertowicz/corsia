@@ -116,7 +116,8 @@ def held_items(delivered: list[tuple[Any, list[dict[str, Any]]]]) -> list[dict[s
     return held
 
 
-def _excerpt(text: str, limit: int = 80) -> str:
+def excerpt(text: str, limit: int = 80) -> str:
+    """A comment's body on one line, cut to ``limit`` characters, as the finish refusal quotes it."""
     line = " ".join(str(text or "").split())
     return line if len(line) <= limit else line[: limit - 1] + "…"
 
@@ -138,6 +139,12 @@ def refuse_unanswered_finish(db, node_id: str, operation: str) -> None:
     comments, edits = feedback_answered.owed_at_finish(db, node_id, feedback_answered.MAIN)
     if not comments and not edits:
         return
+    raise service.PlanError(UNANSWERED_FINISH.format(items=owed_lines(db, comments, edits)))
+
+
+def owed_lines(db, comments: list[dict[str, Any]], edits: list[dict[str, Any]]) -> str:
+    """What a page task owes, one line per comment, suggestion or edit (O29): the finish refusal's
+    list and a side run's open items read the same."""
     names: dict[str, str] = {}
 
     def name(artifact_id: str) -> str:
@@ -147,11 +154,11 @@ def refuse_unanswered_finish(db, node_id: str, operation: str) -> None:
 
     lines = [
         f"- {'suggestion' if c['suggestion'] else 'comment'} {c['comment_id']} on {name(c['artifact_id'])}: "
-        f"\"{_excerpt(c['body'])}\""
+        f"\"{excerpt(c['body'])}\""
         for c in comments
     ]
     lines += [f"- an edit on {name(e['artifact_id'])}, not checked yet" for e in edits]
-    raise service.PlanError(UNANSWERED_FINISH.format(items="\n".join(lines)))
+    return "\n".join(lines)
 
 
 def join(
