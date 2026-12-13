@@ -96,7 +96,6 @@ async def test_site_clear_removes_service_worker(monkeypatch):
     name = f"site-clear-{uuid4().hex}"
     owner = BrowserSessionOwner(namespace="corsia-site-clear", instance_key=uuid4().hex)
     timeline = Timeline()
-    recorder = None
     try:
         await owner.run(name, ("open", site), session="new")
         endpoint = await owner.page_endpoint(name)
@@ -104,7 +103,7 @@ async def test_site_clear_removes_service_worker(monkeypatch):
             result = await page.call("Runtime.evaluate", expression="(async () => { await navigator.serviceWorker.register('/sw.js'); await navigator.serviceWorker.ready; return (await navigator.serviceWorker.getRegistrations()).length; })()", awaitPromise=True, returnByValue=True)
             assert result["result"]["value"] == 1
         browser_endpoint = await browser_session_commands.browser_endpoint(owner, name)
-        recorder = asyncio.create_task(timeline.record(browser_endpoint))
+        await timeline.record(browser_endpoint)
         async with browser_cdp.CdpClient(browser_endpoint) as browser:
             await browser.call("Target.createTarget", url="about:blank")
         timeline.mark("test: clear")
@@ -121,8 +120,7 @@ async def test_site_clear_removes_service_worker(monkeypatch):
             result = await page.call("Runtime.evaluate", expression="navigator.serviceWorker.getRegistrations().then(rows => rows.length)", awaitPromise=True, returnByValue=True)
             assert result["result"]["value"] == 0
     finally:
-        if recorder is not None:
-            recorder.cancel()
+        timeline.stop()
         await owner.close_thread(name)
         server.shutdown()
         server.server_close()
