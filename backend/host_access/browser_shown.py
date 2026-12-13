@@ -10,7 +10,9 @@ field leaves it shown. An ancestor that isn't the field's containing block (an a
 field escapes a static ancestor's overflow) doesn't clip it. Overflow clips only a block box, so an inline ancestor's
 overflow is ignored, and an ancestor with no box at all (`display: contents`, such as a slot) is skipped whole.
 
-SHOWN is JavaScript run only in an isolated world, so no page script can change the getters it calls. `shown` runs
+SHOWN is JavaScript run only in an isolated world, so no page script can change the getters it calls, and it reads every
+element through the prototypes' own methods and getters, so a form's control named like one (`parentElement`,
+`getRootNode`, `clientHeight`) can't stand in for the form's own as the walk passes it. `shown` runs
 it on a node from Python through the session that reaches the node's document; the fill's and the capture's own
 isolated-world scripts call SHOWN directly.
 """
@@ -22,15 +24,20 @@ from host_access.browser_session_state import BrowserSessionError
 _WORLD = "corsia-shown"
 
 SHOWN = r"""(el => {
-  const box = el.getBoundingClientRect(), own = getComputedStyle(el);
+  const E = Element.prototype, N = Node.prototype, get = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
+  const rectOf = node => E.getBoundingClientRect.call(node), rootOf = node => N.getRootNode.call(node);
+  const parentOf = get(N, 'parentElement'), slotOf = get(E, 'assignedSlot'), hostOf = get(ShadowRoot.prototype, 'host');
+  const [clientLeft, clientTop, clientWidth, clientHeight] = ['clientLeft', 'clientTop', 'clientWidth', 'clientHeight']
+    .map(name => node => get(E, name).call(node));
+  const box = rectOf(el), own = getComputedStyle(el);
   if (!(box.width > 0 && box.height > 0) || own.visibility !== 'visible' || own.display === 'none') return false;
-  if (el.checkVisibility && !el.checkVisibility({opacityProperty: true, visibilityProperty: true})) return false;
+  if (E.checkVisibility && !E.checkVisibility.call(el, {opacityProperty: true, visibilityProperty: true})) return false;
   let left = box.left, top = box.top, right = box.right, bottom = box.bottom;
   const cut = (l, t, r, b) => { left = Math.max(left, l); top = Math.max(top, t);
     right = Math.min(right, r); bottom = Math.min(bottom, b); };
   const length = (value, whole) => value.endsWith('%') ? parseFloat(value) * whole / 100 : parseFloat(value) || 0;
   const clips = (node, style) => {
-    const area = node.getBoundingClientRect();
+    const area = rectOf(node);
     const rect = /^rect\((.*)\)$/.exec(style.clip || '');
     if (rect && ['absolute', 'fixed'].includes(style.position)) {
       const [t, r, b, l] = rect[1].split(/,\s*|\s+/).map(v => v === 'auto' ? null : parseFloat(v));
@@ -48,8 +55,8 @@ SHOWN = r"""(el => {
   clips(el, own);
   let node = el, position = own.position;
   for (;;) {
-    const root = node.getRootNode();
-    node = node.assignedSlot || node.parentElement || (root instanceof ShadowRoot ? root.host : null);
+    const root = rootOf(node);
+    node = slotOf.call(node) || parentOf.call(node) || (root instanceof ShadowRoot ? hostOf.call(root) : null);
     if (!node) break;
     const style = getComputedStyle(node);
     if (style.display === 'contents') continue;  // no box: it clips, fades and contains nothing
@@ -58,10 +65,9 @@ SHOWN = r"""(el => {
     // A fixed box escapes every ancestor's overflow; an absolute one escapes each static ancestor's.
     const contains = position === 'fixed' ? false : position === 'absolute' ? style.position !== 'static' : true;
     if (contains && style.display !== 'inline') {
-      const area = node.getBoundingClientRect();
-      const inner = [area.left + node.clientLeft, area.top + node.clientTop,
-                     area.left + node.clientLeft + node.clientWidth, area.top + node.clientTop + node.clientHeight];
-      const empty = node.clientWidth <= 0 || node.clientHeight <= 0;
+      const area = rectOf(node), left0 = area.left + clientLeft(node), top0 = area.top + clientTop(node);
+      const inner = [left0, top0, left0 + clientWidth(node), top0 + clientHeight(node)];
+      const empty = clientWidth(node) <= 0 || clientHeight(node) <= 0;
       const hides = overflow => overflow === 'hidden' || overflow === 'clip'
         || (overflow === 'auto' || overflow === 'scroll') && empty;
       if (hides(style.overflowX)) cut(inner[0], -Infinity, inner[2], Infinity);
@@ -74,7 +80,8 @@ SHOWN = r"""(el => {
 })"""
 
 # SHOWN on `this`; null when `this` isn't an element of this world's document (another frame's node).
-_ON_NODE = ("function () { if (!(this instanceof Element) || this.ownerDocument !== document) return null; "
+_ON_NODE = ("function () { if (!(this instanceof Element) "
+            "|| Object.getOwnPropertyDescriptor(Node.prototype, 'ownerDocument').get.call(this) !== document) return null; "
             "return " + SHOWN + "(this); }")
 
 

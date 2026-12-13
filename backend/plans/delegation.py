@@ -7,6 +7,7 @@ import os
 
 import plans.delegation_adoption as delegation_adoption
 import plans.errors as errors
+import plans.handover_seed as handover_seed
 import plans.notifications as notifications
 import plans.plan_wake as plan_wake
 import plans.service as service
@@ -256,21 +257,29 @@ def attach_spawned_thread(
             provenance=provenance,
             db=connection,
         )
-        if node["state"] == "review_requested":
-            # The worker takes the step over, so it is in work again; left in
-            # review, the worker's return would never be harvested.
-            service._transition(
-                connection, node_id, "active", actor_id=actor_id, provenance=provenance,
-                verification_result=None, verified_by=None,
-            )
-        _release_delegated_selection(connection, node, actor_id, provenance)
-        _attachment_event(
-            connection, node_id, spawned_thread_id, child_plan.id,
-            actor_id=actor_id, provenance=provenance, version=version,
-        )
+        _finish_attach(connection, node, node_id, child_plan, spawned_thread_id,
+                       actor_id=actor_id, provenance=provenance, version=version)
+        handover_seed.seed_review_hand_over(connection, node, spawned_thread_id,
+                                            actor_id=actor_id, provenance=provenance)
         return service._node_from_row(
             connection, service._node_row(connection, node_id)
         )
+
+
+def _finish_attach(connection, node, node_id, child_plan, spawned_thread_id, *, actor_id, provenance, version):
+    """The attach's follow-through in the same write: the step back in work, the slot handed on, the epoch opened."""
+    if node["state"] == "review_requested":
+        # The worker takes the step over, so it is in work again; left in
+        # review, the worker's return would never be harvested.
+        service._transition(
+            connection, node_id, "active", actor_id=actor_id, provenance=provenance,
+            verification_result=None, verified_by=None,
+        )
+    _release_delegated_selection(connection, node, actor_id, provenance)
+    _attachment_event(
+        connection, node_id, spawned_thread_id, child_plan.id,
+        actor_id=actor_id, provenance=provenance, version=version,
+    )
 
 
 def detach_spawned_thread(
