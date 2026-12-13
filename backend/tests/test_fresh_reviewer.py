@@ -9,6 +9,7 @@ from plans.boundary import PlanActor
 from plans.fresh_reviewer import AUTHOR_FAIL, NOT_FRESH
 from tests.child_parent_notice_helpers import db
 from tests.plan_review_helpers import submit_review_evidence
+from tests.review_settle_helpers import handed_task
 
 __all__ = ["db"]
 
@@ -37,30 +38,10 @@ def _return(db, step: str, worker: str) -> None:
     if service._node_row(db, step)["spawned_thread_id"] != worker:
         mutations.attach_spawned_thread(step, worker, db=db)
     child = service.ensure_plan("thread", worker, db=db)
-    work_id = _handover_task(db, child, step)
+    work_id = handed_task(db, child.id)
     service.transition_node(work_id, "active", actor_id=worker, db=db)
     submit_review_evidence(work_id, db=db, actor_id=worker)
     assert step in delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[])
-
-
-def _handover_task(db, child, step):
-    """The worker's task for this hand-over: the one the hand-over seeded, or a new one.
-
-    Handing a review step over seeds the worker its task (the reviewer returns on
-    it); handing a build step over seeds nothing, so the worker makes its own.
-    """
-    from plans import intent_creation
-
-    intent = intent_creation.canonical(db, step)["id"]
-    seeded = db.execute(
-        "SELECT id FROM plan_nodes WHERE plan_id=? AND intent_node_id=? AND state='pending'",
-        (child.id, intent),
-    ).fetchone()
-    if seeded is not None:
-        return seeded["id"]
-    return service.add_node(
-        child.id, kind="task", title=f"Work {uuid.uuid4().hex[:6]}", acceptance_criteria="Done", db=db,
-    ).id
 
 
 def _act(db, plan_id, operation, step, *, kind="thread", **params):

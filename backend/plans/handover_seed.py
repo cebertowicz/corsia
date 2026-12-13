@@ -60,14 +60,16 @@ def seed_worker_hand_over(
     (``create_worker_step``): a reject must seed its ``Revise:`` step even when
     the worker holds other open steps.
     """
-    from plans import intent_creation
+    from plans import intent_creation, node_states
 
     intent = intent_creation.canonical(connection, node_id)["id"]
     worker_plan = service.ensure_plan("thread", worker, db=connection)
     marks = ",".join("?" for _ in _OPEN_STATES)
     held = connection.execute(
-        f"""SELECT 1 FROM plan_nodes WHERE plan_id=? AND intent_node_id=?
-              AND archived_at IS NULL AND state IN ({marks}) LIMIT 1""",
+        f"""SELECT 1 FROM plan_nodes n WHERE n.plan_id=? AND n.intent_node_id=?
+              AND {node_states.in_work_sql('n')}
+              AND {node_states.outside_retired_branch_sql('n')}
+              AND n.state IN ({marks}) LIMIT 1""",
         (worker_plan.id, intent, *_OPEN_STATES),
     ).fetchone()
     if held is not None:
