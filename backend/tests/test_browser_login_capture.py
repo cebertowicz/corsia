@@ -522,6 +522,8 @@ async def test_a_step_that_ended_during_the_read_gets_no_offer(monkeypatch, hold
     ("settle", frozenset(), None, "confirm_offer"),
     ("settle", frozenset({7}), None, "drop_offer"),
     ("settle", frozenset(), "password", "drop_offer"),
+    ("settle", frozenset(), "person", "confirm_offer"),
+    ("settle", frozenset({7}), "person", "drop_offer"),
     ("done", frozenset(), None, "drop_offer"),
     ("declined", frozenset(), None, "drop_offer"),
     ("unsettled", frozenset(), None, "drop_offer"),
