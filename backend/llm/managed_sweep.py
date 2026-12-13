@@ -44,9 +44,10 @@ async def sweep_managed(client: httpx.AsyncClient, server: dict) -> None:
 
     # The one writer of why an oMLX server refuses CORSIA, replaced on every pass: a cause only
     # when no address answered, so a server reachable at any address never shows one.
-    set_key_refusal(sid, None if any_ok else ("refused" if "refused" in causes else ("needed" if causes else None)))
+    set_key_refusal(sid, None if any_ok else ("refused" if "refused" in causes else ("needed" if causes else None)),
+                    generation=generation)
     # The same pass's reading of how busy the seat is, which the model catalog reports to agents.
-    record_load(sid, latest_data if any_ok else None)
+    record_load(sid, latest_data if any_ok else None, generation=generation)
 
     if any_ok and latest_data is not None:
         loaded = latest_data.get("loaded_models") or []

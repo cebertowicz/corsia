@@ -10,11 +10,13 @@ def _local_server_load(rows: list[dict]) -> dict:
     only surface where they can see a seat's active and waiting requests. Every server listed is
     one the health sweep reads with CORSIA's own key (:mod:`llm.server_observation`), whether the
     seat runs on this Mac or on the person's LAN: an agent cannot read either one itself, and a
-    row's own ``is_local`` still says where it may run. The reading is the last sweep pass's, which
-    is why every entry says when it was read: a pass proves nothing when no address answered, the
-    seat refused CORSIA's key, or its status carried only one count, and that is reported as
-    ``unreadable``, never as a count nobody read. A server no sweep has read yet carries no
-    ``read_at``.
+    row's own ``is_local`` still says where it may run.
+
+    The reading is the last sweep pass's, which is why every entry says when it was read. A seat
+    that is listed but whose status carries one count and not the other reports ``unreadable``,
+    never a count nobody read, and a seat no sweep has read yet carries no ``read_at``. A seat
+    that refuses CORSIA's key or answers nothing is not here at all: going offline withdraws its
+    models from the catalog, so no row names it and no reading is attached to one.
     """
     from llm.locality import row_server_id
     from llm.server_observation import server_load

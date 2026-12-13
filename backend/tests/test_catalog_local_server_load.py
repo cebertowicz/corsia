@@ -69,7 +69,14 @@ def test_a_swept_seat_reports_its_counts_on_the_catalog(isolated_db, monkeypatch
     assert entry["read_at"].endswith("+00:00") or entry["read_at"].endswith("Z")
 
 
-def test_a_seat_that_refuses_its_key_is_unreadable(isolated_db, monkeypatch):
+def test_a_seat_that_refuses_its_key_is_recorded_unreadable(isolated_db):
+    """What a pass over a refusing seat leaves behind is this reading, not a catalog entry.
+
+    The refusal takes the seat offline, and going offline withdraws its models from the catalog,
+    so no row names it and the catalog reports nothing for it.
+    """
+    from llm import server_observation
+
     server_id = _server("seat-a", MANAGED)
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -77,7 +84,7 @@ def test_a_seat_that_refuses_its_key_is_unreadable(isolated_db, monkeypatch):
 
     _sweep([server_id], handler)
 
-    entry = _catalog(monkeypatch, _row(server_id, name="Managed seat"))["local_server_load"][server_id]
+    entry = server_observation.server_load(server_id)
     assert entry["state"] == "unreadable"
     assert "active_requests" not in entry and "waiting_requests" not in entry
     assert entry["read_at"]
@@ -98,6 +105,9 @@ def test_a_reading_without_both_counts_is_unreadable(isolated_db, monkeypatch):
 
 
 def test_one_unreachable_seat_leaves_the_reachable_one_reporting(isolated_db, monkeypatch):
+    """A seat no address answers for reports nothing on the catalog; the healthy one still does."""
+    from llm import server_observation
+
     down, up = _server("seat-down", UNREACHABLE, port=5200), _server("seat-up", MANAGED, port=5201)
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -109,9 +119,10 @@ def test_one_unreachable_seat_leaves_the_reachable_one_reporting(isolated_db, mo
 
     _sweep([down, up], handler)
 
-    load = _catalog(monkeypatch, _row(down, name="Down seat"), _row(up, name="Up seat"))["local_server_load"]
-    assert load[down]["state"] == "unreadable"
+    load = _catalog(monkeypatch, _row(up, name="Up seat"))["local_server_load"]
     assert (load[up]["active_requests"], load[up]["waiting_requests"]) == (4, 0)
+    # The unreachable seat is offline, so no row names it; its pass left this reading behind.
+    assert server_observation.server_load(down)["state"] == "unreadable"
 
 
 def test_a_seat_no_sweep_has_read_is_unreadable_and_carries_no_read_time(monkeypatch):
@@ -162,6 +173,46 @@ def test_a_turning_a_seat_off_drops_its_reading(isolated_db):
     nd.set_server_enabled(server_id, False)
 
     assert server_observation.server_load(server_id) is None
+
+
+@pytest.mark.parametrize("turn_off", ["disable", "remove"])
+def test_a_pass_that_began_before_the_seat_went_away_writes_nothing(isolated_db, turn_off):
+    """A sweep already in flight when a seat is turned off or removed puts nothing back.
+
+    Its pass captured the generation before it probed, so writing after the disable or removal
+    would restore the reading and the key refusal that step had just dropped.
+    """
+    from llm import network_discovery as nd
+    from llm import server_observation
+
+    server_id = _server("seat-a", MANAGED)
+    generation = server_observation.observation_generation(server_id)
+
+    if turn_off == "disable":
+        nd.set_server_enabled(server_id, False)
+    else:
+        nd.remove_server(server_id)
+    server_observation.record_load(server_id, {"active_requests": 1, "waiting_requests": 0},
+                                   generation=generation)
+    server_observation.set_key_refusal(server_id, "needed", generation=generation)
+
+    assert server_observation.server_load(server_id) is None
+    assert server_observation.key_refusal(server_id) is None
+
+
+def test_a_pass_of_the_current_generation_still_reports(isolated_db):
+    """The guard drops only a stale pass: the seat's own current pass still writes both."""
+    from llm import server_observation
+
+    server_id = _server("seat-a", MANAGED)
+    generation = server_observation.observation_generation(server_id)
+
+    server_observation.record_load(server_id, {"active_requests": 2, "waiting_requests": 1},
+                                   generation=generation)
+    server_observation.set_key_refusal(server_id, "needed", generation=generation)
+
+    assert server_observation.server_load(server_id)["active_requests"] == 2
+    assert server_observation.key_refusal(server_id) == "needed"
 
 
 @pytest.mark.parametrize("payload,counts", [

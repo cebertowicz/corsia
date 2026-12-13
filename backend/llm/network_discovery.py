@@ -20,6 +20,7 @@ from llm.network_endpoints import (
     upsert_endpoint,
 )
 from llm.server_observation import (
+    advance_observation_generation,
     forget_key_refusal,
     forget_load,
     observation_generation,
@@ -221,6 +222,8 @@ def remove_server(server_id: str) -> bool:
     _LOADED_BY_SERVER.pop(server_id, None)
     forget_key_refusal(server_id)
     forget_load(server_id)
+    # A sweep pass that began before this removal must not write what this just dropped.
+    advance_observation_generation(server_id)
     return True
 
 
@@ -249,6 +252,8 @@ def set_server_enabled(server_id: str, enabled: bool) -> bool:
         _LOADED_BY_SERVER.pop(server_id, None)
         forget_key_refusal(server_id)
         forget_load(server_id)
+        # A sweep pass that began before this disable must not write what this just dropped.
+        advance_observation_generation(server_id)
     return True
 
 
