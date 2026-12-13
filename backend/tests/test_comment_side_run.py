@@ -685,6 +685,75 @@ def test_a_failed_run_s_edit_stays_unchecked_and_goes_to_the_next_holder(isolate
         db.close()
 
 
+def _archive_owner(db) -> None:
+    from core.thread_lifecycle import set_user_archive_state
+
+    with write_transaction(db, scope="test_archive_owner") as connection:
+        assert set_user_archive_state(connection, "owner", archived=True)
+
+
+def _owner_rows(db) -> tuple[list, list, int]:
+    """The archived owner's claims, its news rows, and its plan wakes."""
+    return (
+        [tuple(row) for row in db.execute("SELECT node_id, holder FROM doc_page_claims WHERE thread_id='owner'")],
+        [tuple(row) for row in db.execute("SELECT node_id, kind FROM doc_page_news WHERE thread_id='owner'")],
+        db.execute("SELECT COUNT(*) FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:%'").fetchone()[0],
+    )
+
+
+def test_a_side_run_ending_cleanly_after_its_thread_is_archived_leaves_no_claim_or_news(isolated_db, started):
+    """What landed during the run stays owed for the break that starts the task once the thread is back."""
+    from plan_execution_helpers import finish_turn
+    from plans import public
+
+    db = get_db()
+    try:
+        artifact_id, root, page, fork_id = side_run_page(db)
+        person_reply(db, artifact_id, root["id"])
+        landed = [str(row[0]) for row in db.execute(
+            "SELECT id FROM doc_feedback_batches WHERE delivered_node_id=? AND given_run IS NULL", (page,))]
+        assert len(landed) == 1
+        _archive_owner(db)
+        finish_turn(db, "turn-1")
+        wakes = _owner_rows(db)[2]
+
+        with write_transaction(db, scope="test_release") as connection:
+            assert page_claims.release_side_run(connection, fork_id, note="Update INDEX.md", writes=0) is None
+
+        assert _owner_rows(db) == ([], [], wakes)
+        doc = public.artifact_name(db, artifact_id)
+        assert public.get_node(page, db=db).description.endswith(text.note_block(doc, "Update INDEX.md"))
+        assert landed[0] in feedback_answered.owed_batches(db, page)
+        assert started == [fork_id]
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("at_limit", [False, True], ids=["failed", "at_limit"])
+def test_a_side_run_failing_after_its_thread_is_archived_leaves_no_claim_or_news(isolated_db, started, at_limit):
+    """Short of a limit main is free and something is owed, so before the archive main would take the page."""
+    from plan_execution_helpers import finish_turn
+
+    db = get_db()
+    try:
+        artifact_id, _root, page, fork_id = side_run_page(db)
+        edit = _person_edit(db, artifact_id)
+        _archive_owner(db)
+        finish_turn(db, "turn-1")
+        assert feedback_answered.owed_batches(db, page)
+        wakes = _owner_rows(db)[2]
+
+        with write_transaction(db, scope="test_fail") as connection:
+            assert page_claims.fail_side_run(connection, fork_id, at_limit=at_limit)
+
+        assert _owner_rows(db) == ([], [], wakes)
+        row = db.execute("SELECT given_run, edit_checked_at FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()
+        assert tuple(row) == (None, None)
+        assert started == [fork_id]
+    finally:
+        db.close()
+
+
 def test_a_blocked_page_survives_a_restart(isolated_db, started):
     """Startup's reconcile lets go of running side runs only, never a blocked row."""
     from core.comment_side_run_runtime import reconcile_startup_side_runs

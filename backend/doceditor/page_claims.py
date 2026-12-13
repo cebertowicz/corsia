@@ -167,8 +167,8 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int) -> str 
     Then the re-read: a batch the task owes that was never given to this run (it landed while the
     run held the page), and a review that waited on the task, are routed again; what
     this run was given and left open waits for the main run, as the run was told. A review fork
-    lets go here too, with no note and no writes counted. Returns the new holder, or None when the
-    page is free.
+    lets go here too, with no note and no writes counted. A run whose thread is archived only lets go
+    (``_thread_gone``). Returns the new holder, or None when the page is free.
     """
     from doceditor import feedback_answered, page_news, side_run_progress
     from plans import public
@@ -187,6 +187,9 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int) -> str 
         # Once per run, through the notes' one path: it advances the task's revision.
         public.append_task_note(db, node_id, note_block(doc, note), event="side_run_note_appended", key="fork_id",
                                 value=fork_id, provenance="document.side_run")
+    if _thread_gone(db, thread_id):
+        db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND fork_id=?", (node_id, fork_id))
+        return None
     # Main on related work hears the end in its progress note; otherwise, or if it can't be told, a row waits.
     if side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(finished=True, open_lines="")) is None:
         page_news.add(db, thread_id=thread_id, node_id=node_id, kind="side_run",
@@ -219,7 +222,8 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, withdrawn: bool = False) 
     them and no finish stays refused for good. Main on related work gets no news row; it hears the
     end through its progress note.
     A blocked page's line is written by the break that unblocks it, where the main run takes the
-    page, so a stop at a limit leaves no row and no progress line here."""
+    page, so a stop at a limit leaves no row and no progress line here. A run whose thread is archived
+    only lets go, at a limit too (``_thread_gone``)."""
     from doceditor import feedback_answered, page_news, side_run_progress
     from prompts.comment_side_run import progress_end
 
@@ -228,6 +232,9 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, withdrawn: bool = False) 
         return False
     node_id, thread_id = str(claim["node_id"]), str(claim["thread_id"])
     feedback_answered.return_edits(db, node_id, fork_id)
+    if _thread_gone(db, thread_id):
+        db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND fork_id=?", (node_id, fork_id))
+        return True
     from plans import public
     from prompts.comment_side_run import side_run_stopped
 
@@ -308,6 +315,16 @@ def task_title(db, node_id: str) -> str:
     from plans import public
 
     return str(public.get_node(node_id, db=db).title)
+
+
+def _thread_gone(db, thread_id: str) -> bool:
+    """Whether the side run's thread can take no input (archived, purged or being deleted), read as a
+    plan wake reads it. Its run's end then leaves no claim, news or wake: no break of that thread would
+    read or let go of them, and what the task owes waits for the break that starts it once the thread is
+    back."""
+    from infra.thread_inputs import thread_admission_state
+
+    return thread_admission_state(db, thread_id, allow_unavailable=True) is None
 
 
 def _never_given(db, node_id: str, fork_id: str) -> list[tuple]:
