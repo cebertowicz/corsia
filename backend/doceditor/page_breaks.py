@@ -105,30 +105,33 @@ def _main_lets_go(db, thread_id: str, page: str) -> None:
 
 def _unblock(db, thread_id: str, page: str) -> str:
     """The blocked row goes and main takes the page if anything is owed, whatever its new work; no
-    run is started. Returns the limit line for the note."""
+    run is started. Returns the limit line for the note, which says the page is main's only when it took it."""
     from doceditor import page_claims
     from prompts.comment_side_run import side_run_stopped
 
     db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND holder='blocked'", (page,))
-    main_takes(db, thread_id, page)
+    taken = main_takes(db, thread_id, page)
     doc, task = _names(db, page)
-    return side_run_stopped(doc=doc, task=task, at_limit=True, open_lines=page_claims.open_lines(db, page))
+    return side_run_stopped(doc=doc, task=task, at_limit=True, open_lines=page_claims.open_lines(db, page),
+                            taken=taken)
 
 
-def main_takes(db, thread_id: str, page: str) -> None:
+def main_takes(db, thread_id: str, page: str) -> bool:
     """Main takes a page no run holds with everything the task owes, a review waiting there
     included: when it starts the page task, at the break after a side run stopped at a limit, or
     when a side run failed short of a limit while main is free or on related work.
-    A review fork already running on the page keeps it."""
+    A review fork already running on the page keeps it. True when main took the page."""
     from doceditor import feedback_answered, page_claims, page_reviews
 
     if page_reviews.claim_running(db, thread_id, page):
-        return
+        return False
     if not feedback_answered.owed_batches(db, page) and page_reviews.waiting(db, thread_id, page) is None:
-        return
-    if page_claims.take(db, page, thread_id, page_claims.MAIN):
-        _give_main(db, page)
-        page_reviews.give_main(db, thread_id, page, wake=False)
+        return False
+    if not page_claims.take(db, page, thread_id, page_claims.MAIN):
+        return False
+    _give_main(db, page)
+    page_reviews.give_main(db, thread_id, page, wake=False)
+    return True
 
 
 def _give_main(db, page: str, *, unwoken_only: bool = False) -> None:

@@ -261,6 +261,30 @@ def test_a_blocked_page_goes_to_main_at_a_break_into_unrelated_work_and_starts_n
         db.close()
 
 
+def test_a_blocked_page_with_nothing_owed_is_not_taken_and_the_note_does_not_say_it_is(isolated_db, started):
+    """Main takes a page only when something is owed there, so the limit line ends where nothing was taken."""
+    db = get_db()
+    try:
+        artifact_id, comment, node_id = _page(db)
+        _reply(db, artifact_id, comment["id"])
+        _claim(db, node_id, "blocked")
+
+        page_breaks.on_break("owner", node_id, page_breaks.RELEASE)
+
+        assert page_claims.holder(db, node_id) is None
+        assert started == []
+        ((_id, content),) = _notes(db)
+        assert content == (
+            "A side run is you, started from your saved memory to work one page. "
+            "Since you last started, set aside, finished or switched a task, on pages a side run of yours had or that were waiting:\n\n"
+            f"Design (task “{TASK}”):\n"
+            "A side run of yours on Design stopped at an account usage limit. What it wrote stays.\n"
+            f"Everything on Design is answered, so you can mark “{TASK}” done now."
+        )
+    finally:
+        db.close()
+
+
 # --- an edit given to no one is taken at the break that starts the page task ---------------------
 
 
