@@ -494,6 +494,33 @@ def test_side_run_spend_is_recorded_as_its_own_source(isolated_db, started, monk
     assert all(value is None for value in seen["binding"][0].values()) and seen["binding"][1] == ()
 
 
+def test_a_repeated_usage_report_counts_once_on_the_end_line_as_in_the_ledger(isolated_db, started, monkeypatch):
+    """The end line counts only calls the ledger kept, so a report delivered twice under one call key
+    counts once on both."""
+    from core import comment_side_run_runtime as runtime, fork_usage
+
+    seen = {}
+
+    async def bind(request, *, source, freeze_binding, record_call):
+        seen["record_call"] = record_call
+        return request
+
+    monkeypatch.setattr(fork_usage, "bind_usage", bind)
+    request = SimpleNamespace(fork_id="fork-dup", thread_id="owner")
+    asyncio.run(runtime.bind_usage(request))
+    measured = {"prompt_tokens": 100, "completion_tokens": 10, "cache_read_tokens": 0,
+                "cache_creation_tokens": 0, "cost_usd": 0.001}
+    try:
+        first = asyncio.run(seen["record_call"](request, None, "call-1", "m", measured))
+        again = asyncio.run(seen["record_call"](request, None, "call-1", "m", measured))
+        assert (first, again) == (True, False)
+        assert runtime._spend["fork-dup"]["calls"] == 1
+        assert runtime._spend["fork-dup"]["prompt_tokens"] == 100
+        assert runtime._spend["fork-dup"]["cost_micro_usd"] == 1000
+    finally:
+        runtime._spend.pop("fork-dup", None)
+
+
 # --- page writes go through the live editor -----------------------------------------------------
 
 

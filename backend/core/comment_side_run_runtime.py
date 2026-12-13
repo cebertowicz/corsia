@@ -336,9 +336,11 @@ async def bind_usage(request):
         return dict.fromkeys(PLAN_FIELDS), ()
 
     async def record_call(request, account_id, call_key, model, measured):
-        add_spend(request.fork_id, measured)
-        return await _in_db_kw(record_fork_call, request.fork_id, request.thread_id, call_key, model, measured,
-                               vendor_account_id=account_id, now_iso=utc_now_iso(), source="comment_side_run")
+        inserted = await _in_db_kw(record_fork_call, request.fork_id, request.thread_id, call_key, model, measured,
+                                   vendor_account_id=account_id, now_iso=utc_now_iso(), source="comment_side_run")
+        if inserted:  # count what the ledger kept, so a repeated report counts once on the end line too
+            add_spend(request.fork_id, measured)
+        return inserted
 
     return await fork_usage.bind_usage(
         request, source="comment_side_run", freeze_binding=unattributed, record_call=record_call,
