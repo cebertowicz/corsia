@@ -19,7 +19,12 @@ from llm.network_endpoints import (
     is_cloud_external,
     upsert_endpoint,
 )
-from llm.server_observation import forget_key_refusal, observation_generation, record_discovery
+from llm.server_observation import (
+    forget_key_refusal,
+    forget_load,
+    observation_generation,
+    record_discovery,
+)
 
 log = logging.getLogger(__name__)
 
@@ -215,6 +220,7 @@ def remove_server(server_id: str) -> bool:
         remove_server_key(server_id, db=db)
     _LOADED_BY_SERVER.pop(server_id, None)
     forget_key_refusal(server_id)
+    forget_load(server_id)
     return True
 
 
@@ -242,6 +248,7 @@ def set_server_enabled(server_id: str, enabled: bool) -> bool:
     if not enabled:
         _LOADED_BY_SERVER.pop(server_id, None)
         forget_key_refusal(server_id)
+        forget_load(server_id)
     return True
 
 

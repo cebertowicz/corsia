@@ -79,6 +79,42 @@ _GENERATION: dict[str, int] = {}
 _KEY_REFUSAL: dict[str, str] = {}
 
 
+# How busy each managed oMLX server was when its last sweep read it: its active and waiting
+# request counts and when it read them, or ``unreadable`` when that pass proved nothing (no
+# address answered, the seat refused CORSIA's key, or a reading without its counts). The
+# managed sweep is its one writer, kept in memory for the same reason as the refusal above.
+# Agents read it on the model catalog, which is the only catalog surface they can reach: a
+# seat's key stays with CORSIA, so no agent can read a server's own status itself.
+_LOAD: dict[str, dict] = {}
+
+
+def record_load(server_id: str, payload: dict | None) -> None:
+    """Replace a managed server's queue reading with what its latest sweep pass saw.
+
+    ``None`` — no address answered — or a reading without both counts is ``unreadable``, so
+    the catalog never reports a count nobody read.
+    """
+    from infra.time import utc_now, utc_storage_iso_to_api
+    from llm.providers.omlx_public_probe import status_queue_counts
+
+    counts = status_queue_counts(payload or {})
+    read_at = utc_storage_iso_to_api(utc_now())
+    _LOAD[server_id] = (
+        {"active_requests": counts[0], "waiting_requests": counts[1], "read_at": read_at}
+        if counts is not None else {"state": "unreadable", "read_at": read_at}
+    )
+
+
+def server_load(server_id: str) -> dict | None:
+    """One managed server's last queue reading, or None when no sweep has read it."""
+    return _LOAD.get(server_id)
+
+
+def forget_load(server_id: str) -> None:
+    """Drop a server that was turned off or removed; no reading of it is reported again."""
+    _LOAD.pop(server_id, None)
+
+
 def key_refusal(server_id: str) -> str | None:
     """``needed`` or ``refused`` when the server's last sweep was refused for its key, else None."""
     return _KEY_REFUSAL.get(server_id)

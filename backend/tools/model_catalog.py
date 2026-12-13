@@ -28,7 +28,9 @@ class ModelCatalogTool(Tool):
             "run now: ready when its selected account can run it, or when that account is usage-limited "
             "and another permitted account has room. This does not predict rerouting: read the selected "
             "runs_on entry for the account the turn uses; with rollover off, it stays held on that "
-            "limited account. Takes no arguments."
+            "limited account. local_server_load gives each oMLX server behind these rows its "
+            "active and waiting request counts as of the last read, or state 'unreadable' when that "
+            "read proved nothing. Takes no arguments."
         )
 
     @property
