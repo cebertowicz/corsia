@@ -340,6 +340,16 @@ def _fork_holding_selected_page(db, aid, *, turn: bool) -> tuple[dict, str]:
     return result, page
 
 
+def _side_run_news(db, page: str) -> list[str]:
+    return [str(row[0]) for row in db.execute(
+        "SELECT text FROM doc_page_news WHERE thread_id='reviewer' AND node_id=? AND kind='side_run'", (page,))]
+
+
+def _stopped_with_nothing_open(db, aid) -> str:
+    """A free main's news row for a withdrawn fork lists nothing open: the reroute's wake carries it."""
+    return f"A side run of yours on {public.artifact_name(db, aid)} stopped before it finished. What it wrote stays."
+
+
 def _cancel(db, request_id: str) -> list[tuple[str, str]]:
     """Cancel the review; returns the wakes the reviewer got from it."""
     before = {row[0] for row in db.execute(WAKES)}
@@ -367,6 +377,8 @@ def test_a_withdrawn_review_fork_wakes_main_once_with_what_landed_while_it_held_
     progress = [content for wake, content in wakes if wake.startswith("plan-wake:side_run_progress:")]
     assert progress == ([f"{text.PROGRESS_FIRST.format(doc=public.artifact_name(db, aid))}\n{text.PROGRESS_STOPPED}"]
                         if turn else [])
+    # A free main hears the end through its news row instead, which leaves the open items to that wake too.
+    assert _side_run_news(db, page) == ([] if turn else [_stopped_with_nothing_open(db, aid)])
     assert runs == {"side": [], "review": []}
 
 
@@ -400,6 +412,7 @@ def test_a_withdrawn_review_fork_wakes_a_free_main_with_an_edit_only_batch_that_
     assert f"Edit by the user on {doc}, already applied; its diff is in this task's description." in content
     assert "Please check this point." not in content
     assert db.execute("SELECT given_message_id FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()[0] == wake_id
+    assert _side_run_news(db, page) == [_stopped_with_nothing_open(db, aid)]
 
 
 def test_an_account_usage_limit_names_the_review_failure():

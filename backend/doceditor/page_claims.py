@@ -217,7 +217,7 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, withdrawn: bool = False) 
     the task; with main on unrelated work the page is let go, and a failure never starts a run.
     A withdrawn run (a cancelled review fork) did not fail: what is open on the task is routed as at
     a clean release, so main free or on related work takes the page and is woken with what landed;
-    its progress line lists nothing open, as a clean end's does, since that wake carries it.
+    its progress line, or a free main's news row, lists nothing open, since that wake carries it.
     Either way the edits it never checked go back to open, so the run that next has the page is given
     them and no finish stays refused for good. Main on related work gets no news row; it hears the
     end through its progress note.
@@ -238,12 +238,13 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, withdrawn: bool = False) 
     from plans import public
     from prompts.comment_side_run import side_run_stopped
 
+    still_open = "" if withdrawn or at_limit else open_lines(db, node_id)
     if not at_limit and side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(
-            finished=False, open_lines="" if withdrawn else open_lines(db, node_id))) is None:
+            finished=False, open_lines=still_open)) is None:
         artifact_id = page_artifact(db, node_id)
         doc = public.artifact_name(db, artifact_id) if artifact_id else "the page"
         page_news.add(db, thread_id=thread_id, node_id=node_id, kind="side_run", text=side_run_stopped(
-            doc=doc, task=task_title(db, node_id), at_limit=at_limit, open_lines=open_lines(db, node_id)))
+            doc=doc, task=task_title(db, node_id), at_limit=at_limit, open_lines=still_open))
     if at_limit:
         db.execute("UPDATE doc_page_claims SET holder='blocked', fork_id=NULL WHERE node_id=? AND fork_id=?",
                    (node_id, fork_id))
