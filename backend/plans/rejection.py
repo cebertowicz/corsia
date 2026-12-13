@@ -173,17 +173,20 @@ def _attach_revision_and_seed_worker(
     settles the review is the boundary's rule (``dispatch_reject``), applied before
     this write begins, so a refusal leaves no revision behind.
 
-    The revision step is seeded before the attach: a revision of a review step is
-    itself a review step, and the attach seeds a reviewer's step through the one
-    hand-over mechanism, which finds this step already open and seeds nothing
-    beside it.
+    The revision step is created before the attach, and unconditionally
+    (``create_worker_step``): a revision of a review step is itself a review
+    step, so the attach's guarded review seed would otherwise try to seed a
+    reviewer's step -- it finds this one already open and seeds nothing beside
+    it. The guarded seed cannot gate this path: its canonical-intent key is
+    wider than one hand-over, and would skip the ``Revise:`` step whenever the
+    worker held any other open step sharing that intent.
     """
     if worker is None:
         return None
     from plans import delegation, handover_seed
     from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES, bounded
 
-    worker_step = handover_seed.seed_worker_hand_over(
+    worker_step = handover_seed.create_worker_step(
         connection, worker=worker, node_id=revision.id,
         title=f"Revise: {title}",
         acceptance_criteria=str(revision.acceptance_criteria),

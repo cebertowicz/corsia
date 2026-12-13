@@ -297,6 +297,75 @@ def test_a_reject_of_a_review_step_still_seeds_exactly_one_revise_step(deleg_db)
     assert _payloads(deleg_db, revision["id"], "revision_created")[-1]["worker_step_id"] == revise["id"]
 
 
+def test_a_reject_seeds_its_revise_step_despite_another_open_worker_step(deleg_db):
+    """Reject creates its 'Revise:' step unconditionally, even when the worker
+    holds another open step outside this verdict.
+
+    The hand-over guard keys on the handed step's canonical intent -- a key
+    wider than one hand-over: a task the worker adds in its own plan inherits
+    it, and a revision shares it. Gating the rejection path on that guard skips
+    the 'Revise:' step on any open worker step sharing the intent, leaving the
+    revision without a worker_step_id. The rejection path creates instead.
+    """
+    _threads(deleg_db)
+    plan_id = service.ensure_plan("thread", PARENT, db=deleg_db).id
+    phase = service.add_node(
+        plan_id, kind="phase", title="Ship the notes", acceptance_criteria="Shipped",
+        intent=INTENT, db=deleg_db,
+    )
+    step = _review_step(deleg_db, plan_id, parent_id=phase.id)
+    sibling = service.add_node(
+        plan_id, kind="task", title="Draft the notes", acceptance_criteria="Drafted",
+        parent_id=phase.id, db=deleg_db,
+    )
+    deleg_db.commit()
+
+    mutations.attach_spawned_thread(sibling.id, WORKER, db=deleg_db)
+    delegation.detach_spawned_thread(sibling.id, reason="hand-over moved", db=deleg_db)
+    deleg_db.commit()
+
+    _hand_over(deleg_db, step["id"])
+    review_step = _open_worker_steps(deleg_db)[0]
+    _take_up(deleg_db, review_step["id"], WORKER)
+    mutations.request_review(
+        review_step["id"], evidence="The rollback section misstates the order",
+        verdict="fail", actor_id=WORKER, provenance="test.review", db=deleg_db,
+    )
+    deleg_db.commit()
+    _sweep(deleg_db)
+
+    # The worker adds a task of its own after the harvest. Added without an
+    # explicit intent it inherits the step's canonical intent, so this open
+    # step shares the key the hand-over guard reads, and sits outside the
+    # verdict the reject is about.
+    worker_plan = deleg_db.execute(
+        "SELECT id FROM plans WHERE owner_kind='thread' AND owner_id=?", (WORKER,),
+    ).fetchone()["id"]
+    extra = service.add_node(
+        worker_plan, kind="task", title="Extra", acceptance_criteria="Done", db=deleg_db,
+    )
+    extra_intent = deleg_db.execute(
+        "SELECT intent_node_id FROM plan_nodes WHERE id=?", (extra.id,),
+    ).fetchone()["intent_node_id"]
+    assert extra_intent == intent_creation.canonical(deleg_db, step["id"])["id"]
+    deleg_db.commit()
+
+    result = mutate(
+        plan_id, "reject",
+        {
+            "node_id": step["id"], "feedback": FEEDBACK,
+            "expected_revision": service._node_row(deleg_db, step["id"])["revision"],
+        },
+        actor=OWNER, provenance="test.rejection", mutation_id=uuid.uuid4().hex, db=deleg_db,
+    ).result
+
+    open_steps = _open_worker_steps(deleg_db)
+    revise = [s for s in open_steps if s["title"] == "Revise: Review the notes"]
+    assert len(revise) == 1, [s["title"] for s in open_steps]
+    revision = _revision_of(deleg_db, step["id"])
+    assert _payloads(deleg_db, revision["id"], "revision_created")[-1]["worker_step_id"] == revise[0]["id"]
+
+
 def test_an_idempotent_reattach_of_the_same_worker_seeds_nothing_again(deleg_db):
     _threads(deleg_db)
     plan_id = service.ensure_plan("thread", PARENT, db=deleg_db).id

@@ -1,11 +1,16 @@
-"""The one worker-owned step a hand-over seeds in the worker's own plan.
+"""The worker-owned step a hand-over seeds in the worker's own plan.
 
 A delegated worker answers through its own plan: its verdict is a
-``request_review`` on a task of its own, and its model cost binds to that task's
-attempt. The first hand-over of a review step therefore seeds one worker-owned
-task -- by the one mechanism the rejection path seeds its ``Revise:`` step with.
-Exactly one open worker step per hand-over: a worker whose plan already holds an
-open step for the handed step is not seeded again.
+``request_review`` on a task of its own, and its model cost binds to that
+task's attempt. The first hand-over of a review step therefore seeds one
+worker-owned task, and both seeding paths share one creation.
+
+They differ in the guard. ``seed_worker_hand_over`` seeds only when the
+worker's plan holds no open step for the handed step -- the attach path's
+idempotency, so a re-attach adds no second step. ``create_worker_step``
+creates unconditionally -- the rejection path's, whose ``Revise:`` step must
+exist for every reject. The guard cannot gate that path: it keys on the
+handed step's canonical intent, a key wider than one hand-over.
 """
 
 from __future__ import annotations
@@ -16,17 +21,44 @@ import plans.service as service
 _OPEN_STATES = ("pending", "active", "review_requested")
 
 
+def create_worker_step(
+    connection, *, worker: str, node_id: str, title: str,
+    acceptance_criteria: str, description: str | None,
+    actor_id: str | None, provenance: str,
+) -> str:
+    """The worker's own step for a hand-over of ``node_id``, created
+    unconditionally.
+
+    The step's ``intent_node_id`` is the handed step's canonical intent -- the
+    plan's one tie between a worker's task and the step it answers.
+    """
+    from plans import intent_creation
+
+    intent = intent_creation.canonical(connection, node_id)["id"]
+    worker_plan = service.ensure_plan("thread", worker, db=connection)
+    step = service.add_node(
+        worker_plan.id, kind="task", title=title,
+        acceptance_criteria=acceptance_criteria,
+        description=description, intent_node_id=intent,
+        actor_id=actor_id, provenance=provenance, db=connection,
+    )
+    return step.id
+
+
 def seed_worker_hand_over(
     connection, *, worker: str, node_id: str, title: str,
     acceptance_criteria: str, description: str | None,
     actor_id: str | None, provenance: str,
 ) -> str | None:
-    """One open worker-owned step for a hand-over of ``node_id``; None if it holds one.
+    """One open worker step for a hand-over of ``node_id``; None if it holds one.
 
-    The step's ``intent_node_id`` is the handed step's canonical intent -- the
-    plan's one tie between a worker's task and the step it answers. A rejection
-    seeds its ``Revise:`` step before attaching, and a re-attach finds the step
-    it already seeded: both land here, and both seed nothing beside what is open.
+    The guard asks whether the worker's plan already holds an open step whose
+    ``intent_node_id`` is the handed step's canonical intent. That key is wider
+    than one hand-over -- every task a worker adds in its own plan inherits it,
+    and a revision and sibling workflow steps share it -- so this guards only
+    the attach path's idempotency. The rejection path creates instead of seeds
+    (``create_worker_step``): a reject must seed its ``Revise:`` step even when
+    the worker holds other open steps.
     """
     from plans import intent_creation
 
@@ -40,13 +72,11 @@ def seed_worker_hand_over(
     ).fetchone()
     if held is not None:
         return None
-    step = service.add_node(
-        worker_plan.id, kind="task", title=title,
-        acceptance_criteria=acceptance_criteria,
-        description=description, intent_node_id=intent,
-        actor_id=actor_id, provenance=provenance, db=connection,
+    return create_worker_step(
+        connection, worker=worker, node_id=node_id, title=title,
+        acceptance_criteria=acceptance_criteria, description=description,
+        actor_id=actor_id, provenance=provenance,
     )
-    return step.id
 
 
 def seed_review_hand_over(connection, node, worker: str, *, actor_id: str | None, provenance: str) -> None:
