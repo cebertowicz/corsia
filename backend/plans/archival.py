@@ -263,10 +263,15 @@ def _walk_open_children(connection, node_id: str) -> list[str]:
 
 def _require_settled_spawned_work(connection, node) -> None:
     """Refuse a node whose attached, still-reachable child has open work."""
-    from plans import projections
+    from plans import delegation, projections, workflow_fields
 
     spawned = node["spawned_thread_id"]
     if spawned is None or not _child_thread_reachable(connection, spawned):
+        return
+    # A review step that still owns its delegation is refused by
+    # _require_settled_delegation with the review's own routes (an agent never
+    # fails a review step); the generic refusal here would mask that routing.
+    if delegation._is_live_attachment(node) and workflow_fields.reviewer_step(connection, node["id"]):
         return
     child = connection.execute(
         "SELECT id FROM plans WHERE owner_kind='thread' AND owner_id=? "
