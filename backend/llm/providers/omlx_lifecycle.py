@@ -199,7 +199,7 @@ async def list_disk_models(cfg: dict) -> list[dict]:
 
 
 async def load_model(cfg: dict, model_key: str, **_opts) -> dict[str, Any]:
-    """Load a model, through the public route first (see ``omlx_endpoints.post_model_route``)."""
+    """Load a model through the public route (see ``omlx_endpoints.post_model_route``)."""
     api_base = _api_base(cfg)
     if not api_base:
         return {"ok": False, "message": NO_ENDPOINT}
@@ -232,7 +232,7 @@ def _extract_omlx_error(resp: httpx.Response) -> str:
 
 
 async def unload_model(cfg: dict, model_key: str) -> dict[str, Any]:
-    """Unload a model, through the public route first (see ``omlx_endpoints.post_model_route``)."""
+    """Unload a model through the public route (see ``omlx_endpoints.post_model_route``)."""
     api_base = _api_base(cfg)
     if not api_base:
         return {"ok": False, "message": NO_ENDPOINT}
