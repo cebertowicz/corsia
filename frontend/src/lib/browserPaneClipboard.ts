@@ -25,7 +25,8 @@ export function isPasteKey(event: KeyboardEvent): boolean { return shortcut(even
 /**
  * Text the system wrote into the key box with no key press: a filled-in code from Messages, a keyboard or AutoFill
  * suggestion. Keys are sent as keys and their default is stopped, so any text in the box got there another way, and
- * goes to the page as one insertion. The box is always emptied. An input method's composition is left as it was.
+ * goes to the page as one insertion. The box is always emptied. An input method's composition text is dropped, not
+ * sent: the box was emptied on every input before this, and input methods are outside this change.
  */
 export function insertedText(box: HTMLTextAreaElement, event: Event): string | null {
  const text = box.value;

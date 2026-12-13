@@ -351,7 +351,7 @@ describe('BrowserLeaf clipboard shortcuts', () => {
   expect(socket.sent).toContainEqual({ type: 'clipboard_paste', text: '997176' });
   expect(keys.value).toBe('');
  });
- it('leaves composition text as it was: an input method is not part of this repair', async () => {
+ it('drops composition text without sending it: an input method is not part of this repair', async () => {
   const { canvas, socket } = render();
   await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
   canvas.dispatchEvent(pointer('pointerdown', 20, 35, 'mouse'));
