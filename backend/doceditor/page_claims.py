@@ -200,11 +200,14 @@ def reroute(db, thread_id: str, node_id: str, fork_id: str) -> str | None:
     return take_free(db, thread_id, node_id, landed, wake=True)
 
 
-def fail_side_run(db, fork_id: str, *, at_limit: bool) -> bool:
+def fail_side_run(db, fork_id: str, *, at_limit: bool, withdrawn: bool = False) -> bool:
     """A side run that failed: no re-read. At an account usage limit the page is blocked
     until the thread's next break. Otherwise main free or on related work takes the page with what
     the task owes, by name, so the progress line's "the page is yours now" holds and main can finish
     the task; with main on unrelated work the page is let go, and a failure never starts a run.
+    A withdrawn run (a cancelled review fork) did not fail: what is open on the task is routed as at
+    a clean release, so main free or on related work takes the page and is woken with what landed;
+    its progress line lists nothing open, as a clean end's does, since that wake carries it.
     Either way the edits it never checked go back to open, so the run that next has the page is given
     them and no finish stays refused for good. Main on related work gets no news row; it hears the
     end through its progress note.
@@ -221,8 +224,8 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool) -> bool:
     from plans import public
     from prompts.comment_side_run import side_run_stopped
 
-    if not at_limit and side_run_progress.tell(
-            db, node_id, thread_id, fork_id, progress_end(finished=False, open_lines=open_lines(db, node_id))) is None:
+    if not at_limit and side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(
+            finished=False, open_lines="" if withdrawn else open_lines(db, node_id))) is None:
         artifact_id = page_artifact(db, node_id)
         doc = public.artifact_name(db, artifact_id) if artifact_id else "the page"
         page_news.add(db, thread_id=thread_id, node_id=node_id, kind="side_run", text=side_run_stopped(
@@ -232,7 +235,9 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool) -> bool:
                    (node_id, fork_id))
     else:
         db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND fork_id=?", (node_id, fork_id))
-        if main_state(db, thread_id, node_id) != UNRELATED:
+        if withdrawn:
+            reroute(db, thread_id, node_id, fork_id)
+        elif main_state(db, thread_id, node_id) != UNRELATED:
             from doceditor.page_breaks import main_takes
 
             main_takes(db, thread_id, node_id)

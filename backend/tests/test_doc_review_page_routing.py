@@ -16,6 +16,7 @@ from infra.database import write_transaction
 from page_claim_helpers import person_reply
 from plan_execution_helpers import open_turn
 from plans import public
+from prompts import comment_side_run as text
 from test_doc_review_requests import fork_comment, request, review_env, stored  # noqa: F401 (fixture)
 
 REVIEW_WAKES = "SELECT content FROM messages WHERE thread_id='reviewer' AND id LIKE 'plan-wake:page_input:%'"
@@ -313,6 +314,92 @@ def test_a_withdrawn_review_fork_lets_go_with_no_last_read_and_whats_open_is_rou
     assert (len(runs["side"]), runs["review"]) == (1, [])
     claim = page_claims.holder(db, page)
     assert (claim["holder"], claim["fork_id"]) == (page_claims.FORK, runs["side"][0])
+
+
+WAKES = "SELECT id, content FROM messages WHERE thread_id='reviewer' AND id LIKE 'plan-wake:%'"
+CANCELLER = reviews.ReviewActor("agent", "requester", "requester", "owner-token", "Requester")
+
+
+def _fork_holding_selected_page(db, aid, *, turn: bool) -> tuple[dict, str]:
+    """A review fork runs while the reviewer had no task for the page; the person's reply to the fork's
+    comment opens the page task, selected for the free reviewer, and the fork takes its page. With
+    ``turn`` the reviewer's main run is in a turn on that task (related work); else it is free.
+    Returns the request and the page task."""
+    result = request(db, aid)
+    fork_comment(db, aid, result["id"])
+    for batch in batches(db, state="open"):
+        feedback_batches.close_batch(db, batch["id"], "quiet")
+    root = db.execute("SELECT id FROM doc_comments WHERE author_thread_id='reviewer' ORDER BY created_at DESC").fetchone()
+    person_reply(db, aid, root["id"])
+    page = str(feedback_nodes(db, "reviewer")[-1]["id"])
+    if turn:
+        open_turn(db, "reviewer")
+    assert page_claims.main_state(db, "reviewer", page) == (page_claims.RELATED if turn else page_claims.FREE)
+    claim = page_claims.holder(db, page)
+    assert (claim["holder"], claim["fork_id"]) == (page_claims.FORK, result["fork_id"])
+    return result, page
+
+
+def _cancel(db, request_id: str) -> list[tuple[str, str]]:
+    """Cancel the review; returns the wakes the reviewer got from it."""
+    before = {row[0] for row in db.execute(WAKES)}
+    reviews.cancel(db, request_id, CANCELLER)
+    return [(str(row[0]), str(row[1])) for row in db.execute(WAKES) if row[0] not in before]
+
+
+@pytest.mark.parametrize("turn", [False, True], ids=["free", "related"])
+def test_a_withdrawn_review_fork_wakes_main_once_with_what_landed_while_it_held_the_page(review_env, runs, turn):
+    """A cancel is not a failure: main free or on related work takes the page and hears what landed."""
+    db, aid = review_env
+    result, page = _fork_holding_selected_page(db, aid, turn=turn)
+    (landed,) = [str(row[0]) for row in db.execute(
+        "SELECT id FROM doc_feedback_batches WHERE delivered_node_id=?", (page,))]
+
+    wakes = _cancel(db, result["id"])
+
+    assert stored(db, result["id"])["state"] == "withdrawn"
+    claim = page_claims.holder(db, page)
+    assert (claim["holder"], claim["fork_id"]) == (page_claims.MAIN, None)
+    ((wake_id, _content),) = [(wake, content) for wake, content in wakes if "Please check this point." in content]
+    given = db.execute("SELECT given_run, given_message_id FROM doc_feedback_batches WHERE id=?", (landed,)).fetchone()
+    assert tuple(given) == (None, wake_id)
+    # Main on related work also hears the run end in its progress note, which leaves the open items to that wake.
+    progress = [content for wake, content in wakes if wake.startswith("plan-wake:side_run_progress:")]
+    assert progress == ([f"{text.PROGRESS_FIRST.format(doc=public.artifact_name(db, aid))}\n{text.PROGRESS_STOPPED}"]
+                        if turn else [])
+    assert runs == {"side": [], "review": []}
+
+
+def test_a_withdrawn_review_fork_wakes_a_free_main_with_an_edit_only_batch_that_landed(review_env, runs):
+    """Delivery has moved the edit into the task's description; main's one wake still names it."""
+    from pathlib import Path
+
+    from doceditor import feedback_batch_edits
+
+    db, aid = review_env
+    result, page = _fork_holding_selected_page(db, aid, turn=False)
+    # The reply that opened the task is answered, so the edit is all that landed.
+    db.execute("UPDATE doc_feedback_batch_items SET answered_at='t' WHERE batch_id IN "
+               "(SELECT id FROM doc_feedback_batches WHERE delivered_node_id=?)", (page,))
+    db.commit()
+    with write_transaction(db, scope="test_review_edit") as connection:
+        edit = feedback_batch_edits.record_edit(
+            connection, artifact_id=aid, recipient_id="reviewer", author_kind="user",
+            author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Sam",
+            path=Path("/workspace/shared/PRD.md"), before=b"old\n", after=b"new\n",
+        )
+    feedback_batches.deliver_person_comment(db, [edit], aid)
+    row = db.execute("SELECT delivered_node_id, given_run FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()
+    assert tuple(row) == (page, None)
+    assert db.execute("SELECT COUNT(*) FROM doc_feedback_batch_items WHERE batch_id=?", (edit,)).fetchone()[0] == 0
+
+    ((wake_id, content),) = _cancel(db, result["id"])
+
+    assert page_claims.holder(db, page)["holder"] == page_claims.MAIN
+    doc = public.artifact_name(db, aid)
+    assert f"Edit by the user on {doc}, already applied; its diff is in this task's description." in content
+    assert "Please check this point." not in content
+    assert db.execute("SELECT given_message_id FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()[0] == wake_id
 
 
 def test_an_account_usage_limit_names_the_review_failure():

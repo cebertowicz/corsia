@@ -96,12 +96,7 @@ def let_go(connection, row, *, at_limit: bool, withdrawn: bool = False) -> None:
 
     if row["state"] != "forked" or not row["fork_id"]:
         return
-    fork_id = str(row["fork_id"])
-    claim = connection.execute(
-        "SELECT node_id, thread_id FROM doc_page_claims WHERE fork_id=? AND holder='fork'", (fork_id,),
-    ).fetchone() if withdrawn else None
-    if page_claims.fail_side_run(connection, fork_id, at_limit=at_limit) and claim is not None:
-        page_claims.reroute(connection, str(claim["thread_id"]), str(claim["node_id"]), fork_id)
+    page_claims.fail_side_run(connection, str(row["fork_id"]), at_limit=at_limit, withdrawn=withdrawn)
 
 
 def give_main(db, thread_id: str, node_id: str, *, wake: bool) -> None:
