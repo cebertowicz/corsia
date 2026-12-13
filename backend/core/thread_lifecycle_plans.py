@@ -17,12 +17,14 @@ def withdraw_owned_decisions(db, thread_id: str, *, reason: str) -> None:
 
 
 def on_archived(db, thread_id: str) -> None:
-    """A thread was archived: withdraw its decisions, and drop its page news, since an archived
-    thread takes no more breaks and no note would read it."""
-    from doceditor import page_news
+    """A thread was archived: withdraw its decisions, and drop its page news and the pages its main
+    run holds or a limit left blocked, since an archived thread takes no more turns or breaks: no note
+    would read the news and nothing would let go of the claims."""
+    from doceditor import page_claims, page_news
 
     withdraw_owned_decisions(db, thread_id, reason="owner thread archived")
     page_news.drop_for_thread(db, thread_id)
+    page_claims.drop_for_thread(db, thread_id)
 
 
 def wake_parent_of_ended_child(db, thread_id: str, *, reason: str) -> None:

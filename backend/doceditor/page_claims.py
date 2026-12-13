@@ -136,6 +136,13 @@ def take_free(db, thread_id: str, node_id: str, landed: list[tuple], *, wake: bo
     return MAIN
 
 
+def drop_for_thread(db, thread_id: str) -> None:
+    """Drop an archived thread's main and blocked claims: no turn end or break of that thread will let go
+    of them (the thread's lifecycle cleanup calls this). A side run's row is left to its own release or
+    failure."""
+    db.execute("DELETE FROM doc_page_claims WHERE thread_id=? AND holder IN ('main','blocked')", (thread_id,))
+
+
 def page_artifact(db, node_id: str) -> str | None:
     """The page a page task is for: the document its latest delivered batch is on.
 
