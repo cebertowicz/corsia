@@ -1,4 +1,8 @@
-"""A new top-level comment joins the document's open task its owner has not started."""
+"""Everything new on a page joins the recipient's one open task for that page.
+
+Fixtures keep the owner busy with a task for another document, so the page's own
+task is still queued when the case starts.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +13,7 @@ from doceditor import comment_actions, comments, feedback_batch_edits, feedback_
 from infra.database import get_db, write_transaction
 from plans import holds, mutations, service
 from plans.feedback_nodes import AGENT_FRAMING, COMMENT_ACCEPTANCE, EDIT_ACCEPTANCE, USER_FRAMING
+from tests.plan_writer_authorizer import raw_plan_seed
 
 _HANDED = "SELECT 1 FROM plan_node_attempts WHERE node_id=?"
 
@@ -19,13 +24,20 @@ def _agent_comment(db, artifact_id: str, author_id: str = "author", author: str 
     return row
 
 
+def _busy(db) -> str:
+    """Keep the owner busy with a task for another document; returns that document."""
+    other = seed_document(db, "owner")
+    _agent_comment(db, other)
+    return other
+
+
 def _queued_document(db) -> tuple[str, dict, dict]:
-    """A document whose owner is busy with the first comment's task while the second comment's task waits."""
+    """A document whose task waits while its owner is busy with another document's task."""
     seed_thread(db, "owner")
     seed_thread(db, "author", title="Reviewer")
     seed_thread(db, "second", title="Editor")
     artifact_id = seed_document(db, "owner")
-    _agent_comment(db, artifact_id)
+    _busy(db)
     queued_comment = _agent_comment(db, artifact_id)
     busy, queued = feedback_nodes(db, "owner")
     assert db.execute(_HANDED, (busy["id"],)).fetchone() is not None
@@ -64,7 +76,7 @@ def test_person_comments_before_the_owner_starts_share_one_task_with_restated_in
     try:
         seed_thread(db, "owner")
         artifact_id = seed_document(db, "owner")
-        add_person_comment(db, artifact_id)
+        add_person_comment(db, seed_document(db, "owner"))
         add_person_comment(db, artifact_id)
         _, queued = feedback_nodes(db, "owner")
 
@@ -79,7 +91,8 @@ def test_person_comments_before_the_owner_starts_share_one_task_with_restated_in
         db.close()
 
 
-def test_comment_after_the_task_was_handed_gets_its_own_task(isolated_db):
+def test_comment_after_the_task_was_handed_joins_it_and_reaches_its_owner(isolated_db):
+    """A started task no longer turns new comments away (was: its own task)."""
     db = get_db()
     try:
         seed_thread(db, "owner")
@@ -90,18 +103,19 @@ def test_comment_after_the_task_was_handed_gets_its_own_task(isolated_db):
 
         later, _ = add_person_comment(db, artifact_id)
 
-        nodes = feedback_nodes(db, "owner")
-        assert len(nodes) == 2 and nodes[1]["id"] != first["id"]
-        assert service.get_node(first["id"], db=db).description == first["description"]
-        assert f"Comment {later['id']}" in service.get_node(nodes[1]["id"], db=db).description
+        assert [node["id"] for node in feedback_nodes(db, "owner")] == [first["id"]]
+        joined = service.get_node(first["id"], db=db)
+        assert joined.description.startswith(first["description"])
+        assert f"Comment {later['id']}" in joined.description
         assert db.execute(
             "SELECT COUNT(*) FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:intent_input:%'",
-        ).fetchone()[0] == 0
+        ).fetchone()[0] == 1
     finally:
         db.close()
 
 
-def test_comment_does_not_join_a_waiting_task(isolated_db):
+def test_comment_joins_a_waiting_task_and_leaves_its_wait(isolated_db):
+    """A waiting task takes the comment and keeps its hold (was: its own task)."""
     db = get_db()
     try:
         artifact_id, _, queued = _queued_document(db)
@@ -110,12 +124,15 @@ def test_comment_does_not_join_a_waiting_task(isolated_db):
             provenance="test", db=db,
         )
         db.commit()
+        held = db.execute("SELECT * FROM plan_node_holds WHERE node_id=?", (queued["id"],)).fetchall()
+        assert held
 
-        _agent_comment(db, artifact_id)
+        comment = _agent_comment(db, artifact_id)
 
-        nodes = feedback_nodes(db, "owner")
-        assert len(nodes) == 3 and nodes[2]["id"] != queued["id"]
-        assert service.get_node(queued["id"], db=db).description == queued["description"]
+        assert len(feedback_nodes(db, "owner")) == 2
+        assert f"Comment {comment['id']}" in service.get_node(queued["id"], db=db).description
+        after = db.execute("SELECT * FROM plan_node_holds WHERE node_id=?", (queued["id"],)).fetchall()
+        assert [dict(row) for row in after] == [dict(row) for row in held]
     finally:
         db.close()
 
@@ -152,15 +169,16 @@ def test_comments_from_two_authors_give_a_title_that_names_both(isolated_db):
         db.close()
 
 
-def test_a_suggestion_still_gets_its_own_task(isolated_db):
+def test_a_suggestion_joins_the_pages_task(isolated_db):
+    """Suggestions join too (was: its own task)."""
     db = get_db()
     try:
         artifact_id, _, queued = _queued_document(db)
 
-        _agent_comment(db, artifact_id, replacement="New")
+        suggestion = _agent_comment(db, artifact_id, replacement="New")
 
-        nodes = feedback_nodes(db, "owner")
-        assert len(nodes) == 3 and nodes[2]["id"] != queued["id"]
+        assert len(feedback_nodes(db, "owner")) == 2
+        assert f"Comment {suggestion['id']}" in service.get_node(queued["id"], db=db).description
     finally:
         db.close()
 
@@ -169,18 +187,43 @@ def test_a_persons_comment_joins_an_agents_task_and_states_the_intent(isolated_d
     db = get_db()
     try:
         artifact_id, _, queued = _queued_document(db)
-        assert queued["intent"] is None
+        assert (queued["intent"], queued["intent_node_id"]) == (None, None)
 
         person, _ = add_person_comment(db, artifact_id)
 
         assert len(feedback_nodes(db, "owner")) == 2
         joined = service.get_node(queued["id"], db=db)
         assert joined.title.startswith("Reviewer and Steve left 2 comments on")
+        # A task with no intent link has its intent restated from the person's comments.
         assert joined.intent.startswith("Answer the person's 1 comment on ")
+        assert joined.intent_node_id is None
         assert f"Comment {person['id']}" in joined.description
         assert joined.description.startswith(queued["description"])
         assert USER_FRAMING in joined.description
         assert joined.description.count(AGENT_FRAMING) == 1
+    finally:
+        db.close()
+
+
+def test_a_persons_comment_restates_the_intent_a_workers_task_inherited_from_its_parent(isolated_db):
+    """Only a review request's task keeps a linked intent; a delegated worker's task is restated as before."""
+    db = get_db()
+    try:
+        seed_thread(db, "lead", title="Lead")
+        lead_plan = service.ensure_plan("thread", "lead", db=db)
+        spawning = service.add_node(
+            lead_plan.id, kind="task", title="Lead work", acceptance_criteria="The lead work is done.",
+            intent="Finish the lead work", db=db,
+        )
+        with raw_plan_seed(db):
+            db.execute("UPDATE plan_nodes SET spawned_thread_id='owner' WHERE id=?", (spawning.id,))
+        artifact_id, _, queued = _queued_document(db)
+        assert (queued["intent"], queued["intent_node_id"]) == (None, spawning.id)
+
+        add_person_comment(db, artifact_id)
+
+        joined = service.get_node(queued["id"], db=db)
+        assert joined.intent.startswith("Answer the person's 1 comment on ")
     finally:
         db.close()
 
@@ -191,7 +234,7 @@ def test_an_agents_comment_joins_a_persons_task_without_dropping_its_intent(isol
         seed_thread(db, "owner")
         seed_thread(db, "author", title="Reviewer")
         artifact_id = seed_document(db, "owner")
-        add_person_comment(db, artifact_id)
+        add_person_comment(db, seed_document(db, "owner"))
         add_person_comment(db, artifact_id)
         _, queued = feedback_nodes(db, "owner")
         assert queued["intent"].startswith("Answer the person's 1 comment on ")
@@ -225,7 +268,7 @@ def test_an_agents_comment_joining_its_own_edit_only_task_brings_the_framing(iso
         seed_thread(db, "owner")
         seed_thread(db, "author", title="Reviewer")
         artifact_id = seed_document(db, "owner")
-        _agent_comment(db, artifact_id)
+        _busy(db)
         _agent_edit(db, artifact_id)
         _, queued = feedback_nodes(db, "owner")
         assert AGENT_FRAMING not in queued["description"]
@@ -245,7 +288,7 @@ def test_a_persons_comment_joining_their_own_edit_only_task_brings_the_framing(i
     try:
         seed_thread(db, "owner")
         artifact_id = seed_document(db, "owner")
-        add_person_comment(db, artifact_id)
+        add_person_comment(db, seed_document(db, "owner"))
         with write_transaction(db, scope="test_document_join_edit") as connection:
             batch_id = feedback_batch_edits.record_edit(
                 connection, artifact_id=artifact_id, recipient_id="owner", author_kind="user",
@@ -281,18 +324,25 @@ def test_a_later_comment_from_an_earlier_author_keeps_the_names_in_first_seen_or
         db.close()
 
 
-def test_comment_does_not_join_a_task_set_aside_in_later(isolated_db):
+def test_comment_joins_a_task_set_aside_in_later_and_brings_it_back(isolated_db):
+    """A parked task comes back when something joins it (was: its own task)."""
     db = get_db()
     try:
         artifact_id, _, queued = _queued_document(db)
         mutations.edit_node(queued["id"], later=True, reason="test", provenance="test", db=db)
         db.commit()
 
-        _agent_comment(db, artifact_id)
+        comment = _agent_comment(db, artifact_id)
 
-        nodes = feedback_nodes(db, "owner")
-        assert len(nodes) == 3 and nodes[2]["id"] != queued["id"]
-        assert service.get_node(queued["id"], db=db).description == queued["description"]
+        assert len(feedback_nodes(db, "owner")) == 2
+        joined = service.get_node(queued["id"], db=db)
+        assert f"Comment {comment['id']}" in joined.description
+        assert not joined.later
+        flips = db.execute(
+            "SELECT json_extract(payload_json,'$.later') AS later FROM plan_node_events "
+            "WHERE node_id=? AND event='node_later' ORDER BY rowid", (queued["id"],),
+        ).fetchall()
+        assert [row["later"] for row in flips] == [1, 0]
     finally:
         db.close()
 
@@ -303,7 +353,7 @@ def test_a_comment_joining_an_edit_only_task_recounts_its_acceptance(isolated_db
         seed_thread(db, "owner")
         seed_thread(db, "author", title="Reviewer")
         artifact_id = seed_document(db, "owner")
-        _agent_comment(db, artifact_id)
+        _busy(db)
         _agent_edit(db, artifact_id)
         _, queued = feedback_nodes(db, "owner")
         assert COMMENT_ACCEPTANCE not in queued["acceptance_criteria"]
@@ -368,7 +418,7 @@ def test_a_task_holding_only_persons_comments_is_not_settled_by_resolving_them(i
     try:
         seed_thread(db, "owner")
         artifact_id = seed_document(db, "owner")
-        add_person_comment(db, artifact_id)
+        add_person_comment(db, seed_document(db, "owner"))
         first, _ = add_person_comment(db, artifact_id)
         second, _ = add_person_comment(db, artifact_id)
         _, queued = feedback_nodes(db, "owner")
@@ -397,7 +447,7 @@ def _queued_edit_task(db, edit) -> tuple[str, dict]:
     seed_thread(db, "author", title="Reviewer")
     seed_thread(db, "second", title="Editor")
     artifact_id = seed_document(db, "owner")
-    _agent_comment(db, artifact_id)
+    _busy(db)
     edit(db, artifact_id)
     _, queued = feedback_nodes(db, "owner")
     assert db.execute(_HANDED, (queued["id"],)).fetchone() is None
