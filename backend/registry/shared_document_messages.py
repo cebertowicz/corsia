@@ -61,10 +61,17 @@ def bypass_notice(path_rel: str, owner_title: str) -> str:
     )
 
 
-def accept_refusal(owner_title: str) -> str:
-    """The refusal when a non-owner agent tries to accept or reject a suggestion."""
+def accept_refusal(owner_title: str, *, person_owned: bool) -> str:
+    """The refusal when an agent that may not edit the document accepts or rejects a suggestion.
+
+    It names only who may decide (``shared_principals.may_edit_document``): the conductor may not
+    on a document the person owns. Its author may still reject its own, to withdraw it
+    (``doceditor.comment_permissions.check_decider``).
+    """
+    who = ("Only the user, who owns this document," if person_owned
+           else f"Only the document's owner ({owner_title}), the conductor, or the user")
     return (
-        f"Only the document's owner ({owner_title}), the conductor, or the user can accept or "
-        "reject suggestions. To propose a change, suggest it with `doc_comment_create` "
-        "(`doc_path`, `quote`, `replacement`); to raise a point, reply to the suggestion."
+        f"{who} can accept or reject its suggestions. You can reject a suggestion of your own "
+        "to withdraw it, then suggest again to replace it. To propose a change, suggest it with "
+        "`doc_comment_create` (`doc_path`, `quote`, `replacement`); to raise a point, reply to the suggestion."
     )
