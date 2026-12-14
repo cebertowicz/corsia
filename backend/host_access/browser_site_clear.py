@@ -56,7 +56,16 @@ def cookie_matches(cookie: object, domain: str) -> bool:
     return bool(host) and registrable_domain(host) == domain
 
 
-async def _close_site_targets(cdp, targets: list, domain: str, origins: set[str]) -> None:
+async def _split_pages(cdp, targets: list, domain: str, origins: set[str]) -> tuple[list[str], str | None]:
+    """The pages showing the site, and the session of one default-profile page that stays open, if any.
+
+    Adds every site origin a page shows to `origins`.
+    """
+    contexts = (await _call(cdp, "Target.getBrowserContexts")).get("browserContextIds")
+    if not isinstance(contexts, list):
+        raise RuntimeError("browser contexts could not be read")
+    closing: list[str] = []
+    staying = None
     for target in targets:
         if not isinstance(target, dict) or target.get("type") != "page":
             continue
@@ -72,9 +81,10 @@ async def _close_site_targets(cdp, targets: list, domain: str, origins: set[str]
             seen.add(origin)
         origins.update(seen)
         if seen:
-            result = await _call(cdp, "Target.closeTarget", targetId=target_id)
-            if result.get("success") is not True:
-                raise RuntimeError("target close was not confirmed")
+            closing.append(target_id)
+        elif staying is None and target.get("browserContextId") not in contexts:
+            staying = session  # getBrowserContexts lists only created contexts, so this page uses the default one
+    return closing, staying
 
 
 async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] = ()) -> None:
@@ -100,25 +110,31 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
         targets = (await _call(cdp, "Target.getTargets")).get("targetInfos")
         if not isinstance(targets, list):
             raise RuntimeError("target read did not return a list")
-        # Keep Chrome alive when closing its last tab; Network.deleteCookies also needs a page session.
-        target_id = (await _call(cdp, "Target.createTarget", url="about:blank")).get("targetId")
-        if not isinstance(target_id, str):
-            raise RuntimeError("clear target could not be created")
-        try:
-            await _close_site_targets(cdp, targets, domain, origins)
+        closing, session = await _split_pages(cdp, targets, domain, origins)
+        # Network.deleteCookies and Storage.clearDataForOrigin need a page session, and closing Chrome's last tab
+        # would end it, so the clear works through a page that stays open. It makes a page only when none does,
+        # and leaves that page open as the browser's tab: a page opened and closed again within the clear can
+        # close under a client still attaching to it, and Chrome then drops that client's pending reply, so the
+        # agent's daemon waits on it for good (#3776).
+        if session is None:
+            target_id = (await _call(cdp, "Target.createTarget", url="about:blank")).get("targetId")
+            if not isinstance(target_id, str):
+                raise RuntimeError("clear target could not be created")
             session = (await _call(cdp, "Target.attachToTarget", targetId=target_id, flatten=True)).get("sessionId")
             if not isinstance(session, str):
                 raise RuntimeError("clear target could not be attached")
-            await _call(cdp, "Network.enable", session=session)
-            for cookie in matched:
-                params = {key: cookie[key] for key in ("name", "domain", "path", "partitionKey") if key in cookie}
-                if not all(key in params for key in ("name", "domain", "path")):
-                    raise RuntimeError("cookie identity incomplete")
-                await _call(cdp, "Network.deleteCookies", session=session, **params)
-            for origin in sorted(origins):
-                await _call(cdp, "Storage.clearDataForOrigin", session=session, origin=origin, storageTypes="all")
-            remaining = (await _call(cdp, "Storage.getCookies")).get("cookies")
-            if not isinstance(remaining, list) or any(cookie_matches(cookie, domain) for cookie in remaining):
-                raise RuntimeError("site cookies remain after clearing")
-        finally:
-            await _call(cdp, "Target.closeTarget", targetId=target_id)
+        for target_id in closing:
+            result = await _call(cdp, "Target.closeTarget", targetId=target_id)
+            if result.get("success") is not True:
+                raise RuntimeError("target close was not confirmed")
+        await _call(cdp, "Network.enable", session=session)
+        for cookie in matched:
+            params = {key: cookie[key] for key in ("name", "domain", "path", "partitionKey") if key in cookie}
+            if not all(key in params for key in ("name", "domain", "path")):
+                raise RuntimeError("cookie identity incomplete")
+            await _call(cdp, "Network.deleteCookies", session=session, **params)
+        for origin in sorted(origins):
+            await _call(cdp, "Storage.clearDataForOrigin", session=session, origin=origin, storageTypes="all")
+        remaining = (await _call(cdp, "Storage.getCookies")).get("cookies")
+        if not isinstance(remaining, list) or any(cookie_matches(cookie, domain) for cookie in remaining):
+            raise RuntimeError("site cookies remain after clearing")
