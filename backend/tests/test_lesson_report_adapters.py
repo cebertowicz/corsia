@@ -23,6 +23,10 @@ def report_target(isolated_db, tmp_path, monkeypatch):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setattr(measurement, "WORKSPACE", workspace)
+    # The seeded guidance loads carry a fixed 2026-09-21 date; pin the report's twelve-week
+    # window to 2026-10-07 so they never age out of it on a calendar date.
+    from datetime import datetime, timezone
+    monkeypatch.setattr("core.measurement_scope._now", lambda: datetime(2026, 10, 7, 12, tzinfo=timezone.utc))
     db = sqlite3.connect(isolated_db)
     db.row_factory = sqlite3.Row
     db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES('project','P','t','t')")
