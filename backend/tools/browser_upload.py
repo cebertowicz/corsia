@@ -28,8 +28,9 @@ class BrowserUploadTool(Tool):
         "its size and the site it was attached to. Attaching hands the files to that site, so attach only what "
         "the task needs.\n\n"
         "Get the field's ref from browser_snapshot (e.g. @e12); a page that styles its upload button often keeps "
-        "the real field hidden, so a CSS selector such as 'input[type=file]' also works, except on a page where a "
-        "saved login was filled, which takes a ref."
+        "the real field hidden, so a CSS selector such as 'input[type=file]' also works, except for a field inside "
+        "a page component (a shadow root), which a CSS selector doesn't reach, and on a page where a saved login "
+        "was filled: both take a ref."
     )
     parameters = {
         "type": "object",

@@ -36,6 +36,15 @@ PAGE = """<!doctype html><title>Upload</title>
 <script>document.querySelector('#top').addEventListener('change', event => {
   document.title = 'picked:' + [...event.target.files].map(file => file.name + '=' + file.size).join(',');
 });</script>"""
+# The page's only file field sits in a component's open shadow root, as component-library forms put it.
+COMPONENT = """<!doctype html><title>Component</title><upload-box></upload-box>
+<script>customElements.define('upload-box', class extends HTMLElement { connectedCallback() {
+  const root = this.attachShadow({mode: 'open'});
+  root.innerHTML = '<input type=file id=deep aria-label="Component upload">';
+  root.querySelector('#deep').addEventListener('change', event => {
+    document.title = 'picked:' + [...event.target.files].map(file => file.name + '=' + file.size).join(',');
+  });
+} });</script>"""
 FRAME = """<!doctype html><title>Frame</title><input type=file id=inner aria-label="Frame upload">
 <script>document.querySelector('#inner').addEventListener('change', () => { parent.postMessage('frame-picked', '*'); });
 </script>"""
@@ -47,7 +56,7 @@ def _site():
         def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler protocol name
             port = self.server.server_port
             body = {"/upload.html": PAGE.replace("__FRAME__", f"http://localhost:{port}/frame.html"),
-                    "/frame.html": FRAME}.get(self.path)
+                    "/frame.html": FRAME, "/component.html": COMPONENT}.get(self.path)
             if body is None:
                 self.send_error(404)
                 return
@@ -135,6 +144,21 @@ async def test_the_pages_own_field_receives_the_files_by_ref_and_by_selector(age
         reply = await upload("#top", "proof.pdf", "notes.txt")
         assert reply == "Attached to 127.0.0.1: proof.pdf (14 bytes); notes.txt (5 bytes).", reply
         assert "picked:proof.pdf=14,notes.txt=5" in await _title(run)
+
+
+async def test_a_field_inside_a_component_is_reached_by_ref_and_a_css_selector_is_told_to_use_it(agent):
+    workspace, upload, run, _socket_dir = agent
+    (workspace / "proof.pdf").write_bytes(b"%PDF-1.4 proof")
+    with _site() as origin:
+        assert not (await run("open", f"{origin}/component.html")).startswith("Error")
+        for selector in ("input[type=file]", "#deep"):
+            reply = await upload(selector, "proof.pdf")
+            assert reply == browser_upload.NOT_TOP_DOCUMENT, (selector, reply)
+            assert "page component" in reply and "its ref" in reply
+        assert "picked:" not in await _title(run)
+        reply = await upload(await _ref(run, "Component upload"), "proof.pdf")
+        assert reply == "Attached to 127.0.0.1: proof.pdf (14 bytes).", reply
+        assert "picked:proof.pdf=14" in await _title(run)
 
 
 async def test_a_field_in_another_sites_frame_is_refused_and_gets_nothing(agent):
