@@ -195,7 +195,7 @@ async def _invoke(fork_id: str, cold: Any, cancel_event: asyncio.Event):
     try:
         return await invoke_fork(request, cancel_event, kind=COMMENT_SIDE_RUN_KIND)
     except WarmForkUnusable:
-        if request is cold or sum((_steps.get(fork_id) or Counter()).values()):
+        if request is cold or _steps.get(fork_id):  # a step only ever adds to the counter
             raise
     _start_mode[fork_id] = "cold_after_warm"
     return await invoke_fork(cold, cancel_event, kind=COMMENT_SIDE_RUN_KIND)
