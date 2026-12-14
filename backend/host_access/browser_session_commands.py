@@ -230,11 +230,16 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
             browser_pane_state.agent_acted(thread_id)
         if shared_write:
             try:
-                return _noted(await browser_dom_write.shared_action(command, endpoint, args, partial(browser_pane_state.agent_acted, thread_id)), note)
+                written = await browser_dom_write.shared_action(command, endpoint, args, partial(browser_pane_state.agent_acted, thread_id))
             except browser_dom_write.DomWriteRefused as exc:
                 await asyncio.to_thread(emit_product_event, "browser_pane", "agent_write_refused", thread_id=thread_id,
                                         properties={"command": args[0], "reason": exc.reason})
                 raise
+            if written == browser_dom_write.PAGE_CHANGED_VALUE:
+                # Not a refusal: the write applied and the page's own handler then replaced the value.
+                await asyncio.to_thread(emit_product_event, "browser_pane", "agent_write_page_changed", thread_id=thread_id,
+                                        properties={"command": args[0]})
+            return _noted(written, note)
         saved_sign_in = bool(runtime.record.profile or runtime.record.copy_of)
         if guarded and args[0] == "fill" and len(args) == 3 and await browser_dom_write.is_dropdown(command, endpoint, args[1]):
             # The native fill clears a dropdown's choice and still reports it filled. With the pane open a fill

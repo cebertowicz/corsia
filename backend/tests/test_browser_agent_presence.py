@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-from host_access import browser_cdp, browser_control, browser_dom_frames, browser_dom_write, browser_pane, browser_pane_state
+from host_access import (browser_cdp, browser_control, browser_dom_frames, browser_dom_write, browser_pane, browser_pane_state,
+                         browser_session_commands)
 from host_access.browser_cli import CommandResult
 from host_access.browser_session_state import BrowserRuntime, BrowserSessionError, BrowserSessionRecord
 from host_access.browser_sessions import BrowserSessionOwner
@@ -101,6 +102,26 @@ async def test_ref_click_is_refused_before_input_when_person_has_control(monkeyp
     with pytest.raises(BrowserSessionError, match=browser_control.PERSON_STEP):
         await owner.run("thread-1", ("click", "@e1"), session="existing")
     assert input_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply, events", [
+    (browser_dom_write.PAGE_CHANGED_VALUE, [(("browser_pane", "agent_write_page_changed"), {"command": "fill"})]),
+    ("ok", []),
+], ids=["page_changed", "ok"])
+async def test_a_shared_write_the_page_then_changed_is_counted_as_its_own_outcome(monkeypatch, reply, events):
+    owner = _owner(monkeypatch, {"shown": False})
+    browser_control.pane_connected("thread-1", "pane-1")
+    emitted = []
+
+    async def shared_write(*_args):
+        return reply
+
+    monkeypatch.setattr(browser_dom_write, "shared_action", shared_write)
+    monkeypatch.setattr(browser_session_commands, "emit_product_event",
+                        lambda *args, **kwargs: emitted.append((args, kwargs["properties"])))
+    assert await owner.run("thread-1", ("fill", "@e2", "325"), session="existing") == reply
+    assert emitted == events
 
 
 @pytest.mark.asyncio
