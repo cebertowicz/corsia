@@ -31,10 +31,12 @@ _WORLD = "corsia-saved-login"
 PAGE_ADDRESS = "page"
 
 
-# Shared by every script below: the prototypes' own getters, and the submit button and action of a form (a submit
-# button's own formaction wins, as it does when the form is sent). The method covers every way the browser can send
-# the form: by the form's own method (form.submit(), requestSubmit() with no button, Enter with no submit button) or
-# by any submit button that declares a formmethod. The buttons are every one whose form owner is the form, not
+# Shared by every script below: the prototypes' own getters, and the submit button, action and method of a form. The
+# action and the method each cover every way the browser can send the form: by the form's own action and method
+# (form.submit(), requestSubmit() with no button, Enter with no submit button, a button that declares neither) or by
+# any submit button that declares a formaction or a formmethod, wherever it stands among the buttons. The action is
+# every place the form can send, one per line: the URL parser drops line breaks, so only a value that doesn't parse
+# keeps one, and the browser sends nothing to such a value. The buttons are every one whose form owner is the form, not
 # form.elements, which leaves out image buttons (<input type=image>) though they send the form. The method is 'get'
 # when any send path is GET, so such a form is refused;
 # otherwise the declared methods joined, '' when nothing declares one. A form that declares nothing is usually sent
@@ -59,9 +61,9 @@ const controls = form => [...all(root(form), 'button, input')]
 const submitter = form => form && controls(form).find(submits) || null;
 const action = form => {
   if (!form) return '';
-  const button = submitter(form);
-  return button && declares(button, 'formaction')
-    ? own(button instanceof HTMLButtonElement ? B : I, 'formAction').call(button) : formAction.call(form);
+  return [...new Set([formAction.call(form), ...controls(form)
+    .filter(el => submits(el) && declares(el, 'formaction'))
+    .map(el => own(el instanceof HTMLButtonElement ? B : I, 'formAction').call(el))])].join('\n');
 };
 const method = form => {
   if (!form) return '';
@@ -82,7 +84,7 @@ const post = form => { if (!form || declares(form, 'method')) return true;
 """
 
 # Finds the one shown password field in this frame (browser_shown: never one the person can't see) and keeps it, its
-# form and its username field in this isolated world. Returns counts and the resolved action URL and method only.
+# form and its username field in this isolated world. Returns counts and the form's resolved actions and method only.
 _FIND = "(() => {" + _HELPERS + "const shown = " + SHOWN + ";" + r"""
 const shadow = own(Element.prototype, 'shadowRoot');
 const inputs = scope => { const found = [...all(scope, 'input')].filter(el => el instanceof HTMLInputElement);
@@ -231,10 +233,18 @@ def https_url(url: object) -> str | None:
 
 
 def _action_refusal(action: object, site_origin: str) -> str | None:
-    """None when a form's resolved action is https on the saved site's registrable domain, else its refusal key:
-    'insecure_action' for the saved site without https, 'form_action' for any other site."""
+    """None when every place a form can send (its resolved actions, one per line) is https on the saved site's
+    registrable domain, else its refusal key: 'form_action' when any is another site, else 'insecure_action' for the
+    saved site without https."""
+    if not isinstance(action, str):
+        return "form_action"
+    found = {_one_action_refusal(place, site_origin) for place in action.split("\n")}
+    return "form_action" if "form_action" in found else "insecure_action" if "insecure_action" in found else None
+
+
+def _one_action_refusal(action: str, site_origin: str) -> str | None:
     try:
-        host = urlsplit(action).hostname if isinstance(action, str) else None
+        host = urlsplit(action).hostname
         site = urlsplit(site_origin).hostname
     except ValueError:
         return "form_action"
