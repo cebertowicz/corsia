@@ -187,8 +187,7 @@ def create_child_thread(
         user_id=user_id, thread_id=sid, title=title or "Subagent", model=model,
         project_id=project_id, spawned_by=parent_thread_id,
         parent_thread_id=parent_thread_id, created_at=_now(),
-        account_id=account_id, actor_thread_id=parent_thread_id,
-        reasoning_effort=reasoning_effort, db=db,
+        account_id=account_id, actor_thread_id=parent_thread_id, reasoning_effort=reasoning_effort, db=db,
     )
     return sid
 

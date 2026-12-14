@@ -17,10 +17,11 @@ from infra.db_async import run_in_db
 from infra.fresh_threads import create_visible_fresh_thread
 from infra.send_service import send_thread_input
 from infra.send_types import InboxQueuedInput
-from llm.delegation_model import dispatch_scope, eligible_delegation_model, eligible_delegation_row
+from llm.delegation_model import dispatch_scope, eligible_delegation_model
 from subagents.cc_invocation import CONFINEMENT_NONE, CONFINEMENT_UNTRUSTED, CONFINEMENTS
 from tools import delegation
 from tools.base import Tool
+from tools.delegation_effort import EFFORT_FIELD, admit_effort, parse_effort
 from tools.handed_task import VERSION_FIELD, version_refusal, with_task_line
 
 if TYPE_CHECKING:
@@ -99,7 +100,7 @@ class DelegateTaskTool(Tool):
                         "that could carry injected instructions; any model."
                     ),
                 },
-                "effort": delegation.EFFORT_FIELD,
+                "effort": EFFORT_FIELD,
                 "read_paths": {
                     "type": ["array", "null"], "items": {"type": "string"},
                     "description": (
@@ -169,21 +170,17 @@ async def _spawn(
     confinement, read_paths = confined
     scope = dispatch_scope(kwargs, parent.get("project_id"))
     # A rule-started worker's level was checked with its workflow's settings.
-    effort, effort_error = (kwargs.get("effort"), None) if rule_start is not None else delegation.parse_effort(kwargs)
+    effort, effort_error = (kwargs.get("effort"), None) if rule_start is not None else parse_effort(kwargs)
     if effort_error:
         return effort_error
-    check_effort = effort is not None and rule_start is None
     receipt: dict[str, str] = {}
-    if check_effort:
-        model, status_row, refusal = await run_in_db(partial(eligible_delegation_row, requested_model, **scope))
-    else:
+    if effort is None or rule_start is not None:
         model, refusal = await run_in_db(partial(eligible_delegation_model, requested_model, **scope))
+        refusal = refusal and f"Error: {refusal}"
+    else:
+        model, receipt, refusal = await admit_effort(requested_model, effort, scope)
     if refusal:
-        return f"Error: {refusal}"
-    if check_effort and status_row is not None:
-        receipt, effort_error = delegation.effort_receipt(status_row, effort)
-        if effort_error:
-            return effort_error
+        return refusal
     try:
         requested_is_cc = delegation._is_cc_model(model)
     except Exception as exc:

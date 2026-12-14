@@ -324,6 +324,26 @@ async def test_delegate_create_thread_chat_without_effort_is_as_before(world):
     assert "effort" not in receipt and receipt["thread_kind"] == "chat"
 
 
+@pytest.mark.asyncio
+async def test_delegate_create_thread_chat_with_a_blank_effort_is_created_as_before(world):
+    from tools.delegation import DelegateCreateThreadTool
+
+    receipt = json.loads(await DelegateCreateThreadTool().execute(
+        model="claude-code/sonnet", effort="   ", _thread_id=OWNER))
+    assert "effort" not in receipt and receipt["thread_kind"] == "chat"
+
+
+@pytest.mark.asyncio
+async def test_delegate_create_thread_chat_with_a_non_string_effort_is_refused_as_not_a_string(world):
+    from infra.database import get_db
+    from tools.delegation import DelegateCreateThreadTool
+
+    before = get_db().execute("SELECT COUNT(*) FROM threads").fetchone()[0]
+    refusal = await DelegateCreateThreadTool().execute(model="claude-code/sonnet", effort=3, _thread_id=OWNER)
+    assert refusal == "Error: effort must be a string. Nothing was started. Send it again without effort."
+    assert get_db().execute("SELECT COUNT(*) FROM threads").fetchone()[0] == before
+
+
 # ---- a worker's next turn, through the real send path -----------------------------------------------
 
 

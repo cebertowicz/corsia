@@ -17,6 +17,7 @@ from infra.send_broadcast import announce_successor_turn, broadcast_claimed_batc
 from infra.send_types import InboxQueuedInput, InputReceipt, SendResult
 from infra.thread_input_types import ClaimedBatch, batch_option
 from infra.time import utc_now_iso
+from infra.turn_effort import turn_effort as _turn_effort
 from infra.turn_admission_driver import drive_turn_admission
 
 
@@ -35,20 +36,6 @@ async def _settle_accepted(attempt_id: str, evidence: ProviderWriteEvidence) -> 
 async def _bind_exact_turn(batch: ClaimedBatch, turn_id: str, _previous) -> None:
     if turn_id != batch.turn_id:
         raise RuntimeError("provider tried to replace the admitted Turn identity")
-
-
-def _turn_effort(batch: ClaimedBatch, prepared: PreparedBatch) -> str | None:
-    """The per-send level, else a worker's saved level for a harness that launches with it.
-
-    A worker is a thread an agent started. Its level is chosen once at creation, so a
-    wake or a restart of its Claude Code or Codex process runs at it, not at the default.
-    Every other thread keeps the per-send level only.
-    """
-    sent = batch_option(batch, "reasoning_effort")
-    if sent is not None or not prepared.is_subagent or prepared.provider not in ("cc", "codex"):
-        return sent
-    row = prepared.thread_row
-    return (row["reasoning_effort"] if "reasoning_effort" in row.keys() else None) or None
 
 
 def _dispatch_context(
