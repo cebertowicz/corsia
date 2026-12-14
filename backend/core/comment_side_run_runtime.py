@@ -98,7 +98,7 @@ def _instruction(db, fork_id: str) -> tuple[str, str, str]:
     comments, edits = feedback_answered.unanswered(db, node.id), feedback_answered.unchecked_edits(db, node.id)
     text = instruction(
         page=page_label(page, working_dir), task=node.title, node_id=node.id, plan_id=node.plan_id,
-        description=str(node.description or ""),
+        revision=node.revision, description=str(node.description or ""),
         open_lines=public.owed_lines(db, comments, edits) if comments or edits else "",
     )
     return text, str(page["thread_id"]), working_dir

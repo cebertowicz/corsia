@@ -5,7 +5,9 @@ or taken by a restart's reconcile) every call is refused, reads included. Page w
 tools must name the page: a path resolves against the run's working folder and is compared by its
 real path, so a relative path, a symlink or another file that is not the page is refused, the way
 ``review_fork_scope.authorize_tool`` binds a review's document. The plan calls let through are
-reading the page's task by its id and adding a follow-up to it; every other plan call is refused.
+reading the page's task by its id and adding a follow-up to it; every other plan call is refused. An
+add_follow_up whose params isn't an object is answered with the exact call and never reaches the tool,
+which could parse a string into params naming another task.
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ def authorize_tool(request, name: str, arguments: dict) -> None:
             raise PermissionError(PAGE_GONE_REFUSAL)
         if name in _PLAN_TOOLS:
             if not _page_task_call(name, arguments, str(page["node_id"])):
-                raise PermissionError(_plan_refusal(db, str(page["node_id"])))
+                raise PermissionError(_plan_refusal(db, str(page["node_id"]), _malformed_follow_up(name, arguments)))
             return
         refusal = SCOPE_REFUSAL.format(page=page_label(page, request.working_dir))
         if name in _PAGE_WRITES:
@@ -76,16 +78,25 @@ def _no_page_named(page, working_dir: str) -> str:
     return NO_PAGE_NAMED.format(key="artifact_id", value=page["artifact_id"])
 
 
-def _plan_refusal(db, node_id: str) -> str:
-    """The plan refusal naming the page's task by its ids; the page-gone refusal once that task can't be read."""
+def _plan_refusal(db, node_id: str, follow_up: bool = False) -> str:
+    """The plan refusal naming the page's task by its ids, or the exact follow-up call at its current revision
+    when ``follow_up``; the page-gone refusal once that task can't be read."""
     from plans import public
-    from prompts.comment_side_run import PAGE_GONE_REFUSAL, PLAN_REFUSAL
+    from prompts.comment_side_run import PAGE_GONE_REFUSAL, PLAN_REFUSAL, follow_up_call
 
     try:
         node = public.get_node(node_id, db=db)
     except public.PlanError:
         return PAGE_GONE_REFUSAL
+    if follow_up:
+        return follow_up_call(node_id=node.id, plan_id=node.plan_id, revision=node.revision)
     return PLAN_REFUSAL.format(node_id=node.id, plan_id=node.plan_id)
+
+
+def _malformed_follow_up(name: str, arguments: dict) -> bool:
+    """An add_follow_up whose params isn't an object (a list of keys, a string), whatever task it may name."""
+    return (name == "plan_update" and arguments.get("operation") == "add_follow_up"
+            and not isinstance(arguments.get("params"), dict))
 
 
 def _page_task_call(name: str, arguments: dict, node_id: str) -> bool:

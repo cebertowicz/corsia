@@ -140,6 +140,40 @@ def test_a_follow_up_on_any_other_task_is_refused_before_it_reaches_the_plan(iso
     assert plan_tools.calls == ["plan_read"] and fork_id not in runtime._follow_ups
 
 
+def test_an_add_follow_up_whose_params_is_not_an_object_is_told_the_exact_call_and_writes_nothing(
+        isolated_db, started, plan_tools):
+    """A list of key names, or a string the tool could parse into params naming another task, never reaches the
+    plan: the refusal is the call to make, at the task's current revision."""
+    from core import comment_side_run_runtime as runtime
+
+    page, busy, fork_id = _setup()
+    node = _node(page)
+    told = text.follow_up_call(node_id=page, plan_id=node["plan_id"], revision=node["revision"])
+    before = _count_nodes()
+    for params in (["acceptance_criteria", "expected_revision", "intent", "node_id", "size", "title"],
+                   json.dumps({"node_id": busy, "expected_revision": _node(busy)["revision"], "title": "Elsewhere",
+                               "acceptance_criteria": "x", "size": "S"})):
+        arguments = {"plan_id": node["plan_id"], "mutation_id": uuid.uuid4().hex, "operation": "add_follow_up",
+                     "params": params}
+        assert _call(plan_tools, fork_id, "plan_update", arguments) == told
+    assert plan_tools.calls == [] and _count_nodes() == before and fork_id not in runtime._follow_ups
+
+
+def test_an_add_follow_up_on_another_task_still_gets_the_plan_refusal(isolated_db, started, plan_tools):
+    page, busy, fork_id = _setup()
+    arguments = _add(plan_tools, fork_id, "Elsewhere", node_id=busy)
+    assert _call(plan_tools, fork_id, "plan_update", arguments) == _refusal(page, _node(page)["plan_id"])
+    assert plan_tools.calls == ["plan_read"]
+
+
+def _count_nodes() -> int:
+    db = get_db()
+    try:
+        return db.execute("SELECT COUNT(*) FROM plan_nodes").fetchone()[0]
+    finally:
+        db.close()
+
+
 def test_the_instruction_names_the_page_s_task_and_plan_by_the_ids_its_plan_calls_take(isolated_db, started):
     page, _busy, fork_id = _setup()
     assert _ids(fork_id) == (page, _node(page)["plan_id"])

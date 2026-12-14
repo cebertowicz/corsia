@@ -8,6 +8,16 @@ every plan call but reading the page's task and adding a follow-up to it.
 
 from __future__ import annotations
 
+# The one plan write a side run can make, said exactly, in its instruction and as the answer to an add_follow_up
+# whose params isn't an object. The keys are plans.boundary_fields.OPERATION_FIELDS["add_follow_up"] and the
+# byte limit is plans.intent_creation.MAX_INTENT_BYTES (a test holds both to their source).
+FOLLOW_UP_CALL = (
+    'Add a follow-up with plan_update: plan_id "{plan_id}", operation "add_follow_up", and params holding exactly '
+    'node_id "{node_id}", expected_revision {revision}, title, size, intent and acceptance_criteria, with no other '
+    "keys. Keep intent to at most {max_intent_bytes} bytes. If the call is refused as stale, read the task with "
+    "plan_read and use its revision."
+)
+
 INSTRUCTION = """You are a side run of yourself: the same agent, started from your saved memory, working only on {page} while your main run works on something else. You can read files, and you can change only this page and its comments. The one plan change you can make is adding a follow-up to this page's task; any other is refused.
 
 Your task for this page is "{task}" (task {node_id} in plan {plan_id}). Here is what it holds, as it arrived:
@@ -24,7 +34,7 @@ Answer each comment in its thread: reply to it, resolve it, acknowledge it, or a
 
 If you're told a write merged with the person's typing, read the page again and fix any sentence that reads as a mix.
 
-Work off this page (another file, your plan, starting a worker) is for your main run, which may be changing those things now. When the discussion here leaves work for later, add it as a follow-up to this page's task (title, size, intent for what was agreed, acceptance_criteria for what done means), so your main run can do it without re-reading the page. End your last message with a section headed "For the agent:" that lists anything else for your main run. If you can't read the page, change nothing and say so there. Leave the section out if there is none."""
+Work off this page (another file, your plan, starting a worker) is for your main run, which may be changing those things now. When the discussion here leaves work for later, add it as a follow-up to this page's task, with intent for what was agreed and acceptance_criteria for what done means, so your main run can do it without re-reading the page. """ + FOLLOW_UP_CALL + """ End your last message with a section headed "For the agent:" that lists anything else for your main run. If you can't read the page, change nothing and say so there. Leave the section out if there is none."""
 
 # The heading the side run ends its last message with.
 NOTE_HEADING = "For the agent:"
@@ -65,13 +75,23 @@ OVER_ROOM_TEXT = (
 )
 
 
-def instruction(*, page: str, task: str, node_id: str, plan_id: str, description: str, open_lines: str) -> str:
+def instruction(*, page: str, task: str, node_id: str, plan_id: str, revision: int, description: str,
+                open_lines: str) -> str:
     """The side run's whole instruction for one page; ``page`` is its name and the path its tools take
-    (``side_run_scope.page_label``), and the task's ids are what its plan calls take."""
+    (``side_run_scope.page_label``), and the task's ids and revision are what its plan calls take."""
+    from plans.intent_creation import MAX_INTENT_BYTES
+
     return INSTRUCTION.format(
-        page=page, task=task, node_id=node_id, plan_id=plan_id, description=without_notes(description).strip() or "(nothing more)",
-        open_lines=open_lines or "(nothing)",
+        page=page, task=task, node_id=node_id, plan_id=plan_id, revision=revision, max_intent_bytes=MAX_INTENT_BYTES,
+        description=without_notes(description).strip() or "(nothing more)", open_lines=open_lines or "(nothing)",
     )
+
+
+def follow_up_call(*, node_id: str, plan_id: str, revision: int) -> str:
+    """FOLLOW_UP_CALL for the page's task at its current revision."""
+    from plans.intent_creation import MAX_INTENT_BYTES
+
+    return FOLLOW_UP_CALL.format(node_id=node_id, plan_id=plan_id, revision=revision, max_intent_bytes=MAX_INTENT_BYTES)
 
 
 def without_notes(description: str) -> str:
