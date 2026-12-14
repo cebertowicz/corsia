@@ -10,7 +10,7 @@ def _json(data: dict[str, Any]) -> str:
     return json.dumps(data, sort_keys=True)
 
 
-def _delegate_pending_switch(
+def pending_reply(
     thread_id: str,
     model: str,
     checkpoint_override,
@@ -39,7 +39,7 @@ def _delegate_pending_switch(
     )
 
 
-def _delegate_committed_switch(thread_id: str, outcome) -> str:
+def committed_reply(thread_id: str, outcome) -> str:
     from thread.model_row import continuity_note
 
     projection_mode = (

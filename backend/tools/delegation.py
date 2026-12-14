@@ -15,7 +15,6 @@ from infra.thread_input_types import held_admission_line
 from llm.delegation_model import dispatch_scope, eligible_delegation_model
 from tools.base import Tool
 from tools.delegation_effort import EFFORT_FIELD, admit_effort, create_thread_effort
-from tools.delegation_switch import _delegate_committed_switch, _delegate_pending_switch  # noqa: F401 (read as delegation.*)
 from tools.delegation_completion import completion_refusal as _completion_refusal, resolve_child_turn_for_parent
 
 
