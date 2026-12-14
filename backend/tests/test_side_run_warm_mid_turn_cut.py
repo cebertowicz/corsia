@@ -8,6 +8,8 @@ import hashlib
 import json
 import uuid
 
+import pytest
+
 from history.types import DurableBoundaryMessage
 from test_checkpoint_external_adapters import _codex_live_turn, _codex_tool_step, _rollout_bytes
 
@@ -92,6 +94,32 @@ def test_a_codex_cut_taken_mid_turn_is_the_last_finished_turn_and_its_prefix_hol
         stream.write(b'"}\n' + _rollout_bytes(*_codex_tool_step("tool-now", "call-now")[3:]))
     assert codex_rollout_prefix_proof(rollout, cut)[:2] == (size, digest)
     assert hashlib.sha256(read_codex_rollout_prefix(rollout, cut)).hexdigest() == digest
+
+
+@pytest.mark.parametrize("broken", [
+    b'{"type":"event_msg","payload":{"type":"agent_reasoning"}}\r',  # a record ending in a bare carriage return
+    b'{"type":"event_msg",\r"payload":{"type":"agent_reasoning"}}\n',  # a record split by one
+])
+def test_only_the_final_line_may_lack_its_newline(tmp_path, broken):
+    """A line inside the tail without its newline is still an invalid record, so the cut goes cold."""
+    rollout = tmp_path / "rollout.jsonl"
+    rollout.write_bytes(_rollout_bytes(_codex_header(str(uuid.uuid4())), *_codex_live_turn("anchor-row"))
+                        + broken + _rollout_bytes(*_codex_live_turn("next-row")[:2]) + PARTIAL)
+
+    assert _cut(rollout) == "rollout_tail_invalid"
+
+
+def test_a_finished_rollout_whose_boundary_record_lacks_its_newline_is_not_cut_before_it(tmp_path):
+    """The final line is skipped even when it is the boundary: no cut is found, so the run starts cold."""
+    # The turn's last record is the assistant message the boundary names.
+    finished = _rollout_bytes(_codex_header(str(uuid.uuid4())), *_codex_live_turn("anchor-row")[:3])
+    rollout = tmp_path / "rollout.jsonl"
+    rollout.write_bytes(finished)
+    assert _cut(rollout) == "receipt_missing:assistant"  # found, with its newline
+
+    rollout.write_bytes(finished.rstrip(b"\n"))
+
+    assert _cut(rollout) == "boundary_not_found:assistant"
 
 
 def test_a_codex_running_turn_past_the_bounded_tail_starts_cold(tmp_path):

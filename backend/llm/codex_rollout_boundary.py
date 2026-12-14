@@ -159,17 +159,17 @@ def _reverse_tail_records(stream: BinaryIO) -> Iterator[tuple[dict[str, Any], in
         stream.seek(start)
         chunk = stream.read(cursor - start)
         lines = (chunk + carry).splitlines(keepends=True)
+        if cursor == end and lines and not lines[-1].endswith(b"\n"):
+            # The file's final line without its newline: a record a running turn is still writing,
+            # which no cut reaches. Any other line without one is invalid below.
+            lines.pop()
         discard_first = start > floor or partial_first_line
         discarded = lines.pop(0) if discard_first and lines else b""
         carry = discarded
         offset = start + len(discarded)
         records: list[tuple[dict[str, Any], int]] = []
         for line in lines:
-            if not line.endswith(b"\n"):
-                # Only the file's last line can lack its newline: a record a running turn is still
-                # writing, which no cut reaches.
-                continue
-            record = _rollout_record(line)
+            record = _rollout_record(line) if line.endswith(b"\n") else None
             if record is None:
                 raise ValueError("rollout tail contains an invalid record")
             records.append((record, offset))
