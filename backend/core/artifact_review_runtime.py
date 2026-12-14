@@ -149,42 +149,10 @@ def has_running_turn(db, thread_id: str) -> bool:
 
 
 async def _source(request):
-    from core.fork_render import capture_warm_fork_source
-    from infra.database import get_db
+    """The review's warm start when the reviewer's cached prefix can be used, else its cold request."""
+    from core.fork_warm_choice import warm_or_cold
 
-    def cold_only():
-        db = get_db()
-        try:
-            if has_running_turn(db, request.thread_id):
-                return True
-            # The warm source is the reviewer's live session on the thread's bound account;
-            # a review that rolled over to another account starts cold instead.
-            if request.vendor_account_id is None:
-                return False
-            from connections.account_policy import thread_binding
-
-            binding = thread_binding(request.thread_id, request.target.harness, db=db)
-            return binding is not None and str(binding["account_id"]) != request.vendor_account_id
-        finally:
-            db.close()
-
-    if await asyncio.to_thread(cold_only):
-        return request
-    source = await capture_warm_fork_source(
-        request.thread_id, request.cold_source.projection.sealed_boundary, target=request.target,
-        binary=request.binary, reasoning_effort=request.reasoning_effort,
-    )
-    if source is None:
-        return request
-    if request.target.harness == "claude-code" and not source.invocation.mcp_config:
-        return request
-    warm = replace(request, warm_source=source)
-    if request.target.harness == "native":
-        from core.fork_native import warm_input_fits
-
-        if not await warm_input_fits(warm, kind=ARTIFACT_REVIEW_KIND):
-            return request
-    return warm
+    return await warm_or_cold(request, ARTIFACT_REVIEW_KIND)
 
 
 async def _run(request_id: str, request: Any, cancel_event: asyncio.Event) -> None:

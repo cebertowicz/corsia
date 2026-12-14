@@ -1,10 +1,12 @@
 """Start, run and end one comment side run through the shared disposable-fork handles.
 
 The page claim names the run (``doc_page_claims.fork_id``) and commits before ``start`` is
-submitted (``doceditor.page_claims``). The run starts cold from the agent's history, the review
-fork's admission path; warm reuse of the provider cache waits for PR C. Its clean end releases the
-claim with the re-read; a failure releases it without one, or blocks the page at an account usage
-limit.
+submitted (``doceditor.page_claims``). The run starts warm, on the agent's cached provider prefix,
+when the agent has no running turn and its last turn ended within the provider cache's life; else
+it starts cold from the agent's history, the review fork's admission path (``core.fork_warm_choice``).
+A warm start that doesn't fit runs cold once, if it has written nothing yet. Its clean end releases
+the claim with the re-read; a failure releases it without one, or blocks the page at an account
+usage limit.
 """
 
 from __future__ import annotations
@@ -29,6 +31,8 @@ _steps: dict[str, Counter] = {}
 # For the run's one end line: when it started, and what its provider calls measured.
 _started: dict[str, float] = {}
 _spend: dict[str, Counter] = {}
+# How the run started: warm, cold, or cold after a warm start that didn't fit.
+_start_mode: dict[str, str] = {}
 
 # The review wall, the same limit: past it the run stops and its page goes back as after any failure.
 SIDE_RUN_WALL_SECONDS = REVIEW_WALL_SECONDS
@@ -156,7 +160,6 @@ async def _run(fork_id: str, request: Any, cancel_event: asyncio.Event) -> None:
 async def _side_run(fork_id: str, request: Any, cancel_event: asyncio.Event) -> None:
     try:
         from core.checkpoint_runtime import await_checkpoint
-        from core.fork_runtime import invoke_fork
         from infra.checkpoint_queries import active_for_thread
 
         active = await asyncio.to_thread(active_for_thread, request.thread_id)
@@ -166,7 +169,7 @@ async def _side_run(fork_id: str, request: Any, cancel_event: asyncio.Event) -> 
             await await_or_cancel(await_checkpoint(active.id), cancel_event)
             request = await asyncio.to_thread(_cold_request, fork_id)
         request = await COMMENT_SIDE_RUN_KIND.usage_binder(request)
-        result = await invoke_fork(request, cancel_event, kind=COMMENT_SIDE_RUN_KIND)
+        result = await _invoke(fork_id, request, cancel_event)
         if not cancel_event.is_set():
             await COMMENT_SIDE_RUN_KIND.end_handler(fork_id, result)
     except asyncio.CancelledError:
@@ -176,6 +179,25 @@ async def _side_run(fork_id: str, request: Any, cancel_event: asyncio.Event) -> 
             await COMMENT_SIDE_RUN_KIND.limit_or_failure_handler(fork_id, error)
         else:
             logger.warning("comment side run raised after cancel fork_id=%s", fork_id, exc_info=error)
+
+
+async def _invoke(fork_id: str, cold: Any, cancel_event: asyncio.Event):
+    """Run warm when the agent's cache is likely live, else cold; a warm start that doesn't fit runs cold
+    once, only while the run has written nothing, so no write is made twice."""
+    from core.fork_runtime import invoke_fork
+    from core.fork_types import WarmForkUnusable
+    from core.fork_warm_choice import warm_or_cold
+    from infra.checkpoint_admission import IDLE_WARM_DELAY_SECONDS
+
+    request = await warm_or_cold(cold, COMMENT_SIDE_RUN_KIND, warm_within_seconds=IDLE_WARM_DELAY_SECONDS)
+    _start_mode[fork_id] = "cold" if request is cold else "warm"
+    try:
+        return await invoke_fork(request, cancel_event, kind=COMMENT_SIDE_RUN_KIND)
+    except WarmForkUnusable:
+        if request is cold or sum((_steps.get(fork_id) or Counter()).values()):
+            raise
+    _start_mode[fork_id] = "cold_after_warm"
+    return await invoke_fork(cold, cancel_event, kind=COMMENT_SIDE_RUN_KIND)
 
 
 async def record_step(fork_id: str, tool: str, arguments: dict[str, Any]) -> None:
@@ -241,22 +263,24 @@ async def failed(fork_id: str, error=None) -> None:
 
 
 def _forget(fork_id: str) -> None:
-    for kept in (_steps, _started, _spend):
+    for kept in (_steps, _started, _spend, _start_mode):
         kept.pop(fork_id, None)
 
 
 def _log_end(db, fork_id: str, outcome: str) -> None:
     """One INFO line per side run, read before its end changes what it was given: how it ended, whether a
-    person's or only agents' items started it, how long it ran, how many items it was given, and its spend
-    as recorded on the agent (not the page task). cost_usd is - when no call recorded a cost (a
+    person's or only agents' items started it, whether it started warm or cold, how long it ran, how many
+    items it was given, and its spend as recorded on the agent (not the page task), cache reads and writes
+    included. cost_usd is - when no call recorded a cost (a
     subscription seat), and 0.000000 only when calls recorded a zero (a local model)."""
     batches = db.execute("SELECT author_kind, item_count FROM doc_feedback_batches WHERE given_run=?",
                          (fork_id,)).fetchall()
     started, spend = _started.get(fork_id), _spend.get(fork_id) or Counter()
     logger.info(
-        "comment side run end fork_id=%s outcome=%s trigger=%s seconds=%s items=%d tokens_in=%d tokens_out=%d "
-        "tokens_cached=%d tokens_cache_write=%d calls=%d cost_usd=%s",
+        "comment side run end fork_id=%s outcome=%s trigger=%s start=%s seconds=%s items=%d tokens_in=%d "
+        "tokens_out=%d tokens_cached=%d tokens_cache_write=%d calls=%d cost_usd=%s",
         fork_id, outcome, "person" if any(row["author_kind"] == "user" for row in batches) else "agent",
+        _start_mode.get(fork_id, "-"),
         "-" if started is None else round(time.monotonic() - started), sum(int(row["item_count"]) for row in batches),
         *(spend[key] for key in _TOKEN_KEYS), spend["calls"],
         f"{spend['cost_micro_usd'] / 1_000_000:.6f}" if spend["costed"] else "-",
