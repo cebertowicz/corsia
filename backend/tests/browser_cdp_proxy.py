@@ -17,7 +17,7 @@ from http import HTTPStatus
 from urllib.parse import urlsplit
 
 import websockets
-from websockets.asyncio.server import serve
+from websockets.asyncio.server import Server, serve
 
 
 class CdpProxy:
@@ -27,14 +27,15 @@ class CdpProxy:
         self.start = time.monotonic()
         self.rows: collections.deque[str] = collections.deque(maxlen=keep)
         self._upstream: str | None = None
-        self._server = None
+        self._server: Server | None = None
         self._port = 0
         self._ids = itertools.count(1)
 
     async def listen(self) -> None:
-        self._server = await serve(self._handle, "127.0.0.1", 0, max_size=None, compression=None,
-                                   process_request=self._plain_request)
-        self._port = next(iter(self._server.sockets)).getsockname()[1]
+        server = await serve(self._handle, "127.0.0.1", 0, max_size=None, compression=None,
+                             process_request=self._plain_request)
+        self._server = server
+        self._port = next(iter(server.sockets)).getsockname()[1]
 
     def route(self, endpoint: str) -> str:
         """The proxy's address for Chrome's `endpoint`, which becomes where its connections go."""
