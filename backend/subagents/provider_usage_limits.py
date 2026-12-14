@@ -33,8 +33,9 @@ _MONTHS = {
 _STATED_ZONE = re.compile(r"\s*\(?([A-Z][A-Za-z_]+(?:/[A-Za-z0-9_+\-]+)+|[A-Z]{2,5})\b")
 _MODEL_SCOPE = re.compile(r"\bseven_day_([a-z0-9][a-z0-9_-]*)\b", re.IGNORECASE)
 #: Claude Code's per-model weekly refusal: "You've hit your Fable limit · resets ...".
-#: The word before "limit" names the model tier; the words below name an account-wide
-#: window or a throttle instead, so they never become a model scope.
+#: The word before "limit" may name the model tier; the words below name an account-wide
+#: window or a throttle instead. Any other word scopes the verdict only when it names
+#: the model that refused (``model_scope_from_limit``); otherwise the account is limited.
 _NAMED_LIMIT = re.compile(r"\bhit your ([a-z][a-z0-9.-]*) limit\b", re.IGNORECASE)
 _NOT_A_MODEL = frozenset({
     "session", "weekly", "daily", "monthly", "usage", "plan", "subscription",
@@ -59,9 +60,9 @@ def is_provider_usage_or_quota_limit(value: object) -> bool:
         # By 2026-11 the session wording reads "You've hit your 5-hour limit".
         or "session limit" in low
         or "5-hour limit" in low
-        # Codex: "workspace is out of credits".
         # Claude Code's per-model weekly limit: "You've hit your Fable limit" (#3916).
         or _named_model(low) is not None
+        # Codex: "workspace is out of credits".
         or "out of credits" in low
         or "credit balance" in low
         or "insufficient credit" in low
@@ -97,10 +98,19 @@ def _named_model(value: str) -> str | None:
     return match.group(1).lower()
 
 
-def model_scope_from_limit(value: object) -> str | None:
-    """Return a vendor-named model tier from a limit signal, never infer one."""
+def model_scope_from_limit(value: object, model: str | None = None) -> str | None:
+    """Return a vendor-named model tier from a limit signal, never infer one.
+
+    A word from refusal prose is a tier only when it names ``model``, the model
+    that refused (the containment ``usage_verdicts.scope_matches`` applies). A word
+    naming no model would scope a verdict that limits nothing, so it falls back to
+    the account scope (None), where rollover still moves the work.
+    """
     match = _MODEL_SCOPE.search(str(value))
-    return match.group(1).lower() if match is not None else _named_model(str(value))
+    if match is not None:
+        return match.group(1).lower()
+    named = _named_model(str(value))
+    return named if named is not None and model is not None and named in model.lower() else None
 
 
 def _future_aware_timestamp(value: object, *, now: datetime) -> datetime | None:

@@ -929,18 +929,33 @@ def test_generic_retry_wording_is_not_an_account_limit(error: str) -> None:
     assert is_provider_usage_or_quota_limit(error) is False
 
 
-@pytest.mark.parametrize("error, tier", [
+@pytest.mark.parametrize("error, model, tier", [
     # Claude Code's per-model weekly refusal, verbatim (#3916).
     ("You've hit your Fable limit · resets Dec 17 at 11pm (America/Los_Angeles). "
-     "Switch to another model to continue.", "fable"),
-    ("You've hit your Opus limit · resets Dec 17 at 11pm (America/Los_Angeles).", "opus"),
-    ("You’ve hit your Sonnet limit · resets 3pm", "sonnet"),
+     "Switch to another model to continue.", "claude-code/claude-fable-5-2", "fable"),
+    ("You've hit your Opus limit · resets Dec 17 at 11pm (America/Los_Angeles).", "claude-code/opus", "opus"),
+    ("You’ve hit your Sonnet limit · resets 3pm", "claude-code/sonnet", "sonnet"),
 ])
-def test_a_named_model_limit_is_a_limit_scoped_to_that_model(error: str, tier: str) -> None:
+def test_a_named_model_limit_is_a_limit_scoped_to_that_model(error: str, model: str, tier: str) -> None:
     from subagents.provider_usage_limits import model_scope_from_limit
 
     assert is_provider_usage_or_quota_limit(error) is True
-    assert model_scope_from_limit(error) == tier
+    assert model_scope_from_limit(error, model) == tier
+
+
+@pytest.mark.parametrize("error, model", [
+    # A word that names no model, or not the model that refused, never scopes a verdict.
+    ("You've hit your hourly limit · resets 3pm", "claude-code/opus"),
+    ("You've hit your Max limit · resets 3pm", "claude-code/opus"),
+    ("You've hit your Fable limit · resets 3pm", "claude-code/opus"),
+    # The refusing model is unknown: the tier is not trusted.
+    ("You've hit your Opus limit · resets 3pm", None),
+])
+def test_a_word_naming_no_refusing_model_limits_the_account(error: str, model: str | None) -> None:
+    from subagents.provider_usage_limits import model_scope_from_limit
+
+    assert is_provider_usage_or_quota_limit(error) is True
+    assert model_scope_from_limit(error, model) is None
 
 
 @pytest.mark.parametrize("error", [
@@ -976,6 +991,21 @@ def test_terminal_model_limit_refusal_limits_that_model_and_not_its_sibling(isol
     assert sonnet.state != "limited_with_reset"
     verdicts = harness_usage.stored_usage(provider="claude-code", db=db, account_id=default_id("claude-code", db=db))["vendor_verdicts"]
     assert set(verdicts) == {"opus"}
+
+
+@pytest.mark.usefixtures('usage_default_accounts')
+def test_terminal_limit_naming_no_model_limits_the_whole_account(isolated_db) -> None:
+    db = _db()
+    _turn(db, "turn-hourly", "claude-code/opus")
+    finish_turn(
+        "turn-hourly", outcome="error", ended_at="t", successor_turn_id="next", boot_epoch="test-boot",
+        error="You've hit your hourly limit · resets 3pm", db=db,
+    )
+
+    verdicts = harness_usage.stored_usage(provider="claude-code", db=db, account_id=default_id("claude-code", db=db))["vendor_verdicts"]
+    assert set(verdicts) == {"null"}
+    sonnet = harness_usage.connection_availability("claude-code/sonnet", db=db, account_id=model_default_id("claude-code/sonnet", db=db))
+    assert sonnet.state != "ready"
 
 
 @pytest.mark.asyncio
