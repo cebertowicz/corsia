@@ -61,7 +61,7 @@ class _RunningLeader:
 
 
 def test_close_raises_a_standing_denial_while_the_leader_still_runs(monkeypatch, tmp_path):
-    """Only an exited, reaped leader turns a denial into the absence check; a live one never waits unbounded."""
+    """A denial while the leader still runs is raised at the timeout's KILL; close() never waits unbounded."""
     signals: list[int] = []
 
     def killpg(pgid: int, selected: int) -> None:
@@ -85,7 +85,7 @@ def test_close_raises_a_standing_denial_while_the_leader_still_runs(monkeypatch,
     with pytest.raises(PermissionError):
         asyncio.run(run())
     assert not owned.closed and profile.exists()
-    assert signals == [browser_chrome.signal.SIGTERM, browser_chrome.signal.SIGTERM]
+    assert signals == [browser_chrome.signal.SIGTERM, browser_chrome.signal.SIGKILL]
 
 
 def test_close_keeps_probing_while_the_group_is_denied(monkeypatch, tmp_path):
