@@ -32,6 +32,14 @@ _MONTHS = {
 #: A zone stated right after the reset time: an IANA name or an abbreviation.
 _STATED_ZONE = re.compile(r"\s*\(?([A-Z][A-Za-z_]+(?:/[A-Za-z0-9_+\-]+)+|[A-Z]{2,5})\b")
 _MODEL_SCOPE = re.compile(r"\bseven_day_([a-z0-9][a-z0-9_-]*)\b", re.IGNORECASE)
+#: Claude Code's per-model weekly refusal: "You've hit your Fable limit · resets ...".
+#: The word before "limit" names the model tier; the words below name an account-wide
+#: window or a throttle instead, so they never become a model scope.
+_NAMED_LIMIT = re.compile(r"\bhit your ([a-z][a-z0-9.-]*) limit\b", re.IGNORECASE)
+_NOT_A_MODEL = frozenset({
+    "session", "weekly", "daily", "monthly", "usage", "plan", "subscription",
+    "spending", "spend", "credit", "rate", "request", "token", "context",
+})
 
 
 def is_provider_usage_or_quota_limit(value: object) -> bool:
@@ -52,6 +60,8 @@ def is_provider_usage_or_quota_limit(value: object) -> bool:
         or "session limit" in low
         or "5-hour limit" in low
         # Codex: "workspace is out of credits".
+        # Claude Code's per-model weekly limit: "You've hit your Fable limit" (#3916).
+        or _named_model(low) is not None
         or "out of credits" in low
         or "credit balance" in low
         or "insufficient credit" in low
@@ -79,10 +89,18 @@ def is_provider_usage_or_quota_limit(value: object) -> bool:
     )
 
 
+def _named_model(value: str) -> str | None:
+    """The model a "hit your <model> limit" refusal names, or None."""
+    match = _NAMED_LIMIT.search(value)
+    if match is None or match.group(1).lower() in _NOT_A_MODEL:
+        return None
+    return match.group(1).lower()
+
+
 def model_scope_from_limit(value: object) -> str | None:
     """Return a vendor-named model tier from a limit signal, never infer one."""
     match = _MODEL_SCOPE.search(str(value))
-    return match.group(1).lower() if match is not None else None
+    return match.group(1).lower() if match is not None else _named_model(str(value))
 
 
 def _future_aware_timestamp(value: object, *, now: datetime) -> datetime | None:
