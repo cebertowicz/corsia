@@ -458,6 +458,10 @@ async def test_lesson_report_in_a_helper_matches_the_server(report_caller, monke
 async def test_a_seeded_lesson_report_pages_alike_in_a_helper(report_target, monkeypatch, pool_cleanup, answers):
     """24 reviewed lessons across owners: page one, its cursor page, and a scope refusal."""
     db, _app, tool = report_target
+    # The helper is its own process and reads the live clock, which the fixture's in-process
+    # pin cannot reach; read the live clock here too, so both sides report the same window.
+    from datetime import datetime, timezone
+    monkeypatch.setattr("core.measurement_scope._now", lambda: datetime.now(timezone.utc))
 
     async def pages():
         first = await tool.execute(_thread_id="owner", scope="project", project="project")
