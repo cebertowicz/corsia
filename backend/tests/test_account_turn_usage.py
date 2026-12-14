@@ -1008,6 +1008,34 @@ def test_terminal_limit_naming_no_model_limits_the_whole_account(isolated_db) ->
     assert sonnet.state != "ready"
 
 
+@pytest.mark.parametrize("error", [
+    # A spend cap, a throttle or the context window is not plan exhaustion, in either number.
+    "You've hit your spending limit",
+    "You've hit your spend limit",
+    "You've hit your credits limit",
+    "You've hit your tokens limit, retrying shortly",
+    "You've hit your requests limit, retrying shortly",
+    "You've hit your context limit",
+])
+def test_a_spend_cap_or_throttle_named_limit_is_not_a_usage_limit(error: str) -> None:
+    assert is_provider_usage_or_quota_limit(error) is False
+
+
+@pytest.mark.usefixtures('usage_default_accounts')
+def test_fork_model_limit_refusal_limits_that_model_like_a_turn(isolated_db) -> None:
+    from core.fork_cc_limit import _record
+    from core.fork_cc_result import ForkLimit
+
+    db = _db()
+    refusal = "You've hit your Opus limit · resets Dec 17 at 11pm (America/Los_Angeles)."
+    _record(ForkLimit((), refusal), default_receipt("claude-code", db=db), "claude-code/opus", db=db)
+
+    verdicts = harness_usage.stored_usage(provider="claude-code", db=db, account_id=default_id("claude-code", db=db))["vendor_verdicts"]
+    assert set(verdicts) == {"opus"}
+    sonnet = harness_usage.connection_availability("claude-code/sonnet", db=db, account_id=model_default_id("claude-code/sonnet", db=db))
+    assert sonnet.state != "limited_with_reset"
+
+
 @pytest.mark.asyncio
 async def test_claude_code_result_records_provider_usage(isolated_db, monkeypatch):
     """A Claude Code terminal result writes its final-call token measurement."""
