@@ -31,10 +31,11 @@ class Requests:
     neither hold the result nor make it 'rejected'. Only that comparison is kept from a request's URL.
     """
 
-    def __init__(self, site_domain: str) -> None:
+    def __init__(self, site_domain: str, document: str = "") -> None:
         self.site_domain = site_domain
+        self.document = document  # The fill page's main-frame loader id, or "".
         self.seen = 0
-        self._open: dict[str, float] = {}
+        self._open: dict[str, tuple[float, str]] = {}  # By request id: its start time and the loader that sent it.
         self._submitted: float | None = None
         self._task: asyncio.Task | None = None
         self._cdp: CdpClient | None = None
@@ -46,9 +47,18 @@ class Requests:
     def _since_submit(self, started: float) -> bool:
         return self._submitted is not None and started >= self._submitted
 
-    def open_since_submit(self) -> bool:
-        """Whether a sign-in request started at or after the submit is still open."""
-        return any(self._since_submit(started) for started in self._open.values())
+    def open_since_submit(self, visit: str = "") -> bool:
+        """Whether a sign-in request started at or after the submit is still open.
+
+        `visit` is the main frame's document now. Once that is no longer the fill page's own document, a request
+        the fill page sent no longer holds the result: Chrome may never report the end of a script's request whose
+        page has moved on (a sign-in sent by fetch that then goes to the next page), which would hold the result
+        until the settle limit. A navigation's own request carries the new document's loader id, and a frame's
+        request its frame's, so neither is let go by this.
+        """
+        left = bool(self.document) and bool(visit) and visit != self.document
+        return any(self._since_submit(started) and not (left and loader == self.document)
+                   for started, loader in self._open.values())
 
     def note(self, message: dict, now: float) -> None:
         method, params = message.get("method"), message.get("params") or {}
@@ -57,7 +67,8 @@ class Requests:
             return
         if method == "Network.requestWillBeSent" and params.get("type") in _SIGN_IN_REQUESTS and self._to_site(params):
             self.seen += self._since_submit(now)
-            self._open[request] = now
+            loader = params.get("loaderId")
+            self._open[request] = (now, loader if isinstance(loader, str) else "")
         elif method in {"Network.loadingFinished", "Network.loadingFailed"}:
             self._open.pop(request, None)
 
