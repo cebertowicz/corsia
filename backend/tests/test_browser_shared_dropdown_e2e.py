@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import pytest
 
-from host_access import browser_control, browser_session_commands
+from host_access import browser_control, browser_dom_write, browser_session_commands
 from host_access.browser_sessions import BrowserSessionOwner
 from tests.test_browser_shared_e2e import cdp_value
 
@@ -93,6 +93,7 @@ async def test_with_the_pane_open_a_click_opens_a_custom_dropdown_and_chooses_an
     thread_id = f"shared-dropdown-{uuid4().hex}"
     owner = BrowserSessionOwner(namespace="corsia-shared-dropdown", instance_key=uuid4().hex)
     monkeypatch.setattr(browser_session_commands, "emit_product_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(browser_dom_write, "emit_product_event", lambda *_args, **_kwargs: None)
     browser_control.pane_connected(thread_id, "pane")
     try:
         with _site() as origin:

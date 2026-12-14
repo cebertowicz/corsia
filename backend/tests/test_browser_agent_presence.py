@@ -4,8 +4,7 @@ import json
 
 import pytest
 
-from host_access import (browser_cdp, browser_control, browser_dom_frames, browser_dom_write, browser_pane, browser_pane_state,
-                         browser_session_commands)
+from host_access import browser_cdp, browser_control, browser_dom_frames, browser_dom_write, browser_pane, browser_pane_state
 from host_access.browser_cli import CommandResult
 from host_access.browser_session_state import BrowserRuntime, BrowserSessionError, BrowserSessionRecord
 from host_access.browser_sessions import BrowserSessionOwner
@@ -118,7 +117,7 @@ async def test_a_shared_write_the_page_then_changed_is_counted_as_its_own_outcom
         return reply
 
     monkeypatch.setattr(browser_dom_write, "shared_action", shared_write)
-    monkeypatch.setattr(browser_session_commands, "emit_product_event",
+    monkeypatch.setattr(browser_dom_write, "emit_product_event",
                         lambda *args, **kwargs: emitted.append((args, kwargs["properties"])))
     assert await owner.run("thread-1", ("fill", "@e2", "325"), session="existing") == reply
     assert emitted == events
