@@ -35,6 +35,11 @@ _WRITE_REFUSALS = {
     "rejected_value": "the field didn't keep the value",
     "no_option": "the dropdown has no option with that value or label",
 }
+# A write the page applied and then changed itself, as a currency field turns 325 into $325.00. It is not reported as
+# success, and the reply never carries what the field holds (R4): the agent reads that from its next snapshot.
+PAGE_CHANGED_VALUE = ("Written, but the page then changed the field, so it no longer holds exactly what you sent (pages "
+                      "often reformat an amount or a date). Take a snapshot to read what it holds now, and check it "
+                      "is right before you go on.")
 _SETTLE_INTERVAL = browser_dom_hit.SETTLE_INTERVAL
 _SETTLE_READS = browser_dom_hit.SETTLE_READS
 
@@ -60,9 +65,9 @@ async def shared_action(run: RunCommand, endpoint: str, args: Sequence[str],
                         on_field: FieldTarget | None = None) -> str:
     """Perform a click, fill, type or select inside the page without moving the shared focus or pointer.
 
-    It returns "ok" only when the page function reports the write applied, and otherwise raises
-    DomWriteRefused; it never falls back to agent-browser's native input, which moves the person's
-    focus, caret and pointer. After a fill or type, ``on_field`` receives the written field's place.
+    It returns "ok" only when the page function reports the write applied, PAGE_CHANGED_VALUE when the page's
+    own handler then replaced it with another value, and otherwise raises DomWriteRefused; it never falls back
+    to agent-browser's native input, which moves the person's focus, caret and pointer. After a fill or type, ``on_field`` receives the written field's place.
     """
     async with CdpClient(endpoint) as page:
         try:
@@ -84,11 +89,11 @@ async def shared_action(run: RunCommand, endpoint: str, args: Sequence[str],
         if "exceptionDetails" in outcome:
             raise DomWriteRefused("page_error")
         status = outcome.get("result", {}).get("value")
-        if status != "ok":
+        if status not in {"ok", "page_changed"}:
             raise DomWriteRefused(status if status in _WRITE_REFUSALS else "page_error")
         if on_field is not None and args[0] in {"fill", "type"}:
             await _report_field(cdp, found.node, object_id, on_field, found.shift)
-    return "ok"
+    return "ok" if status == "ok" else PAGE_CHANGED_VALUE
 
 
 async def target_node(run: RunCommand, endpoint: str, selector: str) -> int | None:
@@ -275,7 +280,7 @@ async def _report_field(cdp: CdpClient, node: int, object_id: str, on_field: Fie
 
 
 # The fixed page-context write (Governance R4): it takes only a command, values and an append flag,
-# returns only "ok" or the reason it could not write, and never returns a field's value.
+# returns only "ok", "page_changed" or the reason it could not write, and never returns a field's value.
 _WRITE = """function(command, values, append) {
   if (command === 'click') {
     // The press and release a person's click makes come first: custom dropdowns and menus open on pointerdown or
@@ -315,7 +320,10 @@ _WRITE = """function(command, values, append) {
   const value = append ? this.value + values[0] : values[0];
   Object.getOwnPropertyDescriptor(proto, 'value').set.call(this, value);
   changed();
-  return this.value === value ? 'ok' : 'rejected_value';
+  if (this.value === value) return 'ok';
+  // The page's own input or change handler replaced what was sent (a currency or date field reformatting it).
+  // An emptied field didn't keep the value; another value is reported apart from success, never returned.
+  return this.value === '' ? 'rejected_value' : 'page_changed';
 }"""
 
 
