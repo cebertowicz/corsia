@@ -35,7 +35,8 @@ NOT_TOP_DOCUMENT = (
     "Error: nothing was uploaded. browser_upload attaches files only to a file field in the page itself, so the "
     "site named in the reply is the one that receives them; this target isn't one (it may be inside a frame from "
     "another site, or not a file field; a CSS selector also doesn't reach a field inside a page component). Take a "
-    "new snapshot and use the page's own file field by its ref.")
+    "new snapshot and use the page's own file field: its ref, or, for a hidden field not inside a component, a CSS "
+    "selector such as 'input[type=file]'.")
 NO_WEBSITE = "Error: nothing was uploaded. The current page isn't a website (it has no address to upload to)."
 _MARK = "data-corsia-upload-check"
 _CHUNK = 1024 * 1024

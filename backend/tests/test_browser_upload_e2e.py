@@ -154,7 +154,7 @@ async def test_a_field_inside_a_component_is_reached_by_ref_and_a_css_selector_i
         for selector in ("input[type=file]", "#deep"):
             reply = await upload(selector, "proof.pdf")
             assert reply == browser_upload.NOT_TOP_DOCUMENT, (selector, reply)
-            assert "page component" in reply and "by its ref" in reply
+            assert "page component" in reply and "its ref" in reply
         assert "picked:" not in await _title(run)
         reply = await upload(await _ref(run, "Component upload"), "proof.pdf")
         assert reply == "Attached to 127.0.0.1: proof.pdf (14 bytes).", reply
