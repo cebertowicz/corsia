@@ -78,11 +78,14 @@ class BrowserOpenTool(Tool):
         sessions = PROCESS_OWNER.browser_sessions()
         existing = await sessions.has_session(thread_id)
         share_existing = existing and show_window and not await sessions.is_shared(thread_id)
+        # navigation_url marks these as this open's own commands: on a page with a password field the guard lets
+        # them leave it for a different address, with no task for that page (browser_control.check_page_access).
         result = await _run(
             ["get", "url"] if existing else ["open", "about:blank"],
             thread_id=thread_id,
             show_window=show_window,
             notice=False,  # Deliver a one-time session notice with the navigation result returned below.
+            **({"navigation_url": effective_url} if existing else {}),
         )
         if result.startswith("Error"):
             return result
@@ -105,6 +108,7 @@ class BrowserOpenTool(Tool):
                 ["wait", "--load", "networkidle"],
                 thread_id=thread_id,
                 timeout=15,
+                navigation_url=effective_url,
             )
             return f"{navigation_result}\n{wait_result}".strip()
         return navigation_result

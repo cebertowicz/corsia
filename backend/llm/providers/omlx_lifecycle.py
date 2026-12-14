@@ -11,9 +11,11 @@ from llm.model_metadata import extract_context_length
 from llm.providers.omlx_public_auth import OmlxPublicAuthError, public_headers
 from llm.providers.omlx_endpoints import (
     _TIMEOUT,
+    NO_ENDPOINT,
     OmlxAdminError,
     _api_base,
     admin_request,
+    post_model_route,
     _health_url,
     _resolve_endpoint,
 )
@@ -197,11 +199,12 @@ async def list_disk_models(cfg: dict) -> list[dict]:
 
 
 async def load_model(cfg: dict, model_key: str, **_opts) -> dict[str, Any]:
-    """Load a model via the admin endpoint."""
+    """Load a model through the public route (see ``omlx_endpoints.post_model_route``)."""
+    api_base = _api_base(cfg)
+    if not api_base:
+        return {"ok": False, "message": NO_ENDPOINT}
     try:
-        resp = await admin_request(
-            cfg, "POST", f"/models/{model_key}/load", json={}, timeout=_LOAD_TIMEOUT,
-        )
+        resp = await post_model_route(cfg, api_base, model_key, "load", timeout=_LOAD_TIMEOUT)
         if resp.status_code == 200:
             data = resp.json() if resp.content else {}
             return {"ok": True, "message": f"Loaded {model_key}", **data}
@@ -215,39 +218,29 @@ async def load_model(cfg: dict, model_key: str, **_opts) -> dict[str, Any]:
 
 
 def _extract_omlx_error(resp: httpx.Response) -> str:
-    """Pull the human-readable detail out of an oMLX error response."""
+    """The reason in an oMLX error: admin ``{"detail"}`` or public ``{"error": {"message"}}``."""
     try:
         body = resp.json()
         if isinstance(body, dict) and "detail" in body:
             return str(body["detail"])
+        error = body.get("error") if isinstance(body, dict) else None
+        if isinstance(error, dict) and error.get("message"):
+            return str(error["message"])
     except ValueError:
         pass
     return f"HTTP {resp.status_code}: {resp.text[:200]}"
 
 
 async def unload_model(cfg: dict, model_key: str) -> dict[str, Any]:
-    """Unload a model, falling back to the admin endpoint when needed."""
+    """Unload a model through the public route (see ``omlx_endpoints.post_model_route``)."""
     api_base = _api_base(cfg)
     if not api_base:
-        return {"ok": False, "message": "Server has no reachable endpoint"}
+        return {"ok": False, "message": NO_ENDPOINT}
     try:
-        headers = await public_headers(cfg, url=f"{api_base}/models/{model_key}/unload")
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            resp = await client.post(
-                f"{api_base}/models/{model_key}/unload", headers=headers,
-            )
-            if resp.status_code == 200:
-                return {"ok": True, "message": f"Unloaded {model_key}"}
-            if resp.status_code in (401, 403, 404):
-                try:
-                    ar = await admin_request(cfg, "POST", f"/models/{model_key}/unload", json={})
-                except OmlxAdminError:
-                    ar = None  # no key or no sign-in: report the public route's answer below
-                if ar is not None:
-                    if ar.status_code == 200:
-                        return {"ok": True, "message": f"Unloaded {model_key}"}
-                    return {"ok": False, "message": f"HTTP {ar.status_code}: {ar.text[:200]}"}
-            return {"ok": False, "message": f"HTTP {resp.status_code}: {resp.text[:200]}"}
+        resp = await post_model_route(cfg, api_base, model_key, "unload", timeout=_TIMEOUT)
+        if resp.status_code == 200:
+            return {"ok": True, "message": f"Unloaded {model_key}"}
+        return {"ok": False, "message": f"HTTP {resp.status_code}: {resp.text[:200]}"}
     except Exception as e:
         return {"ok": False, "message": str(e)}
 

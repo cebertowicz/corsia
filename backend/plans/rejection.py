@@ -172,25 +172,32 @@ def _attach_revision_and_seed_worker(
     rides the revision's epoch. That it is named when the rejected step's script
     settles the review is the boundary's rule (``dispatch_reject``), applied before
     this write begins, so a refusal leaves no revision behind.
+
+    The revision step is created before the attach, and unconditionally
+    (``create_worker_step``): a revision of a review step is itself a review
+    step, so the attach's guarded review seed would otherwise try to seed a
+    reviewer's step -- it finds this one already open and seeds nothing beside
+    it. The guarded seed cannot gate this path: its canonical-intent key is
+    wider than one hand-over, and would skip the ``Revise:`` step whenever the
+    worker held any other open step sharing that intent.
     """
     if worker is None:
         return None
-    from plans import delegation, intent_creation
+    from plans import delegation, handover_seed
     from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES, bounded
 
+    worker_step = handover_seed.create_worker_step(
+        connection, worker=worker, node_id=revision.id,
+        title=f"Revise: {title}",
+        acceptance_criteria=str(revision.acceptance_criteria),
+        description=bounded(feedback, REVISION_BRIEF_MAX_BYTES),
+        actor_id=actor_id, provenance=provenance,
+    )
     delegation.attach_spawned_thread(
         revision.id, worker, actor_id=actor_id, provenance=provenance, db=connection,
         version=version,
     )
-    worker_plan = service.ensure_plan("thread", worker, db=connection)
-    worker_step = service.add_node(
-        worker_plan.id, kind="task", title=f"Revise: {title}",
-        acceptance_criteria=str(revision.acceptance_criteria),
-        description=bounded(feedback, REVISION_BRIEF_MAX_BYTES),
-        intent_node_id=intent_creation.canonical(connection, revision.id)["id"],
-        actor_id=actor_id, provenance=provenance, db=connection,
-    )
-    return worker_step.id
+    return worker_step
 
 
 #: What a sent-back submission's close reason starts with; the row shows it.

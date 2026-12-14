@@ -74,8 +74,8 @@ class ForkKind:
         return result
 
 
-def native_iteration_limit(agent: Any) -> int:
-    """Use the ordinary agent iteration bound for a kind's Native calls."""
+def native_iteration_limit(agent: Any) -> int | None:
+    """Use the ordinary agent iteration bound for a kind's Native calls; None is no step cap."""
     return agent.max_iterations
 
 

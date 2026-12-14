@@ -140,6 +140,10 @@ def _decide_rules(state: StepState, event: Event) -> Decision:
         if answer.declined:
             return Decision(("R8",), refusal="password_declined")
         if not result.shown_nodes <= answer.nodes:
+            # The agent's own browser_open to a different address leaves the page; leaving shows nothing the
+            # person typed, so it is neither refused nor turned into a task named after a page nobody asked for.
+            if event.name == "navigate":
+                return Decision(("R9",))
             # Listing tabs reads only each tab's title and address, so it is refused like any command here
             # but asks the person for nothing: an agent leaving a page it shouldn't be on gets no task for it.
             if event.name == "list_tabs":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 from dataclasses import replace
 from typing import Any
 
@@ -21,7 +22,7 @@ from core.fork_native_tools import (
     yield_to_turn_call,
 )
 from core.fork_pressure import soft_pressure_remaining
-from core.fork_runtime import ForkKind, ForkStepLimitError, ForkStepLimitReached
+from core.fork_runtime import ForkKind, ForkStepLimitReached
 from core.fork_failures import ForkCredentialsUnavailable
 from core.fork_types import (
     ForkInputExhausted,
@@ -287,12 +288,12 @@ async def invoke_fork(
 
     from infra import state
 
+    # No step cap unless the kind sets one: the run ends when it answers, runs out of room or is cancelled.
     step_limit = kind.step_limit("native", agent)
-    if step_limit is None:
-        raise ForkStepLimitError(f"fork kind {kind.name!r} has no Native step limit")
+    steps = itertools.count() if step_limit is None else range(step_limit)
     thread_token = state._current_thread_id.set(request.thread_id)
     try:
-        for _iteration in range(step_limit):
+        for _iteration in steps:
             if cancel_event.is_set():
                 raise asyncio.CancelledError
             first_reserve = FORK_TOOL_ROUND_TRIP_TOKENS if _iteration == 0 else 0
