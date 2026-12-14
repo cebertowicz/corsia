@@ -178,7 +178,7 @@ async def test_after_a_decline_the_agents_own_open_leaves_and_nothing_else_runs(
         # Leaving opens no new task and ends none: the declined one was the only one.
         assert page["opened"] == ["leftover.test"] and not lifecycle.has_step(THREAD)
         synthetic_browser.calls.clear()
-        for command in (["snapshot"], ["eval", "document.title"], ["back"], ["reload"], ["tab", "list"]):
+        for command in (["snapshot"], ["eval", "document.title"], ["back"], ["forward"], ["reload"], ["tab", "list"]):
             refused = await browser_runtime._run(command, thread_id=THREAD)
             assert refused.startswith("Error") and "declined" in refused, (command, refused)
         assert "declined" in await _open(LEFTOVER)

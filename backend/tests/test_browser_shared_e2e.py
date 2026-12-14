@@ -613,7 +613,10 @@ async def test_after_a_decline_an_open_that_never_leaves_keeps_the_page_refused(
             monkeypatch.setattr(lifecycle, "_step_row_state", lambda _node_id: "closed")
 
             replies = await own_open(f"{origin}/no-content")
-            assert not any("declined" in reply for reply in replies), replies
+            # The known residual, as under R9: the open's own reads pass on a page that didn't leave. They give
+            # only its address and that loading settled, none of its content.
+            assert [json.loads(replies[0]), replies[1], json.loads(replies[2])] == [
+                {"url": f"{origin}/sign-in.html"}, "navigating", {"state": "networkidle"}], replies
             assert await cdp_value(owner, thread_id, "location.pathname") == "/sign-in.html"
             for command in (("snapshot",), ("get", "title"), ("reload",)):
                 reply = await run(command)
