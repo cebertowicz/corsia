@@ -90,6 +90,14 @@ def _page_task_call(name: str, arguments: dict, node_id: str) -> bool:
             and params.get("node_id") == node_id)
 
 
+def working_dir_of(db, thread_id: str) -> str:
+    """The folder the agent's runs resolve relative paths against: its project's folder, else the workspace."""
+    from subagents.codex_runtime_support import resolve_working_dir
+
+    thread = db.execute("SELECT project_id FROM threads WHERE id=?", (thread_id,)).fetchone()
+    return resolve_working_dir(thread["project_id"] if thread else None, db)
+
+
 def page_label(page, working_dir: str) -> str:
     """How the instruction and the scope refusal name the page: its name, then its path as the run's
     tools take it; the name alone for a page with no path."""

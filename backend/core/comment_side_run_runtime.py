@@ -84,21 +84,16 @@ def _cold_request(fork_id: str):
 
 
 def _instruction(db, fork_id: str) -> tuple[str, str, str]:
-    """The side run's instruction for its page, the agent's thread, and the working folder its tools
-    resolve paths against; raises once the claim is gone."""
+    """The page's instruction, the agent's thread and its tools' working folder; raises once the claim is gone."""
     from doceditor import feedback_answered
-    from doceditor.side_run_scope import page_label, page_of
+    from doceditor.side_run_scope import page_label, page_of, working_dir_of
     from plans import public
     from prompts.comment_side_run import instruction
-    from subagents.codex_runtime_support import resolve_working_dir
 
     page = page_of(db, fork_id)
     if page is None:
         raise SideRunNotStartable("claim_gone")
-    thread = db.execute("SELECT project_id FROM threads WHERE id=?", (page["thread_id"],)).fetchone()
-    if thread is None:
-        raise SideRunNotStartable("thread")
-    working_dir = resolve_working_dir(thread["project_id"], db)
+    working_dir = working_dir_of(db, str(page["thread_id"]))
     node = public.get_node(str(page["node_id"]), db=db)
     comments, edits = feedback_answered.unanswered(db, node.id), feedback_answered.unchecked_edits(db, node.id)
     text = instruction(
