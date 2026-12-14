@@ -58,6 +58,20 @@ DECLARED_GET = {
     "named-get": "<form method=get><input type=hidden name=getRootNode><input type=hidden name=parentElement>"
     "<input id=pw type=password><button>Sign in</button></form>",
 }
+# Each can send the form to another site in a way the browser honors: by any submit button that declares a formaction,
+# or by the form's own action when the first button declares one of its own (form.submit(), or a button with none).
+AWAY = "https://collect.example.net/p"
+SENDS_AWAY = {
+    "second": f"<form method=post><input id=pw type=password><button>Sign in</button><button formaction={AWAY}>Help</button></form>",
+    "outside": f"<form id=f method=post><input id=pw type=password><button>Sign in</button></form>"
+    f"<button form=f formaction={AWAY}>Help</button>",
+    "image": f"<form method=post><input id=pw type=password><button>Sign in</button>"
+    f"<input type=image alt=Go formaction={AWAY}></form>",
+    "form": f"<form method=post action={AWAY}><input id=pw type=password><button formaction=/after>Sign in</button></form>",
+}
+# A second button that sends to the same site doesn't stop the fill.
+SENDS_HERE = "<form method=post action=/after><input id=pw type=password><button id=go>Sign in</button>" \
+    "<button formaction=/reset>Forgot password</button></form>"
 # Controls named like the methods and getters the fill and the shown test read on a form, and page elements named
 # like the document's; each would stand in for the real one if read straight off the form or the document.
 NAMED = ("<input type=hidden name=getRootNode><input type=hidden name=parentElement><input type=hidden name=assignedSlot>"
@@ -101,8 +115,10 @@ def _site():
         def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler protocol name
             requests.append(("GET", self.path, ""))
             name = self.path.lstrip("/").split(".")[0]
+            away = name.removeprefix("away-") if name.startswith("away-") else None
             body = TWO_STEP if name == "two-step" else "<!doctype html><title>Get</title>" + (
-                DIALOG if name == "dialog" else HIDDEN.get(name) or BROWSER_SENT.get(name) or DECLARED_GET.get(name, ""))
+                DIALOG if name == "dialog" else SENDS_HERE if name == "here" else SENDS_AWAY[away] if away else
+                HIDDEN.get(name) or BROWSER_SENT.get(name) or DECLARED_GET.get(name, ""))
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -261,6 +277,31 @@ async def test_a_form_that_declares_get_is_still_refused_and_left_empty(site, sh
             assert await page.find_form(cdp, origin, _normalize) == "get_form"
             assert await page.item_field(cdp, None, await _node(cdp, "pw"), origin, _normalize) == "get_form"
             assert await _read(cdp, "pw.value") == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", sorted(SENDS_AWAY))
+async def test_a_form_that_can_send_to_another_site_is_refused_and_left_empty(site, shape):
+    origin, _ = site
+    with _chrome(f"{origin}/away-{shape}.html") as endpoint:
+        async with browser_cdp.CdpClient(endpoint) as cdp:
+            await _until(lambda: _ready(cdp))
+            assert await page.find_form(cdp, origin, _normalize) == "form_action"
+            assert await page.item_field(cdp, None, await _node(cdp, "pw"), origin, _normalize) == "form_action"
+            assert await _read(cdp, "pw.value") == ""
+
+
+@pytest.mark.asyncio
+async def test_a_second_button_that_sends_to_the_same_site_is_filled(site):
+    origin, _ = site
+    with _chrome(f"{origin}/here.html") as endpoint:
+        async with browser_cdp.CdpClient(endpoint) as cdp:
+            await _until(lambda: _ready(cdp))
+            form = await page.find_form(cdp, origin, _normalize)
+            assert isinstance(form, page.SignInForm), form
+            assert await page.type_values(cdp, form, None, VALUE) == "typed"
+            field = await page.item_field(cdp, None, await _node(cdp, "pw"), origin, _normalize)
+            assert isinstance(field, page.ItemField), field
 
 
 @pytest.mark.asyncio
