@@ -272,7 +272,7 @@ WAKE_CHIPS = {
     "plan.review_passed": "A review passed",
     "plan.review_failed": "A review failed; its revision is yours",
     "plan.intent_revised": "A task’s goal changed",
-    "plan.intent_input": "What you said may affect a running task",
+    "plan.intent_input": "You commented on or changed a page being worked on",
     "plan.page_input": "Another agent commented on or changed a page being worked on",
     "plan.page_news": "A side run finished work on a page",
     "plan.side_run_progress": "A side run commented on or changed a page related to current work",
