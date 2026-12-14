@@ -71,7 +71,8 @@ def accept_refusal(owner_title: str, *, person_owned: bool) -> str:
     who = ("Only the user, who owns this document," if person_owned
            else f"Only the document's owner ({owner_title}), the conductor, or the user")
     return (
-        f"{who} can accept or reject its suggestions. You can reject a suggestion of your own "
-        "to withdraw it, then suggest again to replace it. To propose a change, suggest it with "
+        f"{who} can accept or reject its suggestions. You can reject a suggestion of your own, "
+        "one at a time with `doc_comment_update`, to withdraw it, then suggest again to replace it. "
+        "To propose a change, suggest it with "
         "`doc_comment_create` (`doc_path`, `quote`, `replacement`); to raise a point, reply to the suggestion."
     )

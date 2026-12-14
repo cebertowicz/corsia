@@ -161,8 +161,9 @@ async def test_non_owner_agent_is_refused_with_the_correction(integration_client
     suggestion = await _suggest(other, doc)
     before = doc.read_text()
     refusal = ("Only the document's owner (Context Owner), the conductor, or the user can accept or reject "
-               "its suggestions. You can reject a suggestion of your own to withdraw it, then suggest again "
-               "to replace it. To propose a change, suggest it with `doc_comment_create` "
+               "its suggestions. You can reject a suggestion of your own, one at a time with "
+               "`doc_comment_update`, to withdraw it, then suggest again to replace it. "
+               "To propose a change, suggest it with `doc_comment_create` "
                "(`doc_path`, `quote`, `replacement`); to raise a point, reply to the suggestion.")
 
     assert await _tool_decide(other, suggestion["id"], "accept") == f"Error: {refusal}"
