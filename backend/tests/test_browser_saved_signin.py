@@ -67,6 +67,8 @@ async def test_the_first_session_launches_on_the_shared_profile_and_stops_announ
     assert "--disable-blink-features=AutomationControlled" in args
     # No page can reach the real camera or microphone, so none can raise an OS permission prompt.
     assert "--use-fake-device-for-media-stream" in args
+    # A desktop-sized screen, with the window kept at the size headless Chrome gave it before (#3897).
+    assert "--screen-info={1920x1080}" in args and "--window-size=756,556" in args
     ua = next(arg for arg in args if arg.startswith("--user-agent=")).removeprefix("--user-agent=")
     assert ua.endswith("Chrome/154.0.0.0 Safari/537.36") and "HeadlessChrome" not in ua
     assert Path(_value(first, "--init-script")).is_file()
@@ -84,6 +86,7 @@ async def test_a_visible_browser_keeps_chromes_own_user_agent(synthetic_browser,
     assert not any(arg.startswith("--user-agent=") for arg in args)
     assert "--disable-blink-features=AutomationControlled" in args
     assert "--use-fake-device-for-media-stream" in args
+    assert not any(arg.startswith(("--screen-info", "--window-size")) for arg in args)
     await fake.owner.shutdown()
 
 

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from core.agent_roster_queries import agent_rows
-from doceditor import feedback_delivery
+from doceditor import feedback_delivery, feedback_settlement
 from doceditor.comments import validate_client_id
 from doceditor.review_lifecycle import FALLBACK_STATES, is_open, notify_change, request_comment_count, request_comment_counts, review_state, transition
 from infra.accounts import get_user
@@ -335,7 +335,13 @@ def cancel(db, request_id: str, actor: ReviewActor) -> dict:
             return _view(connection, row)
         transition(connection, request_id, "withdrawn")
         if row["state"] in FALLBACK_STATES:
-            public.close_review_node(connection, row["node_id"], reason=CANCEL_REASON)
+            # On the page's one task, a cancel ends only this review while anything else there is open.
+            if feedback_settlement.holds_other_open_input(connection, row["node_id"], request_id=row["id"]):
+                public.note_review_withdrawn(connection, row["node_id"], {
+                    **dict(row), "requester_display": requester_name(connection, row) or "the requester",
+                })
+            else:
+                public.close_review_node(connection, row["node_id"], reason=CANCEL_REASON)
         result = get_request(connection, request_id)
         notify_change(connection, result, artifact)
         return result
