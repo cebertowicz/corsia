@@ -19,6 +19,11 @@ MAX_SCROLL = 7680
 KEY_REFUSAL = ("press takes one of these keys only: Enter, Tab, Shift+Tab, Escape, ArrowUp, ArrowDown, "
                "ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, Space, Backspace, Delete. "
                "Type text with browser_fill.")
+# browser_eval's refusal on a saved sign-in names the tools that read the page instead, so an agent doesn't stall.
+EVAL_REFUSAL = ("browser_eval is unavailable in a browser session with a saved sign-in: your scripts don't run here. "
+                "To read the page, use browser_snapshot (its text, controls and their refs; its list_tabs option "
+                "gives each tab's title and URL) or browser_screenshot (what the page shows, a canvas or chart included). "
+                "To act on it, use browser_click, browser_fill or browser_input.")
 ACKNOWLEDGED = "Done."
 # What agent-browser 0.31.2 says for a target that isn't there: it names nothing from the page.
 NOT_FOUND = ("Error: agent-browser command failed: Element not found. "
@@ -94,8 +99,11 @@ def admitted(args: Sequence[str]) -> bool:
     return False
 
 
-def refusal(args: Sequence[str]) -> str | None:
-    """The reason a press outside the key list is refused, so the agent learns the list."""
+def refusal(args: Sequence[str], *, read_tools: bool = False) -> str | None:
+    """Why a press outside the key list is refused, so the agent learns the list; with read_tools (a saved sign-in
+    with no launch scripts, where other commands still run), why eval is, naming the tools that read the page."""
+    if args[0] == "eval" and read_tools:
+        return EVAL_REFUSAL
     return KEY_REFUSAL if args[0] == "press" and not admitted(args) else None
 
 

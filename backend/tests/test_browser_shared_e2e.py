@@ -373,7 +373,7 @@ async def test_a_saved_sign_in_selects_an_option_and_submits_with_enter(tmp_path
             assert not (await owner.run(thread_id, ("open", f"{origin}/choice.html"))).startswith("Error:")
             record = owner._sessions[thread_id].record
             assert record.profile or record.copy_of
-            with pytest.raises(BrowserSessionError):
+            with pytest.raises(BrowserSessionError, match="use browser_snapshot"):
                 await owner.run(thread_id, ("eval", "1"), session="existing")
             assert await owner.run(thread_id, ("select", "#choice", "b"), session="existing") == "Done."
             assert await owner.run(thread_id, ("hover", "#hover"), session="existing") == "Done."

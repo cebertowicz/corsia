@@ -184,11 +184,12 @@ class BrowserEvalTool(Tool):
     name = "browser_eval"
     description = (
         "Run JavaScript in the current browser page and return the result. "
+        "It is refused in a browser session with a saved sign-in (on macOS, the shared browser agents normally "
+        "get), so don't plan on it there. Read a page with browser_snapshot (its text, controls and "
+        "refs; its list_tabs option gives each tab's title and URL) or browser_screenshot (what it shows, a canvas or chart "
+        "included), and act on it with browser_click, browser_fill or browser_input. "
         "These actions work alongside the person; password pages are for the person to handle.\n\n"
-        "USE THIS to:\n"
-        "- Extract data from the page (e.g. document.title, localStorage)\n"
-        "- Check computed state or values\n"
-        "- Perform actions not possible through the accessibility tree\n\n"
+        "Where it does run, it can check computed state or values, or do what the accessibility tree can't.\n\n"
         "Note: Do NOT use 'return' — the last expression is the result."
     )
     parameters = {
