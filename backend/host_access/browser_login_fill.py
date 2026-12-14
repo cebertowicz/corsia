@@ -212,7 +212,7 @@ async def _fill_on(cdp: browser_cdp.CdpClient, thread_id: str, login: saved_logi
             return form
         if browser_cdp.loader_id(await cdp.call("Page.getFrameTree")) != loader:
             return "changed"
-    requests = page.Requests(domain)
+    requests = page.Requests(domain, loader)
     try:
         async with asyncio.timeout_at(deadline):
             await requests.start(endpoint)
@@ -311,7 +311,7 @@ async def _settled(endpoint: str, site_domain: str, requests: page.Requests,
 
     It re-probes REPROBE_AFTER_INPUT after the submit and after each change, and settles once the page's
     document, host and shown password field have held for REPROBE_EVERY with no sign-in request started
-    since the submit still open. One still open at SETTLE_LIMIT, however slow, leaves the result 'unknown':
+    since the submit still open (one the fill page sent stops counting once the page has moved on from it). One still open at SETTLE_LIMIT, however slow, leaves the result 'unknown':
     a slow server is never read as a rejected password. Each probe ends by the same limit, so a page that stops
     answering ends the wait there too.
     """
@@ -327,7 +327,7 @@ async def _settled(endpoint: str, site_domain: str, requests: page.Requests,
             last = None
             continue
         now, state = clock(), (probe.visit, probe.host, bool(probe.shown_nodes))
-        if state != last or requests.open_since_submit():
+        if state != last or requests.open_since_submit(probe.visit):
             last, still_since = state, now
             continue
         if now - still_since < browser_step_lifecycle.REPROBE_EVERY:
