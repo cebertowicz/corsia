@@ -198,8 +198,9 @@ class ChromeProcess:
 
         macOS denies a signal to a group whose only members have exited and are not yet
         reaped. asyncio is the leader's sole reaper, so reap it within the same 5-second
-        bound close() already uses, then retry once. A second denial is left to close()'s
-        absence check, which proves the group gone or raises.
+        bound close() already uses, then retry once. A second denial once the leader is
+        reaped is left to close()'s absence check, which proves the group gone or raises;
+        while the leader still runs, the denial stands and is raised.
         """
         for reaped in (False, True):
             try:
@@ -209,6 +210,8 @@ class ChromeProcess:
                 return
             except PermissionError:
                 if reaped:
+                    if self.process.returncode is None:
+                        raise
                     return
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self.process.wait(), 5)
