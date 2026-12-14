@@ -20,7 +20,7 @@ KEY_REFUSAL = ("press takes one of these keys only: Enter, Tab, Shift+Tab, Escap
                "ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, Space, Backspace, Delete. "
                "Type text with browser_fill.")
 # browser_eval's refusal on a saved sign-in names the tools that read the page instead, so an agent doesn't stall.
-EVAL_REFUSAL = ("browser_eval is unavailable in a browser session with a saved sign-in: no script runs here. "
+EVAL_REFUSAL = ("browser_eval is unavailable in a browser session with a saved sign-in: your scripts don't run here. "
                 "To read the page, use browser_snapshot (its text, controls and their refs; its list_tabs option "
                 "gives each tab's title and URL) or browser_screenshot (what the page shows, a canvas or chart included). "
                 "To act on it, use browser_click, browser_fill or browser_input.")
