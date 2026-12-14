@@ -11,6 +11,11 @@ Chrome dropped in #3776) on a page another live connection created. When that co
 sends the close first and the held command just after it; if that connection ends without closing the page, the held
 command goes on at once. A page that some connection creates and closes again while the daemon is still attaching to
 it then loses that command's reply every time, instead of when the timing happens to line up.
+
+The proxy writes one line to `report(directory)` for each connection it carries and one for any error in its own
+handling. A clear that leaves no page closing under the daemon never triggers a hold, so a passing test shows only
+that the daemon's connection (c1) went through the proxy and the proxy itself did not fail; the hold is shown by the
+test failing on a clear that opens and closes a page.
 """
 import asyncio
 import contextlib
@@ -28,9 +33,11 @@ from typing import Any
 
 import websockets
 from websockets.asyncio.server import Server, serve
+from websockets.exceptions import ConnectionClosed
 
 _PROFILE_FLAG = "--user-data-dir="
 _PORT_FILE = "DevToolsActivePort"
+_REPORT = "cdp-proxy-report"
 # Test fixture, not a limit on product work: how long a creator's close of its page waits for the daemon's
 # Network.enable on it. In every recorded round the daemon sent it within 50 ms of the page's creation
 # (CI run 49343353608 and local runs); a page the daemon never attaches to is closed after this wait.
@@ -40,15 +47,23 @@ _ATTACH_WAIT = 2.0
 def wrapper_script(directory: Path, chrome: str) -> str:
     """An executable that stands in for `chrome` and puts the daemon's CDP connection behind this proxy."""
     path = directory / "chrome-through-proxy"
-    path.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{os.path.abspath(__file__)}" "{chrome}" "$@"\n')
+    path.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{os.path.abspath(__file__)}" "{chrome}" '
+                    f'"{directory / _REPORT}" "$@"\n')
     path.chmod(0o755)
     return str(path)
+
+
+def report(directory: Path) -> list[str]:
+    """The proxy's lines so far: 'open cN' for each connection it carries, 'error ...' for a failure in its handling."""
+    path = directory / _REPORT
+    return path.read_text().splitlines() if path.exists() else []
 
 
 class CdpProxy:
     """Forwards every connection made to it to the Chrome endpoint learned by `route`, holding as the module says."""
 
-    def __init__(self) -> None:
+    def __init__(self, report_path: str) -> None:
+        self._report_path = report_path
         self.port = 0
         self._upstream: str | None = None
         self._server: Server | None = None
@@ -87,6 +102,7 @@ class CdpProxy:
         number = next(self._ids)
         if self._upstream is None:
             return  # Chrome has not written its port yet: close this connection
+        self._report(f"open c{number}")
         try:
             async with websockets.connect(self._upstream + client.request.path, max_size=None,
                                           compression=None) as chrome:
@@ -96,7 +112,9 @@ class CdpProxy:
                 for task in pending:
                     task.cancel()
                 # Either side ending ends the pair; the daemon sees its own connection close.
-                await asyncio.gather(*pumps, return_exceptions=True)
+                for ended in await asyncio.gather(*pumps, return_exceptions=True):
+                    if isinstance(ended, Exception) and not isinstance(ended, ConnectionClosed):
+                        self._report(f"error c{number} {type(ended).__name__}: {ended}")
         finally:
             await self._release_created_by(number)
 
@@ -150,6 +168,10 @@ class CdpProxy:
             return True
         return False
 
+    def _report(self, line: str) -> None:
+        with open(self._report_path, "a") as handle:
+            handle.write(line + "\n")
+
     def _arrival(self, target: str) -> asyncio.Event:
         return self._arrivals.setdefault(target, asyncio.Event())
 
@@ -186,8 +208,8 @@ async def _publish_port(proxy: CdpProxy, chrome_profile: str, daemon_profile: st
         await asyncio.sleep(0.02)
 
 
-async def _run(chrome: str, args: list[str]) -> int:
-    proxy = CdpProxy()
+async def _run(chrome: str, report_path: str, args: list[str]) -> int:
+    proxy = CdpProxy(report_path)
     await proxy.listen()
     daemon_profile = next(arg[len(_PROFILE_FLAG):] for arg in args if arg.startswith(_PROFILE_FLAG))
     chrome_profile = tempfile.mkdtemp(prefix="cdp-proxy-chrome-")
@@ -205,7 +227,7 @@ async def _run(chrome: str, args: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    real_chrome, *chrome_args = sys.argv[1:]
+    real_chrome, report_file, *chrome_args = sys.argv[1:]
     if not any(arg.startswith("--remote-debugging") for arg in chrome_args):
         os.execv(real_chrome, [real_chrome, *chrome_args])  # --version and other plain runs
-    sys.exit(asyncio.run(_run(real_chrome, chrome_args)))
+    sys.exit(asyncio.run(_run(real_chrome, report_file, chrome_args)))

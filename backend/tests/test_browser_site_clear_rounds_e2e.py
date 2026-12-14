@@ -57,6 +57,10 @@ async def test_a_site_clear_leaves_no_page_closing_under_an_attaching_agent(monk
                 await browser.call("Target.createTarget", url="about:blank")
             await browser_site_clear.clear(endpoint, site)
             await owner.run(name, ("open", site), session="existing")
+        report = browser_cdp_proxy.report(tmp_path)
+        # A pass counts only if the daemon's own connection (the proxy's first) went through the race-forcing proxy
+        # and the proxy itself raised nothing.
+        assert "open c1" in report and not [line for line in report if line.startswith("error")], report
     finally:
         await owner.close_thread(name)
         server.shutdown()
