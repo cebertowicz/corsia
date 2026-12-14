@@ -181,6 +181,17 @@ async def test_a_shared_fill_reports_its_fields_box_and_its_labels_in_page_pixel
 
 
 @pytest.mark.asyncio
+async def test_a_shared_fill_the_page_then_changed_is_not_reported_as_ok_and_still_marks_its_field(monkeypatch):
+    cdp = FakeCdp(labelled=False, write={"result": {"type": "string", "value": "page_changed"}})
+    monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
+    marked = []
+    reply = await browser_dom_write.shared_action(_run, "ws://page.test", ("fill", "@e2", "325"),
+                                                  lambda field, label: marked.append((field, label)))
+    assert reply == browser_dom_write.PAGE_CHANGED_VALUE and "Take a snapshot" in reply
+    assert marked == [({"x": 20, "y": 60, "width": 200, "height": 30}, None)]
+
+
+@pytest.mark.asyncio
 async def test_a_shared_click_marks_no_field(monkeypatch):
     cdp = FakeCdp(labelled=True)
     monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)

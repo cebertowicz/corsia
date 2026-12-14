@@ -175,21 +175,16 @@ class ChromeProcess:
             # Give that exit time to complete before signalling the remaining group.
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self.process.wait(), 5)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(self.process.pid, signal.SIGTERM)
+        self._signal_group(signal.SIGTERM)
         try:
             await asyncio.wait_for(self.process.wait(), 5)
         except asyncio.TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(self.process.pid, signal.SIGKILL)
+            self._signal_group(signal.SIGKILL, unbounded_next=True)
             await self.process.wait()
         # The leader may have exited before a helper. The private group remains ours.
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(self.process.pid, signal.SIGKILL)
+        self._signal_group(signal.SIGKILL)
         for _ in range(50):
-            try:
-                os.killpg(self.process.pid, 0)
-            except ProcessLookupError:
+            if not self._group_present():
                 if self.temporary_profile is not None:
                     shutil.rmtree(self.temporary_profile)
                     self.temporary_profile = None
@@ -197,3 +192,29 @@ class ChromeProcess:
                 return
             await asyncio.sleep(0.1)
         raise RuntimeError("managed Chrome process group has not exited")
+
+    def _signal_group(self, selected: signal.Signals, *, unbounded_next: bool = False) -> None:
+        """Signal the group; a macOS denial is settled by close()'s next bounded step.
+
+        macOS denies a signal to a group whose only members have exited and are not yet
+        reaped. After TERM, the leader's 5-second exit wait reaps it (asyncio is its sole
+        reaper) or times out into KILL; after the last KILL, the absence check proves the
+        group gone or raises. The timeout's KILL is followed by an unbounded wait, so a
+        denial there stands and is raised while the leader still runs, as on dev.
+        """
+        try:
+            os.killpg(self.process.pid, selected)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            if unbounded_next and self.process.returncode is None:
+                raise
+
+    def _group_present(self) -> bool:
+        try:
+            os.killpg(self.process.pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True  # exited members not yet reaped still hold the group
+        return True
