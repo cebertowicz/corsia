@@ -175,21 +175,16 @@ class ChromeProcess:
             # Give that exit time to complete before signalling the remaining group.
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self.process.wait(), 5)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(self.process.pid, signal.SIGTERM)
+        await self._signal_group(signal.SIGTERM)
         try:
             await asyncio.wait_for(self.process.wait(), 5)
         except asyncio.TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(self.process.pid, signal.SIGKILL)
+            await self._signal_group(signal.SIGKILL)
             await self.process.wait()
         # The leader may have exited before a helper. The private group remains ours.
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(self.process.pid, signal.SIGKILL)
+        await self._signal_group(signal.SIGKILL)
         for _ in range(50):
-            try:
-                os.killpg(self.process.pid, 0)
-            except ProcessLookupError:
+            if not self._group_present():
                 if self.temporary_profile is not None:
                     shutil.rmtree(self.temporary_profile)
                     self.temporary_profile = None
@@ -197,3 +192,32 @@ class ChromeProcess:
                 return
             await asyncio.sleep(0.1)
         raise RuntimeError("managed Chrome process group has not exited")
+
+    async def _signal_group(self, selected: signal.Signals) -> None:
+        """Signal the group, as processes.py _signal_owned_group does on macOS.
+
+        macOS denies a signal to a group whose only members have exited and are not yet
+        reaped. asyncio is the leader's sole reaper, so reap it within the same 5-second
+        bound close() already uses, then retry once. A second denial is left to close()'s
+        absence check, which proves the group gone or raises.
+        """
+        for reaped in (False, True):
+            try:
+                os.killpg(self.process.pid, selected)
+                return
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                if reaped:
+                    return
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self.process.wait(), 5)
+
+    def _group_present(self) -> bool:
+        try:
+            os.killpg(self.process.pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True  # exited members not yet reaped still hold the group
+        return True
