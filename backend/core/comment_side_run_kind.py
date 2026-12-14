@@ -13,7 +13,7 @@ from typing import Any
 
 from core.checkpoint_fork_kind import FORK_STEP_LIMITS
 from core.fork_failures import provider_failure
-from core.fork_runtime import ForkKind
+from core.fork_runtime import ForkKind, ForkToolRefused
 from prompts.comment_side_run import OVER_ROOM_TEXT, TOOL_REFUSAL
 
 SIDE_RUN_TOOL_ALLOWLIST = frozenset({
@@ -53,7 +53,7 @@ async def execute_side_run_tool(
         await run_in_db(authorize_tool, request, target, target_arguments)
     except PermissionError as error:
         # The scope refusal is whole: it names the page, so the general line is not added.
-        return str(error)
+        raise ForkToolRefused(str(error)) from error
     with tool_invocation_context(None), without_host_lease():
         result = await await_or_cancel(agent.tools.execute(name, arguments), cancel_event)
     if is_error_result(result):

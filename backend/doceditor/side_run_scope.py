@@ -47,7 +47,7 @@ def authorize_tool(request, name: str, arguments: dict) -> None:
             if not _page_task_call(name, arguments, str(page["node_id"])):
                 raise PermissionError(_plan_refusal(db, str(page["node_id"])))
             return
-        refusal = SCOPE_REFUSAL.format(doc=page["doc"])
+        refusal = SCOPE_REFUSAL.format(page=page_label(page, request.working_dir))
         if name in _PAGE_WRITES:
             if not _is_page(arguments.get("path"), page["path"], request.working_dir):
                 raise PermissionError(refusal)
@@ -88,6 +88,24 @@ def _page_task_call(name: str, arguments: dict, node_id: str) -> bool:
     params = arguments.get("params")
     return (arguments.get("operation") == "add_follow_up" and isinstance(params, dict)
             and params.get("node_id") == node_id)
+
+
+def page_label(page, working_dir: str) -> str:
+    """How the instruction and the scope refusal name the page: its name, then its path as the run's
+    tools take it; the name alone for a page with no path."""
+    if not page["path"]:
+        return page["doc"]
+    return f"{page['doc']} ({tool_path(page['path'], working_dir)})"
+
+
+def tool_path(page_path: str, working_dir: str) -> str:
+    """The page's path as the run's read and edit tools take it: relative to the run's working folder
+    when the page is inside it, otherwise absolute. :func:`_is_page` resolves either back to the page."""
+    page = Path(page_path).resolve()
+    try:
+        return page.relative_to(Path(working_dir).resolve()).as_posix()
+    except ValueError:
+        return str(page)
 
 
 def _is_page(selected, page_path, working_dir) -> bool:

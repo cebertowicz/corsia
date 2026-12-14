@@ -31,6 +31,7 @@ def unwrap_for_kind(kind, name: str, arguments: dict[str, Any]) -> tuple[str, di
 async def execute_fork_tool(kind, request, registry, cancel_event, name, arguments):
     """Apply the kind before dispatch; its executor owns mutation scope."""
     from core.fork_native_tools import log_tool_call
+    from core.fork_runtime import ForkToolRefused
     from infra import state
     from infra.tool_result_errors import is_error_result
 
@@ -49,6 +50,9 @@ async def execute_fork_tool(kind, request, registry, cancel_event, name, argumen
             SimpleNamespace(tools=registry), name, arguments, cancel_event, request,
         )
         outcome = "error" if is_error_result(result) else "ok"
+        return result
+    except ForkToolRefused as refusal:
+        outcome, result = "refused", str(refusal)
         return result
     except asyncio.CancelledError:
         outcome = "cancelled"

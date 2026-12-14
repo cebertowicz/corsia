@@ -274,7 +274,7 @@ WAKE_CHIPS = {
     "plan.intent_revised": "A task’s goal changed",
     "plan.intent_input": "You commented on or changed a page being worked on",
     "plan.page_input": "Another agent commented on or changed a page being worked on",
-    "plan.page_news": "A side run finished work on a page",
+    "plan.page_news": "A side run ended, or a page changed, during other work",
     "plan.side_run_progress": "A side run commented on or changed a page related to current work",
     "plan.prerequisite_settled": "A task you depend on settled",
     "plan.later_review": "Your Later tasks are due for review",

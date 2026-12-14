@@ -347,7 +347,7 @@ def test_the_note_groups_rows_by_page_oldest_first_with_the_all_answered_line_on
         assert _news_count(db) == 0
         metadata = db.execute("SELECT metadata FROM messages WHERE id=?", (message_id,)).fetchone()[0]
         assert '"plan.page_news"' in metadata
-        assert WAKE_CHIPS["plan.page_news"] == "A side run finished work on a page"
+        assert WAKE_CHIPS["plan.page_news"] == "A side run ended, or a page changed, during other work"
         assert WAKE_CHIPS["plan.side_run_progress"] == "A side run commented on or changed a page related to current work"
     finally:
         db.close()

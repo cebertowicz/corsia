@@ -31,6 +31,10 @@ class ForkStepLimitError(ValueError):
     """A kind supplied an unusable step limit for one harness."""
 
 
+class ForkToolRefused(Exception):
+    """A kind's executor refused a call before it reached the tool; the message is the whole reply."""
+
+
 @dataclass(frozen=True, slots=True)
 class ForkKind:
     """The policy that varies between otherwise identical disposable forks."""

@@ -10,7 +10,7 @@ from typing import Any, NamedTuple
 from loguru import logger
 
 from core.fork_types import ProviderForkRequest
-from core.fork_runtime import ForkKind
+from core.fork_runtime import ForkKind, ForkToolRefused
 from infra import state
 from infra.send_target import omlx_seat_and_model
 from infra.tool_result_errors import is_error_result
@@ -268,6 +268,8 @@ async def run_tool_calls(
                     result = await kind.tool_executor(
                         agent, call.name, call.arguments, cancel_event, request,
                     )
+                except ForkToolRefused as refusal:
+                    result, outcome = str(refusal), "refused"
                 except CompletedToolFailure as failure:
                     enrich_completed_failure(
                         failure,
@@ -280,12 +282,13 @@ async def run_tool_calls(
                         fork_id=request.fork_id,
                     )
                     raise
-                completed.append(CompletedToolCall(
-                    name=call.name, result=result, arguments=dict(call.arguments),
-                    thread_id=request.thread_id, invocation_id=call.id,
-                    provider_tool_call_id=call.id, fork_id=request.fork_id,
-                ))
-                outcome = "error" if is_error_result(result) else "ok"
+                else:
+                    completed.append(CompletedToolCall(
+                        name=call.name, result=result, arguments=dict(call.arguments),
+                        thread_id=request.thread_id, invocation_id=call.id,
+                        provider_tool_call_id=call.id, fork_id=request.fork_id,
+                    ))
+                    outcome = "error" if is_error_result(result) else "ok"
             reply = {
                 "role": "tool",
                 "tool_call_id": call.id,

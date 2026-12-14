@@ -53,12 +53,11 @@ def _cold_request(fork_id: str):
     from infra.checkpoint_queries import current_installed
     from infra.database import get_db
     from llm.resolution import ModelUnavailableError, resolve_thread_target
-    from subagents.codex_runtime_support import resolve_working_dir
     from subagents.harness_tool_bridge import build_tool_registry
 
     db = get_db()
     try:
-        instruction, thread_id = _instruction(db, fork_id)
+        instruction, thread_id, working_dir = _instruction(db, fork_id)
         thread = db.execute("SELECT * FROM threads WHERE id=?", (thread_id,)).fetchone()
         if thread is None:
             raise SideRunNotStartable("thread")
@@ -76,7 +75,7 @@ def _cold_request(fork_id: str):
         request = build_cold_fork_admission(
             fork_id=fork_id, thread_id=thread_id, target=target, kind=COMMENT_SIDE_RUN_KIND,
             instruction=instruction, source=ColdForkSource(projection, protected),
-            working_dir=resolve_working_dir(thread["project_id"], db),
+            working_dir=working_dir,
             reasoning_effort=thread["reasoning_effort"], binary=fork_binary(target, db), carried_tokens=0,
         )
         return replace(request, tool_registry=build_tool_registry(request.working_dir))
@@ -84,24 +83,30 @@ def _cold_request(fork_id: str):
         db.close()
 
 
-def _instruction(db, fork_id: str) -> tuple[str, str]:
-    """The side run's instruction for its page, and the agent's thread; raises once the claim is gone."""
+def _instruction(db, fork_id: str) -> tuple[str, str, str]:
+    """The side run's instruction for its page, the agent's thread, and the working folder its tools
+    resolve paths against; raises once the claim is gone."""
     from doceditor import feedback_answered
-    from doceditor.side_run_scope import page_of
+    from doceditor.side_run_scope import page_label, page_of
     from plans import public
     from prompts.comment_side_run import instruction
+    from subagents.codex_runtime_support import resolve_working_dir
 
     page = page_of(db, fork_id)
     if page is None:
         raise SideRunNotStartable("claim_gone")
+    thread = db.execute("SELECT project_id FROM threads WHERE id=?", (page["thread_id"],)).fetchone()
+    if thread is None:
+        raise SideRunNotStartable("thread")
+    working_dir = resolve_working_dir(thread["project_id"], db)
     node = public.get_node(str(page["node_id"]), db=db)
     comments, edits = feedback_answered.unanswered(db, node.id), feedback_answered.unchecked_edits(db, node.id)
     text = instruction(
-        doc=page["doc"], task=node.title, node_id=node.id, plan_id=node.plan_id,
+        page=page_label(page, working_dir), task=node.title, node_id=node.id, plan_id=node.plan_id,
         description=str(node.description or ""),
         open_lines=public.owed_lines(db, comments, edits) if comments or edits else "",
     )
-    return text, str(page["thread_id"])
+    return text, str(page["thread_id"]), working_dir
 
 
 def _already_started(fork_id: str) -> bool:

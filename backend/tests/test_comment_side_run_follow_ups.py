@@ -80,7 +80,7 @@ def _ids(fork_id: str) -> tuple[str, str]:
 
     db = get_db()
     try:
-        instruction, _thread = _instruction(db, fork_id)
+        instruction, _thread, _working_dir = _instruction(db, fork_id)
     finally:
         db.close()
     (ids,) = IDS.findall(instruction)
