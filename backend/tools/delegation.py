@@ -12,7 +12,7 @@ from infra.queries import get_thread_for_user
 from infra.send_service import SendRejected, send_thread_input
 from infra.send_types import InboxQueuedInput
 from infra.thread_input_types import held_admission_line
-from llm.delegation_model import dispatch_scope, eligible_delegation_model
+from llm.delegation_model import dispatch_scope, eligible_delegation_model, eligible_delegation_row
 from tools.base import Tool
 from tools.delegation_completion import completion_refusal as _completion_refusal, resolve_child_turn_for_parent
 
@@ -20,6 +20,39 @@ from tools.delegation_completion import completion_refusal as _completion_refusa
 def _clean(value: Any) -> str | None:
     text = (value or "").strip() if isinstance(value, str) else ""
     return text or None
+
+
+EFFORT_FIELD: dict[str, Any] = {
+    "type": ["string", "null"],
+    "description": (
+        "Optional: how hard the worker thinks. Leave it out unless your instructions or the person name a "
+        "level; the worker then runs at its model's usual level. When you set it, use one of the levels its "
+        "model takes, listed in its model_catalog row at capabilities.reasoning_config.values."
+    ),
+}
+
+
+def parse_effort(kwargs: dict[str, Any]) -> tuple[str | None, str | None]:
+    """The requested effort level (None when absent or blank), or an error with nothing started."""
+    raw = kwargs.get("effort")
+    if raw is None:
+        return None, None
+    if not isinstance(raw, str):
+        return None, "Error: effort must be a string. Nothing was started. Send it again without effort."
+    return _clean(raw), None
+
+
+def effort_receipt(status_row: dict[str, Any], effort: str) -> tuple[dict[str, str], str | None]:
+    """Receipt fields for an accepted level, or the refusal; the check reads the model-list row."""
+    from llm.effort_check import check_effort
+
+    verdict = check_effort(status_row, effort)
+    if verdict.refusal:
+        return {}, verdict.refusal
+    receipt = {"effort": effort}
+    if verdict.note:
+        receipt["effort_note"] = verdict.note
+    return receipt, None
 
 
 def _requested_model_id(model: Any, provider: Any = None) -> str | None:
@@ -237,6 +270,7 @@ class DelegateCreateThreadTool(Tool):
                     "type": ["string", "null"],
                     "description": "Parent/provenance thread. Defaults to current thread for subagents.",
                 },
+                "effort": EFFORT_FIELD,
             },
             ["model"],
         )
@@ -256,9 +290,22 @@ class DelegateCreateThreadTool(Tool):
             model = require_explicit_thread_model(requested)
         except DelegationModelRequired as e:
             return f"Error: {e}"
-        model, refusal = await run_in_db(lambda: eligible_delegation_model(model, **dispatch_scope(kwargs, current.get("project_id"))))
+        effort, effort_error = parse_effort(kwargs)
+        if effort_error:
+            return effort_error
+        scope = dispatch_scope(kwargs, current.get("project_id"))
+        receipt: dict[str, str] = {}
+        if effort is None:
+            model, refusal = await run_in_db(lambda: eligible_delegation_model(model, **scope))
+            status_row = None
+        else:
+            model, status_row, refusal = await run_in_db(lambda: eligible_delegation_row(model, **scope))
         if refusal:
             return f"Error: {refusal}"
+        if effort is not None and status_row is not None:
+            receipt, effort_error = effort_receipt(status_row, effort)
+            if effort_error:
+                return effort_error
         parent_thread_id = _clean(kwargs.get("parent_thread_id"))
         spawned_by = parent_thread_id or current_id if thread_kind == "subagent" else None
         parent_thread_id = parent_thread_id if thread_kind == "chat" else None
@@ -278,13 +325,14 @@ class DelegateCreateThreadTool(Tool):
                 thread_kind=thread_kind,
                 emit_spawn_chip=bool(spawned_by),
                 account_id=kwargs.get("account_id"), actor_thread_id=current_id,
+                reasoning_effort=effort,
             )
         except Exception as e:
             return f"Error creating delegated thread: {e}"
         return _json({
             "ok": True, "thread_id": thread_row["id"], "model": model,
             "thread_kind": thread_kind, "project_id": project_id,
-            "spawned_by": spawned_by,
+            "spawned_by": spawned_by, **receipt,
         })
 
 

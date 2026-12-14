@@ -17,7 +17,7 @@ from infra.db_async import run_in_db
 from infra.fresh_threads import create_visible_fresh_thread
 from infra.send_service import send_thread_input
 from infra.send_types import InboxQueuedInput
-from llm.delegation_model import dispatch_scope, eligible_delegation_model
+from llm.delegation_model import dispatch_scope, eligible_delegation_model, eligible_delegation_row
 from subagents.cc_invocation import CONFINEMENT_NONE, CONFINEMENT_UNTRUSTED, CONFINEMENTS
 from tools import delegation
 from tools.base import Tool
@@ -99,6 +99,7 @@ class DelegateTaskTool(Tool):
                         "that could carry injected instructions; any model."
                     ),
                 },
+                "effort": delegation.EFFORT_FIELD,
                 "read_paths": {
                     "type": ["array", "null"], "items": {"type": "string"},
                     "description": (
@@ -167,9 +168,22 @@ async def _spawn(
         return confined
     confinement, read_paths = confined
     scope = dispatch_scope(kwargs, parent.get("project_id"))
-    model, refusal = await run_in_db(partial(eligible_delegation_model, requested_model, **scope))
+    # A rule-started worker's level was checked with its workflow's settings.
+    effort, effort_error = (kwargs.get("effort"), None) if rule_start is not None else delegation.parse_effort(kwargs)
+    if effort_error:
+        return effort_error
+    check_effort = effort is not None and rule_start is None
+    receipt: dict[str, str] = {}
+    if check_effort:
+        model, status_row, refusal = await run_in_db(partial(eligible_delegation_row, requested_model, **scope))
+    else:
+        model, refusal = await run_in_db(partial(eligible_delegation_model, requested_model, **scope))
     if refusal:
         return f"Error: {refusal}"
+    if check_effort and status_row is not None:
+        receipt, effort_error = delegation.effort_receipt(status_row, effort)
+        if effort_error:
+            return effort_error
     try:
         requested_is_cc = delegation._is_cc_model(model)
     except Exception as exc:
@@ -177,14 +191,15 @@ async def _spawn(
     if not requested_is_cc and delegation._is_delisted(model):
         return f"Error: requested model {model} is retired or unavailable."
     if requested_is_cc:
-        return await _spawn_claude_code_child(
+        started = await _spawn_claude_code_child(
             parent_thread_id=parent_thread_id,
             task=task,
             title=kwargs.get("title"),
             model_id=model, account_id=kwargs.get("account_id"),
             confinement=confinement, read_paths=read_paths, rule_start=rule_start,
-            effort=kwargs.get("effort"), max_turns=kwargs.get("max_turns"),
+            effort=effort, max_turns=kwargs.get("max_turns"),
         )
+        return {**started, **receipt} if isinstance(started, dict) else started
     if confinement == CONFINEMENT_UNTRUSTED and rule_start is None:
         from llm.resolution import resolve_execution_target
         from subagents.cc_confinement import ConfinementRefused
@@ -197,13 +212,15 @@ async def _spawn(
             except ConfinementRefused as exc:
                 return f"Error: {exc}"
     # Eligibility above is the sole catalog gate for all delegation paths.
-    return await _spawn_native_child(parent_thread_id, parent, task, kwargs, model,
-                                     confinement, read_paths, rule_start)
+    started = await _spawn_native_child(parent_thread_id, parent, task, kwargs, model,
+                                        confinement, read_paths, rule_start, effort)
+    return {**started, **receipt} if isinstance(started, dict) else started
 
 
 async def _spawn_native_child(
     parent_thread_id: str, parent: dict[str, Any], task: str, kwargs: dict[str, Any],
     model: str, confinement: str, read_paths: list[str], rule_start: RuleStart | None,
+    effort: str | None = None,
 ) -> dict[str, Any] | str:
     """Start a native or local worker (``untrusted`` confined to its read paths when asked)."""
     confined_dirs = await _native_read_dirs(parent_thread_id, confinement, read_paths)
@@ -222,6 +239,7 @@ async def _spawn_native_child(
             thread_kind="subagent",
             emit_spawn_chip=True,
             account_id=kwargs.get("account_id"), actor_thread_id=parent_thread_id,
+            reasoning_effort=effort,
         )
         if rule_start is not None:
             await rule_start(thread_row["id"])
@@ -236,7 +254,7 @@ async def _spawn_native_child(
                 "from_title": parent.get("title") or "",
             },
             native_mode="delegation",
-            reasoning_effort=kwargs.get("effort"),
+            reasoning_effort=effort,
         )
     except Exception as e:
         return f"Error delegating task: {e}"
