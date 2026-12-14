@@ -109,7 +109,7 @@ GROUP = 4  # the most lines one side of a pair holds, for a line split, lines jo
 # pairs, or the characters all those comparisons cover, see ``_pair_work``) is not paired: it gets
 # the one character diff of the whole block, so the bound caps cost and drops no text a character
 # diff keeps. One line replaced by one line is never compared in groups, so it has no bound but the
-# character cap.
+# character cap; it is paired only when alike, like any other pair.
 MAX_LINE_PAIRS = 64
 MAX_PAIR_WORK = 1_000_000
 
@@ -123,6 +123,30 @@ def _alike(left: str, right: str) -> float:
     return ratio if ratio > LINE_ALIKE else 0
 
 
+def _holds_whole(old: str, new: str) -> bool:
+    """The old line's text appears verbatim inside the new line, as whole words where it starts or ends in one.
+
+    A substring, never a subsequence: a short line is a subsequence of almost any long line, and its
+    letters scattered through unrelated words are the bug this test keeps out. An empty or blank line
+    holds nothing to keep.
+    """
+    core = old.rstrip("\r\n")
+    if not core.strip():
+        return False
+    start = new.find(core)
+    while start != -1:
+        end = start + len(core)
+        if not _word(core[0]) or start == 0 or not _word(new[start - 1]):
+            if not _word(core[-1]) or end == len(new) or not _word(new[end]):
+                return True
+        start = new.find(core, start + 1)
+    return False
+
+
+def _word(character: str) -> bool:
+    return character.isalnum() or character == "_"
+
+
 def _pair_lines(before: list[str], after: list[str]) -> list[tuple[str | None, str | None]]:
     """Pair a changed block's lines in order, most alike first; an unpaired line is a whole delete or insert.
 
@@ -132,7 +156,14 @@ def _pair_lines(before: list[str], after: list[str]) -> list[tuple[str | None, s
     no text.
     """
     if len(before) == len(after) == 1:
-        return [(before[0], after[0])]
+        # One line for one line is paired without the group search, so it has no pairing bound. It is still
+        # held to a likeness test: a line rewritten to something else keeps none of its letters. Past the
+        # character cap the block is replaced whole anyway, so the (quadratic) test is not run on it. A line
+        # that went in whole, with words added around it, is kept whatever share of the new line it is.
+        left, right = before[0], after[0]
+        if max(len(left), len(right)) > MAX_CHARACTER_BLOCK or _holds_whole(left, right) or _alike(left, right):
+            return [(left, right)]
+        return [(left, None), (None, right)]
     best = [[0.0] * (len(after) + 1) for _ in range(len(before) + 1)]
     pick: dict[tuple[int, int], tuple[int, int]] = {}
     for row in reversed(range(len(before))):

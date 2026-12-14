@@ -77,8 +77,11 @@ async def test_position_frames_and_publication_offsets_share_utf16_snapshot(owne
     document_control._subscriptions[socket] = {entry.artifact_id: document_control.Subscription(entry, actor, True, user["id"])}
     base = {"type": "doc_positions", "artifact_id": entry.artifact_id, "store_id": entry.live.store.store_id}
     try:
-        # Exclusive boundaries keep insertions beside the quote outside it.
-        typing(entry, 2, insert="\U0001f680 ")
+        # The typing lands outside the commented line ('a b'): before it and after it. This test is about UTF-16
+        # offsets, so the rocket (a surrogate pair, 4 UTF-8 bytes, 2 UTF-16 units) still comes before the comment and
+        # shifts it. Text typed inside a short line is not here on purpose: a diff of the line against its rewrite
+        # would then see a line that more than tripled, which is not what this test is about.
+        typing(entry, 0, insert="\U0001f680 ")
         typing(entry, 8, insert="!")  # UTF-8 byte index immediately after b.
         assert entry.live.range_text(row["id"]) == "b"
         await document_control.handle_frame(socket, user, {**base, "seq": 1})
