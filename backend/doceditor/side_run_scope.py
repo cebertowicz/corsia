@@ -61,12 +61,19 @@ def authorize_tool(request, name: str, arguments: dict) -> None:
         for key in ("parent_id", "comment_id"):
             if arguments.get(key) and thread_root_on(db, arguments[key], page["artifact_id"]) is None:
                 raise PermissionError(refusal)
-        named = arguments.get("doc_path") or arguments.get("artifact_id") or arguments.get("parent_id") \
-            or arguments.get("comment_id")
-        if not named:
-            raise PermissionError(refusal)
+        if not any(arguments.get(key) for key in ("doc_path", "artifact_id", "parent_id", "comment_id")):
+            raise PermissionError(_no_page_named(page, request.working_dir))
     finally:
         db.close()
+
+
+def _no_page_named(page, working_dir: str) -> str:
+    """The refusal for a page tool call that names no page: the page as the call takes it."""
+    from prompts.comment_side_run import NO_PAGE_NAMED
+
+    if page["path"]:
+        return NO_PAGE_NAMED.format(key="doc_path", value=tool_path(page["path"], working_dir))
+    return NO_PAGE_NAMED.format(key="artifact_id", value=page["artifact_id"])
 
 
 def _plan_refusal(db, node_id: str) -> str:

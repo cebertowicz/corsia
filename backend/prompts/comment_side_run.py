@@ -24,7 +24,7 @@ Answer each comment in its thread: reply to it, resolve it, acknowledge it, or a
 
 If you're told a write merged with the person's typing, read the page again and fix any sentence that reads as a mix.
 
-Work off this page (another file, your plan, starting a worker) is for your main run, which may be changing those things now. When the discussion here leaves work for later, add it as a follow-up to this page's task, saying what was agreed and what done means, so your main run can do it without re-reading the page. End your last message with a section headed "For the agent:" that lists anything else for your main run. If you can't read the page, change nothing and say so there. Leave the section out if there is none."""
+Work off this page (another file, your plan, starting a worker) is for your main run, which may be changing those things now. When the discussion here leaves work for later, add it as a follow-up to this page's task (title, size, intent for what was agreed, acceptance_criteria for what done means), so your main run can do it without re-reading the page. End your last message with a section headed "For the agent:" that lists anything else for your main run. If you can't read the page, change nothing and say so there. Leave the section out if there is none."""
 
 # The heading the side run ends its last message with.
 NOTE_HEADING = "For the agent:"
@@ -43,6 +43,8 @@ TOOL_REFUSAL = (
     "Leave anything else for your main run in your \"For the agent:\" note."
 )
 SCOPE_REFUSAL = "This side run can change only {page} and its comments. It can still read files."
+# A page tool call that names no page at all: ``{key}`` is doc_path, or artifact_id for a page with no stored path.
+NO_PAGE_NAMED = 'Name this page in the call: {key} "{value}".'
 # Names the page's task by its ids, so a run that read none can still make the one plan call it's offered.
 PLAN_REFUSAL = (
     "A side run can only read its page's task ({node_id} in plan {plan_id}) and add a follow-up to it. "

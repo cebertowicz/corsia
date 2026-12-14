@@ -247,6 +247,57 @@ def test_comment_tools_must_name_the_page(isolated_db, started):
             authorize_tool(request, name, arguments)
 
 
+def test_a_page_call_that_names_no_page_is_told_how_to_name_it_and_a_wrong_page_gets_the_scope_refusal(
+        isolated_db, started):
+    from core.comment_side_run_kind import execute_side_run_tool
+    from core.fork_runtime import ForkToolRefused
+    from doceditor.side_run_scope import authorize_tool
+    from infra import config
+
+    db = get_db()
+    try:
+        artifact_id, _root, _page, fork_id = side_run_page(db)
+        inside = Path(config.WORKSPACE) / "shared" / "release-notes.md"
+        db.execute("UPDATE artifact_identities SET path=? WHERE id=?", (str(inside), artifact_id))
+        db.commit()
+    finally:
+        db.close()
+    request = _request(fork_id, str(config.WORKSPACE))
+    for arguments in ({}, {"path": str(inside)}):
+        with pytest.raises(PermissionError) as refused:
+            authorize_tool(request, "doc_comments_list", arguments)
+        assert str(refused.value) == 'Name this page in the call: doc_path "shared/release-notes.md".'
+    with pytest.raises(PermissionError) as refused:
+        authorize_tool(request, "doc_comments_list", {"doc_path": "shared/other.md"})
+    assert str(refused.value) == (f"This side run can change only {_doc(fork_id)} (shared/release-notes.md) and its "
+                                  "comments. It can still read files.")
+
+    class NeverCalled:
+        async def execute(self, *_args, **_kwargs):
+            raise AssertionError("a refused call reached the tool")
+
+    # The run gets the refusal whole, before the tool checks its own parameters.
+    with pytest.raises(ForkToolRefused) as refused:
+        asyncio.run(execute_side_run_tool(
+            SimpleNamespace(tools=NeverCalled()), "doc_comments_list", {}, asyncio.Event(), request))
+    assert str(refused.value) == 'Name this page in the call: doc_path "shared/release-notes.md".'
+
+
+def test_a_page_with_no_stored_path_is_named_by_its_artifact_id(isolated_db, started):
+    from doceditor.side_run_scope import authorize_tool
+
+    db = get_db()
+    try:
+        artifact_id, _root, _page, fork_id = side_run_page(db)
+        db.execute("UPDATE artifact_identities SET path=NULL WHERE id=?", (artifact_id,))
+        db.commit()
+    finally:
+        db.close()
+    with pytest.raises(PermissionError) as refused:
+        authorize_tool(_request(fork_id), "doc_comment_create", {"body": "x"})
+    assert str(refused.value) == f'Name this page in the call: artifact_id "{artifact_id}".'
+
+
 def test_every_call_is_refused_once_the_claim_is_gone(isolated_db, started):
     from doceditor.side_run_scope import authorize_tool
 
@@ -360,10 +411,21 @@ def test_the_instruction_holds_the_task_its_open_items_and_says_never_change_the
     assert "Update the index." not in instruction and text.NOTE_LAST_LINE not in instruction
     # A run that can't read its page says so in the note its agent reads.
     assert instruction.endswith(
-        "When the discussion here leaves work for later, add it as a follow-up to this page's task, saying what "
-        "was agreed and what done means, so your main run can do it without re-reading the page. "
+        "When the discussion here leaves work for later, add it as a follow-up to this page's task (title, size, "
+        "intent for what was agreed, acceptance_criteria for what done means), so your main run can do it "
+        "without re-reading the page. "
         'End your last message with a section headed "For the agent:" that lists anything else for your main run. '
         "If you can't read the page, change nothing and say so there. Leave the section out if there is none.")
+
+
+def test_the_follow_up_keys_the_instruction_names_are_the_ones_add_follow_up_accepts():
+    """The task's ids are in the instruction already; the keys it names are the rest of what the validator takes."""
+    from plans.boundary_fields import OPERATION_FIELDS
+    from prompts.comment_side_run import INSTRUCTION
+
+    named = {"title", "size", "intent", "acceptance_criteria"}
+    assert "(title, size, intent for what was agreed, acceptance_criteria for what done means)" in INSTRUCTION
+    assert OPERATION_FIELDS["add_follow_up"] == named | {"node_id", "expected_revision"}
 
 
 def test_the_instruction_and_the_scope_refusal_name_the_page_by_the_path_its_tools_take(isolated_db, started):
