@@ -74,10 +74,16 @@ def check_effort(status_row: Mapping[str, Any], effort: str) -> EffortCheck:
     runtime = _HARNESS_RUNTIME.get(str(status_row.get("connection") or ""))
     if runtime is not None:
         return _harness_check(model, runtime, effort, listed)
+    if capabilities.get("reasoning_levels_unknown"):
+        return EffortCheck(
+            cause=NO_LEVELS,
+            refusal=(
+                f"Error: {model} takes no effort level (CORSIA has no list of its levels, so it sends none). "
+                "Nothing was started. Send it again without effort."
+            ),
+        )
     if config is None:
-        if capabilities.get("reasoning_levels_unknown"):
-            return _unconfirmed(model, effort)
-        return _no_levels(model)
+        return _unconfirmed(model, effort)
     if config.get("type") == "boolean":
         return _no_levels(model)
     if config.get("type") == "effort_levels" and listed:

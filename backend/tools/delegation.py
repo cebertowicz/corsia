@@ -283,6 +283,11 @@ class DelegateCreateThreadTool(Tool):
         thread_kind = kwargs.get("thread_kind") or "chat"
         if thread_kind not in {"chat", "subagent"}:
             return "Error: thread_kind must be chat or subagent"
+        if kwargs.get("effort") not in (None, "") and thread_kind != "subagent":
+            return (
+                "Error: effort can be set only on a worker (thread_kind 'subagent'). Nothing was created. "
+                "Send it again without effort, or with thread_kind 'subagent'."
+            )
         from infra.delegation import DelegationModelRequired, require_explicit_thread_model
 
         requested = _requested_model_id(kwargs.get("model"), kwargs.get("provider"))
