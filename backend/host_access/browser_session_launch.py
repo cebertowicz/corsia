@@ -192,7 +192,7 @@ def assign(sessions: Mapping[str, Any], profile: str | None, thread_id: str) -> 
 def flags(record: Any, ua: str | None) -> Sequence[str]:
     """Keep launch settings stable across the CDP connection's commands."""
     if sys.platform == "linux":
-        args = ["--args", browser_launch.managed_launch_args(None, headless=False)]
+        args = ["--args", browser_launch.managed_launch_args(None, headless=not record.show_window)]
         if not record.show_window and ua:
             args.extend(["--user-agent", ua])
         return [*args, "--init-script", str(browser_launch.STEALTH_INIT_SCRIPT)]
