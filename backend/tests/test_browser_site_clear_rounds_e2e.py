@@ -20,6 +20,7 @@ import pytest
 
 from host_access import browser_cdp, browser_environment, browser_session_commands, browser_site_clear
 from host_access.browser_sessions import BrowserSessionOwner
+from tests.browser_cdp_proxy import CdpProxy
 from tests.browser_target_timeline import Timeline
 from tests.test_browser_site_clear_e2e import Handler, _daemon_log, _debug_environment
 
@@ -51,6 +52,10 @@ async def test_each_command_after_a_site_clear_answers(monkeypatch):
     name = f"site-clear-rounds-{uuid4().hex}"
     owner = BrowserSessionOwner(namespace="corsia-site-clear-rounds", instance_key=uuid4().hex)
     timeline = Timeline()
+    # The daemon's own CDP connection goes through a recording proxy, so a stall shows its last exchange with Chrome.
+    proxy = CdpProxy()
+    await proxy.listen()
+    _route_daemon_through(monkeypatch, owner, proxy)
     try:
         await owner.run(name, ("open", site), session="new")
         endpoint = await browser_session_commands.browser_endpoint(owner, name)
@@ -65,21 +70,42 @@ async def test_each_command_after_a_site_clear_answers(monkeypatch):
                 await browser.call("Target.createTarget", url="about:blank")
             await browser_site_clear.clear(endpoint, site)
             timeline.mark(f"test round {round_number}: open")
+            proxy.mark(f"test round {round_number}: open")
             try:
                 await owner.run(name, ("open", site), session="existing")
             except Exception:
                 timeline.mark(f"test round {round_number}: open failed")
+                proxy.mark(f"test round {round_number}: open failed")
                 await _after_stall(owner, name, timeline)
+                print("--- #3776 daemon CDP exchange (last rows) ---")
+                print("\n".join(proxy.rows))
                 raise
             timeline.mark(f"test round {round_number}: open answered, daemon page {await _current(owner, name)}")
     finally:
         timeline.stop()
         print("--- #3776 timeline ---")
         print("\n".join(timeline.rows))
+        # Proof the daemon's connection went through the proxy: its first connection's opening rows.
+        print(f"--- #3776 proxy kept {len(proxy.rows)} rows; first: {list(proxy.rows)[:3]}")
         await owner.close_thread(name)
+        await proxy.close()
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def _route_daemon_through(monkeypatch, owner, proxy):
+    """Hand the daemon the proxy's address for Chrome wherever the owner passes it `--cdp`."""
+    build = owner._session_argv
+
+    def routed(runtime, args):
+        argv = build(runtime, args)
+        if "--cdp" not in argv:
+            return argv
+        at = argv.index("--cdp") + 1
+        return (*argv[:at], proxy.route(argv[at]), *argv[at + 1:])
+
+    monkeypatch.setattr(owner, "_session_argv", routed)
 
 
 async def _current(owner, name):
