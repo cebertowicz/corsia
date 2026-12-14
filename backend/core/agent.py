@@ -29,7 +29,7 @@ class CORSIAAgent:
     def __init__(
         self,
         workspace: Path,
-        max_iterations: int = 200,
+        max_iterations: int | None = None,
         memory_window: int = 150,
     ):
         self.workspace = workspace
@@ -93,7 +93,6 @@ async def get_agent() -> CORSIAAgent:
 
         agent = CORSIAAgent(
             workspace=workspace,
-            max_iterations=defaults.get("maxToolIterations", 200),
             memory_window=defaults.get("memoryWindow", 250),
         )
 
