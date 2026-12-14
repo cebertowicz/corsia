@@ -200,7 +200,7 @@ class ChromeProcess:
         reaped. After TERM, the leader's 5-second exit wait reaps it (asyncio is its sole
         reaper) or times out into KILL; after the last KILL, the absence check proves the
         group gone or raises. The timeout's KILL is followed by an unbounded wait, so a
-        denial there stands and is raised while the leader still runs, as on dev.
+        denial there stands and is raised while the leader still runs.
         """
         try:
             os.killpg(self.process.pid, selected)

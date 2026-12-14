@@ -229,12 +229,9 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         if not pane:
             browser_pane_state.agent_acted(thread_id)
         if shared_write:
-            try:
-                return _noted(await browser_dom_write.shared_action(command, endpoint, args, partial(browser_pane_state.agent_acted, thread_id)), note)
-            except browser_dom_write.DomWriteRefused as exc:
-                await asyncio.to_thread(emit_product_event, "browser_pane", "agent_write_refused", thread_id=thread_id,
-                                        properties={"command": args[0], "reason": exc.reason})
-                raise
+            written = await browser_dom_write.counted_shared_action(command, endpoint, args, thread_id,
+                                                                    partial(browser_pane_state.agent_acted, thread_id))
+            return _noted(written, note)
         saved_sign_in = bool(runtime.record.profile or runtime.record.copy_of)
         if guarded and args[0] == "fill" and len(args) == 3 and await browser_dom_write.is_dropdown(command, endpoint, args[1]):
             # The native fill clears a dropdown's choice and still reports it filled. With the pane open a fill

@@ -16,6 +16,7 @@ from host_access.browser_dom_hit import (
     remote_object_id as _object_id, page_viewport as _viewport, read_box as _box,
 )
 from host_access.browser_session_state import BrowserSessionError
+from infra.product_events import emit_product_event
 
 # Where an agent wrote: the field's border box and its first label's, in page CSS pixels.
 FieldTarget = Callable[[Rect, Rect | None], None]
@@ -94,6 +95,24 @@ async def shared_action(run: RunCommand, endpoint: str, args: Sequence[str],
         if on_field is not None and args[0] in {"fill", "type"}:
             await _report_field(cdp, found.node, object_id, on_field, found.shift)
     return "ok" if status == "ok" else PAGE_CHANGED_VALUE
+
+
+async def counted_shared_action(run: RunCommand, endpoint: str, args: Sequence[str], thread_id: str,
+                                on_field: FieldTarget | None = None) -> str:
+    """shared_action, with a refusal and a value the page then changed each emitted as a browser_pane product event.
+
+    A changed value is not a refusal: the write applied, and then the page's own handler replaced it.
+    """
+    try:
+        written = await shared_action(run, endpoint, args, on_field)
+    except DomWriteRefused as exc:
+        await asyncio.to_thread(emit_product_event, "browser_pane", "agent_write_refused", thread_id=thread_id,
+                                properties={"command": args[0], "reason": exc.reason})
+        raise
+    if written == PAGE_CHANGED_VALUE:
+        await asyncio.to_thread(emit_product_event, "browser_pane", "agent_write_page_changed", thread_id=thread_id,
+                                properties={"command": args[0]})
+    return written
 
 
 async def target_node(run: RunCommand, endpoint: str, selector: str) -> int | None:

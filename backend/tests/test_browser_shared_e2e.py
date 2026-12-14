@@ -451,6 +451,7 @@ async def test_select_by_ref_and_visible_label_shows_the_option_chosen_in_the_ne
     thread_id = f"verbs-label-{uuid4().hex}"
     owner = BrowserSessionOwner(namespace="corsia-verbs-label", instance_key=uuid4().hex)
     monkeypatch.setattr(browser_session_commands, "emit_product_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(browser_dom_write, "emit_product_event", lambda *_args, **_kwargs: None)
     if pane:
         browser_control.pane_connected(thread_id, "pane")
     try:
@@ -795,8 +796,8 @@ async def test_shared_writes_select_click_svg_and_scroll_but_refuse_what_they_ca
     thread_id = f"shared-writes-{uuid4().hex}"
     owner = BrowserSessionOwner(namespace="corsia-shared-writes", instance_key=uuid4().hex)
     refusals = []
-    monkeypatch.setattr(browser_session_commands, "emit_product_event",
-                        lambda _surface, action, **kwargs: refusals.append((action, kwargs["properties"]["reason"])))
+    monkeypatch.setattr(browser_dom_write, "emit_product_event",
+                        lambda _surface, action, **kwargs: refusals.append((action, kwargs["properties"].get("reason"))))
     browser_control.pane_connected(thread_id, "pane")
     try:
         with fixture_server() as origin:
@@ -902,6 +903,7 @@ async def test_a_shared_click_by_ref_passes_a_layer_that_lets_clicks_through(mon
     thread_id = f"shared-layer-{uuid4().hex}"
     owner = BrowserSessionOwner(namespace="corsia-shared-layer", instance_key=uuid4().hex)
     monkeypatch.setattr(browser_session_commands, "emit_product_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(browser_dom_write, "emit_product_event", lambda *_args, **_kwargs: None)
     browser_control.pane_connected(thread_id, "pane")
     try:
         with fixture_server() as origin:
