@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from types import SimpleNamespace
 
@@ -16,8 +17,13 @@ from page_claim_helpers import side_run_page
 from prompts import comment_side_run as text
 
 NOTE_WAKES = "SELECT content FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:page_news:%' ORDER BY rowid"
-REFUSAL = ("A side run can only add a follow-up to its page's task. "
-           "Leave any other plan change for your main run in your \"For the agent:\" note.")
+# The page task's ids as the instruction gives them, which is all a run that read nothing has.
+IDS = re.compile(r'Your task for this page is ".*" \(task (\S+) in plan (\S+)\)\. Here is what it holds')
+
+
+def _refusal(node_id: str, plan_id: str) -> str:
+    return (f"A side run can only read its page's task ({node_id} in plan {plan_id}) and add a follow-up to it. "
+            "Leave any other plan change for your main run in your \"For the agent:\" note.")
 
 
 @pytest.fixture
@@ -68,10 +74,26 @@ def _node(node_id: str):
         db.close()
 
 
-def _add(node_id: str, title: str, **overrides) -> dict:
-    node = _node(node_id)
-    return {"plan_id": node["plan_id"], "mutation_id": uuid.uuid4().hex, "operation": "add_follow_up",
-            "params": {"node_id": node_id, "expected_revision": node["revision"], "title": title,
+def _ids(fork_id: str) -> tuple[str, str]:
+    """The page task's node and plan ids, parsed from the run's instruction text."""
+    from core.comment_side_run_runtime import _instruction
+
+    db = get_db()
+    try:
+        instruction, _thread = _instruction(db, fork_id)
+    finally:
+        db.close()
+    (ids,) = IDS.findall(instruction)
+    return ids
+
+
+def _add(plan_tools, fork_id: str, title: str, *, node_id: str | None = None, **overrides) -> dict:
+    """An add_follow_up the way a run makes one: ids from its instruction, the revision from its own
+    allowed read of the page's task. ``node_id`` aims it at another task instead."""
+    page, plan_id = _ids(fork_id)
+    read = json.loads(_call(plan_tools, fork_id, "plan_read", {"node_id": page}))
+    return {"plan_id": plan_id, "mutation_id": uuid.uuid4().hex, "operation": "add_follow_up",
+            "params": {"node_id": node_id or page, "expected_revision": read["revision"], "title": title,
                        "acceptance_criteria": "The index lists the page.", "size": "S", **overrides}}
 
 
@@ -94,14 +116,14 @@ def test_a_follow_up_on_the_page_s_task_is_added_under_each_harness_s_name_and_k
     added = []
     for name, title in (("plan_update", "Index the page"), ("mcp__corsia__plan_update", "Link it from the plan"),
                         ("tool_call", "Tell the reviewers")):
-        arguments = _add(page, title)
+        arguments = _add(plan_tools, fork_id, title)
         if name == "tool_call":
             arguments = {"name": "plan_update", "arguments": arguments}
         result = json.loads(_call(plan_tools, fork_id, name, arguments))
         created = result["follow_up"]
         assert created["title"] == title and _node(created["id"])["state"] == "pending"
         added.append((created["id"], title))
-    assert plan_tools.calls == ["plan_update", "plan_update", "plan_update"]
+    assert plan_tools.calls == ["plan_read", "plan_update"] * 3
     assert runtime._follow_ups[fork_id] == added
     assert _node(page)["state"] != "done"  # the page's task stays where it was
     runtime._forget(fork_id)
@@ -111,15 +133,42 @@ def test_a_follow_up_on_any_other_task_is_refused_before_it_reaches_the_plan(iso
     from core import comment_side_run_runtime as runtime
 
     page, busy, fork_id = _setup()
-    assert _call(plan_tools, fork_id, "plan_update", _add(busy, "Elsewhere")) == REFUSAL
-    assert _call(plan_tools, fork_id, "plan_read", {"node_id": busy}) == REFUSAL
-    assert _call(plan_tools, fork_id, "plan_read", {"node_id": page, "thread_id": "someone-else"}) == REFUSAL
-    assert plan_tools.calls == [] and fork_id not in runtime._follow_ups
+    refusal = _refusal(page, _node(page)["plan_id"])
+    assert _call(plan_tools, fork_id, "plan_update", _add(plan_tools, fork_id, "Elsewhere", node_id=busy)) == refusal
+    assert _call(plan_tools, fork_id, "plan_read", {"node_id": busy}) == refusal
+    assert _call(plan_tools, fork_id, "plan_read", {"node_id": page, "thread_id": "someone-else"}) == refusal
+    assert plan_tools.calls == ["plan_read"] and fork_id not in runtime._follow_ups
+
+
+def test_the_instruction_names_the_page_s_task_and_plan_by_the_ids_its_plan_calls_take(isolated_db, started):
+    page, _busy, fork_id = _setup()
+    assert _ids(fork_id) == (page, _node(page)["plan_id"])
+
+
+def test_a_plan_read_naming_no_task_is_told_the_page_s_task_and_plan_ids(isolated_db, started, plan_tools):
+    page, _busy, fork_id = _setup()
+    assert _call(plan_tools, fork_id, "plan_read", {}) == _refusal(page, _node(page)["plan_id"])
+    assert plan_tools.calls == []
+
+
+def test_a_plan_refusal_whose_task_can_no_longer_be_read_is_the_page_gone_refusal(
+        isolated_db, started, plan_tools, monkeypatch):
+    from plans import public
+
+    _page, _busy, fork_id = _setup()
+
+    def gone(node_id, **_kwargs):
+        raise public.PlanError(f"unknown plan node: {node_id}")
+
+    monkeypatch.setattr(public, "get_node", gone)
+    assert _call(plan_tools, fork_id, "plan_read", {}) == text.PAGE_GONE_REFUSAL
+    assert plan_tools.calls == []
 
 
 def test_every_other_plan_operation_is_refused_and_only_the_page_s_task_can_be_read(isolated_db, started, plan_tools):
     page, _busy, fork_id = _setup()
     node = _node(page)
+    refusal = _refusal(page, node["plan_id"])
     for operation, params in (
             ("mark_done", {"node_id": page, "expected_revision": node["revision"], "evidence": "x",
                            "verification_result": "passed"}),
@@ -129,8 +178,8 @@ def test_every_other_plan_operation_is_refused_and_only_the_page_s_task_can_be_r
                                        "acceptance_criteria": "x", "size": "S"})):
         arguments = {"plan_id": node["plan_id"], "mutation_id": uuid.uuid4().hex, "operation": operation,
                      "params": params}
-        assert _call(plan_tools, fork_id, "plan_update", arguments) == REFUSAL
-    assert _call(plan_tools, fork_id, "plan_read", {}) == REFUSAL
+        assert _call(plan_tools, fork_id, "plan_update", arguments) == refusal
+    assert _call(plan_tools, fork_id, "plan_read", {}) == refusal
     assert plan_tools.calls == []
     assert _node(page)["title"] == node["title"]
     read = _call(plan_tools, fork_id, "plan_read", {"node_id": page})

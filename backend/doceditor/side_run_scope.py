@@ -36,7 +36,7 @@ def authorize_tool(request, name: str, arguments: dict) -> None:
     """Return when the side run may make this call; raise ``PermissionError`` with the whole refusal otherwise."""
     from doceditor.comments import thread_root_on
     from infra.database import get_db
-    from prompts.comment_side_run import PAGE_GONE_REFUSAL, PLAN_REFUSAL, SCOPE_REFUSAL
+    from prompts.comment_side_run import PAGE_GONE_REFUSAL, SCOPE_REFUSAL
 
     db = get_db()
     try:
@@ -45,7 +45,7 @@ def authorize_tool(request, name: str, arguments: dict) -> None:
             raise PermissionError(PAGE_GONE_REFUSAL)
         if name in _PLAN_TOOLS:
             if not _page_task_call(name, arguments, str(page["node_id"])):
-                raise PermissionError(PLAN_REFUSAL)
+                raise PermissionError(_plan_refusal(db, str(page["node_id"])))
             return
         refusal = SCOPE_REFUSAL.format(doc=page["doc"])
         if name in _PAGE_WRITES:
@@ -67,6 +67,18 @@ def authorize_tool(request, name: str, arguments: dict) -> None:
             raise PermissionError(refusal)
     finally:
         db.close()
+
+
+def _plan_refusal(db, node_id: str) -> str:
+    """The plan refusal naming the page's task by its ids; the page-gone refusal once that task can't be read."""
+    from plans import public
+    from prompts.comment_side_run import PAGE_GONE_REFUSAL, PLAN_REFUSAL
+
+    try:
+        node = public.get_node(node_id, db=db)
+    except public.PlanError:
+        return PAGE_GONE_REFUSAL
+    return PLAN_REFUSAL.format(node_id=node.id, plan_id=node.plan_id)
 
 
 def _page_task_call(name: str, arguments: dict, node_id: str) -> bool:

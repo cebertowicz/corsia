@@ -288,9 +288,12 @@ def test_the_instruction_holds_the_task_its_open_items_and_says_never_change_the
                                 key="fork_id", value=fork_id, provenance="test")
         db.commit()
         instruction, thread_id = _instruction(db, fork_id)
+        node = public.get_node(page, db=db)
     finally:
         db.close()
     assert thread_id == "owner"
+    assert (f'Your task for this page is "{node.title}" (task {page} in plan {node.plan_id}). '
+            "Here is what it holds, as it arrived:\n") in instruction
     assert instruction.startswith("You are a side run of yourself: the same agent")
     assert ("The one plan change you can make is adding a follow-up to this page's task; any other is "
             "refused.") in instruction

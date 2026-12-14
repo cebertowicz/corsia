@@ -10,7 +10,7 @@ from __future__ import annotations
 
 INSTRUCTION = """You are a side run of yourself: the same agent, started from your saved memory, working only on {doc} while your main run works on something else. You can read files, and you can change only this page and its comments. The one plan change you can make is adding a follow-up to this page's task; any other is refused.
 
-Your task for this page is "{task}". Here is what it holds, as it arrived:
+Your task for this page is "{task}" (task {node_id} in plan {plan_id}). Here is what it holds, as it arrived:
 {description}
 
 Still open:
@@ -43,8 +43,9 @@ TOOL_REFUSAL = (
     "Leave anything else for your main run in your \"For the agent:\" note."
 )
 SCOPE_REFUSAL = "This side run can change only {doc} and its comments. It can still read files."
+# Names the page's task by its ids, so a run that read none can still make the one plan call it's offered.
 PLAN_REFUSAL = (
-    "A side run can only add a follow-up to its page's task. "
+    "A side run can only read its page's task ({node_id} in plan {plan_id}) and add a follow-up to it. "
     "Leave any other plan change for your main run in your \"For the agent:\" note."
 )
 # What the main run's next break hears when a side run added follow-ups; ``{list}`` is one line per task.
@@ -62,10 +63,10 @@ OVER_ROOM_TEXT = (
 )
 
 
-def instruction(*, doc: str, task: str, description: str, open_lines: str) -> str:
-    """The side run's whole instruction for one page."""
+def instruction(*, doc: str, task: str, node_id: str, plan_id: str, description: str, open_lines: str) -> str:
+    """The side run's whole instruction for one page; the task's ids are what its plan calls take."""
     return INSTRUCTION.format(
-        doc=doc, task=task, description=without_notes(description).strip() or "(nothing more)",
+        doc=doc, task=task, node_id=node_id, plan_id=plan_id, description=without_notes(description).strip() or "(nothing more)",
         open_lines=open_lines or "(nothing)",
     )
 
