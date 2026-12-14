@@ -41,8 +41,8 @@ UNANSWERED_FINISH = (
     "This task can't be marked done or sent for review yet. It still holds:\n{items}\n{next} Then try again."
 )
 ANSWER_EACH = (
-    "Answer each comment: reply to it (a reply that asks something counts), resolve it, acknowledge it, "
-    "or accept or reject its suggestion."
+    "Settle each comment: acknowledge it if it needs no answer, accept or reject its suggestion, or resolve it. "
+    "Reply only when the reply tells them something they need (a question or a reason counts)."
 )
 EDIT_FIRST = "Each edit not checked yet says what has to happen first."
 # What frees an edit not given to main, by where it is now; each line follows "- an edit on {doc}, not checked yet: ".
