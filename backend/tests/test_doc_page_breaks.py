@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from doc_feedback_helpers import add_person_comment, feedback_nodes, seed_document, seed_thread
+from doc_feedback_helpers import add_comment, feedback_nodes, seed_document, seed_thread
 from doceditor import comments, feedback_batch_edits, feedback_batches, page_breaks, page_claims, page_news
 from infra.database import get_db, write_transaction
 from page_claim_helpers import busy_elsewhere
@@ -24,8 +24,16 @@ from prompts.plan_wakes import WAKE_CHIPS
 
 OWNER = PlanActor("owner", "owner-token", None)
 MAIN_T1 = dataclasses.replace(OWNER, turn_id="turn-1")
-TASK = "Steve left 1 comment on Design"
+TASK = "Sam left 1 comment on Design"
 NOTE_WAKES = "SELECT id, content FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:page_news:%' ORDER BY rowid"
+
+
+def add_person_comment(db, artifact_id: str) -> tuple[dict, dict]:
+    """A comment from the person (Sam), delivered now as the due sweep does at its deadline."""
+    row, feedback = add_comment(db, artifact_id, author_kind="user", author_id=None, author="Sam")
+    if feedback["batch_ids"]:
+        feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+    return row, feedback
 
 
 @pytest.fixture
@@ -342,7 +350,7 @@ def test_the_note_groups_rows_by_page_oldest_first_with_the_all_answered_line_on
             "Since you last started, set aside, finished or switched a task, on pages a side run of yours had or that were waiting:\n\n"
             f"Design (task “{TASK}”):\nfirst row\nthird row\n"
             f"Everything on Design is answered, so you can mark “{TASK}” done now.\n\n"
-            "Plan (task “Steve left 1 comment on Plan”):\nsecond row"
+            "Plan (task “Sam left 1 comment on Plan”):\nsecond row"
         )
         assert _news_count(db) == 0
         metadata = db.execute("SELECT metadata FROM messages WHERE id=?", (message_id,)).fetchone()[0]
