@@ -113,18 +113,36 @@ def test_a_side_run_starts_warm_when_the_agent_is_between_turns_inside_the_cache
 
 
 @pytest.mark.parametrize("harness_name", ["claude-code", "codex"])
-def test_a_side_run_starts_cold_while_the_agent_has_a_running_turn(owner, harness, harness_name):
+@pytest.mark.parametrize("last_ended", [None, 3600])
+def test_a_side_run_starts_warm_while_the_agent_has_a_running_turn(owner, harness, harness_name, last_ended):
+    """A running turn keeps calling the provider, so its cache is live however long ago the last turn
+    ended; the cut is still the last finished turn."""
     from core import comment_side_run_runtime as runtime
 
-    _turn(owner, "last", ended_seconds_ago=30)
+    if last_ended is not None:
+        _turn(owner, "last", ended_seconds_ago=last_ended)
     _turn(owner, "now", running=True)
     cold = _cold(harness_name)
 
     _invoke(cold)
 
+    assert harness.captures == [("owner", BOUNDARY, harness_name)]
+    (request,) = harness.invoked
+    assert request.warm_source is harness.source
+    assert replace(request, warm_source=None) == cold
+    assert runtime._start_mode[FORK] == "warm"
+
+
+@pytest.mark.parametrize("harness_name", ["claude-code", "codex"])
+def test_a_review_fork_still_starts_cold_while_the_reviewer_has_a_running_turn(owner, harness, harness_name):
+    from core import artifact_review_runtime
+
+    _turn(owner, "last", ended_seconds_ago=30)
+    _turn(owner, "now", running=True)
+    cold = _cold(harness_name)
+
+    assert asyncio.run(artifact_review_runtime._source(cold)) is cold
     assert harness.captures == []
-    assert harness.invoked == [cold] and harness.invoked[0] is cold
-    assert runtime._start_mode[FORK] == "cold"
 
 
 @pytest.mark.parametrize("ended", [None, 241, 3600])
@@ -175,6 +193,104 @@ def test_a_warm_start_that_does_not_fit_runs_cold_once_before_any_write(owner, h
     warm, again = harness.invoked
     assert warm.warm_source is harness.source and again is cold
     assert runtime._start_mode[FORK] == "cold_after_warm"
+
+
+def test_a_warm_prefix_that_changed_before_launch_starts_the_side_run_cold(owner, harness, monkeypatch, tmp_path):
+    """The launch re-reads the frozen prefix; a mismatch refuses before the process starts, and the side
+    run starts cold instead of failing."""
+    from core import comment_side_run_runtime as runtime
+    from core import fork_cc, fork_runtime
+
+    harness.source = _cc_source(tmp_path, b'{"type":"user","n":1}\n')
+    (tmp_path / "session.jsonl").write_bytes(b'{"type":"user","n":9}\n')
+    invoked = []
+
+    async def invoke(request, cancel_event, *, kind, **_kwargs):
+        invoked.append(request)
+        if request.warm_source is not None:
+            fork_cc._snapshot(request.warm_source)
+        return SimpleNamespace(raw_body="done")
+
+    monkeypatch.setattr(fork_runtime, "invoke_fork", invoke)
+    _turn(owner, "now", running=True)
+    cold = _cold("claude-code")
+
+    assert _invoke(cold).raw_body == "done"
+
+    warm, again = invoked
+    assert warm.warm_source is harness.source and again is cold
+    assert runtime._start_mode[FORK] == "cold_after_warm"
+
+
+def _cc_source(tmp_path, prefix: bytes):
+    from core import fork_cc
+
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_bytes(prefix)
+    return fork_cc.CCWarmSource(
+        "owner", BOUNDARY, "session", str(transcript), len(prefix), hashlib.sha256(prefix).hexdigest(),
+        SimpleNamespace(mcp_config="/tools.json"), None,
+    )
+
+
+def _review(monkeypatch, refusal):
+    """Run one review fork start whose warm launch raises ``refusal``; return the launches and the ending."""
+    from core import artifact_review_runtime as runtime
+    from core import fork_runtime
+    from core.artifact_review_fork_kind import ARTIFACT_REVIEW_KIND
+    from infra import checkpoint_queries
+
+    cold = _cold("claude-code")
+    warm = replace(cold, warm_source=SimpleNamespace(invocation=SimpleNamespace(mcp_config="/tools.json")))
+    launched, ended = [], []
+
+    async def same(request):
+        return request
+
+    async def source(request):
+        return warm
+
+    async def invoke(request, cancel_event, *, kind, **_kwargs):
+        launched.append(request)
+        if request is warm:
+            raise refusal
+        return "done"
+
+    async def end(request_id, result):
+        ended.append(("end", result))
+
+    async def failed(request_id, error, *, reason=None):
+        ended.append(("failed", error))
+
+    monkeypatch.setattr(runtime, "fork_ended", lambda *_args: False)
+    monkeypatch.setattr(checkpoint_queries, "active_for_thread", lambda *_args: None)
+    monkeypatch.setattr(runtime, "_source", source)
+    monkeypatch.setattr(fork_runtime, "invoke_fork", invoke)
+    monkeypatch.setattr(runtime, "ARTIFACT_REVIEW_KIND", replace(
+        ARTIFACT_REVIEW_KIND, usage_binder=same, end_handler=end, limit_or_failure_handler=failed,
+    ))
+    asyncio.run(runtime._review("request-1", cold, asyncio.Event()))
+    return cold, warm, launched, ended
+
+
+def test_a_warm_prefix_that_changed_before_launch_starts_the_review_cold_once(monkeypatch):
+    from core.fork_types import WARM_PREFIX_CHANGED, WarmForkUnusable
+
+    cold, warm, launched, ended = _review(
+        monkeypatch, WarmForkUnusable("Claude fork transcript prefix changed", reason=WARM_PREFIX_CHANGED))
+
+    assert launched == [warm, cold] and launched[1] is cold
+    assert ended == [("end", "done")]
+
+
+def test_a_review_warm_start_refused_for_another_reason_is_not_run_again(monkeypatch):
+    from core.fork_types import WarmForkUnusable
+
+    refusal = WarmForkUnusable("initial input exceeds selected context window")
+    _cold_request, warm, launched, ended = _review(monkeypatch, refusal)
+
+    assert launched == [warm]
+    assert ended == [("failed", refusal)]
 
 
 def test_a_warm_run_that_already_wrote_is_not_run_again(owner, harness):
@@ -229,5 +345,8 @@ def test_the_warm_prefix_a_side_run_launches_is_byte_identical_while_the_agent_k
     assert launched_prefix == prefix
     assert request.instruction == cold.instruction
     transcript.write_bytes(b'{"type":"user","n":9}\n{"type":"assistant","n":2}\n')
-    with pytest.raises(RuntimeError, match="prefix changed"):
+    from core.fork_types import WARM_PREFIX_CHANGED, WarmForkUnusable
+
+    with pytest.raises(WarmForkUnusable, match="prefix changed") as refused:
         fork_cc._snapshot(source)
+    assert refused.value.reason == WARM_PREFIX_CHANGED

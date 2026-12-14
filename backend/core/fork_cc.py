@@ -21,6 +21,8 @@ from core.fork_types import (
     ProviderForkRejected,
     ProviderForkRequest,
     ProviderForkResult,
+    WARM_PREFIX_CHANGED,
+    WarmForkUnusable,
 )
 from core.fork_types import ColdInputCallback
 from core.fork_capture import warm_capture_refused
@@ -214,7 +216,8 @@ def _snapshot(source: CCWarmSource) -> tuple[str, Path]:
         len(prefix) != source.transcript_bytes
         or hashlib.sha256(prefix).hexdigest() != source.transcript_sha256
     ):
-        raise RuntimeError("Claude fork transcript prefix changed")
+        # Raised before the process starts, so the fork has written nothing and can still start cold.
+        raise WarmForkUnusable("Claude fork transcript prefix changed", reason=WARM_PREFIX_CHANGED)
     snapshot_id = str(uuid4())
     snapshot = path.with_name(f"{snapshot_id}.jsonl")
     with open(snapshot, "xb") as stream:

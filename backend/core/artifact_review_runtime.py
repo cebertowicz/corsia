@@ -196,10 +196,18 @@ async def _review(request_id: str, request: Any, cancel_event: asyncio.Event) ->
             _row, request = await asyncio.to_thread(_cold_request, request_id)
             building = False
         # The account comes first: whether the warm source is usable depends on it.
-        request = await _source(await ARTIFACT_REVIEW_KIND.usage_binder(request))
+        cold = await ARTIFACT_REVIEW_KIND.usage_binder(request)
+        request = await _source(cold)
         from core.fork_runtime import invoke_fork
+        from core.fork_types import WARM_PREFIX_CHANGED, WarmForkUnusable
 
-        result = await invoke_fork(request, cancel_event, kind=ARTIFACT_REVIEW_KIND)
+        try:
+            result = await invoke_fork(request, cancel_event, kind=ARTIFACT_REVIEW_KIND)
+        except WarmForkUnusable as refusal:
+            # Only a warm prefix that changed before launch: the fork started nothing, so it starts cold once.
+            if request is cold or refusal.reason != WARM_PREFIX_CHANGED:
+                raise
+            result = await invoke_fork(cold, cancel_event, kind=ARTIFACT_REVIEW_KIND)
         if not cancel_event.is_set():
             await ARTIFACT_REVIEW_KIND.end_handler(request_id, result)
     except asyncio.CancelledError:

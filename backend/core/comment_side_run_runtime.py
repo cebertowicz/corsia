@@ -184,14 +184,14 @@ async def _side_run(fork_id: str, request: Any, cancel_event: asyncio.Event) -> 
 
 
 async def _invoke(fork_id: str, cold: Any, cancel_event: asyncio.Event):
-    """Run warm when the agent's cache is likely live, else cold; a warm start that doesn't fit runs cold
-    once, only while the run has written nothing, so no write is made twice."""
+    """Run warm while the agent's cache is likely live (its turn is running, or its last turn ended within the
+    cache life), else cold. A warm start that doesn't fit runs cold once, only while the run has written nothing."""
     from core.fork_runtime import invoke_fork
     from core.fork_types import WarmForkUnusable
     from core.fork_warm_choice import warm_or_cold
-    from infra.checkpoint_admission import IDLE_WARM_DELAY_SECONDS
+    from infra.checkpoint_admission import IDLE_WARM_DELAY_SECONDS as CACHE_LIFE
 
-    request = await warm_or_cold(cold, COMMENT_SIDE_RUN_KIND, warm_within_seconds=IDLE_WARM_DELAY_SECONDS)
+    request = await warm_or_cold(cold, COMMENT_SIDE_RUN_KIND, warm_within_seconds=CACHE_LIFE, while_running=True)
     _start_mode[fork_id] = "cold" if request is cold else "warm"
     try:
         return await invoke_fork(request, cancel_event, kind=COMMENT_SIDE_RUN_KIND)
