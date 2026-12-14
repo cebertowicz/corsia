@@ -36,6 +36,7 @@ class Requests:
         self.document = document  # The fill page's main-frame loader id, or "".
         self.seen = 0
         self._open: dict[str, tuple[float, str]] = {}  # By request id: its start time and the loader that sent it.
+        self._answered: set[str] = set()  # Open requests whose response has arrived (its body may still be coming).
         self._submitted: float | None = None
         self._task: asyncio.Task | None = None
         self._cdp: CdpClient | None = None
@@ -51,14 +52,16 @@ class Requests:
         """Whether a sign-in request started at or after the submit is still open.
 
         `visit` is the main frame's document now. Once that is no longer the fill page's own document, a request
-        the fill page sent no longer holds the result: Chrome may never report the end of a script's request whose
-        page has moved on (a sign-in sent by fetch that then goes to the next page), which would hold the result
-        until the settle limit. A navigation's own request carries the new document's loader id, and a frame's
-        request its frame's, so neither is let go by this.
+        the fill page sent whose response has arrived no longer holds the result: Chrome may never report the end
+        of the body of a script's request whose page has moved on (a sign-in sent by fetch that then goes to the
+        next page), which would hold the result until the settle limit. One with no response yet still holds it,
+        since its server hasn't answered. A navigation's own request carries the new document's loader id, and a
+        frame's request its frame's, so neither is let go by this.
         """
         left = bool(self.document) and bool(visit) and visit != self.document
-        return any(self._since_submit(started) and not (left and loader == self.document)
-                   for started, loader in self._open.values())
+        return any(self._since_submit(started)
+                   and not (left and loader == self.document and request in self._answered)
+                   for request, (started, loader) in self._open.items())
 
     def note(self, message: dict, now: float) -> None:
         method, params = message.get("method"), message.get("params") or {}
@@ -69,8 +72,11 @@ class Requests:
             self.seen += self._since_submit(now)
             loader = params.get("loaderId")
             self._open[request] = (now, loader if isinstance(loader, str) else "")
+        elif method == "Network.responseReceived" and request in self._open:
+            self._answered.add(request)
         elif method in {"Network.loadingFinished", "Network.loadingFailed"}:
             self._open.pop(request, None)
+            self._answered.discard(request)
 
     def _to_site(self, params: dict) -> bool:
         sent = params.get("request")
