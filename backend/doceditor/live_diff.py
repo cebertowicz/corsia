@@ -123,6 +123,12 @@ def _alike(left: str, right: str) -> float:
     return ratio if ratio > LINE_ALIKE else 0
 
 
+def _shares_ends(old: str, new: str) -> bool:
+    """More than half of the two lines' text is their common start and end, so they are alike."""
+    prefix, old_end, _ = _trim(old, new)
+    return 2 * (prefix + len(old) - old_end) > LINE_ALIKE * (len(old) + len(new))
+
+
 def _holds_whole(old: str, new: str) -> bool:
     """The old line's text appears verbatim inside the new line, as whole words where it starts or ends in one.
 
@@ -159,9 +165,12 @@ def _pair_lines(before: list[str], after: list[str]) -> list[tuple[str | None, s
         # One line for one line is paired without the group search, so it has no pairing bound. It is still
         # held to a likeness test: a line rewritten to something else keeps none of its letters. Past the
         # character cap the block is replaced whole anyway, so the (quadratic) test is not run on it. A line
-        # that went in whole, with words added around it, is kept whatever share of the new line it is.
+        # that went in whole, with words added around it, is kept whatever share of the new line it is. A line
+        # whose unchanged start and end already cover more than half of both is alike without the quadratic
+        # ratio: the usual edit (a word changed inside a line) costs one linear scan, as it did before the test.
         left, right = before[0], after[0]
-        if max(len(left), len(right)) > MAX_CHARACTER_BLOCK or _holds_whole(left, right) or _alike(left, right):
+        if (max(len(left), len(right)) > MAX_CHARACTER_BLOCK or _shares_ends(left, right)
+                or _holds_whole(left, right) or _alike(left, right)):
             return [(left, right)]
         return [(left, None), (None, right)]
     best = [[0.0] * (len(after) + 1) for _ in range(len(before) + 1)]
