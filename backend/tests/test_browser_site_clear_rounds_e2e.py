@@ -6,8 +6,10 @@ test_browser_site_clear_e2e.py has stalled on that next command with nothing in 
 repeats the round and records Chrome's own target events while it runs, so a stall prints the order in which
 pages were created, attached, detached and closed around it.
 
-Temporary: delete this file with the single-round test's #3776 diagnostics, once #3776's cause is found and
-fixed or #3776 is closed. Like them, it runs the daemon with AGENT_BROWSER_DEBUG=1, which the product does not set.
+The cause: the clear opened a page of its own and closed it again, and when that close landed while the daemon was
+still attaching to the page, Chrome dropped the daemon's pending reply and the daemon waited on it for good. The
+forced test makes that timing happen every round, so it fails on any clear that still opens and closes a page.
+Like the single-round test, these run the daemon with AGENT_BROWSER_DEBUG=1, which the product does not set.
 """
 import asyncio
 import os
@@ -28,6 +30,8 @@ from tests.test_browser_site_clear_e2e import Handler, _daemon_log, _debug_envir
 # The single-round test stalled in 3 of 6 native CI runs in #3776. Derived, not measured: if one round stalls
 # that often, 12 rounds all answer by chance in 1 run in 4,096 (0.5^12), so a pass says the round doesn't stall.
 ROUNDS = 12
+# With the race forced, a clear that leaves a page closing under the daemon stalls in its first round.
+FORCED_ROUNDS = 3
 
 # The daemon ends every ordinary action within its default timeout, which the product sets; a daemon still
 # silent one such timeout after a stall is stuck, not slow.
@@ -43,6 +47,21 @@ async def _register_worker(owner, name):
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_each_command_after_a_site_clear_answers(monkeypatch, tmp_path):
+    await _rounds(monkeypatch, tmp_path, ROUNDS, force_race=False)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_site_clear_leaves_no_page_closing_under_an_attaching_agent(monkeypatch, tmp_path):
+    """#3776's race, forced: the daemon's first command on any page another connection opens is held until that
+    connection closes the page or ends. A clear that opens and closes a page of its own then loses that command's
+    reply under the daemon every round, so the agent's next command stalls; a clear that leaves no such page doesn't."""
+    if browser_session_launch.sys.platform == "darwin":
+        pytest.skip("the proxy sits on the daemon's connection only where the daemon launches Chrome (Linux)")
+    await _rounds(monkeypatch, tmp_path, FORCED_ROUNDS, force_race=True)
+
+
+async def _rounds(monkeypatch, tmp_path, rounds, *, force_race):
     if os.environ.get("CORSIA_BROWSER_E2E") != "1":
         pytest.skip("requires isolated host browser environment")
     _debug_environment(monkeypatch)
@@ -54,12 +73,12 @@ async def test_each_command_after_a_site_clear_answers(monkeypatch, tmp_path):
     owner = BrowserSessionOwner(namespace="corsia-site-clear-rounds", instance_key=uuid4().hex)
     timeline = Timeline()
     # The daemon's own CDP connection goes through a recording proxy, so a stall shows its last exchange with Chrome.
-    rows = _record_daemon_cdp(monkeypatch, tmp_path)
+    rows = _record_daemon_cdp(monkeypatch, tmp_path, force_race=force_race)
     try:
         await owner.run(name, ("open", site), session="new")
         endpoint = await browser_session_commands.browser_endpoint(owner, name)
         await timeline.record(endpoint)
-        for round_number in range(ROUNDS):
+        for round_number in range(rounds):
             await _register_worker(owner, name)
             current = await _current(owner, name)
             timeline.mark(f"test round {round_number}: daemon page {current}; outside page, clear")
@@ -87,6 +106,7 @@ async def test_each_command_after_a_site_clear_answers(monkeypatch, tmp_path):
         # Proof the daemon's connection went through the proxy: rows the proxy wrote, beyond the test's own.
         kept = _lines(rows)
         print(f"--- #3776 proxy kept {len(kept)} rows, {sum(' c1 ' in line for line in kept)} on c1; first: {kept[:3]}")
+        print("--- #3776 forced holds ---\n" + "\n".join(line for line in kept if " holding " in line or " forwarding " in line))
         await owner.close_thread(name)
         print(f"--- #3776 proxy's last row after the close: {_lines(rows)[-1:]}")
         server.shutdown()
@@ -94,7 +114,7 @@ async def test_each_command_after_a_site_clear_answers(monkeypatch, tmp_path):
         thread.join()
 
 
-def _record_daemon_cdp(monkeypatch, directory):
+def _record_daemon_cdp(monkeypatch, directory, *, force_race):
     """Where the daemon launches Chrome itself (Linux), give it Chrome behind the recording proxy; the rows file."""
     rows = directory / "daemon-cdp-rows.txt"
     rows.touch()
@@ -104,7 +124,7 @@ def _record_daemon_cdp(monkeypatch, directory):
 
     async def behind_proxy(owner, agent_browser):
         chrome, source = await select(owner, agent_browser)
-        return browser_cdp_proxy.wrapper_script(directory, chrome, rows), source
+        return browser_cdp_proxy.wrapper_script(directory, chrome, rows, force_race=force_race), source
 
     monkeypatch.setattr(browser_session_launch, "select_chrome", behind_proxy)
     return rows
