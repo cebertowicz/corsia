@@ -1,7 +1,8 @@
 """browser_open leaving a page that shows a password field (#3817).
 
-The agent's own open to a different address goes through with no task for the page it leaves; any other
-command there, an open to the same page, a page held for the person and a page they declined still refuse.
+The agent's own open to a different address goes through with no task for the page it leaves, also from a page
+the person declined (#3254); any other command there, an open to the same page and a page held for the person
+still refuse.
 """
 from __future__ import annotations
 
@@ -157,7 +158,12 @@ async def test_a_page_held_for_the_person_still_refuses_the_open(synthetic_brows
 
 
 @pytest.mark.asyncio
-async def test_a_page_the_person_declined_stays_declined(synthetic_browser, page):
+async def test_after_a_decline_the_agents_own_open_leaves_and_nothing_else_runs(synthetic_browser, page):
+    """Red on dev: the open was refused, so the agent stayed on the declined page (#3254).
+
+    The synthetic page never changes, as when a navigation doesn't leave (a 204 or a download): every command
+    after the open is checked against the page still showing, so the declined page stays refused.
+    """
     from tools import browser_runtime
 
     try:
@@ -166,9 +172,34 @@ async def test_a_page_the_person_declined_stays_declined(synthetic_browser, page
         page["row"] = "failed"
         synthetic_browser.calls.clear()
         result = await _open(REQUESTED)
-        assert result.startswith("Error") and "declined" in result, result
+        assert "declined" not in result, result
+        sent = [call for call in synthetic_browser.calls if "eval" in call]
+        assert sent and sent[-1][-1] == _navigation(REQUESTED)
+        # Leaving opens no new task and ends none: the declined one was the only one.
+        assert page["opened"] == ["leftover.test"] and not lifecycle.has_step(THREAD)
+        synthetic_browser.calls.clear()
+        for command in (["snapshot"], ["eval", "document.title"], ["back"], ["reload"], ["tab", "list"]):
+            refused = await browser_runtime._run(command, thread_id=THREAD)
+            assert refused.startswith("Error") and "declined" in refused, (command, refused)
+        assert "declined" in await _open(LEFTOVER)
         assert page["opened"] == ["leftover.test"]
         assert not [call for call in synthetic_browser.calls if "eval" in call]
+    finally:
+        await synthetic_browser.owner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_after_a_decline_close_runs_on_the_first_try(synthetic_browser, page):
+    """Red on dev: the first close read the decline and was refused by it; only a second close ran."""
+    from tools import browser_runtime
+
+    try:
+        await _on_leftover_page(synthetic_browser, page)
+        await browser_runtime._run(["snapshot"], thread_id=THREAD)
+        page["row"] = "failed"
+        assert lifecycle.has_step(THREAD)
+        assert await synthetic_browser.owner.close_thread(THREAD) == "Browser session closed."
+        assert THREAD not in synthetic_browser.owner._sessions
     finally:
         await synthetic_browser.owner.shutdown()
 

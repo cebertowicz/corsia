@@ -66,7 +66,9 @@ PERSON_STEP = (
 PANE_OPEN = " The page is open in their browser pane."
 NO_PANE = " No browser pane is open, so they see the page only once they open that task."
 PASSWORD_DECLINED = (
-    "The person declined to enter a password on this page. Tell them in chat what you needed the page for and stop."
+    "The person declined to enter a password on this page, so nothing runs here now except opening a different "
+    "address or closing the browser. Tell them in chat what you needed the page for, and don't ask them to sign in "
+    "here again unless they say to."
 )
 PERSON_STEP_DECLINED = (
     "The person declined this step on this page, so it can't be given to them again. "
