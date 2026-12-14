@@ -52,7 +52,7 @@ REAL_SETTLED = fill._settled
 
 
 class Requests:
-    def __init__(self, _site_domain) -> None:
+    def __init__(self, _site_domain, _document="") -> None:
         pass
 
     async def start(self, _endpoint):
@@ -614,9 +614,15 @@ async def test_the_result_waits_for_the_page_to_settle_as_the_password_step_does
 
 
 def _sent(tracker: page.Requests, request: str, now: float, kind: str = "XHR", method: str = "POST",
-          url: str = "https://login.example.com/session") -> None:
-    tracker.note({"method": "Network.requestWillBeSent",
-                  "params": {"requestId": request, "type": kind, "request": {"url": url, "method": method}}}, now)
+          url: str = "https://login.example.com/session", loader: str | None = None) -> None:
+    params = {"requestId": request, "type": kind, "request": {"url": url, "method": method}}
+    if loader is not None:
+        params["loaderId"] = loader
+    tracker.note({"method": "Network.requestWillBeSent", "params": params}, now)
+
+
+def _answered(tracker: page.Requests, request: str, now: float) -> None:
+    tracker.note({"method": "Network.responseReceived", "params": {"requestId": request}}, now)
 
 
 def _finished(tracker: page.Requests, request: str, now: float) -> None:
@@ -634,6 +640,47 @@ def test_only_sign_in_requests_started_since_the_submit_count_and_stay_open_unti
     _finished(tracker, "sign-in", 500.0)
     assert not tracker.open_since_submit()
     assert tracker.seen == 1
+
+
+def test_an_answered_request_the_fill_page_sent_stops_holding_the_result_once_the_page_has_moved_on():
+    """Chrome may never report the end of the body of a script's sign-in request whose page then goes to the
+    next page. One its server hasn't answered yet still holds the result, so a slow server is never read as
+    a rejected password."""
+    tracker = page.Requests("example.com", "fill-doc")
+    tracker.submitted(10.0)
+    _sent(tracker, "fetch", 10.5, kind="Fetch", loader="fill-doc")
+    assert tracker.seen == 1
+    # Still in flight (a keepalive the script didn't await before leaving): it holds, wherever the main frame is.
+    for visit in ("fill-doc", "", "next-doc"):
+        assert tracker.open_since_submit(visit), visit
+    _answered(tracker, "fetch", 10.8)
+    assert tracker.open_since_submit("fill-doc") and tracker.open_since_submit("")
+    assert not tracker.open_since_submit("next-doc")
+    # A navigation's own POST carries the new document's loader id, and a frame's request its frame's: both still
+    # hold the result until they finish, wherever the main frame is.
+    _sent(tracker, "form-post", 10.6, kind="Document", loader="next-doc")
+    _sent(tracker, "frame", 10.7, loader="frame-doc")
+    for request in ("form-post", "frame"):
+        assert tracker.open_since_submit("fill-doc") and tracker.open_since_submit("next-doc")
+        _finished(tracker, request, 11.0)
+    assert not tracker.open_since_submit("next-doc")
+    # With no fill document known, nothing is let go.
+    unknown = page.Requests("example.com")
+    unknown.submitted(10.0)
+    _sent(unknown, "fetch", 10.5, kind="Fetch", loader="fill-doc")
+    _answered(unknown, "fetch", 10.8)
+    assert unknown.open_since_submit("next-doc")
+
+
+def test_a_finished_request_leaves_nothing_behind_and_a_response_to_an_unwatched_request_is_ignored():
+    tracker = page.Requests("example.com", "fill-doc")
+    tracker.submitted(10.0)
+    _answered(tracker, "stray", 10.2)
+    _sent(tracker, "fetch", 10.5, kind="Fetch", loader="fill-doc")
+    _answered(tracker, "fetch", 10.8)
+    _finished(tracker, "fetch", 11.0)
+    assert not tracker.open_since_submit("next-doc")
+    assert vars(tracker)["_answered"] == set() and vars(tracker)["_open"] == {}
 
 
 # Analytics, a captcha, the page's own reads: none of them is the form's POST to the saved site.
