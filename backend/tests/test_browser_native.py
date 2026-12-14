@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 from threading import Thread
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -227,6 +228,24 @@ async def test_native_launch_gives_pages_fake_capture_devices(native_owner):
         await native_owner.close_thread(thread)
         server.close()
         await server.wait_closed()
+
+
+async def test_native_headless_page_sees_a_desktop_screen(native_owner):
+    """Headless Chrome reports an 800x600 screen unless told otherwise; no desktop display is that size (#3897)."""
+    thread = 'native-screen'
+    try:
+        assert not (await native_owner.run(thread, ['open', 'about:blank'])).startswith('Error:')
+        assert not native_owner._sessions[thread].record.show_window
+        async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread)) as cdp:
+            result = await cdp.call('Runtime.evaluate', returnByValue=True,
+                                    expression='[screen.width, screen.height, outerWidth, outerHeight]')
+        width, height, outer_width, outer_height = result['result']['value']
+        assert [width, height] == [1920, 1080]
+        if sys.platform == 'darwin':
+            # The server launches Chrome here; its window keeps the size it had on the 800x600 screen.
+            assert [outer_width, outer_height] == [756, 556]
+    finally:
+        await native_owner.close_thread(thread)
 
 
 async def test_native_pane_fits_both_shapes_on_each_tab(native_owner, monkeypatch):
