@@ -159,18 +159,21 @@ def page_artifact(db, node_id: str) -> str | None:
     return None if row is None else str(row[0])
 
 
-def release_side_run(db, fork_id: str, *, note: str | None, writes: int) -> str | None:
+def release_side_run(db, fork_id: str, *, note: str | None, writes: int,
+                     follow_ups: list[tuple[str, str]] | tuple = ()) -> str | None:
     """A side run's clean end, in one write transaction.
 
     Marks checked the edits it was given, appends its note for the agent to the page task, leaves a
     news row for the main run's next break unless main is on related work, and lets go of the page.
+    The follow-ups it added to the task (``follow_ups``, each id and title) are listed in that row,
+    or in a row of their own when main heard the end live (``_news``).
     Then the re-read: a batch the task owes that was never given to this run (it landed while the
     run held the page), and a review that waited on the task, are routed again; what
     this run was given and left open waits for the main run, as the run was told. A review fork
     lets go here too, with no note and no writes counted. A run whose thread is archived only lets go
     (``_thread_gone``). Returns the new holder, or None when the page is free.
     """
-    from doceditor import feedback_answered, page_news, side_run_progress
+    from doceditor import feedback_answered, side_run_progress
     from plans import public
     from prompts.comment_side_run import progress_end
 
@@ -178,8 +181,7 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int) -> str 
     if claim is None:
         return None
     node_id, thread_id = str(claim["node_id"]), str(claim["thread_id"])
-    artifact_id = page_artifact(db, node_id)
-    doc = public.artifact_name(db, artifact_id) if artifact_id else "the page"
+    doc = _doc(db, node_id)
     feedback_answered.mark_edits_checked(db, node_id, fork_id)
     if note:
         from prompts.comment_side_run import note_block
@@ -191,9 +193,9 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int) -> str 
         db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND fork_id=?", (node_id, fork_id))
         return None
     # Main on related work hears the end in its progress note; otherwise, or if it can't be told, a row waits.
-    if side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(finished=True, open_lines="")) is None:
-        page_news.add(db, thread_id=thread_id, node_id=node_id, kind="side_run",
-                      text=_side_run_news(db, node_id, fork_id, doc=doc, note=note, writes=writes))
+    told = side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(finished=True, open_lines=""))
+    _news(db, thread_id, node_id, None if told is not None else _side_run_news(
+        db, node_id, fork_id, doc=doc, note=note, writes=writes), doc, follow_ups)
     db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND fork_id=?", (node_id, fork_id))
     return reroute(db, thread_id, node_id, fork_id)
 
@@ -210,7 +212,8 @@ def reroute(db, thread_id: str, node_id: str, fork_id: str) -> str | None:
     return take_free(db, thread_id, node_id, landed, wake=True)
 
 
-def fail_side_run(db, fork_id: str, *, at_limit: bool, withdrawn: bool = False) -> bool:
+def fail_side_run(db, fork_id: str, *, at_limit: bool, withdrawn: bool = False,
+                  follow_ups: list[tuple[str, str]] | tuple = ()) -> bool:
     """A side run that failed: no re-read. At an account usage limit the page is blocked
     until the thread's next break. Otherwise main free or on related work takes the page with what
     the task owes, by name, so the progress line's "the page is yours now" holds and main can finish
@@ -222,9 +225,10 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, withdrawn: bool = False) 
     them and no finish stays refused for good. Main on related work gets no news row; it hears the
     end through its progress note.
     A blocked page's line is written by the break that unblocks it, where the main run takes the
-    page, so a stop at a limit leaves no row and no progress line here. A run whose thread is archived
-    only lets go, at a limit too (``_thread_gone``)."""
-    from doceditor import feedback_answered, page_news, side_run_progress
+    page, so a stop at a limit leaves no row and no progress line here. The follow-ups the run added
+    before it stopped are still listed for main's next break, at a limit too (``_news``). A run whose
+    thread is archived only lets go, at a limit too (``_thread_gone``)."""
+    from doceditor import feedback_answered, side_run_progress
     from prompts.comment_side_run import progress_end
 
     claim = db.execute("SELECT * FROM doc_page_claims WHERE fork_id=? AND holder='fork'", (fork_id,)).fetchone()
@@ -235,16 +239,15 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, withdrawn: bool = False) 
     if _thread_gone(db, thread_id):
         db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND fork_id=?", (node_id, fork_id))
         return True
-    from plans import public
     from prompts.comment_side_run import side_run_stopped
 
     still_open = "" if withdrawn or at_limit else open_lines(db, node_id)
-    if not at_limit and side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(
-            finished=False, open_lines=still_open)) is None:
-        artifact_id = page_artifact(db, node_id)
-        doc = public.artifact_name(db, artifact_id) if artifact_id else "the page"
-        page_news.add(db, thread_id=thread_id, node_id=node_id, kind="side_run", text=side_run_stopped(
-            doc=doc, task=task_title(db, node_id), at_limit=at_limit, open_lines=still_open))
+    told = at_limit or side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(
+        finished=False, open_lines=still_open)) is not None
+    if not told or follow_ups:
+        doc = _doc(db, node_id)
+        _news(db, thread_id, node_id, None if told else side_run_stopped(
+            doc=doc, task=task_title(db, node_id), at_limit=at_limit, open_lines=still_open), doc, follow_ups)
     if at_limit:
         db.execute("UPDATE doc_page_claims SET holder='blocked', fork_id=NULL WHERE node_id=? AND fork_id=?",
                    (node_id, fork_id))
@@ -316,6 +319,24 @@ def task_title(db, node_id: str) -> str:
     from plans import public
 
     return str(public.get_node(node_id, db=db).title)
+
+
+def _doc(db, node_id: str) -> str:
+    from plans import public
+
+    artifact_id = page_artifact(db, node_id)
+    return public.artifact_name(db, artifact_id) if artifact_id else "the page"
+
+
+def _news(db, thread_id: str, node_id: str, end: str | None, doc: str, follow_ups) -> None:
+    """A side run's one row for main's next break: its end unless main heard that live (``end`` None),
+    then the follow-ups it added, which main never hears live; no row when there is neither."""
+    from doceditor import page_news
+    from prompts.comment_side_run import follow_ups_added
+
+    text = "\n\n".join(([end] if end else []) + ([follow_ups_added(doc, list(follow_ups))] if follow_ups else []))
+    if text:
+        page_news.add(db, thread_id=thread_id, node_id=node_id, kind="side_run", text=text)
 
 
 def _thread_gone(db, thread_id: str) -> bool:

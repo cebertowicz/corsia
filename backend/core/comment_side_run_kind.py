@@ -1,8 +1,9 @@
 """The comment side run's fork policy: what it may call, and where each call may reach.
 
-The tool list is the review kind's read tools, the page writes (``edit_file``, ``multi_edit``) and
-the comment tools; no plan tools and no other writes. Every call goes through
-``doceditor.side_run_scope``, bound to the run's claim and page. Page writes run through the same
+The tool list is the review kind's read tools, the page writes (``edit_file``, ``multi_edit``),
+the comment tools and the two plan tools a follow-up needs; no other writes. Every call goes through
+``doceditor.side_run_scope``, bound to the run's claim and page: the only plan calls it lets through
+read the page's task and add a follow-up to it. Page writes run through the same
 registry, and so the same live-editor merge, as a foreground agent's write.
 """
 
@@ -19,13 +20,14 @@ SIDE_RUN_TOOL_ALLOWLIST = frozenset({
     "read_file", "list_dir", "glob", "grep",
     "edit_file", "multi_edit",
     "doc_comments_list", "doc_comment_create", "doc_comment_update",
+    "plan_read", "plan_update",
 })
-_WRAPPED = frozenset({"doc_comments_list", "doc_comment_create", "doc_comment_update"})
+_WRAPPED = frozenset({"doc_comments_list", "doc_comment_create", "doc_comment_update", "plan_read", "plan_update"})
 _PAGE_WRITES = frozenset({"edit_file", "multi_edit"})
 
 
 def unwrap_side_run_tool(name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """Resolve only the comment tools a foreground agent reaches through ``tool_call``."""
+    """Resolve only the comment and plan tools an agent may reach through ``tool_call``."""
     if (name == "tool_call" and isinstance(arguments, dict)
             and set(arguments) == {"name", "arguments"}
             and arguments["name"] in _WRAPPED
@@ -54,9 +56,26 @@ async def execute_side_run_tool(
         return str(error)
     with tool_invocation_context(None), without_host_lease():
         result = await await_or_cancel(agent.tools.execute(name, arguments), cancel_event)
-    if not is_error_result(result) and (target in _PAGE_WRITES or target in _WRAPPED - {"doc_comments_list"}):
+    if is_error_result(result):
+        return result
+    if target == "plan_update":  # the scope let through only add_follow_up on the page's task
+        added = _follow_up(result)
+        if added is not None:
+            await record_step(request.fork_id, "add_follow_up", added)
+    elif target in _PAGE_WRITES or target in _WRAPPED - {"doc_comments_list", "plan_read"}:
         await record_step(request.fork_id, target, target_arguments)
     return result
+
+
+def _follow_up(result: str) -> dict[str, str] | None:
+    """The follow-up a successful add_follow_up created, by its id and title, from the plan's reply."""
+    import json
+
+    try:
+        created = json.loads(result)["follow_up"]
+        return {"id": str(created["id"]), "title": str(created["title"])}
+    except (ValueError, TypeError, KeyError):
+        return None
 
 
 async def _end(fork_id: str, result=None) -> None:

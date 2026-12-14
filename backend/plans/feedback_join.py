@@ -146,7 +146,8 @@ def excerpt(text: str, limit: int = 80) -> str:
 def refuse_unanswered_finish(db, node_id: str, operation: str) -> None:
     """Refuse an agent's mark_done or request_review on its page task while it owes something there.
 
-    The caller is the agent's main run: a side run has no plan tools, and main is one run for
+    The caller is the agent's main run: a side run's one plan change is adding a follow-up to its
+    page's task (``doceditor.side_run_scope``), so it never finishes the task, and main is one run for
     edits whatever turn it is in. It owes the comment items not yet answered, and edits that
     reached the task but were not given to main; main's clean end checks the edits it was given
     (``doceditor.feedback_answered``). The caller's run is never read from the claim, so an edit

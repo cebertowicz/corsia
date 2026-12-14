@@ -1,0 +1,214 @@
+"""A side run's one plan change: adding a follow-up to its page's task, which main's next break lists."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from types import SimpleNamespace
+
+import pytest
+
+from doc_feedback_helpers import add_person_comment, feedback_nodes, seed_document, seed_thread
+from doceditor import page_breaks, page_claims
+from infra.database import get_db, write_transaction
+from page_claim_helpers import side_run_page
+from prompts import comment_side_run as text
+
+NOTE_WAKES = "SELECT content FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:page_news:%' ORDER BY rowid"
+REFUSAL = ("A side run can only add a follow-up to its page's task. "
+           "Leave any other plan change for your main run in your \"For the agent:\" note.")
+
+
+@pytest.fixture
+def started(monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(page_claims, "start_side_run", calls.append)
+    return calls
+
+
+@pytest.fixture
+def plan_tools(monkeypatch):
+    """The real plan tools, run as the owner's thread; ``calls`` lists each call that reached one."""
+    from tools import plans as tool_plans
+
+    # The owner's thread as ``seed_thread`` writes it.
+    monkeypatch.setattr(tool_plans, "_require_context",
+                        lambda _kwargs: ("owner", {"user_id": "owner-token", "project_id": None}))
+    calls: list[str] = []
+
+    class Tools:
+        async def execute(self, name, arguments):
+            if name == "tool_call":
+                name, arguments = arguments["name"], arguments["arguments"]
+            calls.append(name)
+            tool = {"plan_update": tool_plans.PlanUpdateTool, "plan_read": tool_plans.PlanReadTool}[name]()
+            return await tool.execute(**arguments)
+
+    return SimpleNamespace(tools=Tools(), calls=calls)
+
+
+def _setup():
+    db = get_db()
+    try:
+        _artifact, _root, page, fork_id = side_run_page(db)
+        (busy,) = [str(node["id"]) for node in feedback_nodes(db, "owner") if str(node["id"]) != page]
+        return page, busy, fork_id
+    finally:
+        db.close()
+
+
+def _node(node_id: str):
+    from plans import service
+
+    db = get_db()
+    try:
+        return dict(service._node_row(db, node_id))
+    finally:
+        db.close()
+
+
+def _add(node_id: str, title: str, **overrides) -> dict:
+    node = _node(node_id)
+    return {"plan_id": node["plan_id"], "mutation_id": uuid.uuid4().hex, "operation": "add_follow_up",
+            "params": {"node_id": node_id, "expected_revision": node["revision"], "title": title,
+                       "acceptance_criteria": "The index lists the page.", "size": "S", **overrides}}
+
+
+def _call(plan_tools, fork_id: str, name: str, arguments: dict) -> str:
+    from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
+    from core.fork_tools import execute_fork_tool
+
+    request = SimpleNamespace(fork_id=fork_id, thread_id="owner", working_dir="/workspace", turn_identity=None)
+    return asyncio.run(execute_fork_tool(COMMENT_SIDE_RUN_KIND, request, plan_tools.tools, asyncio.Event(), name,
+                                         arguments))
+
+
+def test_a_follow_up_on_the_page_s_task_is_added_under_each_harness_s_name_and_kept_for_the_end(
+        isolated_db, started, plan_tools):
+    """Native and Codex call ``plan_update``, Claude Code ``mcp__corsia__plan_update``; any of them may
+    wrap it in ``tool_call``. Each follow-up is an ordinary task after the page's task."""
+    from core import comment_side_run_runtime as runtime
+
+    page, _busy, fork_id = _setup()
+    added = []
+    for name, title in (("plan_update", "Index the page"), ("mcp__corsia__plan_update", "Link it from the plan"),
+                        ("tool_call", "Tell the reviewers")):
+        arguments = _add(page, title)
+        if name == "tool_call":
+            arguments = {"name": "plan_update", "arguments": arguments}
+        result = json.loads(_call(plan_tools, fork_id, name, arguments))
+        created = result["follow_up"]
+        assert created["title"] == title and _node(created["id"])["state"] == "pending"
+        added.append((created["id"], title))
+    assert plan_tools.calls == ["plan_update", "plan_update", "plan_update"]
+    assert runtime._follow_ups[fork_id] == added
+    assert _node(page)["state"] != "done"  # the page's task stays where it was
+    runtime._forget(fork_id)
+
+
+def test_a_follow_up_on_any_other_task_is_refused_before_it_reaches_the_plan(isolated_db, started, plan_tools):
+    from core import comment_side_run_runtime as runtime
+
+    page, busy, fork_id = _setup()
+    assert _call(plan_tools, fork_id, "plan_update", _add(busy, "Elsewhere")) == REFUSAL
+    assert _call(plan_tools, fork_id, "plan_read", {"node_id": busy}) == REFUSAL
+    assert _call(plan_tools, fork_id, "plan_read", {"node_id": page, "thread_id": "someone-else"}) == REFUSAL
+    assert plan_tools.calls == [] and fork_id not in runtime._follow_ups
+
+
+def test_every_other_plan_operation_is_refused_and_only_the_page_s_task_can_be_read(isolated_db, started, plan_tools):
+    page, _busy, fork_id = _setup()
+    node = _node(page)
+    for operation, params in (
+            ("mark_done", {"node_id": page, "expected_revision": node["revision"], "evidence": "x",
+                           "verification_result": "passed"}),
+            ("edit", {"node_id": page, "expected_revision": node["revision"], "title": "Renamed"}),
+            ("add", {"title": "New", "acceptance_criteria": "x", "size": "S", "parent_id": page}),
+            ("accept_with_follow_up", {"node_id": page, "expected_revision": node["revision"], "title": "x",
+                                       "acceptance_criteria": "x", "size": "S"})):
+        arguments = {"plan_id": node["plan_id"], "mutation_id": uuid.uuid4().hex, "operation": operation,
+                     "params": params}
+        assert _call(plan_tools, fork_id, "plan_update", arguments) == REFUSAL
+    assert _call(plan_tools, fork_id, "plan_read", {}) == REFUSAL
+    assert plan_tools.calls == []
+    assert _node(page)["title"] == node["title"]
+    read = _call(plan_tools, fork_id, "plan_read", {"node_id": page})
+    assert plan_tools.calls == ["plan_read"] and page in read
+
+
+def test_main_s_next_break_lists_the_follow_ups_after_the_run_s_end_and_after_a_stop(isolated_db, started):
+    from core import comment_side_run_runtime as runtime
+
+    page, _busy, fork_id = _setup()
+    asyncio.run(runtime.record_step(fork_id, "add_follow_up", {"id": "f-1", "title": "Index the page"}))
+    asyncio.run(runtime.record_step(fork_id, "add_follow_up", {"id": "f-2", "title": "Link it"}))
+    asyncio.run(runtime.ended(fork_id, SimpleNamespace(raw_body="Done.")))
+    assert fork_id not in runtime._follow_ups
+    db = get_db()
+    try:
+        doc = page_claims._doc(db, page)
+        listed = text.FOLLOW_UPS_ADDED.format(page=doc, list="\n- f-1 “Index the page”\n- f-2 “Link it”")
+        assert listed == (
+            f"Your side run on {doc} added these follow-ups to your plan. They're ordinary tasks: keep them as "
+            "they are, edit them, or close them with a reason: \n- f-1 “Index the page”\n- f-2 “Link it”")
+        (row,) = db.execute("SELECT text FROM doc_page_news WHERE node_id=?", (page,)).fetchall()
+        assert row[0].startswith("A side run of yours worked on ") and row[0].endswith("\n\n" + listed)
+        page_breaks.on_break("owner", page, page_breaks.RELEASE)
+        ((content,),) = db.execute(NOTE_WAKES).fetchall()
+        assert listed in content
+    finally:
+        db.close()
+
+
+def test_a_stop_at_a_limit_still_lists_the_follow_ups_in_a_row_of_their_own(isolated_db, started):
+    """A limit has no end row (the break that unblocks the page tells it), so the line stands alone."""
+    from core import comment_side_run_runtime as runtime
+    from core.fork_failures import ForkUsageLimit
+
+    page, _busy, fork_id = _setup()
+    asyncio.run(runtime.record_step(fork_id, "add_follow_up", {"id": "f-1", "title": "Index the page"}))
+    asyncio.run(runtime.failed(fork_id, ForkUsageLimit("limit")))
+    db = get_db()
+    try:
+        assert page_claims.holder(db, page)["holder"] == "blocked"
+        ((only,),) = db.execute("SELECT text FROM doc_page_news WHERE node_id=?", (page,)).fetchall()
+        assert only == text.follow_ups_added(page_claims._doc(db, page), [("f-1", "Index the page")])
+    finally:
+        db.close()
+
+
+def test_main_on_related_work_hears_the_end_live_and_gets_the_follow_ups_line_alone(isolated_db, started):
+    from plan_execution_helpers import open_turn
+
+    db = get_db()
+    try:
+        seed_thread(db, "owner")
+        artifact_id = seed_document(db, "owner")
+        add_person_comment(db, artifact_id)
+        (node,) = feedback_nodes(db, "owner")
+        db.execute("UPDATE doc_page_claims SET holder='fork', fork_id='fork-1' WHERE node_id=?", (node["id"],))
+        db.commit()
+        open_turn(db, "owner")
+        with write_transaction(db, scope="test_release") as connection:
+            page_claims.release_side_run(connection, "fork-1", note=None, writes=1, follow_ups=[("f-3", "Link it")])
+        ((alone,),) = db.execute("SELECT text FROM doc_page_news").fetchall()
+        assert alone == text.follow_ups_added(page_claims._doc(db, node["id"]), [("f-3", "Link it")])
+    finally:
+        db.close()
+
+
+def test_a_run_that_added_no_follow_ups_leaves_no_follow_ups_line(isolated_db, started):
+    from core import comment_side_run_runtime as runtime
+
+    page, _busy, fork_id = _setup()
+    asyncio.run(runtime.ended(fork_id, SimpleNamespace(raw_body="Done.")))
+    db = get_db()
+    try:
+        (row,) = db.execute("SELECT text FROM doc_page_news WHERE node_id=?", (page,)).fetchall()
+        assert "follow-up" not in row[0]
+        with write_transaction(db, scope="test_follow_ups") as connection:
+            page_claims._news(connection, "owner", page, None, "Doc", [])
+        assert db.execute("SELECT COUNT(*) FROM doc_page_news").fetchone()[0] == 1
+    finally:
+        db.close()

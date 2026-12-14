@@ -28,6 +28,7 @@ _starting: set[str] = set()
 # Page and comment writes per running side run: the end's news row counts them, and the progress note
 # lists each while main is on related work. A restart ends every side run, so memory is enough.
 _steps: dict[str, Counter] = {}
+_follow_ups: dict[str, list[tuple[str, str]]] = {}  # each follow-up's id and title, in the order added
 # For the run's one end line: when it started, and what its provider calls measured.
 _started: dict[str, float] = {}
 _spend: dict[str, Counter] = {}
@@ -201,13 +202,16 @@ async def _invoke(fork_id: str, cold: Any, cancel_event: asyncio.Event):
 
 
 async def record_step(fork_id: str, tool: str, arguments: dict[str, Any]) -> None:
-    """Count one page or comment write the run made, and tell main if it is on related work.
+    """Count one page or comment write the run made, and tell main if it is on related work; a follow-up
+    added to the page's task is kept for the run's end, which lists them for main's next break.
 
     The write has already succeeded, so a failure to tell main is logged, never returned to the run.
     """
     from doceditor.side_run_progress import step_line
 
     _steps.setdefault(fork_id, Counter())[tool] += 1
+    if tool == "add_follow_up":
+        _follow_ups.setdefault(fork_id, []).append((arguments["id"], arguments["title"]))
     line = step_line(tool, arguments)
     if line is None:
         return
@@ -263,7 +267,7 @@ async def failed(fork_id: str, error=None) -> None:
 
 
 def _forget(fork_id: str) -> None:
-    for kept in (_steps, _started, _spend, _start_mode):
+    for kept in (_steps, _follow_ups, _started, _spend, _start_mode):
         kept.pop(fork_id, None)
 
 
@@ -313,7 +317,8 @@ def _release(fork_id: str, note: str | None, writes: int) -> list[str]:
         woken: list[str] = []
         with write_transaction(db, scope="comment_side_run_release") as connection:
             with public.collect_wake_recipients(connection, woken):
-                page_claims.release_side_run(connection, fork_id, note=note, writes=writes)
+                page_claims.release_side_run(connection, fork_id, note=note, writes=writes,
+                                             follow_ups=_follow_ups.get(fork_id, []))
         return woken
     finally:
         db.close()
@@ -330,16 +335,17 @@ def _fail(fork_id: str, at_limit: bool, outcome: str) -> list[str]:
         woken: list[str] = []
         with write_transaction(db, scope="comment_side_run_fail") as connection:
             with public.collect_wake_recipients(connection, woken):
-                page_claims.fail_side_run(connection, fork_id, at_limit=at_limit)
+                page_claims.fail_side_run(connection, fork_id, at_limit=at_limit,
+                                          follow_ups=_follow_ups.get(fork_id, []))
         return woken
     finally:
         db.close()
 
 
-async def _in_db(function, *args):
+async def _in_db(function, *args, **kwargs):
     from infra.db_async import run_in_db
 
-    return await run_in_db(function, *args)
+    return await run_in_db(function, *args, **kwargs)
 
 
 async def _drive(threads: list[str]) -> None:
@@ -360,8 +366,8 @@ async def bind_usage(request):
         return dict.fromkeys(PLAN_FIELDS), ()
 
     async def record_call(request, account_id, call_key, model, measured):
-        inserted = await _in_db_kw(record_fork_call, request.fork_id, request.thread_id, call_key, model, measured,
-                                   vendor_account_id=account_id, now_iso=utc_now_iso(), source="comment_side_run")
+        inserted = await _in_db(record_fork_call, request.fork_id, request.thread_id, call_key, model, measured,
+                                vendor_account_id=account_id, now_iso=utc_now_iso(), source="comment_side_run")
         if inserted:  # count what the ledger kept, so a repeated report counts once on the end line too
             add_spend(request.fork_id, measured)
         return inserted
@@ -369,12 +375,6 @@ async def bind_usage(request):
     return await fork_usage.bind_usage(
         request, source="comment_side_run", freeze_binding=unattributed, record_call=record_call,
     )
-
-
-async def _in_db_kw(function, *args, **kwargs):
-    from infra.db_async import run_in_db
-
-    return await run_in_db(function, *args, **kwargs)
 
 
 def startup_side_runs() -> list[str]:

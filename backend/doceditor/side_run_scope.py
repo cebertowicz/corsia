@@ -4,7 +4,8 @@ The claim row is read by the fork id on every call, so once the claim is gone (r
 or taken by a restart's reconcile) every call is refused, reads included. Page writes and comment
 tools must name the page: a path resolves against the run's working folder and is compared by its
 real path, so a relative path, a symlink or another file that is not the page is refused, the way
-``review_fork_scope.authorize_tool`` binds a review's document.
+``review_fork_scope.authorize_tool`` binds a review's document. The plan calls let through are
+reading the page's task by its id and adding a follow-up to it; every other plan call is refused.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 
 _PAGE_WRITES = frozenset({"edit_file", "multi_edit"})
+_PLAN_TOOLS = frozenset({"plan_read", "plan_update"})
 
 
 def page_of(db, fork_id: str):
@@ -34,13 +36,17 @@ def authorize_tool(request, name: str, arguments: dict) -> None:
     """Return when the side run may make this call; raise ``PermissionError`` with the whole refusal otherwise."""
     from doceditor.comments import thread_root_on
     from infra.database import get_db
-    from prompts.comment_side_run import PAGE_GONE_REFUSAL, SCOPE_REFUSAL
+    from prompts.comment_side_run import PAGE_GONE_REFUSAL, PLAN_REFUSAL, SCOPE_REFUSAL
 
     db = get_db()
     try:
         page = page_of(db, request.fork_id)
         if page is None or page["thread_id"] != request.thread_id:
             raise PermissionError(PAGE_GONE_REFUSAL)
+        if name in _PLAN_TOOLS:
+            if not _page_task_call(name, arguments, str(page["node_id"])):
+                raise PermissionError(PLAN_REFUSAL)
+            return
         refusal = SCOPE_REFUSAL.format(doc=page["doc"])
         if name in _PAGE_WRITES:
             if not _is_page(arguments.get("path"), page["path"], request.working_dir):
@@ -61,6 +67,15 @@ def authorize_tool(request, name: str, arguments: dict) -> None:
             raise PermissionError(refusal)
     finally:
         db.close()
+
+
+def _page_task_call(name: str, arguments: dict, node_id: str) -> bool:
+    """A read of the page's task in the agent's own plan, or adding one follow-up to that task."""
+    if name == "plan_read":
+        return arguments.get("node_id") == node_id and not arguments.get("thread_id")
+    params = arguments.get("params")
+    return (arguments.get("operation") == "add_follow_up" and isinstance(params, dict)
+            and params.get("node_id") == node_id)
 
 
 def _is_page(selected, page_path, working_dir) -> bool:

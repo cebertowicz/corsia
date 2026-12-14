@@ -54,14 +54,17 @@ def _person_edit(db, artifact_id: str) -> str:
 # --- the kind -----------------------------------------------------------------------------------
 
 
-def test_the_side_run_kind_has_no_plan_tools_and_no_other_writes():
+def test_the_side_run_kind_has_only_the_two_plan_tools_a_follow_up_needs_and_no_other_writes():
+    """Which plan calls get through is the scope's (``side_run_scope``): a read of the page's task, and
+    adding a follow-up to it."""
     from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
 
     assert COMMENT_SIDE_RUN_KIND.tool_allowlist == {
         "read_file", "list_dir", "glob", "grep", "edit_file", "multi_edit",
-        "doc_comments_list", "doc_comment_create", "doc_comment_update",
+        "doc_comments_list", "doc_comment_create", "doc_comment_update", "plan_read", "plan_update",
     }
-    assert not any(name.startswith("plan_") for name in COMMENT_SIDE_RUN_KIND.tool_allowlist)
+    assert {name for name in COMMENT_SIDE_RUN_KIND.tool_allowlist if name.startswith("plan_")} == {
+        "plan_read", "plan_update"}
 
 
 def test_the_review_kind_keeps_its_policy_and_names_a_usage_limit_like_a_side_run():
@@ -96,13 +99,13 @@ def test_the_review_kind_keeps_its_policy_and_names_a_usage_limit_like_a_side_ru
     assert capture.failure_reason(limited.value) == "usage_limit"
 
 
-def test_a_plan_tool_or_another_write_is_refused_before_it_reaches_any_tool():
+def test_another_write_or_plan_tool_is_refused_before_it_reaches_any_tool():
     from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
     from core.fork_tools import execute_fork_tool
 
     request = SimpleNamespace(fork_id="fork-1", thread_id="owner", working_dir="/workspace", turn_identity=None)
-    for name, arguments in (("plan_update", {}), ("write_file", {"path": "x", "content": "y"}),
-                            ("tool_call", {"name": "plan_update", "arguments": {}})):
+    for name, arguments in (("plan_ensure", {}), ("write_file", {"path": "x", "content": "y"}),
+                            ("tool_call", {"name": "write_file", "arguments": {"path": "x", "content": "y"}})):
         result = asyncio.run(execute_fork_tool(COMMENT_SIDE_RUN_KIND, request, None, asyncio.Event(), name, arguments))
         assert result == COMMENT_SIDE_RUN_KIND.tool_refusal
     # A tool outside the allowlist gets the general line alone, whole.
@@ -136,7 +139,9 @@ def test_a_comment_tool_reached_through_tool_call_is_unwrapped_for_the_allowlist
 
     assert unwrap_side_run_tool("tool_call", {"name": "doc_comment_update", "arguments": {"comment_id": "c"}}) == (
         "doc_comment_update", {"comment_id": "c"})
-    assert unwrap_side_run_tool("tool_call", {"name": "plan_update", "arguments": {}})[0] == "tool_call"
+    assert unwrap_side_run_tool("tool_call", {"name": "plan_update", "arguments": {"operation": "x"}}) == (
+        "plan_update", {"operation": "x"})
+    assert unwrap_side_run_tool("tool_call", {"name": "write_file", "arguments": {}})[0] == "tool_call"
 
 
 def test_only_an_account_usage_limit_is_named_a_limit():
@@ -287,7 +292,8 @@ def test_the_instruction_holds_the_task_its_open_items_and_says_never_change_the
         db.close()
     assert thread_id == "owner"
     assert instruction.startswith("You are a side run of yourself: the same agent")
-    assert "You have no plan tools." in instruction
+    assert ("The one plan change you can make is adding a follow-up to this page's task; any other is "
+            "refused.") in instruction
     assert "Check that each one fits the rest of the page, and change nothing in it." in instruction
     assert ("correct it, except the person's own edits (next paragraph).\n\nThe person's own edits are already "
             "applied.") in instruction
@@ -295,8 +301,10 @@ def test_the_instruction_holds_the_task_its_open_items_and_says_never_change_the
     assert "Update the index." not in instruction and text.NOTE_LAST_LINE not in instruction
     # A run that can't read its page says so in the note its agent reads.
     assert instruction.endswith(
-        'End your last message with a section headed "For the agent:" that lists it. If you can\'t read the page, '
-        "change nothing and say so there. Leave the section out if there is none.")
+        "When the discussion here leaves work for later, add it as a follow-up to this page's task, saying what "
+        "was agreed and what done means, so your main run can do it without re-reading the page. "
+        'End your last message with a section headed "For the agent:" that lists anything else for your main run. '
+        "If you can't read the page, change nothing and say so there. Leave the section out if there is none.")
 
 
 def test_a_note_is_cut_from_its_opening_through_its_closing_line_and_later_text_survives():

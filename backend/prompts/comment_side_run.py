@@ -2,13 +2,13 @@
 
 The side run is the same agent started from its saved memory, working one page while its main run
 works on something else. Every can and can't in ``INSTRUCTION`` is enforced by the
-``comment_side_run`` fork kind: its tool list has no plan tools, and its executor refuses writes
-outside the page and its comments.
+``comment_side_run`` fork kind: its executor refuses writes outside the page and its comments, and
+every plan call but reading the page's task and adding a follow-up to it.
 """
 
 from __future__ import annotations
 
-INSTRUCTION = """You are a side run of yourself: the same agent, started from your saved memory, working only on {doc} while your main run works on something else. You can read files, and you can change only this page and its comments. You have no plan tools.
+INSTRUCTION = """You are a side run of yourself: the same agent, started from your saved memory, working only on {doc} while your main run works on something else. You can read files, and you can change only this page and its comments. The one plan change you can make is adding a follow-up to this page's task; any other is refused.
 
 Your task for this page is "{task}". Here is what it holds, as it arrived:
 {description}
@@ -24,7 +24,7 @@ Answer each comment in its thread: reply to it, resolve it, acknowledge it, or a
 
 If you're told a write merged with the person's typing, read the page again and fix any sentence that reads as a mix.
 
-Work off this page (another file, your plan, starting a worker) is for your main run, which may be changing those things now. End your last message with a section headed "For the agent:" that lists it. If you can't read the page, change nothing and say so there. Leave the section out if there is none."""
+Work off this page (another file, your plan, starting a worker) is for your main run, which may be changing those things now. When the discussion here leaves work for later, add it as a follow-up to this page's task, saying what was agreed and what done means, so your main run can do it without re-reading the page. End your last message with a section headed "For the agent:" that lists anything else for your main run. If you can't read the page, change nothing and say so there. Leave the section out if there is none."""
 
 # The heading the side run ends its last message with.
 NOTE_HEADING = "For the agent:"
@@ -43,6 +43,15 @@ TOOL_REFUSAL = (
     "Leave anything else for your main run in your \"For the agent:\" note."
 )
 SCOPE_REFUSAL = "This side run can change only {doc} and its comments. It can still read files."
+PLAN_REFUSAL = (
+    "A side run can only add a follow-up to its page's task. "
+    "Leave any other plan change for your main run in your \"For the agent:\" note."
+)
+# What the main run's next break hears when a side run added follow-ups; ``{list}`` is one line per task.
+FOLLOW_UPS_ADDED = (
+    "Your side run on {page} added these follow-ups to your plan. "
+    "They're ordinary tasks: keep them as they are, edit them, or close them with a reason: {list}"
+)
 PAGE_GONE_REFUSAL = (
     "This side run no longer has its page, so it can't change anything. End now with your note for the agent."
 )
@@ -117,6 +126,12 @@ def side_run_news(*, doc: str, task: str, answered: int, comments: int, checked:
     if note:
         text += f"\nIt left this for you:\n{note.strip()}"
     return text
+
+
+def follow_ups_added(page: str, added: list[tuple[str, str]]) -> str:
+    """The break's line for the follow-ups a side run added, each by its id and title, in the order added."""
+    lines = "".join(f"\n- {node_id} “{title}”" for node_id, title in added)
+    return FOLLOW_UPS_ADDED.format(page=page, list=lines)
 
 
 def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str, taken: bool = False) -> str:
