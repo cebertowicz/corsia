@@ -73,8 +73,8 @@ _RESULT_KNOWN = frozenset({"signed_in", "rejected"})
 MAX_MINUTES = saved_login_fills.MAX_GRANT_SECONDS // 60
 
 
-def _origin(url: str) -> str | None:
-    """The https origin a login would be saved under, or None for anything else."""
+def saved_site(url: str) -> str | None:
+    """The https origin a login would be saved under, or None for anything else: the site an agent names to use it."""
     try:
         parts = urlsplit(url.strip())
         return saved_logins.normalized_site(f"{parts.scheme}://{parts.netloc}")
@@ -88,7 +88,7 @@ def _usable(thread_id: str, url: str) -> list[saved_logins.SavedLogin]:
     In this version an agent may use every login its person saved; each fill still needs their grant. A login
     someone else saved is left out, so it answers exactly as one that doesn't exist.
     """
-    origin = _origin(url)
+    origin = saved_site(url)
     if origin is None:
         return []
     try:
