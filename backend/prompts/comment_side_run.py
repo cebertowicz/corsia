@@ -24,7 +24,7 @@ Answer each comment in its thread: reply to it, resolve it, acknowledge it, or a
 
 If you're told a write merged with the person's typing, read the page again and fix any sentence that reads as a mix.
 
-Work off this page (another file, your plan, starting a worker) is for your main run, which may be changing those things now. End your last message with a section headed "For the agent:" that lists it. Leave the section out if there is none."""
+Work off this page (another file, your plan, starting a worker) is for your main run, which may be changing those things now. End your last message with a section headed "For the agent:" that lists it. If you can't read the page, change nothing and say so there. Leave the section out if there is none."""
 
 # The heading the side run ends its last message with.
 NOTE_HEADING = "For the agent:"
@@ -127,8 +127,7 @@ def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str, ta
     """
     if at_limit:
         text = f"A side run of yours on {doc} stopped at an account usage limit. What it wrote stays."
-        if taken:
-            text += " The page is yours now."
+        text += " The page is yours now." if taken else " The page isn't yours; carry on with your task."
     else:
         text = f"A side run of yours on {doc} stopped before it finished. What it wrote stays."
     if open_lines:

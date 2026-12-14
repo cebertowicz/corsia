@@ -293,6 +293,10 @@ def test_the_instruction_holds_the_task_its_open_items_and_says_never_change_the
             "applied.") in instruction
     assert f"- comment {root['id']} on " in instruction
     assert "Update the index." not in instruction and text.NOTE_LAST_LINE not in instruction
+    # A run that can't read its page says so in the note its agent reads.
+    assert instruction.endswith(
+        'End your last message with a section headed "For the agent:" that lists it. If you can\'t read the page, '
+        "change nothing and say so there. Leave the section out if there is none.")
 
 
 def test_a_note_is_cut_from_its_opening_through_its_closing_line_and_later_text_survives():
@@ -338,9 +342,10 @@ def test_the_stopped_rows_read_whole():
     assert text.side_run_stopped(doc="Doc", task="T", at_limit=True, open_lines="- x", taken=True) == (
         "A side run of yours on Doc stopped at an account usage limit. What it wrote stays. The page is yours "
         "now. Still open on \u201cT\u201d:\n- x")
-    # With nothing owed main takes nothing, and the line doesn't say it did.
+    # With nothing owed main takes nothing, and the line says the page isn't its.
     assert text.side_run_stopped(doc="Doc", task="T", at_limit=True, open_lines="", taken=False) == (
-        "A side run of yours on Doc stopped at an account usage limit. What it wrote stays.")
+        "A side run of yours on Doc stopped at an account usage limit. What it wrote stays. "
+        "The page isn't yours; carry on with your task.")
     assert text.side_run_stopped(doc="Doc", task="T", at_limit=False, open_lines="") == (
         "A side run of yours on Doc stopped before it finished. What it wrote stays.")
 

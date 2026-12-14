@@ -278,7 +278,8 @@ def test_a_blocked_page_with_nothing_owed_is_not_taken_and_the_note_does_not_say
             "A side run is you, started from your saved memory to work one page. "
             "Since you last started, set aside, finished or switched a task, on pages a side run of yours had or that were waiting:\n\n"
             f"Design (task “{TASK}”):\n"
-            "A side run of yours on Design stopped at an account usage limit. What it wrote stays.\n"
+            "A side run of yours on Design stopped at an account usage limit. What it wrote stays. "
+            "The page isn't yours; carry on with your task.\n"
             f"Everything on Design is answered, so you can mark “{TASK}” done now."
         )
     finally:

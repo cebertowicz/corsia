@@ -381,7 +381,8 @@ def test_the_refusal_names_each_comment_suggestion_and_unchecked_edit_whole(isol
             f"- comment {comment['id']} on {doc}: \"Please check this point.\"\n"
             f"- suggestion {suggestion['id']} on {doc}: \"Please check this point.\"\n"
             f"- an edit on {doc}, not checked yet: you're given it when you next start this task\n"
-            "Answer each comment: reply to it, resolve it, acknowledge it, or accept or reject its suggestion. "
+            "Answer each comment: reply to it (a reply that asks something counts), resolve it, acknowledge it, "
+            "or accept or reject its suggestion. "
             "Each edit not checked yet says what has to happen first. Then try again."
         )
     finally:

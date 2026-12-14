@@ -40,7 +40,10 @@ PROVENANCE = "document.feedback_batch"
 UNANSWERED_FINISH = (
     "This task can't be marked done or sent for review yet. It still holds:\n{items}\n{next} Then try again."
 )
-ANSWER_EACH = "Answer each comment: reply to it, resolve it, acknowledge it, or accept or reject its suggestion."
+ANSWER_EACH = (
+    "Answer each comment: reply to it (a reply that asks something counts), resolve it, acknowledge it, "
+    "or accept or reject its suggestion."
+)
 EDIT_FIRST = "Each edit not checked yet says what has to happen first."
 # What frees an edit not given to main, by where it is now; each line follows "- an edit on {doc}, not checked yet: ".
 EDIT_SIDE_RUN_CHECKING = "a side run of yours has the page and is checking it"
