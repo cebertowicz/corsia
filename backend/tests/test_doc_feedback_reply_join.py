@@ -469,7 +469,7 @@ def test_agent_reply_wake_is_its_own_kind_and_names_the_agent(isolated_db):
         assert wake["id"] == f"plan-wake:page_input:{first['id']}:doc_comment:{batch['id']}"
         assert json.loads(wake["metadata"])["event_type"] == "plan.page_input"
         from prompts.plan_wakes import WAKE_CHIPS
-        assert WAKE_CHIPS["plan.page_input"] == "Another agent's comments may affect a running task"
+        assert WAKE_CHIPS["plan.page_input"] == "Another agent commented on or changed a page being worked on"
         nxt = json.loads(wake["content"].splitlines()[-1])["next"]
         assert wake["content"] == (
             _AGENT_LINE.format(title=node.title, revision=node.requirements_revision, author="Author") + " "
