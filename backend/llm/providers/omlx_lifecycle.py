@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -23,6 +24,9 @@ from llm.providers.omlx_endpoints import (
 log = logging.getLogger("llm.providers.omlx")
 
 _LOAD_TIMEOUT = 600.0
+# oMLX stops a busy model's requests before unloading it; past this, the sweep reports when it is gone.
+_UNLOAD_DRAIN_SECONDS = 10.0
+_UNLOAD_POLL_SECONDS = 0.25
 # A clean install can process tens of thousands of uncached prefix tokens.
 # Keep connection failure quick while allowing that one bounded warm to finish.
 _WARM_TIMEOUT = httpx.Timeout(600.0, connect=10.0)
@@ -231,13 +235,33 @@ def _extract_omlx_error(resp: httpx.Response) -> str:
     return f"HTTP {resp.status_code}: {resp.text[:200]}"
 
 
+async def _wait_until_unloaded(cfg: dict, model_key: str) -> bool:
+    """Wait, at most ``_UNLOAD_DRAIN_SECONDS``, for an accepted unload to finish."""
+    deadline = asyncio.get_running_loop().time() + _UNLOAD_DRAIN_SECONDS
+    while True:
+        rows, complete = await _loaded_snapshot(cfg)
+        if complete and model_key not in {row["identifier"] for row in rows}:
+            return True
+        if asyncio.get_running_loop().time() >= deadline:
+            return False
+        await asyncio.sleep(_UNLOAD_POLL_SECONDS)
+
+
 async def unload_model(cfg: dict, model_key: str) -> dict[str, Any]:
-    """Unload a model through the public route (see ``omlx_endpoints.post_model_route``)."""
+    """Unload a model through the public route (see ``omlx_endpoints.post_model_route``).
+
+    oMLX answers 202 when the model is serving requests: it has accepted the
+    unload, is stopping those requests, and unloads once they end. Waiting for
+    that lets the caller's next read show the model unloaded.
+    """
     api_base = _api_base(cfg)
     if not api_base:
         return {"ok": False, "message": NO_ENDPOINT}
     try:
         resp = await post_model_route(cfg, api_base, model_key, "unload", timeout=_TIMEOUT)
+        if resp.status_code == 202:
+            done = await _wait_until_unloaded(cfg, model_key)
+            return {"ok": True, "message": f"{'Unloaded' if done else 'Unloading'} {model_key}"}
         if resp.status_code == 200:
             return {"ok": True, "message": f"Unloaded {model_key}"}
         return {"ok": False, "message": f"HTTP {resp.status_code}: {resp.text[:200]}"}
