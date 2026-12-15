@@ -132,7 +132,7 @@ describe('ArtifactPane — persistence marker', () => {
 			needs_attention: [],
 		});
 		const mark = host.querySelector('.pin-mark');
-		expect(mark?.getAttribute('title')).toBe('Pinned — kept after the task finishes');
+		expect(mark?.getAttribute('title')).toBe('Pinned — stays in this list after the task finishes');
 	});
 
 	it('tells an exempt unpinned row it only reorders, not persists', () => {

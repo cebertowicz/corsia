@@ -174,7 +174,7 @@
 			class="pin-mark"
 			title={item.retirement_exempt
 				? 'Pinned — stays in the pane and sorts first'
-				: 'Pinned — kept after the task finishes'}
+				: 'Pinned — stays in this list after the task finishes'}
 			aria-hidden="true"
 		>
 			{@render pinIcon(true)}
