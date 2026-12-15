@@ -1,5 +1,6 @@
 """Pure string diff preparation; no CRDT object crosses the worker boundary."""
 import asyncio
+import re
 from difflib import SequenceMatcher
 from time import perf_counter
 
@@ -129,28 +130,85 @@ def _shares_ends(old: str, new: str) -> bool:
     return 2 * (prefix + len(old) - old_end) > LINE_ALIKE * (len(old) + len(new))
 
 
-def _holds_whole(old: str, new: str) -> bool:
-    """The old line's text appears verbatim inside the new line, as whole words where it starts or ends in one.
+def _kept_runs(old: str, new: str) -> list[tuple[int, int, int]] | None:
+    """Where the old line's text survives in the new line, as (old start, old end, new start) runs; None when it does not.
 
-    A substring, never a subsequence: a short line is a subsequence of almost any long line, and its
-    letters scattered through unrelated words are the bug this test keeps out. An empty or blank line
-    holds nothing to keep.
+    The old line's text appears verbatim inside the new line, or its words appear in it in order, each as a whole
+    word. Always whole text or whole words, never a subsequence: a short line is a subsequence of almost any long
+    line, and its letters scattered through unrelated words are the bug this test keeps out. A line with no
+    word and no text of its own (blank) holds nothing to keep. One forward scan of the new line.
     """
     core = old.rstrip("\r\n")
     if not core.strip():
-        return False
+        return None
     start = new.find(core)
     while start != -1:
         end = start + len(core)
         if not _word(core[0]) or start == 0 or not _word(new[start - 1]):
             if not _word(core[-1]) or end == len(new) or not _word(new[end]):
-                return True
+                return [(0, len(core), start)]
         start = new.find(core, start + 1)
-    return False
+    runs, at = [], 0
+    for token in _WORDS.finditer(core):
+        word = token.group()
+        start = new.find(word, at)
+        while start != -1 and not ((start == 0 or not _word(new[start - 1]))
+                                   and (start + len(word) == len(new) or not _word(new[start + len(word)]))):
+            start = new.find(word, start + 1)
+        if start == -1:
+            return None
+        runs.append((token.start(), token.end(), start))
+        at = start + len(word)
+    return runs or None
+
+
+def _holds_whole(old: str, new: str) -> bool:
+    """The old line's text, or its words in order, survive in the new line (``_kept_runs``)."""
+    return _kept_runs(old, new) is not None
+
+
+def _run_changes(old: str, new: str, runs: list[tuple[int, int, int]], start: int):
+    """The changes that turn one line into another around the runs found in it, read straight from their positions.
+
+    The text between and around the runs is changed as the unchanged start and end of each stretch allow; no
+    matcher decides where a run sits, so nothing can move an anchor off the words that were found.
+    """
+    changes = []
+    before = after = 0
+    for first, last, new_first in runs + [(len(old), len(old), len(new))]:
+        left, right = old[before:first], new[after:new_first]
+        if left != right:
+            prefix, left_end, right_end = _trim(left, right)
+            changes.append((start + before + prefix, start + before + left_end, right[prefix:right_end]))
+        before, after = last, new_first + (last - first)
+    return changes
 
 
 def _word(character: str) -> bool:
     return character.isalnum() or character == "_"
+
+
+_WORDS = re.compile(r"\w+")
+
+
+def _pairing(left: str, right: str) -> list[tuple[int, int, int]] | None:
+    """How one line pairs with one line: None when they are not alike, else the runs of the old line kept in the new.
+
+    No runs (an empty list) means the character diff of the two lines. One line for one line is paired without
+    the group search, so it has no pairing bound. It is still held to a likeness test: a line rewritten to
+    something else keeps none of its letters. Past the character cap the block is replaced whole anyway, so the
+    (quadratic) test is not run on it. A line whose unchanged start and end already cover more than half of both
+    is alike without the quadratic ratio: the usual edit (a word changed inside a line) costs one linear scan.
+    A line that went in whole, or whose words all went in in order, with words added around them, is kept whatever
+    share of the new line it is, and its changes are read from where those words sit (one forward scan, also
+    the test): a matcher's junk heuristic could otherwise anchor on a letter of some other word.
+    """
+    if max(len(left), len(right)) > MAX_CHARACTER_BLOCK or _shares_ends(left, right):
+        return []
+    runs = _kept_runs(left, right)
+    if runs is not None:
+        return runs
+    return [] if _alike(left, right) else None
 
 
 def _pair_lines(before: list[str], after: list[str]) -> list[tuple[str | None, str | None]]:
@@ -162,17 +220,7 @@ def _pair_lines(before: list[str], after: list[str]) -> list[tuple[str | None, s
     no text.
     """
     if len(before) == len(after) == 1:
-        # One line for one line is paired without the group search, so it has no pairing bound. It is still
-        # held to a likeness test: a line rewritten to something else keeps none of its letters. Past the
-        # character cap the block is replaced whole anyway, so the (quadratic) test is not run on it. A line
-        # that went in whole, with words added around it, is kept whatever share of the new line it is. A line
-        # whose unchanged start and end already cover more than half of both is alike without the quadratic
-        # ratio: the usual edit (a word changed inside a line) costs one linear scan, as it did before the test.
-        left, right = before[0], after[0]
-        if (max(len(left), len(right)) > MAX_CHARACTER_BLOCK or _shares_ends(left, right)
-                or _holds_whole(left, right) or _alike(left, right)):
-            return [(left, right)]
-        return [(left, None), (None, right)]
+        return [(before[0], after[0])] if _pairing(before[0], after[0]) is not None else [(before[0], None), (None, after[0])]
     best = [[0.0] * (len(after) + 1) for _ in range(len(before) + 1)]
     pick: dict[tuple[int, int], tuple[int, int]] = {}
     for row in reversed(range(len(before))):
@@ -239,6 +287,12 @@ def _block_changes(before: list[str], after: list[str], start: int):
     if not before or not after or (several and (len(before) * len(after) > MAX_LINE_PAIRS
                                                 or _pair_work(before, after) > MAX_PAIR_WORK)):
         return _character_changes("".join(before), "".join(after), start)
+    if len(before) == len(after) == 1:
+        left, right = before[0], after[0]
+        runs = _pairing(left, right)
+        if runs is None:
+            return [(start, start + len(left), ""), (start + len(left), start + len(left), right)]
+        return _run_changes(left, right, runs, start) if runs else _character_changes(left, right, start)
     changes, position = [], start
     for left, right in _pair_lines(before, after):
         if left is not None and right is not None:

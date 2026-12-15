@@ -10,7 +10,7 @@ import pytest
 from doceditor import live_diff
 from doceditor.comment_anchoring import resolve_threads
 from doceditor.live_document import LiveDocument
-from doceditor.live_text import apply_text, create, follow_spans
+from doceditor.live_text import apply_text, create, follow_spans, utf16_slice
 
 HEAD = "# Plan\n\n- keep one\n"
 TAIL = "- keep two\n"
@@ -385,3 +385,79 @@ def test_a_short_line_inside_a_new_line_over_two_hundred_characters_keeps_a_comm
     assert comment["orphaned"] is False
     assert new[comment["from_off"]:comment["to_off"]] == "kiln fire"
     assert comment["from_off"] == new.index("kiln fire")
+
+
+def _kept_where_it_was(old: str, new: str, quote: str) -> str:
+    """The text the comment holds after the rewrite; it must not be orphaned."""
+    comment = _after_rewrite(old, new, quote)
+    assert comment["orphaned"] is False, comment
+    return new[comment["from_off"]:comment["to_off"]]
+
+
+def test_words_typed_inside_and_around_a_short_line_keep_a_comment_on_its_own_word():
+    """A short line typed into on both sides within one write is still that line: its word is kept, not the line rewritten."""
+    old = HEAD + "- milk\n" + TAIL
+    new = HEAD + "- oat milk, eggs, bread\n" + TAIL
+    changes = live_diff.text_changes(old, new)
+    assert _applied(old, changes) == new
+    assert all(first == last for first, last, _ in changes), "only insertions: nothing of the line is deleted"
+    assert _kept_where_it_was(old, new, "milk") == "milk"
+
+
+def test_a_short_line_inside_a_line_over_two_hundred_characters_with_a_junk_letter_keeps_its_own_characters():
+    """The matcher's junk heuristic anchored the old line's only rare letter on the 'g' of 'big' earlier in the new line."""
+    words = "the a to of and on in at it was we he she men tan hat mat red cat sat pond calm farm barn near path soon then fire sleep rest lamp".split()
+    filler = " ".join(words[(index * 7) % len(words)] for index in range(60))
+    old = HEAD + "dog ran\n" + TAIL
+    new = HEAD + "the big " + filler + " dog ran soon then the fire\n" + TAIL
+    assert len(new) - len(HEAD) - len(TAIL) > 200
+    changes = live_diff.text_changes(old, new)
+    assert _applied(old, changes) == new
+    assert all(first == last for first, last, _ in changes), "only insertions: 'dog ran' is carried whole"
+    assert _kept_where_it_was(old, new, "dog ran") == "dog ran"
+
+
+def test_a_line_whose_words_survive_in_order_with_other_text_between_them_is_kept():
+    old = HEAD + "zq xv\n" + TAIL
+    new = HEAD + "PREFIX zq \U0001f680 and other words xv!\n" + TAIL
+    assert _applied(old, live_diff.text_changes(old, new)) == new
+    for quote in ("zq", "xv"):
+        comment = _after_rewrite(old, new, quote)
+        assert comment["orphaned"] is False
+        # Offsets are UTF-16 units; the rocket is two.
+        assert utf16_slice(new, comment["from_off"], comment["to_off"]) == quote
+
+
+def test_an_unrelated_line_that_holds_the_old_words_in_order_takes_the_comment_over_the_words_between():
+    """The class of line the words-in-order test newly pairs, pinned so it is intended.
+
+    The old line's words are all there, in order, each a whole word, so the line is carried and the comment keeps
+    its words; the text that now sits between them is inside the comment's span, as text typed inside a comment is.
+    Words that are not all there, or only inside other words, pair nothing (see the cases above).
+    """
+    old = HEAD + "- the cat\n" + TAIL
+    new = HEAD + "- we saw the big dog and the cat nap\n" + TAIL
+    assert _applied(old, live_diff.text_changes(old, new)) == new
+    assert _kept_where_it_was(old, new, "the cat") == "the big dog and the cat"
+    missing = HEAD + "- we saw the big dog and a cow nap\n" + TAIL
+    _gone_where_it_was(_after_rewrite(old, missing, "the cat"), len(HEAD))
+
+
+def test_a_pair_kept_by_its_words_is_never_handed_to_the_matcher(monkeypatch):
+    def refused(*args, **kwargs):
+        raise AssertionError("a kept pair's changes are read from its words' positions")
+    monkeypatch.setattr(live_diff, "SequenceMatcher", refused)
+    old = HEAD + "- milk\n" + TAIL
+    new = HEAD + "- oat milk, eggs, bread\n" + TAIL
+    assert _applied(old, live_diff.text_changes(old, new)) == new
+
+
+def test_the_words_of_a_long_line_are_found_in_one_forward_scan():
+    """Hundreds of words, each present in a new line twice the size: the whole answer is a few milliseconds."""
+    old = " ".join(f"w{number}" for number in range(300)) + "\n"
+    new = " ".join(f"x{number} w{number}" for number in range(300)) + "\n"
+    assert len(old) < live_diff.MAX_CHARACTER_BLOCK and len(new) < live_diff.MAX_CHARACTER_BLOCK
+    started = perf_counter()
+    changes = live_diff.text_changes(old, new)
+    assert perf_counter() - started < 1
+    assert _applied(old, changes) == new
