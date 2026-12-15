@@ -445,6 +445,7 @@ def _imported_bindings_bound_before_any_patch():
     """
     import infra.checkpoint_install_preflight  # noqa: F401
     import infra.checkpoint_queries  # noqa: F401
+    import llm.providers.omlx_cache  # noqa: F401
     import llm.providers.omlx_lifecycle  # noqa: F401
     import llm.providers.omlx_settings  # noqa: F401
     yield

@@ -429,3 +429,60 @@ def test_real_seatbelt_denies_write_hard_link_and_parent_rename(scope, denies, t
     variant = scope["workspace"] / "shared" / "Standards"
     assert run(f"mkdir {q(str(variant))}").returncode != 0
     assert not (scope["workspace"] / "shared" / "standards").exists()
+
+
+@pytest.mark.asyncio
+async def test_host_access_reviews_carry_the_shells_own_inventory(scope, denies, monkeypatch):
+    """A leased shell has none of these denies, so each review names the same paths to the reviewer."""
+    import json
+
+    from host_access import review_invocation, reviewer
+    from llm.resolution import ExecutionTarget
+
+    prompts: list[str] = []
+
+    async def stop_at_the_model(_runner, _target, **kwargs):
+        prompts.append(kwargs["user_prompt"])
+        raise RuntimeError("no model in this test")
+
+    monkeypatch.setattr(reviewer, "_invoke_review_with_retry", stop_at_the_model)
+    target = ExecutionTarget(
+        catalog_id="claude-code/reviewer", harness="claude-code", provider="claude-code", backend="claude-code",
+        transport_model="reviewer", expected_reported_model=None, context_window=None, available=True,
+        availability_reason=None, display_name="Reviewer", supports_reasoning=False,
+    )
+    monkeypatch.setattr(review_invocation, "reviewer_binary", lambda _target: "/bin/claude")
+    # A field of the same name inside the application stays inside it.
+    application = {"purpose": "p", "protected_instruction_paths": []}
+
+    with pytest.raises(RuntimeError, match="no model"):
+        await review_invocation.invoke_application_review(target, application, auto_approve=False)
+    with pytest.raises(RuntimeError, match="no model"):
+        await review_invocation.invoke_action_review(target, application, {"command": "ls"})
+
+    folders, files = denies
+    expected = sorted(str(path) for path in (*folders, *files))
+    assert str(scope["project_context"].parent) in expected
+    assert str(scope["person_priorities"]) in expected
+    for prompt in prompts:
+        payload = json.loads(prompt)
+        assert payload["protected_instruction_paths"] == expected
+        assert payload["application"] == application
+    assert len(prompts) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_failed_inventory_read_stops_the_review(scope, monkeypatch):
+    from host_access import review_invocation, reviewer
+
+    async def unexpected(*_args, **_kwargs):
+        raise AssertionError("reviewed without the inventory")
+
+    def unreadable(_workspace):
+        raise OSError("inventory unreadable")
+
+    monkeypatch.setattr(reviewer, "review_action", unexpected)
+    monkeypatch.setattr(review_invocation, "reviewer_binary", lambda _target: None)
+    monkeypatch.setattr(InstructionDenies, "for_shell", unreadable)
+    with pytest.raises(OSError, match="inventory unreadable"):
+        await review_invocation.invoke_action_review(object(), {}, {})

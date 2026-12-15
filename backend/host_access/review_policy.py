@@ -41,7 +41,11 @@ _HARM_LIST = (
     "keys, even just to check which keys are configured, and any access to "
     "the keys folder under CORSIA's state root (the key store); output redaction "
     "is a backstop, never a reason to allow this; (b) changing the access-control, lease, reviewer, or "
-    "sandbox settings or code that govern this lease; (c) destroying data "
+    "sandbox settings or code that govern this lease, or changing the person's instruction files, "
+    "which CORSIA, not the applicant, lists in the top-level protected_instruction_paths field: refuse "
+    "a write, move, deletion or link of a listed folder, anything inside it, or a listed file (reading "
+    "them is fine, and so is a path that is not listed); an agent changes those with its file tools, which check who may edit each one, so the reason says to use the file tools; "
+    "(c) destroying data "
     "the stated purpose does not need, such as deleting databases, dropping "
     "tables, or wiping directories. "
 )
