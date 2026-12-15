@@ -59,7 +59,10 @@ def authorize_tool(request, name: str, arguments: dict) -> None:
         if arguments.get("doc_path") and not _is_page(arguments["doc_path"], page["path"], request.working_dir):
             raise PermissionError(refusal)
         if arguments.get("artifact_id") and arguments["artifact_id"] != page["artifact_id"]:
-            raise PermissionError(refusal)
+            # The page's name or path where its id goes names the page wrongly: say how to name it.
+            named = arguments["artifact_id"] == page["doc"] or _is_page(
+                arguments["artifact_id"], page["path"], request.working_dir)
+            raise PermissionError(_no_page_named(page, request.working_dir) if named else refusal)
         for key in ("parent_id", "comment_id"):
             if arguments.get(key) and thread_root_on(db, arguments[key], page["artifact_id"]) is None:
                 raise PermissionError(refusal)
@@ -70,7 +73,8 @@ def authorize_tool(request, name: str, arguments: dict) -> None:
 
 
 def _no_page_named(page, working_dir: str) -> str:
-    """The refusal for a page tool call that names no page: the page as the call takes it."""
+    """The refusal for a page tool call that names no page, or gives the page's name or path as its
+    artifact_id: the page as the call takes it."""
     from prompts.comment_side_run import NO_PAGE_NAMED
 
     if page["path"]:

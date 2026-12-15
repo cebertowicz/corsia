@@ -283,6 +283,33 @@ def test_a_page_call_that_names_no_page_is_told_how_to_name_it_and_a_wrong_page_
     assert str(refused.value) == 'Name this page in the call: doc_path "shared/release-notes.md".'
 
 
+@pytest.mark.parametrize("given", ["name", "relative path", "absolute path"])
+def test_the_page_s_name_or_path_passed_as_its_artifact_id_is_told_how_to_name_it(isolated_db, started, given):
+    """Passing the page's name or path where its id goes is naming the page wrongly, not reaching for
+    another one: the run is told the key and value that name it. Another document's id is still out of scope."""
+    from doceditor.side_run_scope import authorize_tool
+    from infra import config
+
+    db = get_db()
+    try:
+        artifact_id, _root, _page, fork_id = side_run_page(db)
+        inside = Path(config.WORKSPACE) / "shared" / "release-notes.md"
+        db.execute("UPDATE artifact_identities SET path=? WHERE id=?", (str(inside), artifact_id))
+        elsewhere = seed_document(db, "owner", name="Elsewhere")
+        db.commit()
+    finally:
+        db.close()
+    request = _request(fork_id, str(config.WORKSPACE))
+    wrong = {"name": _doc(fork_id), "relative path": "shared/release-notes.md", "absolute path": str(inside)}[given]
+    with pytest.raises(PermissionError) as refused:
+        authorize_tool(request, "doc_comments_list", {"artifact_id": wrong})
+    assert str(refused.value) == 'Name this page in the call: doc_path "shared/release-notes.md".'
+    with pytest.raises(PermissionError) as refused:
+        authorize_tool(request, "doc_comments_list", {"artifact_id": elsewhere})
+    assert str(refused.value) == (f"This side run can change only {_doc(fork_id)} (shared/release-notes.md) and its "
+                                  "comments. It can still read files.")
+
+
 def test_a_page_with_no_stored_path_is_named_by_its_artifact_id(isolated_db, started):
     from doceditor.side_run_scope import authorize_tool
 
