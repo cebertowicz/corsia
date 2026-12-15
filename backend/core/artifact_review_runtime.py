@@ -178,7 +178,7 @@ async def _review(request_id: str, request: Any, cancel_event: asyncio.Event, no
         cold = await ARTIFACT_REVIEW_KIND.usage_binder(request)
         # A copy that doesn't fit fails the review back to its reviewer, as it always has.
         try:
-            result = await fork_last_send.invoke(cold, cancel_event, ARTIFACT_REVIEW_KIND, may_go_cold=lambda: False)
+            result = await fork_last_send.invoke(cold, cancel_event, ARTIFACT_REVIEW_KIND)
         except fork_last_send.NoColdStart as refused:
             # Fails back under the reason it had no cold start, as before; why no copy is logged only.
             logger.warning("artifact review request_id=%s no exact copy (%s) and no cold start (%s)",

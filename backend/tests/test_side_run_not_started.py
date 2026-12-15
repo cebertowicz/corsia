@@ -337,7 +337,7 @@ def test_a_review_fork_still_starts_cold_where_no_exact_copy_can_launch(harness,
     modes = []
 
     result = asyncio.run(fork_last_send.invoke(request, asyncio.Event(), ARTIFACT_REVIEW_KIND,
-                                               may_go_cold=lambda: False, started=lambda mode, case="": modes.append(mode)))
+                                               started=lambda mode, case="": modes.append(mode)))
 
     assert result.raw_body == "done"
     assert harness.invoked[-1] is request and request.warm_source is None

@@ -190,14 +190,14 @@ def _cold(cold, kind, case: str, started, mode: str):
     return cold
 
 
-async def invoke(cold, cancel_event, kind, *, may_go_cold, started=lambda mode, case="": None):
+async def invoke(cold, cancel_event, kind, *, started=lambda mode, case="": None):
     """Run the fork from the agent's last send. Every refusal of a copy comes before the fork starts.
 
     A copy that changed before launch is taken again once; changed again, the fork starts cold. A copy of
-    another account's send starts cold. Those two start cold for every kind, as before. Any other refusal
-    (a copy that doesn't fit the model, a changed sign-in) starts cold only while ``may_go_cold()``, else
-    it is raised: a review fork then fails and goes back to its reviewer. Every cold start needs the
-    request's cold source; without one it is refused (``NoColdStart``). ``started`` hears how each launch
+    another account's send starts cold. Any other refusal (a copy that doesn't fit the model, a changed
+    sign-in) is raised: a review fork then fails and goes back to its reviewer. Every cold start needs the
+    request's cold source; without one it is refused (``NoColdStart``), so a side run, which carries none,
+    never starts cold. ``started`` hears how each launch
     starts, 'warm', 'cold', 'cold_after_warm' or 'not_started', with the case that made it cold."""
     from core.fork_runtime import invoke_fork
     from core.fork_types import WARM_PREFIX_CHANGED, WarmForkUnusable
@@ -220,7 +220,7 @@ async def invoke(cold, cancel_event, kind, *, may_go_cold, started=lambda mode, 
             if reason == WARM_PREFIX_CHANGED and not retried:
                 retried = True
                 continue
-            if reason not in (WARM_PREFIX_CHANGED, ANOTHER_ACCOUNT) and not may_go_cold():
+            if reason not in (WARM_PREFIX_CHANGED, ANOTHER_ACCOUNT):
                 raise
         _cold(cold, kind, str(reason), started, "cold_after_warm")
         return await invoke_fork(cold, cancel_event, kind=kind)

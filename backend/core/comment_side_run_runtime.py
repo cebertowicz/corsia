@@ -178,8 +178,7 @@ async def _invoke(fork_id: str, request: Any, cancel_event: asyncio.Event):
         _start_case[fork_id] = case
 
     try:
-        return await fork_last_send.invoke(request, cancel_event, COMMENT_SIDE_RUN_KIND, may_go_cold=lambda: False,
-                                           started=started)
+        return await fork_last_send.invoke(request, cancel_event, COMMENT_SIDE_RUN_KIND, started=started)
     except WarmForkUnusable as refusal:  # every refusal of a copy comes before the run starts
         started("not_started", str(refusal.reason))
         raise fork_last_send.NoColdStart(str(refusal.reason)) from refusal

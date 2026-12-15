@@ -448,9 +448,12 @@ def _kind(name):
     return {"side_run": COMMENT_SIDE_RUN_KIND, "review": ARTIFACT_REVIEW_KIND}[name]
 
 
-def _launch(monkeypatch, kind_name, copies, refusals, *, may_go_cold=True):
+def _launch(monkeypatch, kind_name, copies, refusals):
     """Run ``fork_last_send.invoke``: each capture returns the next of ``copies``, each warm launch
-    raises the next of ``refusals`` (None launches). Returns the launches, the cold request and modes."""
+    raises the next of ``refusals`` (None launches). Returns the launches, the cold request and modes.
+
+    The request here carries a cold source, so these tests show what ``invoke`` does with one; a side run
+    carries none and never starts cold (``tests/test_side_run_not_started.py``)."""
     from core import fork_last_send, fork_runtime
 
     cold = _Request("fork-1", THREAD, _target("claude-code"), "Answer the comments on Design.")
@@ -469,7 +472,7 @@ def _launch(monkeypatch, kind_name, copies, refusals, *, may_go_cold=True):
     monkeypatch.setattr(fork_last_send, "last_send", last_send)
     monkeypatch.setattr(fork_runtime, "invoke_fork", invoke)
     result = asyncio.run(fork_last_send.invoke(
-        cold, asyncio.Event(), _kind(kind_name), may_go_cold=lambda: may_go_cold,
+        cold, asyncio.Event(), _kind(kind_name),
         started=lambda mode, case="": modes.append(mode)))
     return result, launched, cold, modes
 
@@ -506,47 +509,37 @@ def test_a_copy_that_changed_before_launch_is_taken_again_once_then_starts_cold(
 
     changed = WarmForkUnusable("prefix changed", reason=WARM_PREFIX_CHANGED)
     first, second = SimpleNamespace(name="first"), SimpleNamespace(name="second")
-    _result, launched, cold, modes = _launch(monkeypatch, kind_name, [first, second], [changed, changed],
-                                             may_go_cold=False)
+    _result, launched, cold, modes = _launch(monkeypatch, kind_name, [first, second], [changed, changed])
 
     assert [request.warm_source for request in launched] == [first, second, None]
     assert launched[-1] is cold and modes == ["warm", "warm", "cold_after_warm"]
 
 
 @pytest.mark.parametrize("kind_name", FORK_KINDS)
-def test_a_copy_of_another_account_s_send_starts_cold_for_both_kinds(monkeypatch, kind_name):
+def test_a_copy_of_another_account_s_send_starts_cold_from_a_cold_source(monkeypatch, kind_name):
     from core.fork_last_send import ANOTHER_ACCOUNT
     from core.fork_types import WarmForkUnusable
 
     _result, launched, cold, _modes = _launch(
-        monkeypatch, kind_name, [SimpleNamespace()], [WarmForkUnusable(ANOTHER_ACCOUNT, reason=ANOTHER_ACCOUNT)],
-        may_go_cold=False)
+        monkeypatch, kind_name, [SimpleNamespace()], [WarmForkUnusable(ANOTHER_ACCOUNT, reason=ANOTHER_ACCOUNT)])
 
     assert launched[-1] is cold and len(launched) == 2
 
 
-def test_a_review_copy_that_does_not_fit_fails_back_to_the_reviewer_as_before(monkeypatch):
-    """A review fork whose copy is too big is refused, not started cold: it fails and goes back to the
-    reviewer, as it did before forks started from the last send."""
+@pytest.mark.parametrize("kind_name", FORK_KINDS)
+def test_a_copy_that_does_not_fit_is_refused_and_never_started_cold(monkeypatch, kind_name):
+    """A copy too big for the model is refused, not started cold: a review fork fails and goes back to its
+    reviewer, as it did before forks started from the last send; a side run doesn't start."""
     from core.fork_types import WarmForkUnusable
 
     too_big = WarmForkUnusable("Claude fork initial input exceeds selected context window")
     with pytest.raises(WarmForkUnusable) as refused:
-        _launch(monkeypatch, "review", [SimpleNamespace()], [too_big], may_go_cold=False)
+        _launch(monkeypatch, kind_name, [SimpleNamespace()], [too_big])
     assert refused.value is too_big
 
 
-def test_a_side_run_copy_that_does_not_fit_starts_cold_before_it_writes(monkeypatch):
-    from core.fork_types import WarmForkUnusable
-
-    too_big = WarmForkUnusable("Claude fork initial input exceeds selected context window")
-    result, launched, cold, modes = _launch(monkeypatch, "side_run", [SimpleNamespace()], [too_big])
-
-    assert result == "done" and launched[-1] is cold and modes == ["warm", "cold_after_warm"]
-
-
-@pytest.mark.parametrize(("kind_name", "fails"), [("review", True), ("side_run", False)])
-def test_a_native_copy_that_does_not_fit_is_refused_like_claude_code_s(monkeypatch, kind_name, fails):
+@pytest.mark.parametrize("kind_name", FORK_KINDS)
+def test_a_native_copy_that_does_not_fit_is_refused_like_claude_code_s(monkeypatch, kind_name):
     from core import fork_last_send, fork_native, fork_runtime, native_last_send
     from core.fork_types import WarmForkUnusable
 
@@ -567,51 +560,9 @@ def test_a_native_copy_that_does_not_fit_is_refused_like_claude_code_s(monkeypat
     monkeypatch.setattr(fork_native, "warm_input_fits", fits)
     monkeypatch.setattr(fork_runtime, "invoke_fork", invoke)
     monkeypatch.setattr(native_last_send, "_LAST_SEND", {})
-    run = fork_last_send.invoke(cold, asyncio.Event(), _kind(kind_name), may_go_cold=lambda: not fails)
-    if fails:
-        with pytest.raises(WarmForkUnusable):
-            asyncio.run(run)
-        assert launched == []
-    else:
-        assert asyncio.run(run) == "done" and launched == [cold]
-
-
-def test_neither_a_review_nor_a_side_run_ever_passes_a_cold_retry(monkeypatch):
-    """The callers: a review never goes cold on a refusal of its own; a side run never goes cold at all,
-    whether or not it has written."""
-    from collections import Counter
-
-    from core import artifact_review_runtime, comment_side_run_runtime, fork_last_send
-
-    seen = []
-
-    async def invoke(cold, cancel_event, kind, *, may_go_cold, started=lambda mode: None):
-        seen.append((kind.name, may_go_cold()))
-        return "done"
-
-    monkeypatch.setattr(fork_last_send, "invoke", invoke)
-    # Steps other tests recorded under the same fork id must not count as this run's writes.
-    monkeypatch.setattr(comment_side_run_runtime, "_steps", {})
-    request = SimpleNamespace(thread_id=THREAD)
-    asyncio.run(comment_side_run_runtime._invoke("fork-1", request, asyncio.Event()))
-    comment_side_run_runtime._steps["fork-1"] = Counter({"doc_comment_create": 1})
-    try:
-        asyncio.run(comment_side_run_runtime._invoke("fork-1", request, asyncio.Event()))
-    finally:
-        comment_side_run_runtime._forget("fork-1")
-    assert [allowed for _kind, allowed in seen] == [False, False]
-
-    async def same(value):
-        return value
-
-    async def end(*_args):
-        return None
-
-    monkeypatch.setattr(artifact_review_runtime, "fork_ended", lambda *_: False)
-    monkeypatch.setattr(artifact_review_runtime, "ARTIFACT_REVIEW_KIND", replace(
-        artifact_review_runtime.ARTIFACT_REVIEW_KIND, usage_binder=same, end_handler=end))
-    asyncio.run(artifact_review_runtime._review("request-1", request, asyncio.Event(), ""))
-    assert seen[-1][1] is False
+    with pytest.raises(WarmForkUnusable):
+        asyncio.run(fork_last_send.invoke(cold, asyncio.Event(), _kind(kind_name)))
+    assert launched == []
 
 
 def test_a_codex_receipt_that_is_still_the_rollout_s_last_line_gives_no_copy(codex):
