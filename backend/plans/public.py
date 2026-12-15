@@ -22,7 +22,8 @@ from plans.operator_projection import OperatorNotFound
 from plans.pane_views import PaneViewInputError
 from plans.errors import PlanError, PlanInputError, RevisionConflict
 from plans.service import (
-    ASSIGNEES, MAX_NODE_TITLE, NODE_KINDS, _TERMINAL_STATES as TERMINAL_STATES,
+    ASSIGNEES, MAX_NODE_TITLE, NODE_KINDS, _ACCEPTED_STATES as ACCEPTED_STATES,
+    _TERMINAL_STATES as TERMINAL_STATES,
 )
 
 # Plan tool and decision schemas (tools/plan_schemas, tools/plan_field_schemas).
@@ -53,7 +54,8 @@ from plans.decision_fields import (
 
 # Plan and node mutation and reads (tools/plans, api/plans).
 from plans.boundary import (
-    PlanActor, authorize_thread_owner, ensure_current_plan, mutate, read_current_plan,
+    PlanActor, authorize_thread_owner, ensure_current_plan, is_user_audit_id, mutate,
+    read_current_plan,
 )
 from plans.current import addressed_to, read_checkpoint_status, read_current_status
 from plans.withheld_projection import (

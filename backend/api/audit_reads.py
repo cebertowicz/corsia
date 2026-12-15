@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.audit_agent_hours import read_agent_hours
+from api.audit_review_rounds import read_review_rounds
 from api.audit_usage_by_kind import read_usage_by_kind
 from api import usage_rollup
 from infra.audit_reads import AuditReadError, read_audit_metric
@@ -31,6 +32,7 @@ async def audit_metric(
                 thread_id, user["id"], metric, since=since, until=until,
                 agent_hours_reader=read_agent_hours,
                 usage_by_kind_reader=read_usage_by_kind,
+                review_rounds_reader=read_review_rounds,
             )
         )
     except AuditReadError as exc:

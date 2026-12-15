@@ -19,16 +19,27 @@ from __future__ import annotations
 from plans.public import TERMINAL_STATES, delegation_edge_sql, newest_attachment_sql
 
 
+def revision_attempts(name: str, roots: str) -> str:
+    """The ``name(task_id, node_id)`` CTE: each root row, and every revision above it.
+
+    A task's rounds are its attempts, so every count of how many rounds a task took
+    reads this one walk: only a revision with a ``revision_created`` event links to its
+    predecessor, so an accept-with-follow-up successor is new work and never enters.
+    """
+    return f"""{name}(task_id, node_id) AS (
+          {roots}
+          UNION
+          SELECT a.task_id, n.follow_up_of FROM {name} a JOIN plan_nodes n ON n.id=a.node_id
+          WHERE n.follow_up_of IS NOT NULL
+            AND EXISTS (SELECT 1 FROM plan_node_events e WHERE e.node_id=n.id AND e.event='revision_created')
+        )"""
+
+
 def _walk(attempts: str, chain: str, attempt_roots: str, chain_roots: str, stops: str) -> str:
     """The ``attempts`` and ``chain`` CTEs named so, from the given root rows, never entering a node in ``stops``."""
     return f"""
-        , {attempts}(task_id, node_id) AS (
-          {attempt_roots}
-          UNION
-          SELECT a.task_id, n.follow_up_of FROM {attempts} a JOIN plan_nodes n ON n.id=a.node_id
-          WHERE n.follow_up_of IS NOT NULL
-            AND EXISTS (SELECT 1 FROM plan_node_events e WHERE e.node_id=n.id AND e.event='revision_created')
-        ), {chain}(task_id, node_id, plan_id) AS (
+        , {revision_attempts(attempts, attempt_roots)}
+        , {chain}(task_id, node_id, plan_id) AS (
           {chain_roots}
           UNION
           SELECT c.task_id, n.id, n.plan_id FROM {chain} c
