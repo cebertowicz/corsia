@@ -110,6 +110,16 @@ def wake_page_review(db, node_id: str, request: Any, *, lead: str = "") -> str |
     ))
 
 
+def review_wake_id(node_id: str, request: Any) -> str:
+    """The id of the first wake ``wake_page_review`` writes for ``request`` on this page task: the same kind and
+    identity it passes ``plan_wake.append``. A re-wake's id is this id plus ``-after-`` and a hash (``_rewake``)."""
+    from plans import plan_wake
+    from plans.review_request_framing import REVIEW_PROVENANCE
+
+    kind = plan_wake.INTENT_INPUT if request["requester_kind"] == "user" else plan_wake.PAGE_INPUT
+    return plan_wake.wake_id(kind, node_id, REVIEW_PROVENANCE, str(request["id"]))
+
+
 def _agent_name(batch: Any, item: dict[str, Any]) -> str:
     """The agent's display name for a wake line; an untitled agent's stored name is its thread id."""
     name = str((item.get("author") if item["kind"] == "comment" else item.get("actor_display")) or "").strip()

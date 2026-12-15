@@ -151,8 +151,13 @@ def owed_batches(db, node_id: str) -> list[str]:
 def main_on_page(db, thread_id: str, node_id: str) -> bool:
     """Whether the main run is on the page whatever its selection says. A page wake joins the task without
     selecting it, so a turn answering one reads as on unrelated work. Main is on the page when its running turn
-    took a wake carrying the task's batches (``given_message_id`` -> ``messages.active_turn_id``), or when it
-    holds still-owed batches given by name, which record no turn and stay its own until its next break."""
+    took a wake carrying the task's batches (``given_message_id`` -> ``messages.active_turn_id``) or a review it
+    was given there (``page_reviews.main_wakes``), or when it holds still-owed batches given by name, which
+    record no turn and stay its own until its next break."""
+    from doceditor import page_reviews
+
+    if any(row["running"] for row in page_reviews.main_wakes(db, thread_id, node_id)):
+        return True
     if db.execute(
         """SELECT 1 FROM doc_feedback_batches b JOIN messages m ON m.id=b.given_message_id
            JOIN active_turns t ON t.id=m.active_turn_id
@@ -168,10 +173,12 @@ def main_on_page(db, thread_id: str, node_id: str) -> bool:
 
 
 def cancel_untaken_wakes(db, thread_id: str, node_id: str) -> None:
-    """Cancel, keeping each row, every wake to the main run that carries the page task's batches and that no
-    turn has claimed: the page is going to a side run, and the wake's text would show main the items that run
-    answers. A page wake carries one task's batches only (its id names the task, ``plans.plan_wake.wake_id``).
+    """Cancel, keeping each row, every wake to the main run that carries the page task's batches, or a review
+    main was given there (``page_reviews.main_wakes``), and that no turn has claimed: the page is going to a side
+    run, and the wake's text would show main the items, or ask it the review, that run answers. A page wake
+    carries one task's batches only (its id names the task, ``plans.plan_wake.wake_id``).
     Runs in the caller's write, so no turn claims the wake between the read and the cancel."""
+    from doceditor import page_reviews
     from infra.queued_input_settlement import cancel_queued
 
     rows = db.execute(
@@ -180,8 +187,12 @@ def cancel_untaken_wakes(db, thread_id: str, node_id: str) -> None:
              AND m.write_started_at IS NULL""",
         (node_id, thread_id),
     ).fetchall()
-    for row in rows:
-        cancel_queued(db, thread_id, str(row["id"]), int(row["delivery_revision"]), error="stale_plan_wake")
+    untaken = {str(row["id"]): int(row["delivery_revision"]) for row in rows}
+    for row in page_reviews.main_wakes(db, thread_id, node_id):
+        if row["delivery_state"] == "queued" and row["active_turn_id"] is None and row["write_started_at"] is None:
+            untaken[str(row["id"])] = int(row["delivery_revision"])
+    for message_id, revision in untaken.items():
+        cancel_queued(db, thread_id, message_id, revision, error="stale_plan_wake")
 
 
 def owed_at_finish(db, node_id: str, run: str | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

@@ -270,7 +270,7 @@ from plans.feedback_items import (
 from plans.feedback_join import excerpt, owed_lines, page_task
 from plans.review_requests import append_note_once as append_task_note
 from plans.feedback_nodes import create_feedback_node, create_review_node, settle_feedback_node
-from plans.feedback_wake import wake_page_holder, wake_page_review
+from plans.feedback_wake import review_wake_id, wake_page_holder, wake_page_review
 # The break note and a side run's progress note for the agent's main run (doceditor's page breaks).
 from plans.plan_wake_runs import append_page_news, append_side_run_progress
 # Whether the agent's current task is related to a page's task (doceditor's page claim).

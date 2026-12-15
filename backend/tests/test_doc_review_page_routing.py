@@ -245,6 +245,72 @@ def test_a_review_main_submitted_stays_when_main_goes_to_unrelated_work(review_e
     assert runs["review"] == []
 
 
+def _review_given_to_free_main(db, aid, monkeypatch) -> tuple[str, dict, dict, str, list]:
+    """A free reviewer takes the page with the review and is woken with it; then a turn of main starts with its
+    task for another document selected. Returns the page task, the reviewer's root comment, the request, the
+    review's wake and the calls to ``give_back``."""
+    _busy(db)
+    page, root = _page(db, aid)
+    result = request(db, aid)
+    assert (result["state"], result["fork_id"]) == ("handed_back", None)
+    assert page_claims.holder(db, page)["holder"] == page_claims.MAIN
+    (wake,) = [str(row[0]) for row in db.execute(
+        "SELECT id FROM messages WHERE thread_id='reviewer' AND id LIKE 'plan-wake:%:document.review_request:%'")]
+    assert db.execute("SELECT delivery_state FROM messages WHERE id=?", (wake,)).fetchone()[0] == "queued"
+    open_turn(db, "reviewer")
+    assert page_claims.main_state(db, "reviewer", page) == page_claims.UNRELATED
+    given_back: list = []
+    give_back = page_reviews.give_back
+
+    def counted(*args):
+        given_back.append(args)
+        return give_back(*args)
+
+    monkeypatch.setattr(page_reviews, "give_back", counted)
+    return page, root, result, wake, given_back
+
+
+def test_a_comment_landing_while_main_s_turn_runs_the_review_stays_with_main_and_forks_no_second_review(
+        review_env, runs, monkeypatch):
+    """Main's running turn took the review's wake: main is on the page whatever its selection says, so the
+    review is not given back, no review fork starts, and the comment goes to main."""
+    db, aid = review_env
+    page, root, result, wake, given_back = _review_given_to_free_main(db, aid, monkeypatch)
+    db.execute("UPDATE messages SET active_turn_id='turn-1' WHERE id=?", (wake,))
+    db.commit()
+
+    reply = person_reply(db, aid, root["id"])
+
+    assert given_back == [] and runs == {"side": [], "review": []}
+    row = stored(db, result["id"])
+    assert (row["state"], row["fork_id"]) == ("handed_back", None)
+    claim = page_claims.holder(db, page)
+    assert (claim["holder"], claim["fork_id"]) == (page_claims.MAIN, None)
+    message_id = db.execute(
+        "SELECT b.given_message_id FROM doc_feedback_batches b JOIN doc_feedback_batch_items i ON i.batch_id=b.id "
+        "WHERE i.comment_id=?", (reply["id"],)).fetchone()[0]
+    assert message_id not in (None, wake)
+    assert db.execute("SELECT delivery_state FROM messages WHERE id=?", (message_id,)).fetchone()[0] == "queued"
+
+
+def test_a_comment_landing_before_main_takes_the_review_wake_hands_the_review_to_its_fork_once(
+        review_env, runs, monkeypatch):
+    """The review's wake is untaken: the page goes to the review's own fork, and main's review wake is cancelled
+    in the same write with its row kept, so the review is asked of one run only."""
+    db, aid = review_env
+    page, root, result, wake, given_back = _review_given_to_free_main(db, aid, monkeypatch)
+
+    person_reply(db, aid, root["id"])
+
+    assert len(given_back) == 1 and runs == {"side": [], "review": [result["id"]]}
+    row = stored(db, result["id"])
+    assert row["state"] == "forked" and row["fork_id"]
+    claim = page_claims.holder(db, page)
+    assert (claim["holder"], claim["fork_id"]) == (page_claims.FORK, row["fork_id"])
+    assert tuple(db.execute("SELECT delivery_state, active_turn_id FROM messages WHERE id=?", (wake,)).fetchone()) == (
+        "cancelled", None)
+
+
 def test_a_review_routed_to_the_page_task_is_no_handed_back_outcome(review_env, monkeypatch):
     from infra import product_events
 

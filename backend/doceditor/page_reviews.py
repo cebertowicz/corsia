@@ -133,6 +133,30 @@ def give_back(db, thread_id: str, node_id: str) -> bool:
     ).rowcount > 0
 
 
+def main_wakes(db, thread_id: str, node_id: str) -> list:
+    """Main's wakes carrying a review it was given on this page task and has not submitted, with
+    ``running`` set when a running turn of main took one. No column records a review's wake: its id is
+    named by the request (``plans.public.review_wake_id``), a re-wake's by that id and the dead wake."""
+    from plans import public
+
+    rows: list = []
+    for request in db.execute(
+        "SELECT id, requester_kind FROM doc_review_requests WHERE reviewer_thread_id=? AND node_id=? "
+        "AND state='handed_back' AND reason=? AND fork_id IS NULL", (thread_id, node_id, PAGE_TASK),
+    ).fetchall():
+        first = public.review_wake_id(node_id, request)
+        # The id is built from fixed words and ids with no GLOB wildcard in them. ``+m.thread_id`` keeps the
+        # thread's index out, so the lookup is by id (the id and a prefix range), not a scan of the thread.
+        rows += db.execute(
+            """SELECT m.id, m.delivery_state, m.delivery_revision, m.active_turn_id, m.write_started_at,
+                      t.id IS NOT NULL AS running FROM messages m
+               LEFT JOIN active_turns t ON t.id=m.active_turn_id AND t.thread_id=m.thread_id AND t.status='running'
+               WHERE +m.thread_id=? AND (m.id=? OR m.id GLOB ?)""",
+            (thread_id, first, f"{first}-after-*"),
+        ).fetchall()
+    return rows
+
+
 def wake_main(db, node_id: str, row, *, lead: str = "") -> str | None:
     """Wake main with the review ``row``, ``lead`` first; the wake's id, or None when none was written."""
     from doceditor.review_requests import requester_name
