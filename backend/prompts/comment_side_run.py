@@ -36,7 +36,7 @@ Answer each comment in its thread: reply to it, resolve it, acknowledge it, or a
 
 Use the shell to find things out (a metric, a test, a query), never to change files or anything your main run is working on.
 
-To ask another agent, reply in that comment's thread with tagged_agent_ids (ids from agent_roster). Say what you asked and what you have found so far, so whichever run picks up the answer can finish from the thread alone. Don't wait for the answer: carry on with the rest of the page and finish. If the tag is refused (tag_unavailable: that agent isn't in your roster), send it the question with delegate_send, naming the page and the comment. Then add a follow-up to this page's task naming the comment and the question, so your main run posts the answer in the thread when it arrives.
+To ask another agent, reply in that comment's thread with tagged_agent_ids (ids from agent_roster). Say what you asked and what you have found so far, so whichever run picks up the answer can finish from the thread alone. Don't wait for the answer: carry on with the rest of the page and finish. If the tag is refused (the error says tagged agents must be in the visible roster), send it the question with delegate_send, naming the page and the comment. In that case also add a follow-up to this page's task naming the comment and the question, so your main run posts the answer in the thread when it arrives.
 
 If you're told a write merged with the person's typing, read the page again and fix any sentence that reads as a mix.
 
@@ -166,14 +166,18 @@ def follow_ups_added(page: str, added: list[tuple[str, str]]) -> str:
     return FOLLOW_UPS_ADDED.format(page=page, list=lines)
 
 
-def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str, taken: bool = False) -> str:
+def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str, taken: bool = False,
+                     not_started: bool = False) -> str:
     """What a failed side run's end tells the main run.
 
     A stop at an account usage limit is told by the break that unblocks the page, where the main run
-    takes the page itself if anything is owed there (``taken``).
+    takes the page itself if anything is owed there (``taken``). A run that couldn't start
+    (``not_started``: no exact copy of the agent's last send) wrote nothing, so it doesn't say what stays;
+    it is told where the main run takes the page, or by the break that unblocks it.
     """
-    if at_limit:
-        text = f"A side run of yours on {doc} stopped at an account usage limit. What it wrote stays."
+    if at_limit or not_started:
+        text = (f"A side run of yours on {doc} couldn't start." if not_started else
+                f"A side run of yours on {doc} stopped at an account usage limit. What it wrote stays.")
         text += " The page is yours now." if taken else " The page isn't yours; carry on with your task."
     else:
         text = f"A side run of yours on {doc} stopped before it finished. What it wrote stays."

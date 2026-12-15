@@ -80,11 +80,13 @@ def _person_edit(db, artifact_id: str) -> str:
     return batch_id
 
 
-def _claim(db, node_id: str, holder: str | None, fork_id: str | None = None) -> None:
+def _claim(db, node_id: str, holder: str | None, fork_id: str | None = None, *,
+           blocked_by: str = "usage_limit") -> None:
     db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (node_id,))
     if holder is not None:
-        db.execute("INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,claimed_at) VALUES (?,?,?,?,'t')",
-                   (node_id, "owner", holder, fork_id))
+        db.execute("INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,claimed_at,blocked_by) "
+                   "VALUES (?,?,?,?,'t',?)", (node_id, "owner", holder, fork_id,
+                                              blocked_by if holder == "blocked" else None))
     db.commit()
 
 

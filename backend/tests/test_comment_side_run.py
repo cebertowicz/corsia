@@ -1109,7 +1109,7 @@ def test_each_side_run_end_logs_one_info_line_with_its_outcome_trigger_items_and
             asyncio.run(runtime.failed(fork_id, RuntimeError("boom")))
         (line,) = [record.getMessage() for record in caplog.records if "comment side run end" in record.getMessage()]
         assert line == (f"comment side run end fork_id={fork_id} outcome=failed trigger=person start=- start_case=- "
-                        f"no_cold=- seconds=- items=2 tokens_in=900 tokens_out=40 tokens_cached=800 tokens_cache_write=3000 calls=2 "
+                        f"seconds=- items=2 tokens_in=900 tokens_out=40 tokens_cached=800 tokens_cache_write=3000 calls=2 "
                         f"cost_usd={shown}")
         assert fork_id not in runtime._spend
     finally:

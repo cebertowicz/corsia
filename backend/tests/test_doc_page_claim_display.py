@@ -14,8 +14,8 @@ from tests.test_plan_activity_owner_parity import assert_header_parity
 
 def _claim(db, node_id: str, *, holder: str = "fork", fork_id: str | None = "fork-1"):
     db.execute(
-        "INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,claimed_at) VALUES (?,?,?,?,'t')",
-        (node_id, "moving", holder, fork_id),
+        "INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,claimed_at,blocked_by) VALUES (?,?,?,?,'t',?)",
+        (node_id, "moving", holder, fork_id, "usage_limit" if holder == "blocked" else None),
     )
 
 

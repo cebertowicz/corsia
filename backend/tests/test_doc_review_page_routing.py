@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from doc_feedback_helpers import add_comment, add_person_comment, batches, feedback_nodes, seed_document
-from doceditor import feedback_batches, page_breaks, page_claims, page_reviews, review_lifecycle
+from doceditor import feedback_batches, page_breaks, page_claims, page_reviews, page_wakes, review_lifecycle
 from doceditor import review_requests as reviews
 from infra.database import write_transaction
 from page_claim_helpers import person_reply
@@ -53,8 +53,9 @@ def _page(db, aid: str) -> tuple[str, dict]:
 def _claim(db, node_id: str, holder: str | None, fork_id: str | None = None) -> None:
     db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (node_id,))
     if holder is not None:
-        db.execute("INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,claimed_at) VALUES (?,?,?,?,'t')",
-                   (node_id, "reviewer", holder, fork_id))
+        db.execute("INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,claimed_at,blocked_by) "
+                   "VALUES (?,?,?,?,'t',?)", (node_id, "reviewer", holder, fork_id,
+                                              "usage_limit" if holder == "blocked" else None))
     db.commit()
 
 
@@ -522,7 +523,7 @@ def test_a_batch_whose_only_wake_is_dead_is_given_to_main_on_related_work_when_a
     (landed,) = [str(row[0]) for row in db.execute(
         "SELECT id FROM doc_feedback_batches WHERE delivered_node_id=?", (page,))]
     with write_transaction(db, scope="test_review_dead_wake") as connection:
-        wake = page_claims._wake_main(connection, page, page_claims._owed(connection, page))
+        wake = page_wakes.wake_main(connection, page, page_wakes.owed(connection, page))
         connection.execute("UPDATE messages SET delivery_state=? WHERE id=?", (dead, wake))
     assert wake is not None
     given = db.execute("SELECT given_run, given_message_id FROM doc_feedback_batches WHERE id=?", (landed,)).fetchone()

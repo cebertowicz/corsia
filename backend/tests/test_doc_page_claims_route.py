@@ -180,7 +180,7 @@ def test_a_blocked_page_keeps_the_item_on_the_task_for_the_next_break(isolated_d
         artifact_id = seed_document(db, "owner")
         root, _ = add_person_comment(db, artifact_id)
         (node,) = feedback_nodes(db, "owner")
-        db.execute("UPDATE doc_page_claims SET holder='blocked', fork_id=NULL WHERE node_id=?", (node["id"],))
+        db.execute("UPDATE doc_page_claims SET holder='blocked', fork_id=NULL, blocked_by='usage_limit' WHERE node_id=?", (node["id"],))
         db.commit()
 
         _person_reply(db, artifact_id, root["id"])

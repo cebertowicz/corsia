@@ -100,7 +100,9 @@ BATCH_DELIVERED_NODE_INDEX_SQL = (
 
 # The one run that has a page task's items: the agent's main run (one run
 # whatever turn it is in), a side run (its fork id), or no run while a failed side run waits
-# for the agent's next break ('blocked').
+# for the agent's next break ('blocked'). ``blocked_by`` says why a blocked row is there, and is set on
+# blocked rows only: the side run stopped at an account usage limit, or it couldn't start because no exact
+# copy of the agent's last send could be made ('no_copy').
 # Taken in the delivery's write transaction and let go by the release + re-read step; the page
 # task's node id is the key, so one row is the claim. Created by migration 222 -> 223, not by the
 # 71 -> 72 fragment above.
@@ -111,7 +113,9 @@ PAGE_CLAIMS_SCHEMA_SQL = """
         holder TEXT NOT NULL CHECK (holder IN ('main','fork','blocked')),
         fork_id TEXT,
         claimed_at TEXT NOT NULL,
-        CHECK ((holder='fork') = (fork_id IS NOT NULL))
+        blocked_by TEXT CHECK (blocked_by IN ('usage_limit','no_copy')),
+        CHECK ((holder='fork') = (fork_id IS NOT NULL)),
+        CHECK ((holder='blocked') = (blocked_by IS NOT NULL))
     );
     CREATE INDEX IF NOT EXISTS idx_doc_page_claims_thread ON doc_page_claims(thread_id, holder);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_page_claims_fork ON doc_page_claims(fork_id) WHERE fork_id IS NOT NULL;

@@ -2,10 +2,9 @@
 
 The page claim names the run (``doc_page_claims.fork_id``) and commits before ``start`` is
 submitted (``doceditor.page_claims``). The run starts as an exact copy of what the agent last sent its
-model, mid-turn or not, the same way a review fork starts (``core.fork_last_send``); when no exact copy
-can be made it starts cold from the agent's history. Reading that history for a cold start is not a
-condition of starting: when it can't be read, the run still starts from the copy, and fails only where it
-would have gone cold. Its clean end releases the claim with the re-read;
+model, mid-turn or not, the same way a review fork starts (``core.fork_last_send``). It never starts cold:
+when no exact copy can be made, or the copy is refused at launch, it doesn't start, and the page goes as
+``doceditor.side_run_not_started`` says. Its clean end releases the claim with the re-read;
 a failure releases it without one, or blocks the page at an account usage limit.
 """
 
@@ -32,27 +31,23 @@ _follow_ups: dict[str, list[tuple[str, str]]] = {}  # each follow-up's id and ti
 # For the run's one end line: when it started, and what its provider calls measured.
 _started: dict[str, float] = {}
 _spend: dict[str, Counter] = {}
-# How the run started: warm (an exact copy), cold, cold after a copy that couldn't launch, or not at all;
-# and the case that made it cold or stopped it, and why it had no cold start to fall back on.
+# How the run started: warm (an exact copy) or not at all, and the case that stopped it.
 _start_mode: dict[str, str] = {}
 _start_case: dict[str, str] = {}
-_no_cold: dict[str, str] = {}
 
 # The review wall, the same limit: past it the run stops and its page goes back as after any failure.
 SIDE_RUN_WALL_SECONDS = REVIEW_WALL_SECONDS
 
 
 class SideRunNotStartable(RuntimeError):
-    """The claim or its page is gone, or the agent's model or history can't start a run."""
+    """The claim or its page is gone, or the agent's model can't start a run."""
 
 
-def _cold_request(fork_id: str):
-    """The run's request: the side run's instruction and, for a cold start, the agent's latest checkpoint and
-    sealed tail. Returns the request and why it has no cold source ('' when it has one)."""
-    from core.artifact_review_source import cold_source
+def _request(fork_id: str):
+    """The run's request: the side run's instruction, with no cold source, so it starts only from the
+    agent's exact copy."""
     from core.fork_admission import build_cold_fork_admission
     from core.fork_render import fork_binary
-    from infra.checkpoint_queries import current_installed
     from infra.database import get_db
     from llm.resolution import ModelUnavailableError, resolve_thread_target
     from subagents.harness_tool_bridge import build_tool_registry
@@ -69,14 +64,12 @@ def _cold_request(fork_id: str):
             raise SideRunNotStartable("target_unavailable") from error
         if not target.available:
             raise SideRunNotStartable("target_unavailable")
-        source, no_cold = cold_source(thread_id, current_installed(thread_id, db=db), target=target,
-                                      instruction=instruction, db=db)
         request = build_cold_fork_admission(
             fork_id=fork_id, thread_id=thread_id, target=target, kind=COMMENT_SIDE_RUN_KIND,
-            instruction=instruction, source=source, working_dir=working_dir,
+            instruction=instruction, source=None, working_dir=working_dir,
             reasoning_effort=thread["reasoning_effort"], binary=fork_binary(target, db), carried_tokens=0,
         )
-        return replace(request, tool_registry=build_tool_registry(request.working_dir)), no_cold
+        return replace(request, tool_registry=build_tool_registry(request.working_dir))
     finally:
         db.close()
 
@@ -123,14 +116,12 @@ async def start(fork_id: str) -> None:
         if await asyncio.to_thread(_already_started, fork_id):
             return
         try:
-            request, no_cold = await asyncio.to_thread(_cold_request, fork_id)
+            request = await asyncio.to_thread(_request, fork_id)
         except Exception as error:
             _start_mode[fork_id] = "not_started"
             _start_case[fork_id] = error.args[0] if isinstance(error, SideRunNotStartable) else type(error).__name__
             await failed(fork_id, error)
             return
-        if no_cold:
-            _no_cold[fork_id] = no_cold
         cancel_event = asyncio.Event()
         _steps[fork_id] = Counter()
         _started[fork_id] = time.monotonic()
@@ -177,16 +168,21 @@ async def _side_run(fork_id: str, request: Any, cancel_event: asyncio.Event) -> 
             logger.warning("comment side run raised after cancel fork_id=%s", fork_id, exc_info=error)
 
 
-async def _invoke(fork_id: str, cold: Any, cancel_event: asyncio.Event):
-    """Run from the agent's last send; a copy that can't launch runs cold only while the run has written nothing."""
+async def _invoke(fork_id: str, request: Any, cancel_event: asyncio.Event):
+    """Run from the agent's last send, never cold: no exact copy, or one refused at launch, is ``NoColdStart``."""
     from core import fork_last_send
+    from core.fork_types import WarmForkUnusable
 
     def started(mode: str, case: str = "") -> None:
         _start_mode[fork_id] = mode
         _start_case[fork_id] = case
 
-    return await fork_last_send.invoke(cold, cancel_event, COMMENT_SIDE_RUN_KIND,
-                                       may_go_cold=lambda: not _steps.get(fork_id), started=started)
+    try:
+        return await fork_last_send.invoke(request, cancel_event, COMMENT_SIDE_RUN_KIND, may_go_cold=lambda: False,
+                                           started=started)
+    except WarmForkUnusable as refusal:  # every refusal of a copy comes before the run starts
+        started("not_started", str(refusal.reason))
+        raise fork_last_send.NoColdStart(str(refusal.reason)) from refusal
 
 
 async def record_step(fork_id: str, tool: str, arguments: dict[str, Any]) -> None:
@@ -243,26 +239,32 @@ async def ended(fork_id: str, result=None) -> None:
 
 
 async def failed(fork_id: str, error=None) -> None:
-    """A run that failed or couldn't start: let the page go without a re-read, or block it at a limit."""
-    at_limit = at_usage_limit(error)
-    if error is None or at_limit:
+    """A run that failed or couldn't start: let the page go without a re-read, or block it at a limit; one
+    with no exact copy to start from goes as ``doceditor.side_run_not_started`` says."""
+    from core.fork_last_send import NoColdStart
+
+    at_limit, no_copy = at_usage_limit(error), isinstance(error, NoColdStart)
+    if isinstance(error, NoColdStart):
+        logger.warning("comment side run fork_id=%s can't start, no exact copy: %s", fork_id, error.case)
+    elif error is None or at_limit:
         logger.warning("comment side run ended fork_id=%s at_limit=%s", fork_id, at_limit)
     else:
         logger.error("comment side run failed fork_id=%s", fork_id, exc_info=error)
-    woken = await _in_db(_fail, fork_id, at_limit, "usage_limit" if at_limit else "wall" if error is None else "failed")
+    woken = await _in_db(_fail, fork_id, at_limit, "usage_limit" if at_limit else "wall" if error is None else "failed",
+                         no_copy=no_copy)
     _forget(fork_id)
     await _drive(woken)
 
 
 def _forget(fork_id: str) -> None:
-    for kept in (_steps, _follow_ups, _started, _spend, _start_mode, _start_case, _no_cold):
+    for kept in (_steps, _follow_ups, _started, _spend, _start_mode, _start_case):
         kept.pop(fork_id, None)
 
 
 def _log_end(db, fork_id: str, outcome: str) -> None:
     """One INFO line per side run, read before its end changes what it was given: how it ended, whether a
-    person's or only agents' items started it, whether it started warm or cold (``start_case``: the case that
-    made it cold or stopped it; ``no_cold``: why it had no cold start to fall back on), how long it ran, how many
+    person's or only agents' items started it, whether it started (``start_case``: the case that stopped it),
+    how long it ran, how many
     items it was given, and its spend as recorded on the agent (not the page task), cache reads and writes
     included. cost_usd is - when no call recorded a cost (a
     subscription seat), and 0.000000 only when calls recorded a zero (a local model)."""
@@ -270,10 +272,10 @@ def _log_end(db, fork_id: str, outcome: str) -> None:
                          (fork_id,)).fetchall()
     started, spend = _started.get(fork_id), _spend.get(fork_id) or Counter()
     logger.info(
-        "comment side run end fork_id=%s outcome=%s trigger=%s start=%s start_case=%s no_cold=%s seconds=%s "
+        "comment side run end fork_id=%s outcome=%s trigger=%s start=%s start_case=%s seconds=%s "
         "items=%d tokens_in=%d tokens_out=%d tokens_cached=%d tokens_cache_write=%d calls=%d cost_usd=%s",
         fork_id, outcome, "person" if any(row["author_kind"] == "user" for row in batches) else "agent",
-        _start_mode.get(fork_id, "-"), _start_case.get(fork_id) or "-", _no_cold.get(fork_id, "-"),
+        _start_mode.get(fork_id, "-"), _start_case.get(fork_id) or "-",
         "-" if started is None else round(time.monotonic() - started), sum(int(row["item_count"]) for row in batches),
         *(spend[key] for key in _TOKEN_KEYS), spend["calls"],
         f"{spend['cost_micro_usd'] / 1_000_000:.6f}" if spend["costed"] else "-",
@@ -313,7 +315,7 @@ def _release(fork_id: str, note: str | None, writes: int) -> list[str]:
         db.close()
 
 
-def _fail(fork_id: str, at_limit: bool, outcome: str) -> list[str]:
+def _fail(fork_id: str, at_limit: bool, outcome: str, *, no_copy: bool = False) -> list[str]:
     from doceditor import page_claims
     from infra.database import get_db, write_transaction
     from plans import public
@@ -324,7 +326,7 @@ def _fail(fork_id: str, at_limit: bool, outcome: str) -> list[str]:
         woken: list[str] = []
         with write_transaction(db, scope="comment_side_run_fail") as connection:
             with public.collect_wake_recipients(connection, woken):
-                page_claims.fail_side_run(connection, fork_id, at_limit=at_limit,
+                page_claims.fail_side_run(connection, fork_id, at_limit=at_limit, no_copy=no_copy,
                                           follow_ups=_follow_ups.get(fork_id, []))
         return woken
     finally:

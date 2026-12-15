@@ -2300,8 +2300,9 @@ def test_archiving_a_thread_drops_its_main_and_blocked_page_claims_and_only_thos
     claims = [("p-main", "s1", "main", None), ("p-blocked", "s1", "blocked", None),
               ("p-fork", "s1", "fork", "run-1"), ("p-other", "s2", "main", None)]
     for node_id, thread_id, holder, fork_id in claims:
-        db.execute("INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,claimed_at) VALUES (?,?,?,?,'t')",
-                   (node_id, thread_id, holder, fork_id))
+        db.execute("INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,claimed_at,blocked_by) "
+                   "VALUES (?,?,?,?,'t',?)", (node_id, thread_id, holder, fork_id,
+                                              "usage_limit" if holder == "blocked" else None))
     db.commit()
 
     assert set_user_archive_state(db, "s1", archived=True, now=NOW) is True

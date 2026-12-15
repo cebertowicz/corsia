@@ -14,8 +14,9 @@ freeze it. No caller passes a cut: this module picks it.
 
 When no exact copy can be made the fork keeps today's cold start, and says why at warning level with the
 case's name, so cold starts can be counted. A copy that can be made but can't launch starts cold only where
-it did before: see ``invoke``. A request with no cold source (the agent's history couldn't be read for one)
-never starts cold: where it would, the fork is refused (``NoColdStart``) after its copy was tried.
+it did before: see ``invoke``. A request with no cold source (a comment side run's, always; a review's
+when the agent's history couldn't be read for one) never starts cold: where it would, the fork is refused
+(``NoColdStart``) after its copy was tried.
 """
 
 from __future__ import annotations

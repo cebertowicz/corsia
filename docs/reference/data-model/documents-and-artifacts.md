@@ -376,6 +376,7 @@ Source: `backend/infra/doc_feedback_schema.py`.
 | `holder` | TEXT | No | Yes | — | — |
 | `fork_id` | TEXT | No | No | — | — |
 | `claimed_at` | TEXT | No | Yes | — | — |
+| `blocked_by` | TEXT | No | No | — | — |
 
 Indexes: `idx_doc_page_claims_fork` (fork_id, partial unique), `idx_doc_page_claims_thread` (thread_id, holder), `sqlite_autoindex_doc_page_claims_1` (node_id, unique).
 

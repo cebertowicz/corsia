@@ -1,5 +1,6 @@
-"""A page side run starts as an exact copy of the agent's last send, whatever its turn is doing, and its end
-line says how it started. Where the copy comes from, per harness: ``test_fork_last_send``."""
+"""A page side run starts as an exact copy of the agent's last send, whatever its turn is doing, or doesn't start:
+it never starts cold. Its end line says how it started. Where the copy comes from, per harness:
+``test_fork_last_send``."""
 
 from __future__ import annotations
 
@@ -35,8 +36,9 @@ class _Request:
     warm_source: object = None
 
 
-def _cold(harness: str) -> _Request:
-    return _Request(FORK, "owner", _target(harness), "Answer the comments on Design.", SimpleNamespace())
+def _request(harness: str) -> _Request:
+    """A side run's request as ``_request`` builds it: the instruction, and no cold source."""
+    return _Request(FORK, "owner", _target(harness), "Answer the comments on Design.", None)
 
 
 def _turn(db, turn_id: str, *, running: bool = False, ended_seconds_ago: int = 0) -> None:
@@ -103,59 +105,54 @@ def test_a_side_run_starts_from_the_agent_s_last_send_whatever_its_turn_is_doing
     elif turns == "running":
         _turn(owner, "last", ended_seconds_ago=3600)
         _turn(owner, "now", running=True)
-    cold = _cold(harness_name)
+    request = _request(harness_name)
 
-    _invoke(cold)
+    _invoke(request)
 
     assert harness.copies == [("owner", harness_name, "harness-binary")]
-    (request,) = harness.invoked
-    # The copy is the cold request with the agent's own send added and nothing else changed:
+    (launched,) = harness.invoked
+    # The copy is the request with the agent's own send added and nothing else changed:
     # the side run's instruction is the only new input after it.
-    assert request.warm_source is harness.source
-    assert replace(request, warm_source=None) == cold
+    assert launched.warm_source is harness.source
+    assert replace(launched, warm_source=None) == request
     with caplog.at_level(logging.INFO, logger=runtime.__name__):
         runtime._log_end(owner, FORK, "clean")
     assert f"comment side run end fork_id={FORK} outcome=clean trigger=agent start=warm " in caplog.text
 
 
-def test_a_side_run_with_no_copy_starts_cold_and_its_end_line_says_so(owner, harness):
+def test_a_side_run_with_no_copy_does_not_start_and_nothing_runs_cold(owner, harness):
     from core import comment_side_run_runtime as runtime
+    from core.fork_last_send import NoColdStart
 
     harness.source = "nothing_sent"
-    cold = _cold("claude-code")
 
-    _invoke(cold)
+    with pytest.raises(NoColdStart):
+        _invoke(_request("claude-code"))
 
-    assert harness.invoked == [cold] and runtime._start_mode[FORK] == "cold"
-
-
-def test_a_copy_that_does_not_fit_runs_cold_once_before_any_write(owner, harness):
-    from core import comment_side_run_runtime as runtime
-    from core.fork_types import WarmForkUnusable
-
-    cold = _cold("claude-code")
-    harness.raises = [WarmForkUnusable("initial input exceeds selected context window")]
-
-    assert _invoke(cold).raw_body == "done"
-
-    warm, again = harness.invoked
-    assert warm.warm_source is harness.source and again is cold
-    assert runtime._start_mode[FORK] == "cold_after_warm"
+    assert harness.invoked == []
+    assert (runtime._start_mode[FORK], runtime._start_case[FORK]) == ("not_started", "nothing_sent")
 
 
-def test_a_warm_run_that_already_wrote_is_not_run_again(owner, harness):
+@pytest.mark.parametrize("wrote", [False, True])
+def test_a_copy_refused_at_launch_does_not_start_and_is_never_run_cold(owner, harness, wrote):
+    """Whether or not anything was counted as written, a refused copy is the one launch: no cold run after it."""
     from collections import Counter
 
     from core import comment_side_run_runtime as runtime
+    from core.fork_last_send import NoColdStart
     from core.fork_types import WarmForkUnusable
 
-    runtime._steps[FORK] = Counter({"doc_comment_create": 1})
-    harness.raises = [WarmForkUnusable("context truncated mid-run")]
+    if wrote:
+        runtime._steps[FORK] = Counter({"doc_comment_create": 1})
+    harness.raises = [WarmForkUnusable("initial input exceeds selected context window")]
 
-    with pytest.raises(WarmForkUnusable):
-        _invoke(_cold("claude-code"))
+    with pytest.raises(NoColdStart) as refused:
+        _invoke(_request("claude-code"))
 
-    assert len(harness.invoked) == 1
+    (launched,) = harness.invoked
+    assert launched.warm_source is harness.source
+    assert isinstance(refused.value.__cause__, WarmForkUnusable)
+    assert (runtime._start_mode[FORK], runtime._start_case[FORK]) == ("not_started", "warm_fork_over_window")
 
 
 def test_the_copy_a_side_run_launches_is_byte_identical_while_the_agent_keeps_writing(
@@ -187,13 +184,13 @@ def test_the_copy_a_side_run_launches_is_byte_identical_while_the_agent_keeps_wr
     monkeypatch.setattr(fork_last_send, "last_send", last_send)
     monkeypatch.setattr(fork_runtime, "invoke_fork", invoke)
     _turn(owner, "now", running=True)
-    cold = _cold("claude-code")
+    request = _request("claude-code")
 
-    _invoke(cold)
+    _invoke(request)
 
-    ((request, launched_prefix),) = launched
+    ((launched_request, launched_prefix),) = launched
     assert launched_prefix == prefix
-    assert request.instruction == cold.instruction
+    assert launched_request.instruction == request.instruction
     transcript.write_bytes(b'{"type":"user","n":9}\n{"type":"assistant","n":2}\n')
     with pytest.raises(WarmForkUnusable, match="prefix changed") as refused:
         fork_cc._snapshot(source)
@@ -251,11 +248,15 @@ def _long_history(db, rows: int) -> None:
 
 
 @pytest.mark.parametrize("history", ["no_sealed_boundary", "over_the_cold_tail_cap"])
-def test_a_side_run_starts_from_the_copy_when_no_cold_start_can_be_built(claimed, harness, history, caplog):
-    """Reading the agent's history for a cold start is no condition of starting: with no sealed boundary, or
-    more history than a cold start reads, the run still starts from the agent's last send."""
+def test_a_side_run_never_reads_history_for_a_cold_start(claimed, harness, history, caplog, monkeypatch):
+    """A side run builds no cold source: with no sealed boundary, or more history than a cold start reads, it
+    starts from the agent's last send, and the cold-source step is never called."""
     from core.artifact_review_source import REVIEW_TAIL_MAX_ROWS
 
+    def no_cold_source(*_args, **_kwargs):
+        raise AssertionError("a side run read history for a cold start")
+
+    monkeypatch.setattr("core.artifact_review_source.cold_source", no_cold_source)
     if history == "over_the_cold_tail_cap":
         _long_history(claimed.db, REVIEW_TAIL_MAX_ROWS + 1)
     caplog.set_level(logging.INFO, logger="core.comment_side_run_runtime")
@@ -264,35 +265,13 @@ def test_a_side_run_starts_from_the_copy_when_no_cold_start_can_be_built(claimed
 
     (request,) = harness.invoked
     assert request.warm_source is harness.source and request.cold_source is None
-    reason = "history_tail_bound" if history == "over_the_cold_tail_cap" else "no_sealed_boundary"
-    assert f" outcome=clean trigger=person start=warm start_case=- no_cold={reason} " in _end_line(
-        caplog, claimed.fork_id)
-
-
-def test_a_checkpoint_too_large_for_a_cold_start_reaches_the_side_run_s_end_line(claimed, harness, caplog,
-                                                                                 monkeypatch):
-    """The shared cold-source step's reason for a checkpoint that leaves the window no room is the side run's
-    own: it starts from the copy and its end line names that reason."""
-    from dataclasses import replace
-    from core.artifact_review_source import CHECKPOINT_TOO_LARGE
-    from test_review_fork_cold_request import _large_checkpoint
-
-    _large_checkpoint(claimed.db, "owner")
-    small = replace(_target("claude-code"), context_window=32_768)
-    monkeypatch.setattr("llm.resolution.resolve_thread_target", lambda *_args, **_kwargs: small)
-    caplog.set_level(logging.INFO, logger="core.comment_side_run_runtime")
-
-    _start(claimed.fork_id)
-
-    (request,) = harness.invoked
-    assert request.warm_source is harness.source and request.cold_source is None
-    assert f" start=warm start_case=- no_cold={CHECKPOINT_TOO_LARGE} " in _end_line(caplog, claimed.fork_id)
+    assert " outcome=clean trigger=person start=warm start_case=- seconds=" in _end_line(caplog, claimed.fork_id)
 
 
 @pytest.mark.parametrize("copy", ["none_made", "refused_at_launch"])
-def test_a_side_run_with_no_cold_start_and_no_usable_copy_fails_after_trying_the_copy(claimed, harness, copy, caplog):
-    """Where the run would have gone cold it fails instead: the page is let go, nothing ran cold and nothing
-    was written, and the end line names why."""
+def test_a_side_run_with_no_usable_copy_fails_after_trying_the_copy(claimed, harness, copy, caplog):
+    """With no copy, or one refused at launch, the run fails instead of starting cold: its claim goes, nothing
+    ran cold and nothing was written, and the end line names why."""
     from doceditor import page_claims
     from core.fork_types import WarmForkUnusable
 
@@ -310,5 +289,5 @@ def test_a_side_run_with_no_cold_start_and_no_usable_copy_fails_after_trying_the
     claim = page_claims.holder(claimed.db, claimed.page)
     assert claim is None or claim["holder"] != page_claims.FORK
     case = "nothing_sent" if copy == "none_made" else "warm_fork_over_window"
-    assert (f" outcome=failed trigger=person start=not_started start_case={case} no_cold=no_sealed_boundary "
+    assert (f" outcome=failed trigger=person start=not_started start_case={case} seconds="
             in _end_line(caplog, claimed.fork_id))

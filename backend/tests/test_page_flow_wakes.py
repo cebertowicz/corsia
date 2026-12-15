@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from doc_feedback_helpers import add_person_comment, feedback_nodes, seed_document, seed_thread
-from doceditor import feedback_answered, feedback_batch_edits, feedback_batches, page_breaks, page_claims, side_run_progress
+from doceditor import feedback_answered, feedback_batch_edits, feedback_batches, page_breaks, page_claims, page_wakes, side_run_progress
 from infra.database import get_db, write_transaction
 from page_claim_helpers import busy_elsewhere, person_reply, side_run_page
 from plan_execution_helpers import finish_turn, open_turn
@@ -240,20 +240,20 @@ def test_waking_main_again_for_a_dead_wake_is_one_wake_however_often_it_is_asked
     artifact_id, _root, nodes = busy_elsewhere(db)
     page = nodes["page"]["id"]
     batch, wake = _kill_batch_wake(db, page, dead)
-    landed = page_claims._owed(db, page)
+    landed = page_wakes.owed(db, page)
 
     with write_transaction(db, scope="test_flow_rewake_1") as connection:
-        first = page_claims._wake_main(connection, page, landed)
+        first = page_wakes.wake_main(connection, page, landed)
     before = _wakes(db)
     with write_transaction(db, scope="test_flow_rewake_2") as connection:
-        assert page_claims._wake_main(connection, page, landed) == first
+        assert page_wakes.wake_main(connection, page, landed) == first
     assert first is not None and first != wake and _queued_for_owner(db, first)
     assert _wakes(db) == before
 
     db.execute("UPDATE messages SET delivery_state=? WHERE id=?", (dead, first))
     db.commit()
     with write_transaction(db, scope="test_flow_rewake_3") as connection:
-        third = page_claims._wake_main(connection, page, landed)
+        third = page_wakes.wake_main(connection, page, landed)
     assert third not in (None, wake, first) and _queued_for_owner(db, third)
     assert _given(db, page)[batch][1] == third
 
@@ -270,7 +270,7 @@ def test_a_batch_whose_dead_wake_can_t_be_written_again_is_given_to_main_by_name
     before = _wakes(db)
 
     with write_transaction(db, scope="test_flow_rewake_none") as connection:
-        assert page_claims._wake_or_give(connection, page, page_claims._owed(connection, page)) is False
+        assert page_wakes.wake_or_give(connection, page, page_wakes.owed(connection, page)) is False
 
     assert _wakes(db) == before
     assert _given(db, page)[batch][0] == feedback_answered.MAIN

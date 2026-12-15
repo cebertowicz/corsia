@@ -68,8 +68,8 @@ def _claim(db, node_id: str, *, holder: str = "fork", fork_id: str | None = "for
     """Hand the page to ``holder``, replacing the claim a delivery took for the free main run."""
     db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (node_id,))
     db.execute(
-        "INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,claimed_at) VALUES (?,?,?,?,'t')",
-        (node_id, "owner", holder, fork_id),
+        "INSERT INTO doc_page_claims(node_id,thread_id,holder,fork_id,claimed_at,blocked_by) VALUES (?,?,?,?,'t',?)",
+        (node_id, "owner", holder, fork_id, "usage_limit" if holder == "blocked" else None),
     )
     db.commit()
 

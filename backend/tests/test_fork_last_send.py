@@ -576,8 +576,9 @@ def test_a_native_copy_that_does_not_fit_is_refused_like_claude_code_s(monkeypat
         assert asyncio.run(run) == "done" and launched == [cold]
 
 
-def test_a_review_start_passes_no_cold_retry_and_a_side_run_only_before_it_writes(monkeypatch):
-    """The callers: a review never goes cold on a refusal of its own; a side run does until it writes."""
+def test_neither_a_review_nor_a_side_run_ever_passes_a_cold_retry(monkeypatch):
+    """The callers: a review never goes cold on a refusal of its own; a side run never goes cold at all,
+    whether or not it has written."""
     from collections import Counter
 
     from core import artifact_review_runtime, comment_side_run_runtime, fork_last_send
@@ -598,7 +599,7 @@ def test_a_review_start_passes_no_cold_retry_and_a_side_run_only_before_it_write
         asyncio.run(comment_side_run_runtime._invoke("fork-1", request, asyncio.Event()))
     finally:
         comment_side_run_runtime._forget("fork-1")
-    assert [allowed for _kind, allowed in seen] == [True, False]
+    assert [allowed for _kind, allowed in seen] == [False, False]
 
     async def same(value):
         return value

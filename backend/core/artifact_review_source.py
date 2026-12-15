@@ -47,9 +47,9 @@ CHECKPOINT_TOO_LARGE = "cold_request_build:ColdFoldInputTooLarge"
 
 
 def cold_source(thread_id, previous, *, target, instruction: str, db):
-    """The cold start a fork falls back on when no exact copy of the agent's last send can launch, as
-    ``(ColdForkSource, '')``, or ``(None, reason)`` when there is none. A review pass and a comment side
-    run both start from the copy; neither needs this to start. Unexpected errors reading history raise."""
+    """The cold start a review fork falls back on when no exact copy of the agent's last send can launch, as
+    ``(ColdForkSource, '')``, or ``(None, reason)`` when there is none. A review pass starts from the copy and
+    doesn't need this to start; a comment side run never starts cold. Unexpected errors reading history raise."""
     from core.checkpoint_render import render_prior_checkpoint
     from core.fork_fit import ColdFoldInputTooLarge
     from core.fork_render import require_cold_fork_room
