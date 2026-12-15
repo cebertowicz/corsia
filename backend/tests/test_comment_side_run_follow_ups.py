@@ -230,7 +230,7 @@ def test_main_s_next_break_lists_the_follow_ups_after_the_run_s_end_and_after_a_
     assert fork_id not in runtime._follow_ups
     db = get_db()
     try:
-        doc = page_claims._doc(db, page)
+        doc = side_run_progress.page_name(db, page)
         listed = text.FOLLOW_UPS_ADDED.format(page=doc, list="\n- f-1 “Index the page”\n- f-2 “Link it”")
         assert listed == (
             f"Your side run on {doc} added these follow-ups to your plan. They're ordinary tasks: keep them as "
@@ -256,7 +256,7 @@ def test_a_stop_at_a_limit_still_lists_the_follow_ups_in_a_row_of_their_own(isol
     try:
         assert page_claims.holder(db, page)["holder"] == "blocked"
         ((only,),) = db.execute("SELECT text FROM doc_page_news WHERE node_id=?", (page,)).fetchall()
-        assert only == text.follow_ups_added(page_claims._doc(db, page), [("f-1", "Index the page")])
+        assert only == text.follow_ups_added(side_run_progress.page_name(db, page), [("f-1", "Index the page")])
     finally:
         db.close()
 
@@ -276,7 +276,7 @@ def test_main_on_related_work_hears_the_end_live_and_gets_the_follow_ups_line_al
         with write_transaction(db, scope="test_release") as connection:
             page_claims.release_side_run(connection, "fork-1", note=None, writes=1, follow_ups=[("f-3", "Link it")])
         ((alone,),) = db.execute("SELECT text FROM doc_page_news").fetchall()
-        assert alone == text.follow_ups_added(page_claims._doc(db, node["id"]), [("f-3", "Link it")])
+        assert alone == text.follow_ups_added(side_run_progress.page_name(db, node["id"]), [("f-3", "Link it")])
     finally:
         db.close()
 

@@ -418,6 +418,35 @@ def test_a_withdrawn_review_fork_wakes_a_free_main_with_an_edit_only_batch_that_
     assert _side_run_news(db, page) == []
 
 
+@pytest.mark.parametrize("dead", ["cancelled", "failed"])
+def test_a_batch_whose_only_wake_is_dead_is_given_to_main_on_related_work_when_a_review_fork_lets_go(
+        review_env, runs, dead):
+    """A wake's identity is its batches, so re-routing a batch whose wake was cancelled or failed finds that
+    dead wake again: main, taking the page on related work, must still be given the batch, or its finish
+    stays refused for an item 'in a message for your next turn' that no turn will take."""
+    db, aid = review_env
+    result, page = _fork_holding_selected_page(db, aid, turn=True)
+    (landed,) = [str(row[0]) for row in db.execute(
+        "SELECT id FROM doc_feedback_batches WHERE delivered_node_id=?", (page,))]
+    with write_transaction(db, scope="test_review_dead_wake") as connection:
+        wake = page_claims._wake_main(connection, page, page_claims._owed(connection, page))
+        connection.execute("UPDATE messages SET delivery_state=? WHERE id=?", (dead, wake))
+    assert wake is not None
+    given = db.execute("SELECT given_run, given_message_id FROM doc_feedback_batches WHERE id=?", (landed,)).fetchone()
+    assert tuple(given) == (None, wake)
+
+    with write_transaction(db, scope="test_review_dead_wake_end") as connection:
+        review_lifecycle.submit_without_batch(connection, aid, "reviewer", fork_end=True)
+
+    assert stored(db, result["id"])["state"] == "submitted"
+    assert page_claims.holder(db, page)["holder"] == page_claims.MAIN
+    run, message_id = db.execute("SELECT given_run, given_message_id FROM doc_feedback_batches WHERE id=?",
+                                 (landed,)).fetchone()
+    state = db.execute("SELECT delivery_state FROM messages WHERE id=?", (message_id,)).fetchone()
+    assert run == "main" or (state is not None and state[0] == "queued"), (run, message_id, state)
+    assert runs == {"side": [], "review": []}
+
+
 def test_a_review_fork_failing_into_the_page_s_task_wakes_a_free_reviewer_with_the_review(review_env, runs):
     """The escalated review joins the page task the reviewer already has: a free reviewer takes the page and
     hears the review now, in the one wake the fork's end sends."""

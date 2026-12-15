@@ -107,13 +107,13 @@ def _main_lets_go(db, thread_id: str, page: str, *, landed: list[tuple] | None =
 def _unblock(db, thread_id: str, page: str) -> str:
     """The blocked row goes and main takes the page if anything is owed, whatever its new work; no
     run is started. Returns the limit line for the note, which says the page is main's only when it took it."""
-    from doceditor import page_claims
+    from doceditor import side_run_progress
     from prompts.comment_side_run import side_run_stopped
 
     db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND holder='blocked'", (page,))
     taken = main_takes(db, thread_id, page)
     doc, task = _names(db, page)
-    return side_run_stopped(doc=doc, task=task, at_limit=True, open_lines=page_claims.open_lines(db, page),
+    return side_run_stopped(doc=doc, task=task, at_limit=True, open_lines=side_run_progress.open_lines(db, page),
                             taken=taken)
 
 

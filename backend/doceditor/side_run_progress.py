@@ -69,6 +69,24 @@ def task_title(db, node_id: str) -> str:
     return str(public.get_node(node_id, db=db).title)
 
 
+def page_name(db, node_id: str) -> str:
+    """The name of the page a page task is for, as main is told it."""
+    from doceditor.page_claims import page_artifact
+    from plans import public
+
+    artifact_id = page_artifact(db, node_id)
+    return public.artifact_name(db, artifact_id) if artifact_id else "the page"
+
+
+def open_lines(db, node_id: str) -> str:
+    """What the page task still owes the main run, one line per item; empty when nothing is owed."""
+    from doceditor import feedback_answered
+    from plans import public
+
+    comments, edits = feedback_answered.owed_at_finish(db, node_id, feedback_answered.MAIN)
+    return public.owed_lines(db, comments, edits) if comments or edits else ""
+
+
 def ended_news(db, node_id: str, fork_id: str, *, doc: str, note: str | None, writes: int, listed: str) -> str:
     """A clean end's row for main: what the run answered, checked and changed, ``listed`` as still open,
     and its note."""

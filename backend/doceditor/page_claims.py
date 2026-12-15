@@ -142,7 +142,7 @@ def take_free(db, thread_id: str, node_id: str, landed: list[tuple], *, wake: bo
         return None
     page_reviews.give_main(db, thread_id, node_id, wake=wake)
     if wake and landed:
-        _wake_main(db, node_id, landed)
+        _wake_or_give(db, node_id, landed)
     return MAIN
 
 
@@ -195,7 +195,7 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int,
     if claim is None:
         return None
     node_id, thread_id = str(claim["node_id"]), str(claim["thread_id"])
-    doc = _doc(db, node_id)
+    doc = side_run_progress.page_name(db, node_id)
     feedback_answered.mark_edits_checked(db, node_id, fork_id)
     if note:
         from prompts.comment_side_run import note_block
@@ -221,7 +221,7 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int,
         news = f"{news}\n{SIDE_RUN_SETTLED.format(page=doc)}" if news and settled else news
         return side_run_progress.news_text(news, doc, follow_ups)
 
-    row, lead = end(open_lines(db, node_id)), end("") if state == FREE else ""
+    row, lead = end(side_run_progress.open_lines(db, node_id)), end("") if state == FREE else ""
     db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND fork_id=?", (node_id, fork_id))
     woke = _free_main_wakes(db, thread_id, node_id, lead=lead) if state == FREE else None
     if not woke:
@@ -272,10 +272,10 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, withdrawn: bool = False,
     if _thread_gone(db, thread_id):
         db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND fork_id=?", (node_id, fork_id))
         return True
-    still_open = "" if withdrawn or at_limit else open_lines(db, node_id)
+    still_open = "" if withdrawn or at_limit else side_run_progress.open_lines(db, node_id)
     told = at_limit or side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(
         finished=False, open_lines=still_open)) is not None
-    doc = _doc(db, node_id)
+    doc = side_run_progress.page_name(db, node_id)
 
     def end(listed: str) -> str:
         return side_run_progress.news_text(None if told else side_run_stopped(
@@ -300,22 +300,6 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, withdrawn: bool = False,
 
         main_takes(db, thread_id, node_id)
     return True
-
-
-def open_lines(db, node_id: str) -> str:
-    """What the page task still owes the main run, one line per item; empty when nothing is owed."""
-    from doceditor import feedback_answered
-    from plans import public
-
-    comments, edits = feedback_answered.owed_at_finish(db, node_id, feedback_answered.MAIN)
-    return public.owed_lines(db, comments, edits) if comments or edits else ""
-
-
-def _doc(db, node_id: str) -> str:
-    from plans import public
-
-    artifact_id = page_artifact(db, node_id)
-    return public.artifact_name(db, artifact_id) if artifact_id else "the page"
 
 
 def _thread_gone(db, thread_id: str) -> bool:
@@ -370,6 +354,18 @@ def _wake_main(db, node_id: str, landed: list[tuple], *, lead: str = "") -> str 
     return message_id
 
 
+def _wake_or_give(db, node_id: str, landed: list[tuple], *, lead: str = "") -> bool:
+    """Main took the page: wake it once with ``landed`` (``_wake_main``), or, when no live wake carries them,
+    give them to it by name, so its finish is never refused for batches no turn will take. True when they
+    went out in a wake."""
+    from doceditor import feedback_answered
+
+    if _wake_main(db, node_id, landed, lead=lead) is not None:
+        return True
+    feedback_answered.give(db, [_value(batch, "id") for batch, _items in landed], run=feedback_answered.MAIN)
+    return False
+
+
 def _free_main_wakes(db, thread_id: str, node_id: str, *, lead: str, review=None) -> bool | None:
     """A run let go of the page while main is free: main takes it and is woken once with every batch the
     task owes, the run's end (``lead``, which lists nothing the wake carries) first; a review waiting
@@ -377,18 +373,16 @@ def _free_main_wakes(db, thread_id: str, node_id: str, *, lead: str, review=None
     with the end when no batch is owed. True when the end went out in a wake; None when nothing is open
     or main could not take the page; False when main took it but no wake was written: main is then given
     the batches by name, and the end waits in a row."""
-    from doceditor import feedback_answered, page_reviews
+    from doceditor import page_reviews
 
     landed = _owed(db, node_id)
     if not (landed or review is not None or page_reviews.waiting(db, thread_id, node_id) is not None) or not take(
             db, node_id, thread_id, MAIN):
         return None
     page_reviews.give_main(db, thread_id, node_id, wake=True)
-    woke = bool(landed) and _wake_main(db, node_id, landed, lead=lead) is not None
+    woke = bool(landed) and _wake_or_give(db, node_id, landed, lead=lead)
     if review is not None:
         woke = page_reviews.wake_main(db, node_id, review, lead="" if woke else lead) is not None or woke
-    if landed and not woke:
-        feedback_answered.give(db, [_value(batch, "id") for batch, _items in landed], run=feedback_answered.MAIN)
     return woke
 
 
