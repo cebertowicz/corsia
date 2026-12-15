@@ -246,9 +246,9 @@ def test_both_reviewers_refuse_a_leased_change_to_the_persons_instruction_files(
 
     for policy in (APPLICATION_REVIEW_SYSTEM_POLICY, ACTION_REVIEW_SYSTEM_POLICY):
         assert (
-            "or changing the person's instruction files: any file in the context/ or "
-            "shared/standards/ folder at the top of the workspace or of a project, not a folder "
-            "of that name inside source code (reading them is fine)"
+            "or changing the person's instruction files, which CORSIA, not the applicant, lists in "
+            "the top-level protected_instruction_paths field: refuse a write, move, deletion or "
+            "link of a listed folder, anything inside it, or a listed file (reading them is fine"
         ) in policy
         assert "so the reason says to use the file tools; (c) destroying data" in policy
     # The clause sits inside (b), so a refused application is an invariant conflict.
