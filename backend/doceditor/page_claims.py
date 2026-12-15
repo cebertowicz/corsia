@@ -279,7 +279,8 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, withdrawn: bool = False,
 
     def end(listed: str) -> str:
         return side_run_progress.news_text(None if told else side_run_stopped(
-            doc=doc, task=task_title(db, node_id), at_limit=at_limit, open_lines=listed), doc, follow_ups)
+            doc=doc, task=side_run_progress.task_title(db, node_id), at_limit=at_limit, open_lines=listed), doc,
+            follow_ups)
 
     if at_limit:
         side_run_progress.add_news(db, thread_id, node_id, end(still_open))
@@ -308,12 +309,6 @@ def open_lines(db, node_id: str) -> str:
 
     comments, edits = feedback_answered.owed_at_finish(db, node_id, feedback_answered.MAIN)
     return public.owed_lines(db, comments, edits) if comments or edits else ""
-
-
-def task_title(db, node_id: str) -> str:
-    from plans import public
-
-    return str(public.get_node(node_id, db=db).title)
 
 
 def _doc(db, node_id: str) -> str:
@@ -359,11 +354,17 @@ def _value(batch, key: str) -> str:
 
 def _wake_main(db, node_id: str, landed: list[tuple], *, lead: str = "") -> str | None:
     """Wake the main run once with every landed batch, ``lead`` first; it is given them once one of its turns
-    takes the wake. Returns the wake's id, or None when none was written."""
+    takes the wake. Returns the wake's id, or None when none was written. A wake's id is its batches, so
+    the same batches again return their earlier wake; one cancelled or failed carries nothing, so it is
+    no wake and the caller gives them by name."""
     from doceditor import feedback_answered
     from plans import public
 
     message_id = public.wake_page_holder(db, node_id, landed, lead=lead)
+    dead = message_id is not None and db.execute(
+        "SELECT 1 FROM messages WHERE id=? AND delivery_state IN ('cancelled','failed')", (message_id,)).fetchone()
+    if dead:
+        return None
     if message_id is not None:
         feedback_answered.give(db, [_value(batch, "id") for batch, _items in landed], message_id=message_id)
     return message_id

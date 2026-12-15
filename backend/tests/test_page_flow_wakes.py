@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from doc_feedback_helpers import add_person_comment, feedback_nodes, seed_document, seed_thread
-from doceditor import feedback_answered, feedback_batch_edits, feedback_batches, page_breaks, page_claims
+from doceditor import feedback_answered, feedback_batch_edits, feedback_batches, page_breaks, page_claims, side_run_progress
 from infra.database import get_db, write_transaction
 from page_claim_helpers import busy_elsewhere, person_reply, side_run_page
 from plan_execution_helpers import finish_turn, open_turn
@@ -190,10 +190,35 @@ def test_a_free_main_hears_a_side_run_s_end_in_the_one_wake_and_gets_no_row(db):
 
     _wake, content = _one_wake(db, before)
     # The end lists nothing still open: the wake it opens carries every open item.
-    end = text.side_run_news(doc=public.artifact_name(db, artifact_id), task=page_claims.task_title(db, page),
+    end = text.side_run_news(doc=public.artifact_name(db, artifact_id), task=side_run_progress.task_title(db, page),
                              answered=0, comments=2, checked=0, writes=1, open_lines="", note="Left the intro.")
     assert content.startswith(f"{end}\n\n")
     assert _news(db, page) == []
+
+
+@pytest.mark.parametrize("dead", ["cancelled", "failed"])
+def test_a_free_main_is_given_a_batch_whose_only_wake_is_dead_when_a_side_run_lets_go(db, dead):
+    """A wake's identity is its batches, so a run holding the same batch alone lets go into that dead wake's
+    id: main must still hear the batch, in a live wake or by name, or its finish stays refused."""
+    artifact_id, _root, nodes = busy_elsewhere(db)
+    page = nodes["page"]["id"]
+    (batch,) = feedback_answered.owed_batches(db, page)
+    wake = db.execute("SELECT given_message_id FROM doc_feedback_batches WHERE id=?", (batch,)).fetchone()[0]
+    assert wake is not None
+    db.execute("UPDATE messages SET delivery_state=? WHERE id=?", (dead, wake))
+    db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (page,))
+    db.commit()
+    with write_transaction(db, scope="test_flow_dead_wake_take") as connection:
+        assert page_claims.take(connection, page, "owner", page_claims.FORK, "fork-dead-wake")
+        feedback_answered.give(connection, [batch], run="fork-dead-wake")
+    assert page_claims.main_state(db, "owner", page) == page_claims.FREE
+
+    with write_transaction(db, scope="test_flow_dead_wake_release") as connection:
+        assert page_claims.release_side_run(connection, "fork-dead-wake", note=None, writes=0) == page_claims.MAIN
+
+    run, message_id = _given(db, page)[batch]
+    state = db.execute("SELECT delivery_state FROM messages WHERE id=?", (message_id,)).fetchone()
+    assert run == feedback_answered.MAIN or (state is not None and state[0] == "queued"), (run, message_id, state)
 
 
 def test_a_page_main_took_while_free_goes_to_a_side_run_once_main_is_on_unrelated_work(db):

@@ -63,10 +63,15 @@ def tell(db, node_id: str, thread_id: str, fork_id: str, line: str, *, related: 
         extend=lambda previous, first: progress_note(previous, line, doc=doc, first=first))
 
 
+def task_title(db, node_id: str) -> str:
+    from plans import public
+
+    return str(public.get_node(node_id, db=db).title)
+
+
 def ended_news(db, node_id: str, fork_id: str, *, doc: str, note: str | None, writes: int, listed: str) -> str:
     """A clean end's row for main: what the run answered, checked and changed, ``listed`` as still open,
     and its note."""
-    from doceditor.page_claims import task_title
     from prompts.comment_side_run import side_run_news
 
     comments, answered = db.execute(

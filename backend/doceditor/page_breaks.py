@@ -151,12 +151,12 @@ def _give_main(db, page: str, *, unwoken_only: bool = False) -> None:
 
 
 def _names(db, page: str) -> tuple[str, str]:
-    from doceditor import page_claims
+    from doceditor import page_claims, side_run_progress
     from plans import public
 
     artifact_id = page_claims.page_artifact(db, page)
     doc = public.artifact_name(db, artifact_id) if artifact_id else "the page"
-    return doc, page_claims.task_title(db, page)
+    return doc, side_run_progress.task_title(db, page)
 
 
 def _note(db, thread_id: str, limits: dict[str, str]) -> None:
