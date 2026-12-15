@@ -79,6 +79,22 @@ def test_a_first_comment_on_a_workspace_file_with_no_lead_leaves_the_commenter_t
     assert owner == "commenter"
 
 
+def test_a_first_comment_on_a_file_in_a_missing_agents_folder_leaves_the_commenter_the_owner(workspace):
+    # The folder's agent has no thread row, so no default may be given: the file loads for nobody.
+    mk_session("commenter")
+    path = workspace / ".threads" / "gone-thread" / "context" / "NOTE.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("# note\n")
+
+    row = _post(path, thread_id="commenter")
+    owner, _recipients = _owner_and_recipients(path, row)
+
+    assert owner == "commenter"
+    again = _post(path, thread_id="commenter", client_id="second-comment")
+
+    assert again["id"] == "second-comment"
+
+
 def test_a_persons_comment_on_the_file_leaves_its_default_owner(workspace):
     # A person's comment never registers a file: that route needs an artifact the person can access.
     # So the first comment here registers it, and the person's comment posts on that artifact.
