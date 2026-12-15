@@ -196,6 +196,9 @@ def deliver_claimed(db, batch: Any) -> DeliveryResult:
     )
     comment_recipients.prepare_notification(db, items, recipient)
     created = create_feedback_node(db, recipient, batch, items=items)
+    from doceditor import health_records
+
+    health_records.received(db, created.node_id, recipient, items)
     # The page's one claim decides which run hears it now; nothing else notes the delivery.
     page_claims.route(db, recipient, created.node_id, batch, items,
                       selected=created.created and recipient in created.selected_threads)

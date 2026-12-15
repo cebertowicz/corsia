@@ -99,6 +99,7 @@ def let_go(connection, row, *, at_limit: bool, withdrawn: bool = False, joined: 
     if row["state"] != "forked" or not row["fork_id"]:
         return
     page_claims.fail_side_run(connection, str(row["fork_id"]), at_limit=at_limit, withdrawn=withdrawn,
+                              how="usage_limit" if at_limit else "failed",
                               review=joined if joined is not None and joined[0] is not None else None)
 
 
