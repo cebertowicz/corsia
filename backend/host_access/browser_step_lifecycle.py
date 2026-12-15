@@ -139,7 +139,8 @@ def _decide_rules(state: StepState, event: Event) -> Decision:
         answer = state.answers.get(("password", result.visit), Answer(0))
         if answer.declined:
             # The agent's own browser_open to a different address leaves the declined page, as under R9; the
-            # decline stays on this visit, so everything else here, and coming back to it, stays refused.
+            # decline is keyed to this visit, so every other command while still on it stays refused. Opening
+            # the page again later is a new visit, and R9 then opens a new task for it.
             return Decision(("R8",)) if event.name == "navigate" else Decision(("R8",), refusal="password_declined")
         if not result.shown_nodes <= answer.nodes:
             # The agent's own browser_open to a different address leaves the page; leaving shows nothing the
