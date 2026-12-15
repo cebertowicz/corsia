@@ -267,16 +267,21 @@ async def test_a_review_with_no_copy_and_no_cold_start_fails_back_with_today_s_r
 SMALL_WINDOW = replace(TARGET, context_window=32_768)
 
 
-def _large_checkpoint(db) -> None:
+def _large_checkpoint(db, thread_id: str = "reviewer") -> None:
     """A finished turn and an installed checkpoint of it that by itself leaves a 32k window no input room."""
     from core.checkpoint_types import CheckpointRequest
     from infra.checkpoints import capture, create_running, install
 
-    _turn(db, "completed", "completed", messages=True)
-    seq = db.execute("SELECT seq FROM messages WHERE id='completed-assistant'").fetchone()[0]
+    db.execute(
+        "INSERT INTO active_turns(id,thread_id,execution_epoch,model,status,started_at,ended_at,boot_epoch) "
+        "VALUES ('large-turn', ?, 0, 'claude-code/fixture-cc', 'completed', 't0', 't0', 'boot')", (thread_id,),
+    )
+    for role in ("user", "assistant"):
+        insert_message(thread_id, role, f"large {role}", {"turn_id": "large-turn"}, msg_id=f"large-{role}", db=db)
+    seq = db.execute("SELECT seq FROM messages WHERE id='large-assistant'").fetchone()[0]
     checkpoint = create_running(CheckpointRequest(
-        id="checkpoint-large", thread_id="reviewer", history_epoch=0, previous_generation_id=None,
-        through_seq=seq, through_message_id="completed-assistant", trigger="manual", mode="warm",
+        id="checkpoint-large", thread_id=thread_id, history_epoch=0, previous_generation_id=None,
+        through_seq=seq, through_message_id="large-assistant", trigger="manual", mode="warm",
         source_harness="claude-code", source_model="claude-code/fixture-cc", writer_harness="claude-code",
         writer_model="claude-code/fixture-cc", originating_turn_id=None, first_included_seq=1, started_at="t1",
     ), db=db)

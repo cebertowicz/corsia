@@ -195,6 +195,24 @@ def test_anything_still_owed_leaves_the_task_open(db, owed):
     assert all(text.SIDE_RUN_SETTLED.split("{")[0] not in news for news in _news(db, page))
 
 
+@pytest.mark.parametrize("state", ["forked", "handed_back", "failed"])
+def test_an_open_review_on_the_task_leaves_it_open(db, state):
+    """(b) A review still open on the page task, whether its pass runs, was handed back or failed back to its
+    reviewer, keeps a clean end with every comment answered from marking the task done."""
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    _answer_all(db, page)
+    (reviewer,) = db.execute("SELECT id FROM threads ORDER BY id LIMIT 1").fetchone()
+    db.execute("INSERT INTO doc_review_requests(id,artifact_id,requester_kind,requester_id,reviewer_thread_id,"
+               "client_ids,state,node_id,created_at) VALUES ('review-1',?,'user','u',?,'[]',?,?,'t')",
+               (artifact_id, reviewer, state, page))
+    db.commit()
+
+    _release(db, fork_id)
+
+    assert _state(db, page) not in public.TERMINAL_STATES
+    assert all(text.SIDE_RUN_SETTLED.split("{")[0] not in news for news in _news(db, page))
+
+
 @pytest.mark.parametrize("at_limit", [False, True])
 def test_a_failed_or_limited_run_never_marks_the_task_done(db, at_limit):
     """(c)"""

@@ -269,6 +269,26 @@ def test_a_side_run_starts_from_the_copy_when_no_cold_start_can_be_built(claimed
         caplog, claimed.fork_id)
 
 
+def test_a_checkpoint_too_large_for_a_cold_start_reaches_the_side_run_s_end_line(claimed, harness, caplog,
+                                                                                 monkeypatch):
+    """The shared cold-source step's reason for a checkpoint that leaves the window no room is the side run's
+    own: it starts from the copy and its end line names that reason."""
+    from dataclasses import replace
+    from core.artifact_review_source import CHECKPOINT_TOO_LARGE
+    from test_review_fork_cold_request import _large_checkpoint
+
+    _large_checkpoint(claimed.db, "owner")
+    small = replace(_target("claude-code"), context_window=32_768)
+    monkeypatch.setattr("llm.resolution.resolve_thread_target", lambda *_args, **_kwargs: small)
+    caplog.set_level(logging.INFO, logger="core.comment_side_run_runtime")
+
+    _start(claimed.fork_id)
+
+    (request,) = harness.invoked
+    assert request.warm_source is harness.source and request.cold_source is None
+    assert f" start=warm start_case=- no_cold={CHECKPOINT_TOO_LARGE} " in _end_line(caplog, claimed.fork_id)
+
+
 @pytest.mark.parametrize("copy", ["none_made", "refused_at_launch"])
 def test_a_side_run_with_no_cold_start_and_no_usable_copy_fails_after_trying_the_copy(claimed, harness, copy, caplog):
     """Where the run would have gone cold it fails instead: the page is let go, nothing ran cold and nothing
