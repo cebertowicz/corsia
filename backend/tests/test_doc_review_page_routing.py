@@ -449,6 +449,33 @@ def test_a_batch_whose_only_wake_is_dead_is_given_to_main_on_related_work_when_a
     assert runs == {"side": [], "review": []}
 
 
+@pytest.mark.parametrize("dead", ["cancelled", "failed"])
+def test_a_review_whose_wake_is_dead_reaches_main_in_a_live_wake_that_carries_it(review_env, runs, dead):
+    """A review wake's identity is the request, so waking main with that review again finds the dead wake:
+    it is written again, named by the dead one, and carries the review; asking again returns that re-wake."""
+    db, aid = review_env
+    page, _root = _page(db, aid)
+    _claim(db, page, page_claims.MAIN)
+    result = request(db, aid)
+    (wake,) = [str(row[0]) for row in db.execute(
+        "SELECT id FROM messages WHERE thread_id='reviewer' AND id LIKE 'plan-wake:page_input:%'")]
+    db.execute("UPDATE messages SET delivery_state=? WHERE id=?", (dead, wake))
+    db.commit()
+    row = stored(db, result["id"])
+
+    with write_transaction(db, scope="test_review_rewake") as connection:
+        again = page_reviews.wake_main(connection, page, row)
+
+    assert again not in (None, wake)
+    thread, state, content = db.execute("SELECT thread_id, delivery_state, content FROM messages WHERE id=?",
+                                        (again,)).fetchone()
+    assert (thread, state) == ("reviewer", "queued")
+    assert "A review of `" in content
+    with write_transaction(db, scope="test_review_rewake_again") as connection:
+        assert page_reviews.wake_main(connection, page, row) == again
+    assert runs == {"side": [], "review": []}
+
+
 def test_a_review_fork_failing_into_the_page_s_task_wakes_a_free_reviewer_with_the_review(review_env, runs):
     """The escalated review joins the page task the reviewer already has: a free reviewer takes the page and
     hears the review now, in the one wake the fork's end sends."""

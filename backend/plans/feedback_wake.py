@@ -92,7 +92,8 @@ def wake_page_review(db, node_id: str, request: Any, *, lead: str = "") -> str |
 
     The wake carries the review's framing as the task now holds it, ``lead`` first. Another agent's ask is
     evidence to weigh, named by that agent; the person's ask is their words.
-    Returns the wake's input id, or None when the task has no one to wake.
+    Returns the wake's input id, or None when the task has no one to wake. Never a cancelled or failed
+    wake: the review goes out again in a re-wake named by it (``_rewake``).
     """
     from plans.feedback_items import artifact_row
     from plans.review_request_framing import REVIEW_PROVENANCE, description
@@ -100,13 +101,13 @@ def wake_page_review(db, node_id: str, request: Any, *, lead: str = "") -> str |
     artifact = artifact_row(db, str(request["artifact_id"]))
     framing = description(str(artifact["path"] or artifact["external_id"]), request)
     person = request["requester_kind"] == "user"
-    return person_input.joined_reply(
-        db, node_id,
-        person_input.Source(REVIEW_PROVENANCE, str(request["id"]), (framing,) if person else (),
-                            str(request["created_at"]), str(request["reviewer_thread_id"]), None),
+    source = person_input.Source(REVIEW_PROVENANCE, str(request["id"]), (framing,) if person else (),
+                                 str(request["created_at"]), str(request["reviewer_thread_id"]), None)
+    return _rewake(db, source, lambda named: person_input.joined_reply(
+        db, node_id, named,
         [], agents=None if person else person_input.AgentItems((str(request["requester_display"]),), framing),
         person=person, lead=lead,
-    )
+    ))
 
 
 def _agent_name(batch: Any, item: dict[str, Any]) -> str:
