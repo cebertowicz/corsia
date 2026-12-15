@@ -7,7 +7,7 @@ transaction of its own:
 
 - a page the main run holds while its new work is unrelated is let go: the edits it never
   checked go back to open, and what the task still owes is routed again, so a side run takes it;
-  a settled page main holds stays until main's turn ends (``page_claims.main_turn_end``);
+  a settled page main holds stays until main's turn ends (``main_turn_end``);
 - a page a side run left blocked at an account usage limit is unblocked, and the main run takes
   it with whatever the task owes, whatever its new work: after a limit nothing on the page starts
   a run, and the agent takes it itself at its next break;
@@ -90,17 +90,18 @@ def settled(db, node_id: str) -> bool:
     return row is None or row["archived_at"] is not None or row["state"] in public.TERMINAL_STATES
 
 
-def _main_lets_go(db, thread_id: str, page: str) -> None:
+def _main_lets_go(db, thread_id: str, page: str, *, landed: list[tuple] | None = None) -> None:
     """Main keeps the page on the page task, related work, or when free; on unrelated work it lets
-    go, and its open items are routed again: what the task owes, and a review it has not submitted."""
+    go, and its open items are routed again: what the task owes, and a review it has not submitted.
+    ``landed`` is what is landing now (routing), which goes with them though not linked to the task yet."""
     from doceditor import feedback_answered, page_claims, page_reviews
 
     if page_claims.main_state(db, thread_id, page) != page_claims.UNRELATED:
         return
     feedback_answered.return_main_edits(db, page)
     db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND holder='main'", (page,))
-    if page_reviews.give_back(db, thread_id, page) or feedback_answered.owed_batches(db, page):
-        page_claims.take_free(db, thread_id, page, [], wake=False)
+    if page_reviews.give_back(db, thread_id, page) or feedback_answered.owed_batches(db, page) or landed:
+        page_claims.take_free(db, thread_id, page, landed or [], wake=False)
 
 
 def _unblock(db, thread_id: str, page: str) -> str:
@@ -136,14 +137,16 @@ def main_takes(db, thread_id: str, page: str) -> bool:
 
 def _give_main(db, page: str, *, unwoken_only: bool = False) -> None:
     """Take at the break: main is given every batch the task owes, by name. With ``unwoken_only``
-    (main already held the page), a batch a live wake carries is left to be given when a turn takes it."""
+    (main already held the page), a batch a live wake carries is left to be given when a turn takes it;
+    a wake cancelled or failed before any turn took it (a paused plan's, say) carries nothing."""
     from doceditor import feedback_answered
 
     owed = feedback_answered.owed_batches(db, page)
     if unwoken_only and owed:
         marks = ",".join("?" for _ in owed)
         owed = [str(row[0]) for row in db.execute(
-            f"SELECT id FROM doc_feedback_batches WHERE id IN ({marks}) AND given_message_id IS NULL", owed)]
+            f"""SELECT b.id FROM doc_feedback_batches b LEFT JOIN messages m ON m.id=b.given_message_id
+                WHERE b.id IN ({marks}) AND (m.id IS NULL OR m.delivery_state IN ('cancelled','failed'))""", owed)]
     feedback_answered.give(db, owed, run=feedback_answered.MAIN)
 
 
@@ -191,3 +194,28 @@ def _note(db, thread_id: str, limits: dict[str, str]) -> None:
         return
     db.execute("DELETE FROM doc_page_news WHERE id IN ({})".format(",".join("?" for _ in rows)),
                [row["id"] for row in rows])
+
+
+def main_turn_end(db, thread_id: str, *, clean: bool) -> int:
+    """A main turn's clean end marks checked the edits given to main (by name, or in a
+    message one of its turns took) on each page main holds while its selection is that page task or
+    related work. A failed turn, or main with no selection or on unrelated work, marks nothing: an
+    unrelated turn never checks an edit. A page task settled while main held it (the finish check let main
+    finish because this end checks its edits) is marked on a clean end whatever the selection is now,
+    and its row goes on any end. Runs in the turn end's write; one indexed read when main holds no
+    page. Returns the number of edits marked."""
+    from doceditor import feedback_answered
+    from plans import public
+
+    pages = [str(row[0]) for row in db.execute(
+        "SELECT node_id FROM doc_page_claims WHERE thread_id=? AND holder='main'", (thread_id,))]
+    done = [page for page in pages if settled(db, page)]
+    selection = public.attributed_selection(db, thread_id) if clean and len(done) < len(pages) else None
+    marked = 0
+    for page in pages:
+        if page in done:
+            marked += feedback_answered.mark_edits_checked(db, page, feedback_answered.MAIN) if clean else 0
+            db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND holder='main'", (page,))
+        elif selection is not None and public.related_to_page_task(db, str(selection["node_id"]), page):
+            marked += feedback_answered.mark_edits_checked(db, page, feedback_answered.MAIN)
+    return marked

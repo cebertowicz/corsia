@@ -2,7 +2,8 @@
 
 Each step of the run that changed the page or a comment adds one line to a single unread note; the
 run's end adds its closing line. Main on unrelated work, or free, hears none of it live: the run's end
-leaves a news row for its next break instead. Every call runs inside the caller's write.
+leaves a news row for its next break instead (``add_news``), or opens the wake a free main takes the
+page with. Every call runs inside the caller's write.
 """
 
 from __future__ import annotations
@@ -60,3 +61,41 @@ def tell(db, node_id: str, thread_id: str, fork_id: str, line: str, *, related: 
     return public.append_side_run_progress(
         db, recipient=thread_id, node_id=node_id, fork_id=fork_id, plan_id=plan_id,
         extend=lambda previous, first: progress_note(previous, line, doc=doc, first=first))
+
+
+def ended_news(db, node_id: str, fork_id: str, *, doc: str, note: str | None, writes: int, listed: str) -> str:
+    """A clean end's row for main: what the run answered, checked and changed, ``listed`` as still open,
+    and its note."""
+    from doceditor.page_claims import task_title
+    from prompts.comment_side_run import side_run_news
+
+    comments, answered = db.execute(
+        """SELECT COUNT(*), COUNT(i.answered_at) FROM doc_feedback_batch_items i
+           JOIN doc_feedback_batches b ON b.id=i.batch_id WHERE b.delivered_node_id=? AND b.given_run IS ?""",
+        (node_id, fork_id),
+    ).fetchone()
+    # An edit is checked, not answered: the run's clean end has just marked the ones it was given.
+    checked = db.execute(
+        """SELECT COUNT(*) FROM doc_feedback_batches b WHERE b.delivered_node_id=? AND b.given_run IS ?
+           AND b.edit_checked_at IS NOT NULL
+           AND b.item_count > (SELECT COUNT(*) FROM doc_feedback_batch_items i WHERE i.batch_id=b.id)""",
+        (node_id, fork_id),
+    ).fetchone()[0]
+    return side_run_news(doc=doc, task=task_title(db, node_id), answered=answered, comments=comments,
+                         checked=checked, writes=writes, open_lines=listed, note=note)
+
+
+def news_text(end: str | None, doc: str, follow_ups) -> str:
+    """A side run's end for main: the end unless main heard that live (``end`` None), then the
+    follow-ups it added, which main never hears live; empty when there is neither."""
+    from prompts.comment_side_run import follow_ups_added
+
+    return "\n\n".join(([end] if end else []) + ([follow_ups_added(doc, list(follow_ups))] if follow_ups else []))
+
+
+def add_news(db, thread_id: str, node_id: str, text: str) -> None:
+    """A side run's one row for main's next break (``news_text``); no row when there is nothing to say."""
+    from doceditor import page_news
+
+    if text:
+        page_news.add(db, thread_id=thread_id, node_id=node_id, kind="side_run", text=text)

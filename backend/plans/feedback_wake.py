@@ -10,11 +10,13 @@ from plans.feedback_items import batch_value, wake_key
 from plans.feedback_nodes import item_blocks
 
 
-def wake_page_holder(db, node_id: str, landed: list[tuple[Any, list[dict[str, Any]]]]) -> str | None:
+def wake_page_holder(db, node_id: str, landed: list[tuple[Any, list[dict[str, Any]]]], *,
+                     lead: str = "") -> str | None:
     """Wake the agent working a page task with what just landed on it, in one wake however many batches.
 
     ``landed`` is (batch, items) pairs, oldest first: main taking a page that owes several batches hears
-    them all in one wake. Returns the wake's input id, or None when the task has no one to wake.
+    them all in one wake. ``lead`` opens the wake (how a side run on the page ended, say).
+    Returns the wake's input id, or None when the task has no one to wake.
     The person's items are their words and may bear on the task's
     intent; another agent's are evidence to weigh, named by the agent's display name. A wake
     with only agents' items is its own kind, so the person's transcript doesn't say they spoke.
@@ -63,14 +65,15 @@ def wake_page_holder(db, node_id: str, landed: list[tuple[Any, list[dict[str, An
                             str(batch_value(first_batch, "recipient_id")), None),
         [str(item["id"]) for item in said], context=contexts[0] if contexts else "",
         agents=person_input.AgentItems(authors, blocks(agents)) if agents else None, person=bool(person),
+        lead=lead,
     )
 
 
-def wake_page_review(db, node_id: str, request: Any) -> str | None:
+def wake_page_review(db, node_id: str, request: Any, *, lead: str = "") -> str | None:
     """Wake the agent working a page task with a review just asked of it there, in one wake.
 
-    The wake carries the review's framing as the task now holds it. Another agent's ask is evidence
-    to weigh, named by that agent; the person's ask is their words.
+    The wake carries the review's framing as the task now holds it, ``lead`` first. Another agent's ask is
+    evidence to weigh, named by that agent; the person's ask is their words.
     Returns the wake's input id, or None when the task has no one to wake.
     """
     from plans.feedback_items import artifact_row
@@ -84,7 +87,7 @@ def wake_page_review(db, node_id: str, request: Any) -> str | None:
         person_input.Source(REVIEW_PROVENANCE, str(request["id"]), (framing,) if person else (),
                             str(request["created_at"]), str(request["reviewer_thread_id"]), None),
         [], agents=None if person else person_input.AgentItems((str(request["requester_display"]),), framing),
-        person=person,
+        person=person, lead=lead,
     )
 
 

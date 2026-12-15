@@ -346,7 +346,7 @@ def _side_run_news(db, page: str) -> list[str]:
 
 
 def _stopped_with_nothing_open(db, aid) -> str:
-    """A free main's news row for a withdrawn fork lists nothing open: the reroute's wake carries it."""
+    """A free main's end for a withdrawn fork lists nothing open: the wake it opens carries it."""
     return f"A side run of yours on {public.artifact_name(db, aid)} stopped before it finished. What it wrote stays."
 
 
@@ -370,15 +370,17 @@ def test_a_withdrawn_review_fork_wakes_main_once_with_what_landed_while_it_held_
     assert stored(db, result["id"])["state"] == "withdrawn"
     claim = page_claims.holder(db, page)
     assert (claim["holder"], claim["fork_id"]) == (page_claims.MAIN, None)
-    ((wake_id, _content),) = [(wake, content) for wake, content in wakes if "Please check this point." in content]
+    ((wake_id, content),) = [(wake, content) for wake, content in wakes if "Please check this point." in content]
     given = db.execute("SELECT given_run, given_message_id FROM doc_feedback_batches WHERE id=?", (landed,)).fetchone()
     assert tuple(given) == (None, wake_id)
     # Main on related work also hears the run end in its progress note, which leaves the open items to that wake.
     progress = [content for wake, content in wakes if wake.startswith("plan-wake:side_run_progress:")]
     assert progress == ([f"{text.PROGRESS_FIRST.format(doc=public.artifact_name(db, aid))}\n{text.PROGRESS_STOPPED}"]
                         if turn else [])
-    # A free main hears the end through its news row instead, which leaves the open items to that wake too.
-    assert _side_run_news(db, page) == ([] if turn else [_stopped_with_nothing_open(db, aid)])
+    # A free main hears the end at the top of that wake instead of in a row, and it lists nothing open either.
+    assert _side_run_news(db, page) == []
+    if not turn:
+        assert content.startswith(f"{_stopped_with_nothing_open(db, aid)}\n\n")
     assert runs == {"side": [], "review": []}
 
 
@@ -412,7 +414,30 @@ def test_a_withdrawn_review_fork_wakes_a_free_main_with_an_edit_only_batch_that_
     assert f"Edit by the user on {doc}, already applied; its diff is in this task's description." in content
     assert "Please check this point." not in content
     assert db.execute("SELECT given_message_id FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()[0] == wake_id
-    assert _side_run_news(db, page) == [_stopped_with_nothing_open(db, aid)]
+    assert content.startswith(f"{_stopped_with_nothing_open(db, aid)}\n\n")
+    assert _side_run_news(db, page) == []
+
+
+def test_a_review_fork_failing_into_the_page_s_task_wakes_a_free_reviewer_with_the_review(review_env, runs):
+    """The escalated review joins the page task the reviewer already has: a free reviewer takes the page and
+    hears the review now, in the one wake the fork's end sends."""
+    db, aid = review_env
+    result, page = _fork_holding_selected_page(db, aid, turn=False)
+    db.execute("UPDATE doc_feedback_batch_items SET answered_at='t' WHERE batch_id IN "
+               "(SELECT id FROM doc_feedback_batches WHERE delivered_node_id=?)", (page,))
+    db.commit()
+    before = {row[0] for row in db.execute(WAKES)}
+
+    reviews.escalate_fork(db, result["id"], reason="limit")
+
+    assert stored(db, result["id"])["node_id"] == page
+    assert page_claims.holder(db, page)["holder"] == page_claims.MAIN
+    # One wake: the run's end, then the review as the task now holds it; no row for a break.
+    (content,) = [str(row[1]) for row in db.execute(WAKES) if row[0] not in before]
+    assert content.startswith(f"{_stopped_with_nothing_open(db, aid)}\n\n[CORSIA plan] New on ")
+    assert "A review of `" in content
+    assert _side_run_news(db, page) == []
+    assert runs == {"side": [], "review": []}
 
 
 def test_an_account_usage_limit_names_the_review_failure():

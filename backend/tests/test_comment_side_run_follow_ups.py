@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from doc_feedback_helpers import add_person_comment, feedback_nodes, seed_document, seed_thread
-from doceditor import page_breaks, page_claims
+from doceditor import page_breaks, page_claims, side_run_progress
 from infra.database import get_db, write_transaction
 from page_claim_helpers import side_run_page
 from prompts import comment_side_run as text
@@ -291,7 +291,7 @@ def test_a_run_that_added_no_follow_ups_leaves_no_follow_ups_line(isolated_db, s
         (row,) = db.execute("SELECT text FROM doc_page_news WHERE node_id=?", (page,)).fetchall()
         assert "follow-up" not in row[0]
         with write_transaction(db, scope="test_follow_ups") as connection:
-            page_claims._news(connection, "owner", page, None, "Doc", [])
+            side_run_progress.add_news(connection, "owner", page, side_run_progress.news_text(None, "Doc", []))
         assert db.execute("SELECT COUNT(*) FROM doc_page_news").fetchone()[0] == 1
     finally:
         db.close()

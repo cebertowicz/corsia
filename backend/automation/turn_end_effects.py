@@ -54,7 +54,7 @@ def _record_turn_end(
         with public.collect_touched() as touched:
             if complete is on_thread_turn_complete:
                 from doceditor.feedback_batches import close_for_turn_end
-                from doceditor.page_claims import main_turn_end
+                from doceditor.page_breaks import main_turn_end
 
                 db = get_db()
                 try:

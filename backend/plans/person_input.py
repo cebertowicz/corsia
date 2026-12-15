@@ -58,11 +58,12 @@ def running(db, nodes) -> list[tuple]:
 
 
 def joined_reply(db, node_id: str, source: Source, comment_ids: list[str], *, context: str = "",
-                 agents: AgentItems | None = None, person: bool = True) -> str | None:
+                 agents: AgentItems | None = None, person: bool = True, lead: str = "") -> str | None:
     """Wake the owner working a task that new items on its page just joined.
 
     ``source`` names the wake and, when ``person``, carries the person's words; ``agents`` adds
-    other agents' items, which are evidence and never the task's intent.
+    other agents' items, which are evidence and never the task's intent. ``lead``, when given, opens
+    the wake (how a side run on the page ended, say).
     """
     from plans import admission_projection
 
@@ -70,11 +71,12 @@ def joined_reply(db, node_id: str, source: Source, comment_ids: list[str], *, co
     recipient = admission_projection.executor_of(node, service._plan_row(db, node["plan_id"]))
     if recipient is None:
         return None
-    return _append(db, source, node, recipient, answer=comment_ids, context=context, agents=agents, person=person)
+    return _append(db, source, node, recipient, answer=comment_ids, context=context, agents=agents, person=person,
+                   lead=lead)
 
 
 def _append(db, source: Source, node, recipient: str, *, answer: list[str],
-            context: str = "", agents: AgentItems | None = None, person: bool = True) -> str | None:
+            context: str = "", agents: AgentItems | None = None, person: bool = True, lead: str = "") -> str | None:
     from plans import plan_wake
 
     return plan_wake.append(
@@ -82,12 +84,13 @@ def _append(db, source: Source, node, recipient: str, *, answer: list[str],
         subject_id=str(node["id"]),
         revision=source.kind, about=source.id, plan_id=str(node["plan_id"]),
         open_node_id=str(node["id"]),
-        content=_content(db, node, source, recipient, answer, context=context, agents=agents, person=person),
+        content=_content(db, node, source, recipient, answer, context=context, agents=agents, person=person,
+                         lead=lead),
     )
 
 
 def _content(db, node, source: Source, recipient: str, answer: list[str], *, context: str = "",
-             agents: AgentItems | None = None, person: bool = True) -> str:
+             agents: AgentItems | None = None, person: bool = True, lead: str = "") -> str:
     from plans import plan_wake
     from plans.close_next_bounds import title as bounded_title
     from prompts import plan_wakes as wakes
@@ -101,6 +104,8 @@ def _content(db, node, source: Source, recipient: str, answer: list[str], *, con
     text = " ".join(lines)
     if agents and agents.blocks:
         text = f"{text}\n\n{agents.blocks}"
+    if lead:
+        text = f"{lead}\n\n{text}"
     facts: dict = {}
     if person:
         facts["intent_input"] = {

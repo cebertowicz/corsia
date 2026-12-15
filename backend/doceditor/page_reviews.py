@@ -86,17 +86,31 @@ def land(connection, request_id: str, page: str) -> None:
         public.wake_page_review(connection, page, request)
 
 
-def let_go(connection, row, *, at_limit: bool, withdrawn: bool = False) -> None:
+def let_go(connection, row, *, at_limit: bool, withdrawn: bool = False, joined: tuple | None = None) -> None:
     """A review fork that ends unfinished lets go of its page as a failed side run does: no last read,
     and the failure starts no run; at an account usage limit the page is blocked
     until the reviewer's next break. Only a withdrawn fork (``withdrawn``, set by cancel) hands
     what is open on the page task on to be routed at this release. ``row`` is the request as it
-    stood before this write; a request that was not forked holds nothing."""
+    stood before this write; a request that was not forked holds nothing. ``joined`` is (the task,
+    the request as that task now holds it) when the escalation put the review on a page task the
+    reviewer already had: a free reviewer hears it in the wake its page's release sends."""
     from doceditor import page_claims
 
     if row["state"] != "forked" or not row["fork_id"]:
         return
-    page_claims.fail_side_run(connection, str(row["fork_id"]), at_limit=at_limit, withdrawn=withdrawn)
+    page_claims.fail_side_run(connection, str(row["fork_id"]), at_limit=at_limit, withdrawn=withdrawn,
+                              review=joined if joined is not None and joined[0] is not None else None)
+
+
+def open_page_task(db, row) -> str | None:
+    """The reviewer's open task for the page before an escalation places the request: the task the
+    request is on already, else the page's one task it would join."""
+    from doceditor.page_breaks import settled
+    from plans import public
+
+    if row["node_id"] and not settled(db, str(row["node_id"])):
+        return str(row["node_id"])
+    return public.page_task(db, str(row["reviewer_thread_id"]), str(row["artifact_id"]))
 
 
 def give_main(db, thread_id: str, node_id: str, *, wake: bool) -> None:
@@ -119,11 +133,13 @@ def give_back(db, thread_id: str, node_id: str) -> bool:
     ).rowcount > 0
 
 
-def wake_main(db, node_id: str, row) -> None:
+def wake_main(db, node_id: str, row, *, lead: str = "") -> str | None:
+    """Wake main with the review ``row``, ``lead`` first; the wake's id, or None when none was written."""
     from doceditor.review_requests import requester_name
     from plans import public
 
-    public.wake_page_review(db, node_id, {**dict(row), "requester_display": requester_name(db, row) or "the requester"})
+    return public.wake_page_review(
+        db, node_id, {**dict(row), "requester_display": requester_name(db, row) or "the requester"}, lead=lead)
 
 
 def start_waiting(db, thread_id: str, node_id: str) -> bool:

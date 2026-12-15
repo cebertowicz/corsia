@@ -823,7 +823,7 @@ def test_a_step_limit_failure_starts_no_new_run(isolated_db, started):
         db.close()
 
 
-def test_a_failed_run_hands_a_free_main_the_page_with_its_edit_by_name_and_starts_no_run(isolated_db, started):
+def test_a_failed_run_hands_a_free_main_the_page_with_its_edit_in_a_wake_and_starts_no_run(isolated_db, started):
     from plan_execution_helpers import finish_turn
 
     db = get_db()
@@ -839,7 +839,8 @@ def test_a_failed_run_hands_a_free_main_the_page_with_its_edit_by_name_and_start
             assert page_claims.fail_side_run(connection, fork_id, at_limit=False)
         claim = page_claims.holder(db, page)
         assert (claim["holder"], claim["fork_id"]) == ("main", None)
-        assert db.execute("SELECT given_run FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()[0] == "main"
+        row = db.execute("SELECT given_run, given_message_id FROM doc_feedback_batches WHERE id=?", (edit,)).fetchone()
+        assert row["given_run"] is None and row["given_message_id"] is not None
         assert started[-1] == fork_id
     finally:
         db.close()
