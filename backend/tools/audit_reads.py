@@ -80,8 +80,9 @@ _TOOL_RESULTS = (
     "retention trimmed away no longer carries one, so it counts as size_unknown and is never "
     "counted as zero bytes, and over_view_est and the size statistics cover only results with "
     "a recorded size. over_view_est is an estimate, never a verdict on one result: the agent's "
-    "view previews a result over its 4,096-token budget by estimating the tokens of its text, "
-    "which a stored byte count cannot reproduce, so this counts results over 16,384 bytes. "
+    "view previews a result over its 4,096-token budget by estimating the tokens of its text at "
+    "three characters to a token, so this counts results over 12,288 bytes, which for ASCII is "
+    "over that budget whatever the estimator's floors do. "
     "p95_bytes is the nearest-rank 95th percentile of the sizes that occurred. errors counts "
     "the results the row marks failed, and a result the row does not mark succeeded. "
 )

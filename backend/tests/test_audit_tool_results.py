@@ -1,12 +1,17 @@
 """The ``tool_results`` audit metric: what each tool's results cost the agent reading them.
 
-The rows are seeded the way their writers store them: ``core.tool_result_delivery.
-_result_metadata`` names the tool under ``name``, the ``tool_call`` wrapper adds the real
-tool under ``tool_name`` (``tools.tool_surface.dispatch_metadata``),
-``core.tool_result_projection.tool_result_integrity_metadata`` stamps
-``tool_result_byte_count``, and ``is_error`` appears only on a result that failed. Retention
-removes the byte count when it stubs a payload (``core.thread_lifecycle_trims._trim_batch``),
-so the trimmed case seeds a stub's content with no count at all.
+Every seeded row is written by the code that writes it in production, so a fixture cannot
+drift from what the metric reads:
+
+* ``core.tool_result_delivery._result_metadata`` builds the row's metadata. It stamps
+  ``tool_result_byte_count`` from the content it is handed, sets ``is_error`` only when the
+  result failed, and resolves a ``tool_call`` wrapper's real tool through
+  ``tools.tool_surface.dispatch_metadata``. So a size, a failure and a wrapped name all come
+  from the writer, and the wrapper case is the wrapper's own arguments shape.
+* The trimmed case runs the real retention pass, ``core.thread_lifecycle_trims``, over a row
+  the builder wrote. Retention only trims a payload a checkpoint has already covered, so the
+  test seeds the installed checkpoint that makes the row eligible -- the same seeding
+  ``test_audit_reads`` uses -- and then asserts the stub the sweep left behind.
 """
 
 from __future__ import annotations
@@ -17,19 +22,21 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from infra.tool_retention_marker import TOOL_TRIM_MARKER
-
 _NOW = datetime.now(timezone.utc)
 #: A window that holds every write the tests below make, well inside the seven days.
 START = (_NOW - timedelta(days=1)).isoformat()
 END = (_NOW + timedelta(days=1)).isoformat()
 #: Naive UTC, the form ``infra.time.utc_now_iso`` writes into ``messages.created_at``.
 CREATED = (_NOW - timedelta(hours=12)).replace(tzinfo=None).isoformat()
+#: Older than any retention sweep's cutoff, so the trim pass covers it.
+OLD = (_NOW - timedelta(days=30)).replace(tzinfo=None).isoformat()
+#: The wrapper's own arguments shape, as ``tools.tool_surface.resolve_dispatch`` reads it.
+WRAPPER_ARGUMENTS = {"name": "plan_read", "arguments": {}}
 
 
 @pytest.fixture
 def tool_audit(isolated_db, monkeypatch):
-    """The caller's own database, the metric read through the real dispatch, and the db."""
+    """The caller's own database and the metric read through the real dispatch."""
     from infra import audit_reads
 
     monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
@@ -62,19 +69,26 @@ def read(connection, *, since=START, until=END):
 _ids = iter(range(1, 1_000_000))
 
 
-def tool_row(connection, thread_id, metadata, *, content="result", at=CREATED):
-    """One stored tool row, as the delivery writer leaves it."""
+def tool_row(connection, thread_id, *, name="bash", arguments=None, size=10, is_error=False,
+             at=CREATED, seq=None):
+    """Store one tool result exactly as the delivery writer leaves it.
+
+    ``size`` is the content's length in bytes, which is what the writer stamps as the
+    result's size, so the stored row's content and its byte count agree.
+    """
+    from core.tool_result_delivery import _result_metadata
+
+    content = "x" * size
+    metadata = _result_metadata(
+        turn_id="turn-1", assistant_step_id="step-1", provider_call_id=None,
+        invocation_id=f"inv{next(_ids)}", name=name,
+        arguments={} if arguments is None else arguments,
+        content=content, is_error=is_error, extra_metadata=None)
     connection.execute(
         "INSERT INTO messages (id,thread_id,role,content,metadata,created_at,seq) "
         "VALUES (?,?,'tool',?,?,?,?)",
-        (f"m{next(_ids)}", thread_id, content, json.dumps(metadata), at, next(_ids)))
-
-
-def sized(name, count, size, *, thread_id="agent-a", **extra):
-    """``count`` results of one tool, each of ``size`` bytes."""
-    return [
-        {"name": name, "tool_result_byte_count": size, **extra} for _ in range(count)
-    ]
+        (f"m{next(_ids)}", thread_id, content, json.dumps(metadata), at,
+         next(_ids) if seq is None else seq))
 
 
 def by_name(result):
@@ -85,11 +99,11 @@ def test_counts_mean_p95_and_max_per_tool_across_threads(tool_audit):
     """One tool over two threads is one row; another tool is its own; a non-tool row is not counted."""
     connection = tool_audit
     with connection:
-        for metadata in sized("read_file", 1, 100) + sized("read_file", 1, 200):
-            tool_row(connection, "agent-a", metadata)
-        tool_row(connection, "agent-b", {"name": "read_file", "tool_result_byte_count": 300})
-        tool_row(connection, "agent-a", {"name": "read_file", "tool_result_byte_count": 1000})
-        tool_row(connection, "agent-a", {"name": "bash", "tool_result_byte_count": 50})
+        for size in (100, 200):
+            tool_row(connection, "agent-a", name="read_file", size=size)
+        tool_row(connection, "agent-b", name="read_file", size=300)
+        tool_row(connection, "agent-a", name="read_file", size=1000)
+        tool_row(connection, "agent-a", name="bash", size=50)
         connection.execute(
             "INSERT INTO messages (id,thread_id,role,content,metadata,created_at,seq) "
             "VALUES ('not-a-tool','agent-a','assistant','a long answer',NULL,?,900000)", (CREATED,))
@@ -118,7 +132,7 @@ def test_another_users_threads_are_out_of_scope(tool_audit):
     """A result size the caller does not own is neither listed nor summed."""
     connection = tool_audit
     with connection:
-        tool_row(connection, "foreign-thread", {"name": "read_file", "tool_result_byte_count": 999999})
+        tool_row(connection, "foreign-thread", name="read_file", size=999999)
 
     result = read(connection)
     assert result["tools"] == []
@@ -126,14 +140,38 @@ def test_another_users_threads_are_out_of_scope(tool_audit):
                                 "over_view_est": 0, "size_unknown": 0}
 
 
-def test_a_trimmed_row_with_no_byte_count_is_size_unknown_not_zero(tool_audit):
-    """Retention stubs the payload and removes the count, so the size is unknown."""
-    connection = tool_audit
-    stub = (f"{TOOL_TRIM_MARKER} after 7d retention -- 46000 chars, 12 lines]")
-    with connection:
-        tool_row(connection, "agent-a", {"name": "bash"}, content=stub)
+def test_a_row_retention_trimmed_is_size_unknown_not_zero(tool_audit):
+    """The real sweep stubs the payload and removes its byte count, so the size is unknown."""
+    from core.thread_lifecycle import LifecycleConfig, RetentionReport
+    from core.thread_lifecycle_trims import _trim_tool_payloads
+    from infra.tool_retention_marker import TOOL_TRIM_MARKER
 
-    row = by_name(read(connection))["bash"]
+    connection = tool_audit
+    with connection:
+        # Retention only trims a payload a checkpoint has already covered.
+        connection.execute(
+            "INSERT INTO messages (id,thread_id,role,content,created_at,seq) "
+            "VALUES ('boundary','agent-a','assistant','covered','t',2)")
+        connection.execute(
+            "INSERT INTO checkpoints (id,thread_id,history_epoch,through_seq,"
+            "through_message_id,trigger,mode,status,source_harness,source_model,"
+            "writer_harness,writer_model,continuity_base_revision,"
+            "continuity_base_snapshot_json,started_at) "
+            "VALUES ('cp-1','agent-a',0,2,'boundary','idle','cold','installed',"
+            "'x','x','x','x',0,'[]','t')")
+        tool_row(connection, "agent-a", name="bash", size=400, at=OLD, seq=1)
+
+    report = RetentionReport()
+    _trim_tool_payloads(connection, _NOW, LifecycleConfig(tool_trim_after_days=7), report)
+    assert report.tool_trimmed == 1
+    with connection:
+        stub = connection.execute("SELECT content FROM messages WHERE id LIKE 'm%' "
+                                  "AND role='tool'").fetchone()[0]
+    assert stub.startswith(TOOL_TRIM_MARKER)
+
+    # The row is older than the sweep's cutoff, so the read has to look that far back.
+    row = by_name(read(connection, since=(_NOW - timedelta(days=31)).isoformat(),
+                       until=(_NOW - timedelta(days=29)).isoformat()))["bash"]
     assert row["calls"] == 1 and row["size_unknown"] == 1
     assert row["total_bytes"] == 0 and row["mean_bytes"] == 0
     assert row["p95_bytes"] == 0 and row["max_bytes"] == 0
@@ -143,24 +181,21 @@ def test_error_rows_are_counted_and_an_unmarked_result_is_not_an_error(tool_audi
     """Only a row that says it failed counts: the writer sets the key inside ``if is_error``."""
     connection = tool_audit
     with connection:
-        tool_row(connection, "agent-a", {"name": "bash", "tool_result_byte_count": 10,
-                                         "is_error": True})
-        tool_row(connection, "agent-a", {"name": "bash", "tool_result_byte_count": 10})
+        tool_row(connection, "agent-a", name="bash", size=10, is_error=True)
+        tool_row(connection, "agent-a", name="bash", size=10)
 
     row = by_name(read(connection))["bash"]
     assert row["calls"] == 2 and row["errors"] == 1
 
 
 def test_over_view_counts_at_the_boundary(tool_audit):
-    """Exactly at the estimate's cut is not over it; one byte over is."""
+    """Exactly at the cut is not over it; one byte over is."""
     from api.audit_tool_results import OVER_VIEW_BYTES
 
     connection = tool_audit
     with connection:
-        tool_row(connection, "agent-a", {"name": "read_file",
-                                         "tool_result_byte_count": OVER_VIEW_BYTES})
-        tool_row(connection, "agent-a", {"name": "read_file",
-                                         "tool_result_byte_count": OVER_VIEW_BYTES + 1})
+        tool_row(connection, "agent-a", name="read_file", size=OVER_VIEW_BYTES)
+        tool_row(connection, "agent-a", name="read_file", size=OVER_VIEW_BYTES + 1)
 
     row = by_name(read(connection))["read_file"]
     assert row["calls"] == 2 and row["over_view_est"] == 1
@@ -171,8 +206,7 @@ def test_tools_past_the_listed_rows_fold_into_other(tool_audit):
     connection = tool_audit
     with connection:
         for index in range(35):
-            tool_row(connection, "agent-a",
-                     {"name": f"tool_{index:03d}", "tool_result_byte_count": 1000 - index})
+            tool_row(connection, "agent-a", name=f"tool_{index:03d}", size=1000 - index)
 
     result = read(connection)
     rows = by_name(result)
@@ -192,9 +226,8 @@ def test_two_hundred_tools_stay_under_the_size_bound(tool_audit):
     connection = tool_audit
     with connection:
         for index in range(200):
-            tool_row(connection, "agent-a", {"name": f"tool_{index:03d}",
-                                             "tool_result_byte_count": 40000 + index,
-                                             "is_error": index % 7 == 0})
+            tool_row(connection, "agent-a", name=f"tool_{index:03d}", size=300 + index,
+                     is_error=index % 7 == 0)
 
     payload = json.dumps(read(connection), separators=(",", ":"))
     assert len(payload) < 12_000, len(payload)
@@ -204,10 +237,30 @@ def test_a_tool_call_wrapper_row_counts_under_the_real_tool(tool_audit):
     """The wrapper stores the real tool under ``tool_name``, so no ``tool_call`` row appears."""
     connection = tool_audit
     with connection:
-        tool_row(connection, "agent-a", {"name": "tool_call", "tool_name": "plan_read",
-                                         "dispatcher": "tool_call",
-                                         "tool_result_byte_count": 700})
+        tool_row(connection, "agent-a", name="tool_call", arguments=WRAPPER_ARGUMENTS, size=700)
 
     rows = by_name(read(connection))
     assert "tool_call" not in rows
     assert rows["plan_read"]["calls"] == 1 and rows["plan_read"]["total_bytes"] == 700
+
+
+@pytest.mark.asyncio
+async def test_tool_registry_serves_the_metric(tool_audit):
+    """The metric reaches an agent through ``audit_read`` itself, not only the dispatch."""
+    from infra import state
+    from tools.audit_reads import AuditReadTool
+    from tools.registry import ToolRegistry
+
+    tool = AuditReadTool()
+    assert "tool_results" in tool.parameters["properties"]["metric"]["enum"]
+    assert "tool_results" in tool.description
+    assert "12,288 bytes" in tool.description
+    registry = ToolRegistry()
+    registry.register(tool)
+    token = state._current_thread_id.set("caller")
+    try:
+        result = json.loads(await registry.execute(
+            "audit_read", {"metric": "tool_results", "since": START, "until": END}))
+    finally:
+        state._current_thread_id.reset(token)
+    assert result["scope"] == "caller_user"
