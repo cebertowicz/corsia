@@ -350,25 +350,25 @@ def test_a_long_single_line_edited_in_one_word_is_still_paired():
     assert len(changes) == 1 and _applied(old, changes) == new
 
 
-def test_a_short_line_inside_a_longer_word_is_not_held_whole():
+def test_a_short_line_inside_a_longer_word_is_not_kept():
     """'a' is inside 'the cat sat' only as a letter of other words, so it is not the old line carried inside the new one."""
-    assert not live_diff._holds_whole("a\n", "the cat sat\n")
+    assert not live_diff._keeps_text("a\n", "the cat sat\n")
     assert live_diff._pair_lines(["a\n"], ["the cat sat\n"]) == [("a\n", None), (None, "the cat sat\n")]
 
 
-def test_a_short_line_is_held_whole_only_at_word_edges():
-    assert live_diff._holds_whole("a b\n", "PREFIX \U0001f680 a b!\n")
-    assert live_diff._holds_whole("cat\n", "the cat sat\n")
-    assert not live_diff._holds_whole("cat\n", "the concatenation\n")
-    assert not live_diff._holds_whole("cat\n", "the cats\n")
-    assert live_diff._holds_whole("- cat\n", "x- cat y\n")  # a non-word edge needs no boundary
-    assert not live_diff._holds_whole("\n", "anything\n") and not live_diff._holds_whole("  \n", "any  thing\n")
+def test_a_short_line_is_kept_only_at_word_edges():
+    assert live_diff._keeps_text("a b\n", "PREFIX \U0001f680 a b!\n")
+    assert live_diff._keeps_text("cat\n", "the cat sat\n")
+    assert not live_diff._keeps_text("cat\n", "the concatenation\n")
+    assert not live_diff._keeps_text("cat\n", "the cats\n")
+    assert live_diff._keeps_text("- cat\n", "x- cat y\n")  # a non-word edge needs no boundary
+    assert not live_diff._keeps_text("\n", "anything\n") and not live_diff._keeps_text("  \n", "any  thing\n")
 
 
 def test_containment_is_a_substring_never_a_subsequence():
     """'cat' is a subsequence of this line (c-a-t scattered through other words), but not inside it."""
     new = "counts the green tips a pine row gets when the soil is still damp\n"
-    assert not live_diff._holds_whole("cat\n", new)
+    assert not live_diff._keeps_text("cat\n", new)
     old = HEAD + "cat\n" + TAIL
     changes = live_diff.text_changes(old, HEAD + new + TAIL)
     assert _applied(old, changes) == HEAD + new + TAIL
@@ -432,15 +432,27 @@ def test_an_unrelated_line_that_holds_the_old_words_in_order_takes_the_comment_o
     """The class of line the words-in-order test newly pairs, pinned so it is intended.
 
     The old line's words are all there, in order, each a whole word, so the line is carried and the comment keeps
-    its words; the text that now sits between them is inside the comment's span, as text typed inside a comment is.
+    its words; text that now sits between them is inside the comment's span, as text typed inside a comment is.
     Words that are not all there, or only inside other words, pair nothing (see the cases above).
+    """
+    old = HEAD + "- the cat\n" + TAIL
+    new = HEAD + "- we saw the big dog and the black cat nap\n" + TAIL
+    assert _applied(old, live_diff.text_changes(old, new)) == new
+    assert _kept_where_it_was(old, new, "the cat") == "the black cat"
+    missing = HEAD + "- we saw the big dog and a cow nap\n" + TAIL
+    _gone_where_it_was(_after_rewrite(old, missing, "the cat"), len(HEAD))
+
+
+def test_earlier_copies_of_the_old_words_are_not_pulled_into_the_comment():
+    """The words are taken where they sit closest together, so an earlier 'the' does not stretch the comment.
+
+    Reported on the review of 3392d9251: the first 'the' was taken, and the comment covered 'the big dog and the cat'.
     """
     old = HEAD + "- the cat\n" + TAIL
     new = HEAD + "- we saw the big dog and the cat nap\n" + TAIL
     assert _applied(old, live_diff.text_changes(old, new)) == new
-    assert _kept_where_it_was(old, new, "the cat") == "the big dog and the cat"
-    missing = HEAD + "- we saw the big dog and a cow nap\n" + TAIL
-    _gone_where_it_was(_after_rewrite(old, missing, "the cat"), len(HEAD))
+    assert _kept_where_it_was(old, new, "the cat") == "the cat"
+    assert live_diff._kept_runs("a b c\n", "a x a b y b c\n") == [(0, 1, 4), (2, 3, 10), (4, 5, 12)]
 
 
 def test_a_pair_kept_by_its_words_is_never_handed_to_the_matcher(monkeypatch):

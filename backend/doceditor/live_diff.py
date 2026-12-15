@@ -136,7 +136,9 @@ def _kept_runs(old: str, new: str) -> list[tuple[int, int, int]] | None:
     The old line's text appears verbatim inside the new line, or its words appear in it in order, each as a whole
     word. Always whole text or whole words, never a subsequence: a short line is a subsequence of almost any long
     line, and its letters scattered through unrelated words are the bug this test keeps out. A line with no
-    word and no text of its own (blank) holds nothing to keep. One forward scan of the new line.
+    word and no text of its own (blank) holds nothing to keep. For the words, one forward scan finds where they
+    are first all present, and one backward scan from there takes the last occurrence of each, so the runs sit as
+    close together as that end allows: earlier copies of the same words are not pulled into the span.
     """
     core = old.rstrip("\r\n")
     if not core.strip():
@@ -148,21 +150,42 @@ def _kept_runs(old: str, new: str) -> list[tuple[int, int, int]] | None:
             if not _word(core[-1]) or end == len(new) or not _word(new[end]):
                 return [(0, len(core), start)]
         start = new.find(core, start + 1)
-    runs, at = [], 0
-    for token in _WORDS.finditer(core):
-        word = token.group()
-        start = new.find(word, at)
-        while start != -1 and not ((start == 0 or not _word(new[start - 1]))
-                                   and (start + len(word) == len(new) or not _word(new[start + len(word)]))):
-            start = new.find(word, start + 1)
+    tokens = list(_WORDS.finditer(core))
+    at = 0
+    for token in tokens:
+        start = _whole_word_after(new, token.group(), at)
         if start == -1:
             return None
+        at = start + len(token.group())
+    runs = []
+    for token in reversed(tokens):
+        start = _whole_word_before(new, token.group(), at)
         runs.append((token.start(), token.end(), start))
-        at = start + len(word)
-    return runs or None
+        at = start
+    return runs[::-1] or None
 
 
-def _holds_whole(old: str, new: str) -> bool:
+def _at_word_edges(new: str, start: int, end: int) -> bool:
+    return (start == 0 or not _word(new[start - 1])) and (end == len(new) or not _word(new[end]))
+
+
+def _whole_word_after(new: str, word: str, at: int) -> int:
+    """The first whole-word occurrence of ``word`` in ``new`` starting at or after ``at``; -1 when there is none."""
+    start = new.find(word, at)
+    while start != -1 and not _at_word_edges(new, start, start + len(word)):
+        start = new.find(word, start + 1)
+    return start
+
+
+def _whole_word_before(new: str, word: str, end: int) -> int:
+    """The last whole-word occurrence of ``word`` in ``new`` ending at or before ``end``; -1 when there is none."""
+    start = new.rfind(word, 0, end)
+    while start != -1 and not _at_word_edges(new, start, start + len(word)):
+        start = new.rfind(word, 0, start + len(word) - 1)
+    return start
+
+
+def _keeps_text(old: str, new: str) -> bool:
     """The old line's text, or its words in order, survive in the new line (``_kept_runs``)."""
     return _kept_runs(old, new) is not None
 
