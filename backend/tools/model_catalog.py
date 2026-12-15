@@ -68,7 +68,8 @@ def _model_line(row: dict) -> dict[str, Any]:
         "account": next((entry["account_id"] for entry in row.get("runs_on") or () if entry["selected"]), None),
         # An omlx@<server id>/ selector names its server already, and the load is keyed by that id.
         "server": None if row_server_id(row) else row.get("server_name") or None,
-        "context_window": row.get("context_window"),
+        # The resolved window: an account's row also keeps the vendor's raw one, which CORSIA may cap.
+        "context_window": capabilities.get("context_window_max"),
         "effort": reasoning.get("values") or None,
         "vision": None if capabilities.get("supports_vision") else False,
         "tools": None if capabilities.get("supports_tools", True) else False,

@@ -40,9 +40,9 @@ def _limited(name: str, *, selected=False, windows=()) -> dict:
 def _harness(connection: str, model: str, entries: list[dict], *, levels=("low", "high"), **extra) -> dict:
     selector = f"{connection}/{model}"
     row = {"id": selector, "selector": selector, "litellm_model": selector, "connection": connection,
-           "status": "ready", "status_reason": None, "is_local": False, "context_window": 258_400,
+           "status": "ready", "status_reason": None, "is_local": False, "context_window": 1_000_000,
            "resolved_identity": f"{model}-full-id", **extra,
-           "capabilities": {"supports_vision": True, "supports_tools": True,
+           "capabilities": {"supports_vision": True, "supports_tools": True, "context_window_max": 258_400,
                             "reasoning_config": {"values": list(levels), "default": "high"}},
            "runs_on": entries}
     return {**row, "runnable": _runnable_status(row)}
@@ -52,7 +52,7 @@ def _local(server: str, model: str, *, status="ready") -> dict:
     selector = f"omlx@{server}/{model}"
     return {"id": selector, "selector": selector, "litellm_model": selector, "connection": "omlx", "provider": "omlx",
             "status": status, "is_local": True, "server_name": "Desk Mac", "context_window": 262_144,
-            "capabilities": {"supports_vision": True, "supports_tools": False,
+            "capabilities": {"supports_vision": True, "supports_tools": False, "context_window_max": 262_144,
                              "reasoning_config": {"values": ["low", "medium", "xhigh"], "default": None}}}
 
 
