@@ -171,11 +171,31 @@ async def test_the_executor_answers_another_persons_out_of_date_login_with_no_st
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("page_url", [None, "http://example.com/login", "https://elsewhere.example/login", "about:blank"])
-async def test_the_list_covers_only_the_current_pages_site(agent, page_url):
+@pytest.mark.parametrize("page_url", [None, "about:blank"])
+async def test_with_no_sign_in_page_read_the_refusal_says_to_open_it(agent, page_url):
+    """#3937: an empty list from no readable page is not 'no login on this site'; the agent is told to open it."""
     agent.page_url = page_url
     text = await _fill(saved_login={"site": SITE, "username": "nobody@example.com"})
-    assert text == choice.NO_MATCH + choice.NONE_ON_PAGE
+    assert text == choice.NO_MATCH + choice.NO_PAGE
+    assert "this page's site" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page_url", ["http://example.com/login", choice.READ_NO_SITE])
+async def test_a_read_sign_in_page_with_no_one_https_site_never_says_to_try_again(agent, page_url):
+    """An http page, or sign-in fields split across more than one frame, was read: reopening it gives the same
+    answer, so the agent is told that, not to open the page and try again."""
+    agent.page_url = page_url
+    text = await _fill(saved_login={"site": SITE, "username": "nobody@example.com"})
+    assert text == choice.NO_MATCH + choice.NO_ONE_SITE
+    assert "try again" not in text.lower()
+
+
+@pytest.mark.asyncio
+async def test_the_list_covers_only_the_current_pages_site_and_names_it_when_empty(agent):
+    agent.page_url = "https://elsewhere.example/login"
+    text = await _fill(saved_login={"site": SITE, "username": "nobody@example.com"})
+    assert text == choice.NO_MATCH + " You may use no saved login on this page, with site https://elsewhere.example."
 
 
 @pytest.mark.asyncio
@@ -241,8 +261,8 @@ async def test_a_browser_that_never_answers_the_page_read_leaves_the_list_out_wi
     # The sign-in field is in a frame: its frame's origin chooses the list, never the page's address.
     ("https://id.example.com", "https://id.example.com"),
     ("page", "https://shop.example.net/checkout"),
-    # Fields in more than one frame, or a frame that isn't https: nothing is listed.
-    (None, None),
+    # Fields in more than one frame, or a frame that isn't https: read, with no one site to list by.
+    (None, ""),
 ])
 async def test_the_list_is_chosen_by_the_sign_in_fields_frame_then_the_page_address(monkeypatch, listed, expected):
     from types import SimpleNamespace
