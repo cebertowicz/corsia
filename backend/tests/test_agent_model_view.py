@@ -122,6 +122,27 @@ def test_a_model_its_account_runs_reads_ready_whatever_the_rows_own_status():
     assert (line["status"], line["account"], "status_reason" in line) == ("ready", _account_id("first"), False)
 
 
+def test_a_reset_stored_with_the_vendors_offset_reads_in_utc():
+    stored = "2026-12-18T16:00:00-08:00"
+    view = agent_model_view(_payload([_harness("claude-code", "opus", [_entry(
+        "first", selected=True, status="unavailable", reason="usage_limited", resets_at=stored,
+        windows=[_window("five_hour", 100, resets_at=stored)])])]))
+
+    assert view["models"][0]["resets_at"] == "2026-12-19T00:00Z"
+    assert view["accounts"]["claude-code"][_account_id("first")]["limits"] == {
+        "five_hour": "100% used, resets 2026-12-19T00:00Z"}
+
+
+def test_an_unreadable_reset_costs_only_that_time():
+    view = agent_model_view(_payload([_harness("claude-code", "opus", [_entry(
+        "first", selected=True, status="unavailable", reason="usage_limited", resets_at="soon",
+        windows=[_window("five_hour", 100, resets_at="soon")])])]))
+
+    (line,) = view["models"]
+    assert (line["status_reason"], "resets_at" in line) == ("usage_limited", False)
+    assert view["accounts"]["claude-code"][_account_id("first")]["limits"] == {"five_hour": "100% used"}
+
+
 def test_with_cloud_models_off_a_model_says_why_and_nothing_more():
     """Its account still reads ready, so the account alone would say a worker can start."""
     row = _harness("claude-code", "opus", [_entry("first", selected=True)])

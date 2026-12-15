@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from datetime import UTC
 from typing import Any
 
 from infra.db_async import run_in_db
@@ -17,10 +18,11 @@ def _known(fields: dict[str, Any]) -> dict[str, Any]:
 
 
 def _minute(timestamp: Any) -> str | None:
-    """A stored UTC time to the minute, which is all a wait is planned on."""
-    from infra.time import utc_storage_datetime
+    """A stored time in UTC to the minute, which is all a wait is planned on; None when unreadable."""
+    from connections.usage_windows import parse_time
 
-    return utc_storage_datetime(timestamp).strftime("%Y-%m-%dT%H:%MZ") if timestamp else None
+    parsed = parse_time(timestamp)
+    return parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ") if parsed else None
 
 
 def _entry_state(entry: dict) -> dict[str, Any]:
@@ -37,15 +39,17 @@ def _runnable(row: dict) -> dict:
 
 
 def _turn_state(row: dict) -> dict[str, Any]:
-    """Whether a worker started on this row now would run: its selected account's answer.
+    """Whether a worker started on this row now would run, by the two checks a start passes.
 
-    The row's own ``status`` can read unavailable while its selected account runs the model. Where
-    cloud models are turned off, that account still reads ready and only ``runnable`` says no.
+    First ``effective_status``, its account's answer. Then the local-only policy, which refuses a
+    cloud worker as its thread is created: there the account still reads ready and only
+    ``runnable`` carries the refusal.
     """
-    selected = next((entry for entry in row.get("runs_on") or () if entry["selected"]), None)
-    if selected is None or (selected["status"] == "ready" and _runnable(row)["status"] != "ready"):
+    from llm.account_catalog import effective_status, turn_entry
+
+    if effective_status(row)[0] == "ready" and _runnable(row)["status"] != "ready":
         return _entry_state(_runnable(row))
-    return _entry_state(selected)
+    return _entry_state(turn_entry(row) or row)
 
 
 def _model_line(row: dict) -> dict[str, Any]:
@@ -53,6 +57,7 @@ def _model_line(row: dict) -> dict[str, Any]:
 
     A model no permitted account can run starts no worker, so it says only what it is and why not.
     """
+    from llm.account_catalog import turn_entry
     from llm.locality import row_server_id
 
     identity = row.get("resolved_identity")
@@ -65,7 +70,7 @@ def _model_line(row: dict) -> dict[str, Any]:
     return _known({
         **line,
         "is_local": True if row.get("is_local") else None,
-        "account": next((entry["account_id"] for entry in row.get("runs_on") or () if entry["selected"]), None),
+        "account": (turn_entry(row) or {}).get("account_id"),
         # An omlx@<server id>/ selector names its server already, and the load is keyed by that id.
         "server": None if row_server_id(row) else row.get("server_name") or None,
         # The resolved window: an account's row also keeps the vendor's raw one, which CORSIA may cap.
