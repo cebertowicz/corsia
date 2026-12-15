@@ -26,7 +26,7 @@ NO_ITEMS = "No saved item has that name, and there are no saved items you may as
 BAD_LOGIN = "Error: saved_login needs a site (its https address) and a username."
 BAD_MINUTES = f"Error: minutes is a whole number from 1 to {browser_login_fill.MAX_MINUTES}."
 NO_MATCH = "No saved login you may use matches that site and username."
-ON_PAGE = " Saved logins you may use on this page's site: {usernames}."
+ON_PAGE = " Saved logins you may use on this page, with site {site}: {usernames}."
 NONE_ON_PAGE = " You may use no saved login on this page's site."
 
 
@@ -72,9 +72,12 @@ def _named(saved_login: object) -> tuple[str, str] | None:
 
 
 async def _on_page(thread_id: str) -> str:
+    """The list names the site it was chosen by, as a login is matched: a sign-in field in a frame from another
+    site lists that frame's logins, and only naming that site reaches them (#3937)."""
     url = await _page_url(thread_id)
-    usernames = await asyncio.to_thread(browser_login_fill.usable_usernames, thread_id, url) if url else []
-    return ON_PAGE.format(usernames=", ".join(usernames)) if usernames else NONE_ON_PAGE
+    site = browser_login_fill.saved_site(url) if url else None
+    usernames = await asyncio.to_thread(browser_login_fill.usable_usernames, thread_id, site) if site else []
+    return ON_PAGE.format(site=site, usernames=", ".join(usernames)) if usernames else NONE_ON_PAGE
 
 
 async def _page_url(thread_id: str) -> str | None:

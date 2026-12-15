@@ -61,6 +61,13 @@ def test_current_subscription_identities_price_at_their_published_rates():
     assert api_equivalent("claude-code/claude-sonnet-5-5", *million) == pytest.approx(2 + 10 + 2.5 + 0.10)
     assert api_equivalent("codex/gpt-6.1-terra", *million) == pytest.approx(1 + 5 + 1.25 + 0.05)
     assert api_equivalent("codex/gpt-6.1-terra", *million, long_context=True) == pytest.approx(2 + 7.5 + 2.5 + 0.10)
+    assert api_equivalent("codex/gpt-6.2-sol", *million) == pytest.approx(2 + 10 + 2.5 + 0.10)
+    assert api_equivalent("codex/gpt-6.2-sol", *million, long_context=True) == pytest.approx(4 + 15 + 5 + 0.20)
+    assert api_equivalent("codex/gpt-6.3-astra", *million) == pytest.approx(8 + 40 + 10 + 0.40)
+    assert api_equivalent("codex/gpt-6.3-astra", *million, long_context=True) == pytest.approx(16 + 60 + 20 + 0.80)
+    assert api_equivalent("codex/gpt-5.6-sol", *million) == pytest.approx(5 + 30 + 6.25 + 0.50)
+    # Sonnet 4.6 bills its whole 1M window at one rate, so its [1m] selector prices flat.
+    assert api_equivalent("claude-code/claude-sonnet-4-6[1m]", *million) == pytest.approx(3 + 15 + 3.75 + 0.30)
     haiku = "claude-code/claude-haiku-5-5"
     assert api_equivalent(haiku, *million) == pytest.approx(0.10 + 0.50 + 0.125 + 0.01)
     assert api_equivalent(haiku, *million, long_context=True) == pytest.approx(0.50 + 2.50 + 0.625 + 0.05)

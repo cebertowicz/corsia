@@ -122,7 +122,7 @@ async def test_a_login_another_person_saved_answers_exactly_as_one_that_doesnt_e
     saved_logins.save_login(site=SITE, username="other@example.com", password="Another-secret-1", saved_by="someone")
     theirs = await _fill(saved_login={"site": SITE, "username": "other@example.com"})
     missing = await _fill(saved_login={"site": SITE, "username": "nobody@example.com"})
-    assert theirs == missing == choice.NO_MATCH + choice.ON_PAGE.format(usernames=USER)
+    assert theirs == missing == choice.NO_MATCH + choice.ON_PAGE.format(site=SITE, usernames=USER)
     assert _requests() == []
 
 
@@ -182,9 +182,24 @@ async def test_the_list_covers_only_the_current_pages_site(agent, page_url):
 async def test_the_list_names_usernames_only_never_an_id_status_or_password(agent, caplog):
     saved_logins.mark_out_of_date(agent.login_id)
     text = await _fill(saved_login={"site": SITE, "username": "nobody@example.com"})
-    assert text == choice.NO_MATCH + choice.ON_PAGE.format(usernames=USER)
+    assert text == choice.NO_MATCH + choice.ON_PAGE.format(site=SITE, usernames=USER)
     assert agent.login_id not in text and "date" not in text
     _never_shown(agent, caplog, text)
+
+
+@pytest.mark.asyncio
+async def test_a_list_chosen_by_a_sign_in_frame_on_another_site_names_that_site_and_naming_it_asks(agent):
+    """#3937: the sign-in field sits in a frame from the saved login's site, on a page from another site. The agent
+    names the page's site and is refused; the list names the frame's site, and naming that site reaches the login."""
+    agent.page_url = f"{SITE}/sign-in-frame"  # _page_url's answer: the origin of the frame holding the field
+    refused = await _fill(saved_login={"site": "https://shop.example.net", "username": USER})
+    assert refused == ("No saved login you may use matches that site and username. Saved logins you may use on this "
+                       f"page, with site {SITE}: {USER}.")
+    assert _requests() == []
+    named = await _fill(saved_login={"site": SITE, "username": USER})
+    assert named == fill.ASKED.format(site=SITE, username=USER)
+    [request] = _requests()
+    assert request["thread_id"] == THREAD and agent.typed == []
 
 
 @pytest.mark.asyncio
