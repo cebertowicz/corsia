@@ -290,7 +290,7 @@ def never_offer(session_key: str | None, site: str, *, person_id: str, db: sqlit
         if isinstance(prior_claim, _Claim) and prior_claim.person_id == person_id and prior_claim.site == clean_site:
             raise KeyStoreError(NO_OFFER)
         offer = _offers.get(session_key) if session_key is not None else None
-        if offer is not None and offer.person_id == person_id and offer.site == clean_site:
+        if session_key is not None and offer is not None and offer.person_id == person_id and offer.site == clean_site:
             taken = _offers.pop(session_key)
         if session_key is not None and prior_claim is None:
             _claims[session_key] = claim
@@ -311,14 +311,15 @@ def never_offer(session_key: str | None, site: str, *, person_id: str, db: sqlit
                     _claims.pop(key, None)
     except BaseException:
         with _lock:
-            current_claim = _claims.get(session_key)
-            if (taken is not None and session_key not in _offers and
-                    (current_claim is claim or (prior_claim is not None and current_claim is prior_claim))):
-                _offers[session_key] = taken
+            if session_key is not None:
+                current_claim = _claims.get(session_key)
+                if (taken is not None and session_key not in _offers and
+                        (current_claim is claim or (prior_claim is not None and current_claim is prior_claim))):
+                    _offers[session_key] = taken
         raise
     finally:
         with _lock:
-            if _claims.get(session_key) is claim:
+            if session_key is not None and _claims.get(session_key) is claim:
                 del _claims[session_key]
 
 
