@@ -358,22 +358,24 @@ async def test_a_native_copy_is_what_the_loop_last_sent(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bound", ["nothing", "a_later_turn"])
+@pytest.mark.parametrize("bound", ["nothing", "a_later_turn", "the_same_turn_still"])
 async def test_a_cancelled_turn_no_longer_bound_never_holds_its_step_again(monkeypatch, bound):
     """A cancelled Native turn finishing its tool step after the thread's next turn went to another harness
-    (which dropped the held send) holds nothing: only the turn still bound to the thread may hold."""
+    (which dropped the held send) holds nothing: only the turn still bound to the thread may hold, and not
+    when it was the one bound as the send was dropped."""
     from core import native_last_send
     from infra import state
 
     thread = "thread-native-cancelled"
     cancel = _cancel_event("turn-cancelled")
     monkeypatch.setitem(state._active_turns, thread, cancel)
+    monkeypatch.setattr(native_last_send, "_RETIRED", {}, raising=False)
 
     async def execute_tools(_agent, _response, messages, *_args, **_kwargs):
         cancel.set()
         if bound == "nothing":
             state._active_turns.pop(thread)
-        else:
+        elif bound == "a_later_turn":
             state._active_turns[thread] = _cancel_event("turn-later")
         native_last_send.forget_last_send(thread)  # the thread's next turn was dispatched on another harness
         return [*messages, STEP, RESULT]
@@ -381,6 +383,57 @@ async def test_a_cancelled_turn_no_longer_bound_never_holds_its_step_again(monke
     await _native_loop(monkeypatch, thread, cancel, (_response(tools=True, content="reading"),), execute_tools)
 
     assert native_last_send.last_send(thread) is None
+
+
+def _hold_state(text):
+    return SimpleNamespace(last_measured_call_usage=None, last_measured_rendered_input_tokens=None,
+                           tool_definitions=[], messages=[{"role": "user", "content": text}])
+
+
+@pytest.mark.asyncio
+async def test_a_turn_still_bound_when_its_send_is_dropped_never_holds_again_and_the_next_native_turn_does(
+        monkeypatch):
+    """The send is dropped for a dispatch on another harness while the old Native turn is still bound and
+    draining: its later holds keep nothing. Once it is unbound, the next Native turn holds as usual and the
+    retired entry is gone."""
+    from core import native_last_send
+    from infra import state
+
+    thread = "thread-native-draining"
+    old, new = _cancel_event("turn-old"), _cancel_event("turn-new")
+    monkeypatch.setattr(native_last_send, "_LAST_SEND", {})
+    monkeypatch.setattr(native_last_send, "_RETIRED", {}, raising=False)
+    monkeypatch.setitem(state._active_turns, thread, old)
+    native_last_send.hold_last_send(_hold_state("before"), thread, None, [{"role": "user", "content": "before"}],
+                                    turn=old)
+    assert native_last_send.last_send(thread) is not None
+
+    native_last_send.forget_last_send(thread)  # the non-Native dispatch; ``old`` is still bound
+    native_last_send.hold_last_send(_hold_state("stale"), thread, None, [{"role": "user", "content": "stale"}],
+                                    turn=old)
+    native_last_send.hold_results(_hold_state("stale results"), thread, turn=old)
+    assert native_last_send.last_send(thread) is None
+    assert native_last_send._RETIRED == {thread: old}
+
+    state._active_turns[thread] = new  # the old turn's loop returned; the thread is back on Native
+    sent = [{"role": "user", "content": "new"}]
+    native_last_send.hold_last_send(_hold_state("new"), thread, "low", sent, turn=new)
+    assert native_last_send.last_send(thread).messages is sent
+    native_last_send.hold_results(_hold_state("new results"), thread, turn=new)
+    assert native_last_send.last_send(thread).messages == [{"role": "user", "content": "new results"}]
+    assert native_last_send._RETIRED == {}
+
+
+@pytest.mark.asyncio
+async def test_a_send_dropped_with_no_turn_bound_retires_nothing(monkeypatch):
+    from core import native_last_send
+    from infra import state
+
+    thread = "thread-native-idle"
+    monkeypatch.setattr(native_last_send, "_RETIRED", {thread: _cancel_event("turn-gone")}, raising=False)
+    monkeypatch.delitem(state._active_turns, thread, raising=False)
+    native_last_send.forget_last_send(thread)  # an idle thread's next turn runs elsewhere, or it ended
+    assert native_last_send._RETIRED == {}
 
 
 # ---- (d), (e) and what happens when a copy can't be made or can't launch ----

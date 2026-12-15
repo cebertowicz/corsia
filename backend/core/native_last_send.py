@@ -31,27 +31,52 @@ class LastSend:
 
 
 _LAST_SEND: dict[str, LastSend] = {}
+# The Native turn still bound when its thread's send was dropped: it may still be draining, and must not hold
+# again. At most one per thread, dropped the next time this module looks once that turn is no longer bound.
+_RETIRED: dict[str, object] = {}
 
 
 def last_send(thread_id: str) -> LastSend | None:
     """What this process last sent the thread's model, or None before its first Native call here."""
+    _retired_turn(thread_id)
     return _LAST_SEND.get(thread_id)
 
 
 def forget_last_send(thread_id: str) -> None:
-    """Drop the thread's held send: its next turn runs on another harness, or the thread ended."""
+    """Drop the thread's held send: its next turn runs on another harness, or the thread ended.
+
+    The Native turn bound at this moment is retired, so a turn still draining never holds again."""
+    from infra import state as runtime
+
     _LAST_SEND.pop(thread_id, None)
+    bound = runtime._active_turns.get(thread_id)
+    if bound is None:
+        _RETIRED.pop(thread_id, None)
+    else:
+        _RETIRED[thread_id] = bound
+
+
+def _retired_turn(thread_id: str) -> object | None:
+    """The thread's retired turn while it is still bound; once it is not, its entry is dropped."""
+    from infra import state as runtime
+
+    retired = _RETIRED.get(thread_id)
+    if retired is not None and runtime._active_turns.get(thread_id) is not retired:
+        _RETIRED.pop(thread_id, None)
+        return None
+    return retired
 
 
 def hold_last_send(state, thread_id: str, reasoning_effort: str | None, messages: list[dict[str, Any]], *,
                    turn: object) -> None:
     """Hold ``messages`` (never mutated after this) as the thread's last send, with the newest token anchor.
 
-    Only the turn still bound to the thread holds (``turn`` is its cancel handle): a cancelled turn that was
-    unbound or replaced, finishing after the thread moved on, never brings back a send that was dropped."""
+    Only the turn still bound to the thread holds (``turn`` is its cancel handle), and not one retired when the
+    send was dropped: a turn that was unbound, replaced or retired, finishing after the thread moved on, never
+    brings back a send that was dropped."""
     from infra import state as runtime
 
-    if runtime._active_turns.get(thread_id) is not turn:
+    if runtime._active_turns.get(thread_id) is not turn or _retired_turn(thread_id) is turn:
         return
     measured = iteration_context._effective_input_tokens(state.last_measured_call_usage)
     rendered = state.last_measured_rendered_input_tokens
