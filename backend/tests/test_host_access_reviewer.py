@@ -236,6 +236,25 @@ def test_reviewer_policies_use_semantic_invariants_and_worktree_alternative() ->
         assert old_absolute not in ACTION_REVIEW_SYSTEM_POLICY
 
 
+def test_both_reviewers_refuse_a_leased_change_to_the_persons_instruction_files() -> None:
+    """A leased shell is not held by the shell's instruction-folder denies, so the reviewer
+    refuses the change under (b) and points to the file tools, which check who may edit."""
+    from host_access.reviewer import (
+        ACTION_REVIEW_SYSTEM_POLICY,
+        APPLICATION_REVIEW_SYSTEM_POLICY,
+    )
+
+    for policy in (APPLICATION_REVIEW_SYSTEM_POLICY, ACTION_REVIEW_SYSTEM_POLICY):
+        assert (
+            "or changing the person's instruction files: any file in the context/ or "
+            "shared/standards/ folder at the top of the workspace or of a project, not a folder "
+            "of that name inside source code (reading them is fine)"
+        ) in policy
+        assert "so the reason says to use the file tools; (c) destroying data" in policy
+    # The clause sits inside (b), so a refused application is an invariant conflict.
+    assert "invariant_conflict for (b)" in APPLICATION_REVIEW_SYSTEM_POLICY
+
+
 def test_application_review_policy_requires_proportionate_thirty_minute_duration(
 ) -> None:
     from host_access.reviewer import APPLICATION_REVIEW_SYSTEM_POLICY
