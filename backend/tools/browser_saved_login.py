@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any, TypeGuard
+from urllib.parse import urlsplit
 
 from websockets.exceptions import WebSocketException
 
@@ -30,6 +31,11 @@ ON_PAGE = " Saved logins you may use on this page, with site {site}: {usernames}
 NONE_ON_PAGE = " You may use no saved login on this page, with site {site}."
 NO_PAGE = (" No saved logins are listed, because no https sign-in page could be read in the browser. Open the site's "
            "sign-in page and try again; this refusal then names the site to use.")
+NO_ONE_SITE = (" No saved logins are listed, because this sign-in page has no one https site to list them by: it isn't "
+               "https, or its sign-in fields are in frames from more than one site. Trying again on this page lists "
+               "nothing more.")
+# _page_url's answer when the page was read but its sign-in fields name no one https site to list by.
+READ_NO_SITE = ""
 
 
 def _good_minutes(minutes: object) -> TypeGuard[int | None]:
@@ -79,8 +85,10 @@ async def _on_page(thread_id: str) -> str:
     url = await _page_url(thread_id)
     site = browser_login_fill.saved_site(url) if url else None
     if site is None:
-        # No browser, a page that couldn't be read, fields in more than one frame, or no https: no site was checked.
-        return NO_PAGE
+        # A read page with no one https site (fields in frames from more than one site, or http) gives the same answer
+        # again; with no browser, a failed read or no web page open, opening the sign-in page can name the site.
+        read_no_site = url == READ_NO_SITE or url is not None and urlsplit(url).scheme == "http"
+        return NO_ONE_SITE if read_no_site else NO_PAGE
     usernames = await asyncio.to_thread(browser_login_fill.usable_usernames, thread_id, site)
     return ON_PAGE.format(site=site, usernames=", ".join(usernames)) if usernames else NONE_ON_PAGE.format(site=site)
 
@@ -101,6 +109,8 @@ async def _page_url(thread_id: str) -> str | None:
         async with browser_cdp.CdpClient(await owner.page_endpoint(thread_id)) as cdp:
             async with asyncio.timeout(browser_cdp.BROWSER_CALL_TIMEOUT):
                 listed = await browser_login_page.listing_origin(cdp)
+                if listed is None:
+                    return READ_NO_SITE
                 if listed != browser_login_page.PAGE_ADDRESS:
                     return listed
                 info: Any = (await cdp.call("Target.getTargetInfo")).get("targetInfo")
