@@ -133,7 +133,7 @@ class BrowserFillTool(Tool):
             "saved_login": {
                 "type": "object",
                 "description": "A saved login to sign in with, instead of selector and text. If none matches, "
-                               "the result lists the usernames you may use on this page's site.",
+                               "the result lists the site and usernames you may use on this page.",
                 "properties": {
                     "site": {"type": "string", "description": "The site's https address, e.g. 'https://example.com'"},
                     "username": {"type": "string"},
