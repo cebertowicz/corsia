@@ -13,8 +13,8 @@ from automation.script_tree import read_tree, tree_sha256
 from events.delivery import deliver_to_thread
 from host_access import reviewer_target
 from host_access.credential_sanitizer import sanitize_credential_text
+from host_access.review_invocation import reviewer_binary
 from host_access.reviewer import STANDING_SCRIPT_REVIEW, review_application
-from host_access.supervisor import _reviewer_binary
 from infra.config import WORKSPACE
 from infra.db_async import run_in_db, run_off_db
 from infra.settings import get_host_access_auto_approve
@@ -54,7 +54,7 @@ async def review_script(thread_id: str, params: dict[str, Any]) -> tuple[Path, s
     target = await reviewer_target.resolve_reviewer_target(requester_thread_id=thread_id)
     review = await review_application(
         target, application, auto_approve=auto, review_spec=STANDING_SCRIPT_REVIEW,
-        binary=_reviewer_binary(target), usage_thread_id=thread_id,
+        binary=reviewer_binary(target), usage_thread_id=thread_id,
     )
     if review.verdict == "reject":
         await deliver_to_thread(thread_id, "script_access.rejected", "Authenticated script rejected.",
