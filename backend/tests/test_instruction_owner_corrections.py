@@ -147,6 +147,20 @@ def test_a_workspace_file_with_no_lead_is_left_alone(workspace):
     assert _with_db(lambda db: recorded_owner(path, db=db)) == "commenter"
 
 
+def test_a_file_in_a_missing_agents_folder_is_left_alone(workspace):
+    # Its folder names an agent with no thread row: moving the file there would record a missing
+    # thread as owner, and the document would open for no one.
+    mk_session("commenter")
+    path = workspace / ".threads" / "gone-thread" / "context" / "NOTE.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("# Note\n")
+    _bug_row(path)
+
+    assert _with_db(lambda db: corrections(workspace, db=db)) == []
+    assert _with_db(lambda db: apply_corrections(workspace, db=db)) == {}
+    assert _with_db(lambda db: recorded_owner(path, db=db)) == "commenter"
+
+
 def test_a_file_a_person_gave_to_an_agent_is_left_alone(workspace):
     _project(workspace, "led", conductor="led-conductor")
     mk_session("commenter", project_id="led")

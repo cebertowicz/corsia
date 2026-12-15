@@ -9,8 +9,9 @@ once per install.
 A file moves only when all of these hold: it is on disk and the rule classifies it as an
 instruction or standards file; its recorded owner is an agent the rule does not allow; that agent
 became its owner at or after :data:`~registry.instruction_owner_rows.FIRST_POSSIBLE`, when no
-earlier build could have made such a row; and the ownership did not start with a change the person
-made themselves. A first registration counts as the bug's start, and so does a hand-down the
+earlier build could have made such a row; the ownership did not start with a change the person
+made themselves; and the rule has a default owner to give it to, which a file in a missing
+agent's folder does not. A first registration counts as the bug's start, and so does a hand-down the
 system made, because a commenting worker's row can pass to another agent when its thread ends.
 """
 from __future__ import annotations
@@ -57,7 +58,7 @@ def corrections(workspace: str | Path, *, db, since: str | None = None) -> list[
     :data:`FIRST_POSSIBLE`.
     """
     from registry.document_supervisor import owner_kind
-    from registry.instruction_owners import _instruction_files, agent_owners, classify
+    from registry.instruction_owners import _instruction_files, agent_owners, classify, default_owner
     from registry.service import find_file_identity
     from registry.shared_principals import artifact_owner
 
@@ -75,7 +76,9 @@ def corrections(workspace: str | Path, *, db, since: str | None = None) -> list[
         started = db.execute(_STARTED, (str(identity["id"]), owner)).fetchone()
         if started is None or str(started["created_at"]) < floor or started["authority"] == _PERSON_AUTHORITY:
             continue
-        found.append(Correction(str(identity["id"]), str(path), str(owner), allowed[0]))
+        new_owner = default_owner(file, db=db)
+        if new_owner is not None:
+            found.append(Correction(str(identity["id"]), str(path), str(owner), new_owner))
     return found
 
 
