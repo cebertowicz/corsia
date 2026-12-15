@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import sqlite3
 import stat
+import time
 from pathlib import Path
 
 import pytest
 
 import infra.sqlite_clone as sqlite_clone
+import infra.startup_progress as startup_progress
 from infra.database_migrations import MIGRATIONS, migrate_to_current
 from infra.sqlite_clone import CloneInconsistent, CloneUnsupported, clone_database
 
@@ -71,6 +74,59 @@ def test_a_clone_under_the_write_lock_is_a_self_contained_snapshot(tmp_path):
         assert backup.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         backup.close()
+
+
+def test_folding_the_cloned_wal_publishes_startup_progress(tmp_path, monkeypatch):
+    """The fold writes only the clone's files and makes no VM calls; their changes must still advance seq."""
+    if not _supports_clone(tmp_path):
+        pytest.skip("this file system cannot clone")
+    runtime = tmp_path / "runtime"
+    source = tmp_path / "live.db"
+    target = tmp_path / "live.db.bak"
+    writer = _wal_database(source, 7)
+    monkeypatch.setattr(startup_progress, "FILE_ACTIVITY_SECONDS", 0.001)
+    monkeypatch.setattr(startup_progress, "HEARTBEAT_SECONDS", 0.0)
+    folds: list[tuple[int, int]] = []
+
+    def seq() -> int:
+        return json.loads(startup_progress.path(runtime).read_text())["seq"]
+
+    class FoldingSnapshot(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if "wal_checkpoint" not in sql:
+                return super().execute(sql, *args)
+            before = seq()
+            cursor = super().execute(sql, *args)
+            # SQLite exposes no hook inside the checkpoint; wait here, still inside the fold, for the
+            # observer to publish the clone's file change, as it would during a long fold.
+            deadline = time.monotonic() + 5
+            while seq() == before and time.monotonic() < deadline:
+                time.sleep(0.001)
+            folds.append((before, seq()))
+            return cursor
+
+    class Sqlite:
+        def __getattr__(self, name):
+            return getattr(sqlite3, name)
+
+        def connect(self, database, *args, **kwargs):
+            return sqlite3.connect(database, *args, factory=FoldingSnapshot, **kwargs)
+
+    monkeypatch.setattr(sqlite_clone, "sqlite3", Sqlite())
+    holder = sqlite3.connect(source, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    startup_progress.begin(runtime)
+    try:
+        clone_database(source, target, expected_user_version=7)
+    finally:
+        startup_progress._state = None
+        holder.execute("ROLLBACK")
+        holder.close()
+        writer.close()
+
+    assert len(folds) == 1, "the cloned WAL must have been folded"
+    before, after = folds[0]
+    assert after > before, "folding the clone published no startup progress"
 
 
 def test_a_passive_checkpoint_between_the_two_clones_does_not_change_the_snapshot(tmp_path, monkeypatch):
