@@ -7,6 +7,7 @@ import sqlite3
 from api.audit_agent_hours import THREAD_KIND_SQL
 from api.measurement_token_sql import ROLLUP_TOKEN_CLASS_SQL
 from api.usage_rollup import rollup_bound, usage_source
+from core.cost_identity import IDENTITY_GROUP, IdentityResolver, identity_columns, identity_join
 from core.measurement_pricing import classify_usage_rows, endpoint_listings
 from core.measurement_token_contract import CLAUDE_CODE_SOURCE, CODEX_SOURCE, TOKEN_BUCKETS
 from llm.pricing import is_local_model
@@ -33,9 +34,10 @@ def read_usage_by_kind(db: sqlite3.Connection, user_id: str, since: str, until: 
                        limit: int) -> list[dict]:
     """Return one row per kind of work for the caller's owned threads.
 
-    Checkpoint cost is one kind. Dollars are API-equivalent, priced with the
-    classifier Measurement uses; local calls carry no price on purpose and are
-    not counted as unpriced, while every other unpriced group is, including an
+    Checkpoint cost is one kind. Dollars are API-equivalent, priced as Measurement
+    prices the same rows: by the model the call's turn ran, never the raw selector
+    an alias row records. Local calls carry no price on purpose and are not
+    counted as unpriced, while every other unpriced group is, including an
     External endpoint with no list rate: it may bill, so its charge is unknown.
     """
     token_classes = dict(ROLLUP_TOKEN_CLASS_SQL)
@@ -50,22 +52,24 @@ def read_usage_by_kind(db: sqlite3.Connection, user_id: str, since: str, until: 
     params = {"user_id": user_id, "from_ts": from_ts, "to_ts": to_ts,
               "rollup_through": rollup_bound(db, from_ts, to_ts)}
     # Current thread state includes archived threads; missing threads are excluded.
-    base = (
+    # Calls are grouped on what classifies them first, so the context manifest
+    # joins onto those few groups instead of onto every summary row.
+    shape = "u.model,u.context_manifest_id,u.admission,u.input_tier,u.idle_hours"
+    summed = ",".join(f"sum(u.{column}) AS {column}" for column in ("records", *TOKEN_BUCKETS, "fresh_tokens"))
+    shapes_sql = (
         "WITH user_threads AS (SELECT id FROM threads WHERE user_id=:user_id), "
-        "scoped AS (SELECT u.model,u.admission,u.input_tier,u.idle_hours,u.records, "
-        "u.prompt_tokens,u.completion_tokens,u.cache_creation_tokens,u.cache_read_tokens, "
-        "u.fresh_tokens, "
-        f"{_KIND_CASE} AS kind "
-        f"FROM {usage_source('user_threads')} u JOIN threads t ON t.id=u.thread_id) "
+        f"scoped AS (SELECT {_KIND_CASE} AS kind,{shape},{summed} "
+        f"FROM {usage_source('user_threads')} u JOIN threads t ON t.id=u.thread_id "
+        f"GROUP BY 1,{shape}) "
+        f"SELECT u.kind AS kind,{identity_columns('u')},u.admission AS admission,"
+        f"u.input_tier AS input_tier,u.idle_hours AS idle_hours,{token_sums} "
+        f"FROM scoped u {identity_join('u')} GROUP BY kind,{IDENTITY_GROUP},admission,input_tier,idle_hours"
     )
-    shapes_sql = base + (
-        f"SELECT kind,model,admission,input_tier,idle_hours,{token_sums} FROM scoped u "
-        "GROUP BY kind,model,admission,input_tier,idle_hours"
-    )
-    classified = classify_usage_rows(
-        [dict(row) for row in db.execute(shapes_sql, params).fetchall()],
-        endpoint_listings(db),
-    )
+    shapes = [dict(row) for row in db.execute(shapes_sql, params).fetchall()]
+    resolve = IdentityResolver(db)
+    for row in shapes:
+        row["model"] = resolve(row).key
+    classified = classify_usage_rows(shapes, endpoint_listings(db))
     kinds: dict[str, dict] = {}
     for row in classified:
         acc = kinds.setdefault(row["kind"], {

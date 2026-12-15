@@ -729,7 +729,8 @@ unattributed call's model prefix `provider` where `seat_usage` names it
 source (checkpoint, document review, chat naming, the two host-access reviews),
 and a turn's own calls by the thread kind `agent_day_levels` uses
 (`THREAD_KIND_SQL`), so its thread kinds cover less than `agent_day_levels`'s.
-Its dollars are API-equivalent, from Measurement's pricing classifier
+Its dollars are API-equivalent, for the model each call's turn ran
+(`core/cost_identity.py`), from Measurement's pricing classifier
 (`core/measurement_pricing.py`); a local-model call carries no dollars and is
 not counted in `unpriced_calls`, and every other unpriced call is, including one to
 an External endpoint with no list rate, whose charge is unknown (plan cost reads

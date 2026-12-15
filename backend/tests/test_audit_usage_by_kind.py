@@ -38,12 +38,13 @@ def usage_audit(isolated_db, monkeypatch):
 
 
 def add_raw(db, id, thread, source, model=PRICED_MODEL, created="2026-09-20T01:00:00",
-            prompt=10, completion=2, cache_creation=0, cache_read=0):
+            prompt=10, completion=2, cache_creation=0, cache_read=0, manifest=None):
     db.execute(
         "INSERT INTO llm_usage(id,thread_id,model,source,prompt_tokens,completion_tokens,"
-        "cache_creation_tokens,cache_read_tokens,total_tokens,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "cache_creation_tokens,cache_read_tokens,total_tokens,created_at,context_manifest_id) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (id, thread, model, source, prompt, completion, cache_creation, cache_read,
-         prompt + completion + cache_creation + cache_read, created))
+         prompt + completion + cache_creation + cache_read, created, manifest))
 
 
 def test_each_kind_gets_its_rows(usage_audit):
@@ -86,12 +87,15 @@ def test_each_kind_gets_its_rows(usage_audit):
 
 def test_kinds_sum_to_the_total(usage_audit):
     from api.measurement_token_sql import FRESH_TOKEN_SQL
-    from core.measurement_pricing import (ADMISSION_SQL, IDLE_HOURS_SQL, INPUT_TIER_SQL,
-                                          classify_usage_rows, endpoint_listings)
-    from core.measurement_token_contract import TOKEN_BUCKETS
+    from core.cost_identity import IdentityResolver
+    from core.measurement_pricing import classify_usage_rows, endpoint_listings, grouped_usage_sql
+    from model_identity_fixtures import seed_manifest
 
     path, read = usage_audit
     with sqlite3.connect(path) as db:
+        seed_manifest(db, "m1", "claude-code", "claude-sonnet-5-5", "catalog")
+        add_raw(db, "s12", "worker", "external_harness:claude-code", model="claude-code/sonnet",
+                prompt=7_000, completion=900, manifest="m1")
         add_raw(db, "s01", "caller", "conversation", prompt=100_000, completion=20_000)
         add_raw(db, "s02", "worker", "checkpoint", prompt=50_000, completion=10_000,
                 cache_creation=20_000, cache_read=80_000)
@@ -120,15 +124,14 @@ def test_kinds_sum_to_the_total(usage_audit):
             "FROM llm_usage u JOIN threads t ON t.id=u.thread_id "
             "WHERE t.user_id='owner' AND u.created_at>=:from_ts AND u.created_at<:to_ts",
             params).fetchone()
-        shapes = [dict(row) for row in db.execute(
-            f"SELECT u.model, {ADMISSION_SQL} AS admission, {INPUT_TIER_SQL} AS input_tier, "
-            f"{IDLE_HOURS_SQL} AS idle_hours, 1 AS records, "
-            + ", ".join(f"u.{bucket} AS {bucket}" for bucket in TOKEN_BUCKETS) +
-            " FROM llm_usage u JOIN threads t ON t.id=u.thread_id "
-            "WHERE t.user_id='owner' AND u.created_at>=:from_ts AND u.created_at<:to_ts",
-            params)]
-        listings = endpoint_listings(db)
-    per_row = classify_usage_rows(shapes, listings)
+        # The independent total is priced the way plan cost prices the same raw rows.
+        shapes = [dict(row) for row in db.execute(grouped_usage_sql(
+            {"thread_id": "u.thread_id"},
+            "llm_usage u JOIN threads t ON t.id=u.thread_id "
+            "WHERE t.user_id='owner' AND u.created_at>=:from_ts AND u.created_at<:to_ts"), params)]
+        resolve = IdentityResolver(db)
+        per_row = classify_usage_rows(
+            [{**shape, "model": resolve(shape).key} for shape in shapes], endpoint_listings(db))
     expected_dollars = sum(row["dollars"] for row in per_row if row["outcome"] == "priced")
     expected_unpriced = sum(row["records"] for row in per_row
                             if row["outcome"] not in ("priced", "not_api_priced"))
@@ -197,6 +200,33 @@ def test_dollars_priced_unpriced_and_local(usage_audit):
     assert row["unpriced_calls"] == 2
     assert (rows["temporary_worker"]["dollars"], rows["temporary_worker"]["unpriced_calls"]) == (None, 1)
     assert row["dollars"] is not None and row["dollars"] > 0
+
+
+def test_a_call_is_priced_by_the_model_its_turn_ran_not_its_raw_selector(usage_audit):
+    from infra.database import get_db
+    from model_identity_fixtures import LOCAL_ID, seed_identity_catalog, seed_manifest
+
+    _, read = usage_audit
+    db = get_db()
+    try:
+        seed_identity_catalog(db)
+        seed_manifest(db, "m1", "claude-code", "claude-sonnet-5-5", "catalog")
+        add_raw(db, "i1", "caller", "external_harness:claude-code", model="claude-code/sonnet",
+                prompt=50_000, completion=10_000, manifest="m1")
+        add_raw(db, "i2", "worker", "conversation", prompt=50_000, completion=10_000)
+        add_raw(db, "i3", "chat", "conversation", model=LOCAL_ID)
+        add_raw(db, "i4", "caller", "checkpoint", model="claude-code/opus")
+        db.commit()
+    finally:
+        db.close()
+    rows = {row["kind"]: (row["calls"], row["dollars"], row["unpriced_calls"]) for row in read()["rows"]}
+    # An alias whose manifest names the model costs what that model's own selector costs.
+    assert rows["persistent_agent"] == rows["temporary_worker"]
+    assert rows["persistent_agent"][1] > 0 and rows["persistent_agent"][2] == 0
+    # A local model recorded under its catalog id is still local: no dollars, not a gap.
+    assert rows["other_chat"] == (1, None, 0)
+    # An alias nothing resolves has no known version, so it stays a visible gap.
+    assert rows["checkpoint"] == (1, None, 1)
 
 
 def test_empty_window_returns_no_rows_and_over_seven_days_is_refused(usage_audit):
