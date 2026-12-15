@@ -71,6 +71,21 @@ _REVIEW_ROUNDS = (
     "this reports rounds and counts and never the time a review took, and never an estimate of it. "
 )
 
+_TOOL_RESULTS = (
+    "tool_results returns, per tool, what its results cost the agent that reads them: calls, "
+    "total_bytes, mean_bytes, p95_bytes and max_bytes, over_view_est, errors and size_unknown, "
+    "beside totals over the whole window. Rows are this user's stored tool results, biggest "
+    "result total first, at most thirty tools with the rest summed into an 'other' row. Sizes "
+    "are the byte counts the tool rows stored and nothing else: a result whose payload "
+    "retention trimmed away no longer carries one, so it counts as size_unknown and is never "
+    "counted as zero bytes, and over_view_est and the size statistics cover only results with "
+    "a recorded size. over_view_est is an estimate, never a verdict on one result: the agent's "
+    "view previews a result over its 4,096-token budget by estimating the tokens of its text, "
+    "which a stored byte count cannot reproduce, so this counts results over 16,384 bytes. "
+    "p95_bytes is the nearest-rank 95th percentile of the sizes that occurred. errors counts "
+    "the results the row marks failed, and a result the row does not mark succeeded. "
+)
+
 _PLAN_ACTIVITY = (
     "plan_activity counts this user's plan activity across projects: agent-days, tasks created, "
     "conductor adds, stale open tasks, owed verdicts, plan_update calls and decisions raised to the "
@@ -105,7 +120,7 @@ _STORED_MESSAGE_PRESSURE = (
 
 _SCOPE_AND_LIMITS = (
     "The backend includes only this thread's user and project (seat_usage, plan_activity, "
-    "agent_hours, agent_day_levels, usage_by_kind and review_rounds: user; limit_stops: the install's accounts; "
+    "agent_hours, agent_day_levels, usage_by_kind, review_rounds and tool_results: user; limit_stops: the install's accounts; "
     "set_aside: the install), with no raw messages, error text, or SQL. Every metric except "
     "stored_message_pressure requires since and until as UTC ISO 8601 timestamps no more than seven "
     "days apart; agent_hours and usage_by_kind take whole hours and agent_day_levels takes 00:00:00Z. "
@@ -124,6 +139,7 @@ _DESCRIPTIONS = (
     _AGENT_HOURS,
     _USAGE_BY_KIND,
     _REVIEW_ROUNDS,
+    _TOOL_RESULTS,
     _PLAN_ACTIVITY,
     _LIMIT_STOPS,
     _SET_ASIDE,
@@ -174,6 +190,7 @@ class AuditReadTool(Tool):
         from api.audit_agent_hours import read_agent_hours
         from api.audit_usage_by_kind import read_usage_by_kind
         from api.audit_review_rounds import read_review_rounds
+        from api.audit_tool_results import read_tool_results
 
         if kwargs.get("metric") in ("agent_hours", "agent_day_levels", "usage_by_kind"):
             usage_rollup.schedule_refresh()
@@ -189,6 +206,7 @@ class AuditReadTool(Tool):
                     agent_hours_reader=read_agent_hours,
                     usage_by_kind_reader=read_usage_by_kind,
                     review_rounds_reader=read_review_rounds,
+                    tool_results_reader=read_tool_results,
                 )
             )
         except AuditReadError as exc:
