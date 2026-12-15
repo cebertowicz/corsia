@@ -347,6 +347,107 @@ def test_removal_snapshots_subscribers_and_prunes_memberships(db, tmp_path):
     assert db.execute("SELECT COUNT(*) FROM file_removal_panes").fetchone()[0] == 0
 
 
+def test_folder_removal_retires_prefix_children_and_spares_prefix_text_siblings(db, tmp_path):
+    now = datetime.now(timezone.utc)
+    owner = make_session(db, prefix="folder-owner")
+    subscriber = make_session(db, prefix="folder-subscriber")
+    stranger = make_session(db, prefix="folder-stranger")
+    folder = tmp_path / "report"
+    child = folder / "notes.md"
+    nested = folder / "deep" / "inner.md"
+    nested.parent.mkdir(parents=True)
+    child.write_text("x")
+    nested.write_text("x")
+    # Siblings that merely share the folder's prefix text are not under it.
+    sibling_dash = tmp_path / "report-backup.md"
+    sibling_digit = tmp_path / "report2.md"
+    sibling_dash.write_text("x")
+    sibling_digit.write_text("x")
+    child_artifact = models.register_artifact(integration="local", type="document", external_id=str(child),
+                                              path=str(child), parent_thread_id=owner, retention="ephemeral", db=db)
+    nested_artifact = models.register_artifact(integration="local", type="document", external_id=str(nested),
+                                               path=str(nested), parent_thread_id=owner, retention="ephemeral", db=db)
+    siblings = [
+        models.register_artifact(integration="local", type="document", external_id=str(path),
+                                 path=str(path), parent_thread_id=stranger, retention="ephemeral", db=db)
+        for path in (sibling_dash, sibling_digit)
+    ]
+    db.execute("""INSERT INTO artifact_registrations(id,artifact_id,parent_thread_id,relationship_state,
+                   surfacing,created_at,updated_at) VALUES (?,?,?,'subscriber-recent','visible',?,?)""",
+               ("folder-subscriber-row", child_artifact["id"], subscriber, now.isoformat(), now.isoformat()))
+    db.commit()
+
+    record_removal(folder, owner_thread_id=owner, is_folder=True, db=db, now=now)
+
+    # The child identities were not retired beforehand: removing the folder
+    # retires them, including the one nested two levels down.
+    for artifact in (child_artifact, nested_artifact):
+        row = db.execute("SELECT state,metadata FROM artifact_identities WHERE id=?", (artifact["id"],)).fetchone()
+        assert row["state"] == "tombstone" and '"cleanup"' in row["metadata"]
+    for artifact in siblings:
+        row = db.execute("SELECT state FROM artifact_identities WHERE id=?", (artifact["id"],)).fetchone()
+        assert row["state"] == "active"
+    # The thread that saw the child gets one Deleted entry naming the folder. No
+    # identity sits at the folder's own path, so the row carries no artifact_id.
+    removed = removed_for_thread(db, subscriber, now)
+    assert len(removed) == 1
+    assert removed[0]["path"] == str(folder)
+    assert removed[0]["is_folder"] == 1
+    assert removed[0]["artifact_id"] is None
+    assert not removed_for_thread(db, stranger, now)
+
+
+def test_folder_removal_row_names_only_the_folders_own_identity(db, tmp_path):
+    now = datetime.now(timezone.utc)
+    owner = make_session(db, prefix="folder-own")
+    folder = tmp_path / "report"
+    folder.mkdir()
+    child = folder / "notes.md"
+    child.write_text("x")
+    own = models.register_artifact(integration="local", type="document", external_id=str(folder),
+                                   path=str(folder), parent_thread_id=owner, retention="durable", db=db)
+    child_artifact = models.register_artifact(integration="local", type="document", external_id=str(child),
+                                              path=str(child), parent_thread_id=owner, retention="durable", db=db)
+    db.commit()
+
+    record_removal(folder, owner_thread_id=owner, is_folder=True, db=db, now=now)
+
+    # The folder's row names the identity at the folder's own path, never a
+    # child file's id; both identities are retired either way.
+    assert db.execute("SELECT artifact_id FROM file_removals").fetchone()["artifact_id"] == own["id"]
+    for artifact in (own, child_artifact):
+        row = db.execute("SELECT state FROM artifact_identities WHERE id=?", (artifact["id"],)).fetchone()
+        assert row["state"] == "tombstone"
+
+
+def test_folder_removal_leaves_one_deleted_entry_and_drops_the_child_from_the_pane(db, tmp_path):
+    from registry.view import pane_for_thread
+
+    now = datetime.now(timezone.utc)
+    owner = make_session(db, prefix="folder-pane")
+    folder = tmp_path / "report"
+    nested = folder / "deep" / "inner.md"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("x")
+    # The thread's Files list showed only the child file, two levels down.
+    child_artifact = models.register_artifact(integration="local", type="document", external_id=str(nested),
+                                              path=str(nested), parent_thread_id=owner, retention="ephemeral", db=db)
+    db.commit()
+    pane = pane_for_thread(owner)
+    assert child_artifact["id"] in {node.get("id") for node in pane["nodes"] if node.get("kind") == "artifact"}
+
+    record_removal(folder, owner_thread_id=owner, is_folder=True, db=db, now=now)
+
+    # One Deleted row per removed folder: the folder itself, not the child.
+    removed = removed_for_thread(db, owner, now)
+    assert len(removed) == 1
+    assert removed[0]["path"] == str(folder)
+    assert removed[0]["is_folder"] == 1
+    pane = pane_for_thread(owner)
+    assert child_artifact["id"] not in {node.get("id") for node in pane["nodes"] if node.get("kind") == "artifact"}
+    assert [row["path"] for row in pane["removed"]] == [str(folder)]
+
+
 def test_cache_mutations_are_transactional(db, tmp_path):
     from registry.keep_facts import cached_states
 

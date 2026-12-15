@@ -19,8 +19,22 @@ def record_removal(path: str | Path, *, owner_thread_id: str | None, is_folder: 
         from registry.keep_facts import invalidate
 
         invalidate(connection, canonical)
+        # A removed folder takes every identity at or under its canonical path:
+        # its own row plus anything below it. The range's upper bound is the
+        # separator's next character, so a sibling that merely shares the
+        # folder's prefix text ('a' vs 'ab') never matches; the same idiom
+        # keep_facts.invalidate uses for a changed path.
+        if is_folder:
+            identity_match = "(path=? OR (path>=? AND path<?))"
+            pane_match = "(i.path=? OR (i.path>=? AND i.path<?))"
+            match_parameters: tuple[str, ...] = (canonical, canonical + "/", canonical + "0")
+        else:
+            identity_match = "path=?"
+            pane_match = "i.path=?"
+            match_parameters = (canonical,)
         identities = connection.execute(
-            "SELECT id FROM artifact_identities WHERE state='active' AND path=? ORDER BY id", (canonical,),
+            f"SELECT id, path FROM artifact_identities WHERE state='active' AND {identity_match} ORDER BY id",
+            match_parameters,
         ).fetchall()
         ids = [row[0] for row in identities]
         where, parameters = _pane_visible_where()
@@ -30,11 +44,17 @@ def record_removal(path: str | Path, *, owner_thread_id: str | None, is_folder: 
         visible = connection.execute(
             f"""SELECT DISTINCT r.parent_thread_id FROM artifact_identities i
                 JOIN artifact_registrations r ON r.artifact_id=i.id
-                WHERE {every_thread} AND i.path=?""", (*parameters, canonical),
+                WHERE {every_thread} AND {pane_match}""", (*parameters, *match_parameters),
         ).fetchall()
+        if is_folder:
+            # The folder's row names an identity at the folder's own path, if any;
+            # a child file's id would mislabel the folder row.
+            removal_artifact_id = next((row[0] for row in identities if row[1] == canonical), None)
+        else:
+            removal_artifact_id = ids[0] if ids else None
         removal_id = connection.execute(
             "INSERT INTO file_removals(path,removed_at,owner_thread_id,is_folder,artifact_id) VALUES (?,?,?,?,?)",
-            (canonical, now.isoformat(), owner_thread_id, int(is_folder), ids[0] if ids else None),
+            (canonical, now.isoformat(), owner_thread_id, int(is_folder), removal_artifact_id),
         ).lastrowid
         connection.executemany(
             "INSERT INTO file_removal_panes(removal_id,thread_id) VALUES (?,?)",
