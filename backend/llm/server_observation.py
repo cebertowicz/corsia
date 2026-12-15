@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
@@ -280,14 +281,16 @@ def endpoint_failure_of(error: BaseException) -> str | None:
 
 
 def http_status_of(error: BaseException) -> int | None:
-    """The first HTTP status on ``error``'s :func:`exception_chain`, else None."""
-    import anthropic
-    import httpx
-    import litellm
-    import openai
+    """The first HTTP status on ``error``'s :func:`exception_chain`, else None.
 
+    Reads the client libraries from ``sys.modules`` and never imports one: an
+    exception of a library's class can exist only once that library is loaded,
+    and a cold import here runs on the event loop (a provider-error path), which
+    froze it for seconds the first time a fresh process hit a provider error.
+    """
+    modules = {name: sys.modules.get(name) for name in ("httpx", "openai", "anthropic", "litellm")}
     for current in exception_chain(error):
-        status = _http_status(current, httpx, openai, anthropic, litellm)
+        status = _http_status(current, **modules)
         if status is not None:
             return status
     return None
@@ -311,12 +314,14 @@ def exception_chain(error: BaseException) -> Iterator[BaseException]:
 
 
 def _http_status(error, httpx, openai, anthropic, litellm) -> int | None:
+    # Each library is None when it is not loaded; no exception can be its class then.
     # litellm's catch-all APIConnectionError carries a synthetic 500.
-    if isinstance(error, litellm.APIConnectionError):
+    if litellm is not None and isinstance(error, litellm.APIConnectionError):
         return None
-    if isinstance(error, (openai.APIStatusError, anthropic.APIStatusError)):
-        return error.status_code
-    if isinstance(error, httpx.HTTPStatusError):
+    for client in (openai, anthropic):
+        if client is not None and isinstance(error, client.APIStatusError):
+            return error.status_code
+    if httpx is not None and isinstance(error, httpx.HTTPStatusError):
         return error.response.status_code
     return None
 
