@@ -242,6 +242,10 @@ def _capture_codex_usage(
     for source, destination in token_fields.items():
         if source in totals:
             setattr(observed, destination, _nonnegative_count(totals[source]))
+    if "cacheWriteInputTokens" not in totals:
+        # Codex's protocol default for an omitted write count, as in
+        # infra.provider_usage.from_codex; a present but unusable one stays None.
+        observed.cache_creation_tokens = 0
 
 
 async def _validate_native_target(target: ExecutionTarget) -> ExecutionTarget:
