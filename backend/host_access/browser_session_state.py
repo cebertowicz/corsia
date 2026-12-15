@@ -92,4 +92,5 @@ class BrowserSessionCleanupError(BrowserSessionError):
         if self.recovery == "pending":
             return "Error: browser cleanup is still pending. Allow the retained client or acknowledged daemon cleanup to finish before a later browser_close; do not repeatedly retry."
         return ("Error: the browser stopped responding. CORSIA stops what is left of it at the next browser command. "
-                "Run the browser command again; a fresh browser starts, and you may need to sign in again.")
+                "Run the browser command again; a fresh browser starts once nothing is left holding its profile, "
+                "and you may need to sign in again.")
