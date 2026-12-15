@@ -70,10 +70,13 @@ def _insert_child_session(main_db, thread_id: str = "child-1"):
 
 
 async def _settle_stop_work() -> None:
+    """Join this loop's stop work; a task another test left on a closed loop is not ours."""
     from ws.ingress import background_tasks
 
-    while background_tasks:
-        await asyncio.gather(*tuple(background_tasks), return_exceptions=True)
+    here = asyncio.get_running_loop()
+    while pending := {task for task in background_tasks
+                      if task.get_loop() is here and not task.done()}:
+        await asyncio.gather(*pending, return_exceptions=True)
         await asyncio.sleep(0)  # allow task-removal callbacks to run
 
 

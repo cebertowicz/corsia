@@ -351,6 +351,11 @@ def _argv_file(world):
     return world["reply"].parent / "reply.argv"
 
 
+def _launches_file(world):
+    """One JSON line per launch this test started, each tagged with the thread it was for."""
+    return world["reply"].parent / "reply.launches"
+
+
 async def _wait_argv(world, *, absent_for: float = 0.0) -> list[str] | None:
     import asyncio
 
@@ -359,6 +364,30 @@ async def _wait_argv(world, *, absent_for: float = 0.0) -> list[str] | None:
     while time.monotonic() < deadline:
         if path.exists() and path.read_text():
             return json.loads(path.read_text())
+        await asyncio.sleep(0.05)
+    return None
+
+
+async def _wait_child_launch(world, child: str) -> list[str] | None:
+    """The argv of the process started for ``child``, whoever else launched in this test.
+
+    Every launch in a test writes the same ``reply.argv``, so what a reader there sees is whichever
+    launch wrote last — the owner's own process launches here too, at its default level. This reads
+    the launch the worker's own thread started, which no other launch can overwrite.
+    """
+    import asyncio
+
+    path = _launches_file(world)
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        if path.exists():
+            for line in path.read_text().splitlines():
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:  # a line still being written
+                    continue
+                if record.get("thread") == child:
+                    return record["argv"]
         await asyncio.sleep(0.05)
     return None
 
@@ -373,6 +402,7 @@ async def _exit_process(world) -> None:
         if terminate is not None:
             await terminate()
     _argv_file(world).unlink()
+    _launches_file(world).unlink(missing_ok=True)  # so only launches after this point are seen
 
 
 async def _follow_up(child: str) -> str:
@@ -389,8 +419,8 @@ async def test_a_follow_up_after_the_process_exited_starts_it_at_the_saved_level
     await _exit_process(world)
 
     assert not (await _follow_up(child)).startswith("Error")
-    argv = await _wait_argv(world)
-    assert argv is not None, "the follow-up started no process"
+    argv = await _wait_child_launch(world, child)
+    assert argv is not None, "the follow-up started no process for this worker"
     assert argv[argv.index("--effort") + 1] == level
 
 
@@ -403,8 +433,8 @@ async def test_a_follow_up_to_a_worker_with_no_level_starts_its_process_as_today
     await _exit_process(world)
 
     assert not (await _follow_up(child)).startswith("Error")
-    argv = await _wait_argv(world)
-    assert argv is not None
+    argv = await _wait_child_launch(world, child)
+    assert argv is not None, "the follow-up started no process for this worker"
     assert argv[argv.index("--effort") + 1] == "high"
 
 
