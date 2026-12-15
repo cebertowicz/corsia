@@ -68,7 +68,7 @@ def test_the_claim_table_and_its_indexes_exist():
     migrate_222_to_223(db)
     db.commit()
     columns = [row[1] for row in db.execute("PRAGMA table_info(doc_page_claims)")]
-    assert columns == ["node_id", "thread_id", "holder", "fork_id", "claimed_at"]
+    assert columns == ["node_id", "thread_id", "holder", "fork_id", "claimed_at", "blocked_by"]
     indexes = {row[1]: row[2] for row in db.execute("PRAGMA index_list(doc_page_claims)")}
     assert indexes["idx_doc_page_claims_thread"] == 0
     assert indexes["idx_doc_page_claims_fork"] == 1
