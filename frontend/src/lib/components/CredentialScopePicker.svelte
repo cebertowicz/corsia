@@ -72,7 +72,7 @@
 					names.push(`future agents in ${project.name}`);
 				}
 			}
-			if ((choice.selection.everyone || choice.selection.outside) && !selection.outside) names.push('future agents outside projects');
+			if ((choice.selection.everyone || choice.selection.outside) && !selection.outside) names.push('future Workspace chats');
 			if (choice.selection.everyone) names.push('new projects');
 		}
 		return names;
@@ -135,7 +135,7 @@
 					{/each}
 				{/if}
 			{/each}
-			{#if !query || 'outside projects'.includes(query) || agentsFor(null).some((agent) => agent.title.toLocaleLowerCase().includes(query))}
+			{#if !query || 'workspace chats'.includes(query) || agentsFor(null).some((agent) => agent.title.toLocaleLowerCase().includes(query))}
 				<div class="group-row">
 					<label class="row"><input type="checkbox" checked={everyone || outside} disabled={everyone} onchange={() => outside = !outside} /><span>Workspace chats</span></label>
 					<button class="expand" type="button" aria-label={`${expanded.has('outside') ? 'Collapse' : 'Expand'} Workspace chats`} aria-expanded={expanded.has('outside') || !!query} onclick={() => expanded = toggle(expanded, 'outside')}>{expanded.has('outside') || query ? '⌄' : '›'}</button>

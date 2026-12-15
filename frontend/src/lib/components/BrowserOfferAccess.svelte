@@ -73,7 +73,7 @@
 				{/if}
 				{#if project}
 					<option value="local" title={`Agents in ${project.name}`} aria-label={`Agents in ${project.name}`}>Agents in {shortenMiddle(project.name, 16)}</option>
-				{:else if data.agent?.active && data.agent.project_id === null}
+				{:else if data.agent && data.agent.project_id === null}
 					<option value="local">Workspace chats</option>
 				{/if}
 				<option value="everyone">Everyone</option>

@@ -59,6 +59,16 @@ it('keeps an inactive agent unselected and permits the empty choice', async () =
 	expect(host.textContent).not.toContain('Only Agent');
 });
 
+it('shows Workspace chats as selected for an inactive agent without a project', async () => {
+	const selection = { ...empty, outside: true };
+	vi.mocked(loadOfferOptions).mockResolvedValue({ ...data, agent: { ...data.agent, active: false, project_id: null }, selection });
+	component = mount(BrowserOfferAccess, { target: host, props: { threadId: 't', domain: 'example.com', onChange: vi.fn() } });
+	await vi.waitFor(() => expect(host.querySelector<HTMLSelectElement>('select')?.value).toBe('local'));
+	const select = host.querySelector<HTMLSelectElement>('select')!;
+	expect(select.selectedOptions[0].textContent).toBe('Workspace chats');
+	expect(host.textContent).not.toContain('Only Agent');
+});
+
 it('offers no archived project and keeps the empty choice savable', async () => {
 	const archivedOptions = { ...options, projects: [], agents: [] };
 	vi.mocked(loadOfferOptions).mockResolvedValue({ ...data, agent: { ...data.agent, active: false }, selection: empty, options: archivedOptions });

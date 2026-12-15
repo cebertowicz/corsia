@@ -115,12 +115,21 @@ it('warns when removing outside access from an archived unlisted agent', async (
 	const footer = document.body.querySelector('.foot-content')!;
 	const statuses = [...footer.querySelectorAll('[role="status"]')];
 	expect(statuses.map((node) => node.textContent)).toEqual([
-		'Access will be removed from future agents outside projects.',
+		'Access will be removed from future Workspace chats.',
 		'Saving signs the shared browser out of example.com.',
 	]);
 	checkbox('Workspace chats').click();
 	flushSync();
 	expect(footer.textContent).not.toContain('Saving signs the shared browser out of');
+});
+
+it('shows Workspace chats when searching for workspace', async () => {
+	await open();
+	const search = document.body.querySelector<HTMLInputElement>('input[placeholder="Search agents and projects"]')!;
+	search.value = 'workspace';
+	search.dispatchEvent(new Event('input', { bubbles: true }));
+	flushSync();
+	expect(checkbox('Workspace chats')).not.toBeNull();
 });
 
 it('keeps the edit and shows a conflict next to Save', async () => {
