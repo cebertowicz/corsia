@@ -4,6 +4,7 @@ import asyncio
 import io
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -49,14 +50,32 @@ async def test_a_stall_dumps_the_blocking_frame_once_and_logs_it(tmp_path, monke
     # One stall of three ticks past the bar still gives exactly one dump.
     assert text.count("event loop stuck") == 1
     assert "_block_the_loop_marker" in text
-    assert [line for line in lines if "event loop stalled" in line and "1 of 50 dumps used" in line]
+    assert [line for line in lines if "event loop stalled" in line and "dump 1 of 50 above" in line]
 
 
 @pytest.mark.asyncio
-async def test_dumps_stop_at_the_cap(tmp_path, monkeypatch):
+async def test_dumps_stop_at_the_cap_and_the_stall_line_says_so(tmp_path, monkeypatch):
     path = tmp_path / "stderr.txt"
-    await _run_with_blocks(monkeypatch, path, [0.6, 0.6], max_dumps=1)
+    lines = await _run_with_blocks(monkeypatch, path, [0.6, 0.6], max_dumps=1)
     assert path.read_text().count("event loop stuck") == 1
+    stalls = [line for line in lines if "event loop stalled" in line]
+    assert len(stalls) == 2
+    assert "dump 1 of 1 above" in stalls[0]
+    assert "no stack dump: all 1 dumps for this process are used" in stalls[1]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_dump_write_is_reported_on_the_stall_line(tmp_path, monkeypatch):
+    def refuse(fd, data):
+        raise OSError(9, "Bad file descriptor")
+
+    monkeypatch.setattr(stall, "os", SimpleNamespace(write=refuse))
+    path = tmp_path / "stderr.txt"
+    lines = await _run_with_blocks(monkeypatch, path, [0.6, 0.6], max_dumps=50)
+    assert "event loop stuck" not in path.read_text()
+    stalls = [line for line in lines if "event loop stalled" in line]
+    assert len(stalls) == 2
+    assert all("no stack dump: writing one failed (OSError: [Errno 9] Bad file descriptor)" in s for s in stalls)
 
 
 @pytest.mark.asyncio

@@ -5,7 +5,8 @@ process records what the main thread was running. The loop stamps the time once 
 thread wakes once a tick and, when the stamp is older than ``STALL_SECONDS``, writes a header line
 and every thread's stack (faulthandler) to stderr, which every launch mode sends to the service log.
 The loop's own cost is one attribute write a tick: it never starts, stops or waits on a thread.
-When the loop resumes, one WARNING line gives the stall's length, so the dump can be matched to the gap.
+When the loop resumes, one WARNING line gives the stall's length and says whether this stall's dump was
+written and, if not, why (resumed before the watcher's check, dumps used up, or the write failed).
 No database, no lock, no new process.
 
 Remove this module, its start line, its RUNTIME_LOOP_TASKS entry, its conftest suspension and the
@@ -38,21 +39,26 @@ MAX_DUMPS = 50
 
 
 class _Beat:
-    """The loop's last stamp, read by the watcher; plain attribute writes, no lock."""
+    """Shared between the loop and the watcher; plain attribute writes, no lock.
+
+    ``at`` is the loop's last stamp, ``dumped_for`` the stamp of the stall last dumped, and ``error``
+    why writing a dump failed, which stops the watcher; the loop reports it on resume.
+    """
 
     def __init__(self) -> None:
         self.at = time.monotonic()
         self.dumps = 0
+        self.dumped_for = -1.0
+        self.error: str | None = None
 
 
 def _watch(beat: _Beat, stop: threading.Event, fd: int, main_ident: int) -> None:
-    dumped_for = -1.0
     while not stop.wait(TICK_SECONDS):
         at = beat.at
         stuck = time.monotonic() - at
-        if stuck < STALL_SECONDS or at == dumped_for or beat.dumps >= MAX_DUMPS or stop.is_set():
+        if stuck < STALL_SECONDS or at == beat.dumped_for or beat.dumps >= MAX_DUMPS or stop.is_set():
             continue
-        dumped_for = at
+        beat.dumped_for = at
         beat.dumps += 1
         header = (
             f"event loop stuck {stuck:.1f} s; every thread's stack follows, main thread 0x{main_ident:016x} "
@@ -61,8 +67,20 @@ def _watch(beat: _Beat, stop: threading.Event, fd: int, main_ident: int) -> None
         try:
             os.write(fd, header.encode())
             faulthandler.dump_traceback(file=fd, all_threads=True)
-        except OSError:
+        except OSError as exc:
+            beat.error = f"{type(exc).__name__}: {exc}"
             return
+
+
+def _dump_note(beat: _Beat, stamp: float) -> str:
+    """Say whether the stall that began at ``stamp`` has a dump, and if not, why."""
+    if beat.error is not None:
+        return f"no stack dump: writing one failed ({beat.error}), so the recorder has stopped"
+    if beat.dumped_for == stamp:
+        return f"'event loop stuck' dump {beat.dumps} of {MAX_DUMPS} above shows every thread's stack"
+    if beat.dumps >= MAX_DUMPS:
+        return f"no stack dump: all {MAX_DUMPS} dumps for this process are used"
+    return "no stack dump: the loop resumed before the watcher's next check"
 
 
 async def loop_stall_stacks_loop() -> None:
@@ -82,14 +100,12 @@ async def loop_stall_stacks_loop() -> None:
     watcher.start()
     try:
         while True:
-            beat.at = time.monotonic()
+            stamp = time.monotonic()
+            beat.at = stamp
             armed = loop.time()
             await asyncio.sleep(TICK_SECONDS)
             stalled = loop.time() - armed
             if stalled >= STALL_SECONDS:
-                logger.warning(
-                    "event loop stalled {:.1f} s; the 'event loop stuck' dump above shows every thread's stack "
-                    "({} of {} dumps used)", stalled, beat.dumps, MAX_DUMPS,
-                )
+                logger.warning("event loop stalled {:.1f} s; {}", stalled, _dump_note(beat, stamp))
     finally:
         stop.set()
