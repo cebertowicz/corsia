@@ -17,7 +17,7 @@ from host_access.browser_session_io import BrowserSessionIO
 from host_access.browser_session_state import (
     COMMAND_TIMEOUT, BrowserRuntime, BrowserSessionCleanupError as BrowserSessionCleanupError,
     BrowserSessionError as BrowserSessionError, BrowserSessionRecord,
-    BrowserSetupError as BrowserSetupError,
+    BrowserSetupError as BrowserSetupError, error_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -295,7 +295,7 @@ class BrowserSessionOwner(BrowserSessionIO):
             except BaseException as exc:
                 if runtime.record.terminal_state == "closed":
                     raise
-                cleanup_error = await launch.close_after_failure(runtime)
+                cleanup_error = await launch.close_after_failure(runtime, exc)
                 if isinstance(exc, asyncio.CancelledError):
                     await self._record_failure(runtime, cleanup_error or exc)
                     raise  # Its leftovers are stopped at the thread's next browser action.
@@ -320,7 +320,7 @@ class BrowserSessionOwner(BrowserSessionIO):
         pending = draining or any(task is not None and not task.done() for task in (settlement, close))
         runtime.record = replace(runtime.record, terminal_state="resetting" if pending else "death_unverified")
         if not pending:
-            logger.warning("browser close not confirmed (%s); stopping what is left of it", type(exc).__name__)
+            logger.warning("browser close not confirmed (%s); stopping what is left of it", error_name(exc))
             self._restart_notices[runtime.record.thread_id] = browser_session_commands.SESSION_RESTARTED
         message = str(exc) if isinstance(exc, BrowserSessionCleanupError) else ("browser cleanup is pending" if pending else "browser cleanup could not be verified")
         return BrowserSessionCleanupError(message, recovery="pending" if pending else "operator_required")

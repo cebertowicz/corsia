@@ -203,9 +203,9 @@ async def test_an_action_during_the_reap_waits_and_the_fresh_browser_is_never_si
         signalled.append(pid)
         return stop(pid, *args, **kwargs)
 
-    async def recording_close(target):
+    async def recording_close(target, cause=None):
         closed.append(target)
-        return await close_after_failure(target)
+        return await close_after_failure(target, cause)
     monkeypatch.setattr(processes, 'stop_orphan_group', recording_stop)
     monkeypatch.setattr(browser_session_launch, 'close_after_failure', recording_close)
     entered, held = asyncio.Event(), asyncio.Event()
@@ -234,6 +234,26 @@ async def test_an_action_during_the_reap_waits_and_the_fresh_browser_is_never_si
 
 async def _set(event):
     event.set()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_chrome_close_after_a_refused_close_still_names_the_refusal(caplog):
+    # The returned cleanup error replaces the close's own cause in the caller's log line, so this line keeps it.
+    from types import SimpleNamespace
+    from host_access import browser_session_launch
+    from host_access.browser_identity import BrowserIdentityChanged
+
+    async def close_fails():
+        raise OSError('chrome close failed')
+    runtime = SimpleNamespace(chrome=SimpleNamespace(close=close_fails))
+    try:  # As _observe raises it: the identity error wrapped in a cleanup error.
+        raise sessions.BrowserSessionCleanupError('browser connected peer identity changed') from BrowserIdentityChanged('x')
+    except sessions.BrowserSessionCleanupError as exc:
+        cause = exc
+    assert isinstance(await browser_session_launch.close_after_failure(runtime, cause), sessions.BrowserSessionCleanupError)
+    assert runtime.chrome is not None
+    assert '(after BrowserSessionCleanupError from BrowserIdentityChanged)' in caplog.text
+    assert 'peer identity changed' not in caplog.text
 
 
 @pytest.mark.asyncio

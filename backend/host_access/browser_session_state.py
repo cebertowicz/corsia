@@ -71,6 +71,12 @@ class BrowserSetupError(BrowserSessionError):
                 "needs cleanup. Tell the user this setup step; browser tools work once it is fixed.")
 
 
+def error_name(exc: BaseException) -> str:
+    """For logs: the type of ``exc`` and of the error it wraps, never their text (it can name runtime identity)."""
+    cause = exc.__cause__
+    return f"{type(exc).__name__} from {type(cause).__name__}" if cause is not None else type(exc).__name__
+
+
 class BrowserSessionCleanupError(BrowserSessionError):
     """Unresolved ownership with an explicit next action, never closure evidence."""
 

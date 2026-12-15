@@ -49,7 +49,7 @@ async def test_actual_socket_slow_ack_and_kernel_peer_identity(synthetic_browser
     await fake.owner.shutdown()
 
 
-async def test_actual_connected_foreign_peer_rejected(synthetic_browser, monkeypatch):
+async def test_actual_connected_foreign_peer_rejected(synthetic_browser, monkeypatch, caplog):
     fake = synthetic_browser
     monkeypatch.setattr(identity, 'socket_artifact_mode', stat.S_ISSOCK)
     fake.real_socket = True
@@ -76,5 +76,8 @@ async def test_actual_connected_foreign_peer_rejected(synthetic_browser, monkeyp
     assert 'thread' not in fake.owner._sessions and fake.owner.live_count() == 1
     assert foreign.binding.pid not in signalled and set(signalled) <= {own.binding.pid}
     assert fake.owner._sessions['foreign'].record is foreign
+    # The refusal still leaves one warning, type name only: it can be the only sign another peer answered.
+    refused = [r for r in caplog.records if r.levelname == 'WARNING' and 'BrowserIdentityChanged' in r.getMessage()]
+    assert len(refused) == 1 and 'peer identity changed' not in caplog.text
     # EOF can end the one-connection test daemon on its own (exit 0); it is never signalled.
     assert (fake.children[foreign.session].poll() or 0) >= 0
