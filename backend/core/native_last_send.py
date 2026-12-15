@@ -43,8 +43,16 @@ def forget_last_send(thread_id: str) -> None:
     _LAST_SEND.pop(thread_id, None)
 
 
-def hold_last_send(state, thread_id: str, reasoning_effort: str | None, messages: list[dict[str, Any]]) -> None:
-    """Hold ``messages`` (never mutated after this) as the thread's last send, with the newest token anchor."""
+def hold_last_send(state, thread_id: str, reasoning_effort: str | None, messages: list[dict[str, Any]], *,
+                   turn: object) -> None:
+    """Hold ``messages`` (never mutated after this) as the thread's last send, with the newest token anchor.
+
+    Only the turn still bound to the thread holds (``turn`` is its cancel handle): a cancelled turn that was
+    unbound or replaced, finishing after the thread moved on, never brings back a send that was dropped."""
+    from infra import state as runtime
+
+    if runtime._active_turns.get(thread_id) is not turn:
+        return
     measured = iteration_context._effective_input_tokens(state.last_measured_call_usage)
     rendered = state.last_measured_rendered_input_tokens
     previous = _LAST_SEND.get(thread_id)
@@ -53,10 +61,10 @@ def hold_last_send(state, thread_id: str, reasoning_effort: str | None, messages
     _LAST_SEND[thread_id] = LastSend(messages, deepcopy(state.tool_definitions), reasoning_effort, measured, rendered)
 
 
-def hold_results(state, thread_id: str) -> None:
+def hold_results(state, thread_id: str, *, turn: object) -> None:
     """Every tool result of the step is in: hold the input the next send starts with."""
     held = _LAST_SEND.get(thread_id)
-    hold_last_send(state, thread_id, held.reasoning_effort if held else None, deepcopy(state.messages))
+    hold_last_send(state, thread_id, held.reasoning_effort if held else None, deepcopy(state.messages), turn=turn)
 
 
 def add_answer(thread_id: str, sent: list[dict[str, Any]], content: str) -> None:

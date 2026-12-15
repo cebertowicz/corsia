@@ -251,54 +251,44 @@ def _response(*, tools: bool, content: str):
                            usage={"prompt_tokens": 10}, ttft_ms=1)
 
 
-@pytest.mark.asyncio
-async def test_a_native_copy_is_what_the_loop_last_sent(monkeypatch):
-    from test_checkpoint_native_resume import _ledger
-
-    from core import fork_last_send, native_last_send, turn_iteration, turn_iteration_context, turn_provider_call
-    from core import turns_steps
+def _cancel_event(turn_id: str):
     from core.native_turn_control import TurnCancelEvent
-    from core.turn_context import NativePreparedContext
     from core.turn_core import TurnIdentity
 
-    thread = "thread-native-copy"
     cancel = TurnCancelEvent()
-    cancel.bind_turn_identity(TurnIdentity("turn-native", 7))
-    sent: list[list[dict]] = []
-    held_during_tool: list = []
-    held_after_results: list = []
-    held_at_send: list = []
-    responses = iter((_response(tools=True, content="reading"), _response(tools=False, content="Drafted.")))
-    step = {"role": "assistant", "content": "reading", "tool_calls": [{"id": "tool-1"}]}
-    result = {"role": "tool", "tool_call_id": "tool-1", "content": "read ok"}
+    cancel.bind_turn_identity(TurnIdentity(turn_id, 7))
+    return cancel
+
+
+async def _native_loop(monkeypatch, thread: str, cancel, responses, execute_tools, *, on_send=None, refit=None):
+    """Run the Native loop for ``thread`` with its provider answering ``responses`` and its tool phase stood in
+    for; ``on_send`` sees each send and ``refit`` runs where the next send is refitted."""
+    from test_checkpoint_native_resume import _ledger
+
+    from core import turn_iteration, turn_iteration_context, turn_provider_call, turns_steps
+    from core.turn_context import NativePreparedContext
+
+    answers = iter(responses)
 
     async def call_provider(*args, **_kwargs):
-        held_at_send.append(native_last_send.last_send(thread).messages)
-        sent.append([dict(message) for message in args[1]])
-        return next(responses), False
-
-    async def execute_tools(_agent, _response, messages, *_args, **_kwargs):
-        # (b) while the call runs, the copy is the send before the step.
-        held_during_tool.append(native_last_send.last_send(thread).messages)
-        return [*messages, step, result]
+        if on_send is not None:
+            on_send(args[1])
+        return next(answers), False
 
     async def no_db(*_args, **_kwargs):
         return None
 
-    async def maintain(*_args, **_kwargs):
-        return None
+    def refitted(*_args, **_kwargs):
+        if refit is not None:
+            refit()
+        return _ledger()
 
     monkeypatch.setattr(turn_provider_call, "call_llm", call_provider)
     monkeypatch.setattr(turns_steps, "execute_tool_calls", execute_tools)
     monkeypatch.setattr(turns_steps, "emit_reasoning", no_db)
     monkeypatch.setattr(turns_steps, "lookup_thread_project_id", lambda _sid: no_db())
-    def refit(*_args, **_kwargs):
-        # Between the step's results and the next send (the next send's refit runs here).
-        held_after_results.append(native_last_send.last_send(thread).messages)
-        return _ledger()
-
-    monkeypatch.setattr(turn_iteration_context, "refit_provider_payload", refit)
-    monkeypatch.setattr(turn_iteration_context, "maintain_native_checkpoint", maintain)
+    monkeypatch.setattr(turn_iteration_context, "refit_provider_payload", refitted)
+    monkeypatch.setattr(turn_iteration_context, "maintain_native_checkpoint", no_db)
     monkeypatch.setattr(turn_iteration, "run_in_db", no_db)
 
     async def on_step(_kind, _payload):
@@ -310,6 +300,42 @@ async def test_a_native_copy_is_what_the_loop_last_sent(monkeypatch):
     await turn_iteration.run_native_iteration(
         agent, "Draft the plan.", thread, "web", thread, on_step, cancel, model="test", turn_provider={},
         model_context_window=100_000, prepared_context=prepared)
+
+
+STEP = {"role": "assistant", "content": "reading", "tool_calls": [{"id": "tool-1"}]}
+RESULT = {"role": "tool", "tool_call_id": "tool-1", "content": "read ok"}
+
+
+@pytest.mark.asyncio
+async def test_a_native_copy_is_what_the_loop_last_sent(monkeypatch):
+    from core import fork_last_send, native_last_send
+    from infra import state
+
+    thread = "thread-native-copy"
+    cancel = _cancel_event("turn-native")
+    monkeypatch.setitem(state._active_turns, thread, cancel)  # the turn is bound to its thread
+    sent: list[list[dict]] = []
+    held_during_tool: list = []
+    held_after_results: list = []
+    held_at_send: list = []
+    step, result = STEP, RESULT
+
+    def on_send(messages):
+        held_at_send.append(native_last_send.last_send(thread).messages)
+        sent.append([dict(message) for message in messages])
+
+    async def execute_tools(_agent, _response, messages, *_args, **_kwargs):
+        # (b) while the call runs, the copy is the send before the step.
+        held_during_tool.append(native_last_send.last_send(thread).messages)
+        return [*messages, step, result]
+
+    def refit():
+        # Between the step's results and the next send (the next send's refit runs here).
+        held_after_results.append(native_last_send.last_send(thread).messages)
+
+    await _native_loop(monkeypatch, thread, cancel,
+                       (_response(tools=True, content="reading"), _response(tools=False, content="Drafted.")),
+                       execute_tools, on_send=on_send, refit=refit)
 
     first, second = sent
     assert held_at_send == [first, second]
@@ -329,6 +355,32 @@ async def test_a_native_copy_is_what_the_loop_last_sent(monkeypatch):
     assert captured == [(None, [*second, {"role": "assistant", "content": "Drafted."}])]
     native_last_send._LAST_SEND.pop(thread)
     assert await fork_last_send.last_send(thread, target=_target("native"), binary=None) == "native_nothing_held"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", ["nothing", "a_later_turn"])
+async def test_a_cancelled_turn_no_longer_bound_never_holds_its_step_again(monkeypatch, bound):
+    """A cancelled Native turn finishing its tool step after the thread's next turn went to another harness
+    (which dropped the held send) holds nothing: only the turn still bound to the thread may hold."""
+    from core import native_last_send
+    from infra import state
+
+    thread = "thread-native-cancelled"
+    cancel = _cancel_event("turn-cancelled")
+    monkeypatch.setitem(state._active_turns, thread, cancel)
+
+    async def execute_tools(_agent, _response, messages, *_args, **_kwargs):
+        cancel.set()
+        if bound == "nothing":
+            state._active_turns.pop(thread)
+        else:
+            state._active_turns[thread] = _cancel_event("turn-later")
+        native_last_send.forget_last_send(thread)  # the thread's next turn was dispatched on another harness
+        return [*messages, STEP, RESULT]
+
+    await _native_loop(monkeypatch, thread, cancel, (_response(tools=True, content="reading"),), execute_tools)
+
+    assert native_last_send.last_send(thread) is None
 
 
 # ---- (d), (e) and what happens when a copy can't be made or can't launch ----

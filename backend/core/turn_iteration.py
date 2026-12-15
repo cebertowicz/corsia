@@ -150,7 +150,8 @@ async def _call_provider(
         await iteration_context.await_transition(state.active_boundary_input.before_provider_write)
         state.boundary_write_started = True
     state.checkpoint_source_messages = deepcopy(state.messages)
-    native_last_send.hold_last_send(state, thread_id, reasoning_effort, state.checkpoint_source_messages)
+    native_last_send.hold_last_send(state, thread_id, reasoning_effort, state.checkpoint_source_messages,
+                                    turn=cancel_event)
     call_binding = await run_in_db(binding_at_call_start, thread_id)
     response, tools_already_streamed = await turn_provider_call.call_llm(
         agent, state.messages, state.tool_definitions, turn_model, provider_params,
@@ -173,7 +174,8 @@ async def _call_provider(
             state.last_measured_rendered_input_tokens = int(
                 state.fit_ledger.rendered_input_tokens
             )
-            native_last_send.hold_last_send(state, thread_id, reasoning_effort, state.checkpoint_source_messages)
+            native_last_send.hold_last_send(state, thread_id, reasoning_effort, state.checkpoint_source_messages,
+                                            turn=cancel_event)
         usage = turn_measured_usage.context_usage_from_latest_call(
             state.context_usage, state.last_measured_call_usage,
             include_context_details=False)
@@ -202,7 +204,7 @@ async def _run_tool_phase(
     # Keep the resumable Assistant Step, excluding tool results and provider-only
     # media, by using the known append boundary rather than trailing role guesses.
     state.checkpoint_source_messages = deepcopy(state.messages[:checkpoint_prefix_size + 1])
-    native_last_send.hold_results(state, thread_id)
+    native_last_send.hold_results(state, thread_id, turn=cancel_event)
     if not cancel_event.is_set() and _steps_left(agent, state) and state.fit_ledger is not None:
         state.fit_ledger = iteration_context.refit_provider_payload(
             state.fit_ledger, state.messages, state.tool_definitions,
