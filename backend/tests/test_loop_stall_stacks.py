@@ -65,6 +65,36 @@ async def test_dumps_stop_at_the_cap_and_the_stall_line_says_so(tmp_path, monkey
 
 
 @pytest.mark.asyncio
+async def test_a_stall_the_watcher_never_checks_does_not_point_at_an_earlier_dump(tmp_path, monkeypatch):
+    real_watch = stall._watch
+
+    class _StopAfterFirstDump:
+        """The watcher's stop event, set as soon as the first dump is written."""
+
+        def __init__(self, beat, stop):
+            self.beat, self.stop = beat, stop
+
+        def wait(self, timeout):
+            return self.stop.wait(timeout) or self.beat.dumps >= 1
+
+        def is_set(self):
+            return self.stop.is_set()
+
+    def watch_until_first_dump(beat, stop, fd, main_ident):
+        real_watch(beat, _StopAfterFirstDump(beat, stop), fd, main_ident)
+
+    monkeypatch.setattr(stall, "_watch", watch_until_first_dump)
+    path = tmp_path / "stderr.txt"
+    lines = await _run_with_blocks(monkeypatch, path, [0.6, 0.6], max_dumps=50)
+    assert path.read_text().count("event loop stuck") == 1
+    stalls = [line for line in lines if "event loop stalled" in line]
+    assert len(stalls) == 2
+    assert "dump 1 of 50 above" in stalls[0]
+    # The second stall has no dump of its own; its line must not cite the first stall's dump.
+    assert "no stack dump: the loop resumed before the watcher's next check" in stalls[1]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_dump_write_is_reported_on_the_stall_line(tmp_path, monkeypatch):
     def refuse(fd, data):
         raise OSError(9, "Bad file descriptor")
