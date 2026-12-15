@@ -32,31 +32,6 @@ def _eligible(db, kind: str, credential_id: str, user_id: str) -> None:
         raise HTTPException(404, 'Credential not found.') from None
 
 
-def _validate_selection(db, selection: object, user_id: str, kind: str, credential_id: str) -> None:
-    from infra.queries import thread_available_sql
-
-    value = credential_scope._selection(selection)
-    previous = credential_scope.get(db, kind, credential_id)
-    old = previous['selection'] if previous else {'projects': [], 'agents': []}
-    projects = db.execute(
-        'SELECT id,status FROM projects WHERE id IN (SELECT value FROM json_each(?))',
-        (json.dumps(value['projects']),),
-    ).fetchall()
-    agents = db.execute(
-        'SELECT t.id,t.project_id,p.status AS project_status, '
-        f'{thread_available_sql("t")} AS active FROM threads t '
-        'LEFT JOIN projects p ON p.id=t.project_id '
-        'WHERE t.user_id=? AND t.spawned_by IS NULL '
-        f'AND {thread_available_sql("t", include_explicit_archives=True)} '
-        'AND t.id IN (SELECT value FROM json_each(?))', (user_id, json.dumps(value['agents'])),
-    ).fetchall()
-    if (len(projects) != len(value['projects']) or len(agents) != len(value['agents']) or
-            any(row['status'] != 'active' and row['id'] not in old['projects'] for row in projects) or
-            any((not row['active'] or (row['project_id'] is not None and row['project_status'] != 'active'))
-                and row['id'] not in old['agents'] for row in agents)):
-        raise ValueError('Invalid credential scope')
-
-
 def _choice(db, kind: str, credential_id: str) -> dict:
     from infra import credential_generations
 
@@ -85,7 +60,7 @@ def _choices(user_id: str) -> dict:
     items = set(key_store.BUILTINS)
     items.update(row['name'] for row in entries if row['label'] is not None and saved_items._added(row['name']))
     scopes = {(row['kind'], row['credential_id']):
-              {'selection': credential_scope._selection(json.loads(row['selection'])), 'revision': row['revision']}
+              {'selection': credential_scope.selection_value(json.loads(row['selection'])), 'revision': row['revision']}
               for row in db.execute('SELECT kind,credential_id,selection,revision FROM credential_scopes')}
     generations = {(row['kind'], row['credential_id']): row['generation']
                    for row in db.execute('SELECT kind,credential_id,generation FROM credential_generations')}
@@ -131,12 +106,16 @@ async def get_scope(kind: str, credential_id: str, user: dict = Depends(require_
 
 
 def _options(kind: str, credential_id: str, user_id: str) -> dict:
-    from infra.queries import thread_available_sql
-
     db = get_db()
     _eligible(db, kind, credential_id, user_id)
     choice = credential_scope.get(db, kind, credential_id)
     selection = choice['selection'] if choice else {'projects': [], 'agents': []}
+    return catalog(db, user_id, selection, include_hidden=kind == 'login' and choice is not None)
+
+
+def catalog(db, user_id: str, selection: dict, *, include_hidden: bool = False) -> dict:
+    from infra.queries import thread_available_sql
+
     rows = db.execute(
         'SELECT t.id,t.title,t.project_id,p.status AS project_status, '
         f'{thread_available_sql("t")} AS active FROM threads t '
@@ -152,11 +131,11 @@ def _options(kind: str, credential_id: str, user_id: str) -> dict:
                 if row['status'] == 'active' or row['id'] in included_projects]
     listed = {agent['id'] for agent in agents}
     hidden_matched_agents = []
-    if kind == 'login' and choice:
+    if include_hidden:
         all_agents = db.execute('SELECT id,project_id FROM threads WHERE user_id=? AND spawned_by IS NULL',
                                 (user_id,)).fetchall()
         hidden_matched_agents = [dict(row) for row in all_agents if row['id'] not in listed and
-                                 credential_scope._matches(selection, row['id'], row['project_id'])]
+                                 credential_scope.selection_covers(selection, row['id'], row['project_id'])]
     return {'projects': projects, 'agents': agents, 'hidden_matched_agents': hidden_matched_agents}
 
 
@@ -181,12 +160,12 @@ async def put_scope(kind: str, credential_id: str, request: Request,
 
             def validate(db) -> None:
                 _eligible(db, kind, credential_id, user['id'])
-                _validate_selection(db, selection, user['id'], kind, credential_id)
+                credential_scope.validate_selection(db, selection, user['id'], kind, credential_id)
                 old = _choice(db, kind, credential_id)
                 if old['revision'] != revision:
                     raise credential_scope.ScopeConflict('The credential choice changed. Review it and try again.')
                 if credential_scope.signs_out(db, kind, credential_id, old['selection'],
-                                              credential_scope._selection(selection)) != signs_out:
+                                              credential_scope.selection_value(selection)) != signs_out:
                     raise credential_scope.ScopeConflict('The credential choice changed. Review it and try again.')
 
             return saved_login_scope.change_scope(kind, credential_id, selection,
@@ -196,4 +175,4 @@ async def put_scope(kind: str, credential_id: str, request: Request,
     except credential_scope.ScopeConflict as exc:
         raise HTTPException(409, str(exc)) from None
     except (ValueError, TypeError):
-        raise HTTPException(400, 'Invalid credential scope.') from None
+        raise HTTPException(400, 'Couldn’t use that choice. Choose who can use it and try again.') from None

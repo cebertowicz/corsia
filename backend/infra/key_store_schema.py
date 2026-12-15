@@ -69,6 +69,12 @@ KEY_STORE_SCHEMA_SQL = """
         value_ref TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS saved_login_never_sites (
+        person_id TEXT NOT NULL,
+        site TEXT NOT NULL,
+        PRIMARY KEY (person_id, site)
+    );
+
     CREATE TABLE IF NOT EXISTS saved_logins (
         id TEXT PRIMARY KEY,
         site TEXT NOT NULL,

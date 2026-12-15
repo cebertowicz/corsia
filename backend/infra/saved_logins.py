@@ -167,8 +167,9 @@ def save_login(
     clean_password = validated_password(password)
     if not isinstance(saved_by, str) or not saved_by:
         raise KeyStoreError(_SAVED_BY_REFUSAL)
-    now = utc_now_iso()
     with write_transaction(db, scope="saved_login_save") as conn:
+        # Written here and nowhere else: save_login is the only writer and this is the transaction that owns it.
+        now = utc_now_iso()
         row = conn.execute(
             "SELECT id FROM saved_logins WHERE site = ? AND username = ?", (clean_site, clean_username),
         ).fetchone()
@@ -187,7 +188,7 @@ def save_login(
             " ON CONFLICT(id) DO UPDATE SET status = excluded.status, saved_by = excluded.saved_by",
             (login_id, clean_site, clean_username, STATUS_OK, saved_by, now),
         )
-    return login_id
+        return login_id
 
 
 def logins_for_site(site: object, *, db: sqlite3.Connection | None = None) -> list[SavedLogin]:

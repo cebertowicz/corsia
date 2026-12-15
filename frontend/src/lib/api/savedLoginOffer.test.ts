@@ -10,18 +10,19 @@ afterEach(() => {
 
 describe('saveOffer: whose words the person reads', () => {
 	it('reports a save', async () => {
-		answer(200, { saved: true });
-		expect(await saveOffer('thread', 'offer-1')).toEqual({ saved: true });
+		const place = { everyone: false, projects: [], outside: true, agents: [] };
+		answer(200, { saved: true, place });
+		expect(await saveOffer('thread', 'offer-1', place)).toEqual({ saved: true, place });
 	});
 
-	it('posts the shown offer’s id with the thread', async () => {
-		const bodies: unknown[] = [];
-		vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
-			bodies.push(JSON.parse(String(init?.body)));
-			return { ok: true, status: 200, json: async () => ({ saved: true }) };
-		}));
-		expect(await saveOffer('thread', 'offer-1')).toEqual({ saved: true });
-		expect(bodies).toEqual([{ thread_id: 'thread', offer_id: 'offer-1' }]);
+	it('posts the shown offer id and selection for a new login, and the id for an update', async () => {
+		const place = { everyone: false, projects: [], outside: true, agents: [] };
+		answer(200, { saved: true, place });
+		await saveOffer('thread', 'offer-1', place);
+		await saveOffer('thread', 'offer-1');
+		const calls = vi.mocked(fetch).mock.calls;
+		expect(JSON.parse(calls[0][1]!.body as string)).toEqual({ thread_id: 'thread', offer_id: 'offer-1', selection: place });
+		expect(JSON.parse(calls[1][1]!.body as string)).toEqual({ thread_id: 'thread', offer_id: 'offer-1' });
 	});
 
 	it.each([404, 409])('passes the server’s sentence through for a %i', async (status) => {

@@ -263,7 +263,7 @@ describe('Settings › Credentials', () => {
 		type(inputs('web-search').value!, VALUE);
 		await submit('web-search');
 		expect(host.textContent).toContain('Enter your CORSIA password.');
-		expect(fetchMock.mock.calls.filter(([url, init]) => url !== '/api/keys' && url !== '/api/saved-logins' && !(url === '/api/credential-scope/choices' && (!init?.method || init.method === 'GET')))).toHaveLength(0);
+		expect(fetchMock.mock.calls.filter(([url, init]) => url !== '/api/keys' && url !== '/api/saved-logins' && !(url === '/api/saved-logins/never-sites' && (!init?.method || init.method === 'GET')) && !(url === '/api/credential-scope/choices' && (!init?.method || init.method === 'GET')))).toHaveLength(0);
 	});
 
 	it('sends the value and password in the body with the session header, and empties both fields', async () => {

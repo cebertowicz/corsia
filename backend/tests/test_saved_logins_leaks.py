@@ -223,7 +223,7 @@ def _offer_refusals(password: str, key: str) -> list[BaseException]:
         lambda: offers.offer_login(key, "https://example.com", password + "\x00", password),
         lambda: offers.offer_login(key, "https://example.com", "me", password + "\x00"),
         lambda: offers.note_username(key, password, password + "\x00"),
-        lambda: offers.save_offer(key, "0" * 32, saved_by="person"),
+        lambda: offers.save_offer(key, "0" * 32, saved_by="person", selection={'everyone': False, 'projects': [], 'outside': True, 'agents': []}),
     ]
     raised = []
     for attempt in attempts:
@@ -263,10 +263,9 @@ async def test_an_offered_password_appears_nowhere_but_the_values_file(state, tm
     password, marker = _sentinel()
     forms = _forms(password, marker)
     key, body = "t-1:s1", {"thread_id": "t-1"}
-
     def save_body() -> dict:
-        """The pane's save body for the offer held now: it posts the shown offer's id."""
-        return {**body, "offer_id": offers._offers[key].offer_id}
+        """The pane posts the current offer's id and selection."""
+        return {**body, "offer_id": offers._offers[key].offer_id, 'selection': {'everyone': False, 'projects': [], 'outside': True, 'agents': []}}
 
     responses: list[str] = []
     snapshots: list[dict[Path, bytes]] = []

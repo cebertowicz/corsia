@@ -380,9 +380,9 @@
 		<BrowserPageStatus status={pageStatus} {streaming} {ended} onreconnect={connect} onretry={() => void go()} onundo={paneErrors.canUndoCut ? () => { socket?.send(JSON.stringify({ type: 'clipboard_undo' })); paneErrors.resetUndo(); } : undefined} />
 		<!-- Once the person is typing into a page field, the field itself is what the notice asked for; on a short phone the notice would cover it. -->
 		{#if passwordNotice && !(keyboardOpen && fieldFocused)}<BrowserPasswordNotice top={keyboardOpen} />{/if}
-		<BrowserSaveOffer bind:this={saveOffer} {threadId} {passwordPage} onrestorefocus={() => canvas.focus()} />
 		{#if chooser}{#key chooser.id}<BrowserFileChooser {threadId} {chooser} anchor={() => pageBoxOnScreen(canvas, width, height, chooser?.field)} onclose={() => { chooser = null; }} onrestorefocus={() => canvas.focus()} />{/key}{/if}
 	</div>
+	<BrowserSaveOffer bind:this={saveOffer} {threadId} {passwordPage} onrestorefocus={() => canvas.focus()} />
 </div>
 
 <style>

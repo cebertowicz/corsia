@@ -186,13 +186,14 @@ test.describe('the pane save-login offer', () => {
 				await expect(dock(page)).toContainText('Save the example.com login for agents?');
 				await expect(dock(page)).toContainText('sam@example.com');
 				await expect(dock(page).locator('input, textarea')).toHaveCount(0);
-				// It lies over the page's bottom edge: flush with it, over the canvas, which keeps its size.
+				// It is a dock, not an overlay: it takes its own strip below the canvas, flush with the pane's bottom
+				// edge, and the canvas above it keeps its width and loses exactly the strip's height.
 				await page.waitForTimeout(400);
 				const [dockBox, canvasBox] = await Promise.all([dock(page).boundingBox(), canvas.boundingBox()]);
-				expect(dockBox!.y + dockBox!.height).toBeCloseTo(canvasBox!.y + canvasBox!.height, 0);
-				expect(dockBox!.y).toBeLessThan(canvasBox!.y + canvasBox!.height);
+				expect(dockBox!.y).toBeCloseTo(canvasBox!.y + canvasBox!.height, 0);
+				expect(dockBox!.height).toBeGreaterThan(0);
 				expect(Math.abs(canvasBox!.width - view.width)).toBeLessThanOrEqual(1);
-				expect(Math.abs(canvasBox!.height - view.height)).toBeLessThanOrEqual(1);
+				expect(Math.abs(canvasBox!.height + dockBox!.height - view.height)).toBeLessThanOrEqual(1);
 				// The surface of the document review bar's dock: secondary background, rounded top corners, and its hairline on the top and sides, none along the bottom.
 				const surface = await dock(page).evaluate((node) => {
 					const style = getComputedStyle(node);
@@ -221,8 +222,11 @@ test.describe('the pane save-login offer', () => {
 				if (size.width <= 768) for (const box of [saveBox!, notNowBox!]) expect(box.height).toBeGreaterThanOrEqual(43.5);
 				// Save and Not now do different things: at least the wider button's width of room sits between them.
 				expect(notNowBox!.x - (saveBox!.x + saveBox!.width)).toBeGreaterThanOrEqual(Math.max(saveBox!.width, notNowBox!.width));
-				// The agent's viewport did not resize because the dock appeared, and the screen reader hears what the screen shows.
-				expect(resizes.length).toBe(settled);
+				// The dock shrinks the canvas, so the pane asks the agent's page for the smaller viewport: the
+				// ResizeObserver redraws and re-sends the appearance 150 ms later (BrowserLeaf.svelte:322-329,
+				// browserPaneGeometry.ts:17-22). The screen reader hears what the screen shows.
+				await expect.poll(() => resizes.length).toBeGreaterThan(settled);
+				expect((resizes.at(-1) as { height: number }).height).toBeLessThan(view.height);
 				await expect(page.locator('[aria-live="polite"]', { hasText: 'Save the example.com login for agents? sam@example.com' }).first()).toBeAttached();
 				await shot(page, size.name, scheme, '1-ideal');
 
@@ -251,6 +255,7 @@ test.describe('the pane save-login offer', () => {
 				await page.waitForTimeout(400);
 				// A content swap has no size jump (motion.md): the dock keeps the height it had while it asked.
 				const askingHeight = (await dock(page).boundingBox())!.height;
+				const appearancesBeforeSwap = resizes.length;
 				// The page's clock is stopped here so the fade can be caught part-way.
 				await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
 				await dock(page).getByRole('button', { name: 'Save' }).click();
@@ -258,6 +263,9 @@ test.describe('the pane save-login offer', () => {
 				await expect(page.locator('[aria-live="polite"]', { hasText: 'Saved' }).first()).toBeAttached();
 				const savedHeight = (await dock(page).boundingBox())!.height;
 				expect(Math.abs(savedHeight - askingHeight)).toBeLessThanOrEqual(1);
+				// The swap resizes nothing at all: holdHeight() pins the strip's height first, so the pane sends no
+				// appearance and the agent's page is not reflowed a second time while the person watches it.
+				expect(resizes.length).toBe(appearancesBeforeSwap);
 				// The measured pair goes in the report, so the design review can read the swap's size at each width.
 				test.info().annotations.push({ type: 'dock height', description: `${size.name} ${scheme}: asking ${askingHeight.toFixed(1)} px, Saved ${savedHeight.toFixed(1)} px` });
 				// The line at full opacity, before the fade starts: the state the fading frames never showed.

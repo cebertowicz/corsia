@@ -2,7 +2,9 @@
 	import { tick, untrack } from 'svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
-	import { declineOffer, fetchSaveOffer, saveOffer, type SaveOffer } from '$lib/api/savedLoginOffer';
+	import { declineOffer, fetchSaveOffer, neverOffer, saveOffer, type SaveOffer } from '$lib/api/savedLoginOffer';
+	import { scopeSummary, type CredentialSelection, type ScopeOptions } from '$lib/api/credentialScope';
+	import BrowserOfferAccess from './BrowserOfferAccess.svelte';
 	import { hostInDomain } from '$lib/browserAddress';
 	import { SAVE_OFFER_TEXT as text, shortenMiddle } from '$lib/browserSaveOfferText';
 	import { CONFIRMATION_HOLD_MS } from '$lib/confirmationHold';
@@ -10,7 +12,7 @@
 	import { blockSlot } from '$lib/slotMotion';
 
 	/**
-	 * The offer to save a login the person just made in this pane, laid over the bottom edge of the page, never resizing it.
+	 * The offer to save a login docks in its own strip under the page, which shrinks while the offer is up.
 	 * It asks the server only after the person typed or pasted into a password page, never polls,
 	 * and never shows or asks for a password.
 	 *
@@ -54,6 +56,9 @@
 	// The server's sentence for a refusal that cannot succeed (a 404 or a 409): it takes the question's place, Save goes, and Close stays.
 	let refusal = $state<string | null>(null);
 	let saving = $state(false);
+	let selection = $state<CredentialSelection | null>(null);
+	let scopeOptions = $state<ScopeOptions | null>(null);
+	let confirmation = $state('');
 	let announcement = $state('');
 	let dock = $state<HTMLElement | undefined>();
 	let saveButton = $state<HTMLButtonElement | undefined>();
@@ -63,7 +68,7 @@
 	let askAgain = false;
 	let generation = 0;
 	// Counts the offers shown: a save answer for an offer that a newer one has replaced changes nothing on screen.
-	let shown = 0;
+	let shown = $state(0);
 	let timers: ReturnType<typeof setTimeout>[] = [];
 	let wasPasswordPage = false;
 
@@ -119,6 +124,8 @@
 		timers = [];
 		shown++;
 		offer = next;
+		selection = null;
+		scopeOptions = null;
 		username = next.username;
 		phase = 'asking';
 		heldHeight = null;
@@ -191,14 +198,14 @@
 	$effect(() => () => untrack(reset));
 
 	async function save() {
-		if (!offer || saving) return;
+		if (!offer || saving || (!offer.update && !selection)) return;
 		saving = true;
 		failure = null;
 		// Emptied while the save runs, so the same failure line twice in a row is still a change the live region reads out.
 		announcement = '';
 		const mine = generation, mineShown = shown;
 		const sent = offer;
-		const result = await saveOffer(threadId, sent.offer_id);
+		const result = await saveOffer(threadId, sent.offer_id, sent.update ? undefined : selection!);
 		if (mine !== generation || mineShown !== shown || !offer) return;
 		// The server holds a different offer: a sign-in landed while this save was in flight. Ask again before deciding:
 		// the newer offer takes the dock, and this save stored nothing.
@@ -230,7 +237,17 @@
 		if (focusWasHere) onrestorefocus();
 		holdHeight();
 		phase = 'saved';
-		announcement = offer.update ? text.updated : text.saved;
+		const names = { project_names: Object.fromEntries((scopeOptions?.projects ?? []).map((item) => [item.id, item.name])), agent_names: Object.fromEntries((scopeOptions?.agents ?? []).map((item) => [item.id, item.title])) };
+		// A summary word is not the place: the selection the server answered with decides the line. A login already
+		// saved by another path gets no scope row from this save, so the answer can carry no selection at all, and a
+		// deliberately empty choice is summarized in its own words. Either way there is no place to name, so the line
+		// says what happens instead.
+		const chosen = result.place;
+		const named = !!chosen && (chosen.everyone || chosen.outside || chosen.projects.length > 0 || chosen.agents.length > 0);
+		if (offer.update) confirmation = text.updated;
+		else if (!named) confirmation = text.askEachTime;
+		else confirmation = `Saved for ${scopeSummary({ selection: chosen, revision: 0 }, names)}`;
+		announcement = confirmation;
 		finishAfterHold();
 	}
 
@@ -282,6 +299,19 @@
 		return { duration, css: (t: number) => `opacity: ${t * from}` };
 	}
 
+	async function never() {
+		if (!offer || saving) return;
+		saving = true;
+		failure = null;
+		const mine = generation, mineShown = shown;
+		const done = await neverOffer(threadId, offer.site);
+		if (mine !== generation || mineShown !== shown || !offer) return;
+		saving = false;
+		if (done !== 'saved') { failure = done === 'rejected' ? text.neverSaveFailed : text.neverNoAnswer; announcement = failure; return; }
+		if (!document.activeElement || document.activeElement === document.body) onrestorefocus();
+		close();
+	}
+
 	function notNow() {
 		if (!offer) return;
 		onrestorefocus();
@@ -309,6 +339,9 @@
 					{#if !refusal}
 						<p class="username probe" aria-hidden="true" bind:this={nameProbe}><span bind:this={nameProbeText}></span></p>
 						<p class="username" title={offer.username}><span aria-hidden="true">{username}</span><span class="sr-only">{offer.username}</span></p>
+						{#if !offer.update}
+							{#key shown}<BrowserOfferAccess {threadId} domain={offer.domain} onChange={(value, options) => { selection = value; scopeOptions = options; }} />{/key}
+						{/if}
 					{/if}
 					{#if failure}<p class="error" in:blockSlot out:blockSlot>{failure}</p>{/if}
 				</div>
@@ -316,20 +349,25 @@
 					{#if refusal}
 						<Button variant="ghost" bind:el={closeButton} onclick={notNow}>{text.close}</Button>
 					{:else}
-						<span class="save"><Button variant="primary" loading={saving} bind:el={saveButton} onclick={() => void save()}>{offer.update ? text.update : text.save}</Button></span>
+						{#if !offer.update}<Button variant="ghost" disabled={saving} onclick={() => void never()}>{text.never}</Button>{/if}
 						<Button variant="ghost" onclick={notNow}>{text.notNow}</Button>
+						<span class="save"><Button variant="primary" loading={saving} disabled={!offer.update && !selection} bind:el={saveButton} onclick={() => void save()}>{offer.update ? text.update : text.save}</Button></span>
 					{/if}
 				</div>
 			</div>
 		{:else}
-			<p class="done" aria-hidden="true">{offer.update ? text.updated : text.saved}</p>
+			<p class="done" aria-hidden="true">{confirmation}</p>
 		{/if}
 	</div>
 {/if}
 
 <style>
-	/* The docked card of the document review bar (.rb-dock): over the page's bottom edge, solid, top corners rounded, and the same hairline on its top and sides, so its edge shows on a white page. */
-	.save-offer { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; box-sizing: border-box; container-type: inline-size; display: flex; flex-direction: column; justify-content: center; border: 1px solid var(--border-subtle); border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--bg-secondary); box-shadow: var(--glass-elevation-1); animation: dock-in var(--dur-standard) var(--ease-entrance) backwards; transition: opacity var(--dur-standard) var(--ease-snap); }
+	/* The docked card of the document review bar (.rb-dock): solid, top corners rounded, and the same hairline on its
+	   top and sides, so its edge shows on a white page. It takes its own strip under the canvas rather than floating
+	   over it, which is what the approved frames draw; the canvas above it shrinks by this strip's height. The pane
+	   then re-fits the agent's page to that smaller canvas (the ResizeObserver in BrowserLeaf and paneAppearance),
+	   and pointer mapping needs nothing for it: paneCoordinates uses panePlacement to read the canvas's current rect. */
+	.save-offer { flex: none; width: 100%; box-sizing: border-box; container-type: inline-size; display: flex; flex-direction: column; justify-content: center; border: 1px solid var(--border-subtle); border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--bg-secondary); box-shadow: var(--glass-elevation-1); animation: dock-in var(--dur-standard) var(--ease-entrance) backwards; transition: opacity var(--dur-standard) var(--ease-snap); }
 	.save-offer.fading { opacity: 0; }
 	@keyframes dock-in { from { opacity: 0; transform: translateY(var(--space-4)); } }
 	@keyframes dock-fade { from { opacity: 0; } }
@@ -340,8 +378,8 @@
 	.username { margin-top: var(--space-1); overflow: hidden; white-space: nowrap; font-size: var(--text-footnote); line-height: 1.4; color: var(--text-secondary); }
 	.probe { position: absolute; inset-inline: 0; top: 0; margin: 0; visibility: hidden; pointer-events: none; }
 	.error { margin-top: var(--space-1); font-size: var(--text-footnote); color: var(--red-text); }
-	/* Save and Not now sit right-aligned as a pair. They do different things, so at least a target's width of room sits between them. */
-	.actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; margin-left: auto; gap: var(--space-2) calc(var(--space-8) * 2); }
+	/* The decisions wrap only when the pane is too narrow for one row. */
+	.actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; margin-left: auto; gap: var(--space-3); }
 	/* While saving the spinner takes the label's place, so Save keeps its width and Not now stays under the person's thumb. */
 	.save { display: inline-flex; }
 	.save :global(.btn.loading) { color: transparent; }
@@ -350,12 +388,7 @@
 	/* The confirmation line takes the body's padding, and the dock holds it in the middle of the height the question had. */
 	.done { padding: var(--space-3) var(--space-4) calc(var(--space-3) + var(--safe-bottom, 0px)); font-size: var(--text-subhead); color: var(--text-secondary); }
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-	/* Wide enough, the pair sits on the right of the question and username; narrower, it takes its own row, still on the right. */
-	@container (min-width: 36em) {
-		.body { flex-direction: row; align-items: center; gap: var(--space-4); }
-		.copy { flex: 1; }
-		.actions { flex: none; }
-	}
+	/* On narrow or touch screens the decisions use the standard touch target. */
 	@media (max-width: 48em), (pointer: coarse) { .actions :global(.btn) { height: var(--touch-target); } }
 	/* Reduced motion keeps a crossfade rather than an instant swap, which is what motion.md asks for a content change. The app's reset sets every animation to 0.01ms with !important, so the tight duration has to out-rank it. */
 	@media (prefers-reduced-motion: reduce) { .save-offer { animation-name: dock-fade; animation-duration: var(--dur-tight) !important; animation-timing-function: var(--ease-snap); } }

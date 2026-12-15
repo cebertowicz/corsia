@@ -4,7 +4,7 @@
 	import ProjectReachChoice from './ProjectReachChoice.svelte';
 	import { loadCredentialChoice, loadScopeOptions, saveCredentialChoice, type CredentialChoice, type CredentialKind, type CredentialSelection, type ScopeAgent, type ScopeOptions, type ScopeProject } from '$lib/api/credentialScope';
 
-	let { kind, id, name, site = '', onClose, onSaved }: { kind: CredentialKind; id: string; name: string; site?: string; onClose: () => void; onSaved: (choice: CredentialChoice, options: ScopeOptions) => void } = $props();
+	let { kind, id, name, site = '', provisional, onClose, onSaved }: { kind: CredentialKind; id: string; name: string; site?: string; provisional?: { selection: CredentialSelection; options: ScopeOptions; expandProject?: string }; onClose: () => void; onSaved: (choice: CredentialChoice, options: ScopeOptions) => void } = $props();
 	let choice = $state<CredentialChoice | null>(null);
 	let options = $state<ScopeOptions>({ projects: [], agents: [], hidden_matched_agents: [] });
 	let everyone = $state(false);
@@ -21,8 +21,9 @@
 		loading = true;
 		error = '';
 		try {
-			const current = await loadCredentialChoice(kind, id);
-			const catalog = await loadScopeOptions(kind, id);
+			const current = provisional ? { selection: provisional.selection, revision: 0 } : await loadCredentialChoice(kind, id);
+			const catalog = provisional ? provisional.options : await loadScopeOptions(kind, id);
+			if (provisional?.expandProject) expanded = new Set([provisional.expandProject]);
 			choice = current;
 			options = catalog;
 			everyone = current.selection?.everyone ?? false;
@@ -63,7 +64,7 @@
 			(agent.project_id === null ? value.outside : value.projects.includes(agent.project_id)));
 	}
 	const losses = $derived.by(() => {
-		if (!choice?.selection) return [];
+		if (provisional || !choice?.selection) return [];
 		const names = options.agents.filter((agent) => matches(choice!.selection, agent) && !matches(selection, agent)).map((agent) => agent.title);
 		if (!selection.everyone) {
 			for (const project of options.projects) {
@@ -71,21 +72,21 @@
 					names.push(`future agents in ${project.name}`);
 				}
 			}
-			if ((choice.selection.everyone || choice.selection.outside) && !selection.outside) names.push('future agents outside projects');
+			if ((choice.selection.everyone || choice.selection.outside) && !selection.outside) names.push('future Workspace chats');
 			if (choice.selection.everyone) names.push('new projects');
 		}
 		return names;
 	});
-	const removesAgent = $derived(!!choice?.selection && ((choice.selection.everyone && !selection.everyone) ||
+	const removesAgent = $derived(!provisional && !!choice?.selection && ((choice.selection.everyone && !selection.everyone) ||
 		[...options.agents, ...options.hidden_matched_agents].some((agent) => matches(choice!.selection, agent) && !matches(selection, agent))));
 	const summary = $derived.by(() => {
 		if (everyone) return 'Everyone';
 		const names = [
 			...options.projects.filter((project) => selectedProjects.has(project.id)).map((project) => project.name),
-			...(outside ? ['Outside projects'] : []),
+			...(outside ? ['Workspace chats'] : []),
 			...options.agents.filter((agent) => selectedAgents.has(agent.id) && !(agent.project_id ? selectedProjects.has(agent.project_id) : outside)).map((agent) => agent.title),
 		];
-		if (!names.length) return choice?.selection === null ? 'Not chosen: agents ask you each time.' : "No one: agents ask you each time; scripts and commands can’t use it.";
+		if (!names.length) return choice?.selection === null ? 'Not chosen: agents ask you for approval to fill each time.' : "No one: agents ask you for approval to fill each time; scripts and commands can’t use it.";
 		return names.length <= 3 ? names.join(', ') : `${names.length} selected`;
 	});
 	function close() { if (!saving) onClose(); }
@@ -93,7 +94,10 @@
 		if (!choice || saving) return;
 		saving = true;
 		error = '';
-		try { onSaved(await saveCredentialChoice(kind, id, { selection, revision: choice.revision, signs_out: kind === 'login' && removesAgent }), options); }
+		try {
+			const result = provisional ? { selection, revision: 0 } : await saveCredentialChoice(kind, id, { selection, revision: choice.revision, signs_out: kind === 'login' && removesAgent });
+			onSaved(result, options);
+		}
 		catch (cause) {
 			error = cause instanceof Error ? cause.message : 'Couldn’t save this choice. Try again.';
 		}
@@ -131,13 +135,13 @@
 					{/each}
 				{/if}
 			{/each}
-			{#if !query || 'outside projects'.includes(query) || agentsFor(null).some((agent) => agent.title.toLocaleLowerCase().includes(query))}
+			{#if !query || 'workspace chats'.includes(query) || agentsFor(null).some((agent) => agent.title.toLocaleLowerCase().includes(query))}
 				<div class="group-row">
-					<label class="row"><input type="checkbox" checked={everyone || outside} disabled={everyone} onchange={() => outside = !outside} /><span>Outside projects</span></label>
-					<button class="expand" type="button" aria-label={`${expanded.has('outside') ? 'Collapse' : 'Expand'} Outside projects`} aria-expanded={expanded.has('outside') || !!query} onclick={() => expanded = toggle(expanded, 'outside')}>{expanded.has('outside') || query ? '⌄' : '›'}</button>
+					<label class="row"><input type="checkbox" checked={everyone || outside} disabled={everyone} onchange={() => outside = !outside} /><span>Workspace chats</span></label>
+					<button class="expand" type="button" aria-label={`${expanded.has('outside') ? 'Collapse' : 'Expand'} Workspace chats`} aria-expanded={expanded.has('outside') || !!query} onclick={() => expanded = toggle(expanded, 'outside')}>{expanded.has('outside') || query ? '⌄' : '›'}</button>
 				</div>
 				{#if expanded.has('outside') || query}
-					{#each agentsFor(null).filter((agent) => visibleAgent(agent, 'Outside projects')) as agent (agent.id)}
+					{#each agentsFor(null).filter((agent) => visibleAgent(agent, 'Workspace chats')) as agent (agent.id)}
 						<label class="row child"><input type="checkbox" checked={everyone || outside || selectedAgents.has(agent.id)} disabled={everyone || outside || (!agent.active && !choice.selection?.agents.includes(agent.id))} onchange={() => selectedAgents = toggle(selectedAgents, agent.id)} /><span>{agent.title}</span></label>
 					{/each}
 				{/if}
@@ -149,7 +153,7 @@
 			{#if choice && error}<p class="error" role="alert">{error}</p>{/if}
 			{#if losses.length}<p class="note" role="status">Access will be removed from {losses.join(', ')}.</p>{/if}
 			{#if kind === 'login' && removesAgent}<p class="note" role="status">Saving signs the shared browser out of {site}.</p>{/if}
-			<div class="foot"><span class="note">{choice ? summary : ''}</span><div class="actions"><Button variant="ghost" onclick={close} disabled={saving}>Cancel</Button><Button variant="primary" onclick={save} disabled={!choice || loading} loading={saving}>Save</Button></div></div>
+			<div class="foot"><span class="note">{choice ? summary : ''}</span><div class="actions"><Button variant="ghost" onclick={close} disabled={saving}>Cancel</Button><Button variant="primary" onclick={save} disabled={!choice || loading} loading={saving}>{provisional ? 'Done' : 'Save'}</Button></div></div>
 		</div>
 	{/snippet}
 </Modal>
