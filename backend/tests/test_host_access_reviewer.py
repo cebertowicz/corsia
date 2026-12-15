@@ -339,7 +339,7 @@ async def test_usage_row_carries_only_the_target_account_id(
 
 
 def test_codex_review_usage_is_disjoint_with_explicit_zero_cache_creation() -> None:
-    from host_access.review_telemetry import recorded_usage
+    from llm.isolated_contract import recorded_usage
 
     usage = recorded_usage(_telemetry(
         _target("codex"), prompt_tokens=100, completion_tokens=20,
@@ -354,7 +354,7 @@ def test_codex_review_usage_is_disjoint_with_explicit_zero_cache_creation() -> N
 
 
 def test_codex_review_usage_delegates_an_inconsistent_cache_to_the_canonical_owner() -> None:
-    from host_access.review_telemetry import recorded_usage
+    from llm.isolated_contract import recorded_usage
     from infra.provider_usage import from_codex
 
     telemetry = _telemetry(

@@ -150,9 +150,9 @@ async def _record_title_usage(observed: list[Any], thread_id: str | None) -> Non
     # llm_usage.thread_id is NOT NULL, so a title call with no thread has no row to write.
     if thread_id is None:
         return
-    from host_access.review_telemetry import recorded_usage
     from infra.db_async import run_in_db
     from infra.llm_usage import record_llm_usage
+    from llm.isolated_contract import recorded_usage
     from subagents.usage_model import detached_usage_model_id
 
     for telemetry in observed:
