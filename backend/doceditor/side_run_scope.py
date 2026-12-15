@@ -77,9 +77,16 @@ def _no_page_named(page, working_dir: str) -> str:
     artifact_id: the page as the call takes it."""
     from prompts.comment_side_run import NO_PAGE_NAMED
 
+    key, value = page_key(page, working_dir)
+    return NO_PAGE_NAMED.format(key=key, value=value)
+
+
+def page_key(page, working_dir: str) -> tuple[str, str]:
+    """How a comment tool call names the page, as the instruction and the no-page refusal say it: doc_path
+    with the path its tools take, or artifact_id for a page with no stored path."""
     if page["path"]:
-        return NO_PAGE_NAMED.format(key="doc_path", value=tool_path(page["path"], working_dir))
-    return NO_PAGE_NAMED.format(key="artifact_id", value=page["artifact_id"])
+        return "doc_path", tool_path(page["path"], working_dir)
+    return "artifact_id", str(page["artifact_id"])
 
 
 def _plan_refusal(db, node_id: str, follow_up: bool = False) -> str:

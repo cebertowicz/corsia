@@ -84,7 +84,7 @@ def _cold_request(fork_id: str):
 def _instruction(db, fork_id: str) -> tuple[str, str, str]:
     """The page's instruction, the agent's thread and its tools' working folder; raises once the claim is gone."""
     from doceditor import feedback_answered
-    from doceditor.side_run_scope import page_label, page_of, working_dir_of
+    from doceditor.side_run_scope import page_key, page_label, page_of, working_dir_of
     from plans import public
     from prompts.comment_side_run import instruction
 
@@ -94,9 +94,10 @@ def _instruction(db, fork_id: str) -> tuple[str, str, str]:
     working_dir = working_dir_of(db, str(page["thread_id"]))
     node = public.get_node(str(page["node_id"]), db=db)
     comments, edits = feedback_answered.unanswered(db, node.id), feedback_answered.unchecked_edits(db, node.id)
+    key, value = page_key(page, working_dir)
     text = instruction(
-        page=page_label(page, working_dir), task=node.title, node_id=node.id, plan_id=node.plan_id,
-        revision=node.revision, description=str(node.description or ""),
+        page=page_label(page, working_dir), key=key, value=value, task=node.title, node_id=node.id,
+        plan_id=node.plan_id, revision=node.revision, description=str(node.description or ""),
         open_lines=public.owed_lines(db, comments, edits) if comments or edits else "",
     )
     return text, str(page["thread_id"]), working_dir

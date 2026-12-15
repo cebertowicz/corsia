@@ -18,7 +18,7 @@ FOLLOW_UP_CALL = (
     "plan_read and use its revision."
 )
 
-INSTRUCTION = """You are a side run of yourself: the same agent, copied from where you were, to work only on {page}. Your main run carries on with what it was doing; don't continue that work here. You can read files, and you can change only this page and its comments. The one plan change you can make is adding a follow-up to this page's task; any other is refused.
+INSTRUCTION = """You are a side run of yourself: the same agent, copied from where you were, to work only on {page}. Your main run carries on with what it was doing; don't continue that work here. You can read files, and you can change only this page and its comments. Comment tools name it as {key} "{value}". The one plan change you can make is adding a follow-up to this page's task; any other is refused.
 
 Your task for this page is "{task}" (task {node_id} in plan {plan_id}). Here is what it holds, as it arrived:
 {description}
@@ -34,7 +34,7 @@ Answer each comment in its thread: reply to it, resolve it, acknowledge it, or a
 
 If you're told a write merged with the person's typing, read the page again and fix any sentence that reads as a mix.
 
-Work off this page (another file, your plan, starting a worker) is for your main run, which may be changing those things now. When the discussion here leaves work for later, add it as a follow-up to this page's task, with intent for what was agreed and acceptance_criteria for what done means, so your main run can do it without re-reading the page. """ + FOLLOW_UP_CALL + """ End your last message with a section headed "For the agent:" that lists anything else for your main run. If you can't read the page, change nothing and say so there. Leave the section out if there is none."""
+Work off this page (another file, your plan, starting a worker) is for your main run, which may be changing those things now. When the discussion here leaves work for later, add it as a follow-up to this page's task, with intent for what was agreed and acceptance_criteria for what done means, so your main run can do it without re-reading the page. """ + FOLLOW_UP_CALL + """ End your last message with a section headed "For the agent:" that lists anything else this page leaves for your main run. Don't check your main run's other work, and don't tell it what to do next on that work. If you can't read the page, change nothing and say so there. Leave the section out if there is none."""
 
 # The heading the side run ends its last message with.
 NOTE_HEADING = "For the agent:"
@@ -75,14 +75,16 @@ OVER_ROOM_TEXT = (
 )
 
 
-def instruction(*, page: str, task: str, node_id: str, plan_id: str, revision: int, description: str,
-                open_lines: str) -> str:
+def instruction(*, page: str, key: str, value: str, task: str, node_id: str, plan_id: str, revision: int,
+                description: str, open_lines: str) -> str:
     """The side run's whole instruction for one page; ``page`` is its name and the path its tools take
-    (``side_run_scope.page_label``), and the task's ids and revision are what its plan calls take."""
+    (``side_run_scope.page_label``), ``key`` and ``value`` how its comment tools name it
+    (``side_run_scope.page_key``), and the task's ids and revision are what its plan calls take."""
     from plans.public import MAX_INTENT_BYTES
 
     return INSTRUCTION.format(
-        page=page, task=task, node_id=node_id, plan_id=plan_id, revision=revision, max_intent_bytes=MAX_INTENT_BYTES,
+        page=page, key=key, value=value, task=task, node_id=node_id, plan_id=plan_id, revision=revision,
+        max_intent_bytes=MAX_INTENT_BYTES,
         description=without_notes(description).strip() or "(nothing more)", open_lines=open_lines or "(nothing)",
     )
 

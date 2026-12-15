@@ -318,11 +318,16 @@ def test_a_page_with_no_stored_path_is_named_by_its_artifact_id(isolated_db, sta
         artifact_id, _root, _page, fork_id = side_run_page(db)
         db.execute("UPDATE artifact_identities SET path=NULL WHERE id=?", (artifact_id,))
         db.commit()
+        from core.comment_side_run_runtime import _instruction
+
+        instruction, _thread, _working_dir = _instruction(db, fork_id)
     finally:
         db.close()
     with pytest.raises(PermissionError) as refused:
         authorize_tool(_request(fork_id), "doc_comment_create", {"body": "x"})
     assert str(refused.value) == f'Name this page in the call: artifact_id "{artifact_id}".'
+    # The instruction names the page the same way the refusal does.
+    assert f'its comments. Comment tools name it as artifact_id "{artifact_id}". The one plan' in instruction
 
 
 def test_every_call_is_refused_once_the_claim_is_gone(isolated_db, started):
@@ -445,8 +450,9 @@ def test_the_instruction_holds_the_task_its_open_items_and_says_never_change_the
         f'holding exactly node_id "{page}", expected_revision {node.revision}, title, size, intent and '
         "acceptance_criteria, with no other keys. Keep intent to at most 600 bytes. If the call is refused as "
         "stale, read the task with plan_read and use its revision. "
-        'End your last message with a section headed "For the agent:" that lists anything else for your main run. '
-        "If you can't read the page, change nothing and say so there. Leave the section out if there is none.")
+        'End your last message with a section headed "For the agent:" that lists anything else this page leaves '
+        "for your main run. Don't check your main run's other work, and don't tell it what to do next on that "
+        "work. If you can't read the page, change nothing and say so there. Leave the section out if there is none.")
 
 
 def test_the_follow_up_call_names_exactly_the_keys_add_follow_up_accepts_and_the_intent_byte_limit():
@@ -488,7 +494,8 @@ def test_the_instruction_and_the_scope_refusal_name_the_page_by_the_path_its_too
     assert instruction.startswith(
         "You are a side run of yourself: the same agent, copied from where you were, to work only on "
         f"{doc} (shared/release-notes.md). Your main run carries on with what it was doing; don't continue that "
-        "work here. ")
+        "work here. You can read files, and you can change only this page and its comments. Comment tools name "
+        'it as doc_path "shared/release-notes.md". The one plan change ')
     # The path it is given is the one its page writes are checked against.
     authorize_tool(_request(fork_id, working_dir), "edit_file", {"path": "shared/release-notes.md"})
     with pytest.raises(PermissionError) as refused:
