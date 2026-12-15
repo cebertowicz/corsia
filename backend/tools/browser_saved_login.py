@@ -27,7 +27,9 @@ BAD_LOGIN = "Error: saved_login needs a site (its https address) and a username.
 BAD_MINUTES = f"Error: minutes is a whole number from 1 to {browser_login_fill.MAX_MINUTES}."
 NO_MATCH = "No saved login you may use matches that site and username."
 ON_PAGE = " Saved logins you may use on this page, with site {site}: {usernames}."
-NONE_ON_PAGE = " You may use no saved login on this page's site."
+NONE_ON_PAGE = " You may use no saved login on this page, with site {site}."
+NO_PAGE = (" No saved logins are listed, because no https sign-in page could be read in the browser. Open the site's "
+           "sign-in page and try again; this refusal then names the site to use.")
 
 
 def _good_minutes(minutes: object) -> TypeGuard[int | None]:
@@ -76,8 +78,11 @@ async def _on_page(thread_id: str) -> str:
     site lists that frame's logins, and only naming that site reaches them (#3937)."""
     url = await _page_url(thread_id)
     site = browser_login_fill.saved_site(url) if url else None
-    usernames = await asyncio.to_thread(browser_login_fill.usable_usernames, thread_id, site) if site else []
-    return ON_PAGE.format(site=site, usernames=", ".join(usernames)) if usernames else NONE_ON_PAGE
+    if site is None:
+        # No browser, a page that couldn't be read, fields in more than one frame, or no https: no site was checked.
+        return NO_PAGE
+    usernames = await asyncio.to_thread(browser_login_fill.usable_usernames, thread_id, site)
+    return ON_PAGE.format(site=site, usernames=", ".join(usernames)) if usernames else NONE_ON_PAGE.format(site=site)
 
 
 async def _page_url(thread_id: str) -> str | None:

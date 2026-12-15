@@ -171,11 +171,20 @@ async def test_the_executor_answers_another_persons_out_of_date_login_with_no_st
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("page_url", [None, "http://example.com/login", "https://elsewhere.example/login", "about:blank"])
-async def test_the_list_covers_only_the_current_pages_site(agent, page_url):
+@pytest.mark.parametrize("page_url", [None, "http://example.com/login", "about:blank"])
+async def test_with_no_https_sign_in_page_read_the_refusal_says_no_site_was_checked(agent, page_url):
+    """#3937: an empty list from no readable page is not 'no login on this site'; the agent is told to open it."""
     agent.page_url = page_url
     text = await _fill(saved_login={"site": SITE, "username": "nobody@example.com"})
-    assert text == choice.NO_MATCH + choice.NONE_ON_PAGE
+    assert text == choice.NO_MATCH + choice.NO_PAGE
+    assert "this page's site" not in text
+
+
+@pytest.mark.asyncio
+async def test_the_list_covers_only_the_current_pages_site_and_names_it_when_empty(agent):
+    agent.page_url = "https://elsewhere.example/login"
+    text = await _fill(saved_login={"site": SITE, "username": "nobody@example.com"})
+    assert text == choice.NO_MATCH + " You may use no saved login on this page, with site https://elsewhere.example."
 
 
 @pytest.mark.asyncio
