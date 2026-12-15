@@ -244,13 +244,11 @@ def _candidates(root: Path) -> list[Path]:
     return sorted(found)
 
 
-def assign_missing_owners(workspace: str | Path, *, db) -> tuple[int, int]:
-    """Give every ownerless instruction and standards file its default owner; ``(registered, failed)``.
+def _instruction_files(workspace: str | Path, *, db) -> list[Path]:
+    """Every instruction and standards file under the workspace and its projects, once each.
 
-    Runs at every start, so files from a creation route that registers nothing, and files on an
-    install upgraded from before this rule, are owned by the time they load. Which files may get a
-    default is :func:`ensure_owner`'s rule; this only walks the files. Each failure is logged and
-    the rest carry on; the next start tries again.
+    The one list the owner passes walk: :func:`assign_missing_owners` gives these their default and
+    ``instruction_owner_corrections`` checks the owners these already have.
     """
     from core.workspace_context_sources import workspace_context_configured_files, workspace_context_path
     from core.workspace_layout import resolve_project_root
@@ -262,8 +260,20 @@ def assign_missing_owners(workspace: str | Path, *, db) -> tuple[int, int]:
         project_root = resolve_project_root(root, str(row["id"]), db=db)
         if project_root is not None:
             paths.extend(_candidates(project_root.resolve(strict=False)))
+    return list(dict.fromkeys(paths))
+
+
+def assign_missing_owners(workspace: str | Path, *, db) -> tuple[int, int]:
+    """Give every ownerless instruction and standards file its default owner; ``(registered, failed)``.
+
+    Runs at every start, so files from a creation route that registers nothing, and files on an
+    install upgraded from before this rule, are owned by the time they load. Which files may get a
+    default is :func:`ensure_owner`'s rule, and which files it looks at is :func:`_instruction_files`;
+    this only walks them. Each failure is logged and the rest carry on; the next start tries again.
+    """
+    root = Path(workspace).expanduser().resolve(strict=False)
     registered = failed = 0
-    for path in dict.fromkeys(paths):
+    for path in _instruction_files(workspace, db=db):
         try:
             if ensure_owner(path, workspace=root, db=db) is not None:
                 registered += 1
