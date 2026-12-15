@@ -1,12 +1,10 @@
 """Start, run and end one comment side run through the shared disposable-fork handles.
 
 The page claim names the run (``doc_page_claims.fork_id``) and commits before ``start`` is
-submitted (``doceditor.page_claims``). The run starts warm, on the agent's cached provider prefix,
-when the agent has no running turn and its last turn ended within the provider cache's life; else
-it starts cold from the agent's history, the review fork's admission path (``core.fork_warm_choice``).
-A warm start that doesn't fit runs cold once, if it has written nothing yet. Its clean end releases
-the claim with the re-read; a failure releases it without one, or blocks the page at an account
-usage limit.
+submitted (``doceditor.page_claims``). The run starts as an exact copy of what the agent last sent its
+model, mid-turn or not, the same way a review fork starts (``core.fork_last_send``); when no exact copy
+can be made it starts cold from the agent's history. Its clean end releases the claim with the re-read;
+a failure releases it without one, or blocks the page at an account usage limit.
 """
 
 from __future__ import annotations
@@ -32,7 +30,7 @@ _follow_ups: dict[str, list[tuple[str, str]]] = {}  # each follow-up's id and ti
 # For the run's one end line: when it started, and what its provider calls measured.
 _started: dict[str, float] = {}
 _spend: dict[str, Counter] = {}
-# How the run started: warm, cold, or cold after a warm start that didn't fit.
+# How the run started: warm (an exact copy), cold, or cold after a copy that couldn't launch.
 _start_mode: dict[str, str] = {}
 
 # The review wall, the same limit: past it the run stops and its page goes back as after any failure.
@@ -161,15 +159,6 @@ async def _run(fork_id: str, request: Any, cancel_event: asyncio.Event) -> None:
 
 async def _side_run(fork_id: str, request: Any, cancel_event: asyncio.Event) -> None:
     try:
-        from core.checkpoint_runtime import await_checkpoint
-        from infra.checkpoint_queries import active_for_thread
-
-        active = await asyncio.to_thread(active_for_thread, request.thread_id)
-        if active is not None:
-            from core.fork_native_tools import await_or_cancel
-
-            await await_or_cancel(await_checkpoint(active.id), cancel_event)
-            request = await asyncio.to_thread(_cold_request, fork_id)
         request = await COMMENT_SIDE_RUN_KIND.usage_binder(request)
         result = await _invoke(fork_id, request, cancel_event)
         if not cancel_event.is_set():
@@ -184,22 +173,14 @@ async def _side_run(fork_id: str, request: Any, cancel_event: asyncio.Event) -> 
 
 
 async def _invoke(fork_id: str, cold: Any, cancel_event: asyncio.Event):
-    """Run warm while the agent's cache is likely live (its turn is running, or its last turn ended within the
-    cache life), else cold. A warm start that doesn't fit runs cold once, only while the run has written nothing."""
-    from core.fork_runtime import invoke_fork
-    from core.fork_types import WarmForkUnusable
-    from core.fork_warm_choice import warm_or_cold
-    from infra.checkpoint_admission import IDLE_WARM_DELAY_SECONDS as CACHE_LIFE
+    """Run from the agent's last send; a copy that can't launch runs cold only while the run has written nothing."""
+    from core import fork_last_send
 
-    request = await warm_or_cold(cold, COMMENT_SIDE_RUN_KIND, warm_within_seconds=CACHE_LIFE, while_running=True)
-    _start_mode[fork_id] = "cold" if request is cold else "warm"
-    try:
-        return await invoke_fork(request, cancel_event, kind=COMMENT_SIDE_RUN_KIND)
-    except WarmForkUnusable:
-        if request is cold or _steps.get(fork_id):  # a step only ever adds to the counter
-            raise
-    _start_mode[fork_id] = "cold_after_warm"
-    return await invoke_fork(cold, cancel_event, kind=COMMENT_SIDE_RUN_KIND)
+    def started(mode: str) -> None:
+        _start_mode[fork_id] = mode
+
+    return await fork_last_send.invoke(cold, cancel_event, COMMENT_SIDE_RUN_KIND,
+                                       may_go_cold=lambda: not _steps.get(fork_id), started=started)
 
 
 async def record_step(fork_id: str, tool: str, arguments: dict[str, Any]) -> None:
@@ -319,7 +300,7 @@ def _release(fork_id: str, note: str | None, writes: int) -> list[str]:
         with write_transaction(db, scope="comment_side_run_release") as connection:
             with public.collect_wake_recipients(connection, woken):
                 page_claims.release_side_run(connection, fork_id, note=note, writes=writes,
-                                             follow_ups=_follow_ups.get(fork_id, []))
+                                             follow_ups=_follow_ups.get(fork_id, []), settle=True)
         return woken
     finally:
         db.close()

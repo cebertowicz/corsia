@@ -63,7 +63,7 @@ def test_the_first_note_reads_whole():
     note = text.progress_note(None, "- replied to comment c1", doc="Design", first=True)
     note = text.progress_note(note, "- changed the page", doc="Design", first=True)
     assert note == (
-        "Your side run on Design (you, started from your saved memory to work that page) has the page until it ends. "
+        "Your side run on Design (you, copied from where you were, to work that page) has the page until it ends. "
         "Don't change the page or its comments until then. So far it has:\n- replied to comment c1\n- changed the page")
 
 
@@ -129,7 +129,7 @@ def test_steps_merge_into_the_one_unread_note_and_the_count_rises(isolated_db):
         assert _step(db, "- changed the page") == first
         (wake,) = _wakes(db)
         assert wake["content"] == (
-            f"Your side run on {doc} (you, started from your saved memory to work that page) has the page until it ends. "
+            f"Your side run on {doc} (you, copied from where you were, to work that page) has the page until it ends. "
             "Don't change the page or its comments until then. So far it has:\n- changed the page (2 times)\n- replied to comment c1")
         meta = db.execute("SELECT metadata, delivery_intent FROM messages WHERE id=?", (first,)).fetchone()
         assert '"plan.side_run_progress"' in meta["metadata"] and meta["delivery_intent"] == "apply_now"

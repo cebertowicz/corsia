@@ -1,6 +1,6 @@
-"""A side run started while the agent's turn is running cuts the agent's own transcript or rollout at its
-last finished turn: the running turn's records, including a line still being written, come after the cut,
-and the frozen prefix still passes its digest after the turn appends more."""
+"""A fork's copy taken while the agent's turn is running cuts the agent's own transcript or rollout at a
+history row the file already proves: the records written after it, including a line still being written,
+come after the cut, and the frozen prefix still passes its digest after the turn appends more."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def _cc_assistant(message_id: str, *content: dict) -> dict:
             "uuid": f"row-{message_id}", "sessionId": "live-session"}
 
 
-def test_a_claude_code_cut_taken_mid_turn_is_the_last_finished_turn_and_its_snapshot_holds(tmp_path):
+def test_a_claude_code_cut_taken_mid_turn_ends_at_its_row_and_its_snapshot_holds(tmp_path):
     from core import fork_cc
     from core.fork_cc_boundary import _boundary_prefix_bytes_from_path
 
@@ -73,7 +73,7 @@ def _cut(path):
         return codex_rollout_boundary_cut(stream, CODEX_BOUNDARY)
 
 
-def test_a_codex_cut_taken_mid_turn_is_the_last_finished_turn_and_its_prefix_holds(tmp_path):
+def test_a_codex_cut_taken_mid_turn_ends_at_its_row_and_its_prefix_holds(tmp_path):
     from llm.codex_rollout_files import codex_rollout_prefix_proof, read_codex_rollout_prefix
 
     session_id = str(uuid.uuid4())
@@ -101,7 +101,7 @@ def test_a_codex_cut_taken_mid_turn_is_the_last_finished_turn_and_its_prefix_hol
     b'{"type":"event_msg",\r"payload":{"type":"agent_reasoning"}}\n',  # a record split by one
 ])
 def test_only_the_final_line_may_lack_its_newline(tmp_path, broken):
-    """A line inside the tail without its newline is still an invalid record, so the cut goes cold."""
+    """A line inside the tail without its newline is still an invalid record, so no cut is proved."""
     rollout = tmp_path / "rollout.jsonl"
     rollout.write_bytes(_rollout_bytes(_codex_header(str(uuid.uuid4())), *_codex_live_turn("anchor-row"))
                         + broken + _rollout_bytes(*_codex_live_turn("next-row")[:2]) + PARTIAL)
@@ -110,7 +110,7 @@ def test_only_the_final_line_may_lack_its_newline(tmp_path, broken):
 
 
 def test_a_finished_rollout_whose_boundary_record_lacks_its_newline_is_not_cut_before_it(tmp_path):
-    """The final line is skipped even when it is the boundary: no cut is found, so the run starts cold."""
+    """The final line is skipped even when it is the boundary: no cut is found there."""
     # The turn's last record is the assistant message the boundary names.
     finished = _rollout_bytes(_codex_header(str(uuid.uuid4())), *_codex_live_turn("anchor-row")[:3])
     rollout = tmp_path / "rollout.jsonl"
@@ -122,9 +122,9 @@ def test_a_finished_rollout_whose_boundary_record_lacks_its_newline_is_not_cut_b
     assert _cut(rollout) == "boundary_not_found:assistant"
 
 
-def test_a_codex_running_turn_past_the_bounded_tail_starts_cold(tmp_path):
+def test_a_codex_row_past_the_bounded_tail_is_not_cut(tmp_path):
     """The cut only scans the rollout's last 4 MiB, so a running turn that wrote more than that since the
-    last finished turn leaves the boundary outside it: no cut, so the side run starts cold."""
+    row leaves the boundary outside it: no cut is proved at that row."""
     from llm.codex_rollout_boundary import _ROLLOUT_TAIL_SCAN_BYTES
 
     assert _ROLLOUT_TAIL_SCAN_BYTES == 4 * 1024 * 1024

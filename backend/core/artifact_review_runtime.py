@@ -81,7 +81,8 @@ def _cold_request(request_id: str):
 
 
 async def start(request_id: str) -> None:
-    """Freeze after any active checkpoint, then register exactly one review pass."""
+    """Build the review's cold request, then register exactly one review pass; it starts from the
+    reviewer's last send when an exact copy can be made (``core.fork_last_send``)."""
     # Reserve before yielding: concurrent repeats never render history again.
     if request_id in _starting:
         return
@@ -148,13 +149,6 @@ def has_running_turn(db, thread_id: str) -> bool:
     ).fetchone() is not None
 
 
-async def _source(request):
-    """The review's warm start when the reviewer's cached prefix can be used, else its cold request."""
-    from core.fork_warm_choice import warm_or_cold
-
-    return await warm_or_cold(request, ARTIFACT_REVIEW_KIND)
-
-
 async def _run(request_id: str, request: Any, cancel_event: asyncio.Event) -> None:
     expired = asyncio.Event()
 
@@ -178,43 +172,23 @@ async def _run(request_id: str, request: Any, cancel_event: asyncio.Event) -> No
 
 
 async def _review(request_id: str, request: Any, cancel_event: asyncio.Event) -> None:
-    building = False
     try:
         # start() registers the handle before this first yield/state read, so a
         # withdrawal either appears here or signals the registered handle.
         if await asyncio.to_thread(fork_ended, request_id) or cancel_event.is_set():
             return
-        from core.checkpoint_runtime import await_checkpoint
-        from infra.checkpoint_queries import active_for_thread
+        from core import fork_last_send
 
-        active = await asyncio.to_thread(active_for_thread, request.thread_id)
-        if active is not None:
-            from core.fork_native_tools import await_or_cancel
-
-            await await_or_cancel(await_checkpoint(active.id), cancel_event)
-            building = True
-            _row, request = await asyncio.to_thread(_cold_request, request_id)
-            building = False
-        # The account comes first: whether the warm source is usable depends on it.
+        # The account comes first: the launch refuses a copy of another account's send.
         cold = await ARTIFACT_REVIEW_KIND.usage_binder(request)
-        request = await _source(cold)
-        from core.fork_runtime import invoke_fork
-        from core.fork_types import WARM_PREFIX_CHANGED, WarmForkUnusable
-
-        try:
-            result = await invoke_fork(request, cancel_event, kind=ARTIFACT_REVIEW_KIND)
-        except WarmForkUnusable as refusal:
-            # Only a warm prefix that changed before launch: the fork started nothing, so it starts cold once.
-            if request is cold or refusal.reason != WARM_PREFIX_CHANGED:
-                raise
-            result = await invoke_fork(cold, cancel_event, kind=ARTIFACT_REVIEW_KIND)
+        # A copy that doesn't fit fails the review back to its reviewer, as it always has.
+        result = await fork_last_send.invoke(cold, cancel_event, ARTIFACT_REVIEW_KIND, may_go_cold=lambda: False)
         if not cancel_event.is_set():
             await ARTIFACT_REVIEW_KIND.end_handler(request_id, result)
     except asyncio.CancelledError:
         raise
     except Exception as error:
         if not cancel_event.is_set():
-            reason = _build_reason(error) if building else None
-            await ARTIFACT_REVIEW_KIND.limit_or_failure_handler(request_id, error, reason=reason)
+            await ARTIFACT_REVIEW_KIND.limit_or_failure_handler(request_id, error)
         else:
             logger.warning("artifact review raised after cancel request_id=%s", request_id, exc_info=error)

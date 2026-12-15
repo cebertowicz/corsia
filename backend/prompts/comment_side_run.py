@@ -1,7 +1,7 @@
 """What a comment side run reads, and the notes its end leaves for the agent's main run.
 
-The side run is the same agent started from its saved memory, working one page while its main run
-works on something else. Every can and can't in ``INSTRUCTION`` is enforced by the
+The side run is the same agent, copied from exactly where it was, working one page while its main run
+carries on with what it was doing. Every can and can't in ``INSTRUCTION`` is enforced by the
 ``comment_side_run`` fork kind: its executor refuses writes outside the page and its comments, and
 every plan call but reading the page's task and adding a follow-up to it.
 """
@@ -18,7 +18,7 @@ FOLLOW_UP_CALL = (
     "plan_read and use its revision."
 )
 
-INSTRUCTION = """You are a side run of yourself: the same agent, started from your saved memory, working only on {page} while your main run works on something else. You can read files, and you can change only this page and its comments. The one plan change you can make is adding a follow-up to this page's task; any other is refused.
+INSTRUCTION = """You are a side run of yourself: the same agent, copied from where you were, to work only on {page}. Your main run carries on with what it was doing; don't continue that work here. You can read files, and you can change only this page and its comments. The one plan change you can make is adding a follow-up to this page's task; any other is refused.
 
 Your task for this page is "{task}" (task {node_id} in plan {plan_id}). Here is what it holds, as it arrived:
 {description}
@@ -176,7 +176,7 @@ def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str, ta
 
 # The break note's first line, which says what a side run is; each page's group follows under its own heading.
 BREAK_NOTE_HEADER = (
-    "A side run is you, started from your saved memory to work one page. "
+    "A side run is you, copied from where you were, to work one page. "
     "Since you last started, set aside, finished or switched a task, on pages a side run of yours had or that were waiting:"
 )
 BREAK_NOTE_PAGE = "{doc} (task \u201c{task}\u201d):"
@@ -198,7 +198,7 @@ def break_note(groups: list[tuple[str, str, list[str], str | None]]) -> str:
 # run's first note opens with PROGRESS_FIRST; a note after main took the earlier one lists only what is
 # new, so it opens with PROGRESS_LATER. Steps are appended; the one exception is the count on the single
 # changed-the-page line, raised where that line first appeared, and covering only this note's changes.
-PROGRESS_FIRST = ("Your side run on {doc} (you, started from your saved memory to work that page) has the page "
+PROGRESS_FIRST = ("Your side run on {doc} (you, copied from where you were, to work that page) has the page "
                   "until it ends. Don't change the page or its comments until then. So far it has:")
 PROGRESS_LATER = ("Your side run on {doc} still has the page. Don't change the page or its comments until it "
                   "ends. Since the last note it has:")
@@ -211,6 +211,9 @@ STEP_ACCEPTED = "- accepted suggestion {id}"
 STEP_REJECTED = "- rejected suggestion {id}"
 STEP_COMMENTED = "- commented on the page"
 PROGRESS_FINISHED = "- finished. The page is yours now."
+# A clean end that left nothing on the page task owed settles it: said in its news row, or ends its progress note.
+SIDE_RUN_SETTLED = ("Your side run on {page} answered everything there and marked its task done. "
+                    "A new comment there starts a new task.")
 PROGRESS_STOPPED = "- stopped before it finished. What it wrote stays, and the page is yours now."
 _TIMES_PREFIX = STEP_PAGE_CHANGED + " ("
 
@@ -230,8 +233,9 @@ def progress_note(previous: str | None, line: str, *, doc: str, first: bool) -> 
     return "\n".join(lines)
 
 
-def progress_end(*, finished: bool, open_lines: str) -> str:
-    """The closing line(s) of the progress note: a clean end, or a failure with what is still open."""
+def progress_end(*, finished: bool, open_lines: str, settled_page: str | None = None) -> str:
+    """The closing line(s) of the progress note: a clean end (one that settled the task on
+    ``settled_page`` says so), or a failure with what is still open."""
     if finished:
-        return PROGRESS_FINISHED
+        return f"- finished.\n{SIDE_RUN_SETTLED.format(page=settled_page)}" if settled_page else PROGRESS_FINISHED
     return PROGRESS_STOPPED + (f"\n{open_lines}" if open_lines else "")

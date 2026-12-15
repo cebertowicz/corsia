@@ -41,13 +41,15 @@ def settle_review_node(db, node_id: str, *, evidence: str, provenance: str, othe
 
 
 def settle_node(connection, node_id: str, *, evidence: str, provenance: str, verified_by: str,
-                stopped_note: str, stopped_event: str, others_open: bool = False) -> None:
+                stopped_note: str, stopped_event: str, others_open: bool = False,
+                executor_hears_elsewhere: bool = False) -> None:
     """Record evidence on a delivery's task and accept it once, inside the caller's transaction.
 
     It settles the task's latest revision. A finished task stays as it is. A stopped one
     gets ``stopped_note`` (formatted with the evidence) and a ``stopped_event`` instead,
     once per distinct evidence, and never raises. Otherwise, with ``others_open``, the
     task gets the open-input note and stays open, also once per distinct evidence.
+    ``executor_hears_elsewhere`` skips only the closed wake (``boundary_after.after_transition``).
     """
     node_id = _current(connection, node_id)
     node = service._node_row(connection, node_id)
@@ -86,8 +88,27 @@ def settle_node(connection, node_id: str, *, evidence: str, provenance: str, ver
                         verified_by=verified_by)
     boundary_after.after_transition(node_id, "accepted", {
         "db": connection, "actor_id": None, "provenance": provenance,
-    })
+    }, executor_hears_elsewhere=executor_hears_elsewhere)
     _notify(connection, node["plan_id"])
+
+
+# A comment side run's clean end settles its page task when nothing there is owed (doceditor.page_claims).
+SIDE_RUN_PROVENANCE = "document.side_run"
+SIDE_RUN_STOPPED_NOTE = (
+    "Your side run answered everything on {page}, but this task was paused or held at the time, "
+    "so it wasn't marked done. Mark it done when it resumes."
+)
+
+
+def settle_side_run_node(connection, node_id: str, *, page: str) -> bool:
+    """Accept the page task inside the side run's release transaction; True when it is now finished."""
+    # settle_node fills in {evidence} only, so the page's own braces are kept as written.
+    note = SIDE_RUN_STOPPED_NOTE.format(page=page.replace("{", "{{").replace("}", "}}"))
+    settle_node(connection, node_id, provenance=SIDE_RUN_PROVENANCE, stopped_note=note,
+                evidence=f"A side run answered every comment and checked every edit on {page}.",
+                verified_by="system:document.side_run", stopped_event="side_run_settle_while_stopped",
+                executor_hears_elsewhere=True)
+    return service._node_row(connection, _current(connection, node_id))["state"] in service._TERMINAL_STATES
 
 
 def append_note_once(db, node_id: str, text: str, *, event: str, key: str, value: str, provenance: str) -> None:

@@ -232,7 +232,7 @@ def test_a_blocked_page_goes_to_main_when_free_or_on_related_work(isolated_db, s
         assert started == []
         ((_id, content),) = _notes(db)
         assert content == (
-            "A side run is you, started from your saved memory to work one page. "
+            "A side run is you, copied from where you were, to work one page. "
             "Since you last started, set aside, finished or switched a task, on pages a side run of yours had or that were waiting:\n\n"
             f"Design (task “{TASK}”):\n"
             "A side run of yours on Design stopped at an account usage limit. What it wrote stays. "
@@ -258,7 +258,7 @@ def test_a_blocked_page_goes_to_main_at_a_break_into_unrelated_work_and_starts_n
         assert _given(db, page) == {"main"}
         ((_id, content),) = _notes(db)
         assert content == (
-            "A side run is you, started from your saved memory to work one page. "
+            "A side run is you, copied from where you were, to work one page. "
             "Since you last started, set aside, finished or switched a task, on pages a side run of yours had or that were waiting:\n\n"
             f"Design (task “{TASK}”):\n"
             "A side run of yours on Design stopped at an account usage limit. What it wrote stays. "
@@ -283,7 +283,7 @@ def test_a_blocked_page_with_nothing_owed_is_not_taken_and_the_note_does_not_say
         assert started == []
         ((_id, content),) = _notes(db)
         assert content == (
-            "A side run is you, started from your saved memory to work one page. "
+            "A side run is you, copied from where you were, to work one page. "
             "Since you last started, set aside, finished or switched a task, on pages a side run of yours had or that were waiting:\n\n"
             f"Design (task “{TASK}”):\n"
             "A side run of yours on Design stopped at an account usage limit. What it wrote stays. "
@@ -346,7 +346,7 @@ def test_the_note_groups_rows_by_page_oldest_first_with_the_all_answered_line_on
 
         ((message_id, content),) = _notes(db)
         assert content == (
-            "A side run is you, started from your saved memory to work one page. "
+            "A side run is you, copied from where you were, to work one page. "
             "Since you last started, set aside, finished or switched a task, on pages a side run of yours had or that were waiting:\n\n"
             f"Design (task “{TASK}”):\nfirst row\nthird row\n"
             f"Everything on Design is answered, so you can mark “{TASK}” done now.\n\n"

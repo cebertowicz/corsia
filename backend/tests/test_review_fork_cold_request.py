@@ -81,13 +81,13 @@ async def test_run_exception_reaches_escalation_handler_log(review_env, monkeypa
     prepared = _prepare(monkeypatch, row["id"])
     assert prepared is not None
 
-    async def source(request):
+    async def source(request, _kind):
         return request
 
     async def fail_bind(*_args, **_kwargs):
         raise RuntimeError("fixture bind failure")
 
-    monkeypatch.setattr("core.artifact_review_runtime._source", source)
+    monkeypatch.setattr("core.fork_last_send.fork_request", source)
     from core.artifact_review_fork_kind import ARTIFACT_REVIEW_KIND
 
     monkeypatch.setattr("core.artifact_review_runtime.ARTIFACT_REVIEW_KIND",

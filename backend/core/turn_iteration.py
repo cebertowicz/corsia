@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
@@ -36,6 +36,41 @@ class ProviderDeliverySettlementError(RuntimeError):
 
 
 NativeSafeBoundaryInput = iteration_context.NativeSafeBoundaryInput
+
+
+@dataclass(frozen=True, slots=True)
+class LastSend:
+    """A thread's last Native provider input, as this process sent it, for a fork to copy exactly.
+
+    Once every tool result of a step is in, it is that input with the step and its results, which the next
+    send starts with; a finished answer is added at the end. The token pair is the last measured call's,
+    the anchor a warm fork counts its input from. Nothing outside this process holds it, so a restart
+    leaves none.
+    """
+
+    messages: list[dict[str, Any]]
+    tools: list[dict[str, Any]]
+    reasoning_effort: str | None
+    provider_input_tokens: int | None
+    rendered_input_tokens: int | None
+
+
+_LAST_SEND: dict[str, LastSend] = {}
+
+
+def last_send(thread_id: str) -> LastSend | None:
+    """What this process last sent the thread's model, or None before its first Native call here."""
+    return _LAST_SEND.get(thread_id)
+
+
+def _hold_last_send(state, thread_id: str, reasoning_effort: str | None, messages: list[dict[str, Any]]) -> None:
+    """Hold ``messages`` (never mutated after this) as the thread's last send, with the newest token anchor."""
+    measured = iteration_context._effective_input_tokens(state.last_measured_call_usage)
+    rendered = state.last_measured_rendered_input_tokens
+    previous = _LAST_SEND.get(thread_id)
+    if (measured is None or rendered is None) and previous is not None:
+        measured, rendered = previous.provider_input_tokens, previous.rendered_input_tokens
+    _LAST_SEND[thread_id] = LastSend(messages, deepcopy(state.tool_definitions), reasoning_effort, measured, rendered)
 
 
 @dataclass(slots=True)
@@ -150,6 +185,7 @@ async def _call_provider(
         await iteration_context.await_transition(state.active_boundary_input.before_provider_write)
         state.boundary_write_started = True
     state.checkpoint_source_messages = deepcopy(state.messages)
+    _hold_last_send(state, thread_id, reasoning_effort, state.checkpoint_source_messages)
     call_binding = await run_in_db(binding_at_call_start, thread_id)
     response, tools_already_streamed = await turn_provider_call.call_llm(
         agent, state.messages, state.tool_definitions, turn_model, provider_params,
@@ -172,6 +208,7 @@ async def _call_provider(
             state.last_measured_rendered_input_tokens = int(
                 state.fit_ledger.rendered_input_tokens
             )
+            _hold_last_send(state, thread_id, reasoning_effort, state.checkpoint_source_messages)
         usage = turn_measured_usage.context_usage_from_latest_call(
             state.context_usage, state.last_measured_call_usage,
             include_context_details=False)
@@ -200,6 +237,8 @@ async def _run_tool_phase(
     # Keep the resumable Assistant Step, excluding tool results and provider-only
     # media, by using the known append boundary rather than trailing role guesses.
     state.checkpoint_source_messages = deepcopy(state.messages[:checkpoint_prefix_size + 1])
+    held = _LAST_SEND.get(thread_id)
+    _hold_last_send(state, thread_id, held.reasoning_effort if held else None, deepcopy(state.messages))
     if not cancel_event.is_set() and _steps_left(agent, state) and state.fit_ledger is not None:
         state.fit_ledger = iteration_context.refit_provider_payload(
             state.fit_ledger, state.messages, state.tool_definitions,
@@ -235,9 +274,13 @@ async def _emit_terminal(state: _IterationState, agent, thread_id: str, cancel_e
             state, tools_used=state.tools_used, **{IDLE_RECEIPT_KEY: freeze_idle_receipt(state)}))
 
 
-async def _finish_text_response(state, agent, response, provider_on_step) -> None:
+async def _finish_text_response(state, agent, response, provider_on_step, thread_id: str) -> None:
     state.final_content = agent._strip_think(response.content)
     if state.final_content is not None:
+        held = _LAST_SEND.get(thread_id)
+        if held is not None and held.messages is state.checkpoint_source_messages:
+            answer = {"role": "assistant", "content": state.final_content}
+            _LAST_SEND[thread_id] = replace(held, messages=[*held.messages, answer])
         await provider_on_step("text", {"content": state.final_content})
         return
     state.terminal_effect_emitted = True
@@ -300,7 +343,7 @@ async def _run_loop(
                     cancel_event, provider_on_step, turn_identity, on_safe_boundary):
                     break
             else:
-                await _finish_text_response(state, agent, response, provider_on_step)
+                await _finish_text_response(state, agent, response, provider_on_step, thread_id)
                 break
         await _emit_terminal(state, agent, thread_id, cancel_event, turn_identity, on_step, provider_on_step)
         return state.iteration, state.tools_used

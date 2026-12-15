@@ -295,3 +295,27 @@ def test_a_run_that_added_no_follow_ups_leaves_no_follow_ups_line(isolated_db, s
         assert db.execute("SELECT COUNT(*) FROM doc_page_news").fetchone()[0] == 1
     finally:
         db.close()
+
+
+def test_a_follow_up_stays_open_when_the_run_s_clean_end_marks_the_page_s_task_done(
+        isolated_db, started, plan_tools):
+    """A follow-up is a task of its own after the page's task, so marking that one done leaves it open."""
+    from core import comment_side_run_runtime as runtime
+
+    page, _busy, fork_id = _setup()
+    created = json.loads(_call(plan_tools, fork_id, "plan_update", _add(plan_tools, fork_id, "Index the page")))
+    follow_up = created["follow_up"]["id"]
+    db = get_db()
+    try:
+        db.execute("UPDATE doc_feedback_batch_items SET answered_at='t' WHERE batch_id IN "
+                   "(SELECT id FROM doc_feedback_batches WHERE delivered_node_id=?)", (page,))
+        db.commit()
+    finally:
+        db.close()
+
+    runtime._release(fork_id, None, 0)
+    runtime._forget(fork_id)
+
+    assert _node(page)["state"] in ("done", "accepted")
+    assert _node(follow_up)["state"] == "pending"
+

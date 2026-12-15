@@ -42,14 +42,17 @@ def on_step(db, fork_id: str, line: str) -> str | None:
     return tell(db, str(claim["node_id"]), str(claim["thread_id"]), fork_id, line)
 
 
-def tell(db, node_id: str, thread_id: str, fork_id: str, line: str) -> str | None:
+def tell(db, node_id: str, thread_id: str, fork_id: str, line: str, *, related: bool | None = None) -> str | None:
     """Add ``line`` to the run's one unread note when main is on related work; the note's id, or None
-    when main is not on related work or cannot be told."""
+    when main is not on related work or cannot be told. ``related`` is main's state read before the
+    caller marked the task done (a done task is related to nothing); otherwise it is read here."""
     from doceditor import page_claims
     from plans import public
     from prompts.comment_side_run import progress_note
 
-    if page_claims.main_state(db, thread_id, node_id) != page_claims.RELATED:
+    if related is None:
+        related = page_claims.main_state(db, thread_id, node_id) == page_claims.RELATED
+    if not related:
         return None
     artifact_id = page_claims.page_artifact(db, node_id)
     doc = public.artifact_name(db, artifact_id) if artifact_id else "the page"

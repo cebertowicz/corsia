@@ -160,7 +160,7 @@ def page_artifact(db, node_id: str) -> str | None:
 
 
 def release_side_run(db, fork_id: str, *, note: str | None, writes: int,
-                     follow_ups: list[tuple[str, str]] | tuple = ()) -> str | None:
+                     follow_ups: list[tuple[str, str]] | tuple = (), settle: bool = False) -> str | None:
     """A side run's clean end, in one write transaction.
 
     Marks checked the edits it was given, appends its note for the agent to the page task, leaves a
@@ -169,13 +169,16 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int,
     or in a row of their own when main heard the end live (``_news``).
     Then the re-read: a batch the task owes that was never given to this run (it landed while the
     run held the page), and a review that waited on the task, are routed again; what
-    this run was given and left open waits for the main run, as the run was told. A review fork
-    lets go here too, with no note and no writes counted. A run whose thread is archived only lets go
+    this run was given and left open waits for the main run, as the run was told. With ``settle`` (a
+    comment side run's clean end) a task left owing nothing is marked done first,
+    and its row or progress note says so. A review fork lets go here too, with no note, no writes
+    counted and no settling: its submit settles the task. A run whose thread is archived only lets go
     (``_thread_gone``). Returns the new holder, or None when the page is free.
     """
     from doceditor import feedback_answered, side_run_progress
     from plans import public
-    from prompts.comment_side_run import progress_end
+    from doceditor.feedback_settlement import open_review
+    from prompts.comment_side_run import SIDE_RUN_SETTLED, progress_end
 
     claim = db.execute("SELECT * FROM doc_page_claims WHERE fork_id=? AND holder='fork'", (fork_id,)).fetchone()
     if claim is None:
@@ -192,10 +195,17 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int,
     if _thread_gone(db, thread_id):
         db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND fork_id=?", (node_id, fork_id))
         return None
+    # Owing nothing: no unanswered comment, edit main hasn't checked, batch never given or open review.
+    owed = feedback_answered.owed_at_finish(db, node_id, feedback_answered.MAIN)
+    related = main_state(db, thread_id, node_id) == RELATED  # before settling: a done task relates to nothing
+    settled = settle and not (any(owed) or _never_given(db, node_id, fork_id) or open_review(db, node_id)) and (
+        public.settle_side_run_node(db, node_id, page=doc))
     # Main on related work hears the end in its progress note; otherwise, or if it can't be told, a row waits.
-    told = side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(finished=True, open_lines=""))
-    _news(db, thread_id, node_id, None if told is not None else _side_run_news(
-        db, node_id, fork_id, doc=doc, note=note, writes=writes), doc, follow_ups)
+    told = side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(
+        finished=True, open_lines="", settled_page=doc if settled else None), related=related)
+    news = None if told is not None else _side_run_news(db, node_id, fork_id, doc=doc, note=note, writes=writes)
+    _news(db, thread_id, node_id, f"{news}\n{SIDE_RUN_SETTLED.format(page=doc)}" if news and settled else news,
+          doc, follow_ups)
     db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND fork_id=?", (node_id, fork_id))
     return reroute(db, thread_id, node_id, fork_id)
 

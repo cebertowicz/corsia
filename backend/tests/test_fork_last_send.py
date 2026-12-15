@@ -1,0 +1,504 @@
+"""A document fork starts as an exact copy of the agent's last send, for each harness, mid-turn or idle.
+
+(a) mid-turn, once a step's tool calls all have results: the copy is that send, the step and its results;
+(b) a step with a call still unanswered: the copy ends before that step;
+(c) idle: the copy is the last send with its finished answer;
+(d) a review fork takes the same copy;
+(e) with a copy, the fork never launches its cold request.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, replace
+from types import SimpleNamespace
+
+import pytest
+
+from test_checkpoint_external_adapters import _codex_live_turn, _codex_tool_step, _rollout_bytes
+
+THREAD = "owner"
+SESSION = "live-session"
+
+
+def _row(seq, message_id, role, content="", *, calls=(), call_id=None, step=None, provider=None):
+    return SimpleNamespace(
+        seq=seq, message_id=message_id, role=role, content=content,
+        tool_calls=[{"id": call, "type": "function"} for call in calls],
+        tool_call_id=call_id, assistant_step_id=step, provider_message_id=provider,
+    )
+
+
+# One turn: the person asks, the agent reads (a tool step), answers, then is asked again and starts a step.
+U1 = _row(1, "u1", "user", "Draft the plan.")
+A1 = _row(2, "a1", "assistant", "", calls=("toolu-1",), provider="msg-a1")
+T1 = _row(3, "t1", "tool", "read ok", call_id="toolu-1", step="a1")
+A2 = _row(4, "a2", "assistant", "Drafted.", provider="msg-a2")
+U2 = _row(5, "u2", "user", "Now the budget.")
+A3 = _row(6, "a3", "assistant", "", calls=("toolu-3",), provider="msg-a3")
+
+
+@pytest.fixture
+def history(monkeypatch, isolated_db):
+    """The agent's history rows as the live projection (unfinished turn included) shows them."""
+    from history import projection as history_projection
+
+    rows: list = []
+    seen = []
+
+    def render(thread_id, *, db, include_unfinished_turn):
+        seen.append(include_unfinished_turn)
+        return SimpleNamespace(history_epoch=0, messages=list(rows))
+
+    monkeypatch.setattr(history_projection, "render_portable_history", render)
+    return SimpleNamespace(rows=rows, seen=seen)
+
+
+def _cuts(history, *rows):
+    from core import fork_last_send
+
+    history.rows[:] = rows
+    return [boundary.message_id for boundary, _durable in fork_last_send._cuts(THREAD)]
+
+
+def test_cuts_follow_the_live_history_and_never_pass_an_unanswered_step(history):
+    assert _cuts(history, U1, A1, T1) == ["t1", "u1"]  # (a) the step's last result, never the step itself
+    assert _cuts(history, U1, A1, T1, A2, U2, A3) == ["u2", "a2", "t1", "u1"]  # (b) ends before A3
+    assert _cuts(history, U1, A1, T1, A2) == ["a2", "t1", "u1"]  # (c) the finished answer
+    assert _cuts(history, U1, A1) == ["u1"]
+    assert set(history.seen) == {True}
+
+
+def test_a_step_waiting_on_one_of_two_calls_is_left_out_with_everything_after_it(history):
+    from core import fork_last_send
+
+    both = _row(2, "a1", "assistant", "", calls=("toolu-1", "toolu-2"), provider="msg-a1")
+    assert _cuts(history, U1, both, T1) == ["u1"]
+    second = _row(4, "t2", "tool", "ok", call_id="toolu-2", step="a1")
+    assert _cuts(history, U1, both, T1, second) == ["t2", "u1"]
+    history.rows[:] = [_row(seq, f"r{seq}", "user", "x") for seq in range(1, 20)]
+    assert len(fork_last_send._cuts(THREAD)) == fork_last_send.NEWEST_CUTS
+
+
+# ---- Claude Code: the agent's own transcript, cut by the shipped boundary matcher ----
+
+def _cc_user(row_id: str, text: str) -> dict:
+    """The user record Claude Code writes for CORSIA's frame, which carries the row id as its uuid."""
+    from test_checkpoint_external_adapters import _cc_frame_uuid, _cc_written_user
+
+    return _cc_written_user(_cc_frame_uuid(text, row_id), text)
+
+
+def _cc_assistant(message_id: str, *content: dict) -> dict:
+    return {"type": "assistant", "message": {"id": message_id, "role": "assistant", "content": list(content)},
+            "uuid": f"claude-{message_id}", "sessionId": SESSION}
+
+
+def _cc_result(call_id: str) -> dict:
+    return {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": call_id, "content": "read ok"}]},
+        "uuid": f"claude-result-{call_id}", "sessionId": SESSION}
+
+
+CC = {
+    "u1": _rollout_bytes(_cc_user("u1", "Draft the plan.")),
+    "a1": _rollout_bytes(_cc_assistant("msg-a1", {"type": "tool_use", "id": "toolu-1", "name": "Read", "input": {}})),
+    "t1": _rollout_bytes(_cc_result("toolu-1")),
+    "a2": _rollout_bytes(_cc_assistant("msg-a2", {"type": "text", "text": "Drafted."})),
+    "u2": _rollout_bytes(_cc_user("u2", "Now the budget.")),
+    "a3": _rollout_bytes(_cc_assistant("msg-a3", {"type": "tool_use", "id": "toolu-3", "name": "Read", "input": {}})),
+}
+BOOKKEEPING = _rollout_bytes({"type": "system", "subtype": "turn_duration", "uuid": "bookkeeping"})
+
+
+@dataclass(frozen=True)
+class _Request:
+    fork_id: str
+    thread_id: str
+    target: object
+    instruction: str
+    binary: str | None = "claude"
+    reasoning_effort: str | None = None
+    vendor_account_id: str | None = None
+    warm_source: object = None
+
+
+def _target(harness: str):
+    from test_checkpoint_provider_adapters import _target as target
+
+    return target(harness)
+
+
+@pytest.fixture
+def cc(monkeypatch, tmp_path, history):
+    """The agent's live Claude Code session; the capture records the cut it was handed."""
+    from core import fork_cc
+
+    transcript = tmp_path / "session.jsonl"
+
+    async def live(_thread_id):
+        return (SESSION, SimpleNamespace(), str(tmp_path), str(transcript))
+
+    async def capture(thread_id, boundary, *, target, binary, prefix_bytes):
+        return SimpleNamespace(boundary=boundary, prefix=transcript.read_bytes()[:prefix_bytes])
+
+    monkeypatch.setattr(fork_cc, "_live_identity", live)
+    monkeypatch.setattr(fork_cc, "capture_or_refusal", capture)
+    return SimpleNamespace(transcript=transcript, history=history)
+
+
+def _copy(harness: str):
+    from core import fork_last_send
+
+    return asyncio.run(fork_last_send.last_send(THREAD, target=_target(harness), binary="claude"))
+
+
+@pytest.mark.parametrize(("rows", "written", "copied"), [
+    # (a) mid-turn, the read's result in: the copy is the whole send, the step and its result included.
+    ((U1, A1, T1), ("u1", "a1", "t1"), ("u1", "a1", "t1")),
+    # (b) the agent asked again and its new call is unanswered: the copy ends before that step, on
+    # the person's message, which proves a user row matches what Claude Code wrote for CORSIA's frame.
+    ((U1, A1, T1, A2, U2, A3), ("u1", "a1", "t1", "a2", "u2", "a3"), ("u1", "a1", "t1", "a2", "u2")),
+    # (c) idle: the finished answer is in. Claude's own bookkeeping record after it stays in the copy, as
+    # in every memory save; Claude Code never sends it to the model.
+    ((U1, A1, T1, A2), ("u1", "a1", "t1", "a2", BOOKKEEPING), ("u1", "a1", "t1", "a2", BOOKKEEPING)),
+    # A row the transcript doesn't have yet is passed over: the copy ends one send early, still exact.
+    ((U1, A1, T1, A2), ("u1", "a1", "t1"), ("u1", "a1", "t1")),
+])
+def test_a_claude_code_copy_is_the_transcript_through_the_last_send(cc, rows, written, copied):
+    cc.history.rows[:] = rows
+    cc.transcript.write_bytes(b"".join(CC.get(part, part) if isinstance(part, str) else part for part in written))
+
+    source = _copy("claude-code")
+
+    assert source.prefix == b"".join(CC.get(part, part) if isinstance(part, str) else part for part in copied)
+    assert source.boundary.message_id == [part for part in copied if isinstance(part, str)][-1]
+
+
+def test_a_claude_code_user_row_sent_without_its_row_id_is_passed_over(cc):
+    """A frame sent with no row id gets a uuid Claude makes up, so that row can't be proved; the copy
+    ends at the row before it."""
+    from test_checkpoint_external_adapters import _cc_written_user
+
+    cc.history.rows[:] = [U1, A1, T1, A2, U2]
+    cc.transcript.write_bytes(CC["u1"] + CC["a1"] + CC["t1"] + CC["a2"]
+                              + _rollout_bytes(_cc_written_user("claude-made-up", "Now the budget.")))
+
+    source = _copy("claude-code")
+
+    assert source.boundary.message_id == "a2"
+
+
+# ---- Codex: the agent's own rollout, cut by the shipped rollout matcher ----
+
+@pytest.fixture
+def codex(monkeypatch, tmp_path, history):
+    from core import fork_codex
+
+    rollout = tmp_path / "rollout.jsonl"
+    monkeypatch.setattr(fork_codex, "_registered_rollout", lambda _thread: SimpleNamespace(rollout=str(rollout)))
+
+    async def capture(thread_id, boundary, *, target, prefix_bytes):
+        return SimpleNamespace(boundary=boundary, prefix=rollout.read_bytes()[:prefix_bytes])
+
+    monkeypatch.setattr(fork_codex, "capture_or_refusal", capture)
+    return SimpleNamespace(rollout=rollout, history=history)
+
+
+CODEX_USER = _row(1, "anchor-row", "user", "hello")
+CODEX_ANSWER = _row(2, "row-a", "assistant", "hi there", provider="codex-agent-1")
+CODEX_STEP = _row(3, "row-s", "assistant", "", calls=("exec-1",))
+CODEX_RESULT = _row(4, "row-t", "tool", "", call_id="exec-1", step="row-s")
+CODEX_NEXT = _row(5, "next-row", "user", "hello")
+CODEX_OPEN = _row(6, "row-o", "assistant", "", calls=("exec-2",))
+# The rollout's last line may still be being written, so the cut never trusts it; Codex writes its turn's
+# end after the receipt.
+CODEX_END = _rollout_bytes({"type": "event_msg", "payload": {"type": "task_complete"}})
+
+
+@pytest.mark.parametrize(("rows", "written", "copied"), [
+    # (c) idle: through the answer and its receipt.
+    ((CODEX_USER, CODEX_ANSWER), "turn+end", "turn"),
+    # (a) mid-turn, the call's output in: through the step and its output.
+    ((CODEX_USER, CODEX_ANSWER, CODEX_STEP, CODEX_RESULT), "turn+step+end", "turn+step"),
+    # (b) a call still unanswered: the copy ends before that step. Codex writes no receipt between a
+    # person's message and the reply, so the newest provable row is the step before it.
+    ((CODEX_USER, CODEX_ANSWER, CODEX_STEP, CODEX_RESULT, CODEX_NEXT, CODEX_OPEN), "all", "turn+step"),
+])
+def test_a_codex_copy_is_the_rollout_through_the_last_send(codex, rows, written, copied):
+    parts = {
+        "turn": _rollout_bytes(*_codex_live_turn("anchor-row")),
+        "step": _rollout_bytes(*_codex_tool_step("exec-1", "call-1")),
+        "next": _rollout_bytes(*_codex_live_turn("next-row")[:2], *_codex_tool_step("exec-2", "call-2")[:3]),
+        "end": CODEX_END,
+    }
+    shapes = {"turn": ("turn",), "turn+step": ("turn", "step"), "turn+end": ("turn", "end"),
+              "turn+step+end": ("turn", "step", "end"), "all": ("turn", "step", "next")}
+    codex.history.rows[:] = rows
+    codex.rollout.write_bytes(b"".join(parts[part] for part in shapes[written]))
+
+    source = _copy("codex")
+
+    assert source.prefix == b"".join(parts[part] for part in shapes[copied])
+
+
+# ---- Native: the loop holds what it sent ----
+
+def _response(*, tools: bool, content: str):
+    tool_calls = [SimpleNamespace(id="tool-1", name="read", arguments={})] if tools else []
+    return SimpleNamespace(content=content, tool_calls=tool_calls, has_tool_calls=tools, finish_reason="stop",
+                           usage={"prompt_tokens": 10}, ttft_ms=1)
+
+
+@pytest.mark.asyncio
+async def test_a_native_copy_is_what_the_loop_last_sent(monkeypatch):
+    from test_checkpoint_native_resume import _ledger
+
+    from core import fork_last_send, turn_iteration, turn_iteration_context, turn_provider_call, turns_steps
+    from core.native_turn_control import TurnCancelEvent
+    from core.turn_context import NativePreparedContext
+    from core.turn_core import TurnIdentity
+
+    thread = "thread-native-copy"
+    cancel = TurnCancelEvent()
+    cancel.bind_turn_identity(TurnIdentity("turn-native", 7))
+    sent: list[list[dict]] = []
+    held_during_tool: list = []
+    held_at_send: list = []
+    responses = iter((_response(tools=True, content="reading"), _response(tools=False, content="Drafted.")))
+    step = {"role": "assistant", "content": "reading", "tool_calls": [{"id": "tool-1"}]}
+    result = {"role": "tool", "tool_call_id": "tool-1", "content": "read ok"}
+
+    async def call_provider(*args, **_kwargs):
+        held_at_send.append(turn_iteration.last_send(thread).messages)
+        sent.append([dict(message) for message in args[1]])
+        return next(responses), False
+
+    async def execute_tools(_agent, _response, messages, *_args, **_kwargs):
+        # (b) while the call runs, the copy is the send before the step.
+        held_during_tool.append(turn_iteration.last_send(thread).messages)
+        return [*messages, step, result]
+
+    async def no_db(*_args, **_kwargs):
+        return None
+
+    async def maintain(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(turn_provider_call, "call_llm", call_provider)
+    monkeypatch.setattr(turns_steps, "execute_tool_calls", execute_tools)
+    monkeypatch.setattr(turns_steps, "emit_reasoning", no_db)
+    monkeypatch.setattr(turns_steps, "lookup_thread_project_id", lambda _sid: no_db())
+    monkeypatch.setattr(turn_iteration_context, "refit_provider_payload", lambda *_a, **_k: _ledger())
+    monkeypatch.setattr(turn_iteration_context, "maintain_native_checkpoint", maintain)
+    monkeypatch.setattr(turn_iteration, "run_in_db", no_db)
+
+    async def on_step(_kind, _payload):
+        return None
+
+    agent = SimpleNamespace(model="native/test", max_iterations=4, _connect_mcp=no_db, _strip_think=lambda v: v)
+    prepared = NativePreparedContext(messages=({"role": "user", "content": "Draft the plan."},), context_usage={},
+                                     tool_definitions=(), context_identity=None, fit_ledger=_ledger())
+    await turn_iteration.run_native_iteration(
+        agent, "Draft the plan.", thread, "web", thread, on_step, cancel, model="test", turn_provider={},
+        model_context_window=100_000, prepared_context=prepared)
+
+    first, second = sent
+    assert held_at_send == [first, second]
+    assert held_during_tool == [first]  # (b)
+    assert second == [*first, step, result]  # (a): the send after the results is the held copy
+    # (c) idle: the last send and its finished answer.
+    assert turn_iteration.last_send(thread).messages == [*second, {"role": "assistant", "content": "Drafted."}]
+
+    captured = []
+    monkeypatch.setattr("core.fork_native_warm.capture_live_warm_source",
+                        lambda thread_id, boundary, **kwargs: captured.append((boundary, kwargs["messages"])) or "src")
+    held = turn_iteration._LAST_SEND[thread]
+    turn_iteration._LAST_SEND[thread] = replace(held, provider_input_tokens=10, rendered_input_tokens=10)
+    assert await fork_last_send.last_send(thread, target=_target("native"), binary=None) == "src"
+    assert captured == [(None, [*second, {"role": "assistant", "content": "Drafted."}])]
+    turn_iteration._LAST_SEND.pop(thread)
+    assert await fork_last_send.last_send(thread, target=_target("native"), binary=None) == "native_nothing_held"
+
+
+# ---- (d), (e) and what happens when a copy can't be made or can't launch ----
+
+FORK_KINDS = ("side_run", "review")
+
+
+def _kind(name):
+    from core.artifact_review_fork_kind import ARTIFACT_REVIEW_KIND
+    from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
+
+    return {"side_run": COMMENT_SIDE_RUN_KIND, "review": ARTIFACT_REVIEW_KIND}[name]
+
+
+def _launch(monkeypatch, kind_name, copies, refusals, *, may_go_cold=True):
+    """Run ``fork_last_send.invoke``: each capture returns the next of ``copies``, each warm launch
+    raises the next of ``refusals`` (None launches). Returns the launches, the cold request and modes."""
+    from core import fork_last_send, fork_runtime
+
+    cold = _Request("fork-1", THREAD, _target("claude-code"), "Answer the comments on Design.")
+    copies, refusals = list(copies), list(refusals)
+    launched, modes = [], []
+
+    async def last_send(thread_id, *, target, binary):
+        return copies.pop(0)
+
+    async def invoke(request, _cancel, *, kind):
+        launched.append(request)
+        if request.warm_source is not None and refusals and (refusal := refusals.pop(0)) is not None:
+            raise refusal
+        return "done"
+
+    monkeypatch.setattr(fork_last_send, "last_send", last_send)
+    monkeypatch.setattr(fork_runtime, "invoke_fork", invoke)
+    result = asyncio.run(fork_last_send.invoke(
+        cold, asyncio.Event(), _kind(kind_name), may_go_cold=lambda: may_go_cold, started=modes.append))
+    return result, launched, cold, modes
+
+
+@pytest.mark.parametrize("kind_name", FORK_KINDS)
+def test_with_a_copy_the_fork_launches_it_and_never_its_cold_request(monkeypatch, kind_name):
+    """(d) and (e): both kinds launch the cold request with the copy added and nothing else changed."""
+    copy = SimpleNamespace(name="copy")
+    result, launched, cold, modes = _launch(monkeypatch, kind_name, [copy], [None])
+
+    assert result == "done" and modes == ["warm"]
+    (request,) = launched
+    assert request is not cold and request.warm_source is copy
+    assert replace(request, warm_source=None) == cold
+
+
+@pytest.mark.parametrize("kind_name", FORK_KINDS)
+def test_no_exact_copy_keeps_the_cold_start_and_names_the_case(monkeypatch, kind_name, caplog):
+    from loguru import logger
+
+    handler = logger.add(caplog.handler, level="WARNING", format="{message}")
+    try:
+        result, launched, cold, modes = _launch(monkeypatch, kind_name, ["tool_calls_outstanding"], [])
+    finally:
+        logger.remove(handler)
+
+    assert launched == [cold] and modes == ["cold"]
+    assert "starts cold, no exact copy: tool_calls_outstanding" in caplog.text
+
+
+@pytest.mark.parametrize("kind_name", FORK_KINDS)
+def test_a_copy_that_changed_before_launch_is_taken_again_once_then_starts_cold(monkeypatch, kind_name):
+    from core.fork_types import WARM_PREFIX_CHANGED, WarmForkUnusable
+
+    changed = WarmForkUnusable("prefix changed", reason=WARM_PREFIX_CHANGED)
+    first, second = SimpleNamespace(name="first"), SimpleNamespace(name="second")
+    _result, launched, cold, modes = _launch(monkeypatch, kind_name, [first, second], [changed, changed],
+                                             may_go_cold=False)
+
+    assert [request.warm_source for request in launched] == [first, second, None]
+    assert launched[-1] is cold and modes == ["warm", "warm", "cold_after_warm"]
+
+
+@pytest.mark.parametrize("kind_name", FORK_KINDS)
+def test_a_copy_of_another_account_s_send_starts_cold_for_both_kinds(monkeypatch, kind_name):
+    from core.fork_last_send import ANOTHER_ACCOUNT
+    from core.fork_types import WarmForkUnusable
+
+    _result, launched, cold, _modes = _launch(
+        monkeypatch, kind_name, [SimpleNamespace()], [WarmForkUnusable(ANOTHER_ACCOUNT, reason=ANOTHER_ACCOUNT)],
+        may_go_cold=False)
+
+    assert launched[-1] is cold and len(launched) == 2
+
+
+def test_a_review_copy_that_does_not_fit_fails_back_to_the_reviewer_as_before(monkeypatch):
+    """A review fork whose copy is too big is refused, not started cold: it fails and goes back to the
+    reviewer, as it did before forks started from the last send."""
+    from core.fork_types import WarmForkUnusable
+
+    too_big = WarmForkUnusable("Claude fork initial input exceeds selected context window")
+    with pytest.raises(WarmForkUnusable) as refused:
+        _launch(monkeypatch, "review", [SimpleNamespace()], [too_big], may_go_cold=False)
+    assert refused.value is too_big
+
+
+def test_a_side_run_copy_that_does_not_fit_starts_cold_before_it_writes(monkeypatch):
+    from core.fork_types import WarmForkUnusable
+
+    too_big = WarmForkUnusable("Claude fork initial input exceeds selected context window")
+    result, launched, cold, modes = _launch(monkeypatch, "side_run", [SimpleNamespace()], [too_big])
+
+    assert result == "done" and launched[-1] is cold and modes == ["warm", "cold_after_warm"]
+
+
+@pytest.mark.parametrize(("kind_name", "fails"), [("review", True), ("side_run", False)])
+def test_a_native_copy_that_does_not_fit_is_refused_like_claude_code_s(monkeypatch, kind_name, fails):
+    from core import fork_last_send, fork_native, fork_runtime, turn_iteration
+    from core.fork_types import WarmForkUnusable
+
+    cold = _Request("fork-1", THREAD, _target("native"), "Answer.", binary=None)
+    launched = []
+
+    async def last_send(thread_id, *, target, binary):
+        return SimpleNamespace(name="copy")
+
+    async def fits(_request, *, kind):
+        return False
+
+    async def invoke(request, _cancel, *, kind):
+        launched.append(request)
+        return "done"
+
+    monkeypatch.setattr(fork_last_send, "last_send", last_send)
+    monkeypatch.setattr(fork_native, "warm_input_fits", fits)
+    monkeypatch.setattr(fork_runtime, "invoke_fork", invoke)
+    monkeypatch.setattr(turn_iteration, "_LAST_SEND", {})
+    run = fork_last_send.invoke(cold, asyncio.Event(), _kind(kind_name), may_go_cold=lambda: not fails)
+    if fails:
+        with pytest.raises(WarmForkUnusable):
+            asyncio.run(run)
+        assert launched == []
+    else:
+        assert asyncio.run(run) == "done" and launched == [cold]
+
+
+def test_a_review_start_passes_no_cold_retry_and_a_side_run_only_before_it_writes(monkeypatch):
+    """The callers: a review never goes cold on a refusal of its own; a side run does until it writes."""
+    from collections import Counter
+
+    from core import artifact_review_runtime, comment_side_run_runtime, fork_last_send
+
+    seen = []
+
+    async def invoke(cold, cancel_event, kind, *, may_go_cold, started=lambda mode: None):
+        seen.append((kind.name, may_go_cold()))
+        return "done"
+
+    monkeypatch.setattr(fork_last_send, "invoke", invoke)
+    request = SimpleNamespace(thread_id=THREAD)
+    asyncio.run(comment_side_run_runtime._invoke("fork-1", request, asyncio.Event()))
+    comment_side_run_runtime._steps["fork-1"] = Counter({"doc_comment_create": 1})
+    try:
+        asyncio.run(comment_side_run_runtime._invoke("fork-1", request, asyncio.Event()))
+    finally:
+        comment_side_run_runtime._forget("fork-1")
+    assert [allowed for _kind, allowed in seen] == [True, False]
+
+    async def same(value):
+        return value
+
+    async def end(*_args):
+        return None
+
+    monkeypatch.setattr(artifact_review_runtime, "fork_ended", lambda *_: False)
+    monkeypatch.setattr(artifact_review_runtime, "ARTIFACT_REVIEW_KIND", replace(
+        artifact_review_runtime.ARTIFACT_REVIEW_KIND, usage_binder=same, end_handler=end))
+    asyncio.run(artifact_review_runtime._review("request-1", request, asyncio.Event()))
+    assert seen[-1][1] is False
+
+
+def test_a_codex_receipt_that_is_still_the_rollout_s_last_line_gives_no_copy(codex):
+    """Until Codex writes past it, the receipt line can't be trusted: no row is proved, and the fork keeps
+    today's cold start with the case named."""
+    codex.history.rows[:] = [CODEX_USER, CODEX_ANSWER]
+    codex.rollout.write_bytes(_rollout_bytes(*_codex_live_turn("anchor-row")))
+
+    assert _copy("codex") == "receipt_missing:user"

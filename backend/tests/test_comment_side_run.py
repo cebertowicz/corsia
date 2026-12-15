@@ -459,8 +459,9 @@ def test_the_instruction_and_the_scope_refusal_name_the_page_by_the_path_its_too
     doc = _doc(fork_id)
     assert working_dir == str(config.WORKSPACE)
     assert instruction.startswith(
-        "You are a side run of yourself: the same agent, started from your saved memory, working only on "
-        f"{doc} (shared/release-notes.md) while your main run works on something else. ")
+        "You are a side run of yourself: the same agent, copied from where you were, to work only on "
+        f"{doc} (shared/release-notes.md). Your main run carries on with what it was doing; don't continue that "
+        "work here. ")
     # The path it is given is the one its page writes are checked against.
     authorize_tool(_request(fork_id, working_dir), "edit_file", {"path": "shared/release-notes.md"})
     with pytest.raises(PermissionError) as refused:
