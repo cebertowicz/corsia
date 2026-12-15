@@ -195,7 +195,8 @@
 		if (!result.saved && result.status === 409) {
 			const before = shown;
 			await ask(true);
-			if (shown !== before) return;
+			// The re-read is a round trip: a reset or a move to another site meanwhile leaves this answer with no dock to show it in.
+			if (mine !== generation || shown !== before || !offer) return;
 		}
 		saving = false;
 		// Save was disabled while it ran, so focus may have dropped to the document. Focus moves only if it is still in the

@@ -539,6 +539,28 @@ describe('save-login offer: Save, Not now and closing', () => {
 		expect(button('Close')).toBeTruthy();
 	});
 
+	it('on a 409, shows no refusal and announces nothing when the stream resets while the re-read is on its way', async () => {
+		saveStatus = 409;
+		saveBody = { detail: 'Saving isn’t available for this sign-in. Unless the login is already saved, it’s offered again the next time you sign in.' };
+		const { socket, canvas } = render();
+		await signIn(socket, canvas);
+		const answer = globalThis.fetch as (input: string, init?: RequestInit) => Promise<unknown>;
+		let release!: () => void;
+		const held = new Promise<void>(resolve => { release = resolve; });
+		vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+			if (input.startsWith('/api/saved-logins/offer?')) await held;
+			return answer(input, init);
+		}));
+		button('Save').click();
+		await settle();
+		socket.drop();
+		flushSync();
+		release();
+		await settle();
+		expect(dock()?.textContent ?? '').not.toContain('Saving isn’t available');
+		expect(liveText()).not.toContain('Saving isn’t available');
+	});
+
 	it('keeps the asking height as the dock’s floor when a refusal takes the question’s place', async () => {
 		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 96));
 		await refuse(409, { detail: 'Saving isn’t available for this sign-in. Unless the login is already saved, it’s offered again the next time you sign in.' });
