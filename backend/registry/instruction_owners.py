@@ -173,13 +173,9 @@ def default_owner(file: InstructionFile, *, db) -> str | None:
     """The owner the rule gives a file by default; None when there is nobody to give it to.
 
     That is a workspace with no CORSIA agent yet, or a file in the folder of an agent with no
-    thread row: nobody loads such a file, and recording its missing thread as owner leaves a
-    document no one can open. The one place that rule lives, so the pass that gives ownerless
-    files an owner and the pass that moves a wrongly recorded one both get it.
+    thread row: recording that missing thread as owner leaves a document no one can open.
     """
-    if file.scope == "agent" and db.execute(
-        "SELECT 1 FROM threads WHERE id=?", (file.scope_id,),
-    ).fetchone() is None:
+    if file.scope == "agent" and db.execute("SELECT 1 FROM threads WHERE id=?", (file.scope_id,)).fetchone() is None:
         return None
     return next(iter(agent_owners(file, db=db)), None)
 
@@ -195,10 +191,9 @@ def recorded_owner(path: str | Path, *, db) -> str | None:
 def ensure_owner(path: str | Path, *, workspace: str | Path, db, owner: str | None = None) -> str | None:
     """Register ``owner`` (default: :func:`default_owner`) for an instruction file that has no owner.
 
-    Who gets a default is :func:`default_owner`'s rule, so no caller keeps a copy. Returns the
-    owner registered, or None when the file already had one, is an ordinary document, or has
-    nobody to give it to (a missing agent's folder included). A caller that names ``owner`` is
-    not judged by that rule. A registration failure raises: the caller decides how it shows.
+    Who gets a default is :func:`default_owner`'s rule. Returns the owner registered, or None when
+    the file already had one, is an ordinary document, or has nobody to give it to. A caller that
+    names ``owner`` is not judged by that rule. A registration failure raises: the caller decides.
 
     Recording who answers for a file changes no file list, the same way the shared-folder
     assignment does it (``shared_ownership_assignment.apply_shared_ownership``): a file the
