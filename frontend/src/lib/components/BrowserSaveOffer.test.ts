@@ -581,7 +581,7 @@ describe('save-login offer: Save, Not now and closing', () => {
 		saveBody = { saved: true };
 		button('Save').click();
 		await settle();
-		expect(calls.at(-1)).toBe('POST /api/saved-logins/offer/save {"thread_id":"thread","offer_id":"offer-2"}');
+		expect(calls.at(-1)).toBe(`POST /api/saved-logins/offer/save ${JSON.stringify({ thread_id: 'thread', offer_id: 'offer-2', selection: OFFER_OPTIONS.selection })}`);
 		expect(waiting).toHaveLength(1);
 		expect(dock()!.querySelector('.done')).not.toBeNull();
 		expect(button('Save')).toBeUndefined();
@@ -1190,7 +1190,7 @@ describe('save-login offer: access and Never', () => {
 		await vi.waitFor(() => expect(button('Save').disabled).toBe(false));
 		button('Save').click();
 		await vi.waitFor(() => expect(dock()?.textContent).toContain('Saved for Project'));
-		expect(calls).toContain(`POST /api/saved-logins/offer/save ${JSON.stringify({ thread_id: 'thread', selection })}`);
+		expect(calls).toContain(`POST /api/saved-logins/offer/save ${JSON.stringify({ thread_id: 'thread', offer_id: OFFER.offer_id, selection })}`);
 	});
 
 	it.each([
