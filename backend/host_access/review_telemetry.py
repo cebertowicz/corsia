@@ -38,11 +38,15 @@ def _recorded_usage(telemetry: IsolatedStructuredTelemetry) -> dict[str, int | f
     """Reviewer tokens in the disjoint ledger contract; Codex's cached subset converts once, in its owner."""
     if telemetry.harness != "codex":
         return {name: getattr(telemetry, name) for name in _USAGE_FIELDS}
-    codex_usage = from_codex({
+    reported = {
         "inputTokens": telemetry.prompt_tokens,
         "cachedInputTokens": telemetry.cache_read_tokens,
         "outputTokens": telemetry.completion_tokens,
-    })
+    }
+    if telemetry.cache_creation_tokens is not None:
+        # Absent is Codex's own protocol default of 0, which from_codex applies.
+        reported["cacheWriteInputTokens"] = telemetry.cache_creation_tokens
+    codex_usage = from_codex(reported)
     return dict(codex_usage.ledger_row() if codex_usage is not None else unmeasured_ledger_row())
 
 

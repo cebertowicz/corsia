@@ -353,6 +353,32 @@ def test_codex_review_usage_is_disjoint_with_explicit_zero_cache_creation() -> N
     }
 
 
+def test_codex_review_usage_records_a_reported_cache_write_inside_the_input() -> None:
+    from host_access.review_telemetry import _recorded_usage
+
+    usage = _recorded_usage(_telemetry(
+        _target("codex"), prompt_tokens=100, completion_tokens=20,
+        cache_creation_tokens=30, cache_read_tokens=40, total_tokens=120,
+        usage_available=True,
+    ))
+    assert usage == {
+        "prompt_tokens": 30, "completion_tokens": 20,
+        "cache_creation_tokens": 30, "cache_read_tokens": 40,
+        "effective_input_tokens": 100, "total_tokens": 120,
+    }
+
+
+def test_codex_isolated_capture_reads_the_protocols_cache_write_key() -> None:
+    from llm.isolated_structured import _capture_codex_usage, _TelemetryAccumulator
+
+    observed = _TelemetryAccumulator()
+    _capture_codex_usage({"total": {
+        "totalTokens": 120, "inputTokens": 100, "cachedInputTokens": 40,
+        "cacheWriteInputTokens": 30, "outputTokens": 20, "reasoningOutputTokens": 5,
+    }}, observed)
+    assert (observed.prompt_tokens, observed.cache_read_tokens, observed.cache_creation_tokens) == (100, 40, 30)
+
+
 def test_codex_review_usage_delegates_an_inconsistent_cache_to_the_canonical_owner() -> None:
     from host_access.review_telemetry import _recorded_usage
     from infra.provider_usage import from_codex

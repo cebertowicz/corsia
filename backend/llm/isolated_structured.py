@@ -235,7 +235,7 @@ def _capture_codex_usage(
     token_fields = {
         "inputTokens": "prompt_tokens",
         "outputTokens": "completion_tokens",
-        "cacheCreationInputTokens": "cache_creation_tokens",
+        "cacheWriteInputTokens": "cache_creation_tokens",
         "cachedInputTokens": "cache_read_tokens",
         "totalTokens": "total_tokens",
     }
