@@ -1,7 +1,8 @@
 """The comment side run's fork policy: what it may call, and where each call may reach.
 
 The tool list is the review kind's read tools, the page writes (``edit_file``, ``multi_edit``),
-the comment tools and the two plan tools a follow-up needs; no other writes. Every call goes through
+the comment tools and the two plan tools a follow-up needs, and ``tools_load`` to read those tools'
+schemas; no other writes. Every call goes through
 ``doceditor.side_run_scope``, bound to the run's claim and page: the only plan calls it lets through
 read the page's task and add a follow-up to it. Page writes run through the same
 registry, and so the same live-editor merge, as a foreground agent's write.
@@ -21,6 +22,7 @@ SIDE_RUN_TOOL_ALLOWLIST = frozenset({
     "edit_file", "multi_edit",
     "doc_comments_list", "doc_comment_create", "doc_comment_update",
     "plan_read", "plan_update",
+    "tools_load",
 })
 _WRAPPED = frozenset({"doc_comments_list", "doc_comment_create", "doc_comment_update", "plan_read", "plan_update"})
 _PAGE_WRITES = frozenset({"edit_file", "multi_edit"})
@@ -50,10 +52,12 @@ async def execute_side_run_tool(
 
     target, target_arguments = unwrap_side_run_tool(name, arguments)
     try:
-        await run_in_db(authorize_tool, request, target, target_arguments)
+        narrowed = await run_in_db(authorize_tool, request, target, target_arguments)
     except PermissionError as error:
         # The scope refusal is whole: it names the page, so the general line is not added.
         raise ForkToolRefused(str(error)) from error
+    if narrowed is not None:
+        name, arguments = target, narrowed
     with tool_invocation_context(None), without_host_lease():
         result = await await_or_cancel(agent.tools.execute(name, arguments), cancel_event)
     if is_error_result(result):

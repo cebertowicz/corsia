@@ -72,7 +72,7 @@ def test_the_side_run_kind_has_only_the_two_plan_tools_a_follow_up_needs_and_no_
 
     assert COMMENT_SIDE_RUN_KIND.tool_allowlist == {
         "read_file", "list_dir", "glob", "grep", "edit_file", "multi_edit",
-        "doc_comments_list", "doc_comment_create", "doc_comment_update", "plan_read", "plan_update",
+        "doc_comments_list", "doc_comment_create", "doc_comment_update", "plan_read", "plan_update", "tools_load",
     }
     assert {name for name in COMMENT_SIDE_RUN_KIND.tool_allowlist if name.startswith("plan_")} == {
         "plan_read", "plan_update"}

@@ -7,7 +7,8 @@ real path, so a relative path, a symlink or another file that is not the page is
 ``review_fork_scope.authorize_tool`` binds a review's document. The plan calls let through are
 reading the page's task by its id and adding a follow-up to it; every other plan call is refused. An
 add_follow_up whose params isn't an object is answered with the exact call and never reaches the tool,
-which could parse a string into params naming another task.
+which could parse a string into params naming another task. ``tools_load`` answers only for the run's
+own tools, so a side run can read the schemas of the comment tools its warm tool list doesn't carry.
 """
 
 from __future__ import annotations
@@ -34,8 +35,11 @@ def page_of(db, fork_id: str):
             "doc": public.artifact_name(db, artifact_id)}
 
 
-def authorize_tool(request, name: str, arguments: dict) -> None:
-    """Return when the side run may make this call; raise ``PermissionError`` with the whole refusal otherwise."""
+def authorize_tool(request, name: str, arguments: dict) -> dict | None:
+    """Return when the side run may make this call; raise ``PermissionError`` with the whole refusal otherwise.
+
+    Returns the arguments to run the call with when the scope narrows them (``tools_load``), else None.
+    """
     from doceditor.comments import thread_root_on
     from infra.database import get_db
     from prompts.comment_side_run import PAGE_GONE_REFUSAL, SCOPE_REFUSAL
@@ -45,17 +49,19 @@ def authorize_tool(request, name: str, arguments: dict) -> None:
         page = page_of(db, request.fork_id)
         if page is None or page["thread_id"] != request.thread_id:
             raise PermissionError(PAGE_GONE_REFUSAL)
+        if name == "tools_load":
+            return _own_tools_load(arguments)
         if name in _PLAN_TOOLS:
             if not _page_task_call(name, arguments, str(page["node_id"])):
                 raise PermissionError(_plan_refusal(db, str(page["node_id"]), _malformed_follow_up(name, arguments)))
-            return
+            return None
         refusal = SCOPE_REFUSAL.format(page=page_label(page, request.working_dir))
         if name in _PAGE_WRITES:
             if not _is_page(arguments.get("path"), page["path"], request.working_dir):
                 raise PermissionError(refusal)
-            return
+            return None
         if not name.startswith("doc_"):
-            return
+            return None
         if arguments.get("doc_path") and not _is_page(arguments["doc_path"], page["path"], request.working_dir):
             raise PermissionError(refusal)
         if arguments.get("artifact_id") and arguments["artifact_id"] != page["artifact_id"]:
@@ -68,8 +74,34 @@ def authorize_tool(request, name: str, arguments: dict) -> None:
                 raise PermissionError(refusal)
         if not any(arguments.get(key) for key in ("doc_path", "artifact_id", "parent_id", "comment_id")):
             raise PermissionError(_no_page_named(page, request.working_dir))
+        return None
     finally:
         db.close()
+
+
+def _own_tools_load(arguments: dict) -> dict | None:
+    """A ``tools_load`` that loads only the side run's own tools, as ``names``; the kind's general refusal
+    for a server, a name off the run's tools or a pack holding none of them. A malformed call (a pack or
+    names of the wrong type) goes to the tool as it is, whose schema check answers it."""
+    from core.comment_side_run_kind import SIDE_RUN_TOOL_ALLOWLIST
+    from prompts.comment_side_run import TOOL_REFUSAL
+    from tools.catalog import normalize_tool_name, pack_members
+
+    pack, names = arguments.get("pack"), arguments.get("names")
+    if "server" in arguments:
+        raise PermissionError(TOOL_REFUSAL)
+    if set(arguments) - {"pack", "names"} or not (pack is None or isinstance(pack, str)) or not (
+            names is None or isinstance(names, list) and all(isinstance(name, str) for name in names)):
+        return None
+    named = [normalize_tool_name(name) for name in names or ()]
+    if any(name not in SIDE_RUN_TOOL_ALLOWLIST for name in named):
+        raise PermissionError(TOOL_REFUSAL)
+    # In the order a foreground load takes: the pack's tools, then any other name.
+    own = [name for name in pack_members().get(pack, ()) if name in SIDE_RUN_TOOL_ALLOWLIST] if pack else []
+    if pack and not own:
+        raise PermissionError(TOOL_REFUSAL)
+    own += [name for name in named if name not in own]
+    return {"names": own} if own else None
 
 
 def _no_page_named(page, working_dir: str) -> str:
