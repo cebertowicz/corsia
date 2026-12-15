@@ -196,16 +196,28 @@ def test_a_free_main_hears_a_side_run_s_end_in_the_one_wake_and_gets_no_row(db):
     assert _news(db, page) == []
 
 
-@pytest.mark.parametrize("dead", ["cancelled", "failed"])
-def test_a_free_main_is_given_a_batch_whose_only_wake_is_dead_when_a_side_run_lets_go(db, dead):
-    """A wake's identity is its batches, so a run holding the same batch alone lets go into that dead wake's
-    id: main must still hear the batch, in a live wake or by name, or its finish stays refused."""
-    artifact_id, _root, nodes = busy_elsewhere(db)
-    page = nodes["page"]["id"]
+def _kill_batch_wake(db, page: str, dead: str) -> tuple[str, str]:
+    """The page task's one batch, with its wake cancelled or failed; returns the batch and the dead wake."""
     (batch,) = feedback_answered.owed_batches(db, page)
     wake = db.execute("SELECT given_message_id FROM doc_feedback_batches WHERE id=?", (batch,)).fetchone()[0]
     assert wake is not None
     db.execute("UPDATE messages SET delivery_state=? WHERE id=?", (dead, wake))
+    db.commit()
+    return batch, wake
+
+
+def _queued_for_owner(db, message_id: str) -> bool:
+    row = db.execute("SELECT thread_id, delivery_state FROM messages WHERE id=?", (message_id,)).fetchone()
+    return row is not None and tuple(row) == ("owner", "queued")
+
+
+@pytest.mark.parametrize("dead", ["cancelled", "failed"])
+def test_a_free_main_is_woken_again_with_a_batch_whose_only_wake_is_dead_when_a_side_run_lets_go(db, dead):
+    """A wake's identity is its batches, so a run holding the same batch alone lets go into that dead wake's
+    id: main is woken again, in a live wake named by the dead one, and given the batch in it."""
+    artifact_id, _root, nodes = busy_elsewhere(db)
+    page = nodes["page"]["id"]
+    batch, wake = _kill_batch_wake(db, page, dead)
     db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (page,))
     db.commit()
     with write_transaction(db, scope="test_flow_dead_wake_take") as connection:
@@ -217,8 +229,33 @@ def test_a_free_main_is_given_a_batch_whose_only_wake_is_dead_when_a_side_run_le
         assert page_claims.release_side_run(connection, "fork-dead-wake", note=None, writes=0) == page_claims.MAIN
 
     run, message_id = _given(db, page)[batch]
-    state = db.execute("SELECT delivery_state FROM messages WHERE id=?", (message_id,)).fetchone()
-    assert run == feedback_answered.MAIN or (state is not None and state[0] == "queued"), (run, message_id, state)
+    assert message_id != wake and _queued_for_owner(db, message_id), (run, message_id)
+    assert run != feedback_answered.MAIN
+
+
+@pytest.mark.parametrize("dead", ["cancelled", "failed"])
+def test_waking_main_again_for_a_dead_wake_is_one_wake_however_often_it_is_asked(db, dead):
+    """The re-wake is named by the dead wake, so asking again returns it and writes nothing more; once it
+    dies too, the next ask writes one more, named by it."""
+    artifact_id, _root, nodes = busy_elsewhere(db)
+    page = nodes["page"]["id"]
+    batch, wake = _kill_batch_wake(db, page, dead)
+    landed = page_claims._owed(db, page)
+
+    with write_transaction(db, scope="test_flow_rewake_1") as connection:
+        first = page_claims._wake_main(connection, page, landed)
+    before = _wakes(db)
+    with write_transaction(db, scope="test_flow_rewake_2") as connection:
+        assert page_claims._wake_main(connection, page, landed) == first
+    assert first is not None and first != wake and _queued_for_owner(db, first)
+    assert _wakes(db) == before
+
+    db.execute("UPDATE messages SET delivery_state=? WHERE id=?", (dead, first))
+    db.commit()
+    with write_transaction(db, scope="test_flow_rewake_3") as connection:
+        third = page_claims._wake_main(connection, page, landed)
+    assert third not in (None, wake, first) and _queued_for_owner(db, third)
+    assert _given(db, page)[batch][1] == third
 
 
 def test_a_page_main_took_while_free_goes_to_a_side_run_once_main_is_on_unrelated_work(db):

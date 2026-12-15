@@ -338,17 +338,13 @@ def _value(batch, key: str) -> str:
 
 def _wake_main(db, node_id: str, landed: list[tuple], *, lead: str = "") -> str | None:
     """Wake the main run once with every landed batch, ``lead`` first; it is given them once one of its turns
-    takes the wake. Returns the wake's id, or None when none was written. A wake's id is its batches, so
-    the same batches again return their earlier wake; one cancelled or failed carries nothing, so it is
-    no wake and the caller gives them by name."""
+    takes the wake. Returns the wake's id, or None when none was written (the caller then gives them by
+    name). A wake's id is its batches, so the same batches again return their earlier wake, or, when that
+    one was cancelled or failed, a re-wake named by it (``wake_page_holder``)."""
     from doceditor import feedback_answered
     from plans import public
 
     message_id = public.wake_page_holder(db, node_id, landed, lead=lead)
-    dead = message_id is not None and db.execute(
-        "SELECT 1 FROM messages WHERE id=? AND delivery_state IN ('cancelled','failed')", (message_id,)).fetchone()
-    if dead:
-        return None
     if message_id is not None:
         feedback_answered.give(db, [_value(batch, "id") for batch, _items in landed], message_id=message_id)
     return message_id

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+from dataclasses import replace
 from typing import Any
 
 from core.corrections_recording import SOURCE_KIND_DOC_COMMENT
@@ -16,7 +18,8 @@ def wake_page_holder(db, node_id: str, landed: list[tuple[Any, list[dict[str, An
 
     ``landed`` is (batch, items) pairs, oldest first: main taking a page that owes several batches hears
     them all in one wake. ``lead`` opens the wake (how a side run on the page ended, say).
-    Returns the wake's input id, or None when the task has no one to wake.
+    Returns the wake's input id, or None when the task has no one to wake. Never a cancelled or failed
+    wake: one carries nothing, so the batches go out again in a re-wake named by it (``_rewake``).
     The person's items are their words and may bear on the task's
     intent; another agent's are evidence to weigh, named by the agent's display name. A wake
     with only agents' items is its own kind, so the person's transcript doesn't say they spoke.
@@ -59,14 +62,29 @@ def wake_page_holder(db, node_id: str, landed: list[tuple[Any, list[dict[str, An
     # first one again, and the batch is given to main only once a turn takes that new wake.
     about = wake_key([str(batch_value(batch, "id")) for batch, _items in landed])
     authors = tuple(dict.fromkeys(_agent_name(batch, item) for batch, item in agents))
-    return person_input.joined_reply(
-        db, node_id,
-        person_input.Source(SOURCE_KIND_DOC_COMMENT, about, (blocks(person),), str(first["sort_at"]),
-                            str(batch_value(first_batch, "recipient_id")), None),
+    source = person_input.Source(SOURCE_KIND_DOC_COMMENT, about, (blocks(person),), str(first["sort_at"]),
+                                 str(batch_value(first_batch, "recipient_id")), None)
+    return _rewake(db, source, lambda named: person_input.joined_reply(
+        db, node_id, named,
         [str(item["id"]) for item in said], context=contexts[0] if contexts else "",
         agents=person_input.AgentItems(authors, blocks(agents)) if agents else None, person=bool(person),
         lead=lead,
-    )
+    ))
+
+
+def _rewake(db, source: person_input.Source, write) -> str | None:
+    """Write the wake ``source`` names; while the one that identity returns is cancelled or failed, write
+    the next, named by the batches and the dead wake's id. The same dead wake always names the same
+    re-wake, so asking again returns it and never sends twice; None when a wake can't be written."""
+    seen: set[str] = set()
+    message_id = write(source)
+    while message_id is not None and message_id not in seen and db.execute(
+            "SELECT 1 FROM messages WHERE id=? AND delivery_state IN ('cancelled','failed')", (message_id,)
+    ).fetchone():
+        seen.add(message_id)
+        after = hashlib.sha256(message_id.encode()).hexdigest()[:16]
+        message_id = write(replace(source, id=f"{source.id}-after-{after}"))
+    return None if message_id in seen else message_id
 
 
 def wake_page_review(db, node_id: str, request: Any, *, lead: str = "") -> str | None:
