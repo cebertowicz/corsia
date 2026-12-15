@@ -175,6 +175,15 @@ def create_in_db(request: CommentInput, anchor: Anchor | None, identifier: str, 
             # Creates of one live document are already serialized by its comment mutex.
             check_agent_suggestion_fits(db, artifact_id, request.path, start, end,
                                         insert_after=request.insert_after)
+        if request.registration is not None:
+            # A file the registry has never seen gets the owner its rule names before the commenter
+            # is registered here, so the commenter joins it as a subscriber instead of owning a file
+            # it only commented on. This reads a standards file's workflow from disk, so it runs
+            # before the write below opens.
+            from infra import config
+            from registry.instruction_owners import ensure_owner
+
+            ensure_owner(request.registration["path"], workspace=config.WORKSPACE, db=db)
         with write_transaction(db, scope="create_document_comment") as connection:
             receipt.bind(connection)
             _refuse_retired_target(request, connection)
