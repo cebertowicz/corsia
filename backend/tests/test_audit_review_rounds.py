@@ -291,6 +291,33 @@ def test_a_review_restarted_on_its_revision_counts_each_round_once(rounds_audit)
     assert _accepted(read) == 1  # still only the build step: two send-backs, no acceptance
 
 
+def test_a_worker_handed_another_step_keeps_each_acceptance_with_its_own_step(rounds_audit):
+    """An accepted step's worker can be handed another step, which attaches its plan
+    there (``hierarchy.attaching_nodes``). The steps the first acceptance settled stay
+    that acceptance's, before the second step has a verdict and after another reviewer
+    gives one."""
+    from plans import service
+    from tests.review_settle_helpers import ACCEPT, act, build_done, hand, harvest, run, submit
+
+    db, read = rounds_audit
+    plan, _phase, listed = run(db)
+    build_done(db, plan.id, listed["build"])  # A: handed to the builder, accepted by the author
+    second = str(service.add_node(plan.id, kind="task", title="Second build",
+                                  acceptance_criteria="Built", db=db).id)
+    hand(db, second, "builder")  # B: the same worker, so its plan is attached to B now
+    db.commit()
+    assert _accepted(read) == 1  # A; its returned step is A's verdict, not a task of its own
+
+    submit(db, "builder")
+    assert second in harvest(db)
+    accepted = act(db, plan.id, "accept", second, user=True, **ACCEPT)  # another reviewer
+    assert isinstance(accepted, dict), f"the boundary refused the accept: {accepted}"
+    db.commit()
+    assert _accepted(read) == 2  # A and B, each once
+    rows = _rows(read)
+    assert rows[("person_review", None, None)]["accepted"] == 1, rows
+
+
 # --- structure ----------------------------------------------------------------------------
 
 
