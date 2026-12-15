@@ -266,6 +266,7 @@ async def test_a_native_copy_is_what_the_loop_last_sent(monkeypatch):
     cancel.bind_turn_identity(TurnIdentity("turn-native", 7))
     sent: list[list[dict]] = []
     held_during_tool: list = []
+    held_after_results: list = []
     held_at_send: list = []
     responses = iter((_response(tools=True, content="reading"), _response(tools=False, content="Drafted.")))
     step = {"role": "assistant", "content": "reading", "tool_calls": [{"id": "tool-1"}]}
@@ -291,7 +292,12 @@ async def test_a_native_copy_is_what_the_loop_last_sent(monkeypatch):
     monkeypatch.setattr(turns_steps, "execute_tool_calls", execute_tools)
     monkeypatch.setattr(turns_steps, "emit_reasoning", no_db)
     monkeypatch.setattr(turns_steps, "lookup_thread_project_id", lambda _sid: no_db())
-    monkeypatch.setattr(turn_iteration_context, "refit_provider_payload", lambda *_a, **_k: _ledger())
+    def refit(*_args, **_kwargs):
+        # Between the step's results and the next send (the next send's refit runs here).
+        held_after_results.append(native_last_send.last_send(thread).messages)
+        return _ledger()
+
+    monkeypatch.setattr(turn_iteration_context, "refit_provider_payload", refit)
     monkeypatch.setattr(turn_iteration_context, "maintain_native_checkpoint", maintain)
     monkeypatch.setattr(turn_iteration, "run_in_db", no_db)
 
@@ -308,6 +314,8 @@ async def test_a_native_copy_is_what_the_loop_last_sent(monkeypatch):
     first, second = sent
     assert held_at_send == [first, second]
     assert held_during_tool == [first]  # (b)
+    # (a) once every result of the step is in, a fork before the next send copies the step and its results.
+    assert held_after_results == [[*first, step, result]]
     assert second == [*first, step, result]  # (a): the send after the results is the held copy
     # (c) idle: the last send and its finished answer.
     assert native_last_send.last_send(thread).messages == [*second, {"role": "assistant", "content": "Drafted."}]
