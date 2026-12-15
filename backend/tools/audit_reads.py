@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from infra.audit_reads import AUDIT_METRICS, AuditReadError, read_audit_metric
+from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
+from infra.audit_reads import AUDIT_METRICS, MAX_ROWS, AuditReadError, read_audit_metric
 from infra.db_async import run_in_db
 from tools.base import Tool
 
@@ -75,16 +76,19 @@ _TOOL_RESULTS = (
     "tool_results returns, per tool, what its results cost the agent that reads them: calls, "
     "total_bytes, mean_bytes, p95_bytes and max_bytes, over_view_est, errors and size_unknown, "
     "beside totals over the whole window. Rows are this user's stored tool results, biggest "
-    "result total first, at most thirty tools with the rest summed into an 'other' row. Sizes "
+    f"result total first, at most {MAX_ROWS} tools with the rest summed into an 'other' row. Sizes "
     "are the byte counts the tool rows stored and nothing else: a result whose payload "
     "retention trimmed away no longer carries one, so it counts as size_unknown and is never "
     "counted as zero bytes, and over_view_est and the size statistics cover only results with "
     "a recorded size. over_view_est is an estimate, never a verdict on one result: the agent's "
-    "view previews a result over its 4,096-token budget by estimating the tokens of its text at "
-    "three characters to a token, so this counts results over 12,288 bytes, which for ASCII is "
-    "over that budget whatever the estimator's floors do. "
+    f"view previews a result over its {HARNESS_TOOL_RESULT_BUDGET_TOKENS:,}-token budget by "
+    "estimating the tokens of its text at three characters to a token, so this counts results "
+    f"over {HARNESS_TOOL_RESULT_BUDGET_TOKENS * 3:,} bytes, which for ASCII is over that budget "
+    "whatever the estimator's floors do. "
     "p95_bytes is the nearest-rank 95th percentile of the sizes that occurred. errors counts "
-    "the results the row marks failed, and a result the row does not mark succeeded. "
+    "the results the row marks failed, and a result the row does not mark succeeded. A busy "
+    "install can time out over seven days: read one day at a time; every field but the mean, p95 "
+    "and max adds across days. "
 )
 
 _PLAN_ACTIVITY = (

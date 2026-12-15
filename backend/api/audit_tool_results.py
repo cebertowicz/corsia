@@ -38,10 +38,9 @@ from datetime import datetime
 
 from api.measurement_updates import nearest_rank
 from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
+from infra.audit_reads import MAX_ROWS
 from tools.catalog import normalize_tool_name
 
-#: Tools listed by a row of their own before the rest fold into ``other``.
-TOOL_ROWS = 30
 #: ``over_view_est``'s cut in bytes: the agent's view budget at the estimate's own rate.
 #: Three bytes per token, because ``_estimate_tokens``' baseline is ``len(text) // 3`` and
 #: its floors only raise that estimate, so an ASCII result past this cut is over the
@@ -50,7 +49,7 @@ TOOL_ROWS = 30
 OVER_VIEW_BYTES = HARNESS_TOOL_RESULT_BUDGET_TOKENS * 3
 #: A tool row whose metadata names no tool.
 UNNAMED = "unnamed"
-#: The row that sums every tool past ``TOOL_ROWS``.
+#: The row that sums every tool past ``MAX_ROWS``, the row limit every audit read shares.
 OTHER = "other"
 #: The counters every tool row and the totals carry.
 _COUNTED = ("calls", "bytes", "errors", "over_view_est", "size_unknown")
@@ -86,11 +85,11 @@ def read_tool_results(db: sqlite3.Connection, user_id: str, since: str, until: s
                       limit: int) -> list[dict]:
     """Return the window's totals beside one row per tool, biggest result total first.
 
-    This metric's own fold (``TOOL_ROWS`` tools plus ``other``) sits inside the caller's
-    row limit. Sizes are the recorded byte counts alone; the mean is rounded to the nearest
-    byte, and ``p95_bytes`` is the nearest-rank 95th percentile of the sizes this tool's
-    known results reached, so a short history reports a size that occurred and never an
-    interpolated one.
+    The tools are nested in one row, so the shared ``MAX_ROWS`` is applied to them here:
+    that many tools are listed and the rest fold into ``other``. Sizes are the recorded byte
+    counts alone; the mean is over the results that have one, rounded to the nearest byte,
+    and ``p95_bytes`` is the nearest-rank 95th percentile of those same sizes, so a short
+    history reports a size that occurred and never an interpolated one.
     """
     tools: dict[str, dict[str, int]] = {}
     sizes: dict[str, list[int]] = {}
@@ -112,7 +111,7 @@ def read_tool_results(db: sqlite3.Connection, user_id: str, since: str, until: s
 
     totals = _sum(tools, tools)
     ordered = sorted(tools, key=lambda name: (-tools[name]["bytes"], name))
-    listed, folded = ordered[:TOOL_ROWS], ordered[TOOL_ROWS:]
+    listed, folded = ordered[:MAX_ROWS], ordered[MAX_ROWS:]
     rows = [_row(name, tools[name], sizes.get(name, ())) for name in listed]
     if folded:
         pooled = [size for name in folded for size in sizes.get(name, ())]
@@ -133,13 +132,13 @@ def _sum(tools: dict[str, dict[str, int]], names: Iterable[str]) -> dict[str, in
 def _row(name: str, counted: dict[str, int], known: Iterable[int]) -> dict[str, object]:
     """One tool's row: every count an integer, so a zero reads as zero and never as null."""
     ordered = sorted(known)
-    calls, total = counted["calls"], counted["bytes"]
+    total = counted["bytes"]
     p95 = nearest_rank(ordered, 95, 100)
     return {
         "name": name,
-        "calls": calls,
+        "calls": counted["calls"],
         "total_bytes": total,
-        "mean_bytes": _round_divide(total, calls),
+        "mean_bytes": _round_divide(total, len(ordered)),
         "p95_bytes": int(p95) if p95 is not None else 0,
         "max_bytes": ordered[-1] if ordered else 0,
         "over_view_est": counted["over_view_est"],
@@ -148,6 +147,6 @@ def _row(name: str, counted: dict[str, int], known: Iterable[int]) -> dict[str, 
     }
 
 
-def _round_divide(total: int, calls: int) -> int:
-    """The mean in whole bytes, rounded to nearest; no call with a size averages to zero."""
-    return (2 * total + calls) // (2 * calls) if calls else 0
+def _round_divide(total: int, sized: int) -> int:
+    """The mean in whole bytes over the sized results, rounded to nearest; none gives zero."""
+    return (2 * total + sized) // (2 * sized) if sized else 0

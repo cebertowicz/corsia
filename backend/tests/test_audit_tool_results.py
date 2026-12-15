@@ -176,6 +176,14 @@ def test_a_row_retention_trimmed_is_size_unknown_not_zero(tool_audit):
     assert row["total_bytes"] == 0 and row["mean_bytes"] == 0
     assert row["p95_bytes"] == 0 and row["max_bytes"] == 0
 
+    # A sized result beside the trimmed one: every size statistic covers the sized one alone.
+    with connection:
+        tool_row(connection, "agent-a", name="bash", size=1000, at=OLD)
+    row = by_name(read(connection, since=(_NOW - timedelta(days=31)).isoformat(),
+                       until=(_NOW - timedelta(days=29)).isoformat()))["bash"]
+    assert row["calls"] == 2 and row["size_unknown"] == 1
+    assert row["mean_bytes"] == row["p95_bytes"] == row["max_bytes"] == 1000
+
 
 def test_error_rows_are_counted_and_an_unmarked_result_is_not_an_error(tool_audit):
     """Only a row that says it failed counts: the writer sets the key inside ``if is_error``."""
@@ -202,35 +210,41 @@ def test_over_view_counts_at_the_boundary(tool_audit):
 
 
 def test_tools_past_the_listed_rows_fold_into_other(tool_audit):
-    """Thirty tools keep their own row and the rest are summed, so nothing drops out."""
+    """``MAX_ROWS`` tools keep their own row and the rest are summed, so nothing drops out."""
+    from infra.audit_reads import MAX_ROWS
+
     connection = tool_audit
+    tools = MAX_ROWS + 5
     with connection:
-        for index in range(35):
+        for index in range(tools):
             tool_row(connection, "agent-a", name=f"tool_{index:03d}", size=1000 - index)
 
     result = read(connection)
     rows = by_name(result)
-    assert len(result["tools"]) == 31
+    assert len(result["tools"]) == MAX_ROWS + 1
     assert rows["other"]["name"] == "other"
-    # The five smallest fold: tool_030..tool_034, 970 down to 966 bytes each.
+    # The five smallest fold, each one byte under the last listed tool's neighbour.
+    folded = [1000 - index for index in range(MAX_ROWS, tools)]
     assert rows["other"]["calls"] == 5
-    assert rows["other"]["total_bytes"] == 966 + 967 + 968 + 969 + 970
-    assert rows["other"]["mean_bytes"] == 968
-    assert rows["other"]["max_bytes"] == 970
-    assert result["totals"]["calls"] == 35
-    assert result["totals"]["bytes"] == sum(1000 - index for index in range(35))
+    assert rows["other"]["total_bytes"] == sum(folded)
+    assert rows["other"]["mean_bytes"] == folded[2]
+    assert rows["other"]["max_bytes"] == folded[0]
+    assert result["totals"]["calls"] == tools
+    assert result["totals"]["bytes"] == sum(1000 - index for index in range(tools))
 
 
 def test_two_hundred_tools_stay_under_the_size_bound(tool_audit):
-    """The whole point of the fold: a big install still answers in a small result."""
+    """A big install's answer is still one the agent sees whole, not previewed."""
+    from api.audit_tool_results import OVER_VIEW_BYTES
+
     connection = tool_audit
     with connection:
         for index in range(200):
-            tool_row(connection, "agent-a", name=f"tool_{index:03d}", size=300 + index,
-                     is_error=index % 7 == 0)
+            tool_row(connection, "agent-a", name=f"a_connected_tool_with_a_long_name_{index:03d}",
+                     size=20_000 + index, is_error=index % 7 == 0)
 
     payload = json.dumps(read(connection), separators=(",", ":"))
-    assert len(payload) < 12_000, len(payload)
+    assert len(payload) < OVER_VIEW_BYTES, len(payload)
 
 
 def test_a_tool_call_wrapper_row_counts_under_the_real_tool(tool_audit):
@@ -247,14 +261,17 @@ def test_a_tool_call_wrapper_row_counts_under_the_real_tool(tool_audit):
 @pytest.mark.asyncio
 async def test_tool_registry_serves_the_metric(tool_audit):
     """The metric reaches an agent through ``audit_read`` itself, not only the dispatch."""
+    from api.audit_tool_results import OVER_VIEW_BYTES
     from infra import state
+    from infra.audit_reads import MAX_ROWS
     from tools.audit_reads import AuditReadTool
     from tools.registry import ToolRegistry
 
     tool = AuditReadTool()
     assert "tool_results" in tool.parameters["properties"]["metric"]["enum"]
     assert "tool_results" in tool.description
-    assert "12,288 bytes" in tool.description
+    assert f"over {OVER_VIEW_BYTES:,} bytes" in tool.description
+    assert f"at most {MAX_ROWS} tools" in tool.description
     registry = ToolRegistry()
     registry.register(tool)
     token = state._current_thread_id.set("caller")
