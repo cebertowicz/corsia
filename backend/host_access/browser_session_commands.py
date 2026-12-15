@@ -340,7 +340,7 @@ async def close_thread(owner: Any, thread_id: str, *, agent_close: bool = False)
 
 
 async def guard_close(owner: Any, runtime: Any) -> None:
-    """Refuse a healthy page still owned by a step; unreachable pages cannot block cleanup."""
+    """Refuse a healthy page still owned by a step; a declined step or an unreachable page cannot block cleanup."""
     if runtime.record.terminal_state != "running":
         return
     command = partial(_command, owner, runtime, None)
@@ -353,7 +353,8 @@ async def guard_close(owner: Any, runtime: Any) -> None:
     except BrowserSessionCleanupError:
         return
     except BrowserSessionError as exc:
-        if str(exc) not in {browser_control.PAGE_CHECK_FAILED, browser_control.PAGE_CHECK_REFUSED, browser_cli.BROWSER_BUSY}:
+        if str(exc) not in {browser_control.PAGE_CHECK_FAILED, browser_control.PAGE_CHECK_REFUSED, browser_cli.BROWSER_BUSY,
+                            browser_control.PASSWORD_DECLINED}:
             raise
 
 

@@ -343,7 +343,7 @@ def test_codex_review_usage_is_disjoint_with_explicit_zero_cache_creation() -> N
 
     usage = recorded_usage(_telemetry(
         _target("codex"), prompt_tokens=100, completion_tokens=20,
-        cache_creation_tokens=None, cache_read_tokens=40, total_tokens=120,
+        cache_creation_tokens=0, cache_read_tokens=40, total_tokens=120,
         usage_available=True,
     ))
     assert usage == {
@@ -353,13 +353,70 @@ def test_codex_review_usage_is_disjoint_with_explicit_zero_cache_creation() -> N
     }
 
 
+def test_codex_review_usage_records_an_unusable_cache_write_as_unknown() -> None:
+    from llm.isolated_contract import recorded_usage
+    from infra.provider_usage import from_codex
+
+    usage = recorded_usage(_telemetry(
+        _target("codex"), prompt_tokens=100, completion_tokens=20,
+        cache_creation_tokens=None, cache_read_tokens=40, total_tokens=120,
+        usage_available=True,
+    ))
+    assert usage["cache_creation_tokens"] is None
+    # The same payload through the canonical owner gives the same row.
+    canonical = from_codex({
+        "inputTokens": 100, "cachedInputTokens": 40,
+        "cacheWriteInputTokens": -1, "outputTokens": 20,
+    })
+    assert canonical is not None
+    assert usage == dict(canonical.ledger_row())
+
+
+def test_codex_review_usage_records_a_reported_cache_write_inside_the_input() -> None:
+    from llm.isolated_contract import recorded_usage
+
+    usage = recorded_usage(_telemetry(
+        _target("codex"), prompt_tokens=100, completion_tokens=20,
+        cache_creation_tokens=30, cache_read_tokens=40, total_tokens=120,
+        usage_available=True,
+    ))
+    assert usage == {
+        "prompt_tokens": 30, "completion_tokens": 20,
+        "cache_creation_tokens": 30, "cache_read_tokens": 40,
+        "effective_input_tokens": 100, "total_tokens": 120,
+    }
+
+
+def test_codex_isolated_capture_reads_the_protocols_cache_write_key() -> None:
+    from llm.isolated_structured import _capture_codex_usage, _TelemetryAccumulator
+
+    observed = _TelemetryAccumulator()
+    _capture_codex_usage({"total": {
+        "totalTokens": 120, "inputTokens": 100, "cachedInputTokens": 40,
+        "cacheWriteInputTokens": 30, "outputTokens": 20, "reasoningOutputTokens": 5,
+    }}, observed)
+    assert (observed.prompt_tokens, observed.cache_read_tokens, observed.cache_creation_tokens) == (100, 40, 30)
+
+
+@pytest.mark.parametrize(("write", "expected"), [(None, 0), (-1, None), (2.5, None)])
+def test_codex_isolated_capture_tells_an_omitted_write_count_from_an_unusable_one(write, expected) -> None:
+    from llm.isolated_structured import _capture_codex_usage, _TelemetryAccumulator
+
+    totals = {"inputTokens": 100, "cachedInputTokens": 40, "outputTokens": 20}
+    if write is not None:
+        totals["cacheWriteInputTokens"] = write
+    observed = _TelemetryAccumulator()
+    _capture_codex_usage({"total": totals}, observed)
+    assert observed.cache_creation_tokens == expected
+
+
 def test_codex_review_usage_delegates_an_inconsistent_cache_to_the_canonical_owner() -> None:
     from llm.isolated_contract import recorded_usage
     from infra.provider_usage import from_codex
 
     telemetry = _telemetry(
         _target("codex"), prompt_tokens=40, completion_tokens=20,
-        cache_creation_tokens=None, cache_read_tokens=100, total_tokens=60,
+        cache_creation_tokens=0, cache_read_tokens=100, total_tokens=60,
         usage_available=True,
     )
     expected = from_codex({

@@ -78,9 +78,15 @@ def _event(name="probe", visible=False, **kwargs):
     (_state(), _event("list_tabs", visible=True),
      {"rules": ("R9",), "open_kind": None, "refusal": "password_no_step", "forget_done": None}),
     (_state(_password()), _event("list_tabs", visible=True), {"rules": ("R7",), "refusal": "password"}),
+    # After a decline, only the agent's own open of a different address leaves; it opens and ends nothing.
+    (_state(answers={("password", "visit-one"): lifecycle.Answer(1, True, finished=True)}), _event("navigate", visible=True),
+     {"rules": ("R8",), "refusal": None, "end": None, "open_kind": None, "answer": None}),
+    (_state(answers={("password", "visit-one"): lifecycle.Answer(1, True, finished=True)}), _event("list_tabs", visible=True),
+     {"rules": ("R8",), "refusal": "password_declined"}),
 ], ids=[f"R{i}" for i in range(1, 15)] + ["R14-declare-opens-person", "R14-declare-declined", "no-result-keeps-done",
                                           "forget-on-done-path", "R4-password-finishes-visit", "R5-password-new-visit",
-                                          "R9-tab-list-opens-nothing", "R7-tab-list-keeps-open-step"])
+                                          "R9-tab-list-opens-nothing", "R7-tab-list-keeps-open-step",
+                                          "R8-own-open-leaves", "R8-tab-list-refused"])
 def test_decide_rule_table_is_pure(state, event, expected):
     before = repr(state)
     decision = lifecycle.decide(state, event)

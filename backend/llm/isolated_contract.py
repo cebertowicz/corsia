@@ -55,9 +55,12 @@ def recorded_usage(telemetry: IsolatedStructuredTelemetry) -> dict[str, int | fl
     """A detached call's tokens in the disjoint ledger contract; Codex's cached subset converts once, in its owner."""
     if telemetry.harness != "codex":
         return {name: getattr(telemetry, name) for name in _USAGE_FIELDS}
+    # Capture already applied Codex's default of 0 to an omitted write count,
+    # so None here is a count that was reported but unusable: unknown.
     codex_usage = from_codex({
         "inputTokens": telemetry.prompt_tokens,
         "cachedInputTokens": telemetry.cache_read_tokens,
+        "cacheWriteInputTokens": telemetry.cache_creation_tokens,
         "outputTokens": telemetry.completion_tokens,
     })
     return dict(codex_usage.ledger_row() if codex_usage is not None else unmeasured_ledger_row())
