@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 PASSWORD_PAGE = (
     "This page asks for a password, so it is the person's to complete. A task for it is in their Needs you "
     "list, and you get a turn once they finish or decline it; end your turn. If they decline, tell them in "
-    "chat what you needed the page for and stop."
+    "chat what you needed the page for; you may then open a different address or close the browser."
 )
 # A tab list on such a page opens no task (browser_step_lifecycle R9), and nor does a failed store write, so
 # the person has nothing in Needs you: the refusal promises no task, and asks the person only when the work needs it.
@@ -66,7 +66,9 @@ PERSON_STEP = (
 PANE_OPEN = " The page is open in their browser pane."
 NO_PANE = " No browser pane is open, so they see the page only once they open that task."
 PASSWORD_DECLINED = (
-    "The person declined to enter a password on this page. Tell them in chat what you needed the page for and stop."
+    "The person declined to enter a password on this page, so nothing runs here now except opening a different "
+    "address or closing the browser. Tell them in chat what you needed the page for, and don't open this sign-in "
+    "page again unless they say to: opening it again gives them a new sign-in task."
 )
 PERSON_STEP_DECLINED = (
     "The person declined this step on this page, so it can't be given to them again. "
