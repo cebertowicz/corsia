@@ -79,7 +79,9 @@ async def test_unverified_close_stops_its_leftover_at_the_next_action(synthetic_
     runtime.attempt = sessions.CommandResult(-1, '', '', completion='unknown')
     failure = await owner._record_failure(runtime, sessions.BrowserSessionCleanupError('ownership unresolved'))
     assert failure.recovery == 'operator_required' and runtime.record.terminal_state == 'death_unverified'
-    synthetic_browser.children[runtime.record.session].kill()  # The daemon ended without acknowledging.
+    daemon = synthetic_browser.children[runtime.record.session]
+    daemon.kill()  # The daemon ended without acknowledging; wait until it has, or the next action can race its exit.
+    await asyncio.to_thread(daemon.wait, EXIT_TIMEOUT)
     if route == 'command':
         result = await owner.run('thread', ['snapshot'], lease_id='lease')
         fresh = owner._sessions['thread']
