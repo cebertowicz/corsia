@@ -96,6 +96,16 @@ describe('DocOwnerControl', () => {
 		item('owner').click(); await settle();
 		expect(picker()!.textContent).not.toContain('Give it anyway');
 	});
+	it('clears confirmation when the search changes', async () => {
+		await render(ownership({ owner: { kind: 'person', id: null, name: null, label: 'You' }, shared_access_note: SHARED, other_accounts: ['sam'] }));
+		item('owner').click(); await settle();
+		document.body.querySelector<HTMLElement>('[role="option"][aria-label="Release planning"]')!.click(); await settle();
+		expect(picker()!.textContent).toContain('Give it anyway');
+		const input = document.getElementById('owner-choice') as HTMLInputElement;
+		input.value = 'research'; input.dispatchEvent(new Event('input', { bubbles: true })); await settle();
+		expect(picker()!.textContent).not.toContain('Give it anyway');
+		expect(changed).not.toHaveBeenCalled();
+	});
 	it('opens confirmation when the server reports a newly shared account', async () => {
 		const now = ownership({ owner: { kind: 'person', id: null, name: null, label: 'You' }, shared_access_note: SHARED, other_accounts: ['sam'] });
 		changed.mockRejectedValue(new OwnershipChangeError(409, SHARED + ' Choose Give it anyway to go ahead.', now));
