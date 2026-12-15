@@ -87,6 +87,30 @@ def test_malformed_usage_does_not_authorize_tool_release(tmp_path, bad_count):
         cursor.read_receipt("turn", "a")
 
 
+def test_rollout_cache_write_count_reaches_the_cache_write_bucket():
+    from infra.provider_usage import from_codex
+    from subagents.codex_durable_receipts import normalize_receipt
+
+    payload = group()[-1]["payload"]
+    payload["usage"]["cache_write_input_tokens"] = 30
+    receipt = normalize_receipt(payload)
+    assert receipt["last"]["cacheWriteInputTokens"] == 30
+    assert receipt["total"]["cacheWriteInputTokens"] == 0  # omitted: Codex's own zero
+    usage = from_codex(receipt["last"])
+    assert usage is not None
+    assert (usage.input_uncached, usage.cache_read, usage.cache_write) == (50, 20, 30)
+
+
+@pytest.mark.parametrize("bad_count", [None, -1, True, "30"])
+def test_malformed_cache_write_count_fails_like_the_other_counts(bad_count):
+    from subagents.codex_durable_receipts import ReceiptArtifactError, normalize_receipt
+
+    payload = group()[-1]["payload"]
+    payload["usage"]["cache_write_input_tokens"] = bad_count
+    with pytest.raises(ReceiptArtifactError, match="cache_write_input_tokens"):
+        normalize_receipt(payload)
+
+
 @pytest.mark.parametrize("damage", ["truncate", "replace", "missing", "malformed"])
 def test_cursor_fails_explicitly_on_artifact_damage(tmp_path, damage):
     from subagents.codex_durable_receipts import ReceiptArtifactError
