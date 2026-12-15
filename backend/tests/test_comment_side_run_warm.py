@@ -198,3 +198,97 @@ def test_the_copy_a_side_run_launches_is_byte_identical_while_the_agent_keeps_wr
     with pytest.raises(WarmForkUnusable, match="prefix changed") as refused:
         fork_cc._snapshot(source)
     assert refused.value.reason == WARM_PREFIX_CHANGED
+
+
+@pytest.fixture
+def claimed(isolated_db, monkeypatch, harness):
+    """A side run's committed claim on a page while the owner works on something else, ready to ``start``:
+    the agent's model resolves, and its spend binding and tool registry are stood in for."""
+    from core import comment_side_run_runtime as runtime
+    from doceditor import page_claims
+    from page_claim_helpers import side_run_page
+
+    async def bound(request):
+        return request
+
+    monkeypatch.setattr(page_claims, "start_side_run", lambda _fork_id: None)
+    monkeypatch.setattr("llm.resolution.resolve_thread_target", lambda *_args, **_kwargs: _target("claude-code"))
+    monkeypatch.setattr("core.fork_render.fork_binary", lambda *_args, **_kwargs: "harness-binary")
+    monkeypatch.setattr("subagents.harness_tool_bridge.build_tool_registry", lambda _working_dir: None)
+    monkeypatch.setattr(runtime, "bind_usage", bound)
+    db = get_db()
+    _artifact, _root, page, fork_id = side_run_page(db)
+    yield SimpleNamespace(db=db, page=page, fork_id=fork_id)
+    db.close()
+    runtime._forget(fork_id)
+
+
+def _start(fork_id: str) -> None:
+    from core import comment_side_run_runtime as runtime
+    from core.fork_runtime import handles
+
+    async def run():
+        await runtime.start(fork_id)
+        if fork_id in handles:
+            await handles[fork_id].task
+
+    asyncio.run(run())
+
+
+def _end_line(caplog, fork_id: str) -> str:
+    (line,) = [record.getMessage() for record in caplog.records
+               if record.getMessage().startswith(f"comment side run end fork_id={fork_id} ")]
+    return line
+
+
+def _long_history(db, rows: int) -> None:
+    db.executemany(
+        "INSERT INTO messages(id,thread_id,role,content,created_at,seq,delivery_state) "
+        "VALUES (?,'owner','user','body','t0',?,'delivered')",
+        [(f"long-{seq}", 100_000 + seq) for seq in range(rows)],
+    )
+    db.commit()
+
+
+@pytest.mark.parametrize("history", ["no_sealed_boundary", "over_the_cold_tail_cap"])
+def test_a_side_run_starts_from_the_copy_when_no_cold_start_can_be_built(claimed, harness, history, caplog):
+    """Reading the agent's history for a cold start is no condition of starting: with no sealed boundary, or
+    more history than a cold start reads, the run still starts from the agent's last send."""
+    from core.artifact_review_source import REVIEW_TAIL_MAX_ROWS
+
+    if history == "over_the_cold_tail_cap":
+        _long_history(claimed.db, REVIEW_TAIL_MAX_ROWS + 1)
+    caplog.set_level(logging.INFO, logger="core.comment_side_run_runtime")
+
+    _start(claimed.fork_id)
+
+    (request,) = harness.invoked
+    assert request.warm_source is harness.source and request.cold_source is None
+    reason = "history_tail_bound" if history == "over_the_cold_tail_cap" else "no_sealed_boundary"
+    assert f" outcome=clean trigger=person start=warm start_case=- no_cold={reason} " in _end_line(
+        caplog, claimed.fork_id)
+
+
+@pytest.mark.parametrize("copy", ["none_made", "refused_at_launch"])
+def test_a_side_run_with_no_cold_start_and_no_usable_copy_fails_after_trying_the_copy(claimed, harness, copy, caplog):
+    """Where the run would have gone cold it fails instead: the page is let go, nothing ran cold and nothing
+    was written, and the end line names why."""
+    from doceditor import page_claims
+    from core.fork_types import WarmForkUnusable
+
+    if copy == "none_made":
+        harness.source = "nothing_sent"
+    else:
+        harness.raises = [WarmForkUnusable("initial input exceeds selected context window")]
+    caplog.set_level(logging.INFO, logger="core.comment_side_run_runtime")
+
+    _start(claimed.fork_id)
+
+    assert harness.copies == [("owner", "claude-code", "harness-binary")]
+    assert all(request.warm_source is not None for request in harness.invoked)
+    assert len(harness.invoked) == (0 if copy == "none_made" else 1)
+    claim = page_claims.holder(claimed.db, claimed.page)
+    assert claim is None or claim["holder"] != page_claims.FORK
+    case = "nothing_sent" if copy == "none_made" else "warm_fork_over_window"
+    assert (f" outcome=failed trigger=person start=not_started start_case={case} no_cold=no_sealed_boundary "
+            in _end_line(caplog, claimed.fork_id))

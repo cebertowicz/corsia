@@ -3,7 +3,9 @@
 The page claim names the run (``doc_page_claims.fork_id``) and commits before ``start`` is
 submitted (``doceditor.page_claims``). The run starts as an exact copy of what the agent last sent its
 model, mid-turn or not, the same way a review fork starts (``core.fork_last_send``); when no exact copy
-can be made it starts cold from the agent's history. Its clean end releases the claim with the re-read;
+can be made it starts cold from the agent's history. Reading that history for a cold start is not a
+condition of starting: when it can't be read, the run still starts from the copy, and fails only where it
+would have gone cold. Its clean end releases the claim with the re-read;
 a failure releases it without one, or blocks the page at an account usage limit.
 """
 
@@ -30,8 +32,11 @@ _follow_ups: dict[str, list[tuple[str, str]]] = {}  # each follow-up's id and ti
 # For the run's one end line: when it started, and what its provider calls measured.
 _started: dict[str, float] = {}
 _spend: dict[str, Counter] = {}
-# How the run started: warm (an exact copy), cold, or cold after a copy that couldn't launch.
+# How the run started: warm (an exact copy), cold, cold after a copy that couldn't launch, or not at all;
+# and the case that made it cold or stopped it, and why it had no cold start to fall back on.
 _start_mode: dict[str, str] = {}
+_start_case: dict[str, str] = {}
+_no_cold: dict[str, str] = {}
 
 # The review wall, the same limit: past it the run stops and its page goes back as after any failure.
 SIDE_RUN_WALL_SECONDS = REVIEW_WALL_SECONDS
@@ -42,7 +47,9 @@ class SideRunNotStartable(RuntimeError):
 
 
 def _cold_request(fork_id: str):
-    """The run's cold request: the agent's latest checkpoint and sealed tail, and the side run's instruction."""
+    """The run's request: the side run's instruction and, for a cold start, the agent's latest checkpoint and
+    sealed tail. Returns the request and why it has no cold source ('' when it has one)."""
+    from core.artifact_review_capture import ReviewForkFailure
     from core.artifact_review_source import bounded_review_history
     from core.checkpoint_render import render_prior_checkpoint
     from core.fork_admission import build_cold_fork_admission
@@ -66,17 +73,23 @@ def _cold_request(fork_id: str):
         if not target.available:
             raise SideRunNotStartable("target_unavailable")
         previous = current_installed(thread_id, db=db)
-        projection = bounded_review_history(thread_id, previous, db=db)
-        if projection.sealed_boundary is None:
-            raise SideRunNotStartable("no_sealed_boundary")
-        protected = ({"role": "user", "content": render_prior_checkpoint(previous)},) if previous else ()
+        source, no_cold = None, ""
+        try:
+            projection = bounded_review_history(thread_id, previous, db=db)
+        except ReviewForkFailure as error:  # more history than a cold start reads
+            no_cold = error.reason
+        else:
+            if projection.sealed_boundary is None:
+                no_cold = "no_sealed_boundary"
+            else:
+                protected = ({"role": "user", "content": render_prior_checkpoint(previous)},) if previous else ()
+                source = ColdForkSource(projection, protected)
         request = build_cold_fork_admission(
             fork_id=fork_id, thread_id=thread_id, target=target, kind=COMMENT_SIDE_RUN_KIND,
-            instruction=instruction, source=ColdForkSource(projection, protected),
-            working_dir=working_dir,
+            instruction=instruction, source=source, working_dir=working_dir,
             reasoning_effort=thread["reasoning_effort"], binary=fork_binary(target, db), carried_tokens=0,
         )
-        return replace(request, tool_registry=build_tool_registry(request.working_dir))
+        return replace(request, tool_registry=build_tool_registry(request.working_dir)), no_cold
     finally:
         db.close()
 
@@ -122,10 +135,14 @@ async def start(fork_id: str) -> None:
         if await asyncio.to_thread(_already_started, fork_id):
             return
         try:
-            request = await asyncio.to_thread(_cold_request, fork_id)
+            request, no_cold = await asyncio.to_thread(_cold_request, fork_id)
         except Exception as error:
+            _start_mode[fork_id] = "not_started"
+            _start_case[fork_id] = error.args[0] if isinstance(error, SideRunNotStartable) else type(error).__name__
             await failed(fork_id, error)
             return
+        if no_cold:
+            _no_cold[fork_id] = no_cold
         cancel_event = asyncio.Event()
         _steps[fork_id] = Counter()
         _started[fork_id] = time.monotonic()
@@ -176,8 +193,9 @@ async def _invoke(fork_id: str, cold: Any, cancel_event: asyncio.Event):
     """Run from the agent's last send; a copy that can't launch runs cold only while the run has written nothing."""
     from core import fork_last_send
 
-    def started(mode: str) -> None:
+    def started(mode: str, case: str = "") -> None:
         _start_mode[fork_id] = mode
+        _start_case[fork_id] = case
 
     return await fork_last_send.invoke(cold, cancel_event, COMMENT_SIDE_RUN_KIND,
                                        may_go_cold=lambda: not _steps.get(fork_id), started=started)
@@ -249,13 +267,14 @@ async def failed(fork_id: str, error=None) -> None:
 
 
 def _forget(fork_id: str) -> None:
-    for kept in (_steps, _follow_ups, _started, _spend, _start_mode):
+    for kept in (_steps, _follow_ups, _started, _spend, _start_mode, _start_case, _no_cold):
         kept.pop(fork_id, None)
 
 
 def _log_end(db, fork_id: str, outcome: str) -> None:
     """One INFO line per side run, read before its end changes what it was given: how it ended, whether a
-    person's or only agents' items started it, whether it started warm or cold, how long it ran, how many
+    person's or only agents' items started it, whether it started warm or cold (``start_case``: the case that
+    made it cold or stopped it; ``no_cold``: why it had no cold start to fall back on), how long it ran, how many
     items it was given, and its spend as recorded on the agent (not the page task), cache reads and writes
     included. cost_usd is - when no call recorded a cost (a
     subscription seat), and 0.000000 only when calls recorded a zero (a local model)."""
@@ -263,10 +282,10 @@ def _log_end(db, fork_id: str, outcome: str) -> None:
                          (fork_id,)).fetchall()
     started, spend = _started.get(fork_id), _spend.get(fork_id) or Counter()
     logger.info(
-        "comment side run end fork_id=%s outcome=%s trigger=%s start=%s seconds=%s items=%d tokens_in=%d "
-        "tokens_out=%d tokens_cached=%d tokens_cache_write=%d calls=%d cost_usd=%s",
+        "comment side run end fork_id=%s outcome=%s trigger=%s start=%s start_case=%s no_cold=%s seconds=%s "
+        "items=%d tokens_in=%d tokens_out=%d tokens_cached=%d tokens_cache_write=%d calls=%d cost_usd=%s",
         fork_id, outcome, "person" if any(row["author_kind"] == "user" for row in batches) else "agent",
-        _start_mode.get(fork_id, "-"),
+        _start_mode.get(fork_id, "-"), _start_case.get(fork_id) or "-", _no_cold.get(fork_id, "-"),
         "-" if started is None else round(time.monotonic() - started), sum(int(row["item_count"]) for row in batches),
         *(spend[key] for key in _TOKEN_KEYS), spend["calls"],
         f"{spend['cost_micro_usd'] / 1_000_000:.6f}" if spend["costed"] else "-",

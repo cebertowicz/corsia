@@ -14,7 +14,8 @@ freeze it. No caller passes a cut: this module picks it.
 
 When no exact copy can be made the fork keeps today's cold start, and says why at warning level with the
 case's name, so cold starts can be counted. A copy that can be made but can't launch starts cold only where
-it did before: see ``invoke``.
+it did before: see ``invoke``. A request with no cold source (the agent's history couldn't be read for one)
+never starts cold: where it would, the fork is refused (``NoColdStart``) after its copy was tried.
 """
 
 from __future__ import annotations
@@ -31,6 +32,14 @@ NEWEST_CUTS = 8
 _PASS_OVER = ("boundary_not_found:", "receipt_missing:")
 #: A copy of another account's send: every fork kind starts cold, as it did when the account was checked first.
 ANOTHER_ACCOUNT = "warm_fork_home_mismatch"
+
+
+class NoColdStart(RuntimeError):
+    """No exact copy could be launched, and the request has no cold source to start from instead."""
+
+    def __init__(self, case: str):
+        super().__init__(f"no exact copy and no cold source: {case}")
+        self.case = case
 
 
 async def last_send(thread_id: str, *, target, binary: str | None):
@@ -146,12 +155,12 @@ async def _codex(thread_id: str, cuts: list, target):
 
 
 async def fork_request(cold, kind):
-    """``cold`` with the exact copy of the agent's last send as its warm source, or ``cold`` itself (today's
-    cold start) when none can be made, logged at warning level with the case's name. A native copy that
-    doesn't fit the model is refused the way Claude Code's launch refuses one (``WarmForkUnusable``)."""
+    """``cold`` with the exact copy of the agent's last send as its warm source, or the case's name when none
+    can be made (``invoke`` decides what that start is). A native copy that doesn't fit the model is refused
+    the way Claude Code's launch refuses one (``WarmForkUnusable``)."""
     source = await last_send(cold.thread_id, target=cold.target, binary=cold.binary)
     if isinstance(source, str):
-        return _cold(cold, kind, source)
+        return source
     warm = replace(cold, warm_source=source)
     if cold.target.harness == "native":
         from core.fork_native import warm_input_fits
@@ -171,19 +180,24 @@ def source_effort(request):
     return held.reasoning_effort if held is not None else request.reasoning_effort
 
 
-def _cold(cold, kind, case: str):
+def _cold(cold, kind, case: str, started, mode: str):
+    if cold.cold_source is None:
+        started("not_started", case)
+        raise NoColdStart(case)
     logger.warning("{} fork {} starts cold, no exact copy: {}", kind.name, cold.fork_id, case)
+    started(mode, case)
     return cold
 
 
-async def invoke(cold, cancel_event, kind, *, may_go_cold, started=lambda mode: None):
+async def invoke(cold, cancel_event, kind, *, may_go_cold, started=lambda mode, case="": None):
     """Run the fork from the agent's last send. Every refusal of a copy comes before the fork starts.
 
     A copy that changed before launch is taken again once; changed again, the fork starts cold. A copy of
     another account's send starts cold. Those two start cold for every kind, as before. Any other refusal
     (a copy that doesn't fit the model, a changed sign-in) starts cold only while ``may_go_cold()``, else
-    it is raised: a review fork then fails and goes back to its reviewer. ``started`` hears how each
-    launch starts: 'warm', 'cold' or 'cold_after_warm'."""
+    it is raised: a review fork then fails and goes back to its reviewer. Every cold start needs the
+    request's cold source; without one it is refused (``NoColdStart``). ``started`` hears how each launch
+    starts, 'warm', 'cold', 'cold_after_warm' or 'not_started', with the case that made it cold."""
     from core.fork_runtime import invoke_fork
     from core.fork_types import WARM_PREFIX_CHANGED, WarmForkUnusable
 
@@ -192,8 +206,11 @@ async def invoke(cold, cancel_event, kind, *, may_go_cold, started=lambda mode: 
         cold_launch = False
         try:
             request = await fork_request(cold, kind)
+            if isinstance(request, str):
+                request = _cold(cold, kind, request, started, "cold")
+            else:
+                started("cold" if request is cold else "warm")
             cold_launch = request is cold
-            started("cold" if cold_launch else "warm")
             return await invoke_fork(request, cancel_event, kind=kind)
         except WarmForkUnusable as refusal:
             reason = refusal.reason
@@ -204,6 +221,5 @@ async def invoke(cold, cancel_event, kind, *, may_go_cold, started=lambda mode: 
                 continue
             if reason not in (WARM_PREFIX_CHANGED, ANOTHER_ACCOUNT) and not may_go_cold():
                 raise
-        _cold(cold, kind, str(reason))
-        started("cold_after_warm")
+        _cold(cold, kind, str(reason), started, "cold_after_warm")
         return await invoke_fork(cold, cancel_event, kind=kind)

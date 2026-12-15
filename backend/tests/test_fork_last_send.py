@@ -121,6 +121,7 @@ class _Request:
     reasoning_effort: str | None = None
     vendor_account_id: str | None = None
     warm_source: object = None
+    cold_source: object = "history"  # a request that can start cold, as every request built so far could
 
 
 def _target(harness: str):
@@ -355,7 +356,8 @@ def _launch(monkeypatch, kind_name, copies, refusals, *, may_go_cold=True):
     monkeypatch.setattr(fork_last_send, "last_send", last_send)
     monkeypatch.setattr(fork_runtime, "invoke_fork", invoke)
     result = asyncio.run(fork_last_send.invoke(
-        cold, asyncio.Event(), _kind(kind_name), may_go_cold=lambda: may_go_cold, started=modes.append))
+        cold, asyncio.Event(), _kind(kind_name), may_go_cold=lambda: may_go_cold,
+        started=lambda mode, case="": modes.append(mode)))
     return result, launched, cold, modes
 
 
