@@ -113,9 +113,10 @@ def test_a_scripted_reviewer_pass_is_one_agent_review(rounds_audit):
     db, read = rounds_audit
     _run_review(db, verdict="pass")
     rows = _rows(read)
-    assert ("agent_review", "review", None) in rows
-    assert rows[("agent_review", "review", None)]["accepted"] == 1
-    assert rows[("agent_review", "review", None)]["first_round"] == 1
+    assert ("agent_review", None, None) in rows
+    # The build step and the review step, both reviewed by an agent: one row.
+    assert rows[("agent_review", None, None)]["accepted"] == 2
+    assert rows[("agent_review", None, None)]["first_round"] == 2
     assert not [key for key in rows if key[0] == "other"]
 
 
@@ -127,9 +128,9 @@ def test_a_scripted_send_back_is_a_review_and_stays_open(rounds_audit):
 
     step = db.execute("SELECT id FROM plan_nodes WHERE workflow_step='review'").fetchone()["id"]
     assert service._node_row(db, str(step))["state"] == "closed"
-    row = _rows(read)[("agent_review", "review", None)]
+    row = _rows(read)[("agent_review", None, None)]
     assert row["still_open_after_send_back"] == 1
-    assert row["accepted"] == 0  # the step is closed, not accepted
+    assert row["accepted"] == 1  # the build step; the review step is closed, not accepted
 
 
 def _own_task(db, verifier: str | None) -> str:
@@ -212,8 +213,8 @@ def test_a_persons_mark_done_on_a_user_step_is_no_review(rounds_audit):
     assert result["node"]["state"] == "accepted", result
     db.commit()
     rows = _rows(read)
-    assert ("no_review", "review", None) in rows, rows
-    assert rows[("no_review", "review", None)]["accepted"] == 1
+    assert ("no_review", None, None) in rows, rows
+    assert rows[("no_review", None, None)]["accepted"] == 1
     assert not [key for key in rows if key[0] in {"person_review", "agent_review"}]
 
 
@@ -255,11 +256,15 @@ def test_a_delegated_acceptance_counts_the_reviewed_step_once(rounds_audit):
 
 
 def test_a_delegated_send_back_counts_once(rounds_audit):
-    """A failed review closes what the worker returned too; neither is a task of its own."""
+    """A failed review accepts what the reviewer returned in the same write as the
+    send-back; that is the reviewer's verdict, not a task of its own."""
     db, read = rounds_audit
     _run_review(db, verdict="fail")
-    row = _rows(read)[("agent_review", "review", None)]
+    row = _rows(read)[("agent_review", None, None)]
     assert row["still_open_after_send_back"] == 1
+    # The build step is the one accepted task; the reviewer's returned step was settled
+    # by the review step's send-back and is not counted beside it.
+    assert _accepted(read) == 1
 
 
 # --- structure ----------------------------------------------------------------------------
@@ -409,6 +414,17 @@ def test_a_workflow_gate_step_is_a_kind_of_its_own(rounds_audit):
     assert row["gate_mode"] == "person" and row["accepted"] == 1
     # Who answered it does not move the kind.
     assert ("person_review", "build-release", "sign") not in _by_kind(read())
+
+
+def test_only_a_workflow_gate_is_split_by_step(rounds_audit):
+    """Reviewed tasks in different workflow steps that are not gates are one kind's row."""
+    db, read = rounds_audit
+    with sqlite3.connect(_path(db)) as raw, seeded(raw):
+        _chain(raw, "build", rounds=1, at=CREATED, workflow_ref="run", workflow_step="build")
+        _chain(raw, "draft", rounds=2, at=CREATED, workflow_ref="run", workflow_step="draft")
+    rows = [row for row in read()["rows"] if row["kind"] == "agent_review"]
+    assert len(rows) == 1, rows
+    assert (rows[0]["workflow_ref"], rows[0]["workflow_step"], rows[0]["accepted"]) == (None, None, 2)
 
 
 def test_sent_back_and_still_open_counts_beside_accepted(rounds_audit):

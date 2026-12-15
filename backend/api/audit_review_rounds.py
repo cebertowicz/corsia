@@ -17,12 +17,12 @@ Two facts come from the plan code's own rules, not from this module's guesswork:
   rule ``plans.public.settled_by_review`` over the step's creation payload.
 * A step the parent's verdict settled is not a second task. Accepting a delegated step
   also accepts each step the worker returned, in the same write, with the same reviewer
-  (``review_verification._settle_delegated_work``), and a send-back closes them the same
-  way (``rejection._settle_returned``). Counting both would count one verdict twice, and
-  the worker's copy would always read as first-round. A step whose worker plan is
-  attached to a node -- by the newest-attachment rule ``measurement_chain`` uses -- and
-  carries that node's verdict belongs to it. A worker's own verdicts on its own
-  sub-delegations carry the worker's identity and still count.
+  (``review_verification._settle_delegated_work``); a failed scripted review accepts
+  the reviewer's returned steps in its send-back's write (``rejection._settle_returned``).
+  Counting both would count one verdict twice. A step whose worker plan is attached to a
+  node -- by the newest-attachment rule ``measurement_chain`` uses -- and that carries
+  its acceptance, or was accepted in its send-back write, belongs to it. A worker's own
+  verdicts on its own sub-delegations carry the worker's identity and still count.
 
 ``no_review`` is work its own reviewer put up for review: settled with no review step,
 the agent's or the person's own Mark done or own acceptance. The record already says
@@ -116,15 +116,6 @@ def _window(column: str) -> str:
     )
 
 
-def _flags(payload: str) -> tuple[str, str]:
-    """A workflow step's gate and who checks it, out of its creation payload."""
-    def field(name: str) -> str:
-        return (f"CASE WHEN json_valid({payload}) "
-                f"THEN json_extract({payload},'$.{name}') END")
-
-    return field("workflow_gate"), field("workflow_gate_mode")
-
-
 #: Acceptances in the window, each with the rounds its chain took and where its own
 #: acceptance falls in the node's event order. A task counts once, at the acceptance
 #: that settled it, however many attempts came before it.
@@ -162,6 +153,19 @@ _SUBMITTED_SQL = (
 _ATTACHMENT_SQL = (
     "SELECT p.id AS child_plan_id, " + newest_attachment_sql('p') + " AS owner_node\n"
     "    FROM plans p WHERE p.parent_plan_id IS NOT NULL AND p.id IN ({plans})"
+)
+
+#: Each send-back on these nodes, as the event rows its one write spans: from its
+#: ``review_rejected`` to the ``revision_created`` on the revision that write opened
+#: (``rejection.reject_submission`` writes the returned steps' verdicts between them).
+_SEND_BACK_WRITES_SQL = (
+    "SELECT e.node_id AS node_id, e.rowid AS opened,\n"
+    "       (SELECT min(rc.rowid) FROM plan_nodes r INDEXED BY idx_plan_nodes_follow_up\n"
+    "          JOIN plan_node_events rc INDEXED BY idx_plan_node_events_node\n"
+    "            ON rc.node_id=r.id AND rc.event='revision_created'\n"
+    "         WHERE r.follow_up_of=e.node_id AND rc.rowid>e.rowid) AS closed\n"
+    "  FROM plan_node_events e INDEXED BY idx_plan_node_events_node\n"
+    " WHERE e.node_id IN ({nodes}) AND e.event='review_rejected'"
 )
 
 #: Chains sent back in the window whose newest attempt is not settled: sent back, and
@@ -245,6 +249,9 @@ def read_review_rounds(db: sqlite3.Connection, user_id: str, since: str, until: 
     kinds: dict[tuple, dict] = {}
 
     def row_for(kind, workflow_ref, workflow_step, gate_mode, verifier=None) -> dict:
+        # Only a workflow gate is a kind per step; ``other`` is one row per verifier.
+        if kind != KIND_WORKFLOW:
+            workflow_ref = workflow_step = gate_mode = None
         key = (kind, workflow_ref, workflow_step, gate_mode, verifier)
         return kinds.setdefault(key, _row(kind, workflow_ref, workflow_step, gate_mode, verifier))
 
@@ -255,7 +262,7 @@ def read_review_rounds(db: sqlite3.Connection, user_id: str, since: str, until: 
         if counts.get(row["task_id"]) is not None:
             continue  # this acceptance settled the node its worker plan is attached to
         created = _created(row["payload"])
-        gate, gate_mode = created.get("workflow_gate"), created.get("workflow_gate_mode")
+        gate_mode = created.get("workflow_gate_mode")
         kind, verifier = _kind_of(row["reviewer"], created, threads=agent_threads,
                                   reviewed=False, self_accepted=row["task_id"] in own)
         target = row_for(kind, row["workflow_ref"], row["workflow_step"], gate_mode, verifier)
@@ -269,7 +276,7 @@ def read_review_rounds(db: sqlite3.Connection, user_id: str, since: str, until: 
     open_threads = _agent_threads(db, open_rows)
     for row in open_rows:
         created = _created(row["payload"])
-        gate, gate_mode = created.get("workflow_gate"), created.get("workflow_gate_mode")
+        gate_mode = created.get("workflow_gate_mode")
         kind, verifier = _kind_of(row["actor_id"], created, threads=open_threads,
                                   reviewed=True, self_accepted=False)
         row_for(kind, row["workflow_ref"], row["workflow_step"], gate_mode, verifier)[
@@ -352,9 +359,11 @@ def _settled_by_this_verdict(db: sqlite3.Connection, accepted: list[dict]) -> di
     """Map each accepted task to the node whose verdict settled it, when that is one.
 
     A delegated acceptance also accepts the steps its worker returned, in the same write
-    and with the same reviewer. Those steps belong to the node their worker plan is
-    attached to, so they are not tasks of their own here. A worker's own verdict on its
-    own sub-delegation carries the worker's identity, not this one, and stays.
+    and with the same reviewer. A failed scripted review accepts them in its send-back's
+    write, which records no reviewer on the send-back itself, so there the write is the
+    match. Those steps belong to the node their worker plan is attached to, so they are
+    not tasks of their own here. A worker's own verdict on its own sub-delegation carries
+    the worker's identity, outside that write, and stays.
     """
     child_plans = sorted({str(row["plan_id"]) for row in accepted})
     if not child_plans:
@@ -374,6 +383,10 @@ def _settled_by_this_verdict(db: sqlite3.Connection, accepted: list[dict]) -> di
         current = newest.get(str(row["node_id"]))
         if current is None or rank > current:
             newest[str(row["node_id"])] = rank
+    writes: dict[str, list[tuple[int, int]]] = {}
+    for row in db.execute(_SEND_BACK_WRITES_SQL.format(nodes=owner_marks), owner_ids):
+        if row["closed"] is not None:
+            writes.setdefault(str(row["node_id"]), []).append((int(row["opened"]), int(row["closed"])))
     by_task = {str(row["task_id"]): row for row in accepted}
     for task_id, row in by_task.items():
         owner = owners.get(str(row["plan_id"]))
@@ -381,5 +394,7 @@ def _settled_by_this_verdict(db: sqlite3.Connection, accepted: list[dict]) -> di
             continue
         verdict = newest.get(owner)
         if verdict is not None and verdict[1:] == (str(row["reviewer"] or ""), str(row["actor_id"] or "")):
+            settled[task_id] = owner
+        elif any(opened < int(row["settled_seq"]) < closed for opened, closed in writes.get(owner, ())):
             settled[task_id] = owner
     return settled

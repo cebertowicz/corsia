@@ -62,7 +62,7 @@ _REVIEW_ROUNDS = (
     "distribution (rounds_1, rounds_2, rounds_3 and rounds_4_plus, which sum to accepted), and "
     "still_open_after_send_back (sent back in the window and not accepted yet, so it sits outside "
     "that sum). A round is one attempt in the task's revision chain, so an accept-with-follow-up is "
-    "new work, never another round. Gate kinds: person_review and agent_review, named by who gave the "
+    "new work, never another round. Gate kinds, one row each unless named otherwise: person_review and agent_review, named by who gave the "
     "acceptance; no_review, settled with no review step: the agent's or the person's own "
     "Mark done or own acceptance; "
     "workflow_gate, one row per workflow acceptance-gate step and carrying its workflow_ref, "
@@ -105,7 +105,7 @@ _STORED_MESSAGE_PRESSURE = (
 
 _SCOPE_AND_LIMITS = (
     "The backend includes only this thread's user and project (seat_usage, plan_activity, "
-    "agent_hours, agent_day_levels and usage_by_kind: user; limit_stops: the install's accounts; "
+    "agent_hours, agent_day_levels, usage_by_kind and review_rounds: user; limit_stops: the install's accounts; "
     "set_aside: the install), with no raw messages, error text, or SQL. Every metric except "
     "stored_message_pressure requires since and until as UTC ISO 8601 timestamps no more than seven "
     "days apart; agent_hours and usage_by_kind take whole hours and agent_day_levels takes 00:00:00Z. "
