@@ -154,6 +154,10 @@ async def _dispatch_prepared(
         settle=settle,
         settle_terminal=settle_terminal,
     )
+    if prepared.provider != "native":
+        from core.native_last_send import forget_last_send
+
+        forget_last_send(batch.thread_id)  # Native's held send stops being the agent's last send
     return await send_dispatch.dispatch(prepared.provider, context)
 
 

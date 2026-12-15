@@ -9,7 +9,7 @@ included, and so is a finished answer.
 The provider's own file is the record of what was sent: Claude Code's transcript and Codex's rollout are
 cut at the newest history row the file proves, so a database row the file doesn't have yet is passed over,
 and a file record the database doesn't have yet ends the copy one send early, still an exact cached prefix.
-Native's last send is held by its loop (``core.turn_iteration.last_send``) and frozen the way memory saves
+Native's last send is held by its loop (``core.native_last_send.last_send``) and frozen the way memory saves
 freeze it. No caller passes a cut: this module picks it.
 
 When no exact copy can be made the fork keeps today's cold start, and says why at warning level with the
@@ -52,7 +52,7 @@ async def last_send(thread_id: str, *, target, binary: str | None):
 
 def _native(thread_id: str, target):
     from core.fork_native_warm import capture_live_warm_source
-    from core.turn_iteration import last_send as held_send
+    from core.native_last_send import last_send as held_send
 
     held = held_send(thread_id)
     if held is None:
@@ -165,7 +165,7 @@ async def fork_request(cold, kind):
 
 
 def source_effort(request):
-    from core.turn_iteration import last_send as held_send
+    from core.native_last_send import last_send as held_send
 
     held = held_send(request.thread_id)
     return held.reasoning_effort if held is not None else request.reasoning_effort

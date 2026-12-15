@@ -106,6 +106,52 @@ def test_an_edit_whose_wake_was_cancelled_while_the_plan_was_paused_is_given_whe
     refuse_unanswered_finish(db, page, "mark_done")
 
 
+def test_a_real_pause_and_resume_start_the_page_task_again_and_give_the_cancelled_edit(db, monkeypatch):
+    """The same through the plan's own pause and resume: the pause releases the page task, the resume
+    reselects it, and that selection's start is the break that gives main the edit."""
+    from infra.queued_input_settlement import still_claimable
+    from plans import lifecycle
+    from plans.feedback_join import refuse_unanswered_finish
+
+    breaks: list[tuple[str, str]] = []
+    real_break = page_breaks.on_break
+
+    def on_break(executor, node_id, kind):
+        breaks.append((node_id, kind))
+        real_break(executor, node_id, kind)
+
+    monkeypatch.setattr(page_breaks, "on_break", on_break)
+
+    def move(plan_id: str, state: str) -> None:
+        revision = int(db.execute("SELECT revision FROM plans WHERE id=?", (plan_id,)).fetchone()[0])
+        with write_transaction(db, scope="test_flow_plan_state") as connection:
+            lifecycle.transition(plan_id, state, expected_revision=revision, actor_id="owner",
+                                 provenance="test", causing_executor="owner", db=connection)
+
+    seed_thread(db, "owner")
+    artifact_id = seed_document(db, "owner")
+    add_person_comment(db, artifact_id)
+    (node,) = feedback_nodes(db, "owner")
+    page = str(node["id"])
+    plan_id = public.get_node(page, db=db).plan_id
+    assert db.execute("SELECT 1 FROM plan_node_attempts WHERE node_id=? AND released_at IS NULL",
+                      (page,)).fetchone() is not None
+    batch = _person_edit(db, artifact_id)
+    message_id = db.execute("SELECT given_message_id FROM doc_feedback_batches WHERE id=?", (batch,)).fetchone()[0]
+    move(plan_id, "paused")
+    with write_transaction(db, scope="test_flow_claim") as connection:
+        rows = connection.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchall()
+        assert still_claimable(connection, "owner", rows) == []
+    assert db.execute("SELECT delivery_state FROM messages WHERE id=?", (message_id,)).fetchone()[0] == "cancelled"
+    breaks.clear()
+
+    move(plan_id, "active")
+
+    assert (page, page_breaks.START) in breaks
+    _answer_all(db, page)
+    refuse_unanswered_finish(db, page, "mark_done")
+
+
 def test_a_side_run_failing_while_main_is_free_wakes_main_once_with_every_batch_the_task_owes(db):
     """Main takes the page and hears it now in one wake that opens with the run's end, instead of a row
     it would read only at a break that may never come."""

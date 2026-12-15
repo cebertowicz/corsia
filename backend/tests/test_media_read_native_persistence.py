@@ -221,7 +221,7 @@ async def test_native_checkpoint_source_excludes_tool_media_bytes(monkeypatch) -
         ]
 
     monkeypatch.setattr(turn_iteration.turns_steps, "execute_tool_calls", execute_tools)
-    monkeypatch.setattr(turn_iteration, "_LAST_SEND", {})
+    monkeypatch.setattr("core.native_last_send._LAST_SEND", {})
     state = SimpleNamespace(
         messages=[{"role": "user", "content": "start"}],
         tools_used=[],

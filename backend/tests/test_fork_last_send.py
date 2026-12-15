@@ -254,7 +254,8 @@ def _response(*, tools: bool, content: str):
 async def test_a_native_copy_is_what_the_loop_last_sent(monkeypatch):
     from test_checkpoint_native_resume import _ledger
 
-    from core import fork_last_send, turn_iteration, turn_iteration_context, turn_provider_call, turns_steps
+    from core import fork_last_send, native_last_send, turn_iteration, turn_iteration_context, turn_provider_call
+    from core import turns_steps
     from core.native_turn_control import TurnCancelEvent
     from core.turn_context import NativePreparedContext
     from core.turn_core import TurnIdentity
@@ -270,13 +271,13 @@ async def test_a_native_copy_is_what_the_loop_last_sent(monkeypatch):
     result = {"role": "tool", "tool_call_id": "tool-1", "content": "read ok"}
 
     async def call_provider(*args, **_kwargs):
-        held_at_send.append(turn_iteration.last_send(thread).messages)
+        held_at_send.append(native_last_send.last_send(thread).messages)
         sent.append([dict(message) for message in args[1]])
         return next(responses), False
 
     async def execute_tools(_agent, _response, messages, *_args, **_kwargs):
         # (b) while the call runs, the copy is the send before the step.
-        held_during_tool.append(turn_iteration.last_send(thread).messages)
+        held_during_tool.append(native_last_send.last_send(thread).messages)
         return [*messages, step, result]
 
     async def no_db(*_args, **_kwargs):
@@ -308,16 +309,16 @@ async def test_a_native_copy_is_what_the_loop_last_sent(monkeypatch):
     assert held_during_tool == [first]  # (b)
     assert second == [*first, step, result]  # (a): the send after the results is the held copy
     # (c) idle: the last send and its finished answer.
-    assert turn_iteration.last_send(thread).messages == [*second, {"role": "assistant", "content": "Drafted."}]
+    assert native_last_send.last_send(thread).messages == [*second, {"role": "assistant", "content": "Drafted."}]
 
     captured = []
     monkeypatch.setattr("core.fork_native_warm.capture_live_warm_source",
                         lambda thread_id, boundary, **kwargs: captured.append((boundary, kwargs["messages"])) or "src")
-    held = turn_iteration._LAST_SEND[thread]
-    turn_iteration._LAST_SEND[thread] = replace(held, provider_input_tokens=10, rendered_input_tokens=10)
+    held = native_last_send._LAST_SEND[thread]
+    native_last_send._LAST_SEND[thread] = replace(held, provider_input_tokens=10, rendered_input_tokens=10)
     assert await fork_last_send.last_send(thread, target=_target("native"), binary=None) == "src"
     assert captured == [(None, [*second, {"role": "assistant", "content": "Drafted."}])]
-    turn_iteration._LAST_SEND.pop(thread)
+    native_last_send._LAST_SEND.pop(thread)
     assert await fork_last_send.last_send(thread, target=_target("native"), binary=None) == "native_nothing_held"
 
 
@@ -431,7 +432,7 @@ def test_a_side_run_copy_that_does_not_fit_starts_cold_before_it_writes(monkeypa
 
 @pytest.mark.parametrize(("kind_name", "fails"), [("review", True), ("side_run", False)])
 def test_a_native_copy_that_does_not_fit_is_refused_like_claude_code_s(monkeypatch, kind_name, fails):
-    from core import fork_last_send, fork_native, fork_runtime, turn_iteration
+    from core import fork_last_send, fork_native, fork_runtime, native_last_send
     from core.fork_types import WarmForkUnusable
 
     cold = _Request("fork-1", THREAD, _target("native"), "Answer.", binary=None)
@@ -450,7 +451,7 @@ def test_a_native_copy_that_does_not_fit_is_refused_like_claude_code_s(monkeypat
     monkeypatch.setattr(fork_last_send, "last_send", last_send)
     monkeypatch.setattr(fork_native, "warm_input_fits", fits)
     monkeypatch.setattr(fork_runtime, "invoke_fork", invoke)
-    monkeypatch.setattr(turn_iteration, "_LAST_SEND", {})
+    monkeypatch.setattr(native_last_send, "_LAST_SEND", {})
     run = fork_last_send.invoke(cold, asyncio.Event(), _kind(kind_name), may_go_cold=lambda: not fails)
     if fails:
         with pytest.raises(WarmForkUnusable):
@@ -504,3 +505,171 @@ def test_a_codex_receipt_that_is_still_the_rollout_s_last_line_gives_no_copy(cod
     codex.rollout.write_bytes(_rollout_bytes(*_codex_live_turn("anchor-row")))
 
     assert _copy("codex") == "receipt_missing:user"
+
+
+# ---- A switch to another harness and back, or an idle memory save: no copy of the old session's send ----
+
+def _switch_away(source_harness: str, how: str) -> None:
+    """Commit-side effect of switching the agent from ``source_harness`` to a Native model, or of installing
+    an idle memory save written from that harness's session."""
+    from infra.checkpoint_receipts import _retire_source_continuation
+    from infra.database import get_db, write_transaction
+    from thread import model_runtime
+
+    if how == "switch":
+        asyncio.run(model_runtime.post_model_switch_effects(
+            THREAD, new_model="openai/test-checkpoint", user_id=None, source_harness=source_harness,
+            source_runtime_owner=None, destination_target=SimpleNamespace(harness="native"),
+        ))
+        return
+    record = SimpleNamespace(thread_id=THREAD, source_harness=source_harness, trigger="idle", source_model="m")
+    db = get_db()
+    try:
+        with write_transaction(db, scope="test_idle_install") as connection:
+            _retire_source_continuation(record, "m", connection)
+    finally:
+        db.close()
+
+
+def _seed_owner() -> None:
+    from doc_feedback_helpers import seed_thread
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        seed_thread(db, THREAD)
+        db.commit()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("how", ["switch", "idle_memory_save"])
+def test_switching_away_from_claude_code_leaves_no_copy_until_it_sends_again(monkeypatch, tmp_path, history, how):
+    """A switch to another harness retires the Claude Code session, so after switching back the fork has
+    no session to copy and starts cold, never from the old session's send, which lacks the other harness's
+    turns. Installing an idle memory save retires it the same way: the next send starts from the save, so
+    until then a fork starts cold."""
+    from core import fork_cc
+    from registry.cc_session import persist_cc_session
+    from subagents.cc_invocation import ClaudeInvocation
+
+    _seed_owner()
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_bytes(CC["u1"] + CC["a1"] + CC["t1"] + CC["a2"])
+    history.rows[:] = [U1, A1, T1, A2]
+    persist_cc_session(THREAD, SESSION, invocation=ClaudeInvocation(binary="claude", permission_mode="default"))
+
+    async def not_live(_thread_id):
+        return None
+
+    async def capture(thread_id, boundary, *, target, binary, prefix_bytes):
+        return SimpleNamespace(boundary=boundary, prefix=transcript.read_bytes()[:prefix_bytes])
+
+    monkeypatch.setattr(fork_cc, "_live_identity", not_live)
+    monkeypatch.setattr("connections.account_runtime.thread_claude_dir", lambda *_a, **_k: str(tmp_path))
+    monkeypatch.setattr(fork_cc, "_transcript_path", lambda provider_id, _dir: str(transcript))
+    monkeypatch.setattr(fork_cc, "capture_or_refusal", capture)
+    assert fork_cc._registered_identity(THREAD)[0] == SESSION
+    assert _copy("claude-code").boundary.message_id == "a2"
+
+    _switch_away("claude-code", how)
+
+    assert fork_cc._registered_identity(THREAD) is None
+    assert _copy("claude-code") == "no_session"
+
+
+@pytest.mark.parametrize("how", ["switch", "idle_memory_save"])
+def test_switching_away_from_codex_leaves_no_copy_until_it_sends_again(monkeypatch, tmp_path, history, how):
+    """The same for Codex: the switch, or an idle memory save's install, retires the registered rollout."""
+    from core import fork_codex
+    from core.fork_codex_root import registered_rollout
+    from registry import models
+
+    _seed_owner()
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    rollout = sessions / "rollout.jsonl"
+    rollout.write_bytes(_rollout_bytes(*_codex_live_turn("anchor-row")) + CODEX_END)
+    history.rows[:] = [CODEX_USER, CODEX_ANSWER]
+    models.register_artifact(integration="codex", type="thread", external_id="codex-thread", parent_thread_id=THREAD,
+                             metadata={"rollout_path": str(rollout)})
+
+    async def capture(thread_id, boundary, *, target, prefix_bytes):
+        return SimpleNamespace(boundary=boundary, prefix=rollout.read_bytes()[:prefix_bytes])
+
+    monkeypatch.setattr("llm.codex_rollout_files.default_codex_sessions_root", lambda: sessions)
+    monkeypatch.setattr(fork_codex, "capture_or_refusal", capture)
+    assert registered_rollout(THREAD).rollout == rollout
+    assert _copy("codex").boundary.message_id == "row-a"
+
+    _switch_away("codex", how)
+
+    assert registered_rollout(THREAD) is None
+    assert _copy("codex") == "rollout_unregistered"
+
+
+# ---- Native's held send goes when it stops being the agent's last send ----
+
+def _hold(monkeypatch):
+    from core import native_last_send
+
+    monkeypatch.setattr(native_last_send, "_LAST_SEND", {THREAD: native_last_send.LastSend([], [], None, 1, 1)})
+    return native_last_send
+
+
+@pytest.mark.parametrize(("provider", "kept"), [("cc", False), ("codex", False), ("native", True)])
+def test_a_turn_on_another_harness_drops_the_held_native_send(monkeypatch, provider, kept):
+    from infra import send_dispatch, thread_execution
+
+    store = _hold(monkeypatch)
+
+    async def dispatch(_provider, _context):
+        return "sent"
+
+    async def in_db(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(thread_execution, "run_in_db", in_db)
+    monkeypatch.setattr(thread_execution, "_dispatch_context", lambda *_a, **_k: None)
+    monkeypatch.setattr(send_dispatch, "dispatch", dispatch)
+    batch = SimpleNamespace(thread_id=THREAD, turn_id="turn-2")
+    prepared = SimpleNamespace(provider=provider, prepared_context=None)
+
+    assert asyncio.run(thread_execution._dispatch_prepared(
+        batch, prepared, None, attempt_id="a", user=None, ws=None, after_persist_before_dispatch=None)) == "sent"
+    assert (store.last_send(THREAD) is not None) is kept
+
+
+@pytest.mark.parametrize("end", ["user_archive", "retention_archive", "worker_retired", "deleted", "purged"])
+def test_a_thread_that_ends_drops_its_held_native_send(monkeypatch, isolated_db, end):
+    from datetime import datetime, timezone
+
+    from core import thread_family, thread_lifecycle, thread_lifecycle_workers
+    from doc_feedback_helpers import seed_thread
+    from infra.database import get_db, write_transaction
+
+    store = _hold(monkeypatch)
+    db = get_db()
+    try:
+        seed_thread(db, THREAD)
+        db.execute("INSERT INTO threads(id,user_id,title,created_at,updated_at) VALUES ('parent','owner-token',"
+                   "'parent','2026-09-29T00:00:00+00:00','2026-09-29T00:00:00+00:00')")
+        db.execute("UPDATE threads SET spawned_by='parent' WHERE id=?", (THREAD,))
+        db.commit()
+        now = datetime.now(timezone.utc)
+        with write_transaction(db, scope="test_thread_end") as connection:
+            if end == "user_archive":
+                assert thread_lifecycle.set_user_archive_state(connection, THREAD, archived=True)
+            elif end == "retention_archive":
+                thread_lifecycle._apply_archive(connection, THREAD, now, "dormancy")
+            elif end == "worker_retired":
+                assert thread_lifecycle_workers.archive_settled_worker(connection, THREAD)
+            elif end == "deleted":
+                thread_family.delete_thread_family(connection, [THREAD])
+            else:  # retention purges only an archived thread
+                thread_lifecycle._apply_archive(connection, THREAD, now, "dormancy")
+                thread_lifecycle._apply_purge(connection, THREAD, now)
+    finally:
+        db.close()
+
+    assert store.last_send(THREAD) is None
