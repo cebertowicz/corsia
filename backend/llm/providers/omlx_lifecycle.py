@@ -22,8 +22,15 @@ from llm.providers.omlx_endpoints import (
 log = logging.getLogger("llm.providers.omlx")
 
 _LOAD_TIMEOUT = 600.0
-# oMLX stops a busy model's requests before unloading it; past this, the sweep reports when it is gone.
-_UNLOAD_DRAIN_SECONDS = 10.0
+# A 202 unload: oMLX 0.8.5 aborts the model's requests, then unloads once its
+# current MLX step ends (engine_pool.request_unload / _wait_for_pending_unload).
+# Measured on a 0.5B model: 1.36-1.50 s (PR #3962); larger models are unmeasured.
+# The wait reuses the one-request bound _TIMEOUT, so an unload costs the caller
+# no more than any other oMLX call. Past it nothing is stopped: the result says
+# "Unloading" (not a failure) and the next sweep shows the model gone.
+_UNLOAD_DRAIN_SECONDS = _TIMEOUT
+# oMLX itself re-checks every 0.1 s; 0.25 s adds at most a quarter second after
+# it finishes and keeps status reads to 40 per unload at the bound.
 _UNLOAD_POLL_SECONDS = 0.25
 # A clean install can process tens of thousands of uncached prefix tokens.
 # Keep connection failure quick while allowing that one bounded warm to finish.
