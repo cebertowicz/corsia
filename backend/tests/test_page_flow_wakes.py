@@ -258,6 +258,24 @@ def test_waking_main_again_for_a_dead_wake_is_one_wake_however_often_it_is_asked
     assert _given(db, page)[batch][1] == third
 
 
+@pytest.mark.parametrize("dead", ["cancelled", "failed"])
+def test_a_batch_whose_dead_wake_can_t_be_written_again_is_given_to_main_by_name(db, dead):
+    """When main can't take a re-wake (here it has no model), the batch is still given to it by name, so its
+    finish is never refused for a batch no turn will take."""
+    artifact_id, _root, nodes = busy_elsewhere(db)
+    page = nodes["page"]["id"]
+    batch, _wake = _kill_batch_wake(db, page, dead)
+    db.execute("UPDATE threads SET model='' WHERE id='owner'")
+    db.commit()
+    before = _wakes(db)
+
+    with write_transaction(db, scope="test_flow_rewake_none") as connection:
+        assert page_claims._wake_or_give(connection, page, page_claims._owed(connection, page)) is False
+
+    assert _wakes(db) == before
+    assert _given(db, page)[batch][0] == feedback_answered.MAIN
+
+
 def test_a_page_main_took_while_free_goes_to_a_side_run_once_main_is_on_unrelated_work(db):
     """Main took the page while free and then started unrelated work with no break between: what lands next
     starts a side run with it, and main is not woken mid-work."""
