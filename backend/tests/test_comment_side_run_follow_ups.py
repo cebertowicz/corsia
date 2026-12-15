@@ -22,7 +22,8 @@ IDS = re.compile(r'Your task for this page is ".*" \(task (\S+) in plan (\S+)\)\
 
 
 def _refusal(node_id: str, plan_id: str) -> str:
-    return (f"A side run can only read its page's task ({node_id} in plan {plan_id}) and add a follow-up to it. "
+    return (f"A side run can read any task, but the only plan change it can make is adding a follow-up to its "
+            f"page's task ({node_id} in plan {plan_id}). "
             "Leave any other plan change for your main run in your \"For the agent:\" note.")
 
 
@@ -129,15 +130,18 @@ def test_a_follow_up_on_the_page_s_task_is_added_under_each_harness_s_name_and_k
     runtime._forget(fork_id)
 
 
-def test_a_follow_up_on_any_other_task_is_refused_before_it_reaches_the_plan(isolated_db, started, plan_tools):
+def test_a_follow_up_on_any_other_task_is_refused_before_it_reaches_the_plan_and_any_task_can_be_read(
+        isolated_db, started, plan_tools):
     from core import comment_side_run_runtime as runtime
 
     page, busy, fork_id = _setup()
     refusal = _refusal(page, _node(page)["plan_id"])
     assert _call(plan_tools, fork_id, "plan_update", _add(plan_tools, fork_id, "Elsewhere", node_id=busy)) == refusal
-    assert _call(plan_tools, fork_id, "plan_read", {"node_id": busy}) == refusal
-    assert _call(plan_tools, fork_id, "plan_read", {"node_id": page, "thread_id": "someone-else"}) == refusal
     assert plan_tools.calls == ["plan_read"] and fork_id not in runtime._follow_ups
+    # Reading another task, or another thread's plan, reaches the plan tool as the main run's read does.
+    assert busy in _call(plan_tools, fork_id, "plan_read", {"node_id": busy})
+    _call(plan_tools, fork_id, "plan_read", {"node_id": page, "thread_id": "someone-else"})
+    assert plan_tools.calls == ["plan_read"] * 3
 
 
 def test_an_add_follow_up_whose_params_is_not_an_object_is_told_the_exact_call_and_writes_nothing(
@@ -179,9 +183,9 @@ def test_the_instruction_names_the_page_s_task_and_plan_by_the_ids_its_plan_call
     assert _ids(fork_id) == (page, _node(page)["plan_id"])
 
 
-def test_a_plan_read_naming_no_task_is_told_the_page_s_task_and_plan_ids(isolated_db, started, plan_tools):
+def test_a_plan_change_naming_no_task_is_told_the_page_s_task_and_plan_ids(isolated_db, started, plan_tools):
     page, _busy, fork_id = _setup()
-    assert _call(plan_tools, fork_id, "plan_read", {}) == _refusal(page, _node(page)["plan_id"])
+    assert _call(plan_tools, fork_id, "plan_update", {"operation": "edit"}) == _refusal(page, _node(page)["plan_id"])
     assert plan_tools.calls == []
 
 
@@ -195,11 +199,11 @@ def test_a_plan_refusal_whose_task_can_no_longer_be_read_is_the_page_gone_refusa
         raise public.PlanError(f"unknown plan node: {node_id}")
 
     monkeypatch.setattr(public, "get_node", gone)
-    assert _call(plan_tools, fork_id, "plan_read", {}) == text.PAGE_GONE_REFUSAL
+    assert _call(plan_tools, fork_id, "plan_update", {"operation": "edit"}) == text.PAGE_GONE_REFUSAL
     assert plan_tools.calls == []
 
 
-def test_every_other_plan_operation_is_refused_and_only_the_page_s_task_can_be_read(isolated_db, started, plan_tools):
+def test_every_other_plan_operation_is_refused(isolated_db, started, plan_tools):
     page, _busy, fork_id = _setup()
     node = _node(page)
     refusal = _refusal(page, node["plan_id"])
@@ -213,7 +217,6 @@ def test_every_other_plan_operation_is_refused_and_only_the_page_s_task_can_be_r
         arguments = {"plan_id": node["plan_id"], "mutation_id": uuid.uuid4().hex, "operation": operation,
                      "params": params}
         assert _call(plan_tools, fork_id, "plan_update", arguments) == refusal
-    assert _call(plan_tools, fork_id, "plan_read", {}) == refusal
     assert plan_tools.calls == []
     assert _node(page)["title"] == node["title"]
     read = _call(plan_tools, fork_id, "plan_read", {"node_id": page})

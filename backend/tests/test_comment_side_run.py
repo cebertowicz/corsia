@@ -65,15 +65,29 @@ def _person_edit(db, artifact_id: str) -> str:
 # --- the kind -----------------------------------------------------------------------------------
 
 
-def test_the_side_run_kind_has_only_the_two_plan_tools_a_follow_up_needs_and_no_other_writes():
-    """Which plan calls get through is the scope's (``side_run_scope``): a read of the page's task, and
-    adding a follow-up to it."""
+def test_the_side_run_kind_opens_lookups_account_reads_the_shell_and_messaging_and_only_the_page_s_writes():
+    """Where each write reaches is the scope's (``side_run_scope``): the page, its comments, and adding a
+    follow-up to the page's task. Every tool in the catalog is sorted open or closed in
+    ``test_side_run_tool_catalog``."""
     from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
 
     assert COMMENT_SIDE_RUN_KIND.tool_allowlist == {
-        "read_file", "list_dir", "glob", "grep", "edit_file", "multi_edit",
+        "read_file", "list_dir", "glob", "grep",
+        "get_thread_history", "search_history", "get_checkpoints", "read_tool_result", "workspace_history",
+        "user_presence", "list_knowledge", "search_knowledge", "lesson_report", "web_search", "web_fetch",
+        "artifact_list", "artifact_resolve", "agent_roster", "agent_roster_entry", "delegate_status",
+        "model_catalog", "managed_process_list", "managed_process_status", "managed_process_logs", "host_cpu_top",
+        "process_discover", "log_read", "audit_read", "automation_list", "measure_status",
+        "coordination_instruction_file_read", "project_list", "project_repos", "model_sources",
+        "email_read", "email_search", "calendar_list", "messages_chats", "messages_read", "messages_search",
+        "microsoft_mail_read", "microsoft_mail_search", "microsoft_calendar_list", "microsoft_files_list",
+        "microsoft_files_read", "google_status", "microsoft_status", "corsia_api",
+        "bash", "delegate_send", "edit_file", "multi_edit",
         "doc_comments_list", "doc_comment_create", "doc_comment_update", "plan_read", "plan_update", "tools_load",
     }
+    assert not COMMENT_SIDE_RUN_KIND.tool_allowlist & {
+        "write_file", "delegate_task", "delegate_create_thread", "delegate_stop", "tool_call", "plan_ensure",
+        "plan_decision", "artifact_register", "artifact_update"}
     assert {name for name in COMMENT_SIDE_RUN_KIND.tool_allowlist if name.startswith("plan_")} == {
         "plan_read", "plan_update"}
 
@@ -121,8 +135,8 @@ def test_another_write_or_plan_tool_is_refused_before_it_reaches_any_tool():
         assert result == COMMENT_SIDE_RUN_KIND.tool_refusal
     # A tool outside the allowlist gets the general line alone, whole.
     assert COMMENT_SIDE_RUN_KIND.tool_refusal == (
-        "A side run can read files, and can change only its page and that page's comments. "
-        "Leave anything else for your main run in your \"For the agent:\" note.")
+        "A side run can look things up, run shell commands and ask other agents, and can change only its page and "
+        "that page's comments. Leave anything else for your main run in your \"For the agent:\" note.")
 
 
 def test_the_over_room_line_says_1_token_and_2_tokens_and_the_older_kinds_are_byte_identical():
@@ -152,7 +166,10 @@ def test_a_comment_tool_reached_through_tool_call_is_unwrapped_for_the_allowlist
         "doc_comment_update", {"comment_id": "c"})
     assert unwrap_side_run_tool("tool_call", {"name": "plan_update", "arguments": {"operation": "x"}}) == (
         "plan_update", {"operation": "x"})
-    assert unwrap_side_run_tool("tool_call", {"name": "write_file", "arguments": {}})[0] == "tool_call"
+    assert unwrap_side_run_tool("tool_call", {"name": "delegate_send", "arguments": {"thread_id": "t"}}) == (
+        "delegate_send", {"thread_id": "t"})
+    for closed in ("write_file", "delegate_task", "tool_call"):
+        assert unwrap_side_run_tool("tool_call", {"name": closed, "arguments": {}})[0] == "tool_call"
 
 
 def test_only_an_account_usage_limit_is_named_a_limit():
@@ -220,7 +237,7 @@ def test_page_writes_bind_by_real_path_and_refuse_a_symlink_a_relative_path_and_
         with pytest.raises(PermissionError) as refused:
             authorize_tool(request, "edit_file", {"path": path})
         assert str(refused.value) == (f"This side run can change only {_doc(fork_id)} ({page.resolve()}) and its comments. "
-                                      "It can still read files.")
+                                      "It can still look things up.")
 
 
 def test_comment_tools_must_name_the_page(isolated_db, started):
@@ -268,9 +285,9 @@ def test_a_page_call_that_names_no_page_is_told_how_to_name_it_and_a_wrong_page_
             authorize_tool(request, "doc_comments_list", arguments)
         assert str(refused.value) == 'Name this page in the call: doc_path "shared/release-notes.md".'
     with pytest.raises(PermissionError) as refused:
-        authorize_tool(request, "doc_comments_list", {"doc_path": "shared/other.md"})
+        authorize_tool(request, "doc_comment_create", {"doc_path": "shared/other.md", "body": "x"})
     assert str(refused.value) == (f"This side run can change only {_doc(fork_id)} (shared/release-notes.md) and its "
-                                  "comments. It can still read files.")
+                                  "comments. It can still look things up.")
 
     class NeverCalled:
         async def execute(self, *_args, **_kwargs):
@@ -305,9 +322,12 @@ def test_the_page_s_name_or_path_passed_as_its_artifact_id_is_told_how_to_name_i
         authorize_tool(request, "doc_comments_list", {"artifact_id": wrong})
     assert str(refused.value) == 'Name this page in the call: doc_path "shared/release-notes.md".'
     with pytest.raises(PermissionError) as refused:
-        authorize_tool(request, "doc_comments_list", {"artifact_id": elsewhere})
+        authorize_tool(request, "doc_comment_create", {"artifact_id": wrong, "body": "x"})
+    assert str(refused.value) == 'Name this page in the call: doc_path "shared/release-notes.md".'
+    with pytest.raises(PermissionError) as refused:
+        authorize_tool(request, "doc_comment_create", {"artifact_id": elsewhere, "body": "x"})
     assert str(refused.value) == (f"This side run can change only {_doc(fork_id)} (shared/release-notes.md) and its "
-                                  "comments. It can still read files.")
+                                  "comments. It can still look things up.")
 
 
 def test_a_page_with_no_stored_path_is_named_by_its_artifact_id(isolated_db, started):
@@ -367,7 +387,7 @@ def test_the_executor_returns_the_scope_refusal_naming_the_page(isolated_db, sta
             SimpleNamespace(tools=NeverCalled()), "edit_file", {"path": "/elsewhere.md"}, asyncio.Event(),
             _request(fork_id)))
     # The scope refusal names the page and stands alone, without the general line.
-    assert str(refused.value) == f"This side run can change only {_label(fork_id)} and its comments. It can still read files."
+    assert str(refused.value) == f"This side run can change only {_label(fork_id)} and its comments. It can still look things up."
 
 
 def test_scope_plan_and_tool_refusals_reach_the_run_whole_and_log_as_refused(isolated_db, started):
@@ -390,11 +410,12 @@ def test_scope_plan_and_tool_refusals_reach_the_run_whole_and_log_as_refused(iso
     request = SimpleNamespace(fork_id=fork_id, thread_id="owner", working_dir="/workspace", turn_identity=None)
     calls = (
         ("edit_file", {"path": "/elsewhere.md"},
-         f"This side run can change only {_label(fork_id)} and its comments. It can still read files."),
-        ("plan_read", {},
-         f"A side run can only read its page's task ({page} in plan {plan_id}) and add a follow-up to it. "
+         f"This side run can change only {_label(fork_id)} and its comments. It can still look things up."),
+        ("plan_update", {"operation": "close_node", "params": {"node_id": page}},
+         f"A side run can read any task, but the only plan change it can make is adding a follow-up to its page's "
+         f"task ({page} in plan {plan_id}). "
          'Leave any other plan change for your main run in your "For the agent:" note.'),
-        ("bash", {"command": "ls"}, COMMENT_SIDE_RUN_KIND.tool_refusal),
+        ("delegate_task", {"task": "x"}, COMMENT_SIDE_RUN_KIND.tool_refusal),
     )
     lines = []
     sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
@@ -405,9 +426,9 @@ def test_scope_plan_and_tool_refusals_reach_the_run_whole_and_log_as_refused(iso
     finally:
         logger.remove(sink)
     assert [line for line in lines if line.startswith("fork.tool_call ")] == [
-        f"fork.tool_call fork={fork_id} kind=comment_side_run tool={name} operation=- outcome=refused error=- "
-        f"result_chars={len(refusal)}"
-        for name, _arguments, refusal in calls
+        f"fork.tool_call fork={fork_id} kind=comment_side_run tool={name} "
+        f"operation={arguments.get('operation', '-')} outcome=refused error=- result_chars={len(refusal)}"
+        for name, arguments, refusal in calls
     ]
 
 
@@ -494,14 +515,15 @@ def test_the_instruction_and_the_scope_refusal_name_the_page_by_the_path_its_too
     assert instruction.startswith(
         "You are a side run of yourself: the same agent, copied from where you were, to work only on "
         f"{doc} (shared/release-notes.md). Your main run carries on with what it was doing; don't continue that "
-        "work here. You can read files, and you can change only this page and its comments. Comment tools name "
+        "work here. You can use your tools to find an answer: look things up, run shell commands, ask other "
+        "agents. You can change only this page and its comments. Comment tools name "
         'it as doc_path "shared/release-notes.md". The one plan change ')
     # The path it is given is the one its page writes are checked against.
     authorize_tool(_request(fork_id, working_dir), "edit_file", {"path": "shared/release-notes.md"})
     with pytest.raises(PermissionError) as refused:
         authorize_tool(_request(fork_id, working_dir), "edit_file", {"path": "shared/other.md"})
     assert str(refused.value) == (f"This side run can change only {doc} (shared/release-notes.md) and its comments. "
-                                  "It can still read files.")
+                                  "It can still look things up.")
     # Outside the run's working folder the path is absolute; a page with no path is named alone.
     assert _label(fork_id, "/elsewhere") == f"{doc} ({inside.resolve()})"
     from doceditor.side_run_scope import page_label

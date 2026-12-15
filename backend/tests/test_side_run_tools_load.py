@@ -73,9 +73,9 @@ def test_a_side_run_loads_a_comment_tool_s_schema_exactly_as_a_foreground_load_d
 
 @pytest.mark.parametrize("arguments", [
     {"names": ["write_file"]},
-    {"names": ["doc_comment_update", "bash"]},
+    {"names": ["doc_comment_update", "delegate_task"]},
     {"server": "github"},
-    {"pack": "email"},
+    {"pack": "browser"},
 ])
 def test_a_load_reaching_past_the_side_run_s_own_tools_gets_the_general_refusal(side_run, arguments):
     request, registry = side_run

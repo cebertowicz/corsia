@@ -193,7 +193,7 @@ async def test_the_harness_boundary_logs_a_cancelled_call_without_contents():
     ]
 
 
-REFUSAL = "This side run can change only Design (shared/Design.md) and its comments. It can still read files."
+REFUSAL = "This side run can change only Design (shared/Design.md) and its comments. It can still look things up."
 
 
 async def _refuse(*_args):

@@ -2,13 +2,16 @@
 
 The claim row is read by the fork id on every call, so once the claim is gone (released, blocked
 or taken by a restart's reconcile) every call is refused, reads included. Page writes and comment
-tools must name the page: a path resolves against the run's working folder and is compared by its
+writes must name the page: a path resolves against the run's working folder and is compared by its
 real path, so a relative path, a symlink or another file that is not the page is refused, the way
-``review_fork_scope.authorize_tool`` binds a review's document. The plan calls let through are
-reading the page's task by its id and adding a follow-up to it; every other plan call is refused. An
-add_follow_up whose params isn't an object is answered with the exact call and never reaches the tool,
-which could parse a string into params naming another task. ``tools_load`` answers only for the run's
-own tools, so a side run can read the schemas of the comment tools its warm tool list doesn't carry.
+``review_fork_scope.authorize_tool`` binds a review's document. Listing comments may name any document
+the agent can read. Any task can be read; the one plan write let through is adding a follow-up to the
+page's task. An add_follow_up whose params isn't an object is answered with the exact call and never
+reaches the tool, which could parse a string into params naming another task. ``tools_load`` answers only
+for the run's own tools, so a side run can read the schemas of the tools its warm tool list only names.
+Two account reads are held to their reading form: ``corsia_api`` only as GET, the line its own path check
+draws (``tools.corsia_api._scope``), and ``email_read`` without ``save_attachments``, which writes files.
+The kind's other tools (the lookups, the shell, messaging another agent) pass as they are.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ from __future__ import annotations
 from pathlib import Path
 
 _PAGE_WRITES = frozenset({"edit_file", "multi_edit"})
-_PLAN_TOOLS = frozenset({"plan_read", "plan_update"})
+_COMMENT_WRITES = frozenset({"doc_comment_create", "doc_comment_update"})
 
 
 def page_of(db, fork_id: str):
@@ -42,7 +45,7 @@ def authorize_tool(request, name: str, arguments: dict) -> dict | None:
     """
     from doceditor.comments import thread_root_on
     from infra.database import get_db
-    from prompts.comment_side_run import PAGE_GONE_REFUSAL, SCOPE_REFUSAL
+    from prompts.comment_side_run import PAGE_GONE_REFUSAL, SCOPE_REFUSAL, TOOL_REFUSAL
 
     db = get_db()
     try:
@@ -51,8 +54,10 @@ def authorize_tool(request, name: str, arguments: dict) -> dict | None:
             raise PermissionError(PAGE_GONE_REFUSAL)
         if name == "tools_load":
             return _own_tools_load(arguments)
-        if name in _PLAN_TOOLS:
-            if not _page_task_call(name, arguments, str(page["node_id"])):
+        if _writes(name, arguments):
+            raise PermissionError(TOOL_REFUSAL)
+        if name == "plan_update":
+            if not _page_task_call(arguments, str(page["node_id"])):
                 raise PermissionError(_plan_refusal(db, str(page["node_id"]), _malformed_follow_up(name, arguments)))
             return None
         refusal = SCOPE_REFUSAL.format(page=page_label(page, request.working_dir))
@@ -60,14 +65,17 @@ def authorize_tool(request, name: str, arguments: dict) -> dict | None:
             if not _is_page(arguments.get("path"), page["path"], request.working_dir):
                 raise PermissionError(refusal)
             return None
-        if not name.startswith("doc_"):
+        if name == "doc_comments_list":  # any document the agent can read; the tool checks that
+            if not any(arguments.get(key) for key in ("doc_path", "artifact_id")) or _named_wrongly(
+                    arguments, page, request.working_dir):
+                raise PermissionError(_no_page_named(page, request.working_dir))
+            return None
+        if name not in _COMMENT_WRITES:
             return None
         if arguments.get("doc_path") and not _is_page(arguments["doc_path"], page["path"], request.working_dir):
             raise PermissionError(refusal)
         if arguments.get("artifact_id") and arguments["artifact_id"] != page["artifact_id"]:
-            # The page's name or path where its id goes names the page wrongly: say how to name it.
-            named = arguments["artifact_id"] == page["doc"] or _is_page(
-                arguments["artifact_id"], page["path"], request.working_dir)
+            named = _named_wrongly(arguments, page, request.working_dir)
             raise PermissionError(_no_page_named(page, request.working_dir) if named else refusal)
         for key in ("parent_id", "comment_id"):
             if arguments.get(key) and thread_root_on(db, arguments[key], page["artifact_id"]) is None:
@@ -77,6 +85,13 @@ def authorize_tool(request, name: str, arguments: dict) -> dict | None:
         return None
     finally:
         db.close()
+
+
+def _writes(name: str, arguments: dict) -> bool:
+    """An open account read called in its writing form."""
+    if name == "corsia_api":
+        return arguments.get("method") != "GET"
+    return name == "email_read" and arguments.get("save_attachments") is True
 
 
 def _own_tools_load(arguments: dict) -> dict | None:
@@ -102,6 +117,13 @@ def _own_tools_load(arguments: dict) -> dict | None:
         raise PermissionError(TOOL_REFUSAL)
     own += [name for name in named if name not in own]
     return {"names": own} if own else None
+
+
+def _named_wrongly(arguments: dict, page, working_dir: str) -> bool:
+    """The page's name or path where its id goes: naming the page wrongly, told how to name it."""
+    given = arguments.get("artifact_id")
+    return bool(given) and given != page["artifact_id"] and (
+        given == page["doc"] or _is_page(given, page["path"], working_dir))
 
 
 def _no_page_named(page, working_dir: str) -> str:
@@ -142,10 +164,8 @@ def _malformed_follow_up(name: str, arguments: dict) -> bool:
             and not isinstance(arguments.get("params"), dict))
 
 
-def _page_task_call(name: str, arguments: dict, node_id: str) -> bool:
-    """A read of the page's task in the agent's own plan, or adding one follow-up to that task."""
-    if name == "plan_read":
-        return arguments.get("node_id") == node_id and not arguments.get("thread_id")
+def _page_task_call(arguments: dict, node_id: str) -> bool:
+    """Adding one follow-up to the page's task."""
     params = arguments.get("params")
     return (arguments.get("operation") == "add_follow_up" and isinstance(params, dict)
             and params.get("node_id") == node_id)

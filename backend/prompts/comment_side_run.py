@@ -2,8 +2,10 @@
 
 The side run is the same agent, copied from exactly where it was, working one page while its main run
 carries on with what it was doing. Every can and can't in ``INSTRUCTION`` is enforced by the
-``comment_side_run`` fork kind: its executor refuses writes outside the page and its comments, and
-every plan call but reading the page's task and adding a follow-up to it.
+``comment_side_run`` fork kind: its executor refuses write tools outside the page and its comments, and
+every plan write but adding a follow-up to the page's task. One line is the instruction's alone: the shell
+runs under the normal protected guard, which doesn't stop it changing files, so only finding things out
+with it is asked, not enforced.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ FOLLOW_UP_CALL = (
     "plan_read and use its revision."
 )
 
-INSTRUCTION = """You are a side run of yourself: the same agent, copied from where you were, to work only on {page}. Your main run carries on with what it was doing; don't continue that work here. You can read files, and you can change only this page and its comments. Comment tools name it as {key} "{value}". The one plan change you can make is adding a follow-up to this page's task; any other is refused.
+INSTRUCTION = """You are a side run of yourself: the same agent, copied from where you were, to work only on {page}. Your main run carries on with what it was doing; don't continue that work here. You can use your tools to find an answer: look things up, run shell commands, ask other agents. You can change only this page and its comments. Comment tools name it as {key} "{value}". The one plan change you can make is adding a follow-up to this page's task; any other is refused.
 
 Your task for this page is "{task}" (task {node_id} in plan {plan_id}). Here is what it holds, as it arrived:
 {description}
@@ -31,6 +33,10 @@ Work the page the way you would in your main run: look things up, answer, rewrit
 The person's own edits are already applied. Check that each one fits the rest of the page, and change nothing in it. If one doesn't fit, say so in a comment on that text.
 
 Answer each comment in its thread: reply to it, resolve it, acknowledge it, or accept or reject its suggestion. Whatever you don't answer stays open for your main run.
+
+Use the shell to find things out (a metric, a test, a query), never to change files or anything your main run is working on.
+
+To ask another agent, reply in that comment's thread with tagged_agent_ids (ids from agent_roster). Say what you asked and what you have found so far, so whichever run picks up the answer can finish from the thread alone. Don't wait for the answer: carry on with the rest of the page and finish. If the tag is refused (tag_unavailable: that agent isn't in your roster), send it the question with delegate_send, naming the page and the comment. Then add a follow-up to this page's task naming the comment and the question, so your main run posts the answer in the thread when it arrives.
 
 If you're told a write merged with the person's typing, read the page again and fix any sentence that reads as a mix.
 
@@ -49,16 +55,16 @@ _NOTE_MARK = NOTE_FIRST_LINE.split("{doc}")[0]
 # The general line answers only a tool outside the allowlist; a scope refusal names the page
 # and stands alone, and a run that lost its page is told what to do next.
 TOOL_REFUSAL = (
-    "A side run can read files, and can change only its page and that page's comments. "
-    "Leave anything else for your main run in your \"For the agent:\" note."
+    "A side run can look things up, run shell commands and ask other agents, and can change only its page and "
+    "that page's comments. Leave anything else for your main run in your \"For the agent:\" note."
 )
-SCOPE_REFUSAL = "This side run can change only {page} and its comments. It can still read files."
+SCOPE_REFUSAL = "This side run can change only {page} and its comments. It can still look things up."
 # A page tool call that names no page at all: ``{key}`` is doc_path, or artifact_id for a page with no stored path.
 NO_PAGE_NAMED = 'Name this page in the call: {key} "{value}".'
 # Names the page's task by its ids, so a run that read none can still make the one plan call it's offered.
 PLAN_REFUSAL = (
-    "A side run can only read its page's task ({node_id} in plan {plan_id}) and add a follow-up to it. "
-    "Leave any other plan change for your main run in your \"For the agent:\" note."
+    "A side run can read any task, but the only plan change it can make is adding a follow-up to its page's task "
+    "({node_id} in plan {plan_id}). Leave any other plan change for your main run in your \"For the agent:\" note."
 )
 # What the main run's next break hears when a side run added follow-ups; ``{list}`` is one line per task.
 FOLLOW_UPS_ADDED = (
