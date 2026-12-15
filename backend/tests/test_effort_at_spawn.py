@@ -164,7 +164,8 @@ async def test_delegate_task_saves_the_level_starts_the_process_at_it_and_echoes
 
     assert receipt["effort"] == "high" and "effort_note" not in receipt
     assert [(c["id"], c["reasoning_effort"]) for c in _children()] == [(receipt["thread_id"], "high")]
-    argv = _argv(world)
+    argv = await _wait_child_launch(world, receipt["thread_id"])
+    assert argv is not None, "the worker's process never started"
     assert argv[argv.index("--effort") + 1] == "high"
 
 
@@ -174,7 +175,9 @@ async def test_delegate_task_without_effort_is_as_before(world):
 
     assert "effort" not in receipt and "effort_note" not in receipt
     assert [c["reasoning_effort"] for c in _children()] == [None]
-    assert "--effort" not in _argv(world)
+    argv = await _wait_child_launch(world, receipt["thread_id"])
+    assert argv is not None, "the worker's process never started"
+    assert "--effort" not in argv
 
 
 @pytest.mark.asyncio
