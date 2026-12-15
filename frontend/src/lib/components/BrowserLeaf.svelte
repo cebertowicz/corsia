@@ -382,8 +382,6 @@
 		{#if passwordNotice && !(keyboardOpen && fieldFocused)}<BrowserPasswordNotice top={keyboardOpen} />{/if}
 		{#if chooser}{#key chooser.id}<BrowserFileChooser {threadId} {chooser} anchor={() => pageBoxOnScreen(canvas, width, height, chooser?.field)} onclose={() => { chooser = null; }} onrestorefocus={() => canvas.focus()} />{/key}{/if}
 	</div>
-	<!-- The save offer is a dock under the canvas, as the approved frames draw it, and not an overlay over it: the
-	     canvas shrinks while it is up, and the pane re-fits the agent's viewport to that smaller canvas. -->
 	<BrowserSaveOffer bind:this={saveOffer} {threadId} {passwordPage} onrestorefocus={() => canvas.focus()} />
 </div>
 

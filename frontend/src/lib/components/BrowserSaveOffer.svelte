@@ -12,7 +12,7 @@
 	import { blockSlot } from '$lib/slotMotion';
 
 	/**
-	 * The offer to save a login the person just made in this pane, laid over the bottom edge of the page, never resizing it.
+	 * The offer to save a login docks in its own strip under the page, which shrinks while the offer is up.
 	 * It asks the server only after the person typed or pasted into a password page, never polls,
 	 * and never shows or asks for a password.
 	 *
@@ -345,9 +345,8 @@
 	/* The docked card of the document review bar (.rb-dock): solid, top corners rounded, and the same hairline on its
 	   top and sides, so its edge shows on a white page. It takes its own strip under the canvas rather than floating
 	   over it, which is what the approved frames draw; the canvas above it shrinks by this strip's height. The pane
-	   then re-fits the agent's page to that smaller canvas (the ResizeObserver at BrowserLeaf.svelte:322-329, the
-	   appearance message in browserPaneGeometry.ts:17-22), and the pointer mapping needs nothing for it: every event
-	   maps through the canvas's own rect, read fresh on that event (browserPaneGeometry.ts:4-14). */
+	   then re-fits the agent's page to that smaller canvas (the ResizeObserver in BrowserLeaf and paneAppearance),
+	   and pointer mapping needs nothing for it: paneCoordinates uses panePlacement to read the canvas's current rect. */
 	.save-offer { flex: none; width: 100%; box-sizing: border-box; container-type: inline-size; display: flex; flex-direction: column; justify-content: center; border: 1px solid var(--border-subtle); border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--bg-secondary); box-shadow: var(--glass-elevation-1); animation: dock-in var(--dur-standard) var(--ease-entrance) backwards; transition: opacity var(--dur-standard) var(--ease-snap); }
 	.save-offer.fading { opacity: 0; }
 	@keyframes dock-in { from { opacity: 0; transform: translateY(var(--space-4)); } }
