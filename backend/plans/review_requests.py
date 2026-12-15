@@ -100,15 +100,17 @@ SIDE_RUN_STOPPED_NOTE = (
 )
 
 
-def settle_side_run_node(connection, node_id: str, *, page: str) -> bool:
-    """Accept the page task inside the side run's release transaction; True when it is now finished."""
+def settle_side_run_node(db, node_id: str, *, page: str) -> bool:
+    """Accept the page task as a plan write joined to the side run's release transaction (it commits with
+    the release, and marks the plan's status owed like every plan write); True when it is now finished."""
     # settle_node fills in {evidence} only, so the page's own braces are kept as written.
     note = SIDE_RUN_STOPPED_NOTE.format(page=page.replace("{", "{{").replace("}", "}}"))
-    settle_node(connection, node_id, provenance=SIDE_RUN_PROVENANCE, stopped_note=note,
-                evidence=f"A side run answered every comment and checked every edit on {page}.",
-                verified_by="system:document.side_run", stopped_event="side_run_settle_while_stopped",
-                executor_hears_elsewhere=True)
-    return service._node_row(connection, _current(connection, node_id))["state"] in service._TERMINAL_STATES
+    with transaction(db) as connection:
+        settle_node(connection, node_id, provenance=SIDE_RUN_PROVENANCE, stopped_note=note,
+                    evidence=f"A side run answered every comment and checked every edit on {page}.",
+                    verified_by="system:document.side_run", stopped_event="side_run_settle_while_stopped",
+                    executor_hears_elsewhere=True)
+        return service._node_row(connection, _current(connection, node_id))["state"] in service._TERMINAL_STATES
 
 
 def append_note_once(db, node_id: str, text: str, *, event: str, key: str, value: str, provenance: str) -> None:

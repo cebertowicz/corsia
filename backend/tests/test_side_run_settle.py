@@ -80,6 +80,44 @@ def test_a_clean_end_that_left_nothing_owed_marks_the_task_done_and_says_so_in_i
     assert page_claims.holder(db, page) is None
 
 
+@pytest.mark.parametrize("note", [None, "Answered both."])
+def test_the_settle_marks_its_plan_s_status_owed_like_every_plan_write(db, note, monkeypatch):
+    """The settle goes through the plan write transaction, so its plan's status is marked owed and drained."""
+    from plans import status_drain
+
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _answer_all(db, page)
+    plan_id = public.get_node(page, db=db).plan_id
+    drained: list[str] = []
+    monkeypatch.setattr(status_drain, "drain", lambda _db, ids: drained.extend(ids))
+    db.execute("DELETE FROM plan_status_dirty")
+    db.commit()
+
+    with write_transaction(db, scope="test_side_run_settle") as connection:
+        page_claims.release_side_run(connection, fork_id, note=note, writes=1, settle=True)
+
+    assert _state(db, page) in public.TERMINAL_STATES
+    dirty = [str(row[0]) for row in db.execute("SELECT plan_id FROM plan_status_dirty")]
+    assert plan_id in dirty or plan_id in drained
+
+
+def test_the_settle_commits_in_one_write_with_the_release(db):
+    """Nested in the release's transaction, the settle commits nothing of its own: when the release rolls
+    back, the task is still open and the side run still holds the page."""
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _answer_all(db, page)
+
+    with pytest.raises(RuntimeError, match="after the settle"):
+        with write_transaction(db, scope="test_side_run_settle") as connection:
+            page_claims.release_side_run(connection, fork_id, note=None, writes=1, settle=True)
+            assert _state(connection, page) in public.TERMINAL_STATES
+            raise RuntimeError("after the settle")
+
+    assert _state(db, page) not in public.TERMINAL_STATES
+    claim = page_claims.holder(db, page)
+    assert claim is not None and claim["holder"] == page_claims.FORK and claim["fork_id"] == fork_id
+
+
 def _related_page(db) -> tuple[str, str]:
     """The page task is held by side run fork-1 while main runs a turn with that task selected."""
     from doc_feedback_helpers import seed_document, seed_thread
