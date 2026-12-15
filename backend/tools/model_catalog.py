@@ -30,7 +30,8 @@ class ModelCatalogTool(Tool):
             "runs_on entry for the account the turn uses; with rollover off, it stays held on that "
             "limited account. local_server_load gives each oMLX server behind these rows its "
             "active and waiting request counts as of the last read, or state 'unreadable' when that "
-            "read proved nothing. Takes no arguments."
+            "read proved nothing. capabilities.reasoning_config gives the effort levels a model takes "
+            "(values) and its usual one (default). Takes no arguments."
         )
 
     @property
