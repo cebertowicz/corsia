@@ -41,7 +41,7 @@ async def test_withdrawal_between_state_read_and_handle_registration_launches_no
     text_document(db, aid, tmp_path)
     row = await run_in_db(request, db, aid)
     cold = SimpleNamespace(fork_id=row["fork_id"], thread_id="reviewer")
-    monkeypatch.setattr(runtime, "_cold_request", lambda _request_id: (row, cold))
+    monkeypatch.setattr(runtime, "_cold_request", lambda _request_id: (row, cold, ""))
     original = runtime.fork_ended
     reads = []
     model_steps = []

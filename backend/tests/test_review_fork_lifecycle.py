@@ -134,7 +134,7 @@ async def test_concurrent_start_builds_once_and_withdrawal_wins(review_env, monk
         builds.append(request_id)
         entered.set()
         assert release.wait(5)
-        return row, replace(_request(None), fork_id=row["fork_id"], thread_id="reviewer")
+        return row, replace(_request(None), fork_id=row["fork_id"], thread_id="reviewer"), ""
 
     monkeypatch.setattr(runtime, "_cold_request", build)
     first = asyncio.create_task(runtime.start(row["id"]))

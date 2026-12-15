@@ -49,12 +49,9 @@ class SideRunNotStartable(RuntimeError):
 def _cold_request(fork_id: str):
     """The run's request: the side run's instruction and, for a cold start, the agent's latest checkpoint and
     sealed tail. Returns the request and why it has no cold source ('' when it has one)."""
-    from core.artifact_review_capture import ReviewForkFailure
-    from core.artifact_review_source import bounded_review_history
-    from core.checkpoint_render import render_prior_checkpoint
+    from core.artifact_review_source import cold_source
     from core.fork_admission import build_cold_fork_admission
     from core.fork_render import fork_binary
-    from core.fork_types import ColdForkSource
     from infra.checkpoint_queries import current_installed
     from infra.database import get_db
     from llm.resolution import ModelUnavailableError, resolve_thread_target
@@ -72,18 +69,8 @@ def _cold_request(fork_id: str):
             raise SideRunNotStartable("target_unavailable") from error
         if not target.available:
             raise SideRunNotStartable("target_unavailable")
-        previous = current_installed(thread_id, db=db)
-        source, no_cold = None, ""
-        try:
-            projection = bounded_review_history(thread_id, previous, db=db)
-        except ReviewForkFailure as error:  # more history than a cold start reads
-            no_cold = error.reason
-        else:
-            if projection.sealed_boundary is None:
-                no_cold = "no_sealed_boundary"
-            else:
-                protected = ({"role": "user", "content": render_prior_checkpoint(previous)},) if previous else ()
-                source = ColdForkSource(projection, protected)
+        source, no_cold = cold_source(thread_id, current_installed(thread_id, db=db), target=target,
+                                      instruction=instruction, db=db)
         request = build_cold_fork_admission(
             fork_id=fork_id, thread_id=thread_id, target=target, kind=COMMENT_SIDE_RUN_KIND,
             instruction=instruction, source=source, working_dir=working_dir,

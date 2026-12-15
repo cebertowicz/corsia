@@ -209,7 +209,7 @@ async def invoke(cold, cancel_event, kind, *, may_go_cold, started=lambda mode, 
             if isinstance(request, str):
                 request = _cold(cold, kind, request, started, "cold")
             else:
-                started("cold" if request is cold else "warm")
+                started("warm")
             cold_launch = request is cold
             return await invoke_fork(request, cancel_event, kind=kind)
         except WarmForkUnusable as refusal:

@@ -496,7 +496,7 @@ def test_a_review_start_passes_no_cold_retry_and_a_side_run_only_before_it_write
     monkeypatch.setattr(artifact_review_runtime, "fork_ended", lambda *_: False)
     monkeypatch.setattr(artifact_review_runtime, "ARTIFACT_REVIEW_KIND", replace(
         artifact_review_runtime.ARTIFACT_REVIEW_KIND, usage_binder=same, end_handler=end))
-    asyncio.run(artifact_review_runtime._review("request-1", request, asyncio.Event()))
+    asyncio.run(artifact_review_runtime._review("request-1", request, asyncio.Event(), ""))
     assert seen[-1][1] is False
 
 
