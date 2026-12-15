@@ -668,7 +668,7 @@ async def test_deleting_a_login_that_is_not_there_says_so(client, sessions, logi
 _ROUTES = [
     ("GET", "/api/saved-logins/offer?thread_id=t-mine", None),
     ('GET', '/api/saved-logins/offer/options?thread_id=t-mine', None),
-    ("POST", "/api/saved-logins/offer/save", {'thread_id': 't-mine', 'selection': SELECTION}),
+    ("POST", "/api/saved-logins/offer/save", {'thread_id': 't-mine', 'offer_id': '0' * 32, 'selection': SELECTION}),
     ("POST", "/api/saved-logins/offer/not-now", {"thread_id": "t-mine"}),
     ('POST', '/api/saved-logins/offer/never', {'thread_id': 't-mine', 'site': SITE}),
     ('GET', '/api/saved-logins/never-sites', None),
