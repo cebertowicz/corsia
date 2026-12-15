@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from core.measurement_token_contract import priceable_usage_predicate
@@ -293,10 +294,7 @@ def _read_audit_metric(
     *,
     since: str | None = None,
     until: str | None = None,
-    agent_hours_reader=None,
-    usage_by_kind_reader=None,
-    review_rounds_reader=None,
-    tool_results_reader=None,
+    readers: Mapping[str, Callable[..., list]] | None = None,
 ) -> dict:
     """Read one fixed metric after binding the actor to its owned project."""
     if metric not in AUDIT_METRICS:
@@ -330,10 +328,7 @@ def _read_audit_metric(
             if metric in _READER_METRICS:
                 assert start is not None and end is not None
                 hours_metric = metric in _HOURS_READER_METRICS
-                reader = (agent_hours_reader if hours_metric else
-                          usage_by_kind_reader if metric == "usage_by_kind" else
-                          review_rounds_reader if metric == "review_rounds" else
-                          tool_results_reader if metric == "tool_results" else None)
+                reader = (readers or {}).get(metric)
                 if reader is None:
                     raise AuditReadError("unavailable", "This metric's reader was not supplied by the "
                                           "caller; report it as a defect. A host lease will not fix it.")
@@ -377,20 +372,13 @@ def read_audit_metric(
     *,
     since: str | None = None,
     until: str | None = None,
-    agent_hours_reader=None,
-    usage_by_kind_reader=None,
-    review_rounds_reader=None,
-    tool_results_reader=None,
+    readers: Mapping[str, Callable[..., list]] | None = None,
 ) -> dict:
     """Read a fixed metric and count success or denial without private contents."""
     metric_name = metric if metric in AUDIT_METRICS else "invalid"
     try:
         result = _read_audit_metric(
-            actor_thread_id, user_id, metric, since=since, until=until,
-            agent_hours_reader=agent_hours_reader,
-            usage_by_kind_reader=usage_by_kind_reader,
-            review_rounds_reader=review_rounds_reader,
-            tool_results_reader=tool_results_reader,
+            actor_thread_id, user_id, metric, since=since, until=until, readers=readers,
         )
     except AuditReadError as exc:
         emit_product_event(

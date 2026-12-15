@@ -15,7 +15,7 @@ END = "2026-09-21T00:00:00Z"
 def audit(isolated_db, monkeypatch):
     from infra import audit_reads
     from api.usage_rollup import definition
-    from api.audit_agent_hours import read_agent_hours
+    from api.audit_metric_readers import READERS
 
     monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
     with sqlite3.connect(isolated_db) as db:
@@ -34,7 +34,7 @@ def audit(isolated_db, monkeypatch):
                    (definition(), "2026-09-21T00"))
     def read(metric, since=START, until=END):
         return audit_reads.read_audit_metric("caller", "owner", metric, since=since, until=until,
-                                             agent_hours_reader=read_agent_hours)
+                                             readers=READERS)
     return isolated_db, read
 
 

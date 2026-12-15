@@ -188,10 +188,7 @@ class AuditReadTool(Tool):
         kwargs.pop("_host_access_turn_identity", None)
         # Imported here, as other tools import the api layer, so loading the tool does not load it.
         from api import usage_rollup
-        from api.audit_agent_hours import read_agent_hours
-        from api.audit_usage_by_kind import read_usage_by_kind
-        from api.audit_review_rounds import read_review_rounds
-        from api.audit_tool_results import read_tool_results
+        from api.audit_metric_readers import READERS
 
         if kwargs.get("metric") in ("agent_hours", "agent_day_levels", "usage_by_kind"):
             usage_rollup.schedule_refresh()
@@ -204,10 +201,7 @@ class AuditReadTool(Tool):
                     kwargs["metric"],
                     since=kwargs.get("since"),
                     until=kwargs.get("until"),
-                    agent_hours_reader=read_agent_hours,
-                    usage_by_kind_reader=read_usage_by_kind,
-                    review_rounds_reader=read_review_rounds,
-                    tool_results_reader=read_tool_results,
+                    readers=READERS,
                 )
             )
         except AuditReadError as exc:

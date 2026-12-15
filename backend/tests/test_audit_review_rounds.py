@@ -65,10 +65,10 @@ def rounds_audit(isolated_db, monkeypatch):
                 "VALUES (?, 'thread', ?, 'active', 1, 't', 't')", (plan, owner))
 
     def read(since=START, until=END):
-        from api.audit_review_rounds import read_review_rounds
+        from api.audit_metric_readers import READERS
         return audit_reads.read_audit_metric(
             "caller", "user-1", "review_rounds", since=since, until=until,
-            review_rounds_reader=read_review_rounds)
+            readers=READERS)
 
     return connection, read
 
@@ -658,11 +658,11 @@ def test_scale_through_real_reader(rounds_audit):
              for hour in range(168) for index in range(hour, usage, 168)))
 
     def read_hours() -> dict:
-        from api.audit_agent_hours import read_agent_hours
+        from api.audit_metric_readers import READERS
         from infra import audit_reads
         return audit_reads.read_audit_metric(
             "caller", "user-1", "agent_hours", since=_hour(0),
-            until=_hour(168), agent_hours_reader=read_agent_hours)
+            until=_hour(168), readers=READERS)
 
     began = monotonic()
     result = read(since=_hour(0), until=_hour(168))

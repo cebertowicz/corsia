@@ -58,12 +58,12 @@ def tool_audit(isolated_db, monkeypatch):
 
 def read(connection, *, since=START, until=END):
     """One read through ``infra.audit_reads``, the dispatch every caller goes through."""
-    from api.audit_tool_results import read_tool_results
+    from api.audit_metric_readers import READERS
     from infra import audit_reads
 
     return audit_reads.read_audit_metric(
         "caller", "user-1", "tool_results", since=since, until=until,
-        tool_results_reader=read_tool_results)["rows"][0]
+        readers=READERS)["rows"][0]
 
 
 _ids = iter(range(1, 1_000_000))
