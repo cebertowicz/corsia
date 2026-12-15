@@ -93,7 +93,9 @@ IDLE_HOURS_SQL = idle_hours_sql("u")
 # host-access reviewer's Codex rows always recorded cache creation NULL, as
 # Codex reports no cache-creation count (``infra.provider_usage.from_codex``),
 # so those rows stop at 'tokens_unreported' above; a reviewer Codex row with
-# every bucket reported is written by ``from_codex``. An External conversation row
+# every bucket reported is written by ``from_codex``. The chat-title call (source
+# 'thread_title') has used the reviewer's capture and conversion
+# (``llm.isolated_contract.recorded_usage``) since its first row. An External conversation row
 # is disjoint from 2026-09-17: the native path normalizes OpenAI-compatible
 # usage into disjoint buckets in ``infra.provider_usage.from_litellm``, present in
 # this repository's first commit, and the later rows carry cache reads larger
