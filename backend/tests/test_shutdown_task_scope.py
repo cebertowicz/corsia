@@ -16,7 +16,7 @@ def session_task_snapshot(integration_client):
     originals['_github_ownership_login_task'] = getattr(state, '_github_ownership_login_task', None)
     suspended = [task for task in originals.values() if task is not None
                  and task.get_coro().__name__ == '_suspend_forever']
-    assert len(suspended) == 6
+    assert len(suspended) == 7
     assert all(not task.done() and not task.cancelling() and task.get_loop().is_running()
                for task in suspended)
     with pytest.MonkeyPatch.context() as owned_lifespan:

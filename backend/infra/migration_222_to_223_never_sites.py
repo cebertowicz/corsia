@@ -1,4 +1,4 @@
-"""Schema 221 -> 222: sites for which a person declined future login offers."""
+"""Schema 222 -> 223: sites for which a person declined future login offers."""
 import sqlite3
 
 
@@ -11,5 +11,5 @@ NEVER_SITES_SQL = """
 """
 
 
-def migrate_221_to_222(conn: sqlite3.Connection) -> None:
+def migrate_222_to_223(conn: sqlite3.Connection) -> None:
     conn.execute(NEVER_SITES_SQL)

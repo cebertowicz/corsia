@@ -109,7 +109,7 @@ _PINNED_BODIES = {
         if "version" not in {row[1] for row in conn.execute("PRAGMA table_info(held_replies)")}:
             conn.execute("ALTER TABLE held_replies ADD COLUMN version TEXT")
     ''',
-    221: '''
+    222: '''
     def step(conn):
         conn.execute(NEVER_SITES_SQL)
     ''',
@@ -128,7 +128,7 @@ _CLASSIFICATION_FLOOR = 208
 #: prove it writes nothing existing, here when it cannot. Nothing reads this set
 #: at runtime -- the runner still reads only ``ADDITIVE_STEPS`` -- so an
 #: unclassified step is caught by the guard test below rather than by behaviour.
-FULL_CHECK_STEPS: frozenset[int] = frozenset({219, 220})
+FULL_CHECK_STEPS: frozenset[int] = frozenset({219, 220, 221})
 
 _NAMED_READ_PRAGMAS = {"table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list"}
 _READ_PRAGMAS = _NAMED_READ_PRAGMAS | {"database_list", "table_list", "compile_options", "data_version", "page_count", "page_size", "freelist_count", "schema_version", "user_version"}
@@ -297,9 +297,9 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "PRIMARY KEY (user_id, draft_id) );"
     )
     from infra.key_store_schema import KEY_STORE_SCHEMA_SQL
-    from infra.migration_221_to_222_never_sites import NEVER_SITES_SQL
+    from infra.migration_222_to_223_never_sites import NEVER_SITES_SQL
     # No references clause, like saved_logins itself: the step creates an empty table, so it
-    # cannot add a foreign-key violation, which is what makes 221 safe as an additive step.
+    # cannot add a foreign-key violation, which is what makes 222 safe as an additive step.
     assert ' '.join(NEVER_SITES_SQL.split()) == (
         'CREATE TABLE IF NOT EXISTS saved_login_never_sites ( '
         'person_id TEXT NOT NULL, site TEXT NOT NULL, PRIMARY KEY (person_id, site) )'

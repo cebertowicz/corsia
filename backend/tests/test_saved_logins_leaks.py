@@ -223,7 +223,7 @@ def _offer_refusals(password: str, key: str) -> list[BaseException]:
         lambda: offers.offer_login(key, "https://example.com", password + "\x00", password),
         lambda: offers.offer_login(key, "https://example.com", "me", password + "\x00"),
         lambda: offers.note_username(key, password, password + "\x00"),
-        lambda: offers.save_offer(key, saved_by="person", selection={'everyone': False, 'projects': [], 'outside': True, 'agents': []}),
+        lambda: offers.save_offer(key, "0" * 32, saved_by="person", selection={'everyone': False, 'projects': [], 'outside': True, 'agents': []}),
     ]
     raised = []
     for attempt in attempts:
@@ -263,7 +263,10 @@ async def test_an_offered_password_appears_nowhere_but_the_values_file(state, tm
     password, marker = _sentinel()
     forms = _forms(password, marker)
     key, body = "t-1:s1", {"thread_id": "t-1"}
-    save_body = {**body, 'selection': {'everyone': False, 'projects': [], 'outside': True, 'agents': []}}
+    def save_body() -> dict:
+        """The pane posts the current offer's id and selection."""
+        return {**body, "offer_id": offers._offers[key].offer_id, 'selection': {'everyone': False, 'projects': [], 'outside': True, 'agents': []}}
+
     responses: list[str] = []
     snapshots: list[dict[Path, bytes]] = []
 
@@ -275,7 +278,7 @@ async def test_an_offered_password_appears_nowhere_but_the_values_file(state, tm
         offers.note_username(key, "https://example.com", "me@example.com")
         assert offers.offer_login(key, "https://example.com", None, password)
         await call("GET", "/offer", params=body)
-        await call("POST", "/offer/save", json=save_body)
+        await call("POST", "/offer/save", json=save_body())
         offers.drop_offer(key)
         assert offers._offers == {}
         offers.offer_login(key, "https://example.com", "me@example.com", password)
@@ -289,10 +292,10 @@ async def test_an_offered_password_appears_nowhere_but_the_values_file(state, tm
         offers.confirm_offer(key)
         with monkeypatch.context() as failing:
             failing.setattr(saved_logins.key_store_values, "put", _unreadable_store)
-            await call("POST", "/offer/save", json=save_body)
+            await call("POST", "/offer/save", json=save_body())
         assert key in offers._offers and saved_logins.list_logins() == []
         snapshots.append(_files_except_values(tmp_path))
-        await call("POST", "/offer/save", json=save_body)
+        await call("POST", "/offer/save", json=save_body())
         assert offers._offers == {}
         await call("GET", "", params=None)
         errors = _offer_refusals(password, key)

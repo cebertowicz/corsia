@@ -469,3 +469,108 @@ async def test_cc_no_early_title_on_send_failure(isolated_db, monkeypatch):
 
     await asyncio.sleep(0)
     assert early_calls == []
+
+
+# ---------------------------------------------------------------------------
+# title call usage ledger
+# ---------------------------------------------------------------------------
+
+async def _drain_usage_writes():
+    from core.thread_naming import _usage_writes
+
+    await asyncio.gather(*list(_usage_writes))
+
+
+def _title_call_patches(monkeypatch, *, usage_write=None):
+    from types import SimpleNamespace
+
+    from llm.isolated_contract import IsolatedStructuredTelemetry
+
+    target = SimpleNamespace(available=True, harness="native", catalog_id="oMLX/qwen")
+    monkeypatch.setattr("core.thread_naming._resolve_title_target", lambda model, tid: (target, None))
+    monkeypatch.setattr("core.thread_naming._title_reasoning_effort", lambda t: None)
+
+    async def fake_invoke(target, *, telemetry_sink, validator, **kwargs):
+        telemetry_sink(IsolatedStructuredTelemetry(
+            catalog_id="oMLX/qwen", harness="native", transport_model="qwen",
+            reported_model="qwen", prompt_tokens=120, completion_tokens=7,
+            cache_creation_tokens=0, cache_read_tokens=0, total_tokens=127,
+            cost_usd=None, cost_source=None, elapsed_ms=5, usage_available=True,
+        ))
+        return validator({"title": "Login Flow Debug"})
+
+    monkeypatch.setattr("llm.isolated_structured.invoke_isolated_structured", fake_invoke)
+    if usage_write is not None:
+        monkeypatch.setattr("infra.llm_usage.record_llm_usage", usage_write)
+
+
+@pytest.mark.asyncio
+async def test_title_call_records_one_usage_row(isolated_db, monkeypatch):
+    from core.thread_naming import _call_title_llm
+    from infra.database import get_db
+
+    _insert_session("s-usage-1")
+    _title_call_patches(monkeypatch)
+
+    assert await _call_title_llm("prompt", "oMLX/qwen", thread_id="s-usage-1") == "Login Flow Debug"
+    await _drain_usage_writes()
+
+    db = get_db()
+    try:
+        rows = db.execute(
+            "SELECT source, model, prompt_tokens, completion_tokens FROM llm_usage WHERE thread_id = ?",
+            ("s-usage-1",),
+        ).fetchall()
+    finally:
+        db.close()
+    assert [tuple(r) for r in rows] == [("thread_title", "oMLX/qwen", 120, 7)]
+
+
+@pytest.mark.asyncio
+async def test_title_usage_write_failure_still_returns_title(isolated_db, monkeypatch):
+    from core.thread_naming import _call_title_llm
+
+    def failing_write(*args, **kwargs):
+        raise RuntimeError("ledger unavailable")
+
+    _insert_session("s-usage-2")
+    _title_call_patches(monkeypatch, usage_write=failing_write)
+
+    assert await _call_title_llm("prompt", "oMLX/qwen", thread_id="s-usage-2") == "Login Flow Debug"
+    await _drain_usage_writes()
+
+
+@pytest.mark.asyncio
+async def test_slow_usage_write_does_not_hold_the_title(isolated_db, monkeypatch):
+    import threading
+
+    from core.thread_naming import _call_title_llm, _usage_writes
+
+    release = threading.Event()
+    written = []
+
+    def slow_write(*args, **kwargs):
+        release.wait(timeout=10)
+        written.append(args[0])
+
+    _insert_session("s-usage-3")
+    _title_call_patches(monkeypatch, usage_write=slow_write)
+
+    title = await asyncio.wait_for(_call_title_llm("prompt", "oMLX/qwen", thread_id="s-usage-3"), timeout=5)
+    assert title == "Login Flow Debug"
+    assert written == [] and len(_usage_writes) == 1
+
+    release.set()
+    await _drain_usage_writes()
+    assert written == ["s-usage-3"] and not _usage_writes
+
+
+@pytest.mark.asyncio
+async def test_title_call_without_thread_writes_no_usage(isolated_db, monkeypatch):
+    from core.thread_naming import _call_title_llm, _usage_writes
+
+    calls = []
+    _title_call_patches(monkeypatch, usage_write=lambda *a, **k: calls.append(a))
+
+    assert await _call_title_llm("prompt", "oMLX/qwen", thread_id=None) == "Login Flow Debug"
+    assert not _usage_writes and calls == []
