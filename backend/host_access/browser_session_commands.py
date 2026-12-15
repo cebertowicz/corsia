@@ -11,7 +11,7 @@ from typing import Any, Sequence
 from urllib.parse import urlsplit
 
 from host_access import browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity as identity
-from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_own_open, browser_pane_state, browser_saved_fills, browser_step_lifecycle, browser_upload
+from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload
 from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
 from infra.product_events import emit_product_event
 
@@ -33,7 +33,7 @@ def raise_cleanup_failures(failures: Sequence[BaseException | None]) -> None:
     unresolved = [failure for failure in failures if failure is not None]
     if unresolved:
         pending = all(isinstance(failure, BrowserSessionCleanupError) and failure.recovery == "pending" for failure in unresolved)
-        raise BrowserSessionCleanupError("browser owner retained unresolved cleanup", recovery="pending" if pending else "operator_required") from unresolved[0]
+        raise BrowserSessionCleanupError("browser owner retained unresolved cleanup", recovery="pending" if pending else "restart") from unresolved[0]
 
 
 def require_settled(runtime: Any) -> None:
@@ -152,7 +152,7 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
     except identity.BrowserIdentityError as exc:
         raise BrowserSetupError(str(exc)) from exc
     await owner._pin_native()
-    runtime = await owner._admit(thread_id, lease_id=lease_id, show_window=show_window, session=session)
+    runtime = await browser_session_reap.admit(owner, thread_id, lease_id=lease_id, show_window=show_window, session=session)
     if not pane and runtime.chrome is not None and runtime.chrome.exited:
         runtime = await _start_again(owner, runtime, lease_id=lease_id, show_window=show_window, session=session)
     trusted_navigation, open_url = browser_own_open.own_open(
@@ -160,6 +160,7 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
     if (saved_sign_in := bool(runtime.record.profile or runtime.record.copy_of)) or browser_saved_fills.saved_fill_session(thread_id, runtime.record.session):
         if (scripted := _script_config(config)) or not (trusted_navigation or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2")):
             raise BrowserSessionError(browser_agent_verbs.refusal(args, read_tools=saved_sign_in and not scripted) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
+    await browser_grant_cleanup.lift_stranded_fence(owner, runtime, pane=pane)
     browser_grant_cleanup.require_unfenced(runtime, pane=pane)
     owner._queued_actions += 1
     try:
@@ -333,10 +334,11 @@ async def close_thread(owner: Any, thread_id: str, *, agent_close: bool = False)
     runtime = owner._sessions.get(thread_id)
     if runtime is None:
         return "Browser session is already closed."
-    if browser_step_lifecycle.has_step(thread_id):
-        await guard_close(owner, runtime)
-    await owner._close_runtime(runtime, agent_close=agent_close)
-    return "Browser session closed."
+    if not await browser_session_reap.reap_unverified(owner, runtime):
+        if browser_step_lifecycle.has_step(thread_id):
+            await guard_close(owner, runtime)
+        await owner._close_runtime(runtime, agent_close=agent_close)
+    return browser_session_reap.close_message(runtime)
 
 
 async def guard_close(owner: Any, runtime: Any) -> None:

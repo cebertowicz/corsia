@@ -90,21 +90,26 @@ async def _clear_runtime(runtime: Any, sites: list[str], origins: tuple[str, ...
 
 async def _close_failed(owner: Any, runtime: Any, cause: str) -> bool:
     """Close a browser whose clear failed, terminating Chrome if the close is not confirmed."""
+    # A close that can't be confirmed stops the browser's leftovers and drops it; runtime.leftover says
+    # whether any part is still running, and only a browser confirmed gone lowers the fence.
     try:
         result = await asyncio.wait_for(owner._close_one(runtime), COMMAND_TIMEOUT)
-        if result is None:
+        if result is None and not runtime.leftover:
             await _emit("browser_closed", cause)
             return True
-        log.warning("browser close after a failed site clear was not confirmed (%s)", type(result).__name__)
+        log.warning("browser close after a failed site clear was not confirmed (%s)",
+                    "leftover" if result is None else type(result).__name__)
     except Exception as exc:
         log.warning("browser close after a failed site clear was not confirmed (%s)", type(exc).__name__)
+    if runtime.leftover:
+        return False
     # Cancellation propagates: the caller then keeps the record and fence, so commands stay refused.
     try:
         if runtime.chrome is not None:
             await asyncio.wait_for(runtime.chrome.close(), COMMAND_TIMEOUT)
-            if await asyncio.wait_for(owner._close_one(runtime), COMMAND_TIMEOUT) is None:
-                await _emit("browser_closed", cause)
-                return True
+        if await asyncio.wait_for(owner._close_one(runtime), COMMAND_TIMEOUT) is None and not runtime.leftover:
+            await _emit("browser_closed", cause)
+            return True
     except Exception as exc:
         log.warning("browser termination after a failed site clear failed (%s)", type(exc).__name__)
     return False
@@ -113,6 +118,33 @@ async def _close_failed(owner: Any, runtime: Any, cause: str) -> bool:
 async def _holders(owner: Any, profile: str) -> tuple[Any, ...]:
     async with owner._owner_lock:
         return tuple(runtime for runtime in owner._sessions.values() if runtime.record.site_profile == profile)
+
+
+async def lift_stranded_fence(owner: Any, runtime: Any, *, pane: bool = False) -> None:
+    """Before a fresh saved-profile browser starts, lower a fence that no running browser holds.
+
+    The fence keeps agents off the profile's running browsers while a site is cleared from them. A failed clear
+    keeps it up while a browser on the profile can't be confirmed closed; once none holds the profile it guards
+    nothing. The launch this runtime is about to make stops or refuses any leftover on the profile
+    (close_orphans: BrowserProfileInUse names a live one) and clears every PENDING site before its first
+    command (recover_launch), and a copy can't start without a running holder. A runtime a failed close left
+    unverified is reaped first, so it no longer holds the profile. Lowered only for a domain still PENDING,
+    whose clear is still owed to that launch, and never for the person's own pane commands, which no fence stops.
+    """
+    profile = runtime.record.profile
+    if (pane or not profile or runtime.record.site_profile != profile or runtime.chrome is not None
+            or runtime.attempt is not None or not records.fenced(profile)):
+        return
+    from host_access.browser_session_reap import reap_unverified
+    for other in await _holders(owner, profile):
+        if other is not runtime:
+            await reap_unverified(owner, other)
+    async with owner._grant_cleanup_lock:
+        if any(other is not runtime for other in await _holders(owner, profile)):
+            return
+        lifted = records.lift(profile, await asyncio.to_thread(records.pending, profile))
+    if lifted:
+        log.info("site-clear fence lowered with no browser on the profile; the launch clears %d site(s) first", len(lifted))
 
 
 async def clear_running(owner: Any, profile: str, domain: str, cause: str) -> None:
