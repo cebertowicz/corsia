@@ -154,7 +154,7 @@ class BrowserSessionOwner(BrowserSessionIO):
             async with runtime.command_lock:
                 if self._sessions.get(runtime.record.thread_id) is runtime:
                     failure = await self._fail(runtime, exc)
-                    raise (failure or BrowserSessionError(browser_session_reap.REAPED)) from exc
+                    raise (failure or BrowserSessionError(browser_session_reap.reaped_message(runtime))) from exc
             raise
         finally:
             self._active_commands -= 1
@@ -195,7 +195,7 @@ class BrowserSessionOwner(BrowserSessionIO):
                 or lease_id in self._closed_leases or record.lease_id in self._closed_leases):
             raise BrowserSessionError("browser session admission is closed")
         if record.terminal_state != "running":
-            raise BrowserSessionCleanupError("browser session unavailable", recovery="pending" if record.terminal_state == "resetting" else "operator_required")
+            raise BrowserSessionCleanupError("browser session unavailable", recovery="pending" if record.terminal_state == "resetting" else "restart")
         if lease_id is not None and record.lease_id not in {None, lease_id}:
             raise BrowserSessionError("browser session is bound to another lease")
 
@@ -323,7 +323,7 @@ class BrowserSessionOwner(BrowserSessionIO):
             logger.warning("browser close not confirmed (%s); stopping what is left of it", error_name(exc))
             self._restart_notices[runtime.record.thread_id] = browser_session_commands.SESSION_RESTARTED
         message = str(exc) if isinstance(exc, BrowserSessionCleanupError) else ("browser cleanup is pending" if pending else "browser cleanup could not be verified")
-        return BrowserSessionCleanupError(message, recovery="pending" if pending else "operator_required")
+        return BrowserSessionCleanupError(message, recovery="pending" if pending else "restart")
 
     async def _request_close(self, runtime: BrowserRuntime) -> None:
         reader, writer = await asyncio.open_unix_connection(

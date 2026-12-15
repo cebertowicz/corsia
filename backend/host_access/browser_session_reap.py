@@ -21,6 +21,9 @@ from host_access import browser_identity as identity, browser_session_launch as 
 
 logger = logging.getLogger(__name__)
 REAPED = "the browser stopped responding, so CORSIA closed it. Run the browser command again; a fresh browser starts"
+# A leftover is never claimed closed: what can't be confirmed gone is left running.
+LEFT_RUNNING = ("the browser stopped responding, and CORSIA could not confirm all of it closed. Run the browser "
+                "command again; a fresh browser starts")
 # Off macOS agent-browser starts Chrome itself and CORSIA holds no handle to it, so it can't be confirmed gone.
 SERVER_STARTS_CHROME = sys.platform == "darwin"
 
@@ -125,6 +128,16 @@ async def reap(owner: Any, runtime: Any) -> bool:
     await end_session(record.thread_id, session)  # A command's failure skipped the close that runs these hooks.
     await owner._remove_runtime(runtime)
     return not runtime.leftover
+
+
+def reaped_message(runtime: Any) -> str:
+    """What the agent is told after a reap: closed only when every part was confirmed gone."""
+    return LEFT_RUNNING if runtime.leftover else REAPED
+
+
+def close_message(runtime: Any) -> str:
+    """browser_close's answer; a reap, before or inside the close, may have left part of it running."""
+    return "Browser session ended; CORSIA could not confirm all of it closed." if runtime.leftover else "Browser session closed."
 
 
 async def reap_unverified(owner: Any, runtime: Any) -> bool:

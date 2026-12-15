@@ -33,7 +33,7 @@ def raise_cleanup_failures(failures: Sequence[BaseException | None]) -> None:
     unresolved = [failure for failure in failures if failure is not None]
     if unresolved:
         pending = all(isinstance(failure, BrowserSessionCleanupError) and failure.recovery == "pending" for failure in unresolved)
-        raise BrowserSessionCleanupError("browser owner retained unresolved cleanup", recovery="pending" if pending else "operator_required") from unresolved[0]
+        raise BrowserSessionCleanupError("browser owner retained unresolved cleanup", recovery="pending" if pending else "restart") from unresolved[0]
 
 
 def require_settled(runtime: Any) -> None:
@@ -338,7 +338,7 @@ async def close_thread(owner: Any, thread_id: str, *, agent_close: bool = False)
         if browser_step_lifecycle.has_step(thread_id):
             await guard_close(owner, runtime)
         await owner._close_runtime(runtime, agent_close=agent_close)
-    return "Browser session closed."
+    return browser_session_reap.close_message(runtime)
 
 
 async def guard_close(owner: Any, runtime: Any) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -78,7 +79,7 @@ async def test_unverified_close_stops_its_leftover_at_the_next_action(synthetic_
     runtime = owner._sessions['thread']
     runtime.attempt = sessions.CommandResult(-1, '', '', completion='unknown')
     failure = await owner._record_failure(runtime, sessions.BrowserSessionCleanupError('ownership unresolved'))
-    assert failure.recovery == 'operator_required' and runtime.record.terminal_state == 'death_unverified'
+    assert failure.recovery == 'restart' and runtime.record.terminal_state == 'death_unverified'
     daemon = synthetic_browser.children[runtime.record.session]
     daemon.kill()  # The daemon ended without acknowledging; wait until it has, or the next action can race its exit.
     await asyncio.to_thread(daemon.wait, EXIT_TIMEOUT)
@@ -110,12 +111,21 @@ async def test_unprovable_leftover_is_left_named_and_the_thread_starts_fresh(syn
     runtime.record = dataclasses.replace(runtime.record, binding=other)
     runtime.attempt = sessions.CommandResult(-1, '', '', completion='unknown')
     await owner._record_failure(runtime, sessions.BrowserSessionCleanupError('ownership unresolved'))
-    assert await owner.close_thread('thread') == 'Browser session closed.'
+    # Red at be8b2f57d: the close answered 'Browser session closed.' while the daemon still ran.
+    assert await owner.close_thread('thread') == 'Browser session ended; CORSIA could not confirm all of it closed.'
     assert runtime.leftover and daemon.poll() is None
     assert 'daemon=left chrome=gone' in caplog.text and 'ownership unresolved' not in caplog.text
     await owner.run('thread', ['snapshot'])
     assert owner._sessions['thread'] is not runtime
     await owner.close_thread('thread')
+
+
+@pytest.mark.parametrize('leftover', [False, True])
+def test_a_reaped_command_claims_closed_only_when_nothing_was_left(leftover):
+    from host_access import browser_session_reap
+    message = browser_session_reap.reaped_message(SimpleNamespace(leftover=leftover))
+    assert 'stopped responding' in message and 'fresh browser starts' in message
+    assert ('closed it' in message) is (not leftover)
 
 
 @pytest.mark.asyncio
@@ -260,7 +270,7 @@ async def test_a_failed_chrome_close_after_a_refused_close_still_names_the_refus
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('method', ['command', 'close'])
-@pytest.mark.parametrize('recovery', ['pending', 'operator_required'])
+@pytest.mark.parametrize('recovery', ['pending', 'restart'])
 async def test_tool_preserves_cleanup_disposition(monkeypatch, method, recovery):
     from tools import browser, browser_runtime
     monkeypatch.setattr(browser_runtime, '_check_installed', lambda: None)

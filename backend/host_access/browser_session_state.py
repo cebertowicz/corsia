@@ -80,7 +80,9 @@ def error_name(exc: BaseException) -> str:
 class BrowserSessionCleanupError(BrowserSessionError):
     """Unresolved ownership with an explicit next action, never closure evidence."""
 
-    def __init__(self, message: str, *, recovery: Literal["pending", "operator_required"] = "operator_required") -> None:
+    # "pending": a close is still draining. "restart": the thread's next browser action stops what is left of it
+    # and starts a fresh browser; nobody has to act.
+    def __init__(self, message: str, *, recovery: Literal["pending", "restart"] = "restart") -> None:
         super().__init__(message)
         self.recovery = recovery
 
@@ -89,5 +91,5 @@ class BrowserSessionCleanupError(BrowserSessionError):
         """Give the agent a safe action without exposing runtime identity."""
         if self.recovery == "pending":
             return "Error: browser cleanup is still pending. Allow the retained client or acknowledged daemon cleanup to finish before a later browser_close; do not repeatedly retry."
-        return ("Error: the browser stopped responding, so CORSIA is closing it. Run the browser command again; "
-                "a fresh browser starts, and you may need to sign in again.")
+        return ("Error: the browser stopped responding. CORSIA stops what is left of it at the next browser command. "
+                "Run the browser command again; a fresh browser starts, and you may need to sign in again.")
