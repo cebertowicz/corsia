@@ -46,6 +46,11 @@ class AuditReadTool(Tool):
             "agent-days by kind of agent, by this project, another project or none, "
             "and by hours active that day. Both cover this user's agents in and "
             "outside projects. "
+            "usage_by_kind returns, per kind of work, calls, token sums, API-equivalent dollars "
+            "and unpriced_calls: checkpoint (one kind; its trigger split is not available yet), "
+            "document_review, chat_naming, host_access_application_review, "
+            "host_access_action_review, persistent_agent, temporary_worker, other_chat and other. "
+            "Local-model calls carry no dollars on purpose and are not counted as unpriced. "
             "plan_activity counts this user's plan activity across projects: agent-days, "
             "tasks created, conductor adds, stale open tasks, owed verdicts, plan_update calls and "
             "decisions raised to the person, and the size (never the text) of what agents "
@@ -72,14 +77,15 @@ class AuditReadTool(Tool):
             "Each pressure row labels whether a current installed checkpoint "
             "exists. It does not "
             "estimate the exact rendered provider tail. The backend includes "
-            "only this thread's user and project (seat_usage, plan_activity, agent_hours and agent_day_levels: user; limit_stops: the install's accounts; set_aside: the install), with no raw messages, error "
+            "only this thread's user and project (seat_usage, plan_activity, agent_hours, agent_day_levels "
+            "and usage_by_kind: user; limit_stops: the install's accounts; set_aside: the install), with no raw messages, error "
             "text, or SQL. Every metric except stored_message_pressure requires since "
             "and until as UTC ISO 8601 timestamps no more than seven days apart; "
-            "agent_hours takes whole hours and agent_day_levels takes 00:00:00Z. "
+            "agent_hours and usage_by_kind take whole hours and agent_day_levels takes 00:00:00Z. "
             "For stored_message_pressure, omit both for the full current scope "
             "or supply both to rank threads whose updated_at is in that window. "
             "On a timeout: for stored_message_pressure, supply or narrow its activity "
-            "window; for agent_hours and agent_day_levels, narrow the window or call "
+            "window; for agent_hours, agent_day_levels and usage_by_kind, narrow the window or call "
             "again in a few minutes; for other metrics, narrow the window once. "
             "A scope denial is final for this identity."
         )
@@ -113,8 +119,9 @@ class AuditReadTool(Tool):
         # Imported here, as other tools import the api layer, so loading the tool does not load it.
         from api import usage_rollup
         from api.audit_agent_hours import read_agent_hours
+        from api.audit_usage_by_kind import read_usage_by_kind
 
-        if kwargs.get("metric") in ("agent_hours", "agent_day_levels"):
+        if kwargs.get("metric") in ("agent_hours", "agent_day_levels", "usage_by_kind"):
             usage_rollup.schedule_refresh()
 
         try:
@@ -126,6 +133,7 @@ class AuditReadTool(Tool):
                     since=kwargs.get("since"),
                     until=kwargs.get("until"),
                     agent_hours_reader=read_agent_hours,
+                    usage_by_kind_reader=read_usage_by_kind,
                 )
             )
         except AuditReadError as exc:
