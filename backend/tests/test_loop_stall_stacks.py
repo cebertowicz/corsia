@@ -1,4 +1,4 @@
-"""The stall recorder writes every thread's stack while the loop is stuck, logs the stall, and stops at its cap."""
+"""The stall recorder writes every thread's stack while the loop is stuck, once per stall, logs it, and honors its cap."""
 
 import asyncio
 import io
@@ -20,30 +20,47 @@ def _capture_warnings():
     return lines, handler
 
 
-@pytest.mark.asyncio
-async def test_a_stall_dumps_the_blocking_frame_logs_it_and_stops_at_the_cap(tmp_path, monkeypatch):
+async def _run_with_blocks(monkeypatch, path, blocks: list[float], max_dumps: int) -> list[str]:
     monkeypatch.setattr(stall, "STALL_SECONDS", 0.3)
     monkeypatch.setattr(stall, "TICK_SECONDS", 0.05)
-    monkeypatch.setattr(stall, "MAX_DUMPS", 1)
-    path = tmp_path / "stderr.txt"
+    monkeypatch.setattr(stall, "MAX_DUMPS", max_dumps)
     with path.open("w") as stderr:
         monkeypatch.setattr(sys, "stderr", stderr)
         lines, handler = _capture_warnings()
+        task = asyncio.create_task(stall.loop_stall_stacks_loop())
         try:
-            task = asyncio.create_task(stall.loop_stall_stacks_loop())
-            await asyncio.sleep(0.1)
-            _block_the_loop_marker(0.6)
-            await asyncio.wait_for(task, 2)
+            for seconds in blocks:
+                await asyncio.sleep(0.15)
+                _block_the_loop_marker(seconds)
+            await asyncio.sleep(0.15)
         finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
             stall.logger.remove(handler)
-    text = path.read_text()
-    assert text.count("Timeout (") == 1
-    assert "_block_the_loop_marker" in text
-    assert [line for line in lines if "event loop stalled" in line and "dump 1 of 1" in line]
+    return lines
 
 
 @pytest.mark.asyncio
-async def test_no_stall_writes_nothing_and_cancel_disarms(tmp_path, monkeypatch):
+async def test_a_stall_dumps_the_blocking_frame_once_and_logs_it(tmp_path, monkeypatch):
+    path = tmp_path / "stderr.txt"
+    lines = await _run_with_blocks(monkeypatch, path, [0.9], max_dumps=50)
+    text = path.read_text()
+    # One stall of three ticks past the bar still gives exactly one dump.
+    assert text.count("event loop stuck") == 1
+    assert "_block_the_loop_marker" in text
+    assert [line for line in lines if "event loop stalled" in line and "1 of 50 dumps used" in line]
+
+
+@pytest.mark.asyncio
+async def test_dumps_stop_at_the_cap(tmp_path, monkeypatch):
+    path = tmp_path / "stderr.txt"
+    await _run_with_blocks(monkeypatch, path, [0.6, 0.6], max_dumps=1)
+    assert path.read_text().count("event loop stuck") == 1
+
+
+@pytest.mark.asyncio
+async def test_no_stall_writes_nothing_and_cancel_stops_the_watcher(tmp_path, monkeypatch):
     monkeypatch.setattr(stall, "STALL_SECONDS", 0.3)
     monkeypatch.setattr(stall, "TICK_SECONDS", 0.02)
     path = tmp_path / "stderr.txt"
@@ -54,9 +71,9 @@ async def test_no_stall_writes_nothing_and_cancel_disarms(tmp_path, monkeypatch)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        # Disarmed: a stall after cancel writes no dump.
+        # Stopped: a stall after cancel writes no dump.
         _block_the_loop_marker(0.5)
-    assert "Timeout (" not in path.read_text()
+    assert "event loop stuck" not in path.read_text()
 
 
 @pytest.mark.asyncio
