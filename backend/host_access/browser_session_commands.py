@@ -158,8 +158,8 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
     trusted_navigation, open_url = browser_own_open.own_open(
         args, None if navigation_url is None or pane or _javascript_url(navigation_url) else navigation_url)
     if (saved_sign_in := bool(runtime.record.profile or runtime.record.copy_of)) or browser_saved_fills.saved_fill_session(thread_id, runtime.record.session):
-        if _script_config(config) or not (trusted_navigation or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2")):
-            raise BrowserSessionError(browser_agent_verbs.refusal(args) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
+        if (scripted := _script_config(config)) or not (trusted_navigation or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2")):
+            raise BrowserSessionError(browser_agent_verbs.refusal(args, read_tools=saved_sign_in and not scripted) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
     browser_grant_cleanup.require_unfenced(runtime, pane=pane)
     owner._queued_actions += 1
     try:
@@ -229,12 +229,9 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         if not pane:
             browser_pane_state.agent_acted(thread_id)
         if shared_write:
-            try:
-                return _noted(await browser_dom_write.shared_action(command, endpoint, args, partial(browser_pane_state.agent_acted, thread_id)), note)
-            except browser_dom_write.DomWriteRefused as exc:
-                await asyncio.to_thread(emit_product_event, "browser_pane", "agent_write_refused", thread_id=thread_id,
-                                        properties={"command": args[0], "reason": exc.reason})
-                raise
+            written = await browser_dom_write.counted_shared_action(command, endpoint, args, thread_id,
+                                                                    partial(browser_pane_state.agent_acted, thread_id))
+            return _noted(written, note)
         saved_sign_in = bool(runtime.record.profile or runtime.record.copy_of)
         if guarded and args[0] == "fill" and len(args) == 3 and await browser_dom_write.is_dropdown(command, endpoint, args[1]):
             # The native fill clears a dropdown's choice and still reports it filled. With the pane open a fill
@@ -343,7 +340,7 @@ async def close_thread(owner: Any, thread_id: str, *, agent_close: bool = False)
 
 
 async def guard_close(owner: Any, runtime: Any) -> None:
-    """Refuse a healthy page still owned by a step; unreachable pages cannot block cleanup."""
+    """Refuse a healthy page still owned by a step; a declined step or an unreachable page cannot block cleanup."""
     if runtime.record.terminal_state != "running":
         return
     command = partial(_command, owner, runtime, None)
@@ -356,7 +353,8 @@ async def guard_close(owner: Any, runtime: Any) -> None:
     except BrowserSessionCleanupError:
         return
     except BrowserSessionError as exc:
-        if str(exc) not in {browser_control.PAGE_CHECK_FAILED, browser_control.PAGE_CHECK_REFUSED, browser_cli.BROWSER_BUSY}:
+        if str(exc) not in {browser_control.PAGE_CHECK_FAILED, browser_control.PAGE_CHECK_REFUSED, browser_cli.BROWSER_BUSY,
+                            browser_control.PASSWORD_DECLINED}:
             raise
 
 

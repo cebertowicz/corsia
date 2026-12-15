@@ -269,7 +269,8 @@ async def _decide_suggestion(
             if comment is None or artifact is None:
                 raise CommentActionError("not_found", "Comment not found")
             owner = owner_row(db, artifact["parent_thread_id"])
-            check_decider(user_id=user_id, actor_thread_id=actor_thread_id, artifact=artifact, db=db)
+            check_decider(user_id=user_id, actor_thread_id=actor_thread_id, artifact=artifact, db=db,
+                          comment=comment, decision=decision)
             if decision == "accept" and comment.get("insert_after"):
                 comment["_accepted_insertions"] = store.accepted_insertions(
                     comment["artifact_id"], [comment["anchor_text"]], db=db)[comment["anchor_text"]]

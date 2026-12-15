@@ -42,6 +42,9 @@ def chrome_argv(executable: str, port: int, profile: Path, *, headless: bool, ua
              f"--user-data-dir={profile}", *browser_launch.managed_launch_args(ua, headless=headless).splitlines()]
     if headless:
         flags.append("--headless=new")
+        # Headless Chrome sizes its window from the screen; keep the size it had on its 800x600 one (#3897).
+        if not browser_launch.has_switch(flags, "window-size"):
+            flags.append("--window-size=756,556")
     return [executable, *flags]
 
 
@@ -200,7 +203,7 @@ class ChromeProcess:
         reaped. After TERM, the leader's 5-second exit wait reaps it (asyncio is its sole
         reaper) or times out into KILL; after the last KILL, the absence check proves the
         group gone or raises. The timeout's KILL is followed by an unbounded wait, so a
-        denial there stands and is raised while the leader still runs, as on dev.
+        denial there stands and is raised while the leader still runs.
         """
         try:
             os.killpg(self.process.pid, selected)

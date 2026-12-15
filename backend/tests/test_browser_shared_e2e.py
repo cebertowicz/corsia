@@ -206,6 +206,11 @@ def fixture_server():
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler protocol name
+            if self.path == "/no-content":
+                # A reply with no page in it: the browser stays on the page it was showing.
+                self.send_response(204)
+                self.end_headers()
+                return
             body = pages.get(self.path)
             port = self.server.server_port
             if self.path in ("/frame-nested-same.html", "/frame-nested-cross.html"):
@@ -373,7 +378,7 @@ async def test_a_saved_sign_in_selects_an_option_and_submits_with_enter(tmp_path
             assert not (await owner.run(thread_id, ("open", f"{origin}/choice.html"))).startswith("Error:")
             record = owner._sessions[thread_id].record
             assert record.profile or record.copy_of
-            with pytest.raises(BrowserSessionError):
+            with pytest.raises(BrowserSessionError, match="use browser_snapshot"):
                 await owner.run(thread_id, ("eval", "1"), session="existing")
             assert await owner.run(thread_id, ("select", "#choice", "b"), session="existing") == "Done."
             assert await owner.run(thread_id, ("hover", "#hover"), session="existing") == "Done."
@@ -451,6 +456,7 @@ async def test_select_by_ref_and_visible_label_shows_the_option_chosen_in_the_ne
     thread_id = f"verbs-label-{uuid4().hex}"
     owner = BrowserSessionOwner(namespace="corsia-verbs-label", instance_key=uuid4().hex)
     monkeypatch.setattr(browser_session_commands, "emit_product_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(browser_dom_write, "emit_product_event", lambda *_args, **_kwargs: None)
     if pane:
         browser_control.pane_connected(thread_id, "pane")
     try:
@@ -564,6 +570,63 @@ async def test_the_agents_own_open_leaves_a_sign_in_page_the_person_typed_on(tmp
             assert typed not in back, back
             await _until(lambda: cdp_value(owner, thread_id, "location.pathname === '/empty-sign-in.html' && !!document.querySelector('#pw')"))
             assert await cdp_value(owner, thread_id, "document.querySelector('#pw').value") == ""
+    finally:
+        lifecycle._steps.pop(thread_id, None)
+        browser_control._guarded_visits.pop(thread_id, None)
+        await owner.shutdown()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_after_a_decline_an_open_that_never_leaves_keeps_the_page_refused(monkeypatch):
+    """#3254: after the person declines a sign-in page, browser_open to an address that answers 204 leaves the
+    page where it was, so the next snapshot is still refused and shows nothing; an open that does leave frees
+    the agent, with no new task."""
+    if os.environ.get("CORSIA_BROWSER_E2E") != "1":
+        pytest.skip("set CORSIA_BROWSER_E2E=1 in the isolated host browser environment")
+    steps: list[str] = []
+    _quiet_password_steps(monkeypatch, steps)
+    thread_id = f"decline-exit-{uuid4().hex}"
+    owner = BrowserSessionOwner(namespace="corsia-decline-exit", instance_key=uuid4().hex)
+
+    async def run(args: tuple[str, ...], **kwargs) -> str:
+        # A refusal as the agent reads it.
+        try:
+            return await owner.run(thread_id, args, session="existing", **kwargs)
+        except BrowserSessionError as exc:
+            return f"Error: {exc}"
+
+    async def own_open(target: str) -> list[str]:
+        # browser_open's own three commands, as tools/browser.py builds them.
+        return [
+            await run(("get", "url"), navigation_url=target),
+            await run(("eval", f"location.href = {json.dumps(target)}; 'navigating'"), navigation_url=target),
+            await run(("wait", "--load", "networkidle"), timeout=15, navigation_url=target),
+        ]
+
+    try:
+        with fixture_server() as origin:
+            await owner.run(thread_id, ("open", f"{origin}/sign-in.html"))
+            refused = await run(("snapshot",))
+            assert refused.startswith("Error") and steps == ["opened"], refused
+            # The person closes the task without finishing it.
+            monkeypatch.setattr(lifecycle, "_step_row_state", lambda _node_id: "closed")
+
+            replies = await own_open(f"{origin}/no-content")
+            # The known residual, as under R9: the open's own reads pass on a page that didn't leave. They give
+            # only its address and that loading settled, none of its content.
+            assert [json.loads(replies[0]), replies[1], json.loads(replies[2])] == [
+                {"url": f"{origin}/sign-in.html"}, "navigating", {"state": "networkidle"}], replies
+            assert await cdp_value(owner, thread_id, "location.pathname") == "/sign-in.html"
+            for command in (("snapshot",), ("get", "title"), ("reload",)):
+                reply = await run(command)
+                assert reply == f"Error: {browser_control.PASSWORD_DECLINED}", (command, reply)
+
+            replies = await own_open(f"{origin}/plain.html")
+            assert not any(reply.startswith("Error") for reply in replies), replies
+            assert await cdp_value(owner, thread_id, "location.pathname") == "/plain.html"
+            assert not (await run(("snapshot",))).startswith("Error")
+            assert steps == ["opened"] and not lifecycle.has_step(thread_id)
     finally:
         lifecycle._steps.pop(thread_id, None)
         browser_control._guarded_visits.pop(thread_id, None)
@@ -795,8 +858,8 @@ async def test_shared_writes_select_click_svg_and_scroll_but_refuse_what_they_ca
     thread_id = f"shared-writes-{uuid4().hex}"
     owner = BrowserSessionOwner(namespace="corsia-shared-writes", instance_key=uuid4().hex)
     refusals = []
-    monkeypatch.setattr(browser_session_commands, "emit_product_event",
-                        lambda _surface, action, **kwargs: refusals.append((action, kwargs["properties"]["reason"])))
+    monkeypatch.setattr(browser_dom_write, "emit_product_event",
+                        lambda _surface, action, **kwargs: refusals.append((action, kwargs["properties"].get("reason"))))
     browser_control.pane_connected(thread_id, "pane")
     try:
         with fixture_server() as origin:
@@ -902,6 +965,7 @@ async def test_a_shared_click_by_ref_passes_a_layer_that_lets_clicks_through(mon
     thread_id = f"shared-layer-{uuid4().hex}"
     owner = BrowserSessionOwner(namespace="corsia-shared-layer", instance_key=uuid4().hex)
     monkeypatch.setattr(browser_session_commands, "emit_product_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(browser_dom_write, "emit_product_event", lambda *_args, **_kwargs: None)
     browser_control.pane_connected(thread_id, "pane")
     try:
         with fixture_server() as origin:

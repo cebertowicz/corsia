@@ -20,7 +20,7 @@ from uuid import uuid4
 
 import pytest
 
-from host_access import browser_control, browser_dom_write, browser_session_commands
+from host_access import browser_control, browser_dom_write
 from host_access.browser_sessions import BrowserSessionOwner
 from tests.test_browser_shared_e2e import cdp_value
 
@@ -69,9 +69,9 @@ async def test_with_the_pane_open_a_fill_the_page_reformats_says_so_and_the_snap
         pytest.skip("set CORSIA_BROWSER_E2E=1 in the isolated host browser environment")
     thread_id = f"shared-reformat-{uuid4().hex}"
     owner = BrowserSessionOwner(namespace="corsia-shared-reformat", instance_key=uuid4().hex)
-    refusals = []
-    monkeypatch.setattr(browser_session_commands, "emit_product_event",
-                        lambda _surface, action, **kwargs: refusals.append((action, kwargs["properties"]["reason"])))
+    outcomes = []
+    monkeypatch.setattr(browser_dom_write, "emit_product_event",
+                        lambda _surface, action, **kwargs: outcomes.append((action, kwargs["properties"].get("reason"))))
     browser_control.pane_connected(thread_id, "pane")
     try:
         with _site() as origin:
@@ -92,7 +92,7 @@ async def test_with_the_pane_open_a_fill_the_page_reformats_says_so_and_the_snap
             assert "$325.00" not in changed
             snapshot = await owner.run(thread_id, ("snapshot", "-i"), session="existing")
             assert "$325.00" in snapshot, snapshot
-            assert refusals == [("agent_write_refused", "rejected_value")]
+            assert outcomes == [("agent_write_page_changed", None), ("agent_write_refused", "rejected_value")]
     finally:
         browser_control.pane_disconnected(thread_id, "pane")
         await owner.close_thread(thread_id)
