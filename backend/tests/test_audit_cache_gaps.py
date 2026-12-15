@@ -140,9 +140,13 @@ def test_hand_worked_main_scenario(cache_audit):
     Target (5-60 min, no checkpoint inside): c1, c2, c4.
         P  = 1000 + 900 + 170 = 2070
         W0 = all writes 2850 (1800+0+50+900+0+100+0+0)
-             - target writes under their own P term
-             (min(1800,1000) + min(0,900) + min(900,170) = 1170) = 1680
-        0.75*W0 - 1.20*P = 1260 - 2484 = -1224.0   (negative: the 1-hour pays)
+             - target rewrites of the prefix each did not read
+             (min(1800,1000-0) + min(0,900-400) + min(900,170-0) = 1170) = 1680
+        One-hour minus five-minute, across the Anthropic list's read rates
+        (write 1.25 on every row; read 0.025 to 0.10 of input):
+             low  = 0.75*1680 - 1.225*2070 = 1260 - 2535.75 = -1275.75
+             high = 0.75*1680 - 1.150*2070 = 1260 - 2380.50 = -1120.5
+             (high below zero: the 1-hour pays on every listed model)
 
     Hit shares (cache read over the P term), per call:
         target  c1 0/1000=0 -> "0"; c2 400/900=0.4444 -> gt0.25_le_0.5;
@@ -156,7 +160,8 @@ def test_hand_worked_main_scenario(cache_audit):
     (c1..c4) fresh 3600 write 2750 read 420; over 60 (c5) fresh 300 write 0
     read 250.
 
-    The other threads: one worker call (over 60, W0 10, formula 7.5 -- no
+    The other threads: one worker call (over 60, W0 10, formula 7.5 at both
+    ends -- no
     target, so the hour only costs more); two host-access review rows on the
     reviewer thread, one application and one action, merged into access_review
     (the first lands over 60 with no previous call, the second 4 minutes
@@ -207,7 +212,8 @@ def test_hand_worked_main_scenario(cache_audit):
         "5_to_60_min": {"fresh": 3600, "cache_write": 2750, "cache_read": 420},
         "over_60_min": {"fresh": 300, "cache_write": 0, "cache_read": 250},
     }
-    assert top["target"] == {"P": 2070, "W0": 1680, "one_hour_minus_five_minute": -1224.0}
+    assert top["target"] == {"P": 2070, "W0": 1680,
+                             "one_hour_minus_five_minute": {"low": -1275.75, "high": -1120.5}}
     target_share = top["hit_share"]["target"]
     assert target_share["share"] == 0.1932
     # The share's numerator and denominator ride on the row so seven one-day
@@ -236,7 +242,8 @@ def test_hand_worked_main_scenario(cache_audit):
     assert worker["tokens"]["over_60_min"] == {"fresh": 100, "cache_write": 10, "cache_read": 20}
     # No target calls: every write happens under either cache life, so the
     # formula is positive -- the hour would only cost more.
-    assert worker["target"] == {"P": 0, "W0": 10, "one_hour_minus_five_minute": 7.5}
+    assert worker["target"] == {"P": 0, "W0": 10,
+                                "one_hour_minus_five_minute": {"low": 7.5, "high": 7.5}}
     assert worker["hit_share"]["target"]["share"] is None
     assert worker["hit_share"]["target"]["numerator"] == 0
     assert worker["hit_share"]["target"]["denominator"] == 0
@@ -256,7 +263,8 @@ def test_hand_worked_main_scenario(cache_audit):
     cpside = _row(rows, "checkpoint_side")
     assert cpside["calls"] == {"under_5_min": 0, "5_to_60_min": 0, "over_60_min": 1}
     assert cpside["tokens"]["over_60_min"] == {"fresh": 200, "cache_write": 20, "cache_read": 30}
-    assert cpside["target"] == {"P": 0, "W0": 20, "one_hour_minus_five_minute": 15.0}
+    assert cpside["target"] == {"P": 0, "W0": 20,
+                                "one_hour_minus_five_minute": {"low": 15.0, "high": 15.0}}
 
     # The chat thread's call is other_chat and is not reported; the foreign
     # user's call never appears: 7 + 1 + 2 + 1 calls, and none of the chat or
@@ -382,7 +390,8 @@ def test_empty_window_returns_four_zero_rows(cache_audit):
     assert [row["kind"] for row in result["rows"]] == list(KINDS)
     for row in result["rows"]:
         assert sum(row["calls"].values()) == 0
-        assert row["target"] == {"P": 0, "W0": 0, "one_hour_minus_five_minute": 0.0}
+        assert row["target"] == {"P": 0, "W0": 0,
+                                 "one_hour_minus_five_minute": {"low": 0.0, "high": 0.0}}
         assert row["whole_turn_rows"] == 0
 
 
@@ -434,22 +443,39 @@ def test_access_review_keeps_its_own_sequence(isolated_db, monkeypatch):
     assert review["calls"] == {"under_5_min": 0, "5_to_60_min": 0, "over_60_min": 1}
 
 
-def test_over_one_day_is_refused(cache_audit):
-    """The 24-hour cap: a longer read is refused with the combining fix named."""
+def test_w0_keeps_new_tokens_under_either_cache_life(cache_audit):
+    """W0 keeps a target call's new tokens whichever cache life was in force.
+
+    Both threads make a 1000-token call, then a call 10 minutes later that
+    adds 200 new tokens (whole prompt 1250, P term 1000). On the 5-minute
+    cache the second call reads nothing and rewrites all 1200; on the 1-hour
+    cache it reads the 1000 and writes the 200. Either way the 200 stay in
+    W0: only the rewrite of the prefix the call did not read leaves it.
+    """
+    path, read = cache_audit
+    with _connect(path) as db:
+        # One-hour shape on the agent's thread.
+        _call(db, "u-h1", "caller", "2026-09-20T00:00:00", prompt=1000, write=0, read=0)
+        _call(db, "u-h2", "caller", "2026-09-20T00:10:00", prompt=50, write=200, read=1000)
+        # Five-minute shape on the worker's thread.
+        _call(db, "u-f1", "worker", "2026-09-20T00:00:00", prompt=1000, write=0, read=0)
+        _call(db, "u-f2", "worker", "2026-09-20T00:10:00", prompt=50, write=1200, read=0)
+    rows = read()["rows"]
+    for kind in ("top_level_agent", "worker"):
+        row = _row(rows, kind)
+        assert row["calls"]["5_to_60_min"] == 1
+        assert row["target"]["P"] == 1000
+        assert row["target"]["W0"] == 200
+
+
+def test_window_follows_the_shared_seven_day_limit(cache_audit):
+    """cache_gaps adds no window limit of its own: a two-day read is answered."""
     _, read = cache_audit
     from infra.audit_reads import AuditReadError
 
-    # Over the cap but inside MAX_WINDOW: the cap's own refusal names the fix.
-    with pytest.raises(AuditReadError) as error:
-        read(since="2026-09-19T00:00:00Z", until=END)
-    assert error.value.category == "invalid_window"
-    assert error.value.detail == "Read one day at a time (at most 24 hours) and add the days."
-    # One hour past the cap refuses as well; exactly 24 hours (the default
-    # window every other test reads) is the cap itself.
-    with pytest.raises(AuditReadError) as error:
-        read(since="2026-09-19T23:00:00Z", until=END)
-    assert error.value.category == "invalid_window"
-    # MAX_WINDOW is untouched: a week still gets the seven-day refusal.
+    result = read(since="2026-09-19T00:00:00Z", until=END)
+    assert [row["kind"] for row in result["rows"]] == list(KINDS)
+    # MAX_WINDOW still applies: a week and a day gets the seven-day refusal.
     with pytest.raises(AuditReadError) as error:
         read(since="2026-09-13T00:00:00Z", until=END)
     assert error.value.category == "invalid_window"
@@ -477,9 +503,10 @@ async def test_tool_execute_passes_reader_without_refresh(cache_audit, monkeypat
     monkeypatch.setattr(usage_rollup, "schedule_refresh", lambda: calls.append(True))
     tool = AuditReadTool()
     assert "cache_gaps" in tool.parameters["properties"]["metric"]["enum"]
-    # The three disclosures, plus the run-time statement.
-    for phrase in ("end to end", "is not recorded", "1.25", "0.05", "2.0",
-                   "call start is not stored"):
+    # The disclosures (gap timing, cache life, alias range, 1-hour assumption,
+    # timeout on a full day), plus the run-time statement.
+    for phrase in ("end to end", "is not recorded", "low and high", "2.0",
+                   "1.5-second deadline", "call start is not stored"):
         assert phrase in tool.description
     registry = ToolRegistry()
     registry.register(tool)

@@ -9,6 +9,8 @@ module's docstring; the arithmetic is here.
 
 from __future__ import annotations
 
+from llm.list_prices import ANTHROPIC_PRICING, LIST_PRICES
+
 #: The report's four kinds, in reporting order.
 KINDS = ("top_level_agent", "worker", "access_review", "checkpoint_side")
 
@@ -23,16 +25,29 @@ _REPORT_KIND = {
     "checkpoint": "checkpoint_side",
 }
 
-#: Break-even weights relative to fresh input (the queries module's docstring
-#: for sources).
-_FIVE_MIN_WRITE = 1.25
-_FIVE_MIN_READ = 0.05
+#: The 1-hour cache write relative to fresh input: an assumption, because the
+#: price table (``llm.list_prices``) has no 1-hour row.
 _ONE_HOUR_WRITE = 2.0
-#: The formula's coefficients, drawn from the weights so neither is written
-#: twice: the write-price difference on writes that happen under either cache
-#: life, and the rewrite-against-read difference on target calls.
-_WRITE_PREMIUM = _ONE_HOUR_WRITE - _FIVE_MIN_WRITE
-_READ_SAVING = _FIVE_MIN_WRITE - _FIVE_MIN_READ
+#: The formula's coefficients for each Anthropic list row, drawn from that
+#: row's own 5-minute write and read rates over its input rate (the table is
+#: their one owner): the write premium on writes that happen under either
+#: cache life, and the rewrite-against-read saving on target calls. A Claude
+#: Code row records the alias it was called with, not the model that served
+#: it, so the report gives the formula across the list's rows: its lowest and
+#: highest value.
+_COEFFICIENTS = tuple(sorted({
+    (_ONE_HOUR_WRITE - price.cache_write_per_million / price.input_per_million,
+     (price.cache_write_per_million - price.cache_read_per_million) / price.input_per_million)
+    for price in LIST_PRICES
+    if price.source_url == ANTHROPIC_PRICING and price.cache_write_per_million is not None
+    and price.cache_read_per_million is not None
+}))
+
+
+def _one_hour_minus_five_minute(w0: int, target_p: int) -> dict[str, float]:
+    """The formula's lowest and highest value across the Anthropic list rows."""
+    values = [premium * w0 - saving * target_p for premium, saving in _COEFFICIENTS]
+    return {"low": round(min(values), 2), "high": round(max(values), 2)}
 
 #: The fixed hit-share buckets: no reads, then the share up to 1, then the
 #: over-1 tail a cache read larger than the previous prompt can produce.
@@ -50,7 +65,7 @@ def _empty_row(kind: str) -> dict:
         "checkpoint_split_5_to_60": {"inside": 0, "outside": 0},
         "tokens": {name: {"fresh": 0, "cache_write": 0, "cache_read": 0}
                    for name in _BIN_NAMES.values()},
-        "target": {"P": 0, "W0": 0, "one_hour_minus_five_minute": 0.0},
+        "target": {"P": 0, "W0": 0, "one_hour_minus_five_minute": {"low": 0.0, "high": 0.0}},
         "hit_share": {
             "target": {"share": None, "numerator": 0, "denominator": 0,
                        "buckets": {label: 0 for label in _SHARE_LABELS}, "by_account": []},
@@ -107,15 +122,16 @@ def _fold(groups: list[dict], whole: dict[str, int]) -> list[dict]:
             entry["reads"] += int(group["target_reads"])
     for kind, row in acc.items():
         target_p = row.pop("_target_p")
-        # W0: every recorded write, less each target call's own write up to
-        # its P term -- the writes that happen under either cache life.
+        # W0: every recorded write, less each target call's rewrite of the
+        # prefix it did not read -- the writes that happen under either cache
+        # life.
         w0 = row.pop("_writes") - row.pop("_write_sub")
         target_reads = row.pop("_target_reads")
         control_p = row.pop("_control_p")
         control_reads = row.pop("_control_reads")
         row["target"] = {
             "P": target_p, "W0": w0,
-            "one_hour_minus_five_minute": round(_WRITE_PREMIUM * w0 - _READ_SAVING * target_p, 2),
+            "one_hour_minus_five_minute": _one_hour_minus_five_minute(w0, target_p),
         }
         for side, reads, prompt in (("target", target_reads, target_p),
                                     ("control", control_reads, control_p)):

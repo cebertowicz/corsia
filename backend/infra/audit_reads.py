@@ -81,9 +81,6 @@ def _window(metric: str, since: str | None, until: str | None) -> tuple[str | No
         raise AuditReadError("invalid_window", "Use UTC midnight for both bounds, for example 2026-01-01T00:00:00Z.")
     if metric in ("agent_hours", "usage_by_kind") and any(d.minute or d.second or d.microsecond for d in (start, end)):
         raise AuditReadError("invalid_window", "Use whole UTC hours, for example 2026-01-01T00:00:00Z.")
-    if metric == "cache_gaps" and end - start > timedelta(hours=24):
-        raise AuditReadError("invalid_window",
-                             "Read one day at a time (at most 24 hours) and add the days.")
     return start.isoformat(), end.isoformat()
 
 

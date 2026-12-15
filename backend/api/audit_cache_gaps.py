@@ -50,16 +50,24 @@ checkpoint,
 * ``P``: sum over target calls of min(previous call's whole prompt, this
   call's whole prompt) -- the cacheable prefix each target call could read.
 * ``W0``: all recorded cache writes, minus, on each target call, min(its
-  recorded cache write, its own P term). Writes after gaps over 60 minutes
-  or after a checkpoint stay in W0: they happen under either cache life, at
-  2.0 on the 1-hour cache against 1.25 on the 5-minute one -- the 0.75.
-* Target calls are reads on the 1-hour cache (0.05) and rewrites on the
-  5-minute one (1.25): the 1.20. Negative means the 1-hour cache pays. No
-  assumption about which cache life the window ran on is needed.
+  recorded cache write, its P term less its recorded cache read) -- the
+  rewrite of the prefix it did not read. On the 5-minute cache a target call
+  reads nothing and rewrites P plus its new tokens N; on the 1-hour cache it
+  reads P and writes N; either way N stays in W0, so no assumption about
+  which cache life the window ran on is needed. Writes after gaps over 60
+  minutes or after a checkpoint stay in W0: they happen under either cache
+  life, at 2.0 on the 1-hour cache against 1.25 on the 5-minute one -- the
+  0.75.
+* Target calls are reads on the 1-hour cache and rewrites on the 5-minute
+  one: the 1.25 write less the model's read rate. Negative means the 1-hour
+  cache pays.
 
-Weights relative to fresh input: 5-minute write 1.25 and read 0.05 are the
-public Opus 5.5 list rates in ``llm.list_prices`` ($4/$5/$0.20 per million);
-the 1-hour write at 2.0 is an assumption; the price table has no 1-hour row.
+Weights relative to fresh input come from each Anthropic row of
+``llm.list_prices`` (5-minute write and read over input); the 1-hour write
+at 2.0 is an assumption, because the price table has no 1-hour row. A Claude
+Code row records the alias it was called with, not the model that served it,
+so the formula is reported as its lowest and highest value across the list's
+rows (``api.audit_cache_gaps_fold``).
 
 Caveats the report states: a row's time is when the finished call was
 recorded and gaps run end to end, so calls near 5 or 60 minutes can land one
@@ -232,7 +240,8 @@ _MAIN_SQL = (
     "  sum(cache_creation_tokens) AS cache_write_tokens,\n"
     "  sum(cache_read_tokens) AS cache_read_tokens,\n"
     "  sum(CASE WHEN is_target=1 THEN p_term ELSE 0 END) AS target_p,\n"
-    "  sum(CASE WHEN is_target=1 THEN MIN(cache_creation_tokens, p_term) ELSE 0 END) AS target_write_sub,\n"
+    "  sum(CASE WHEN is_target=1 THEN MIN(cache_creation_tokens, MAX(p_term-cache_read_tokens, 0))\n"
+    "      ELSE 0 END) AS target_write_sub,\n"
     "  sum(CASE WHEN is_target=1 THEN cache_read_tokens ELSE 0 END) AS target_reads,\n"
     "  sum(CASE WHEN is_target=1 THEN 1 ELSE 0 END) AS target_calls,\n"
     "  sum(CASE WHEN is_control=1 THEN p_term ELSE 0 END) AS control_p,\n"
