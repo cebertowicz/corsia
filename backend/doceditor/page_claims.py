@@ -79,7 +79,7 @@ def route(db, recipient: str, node_id: str, batch, items: list[dict], *, selecte
     A blocked page (a side run failed at a limit) keeps the item on the task for the agent's next break.
     A review fork that started before the task existed has the page: the item waits for it.
     """
-    from doceditor import page_news, page_reviews
+    from doceditor import feedback_answered, page_news, page_reviews
 
     batch_id, artifact_id = _value(batch, "id"), _value(batch, "artifact_id")
     for _attempt in range(2):
@@ -91,11 +91,14 @@ def route(db, recipient: str, node_id: str, batch, items: list[dict], *, selecte
             if taken is not None:
                 return taken
             continue
-        if claim["holder"] == MAIN and main_state(db, recipient, node_id) == UNRELATED:
-            # Main took the page while free and went to unrelated work with no break between: it lets go
-            # here as at a break, and what landed goes with what the task owes to the run that takes it.
+        if (claim["holder"] == MAIN and main_state(db, recipient, node_id) == UNRELATED
+                and not feedback_answered.main_on_page(db, recipient, node_id)):
+            # Main took the page while free and went to unrelated work with no break between, and its running
+            # turn isn't answering the page: it lets go here as at a break, its untaken page wakes are cancelled,
+            # and what landed goes with what the task owes to the run that takes it.
             from doceditor.page_breaks import _main_lets_go
 
+            feedback_answered.cancel_untaken_wakes(db, recipient, node_id)
             _main_lets_go(db, recipient, node_id, landed=[(batch, items)])
             taken = holder(db, node_id)
             if taken is not None:

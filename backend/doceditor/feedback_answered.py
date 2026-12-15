@@ -148,6 +148,42 @@ def owed_batches(db, node_id: str) -> list[str]:
     return list(dict.fromkeys(str(batch_id) for batch_id in ids))
 
 
+def main_on_page(db, thread_id: str, node_id: str) -> bool:
+    """Whether the main run is on the page whatever its selection says. A page wake joins the task without
+    selecting it, so a turn answering one reads as on unrelated work. Main is on the page when its running turn
+    took a wake carrying the task's batches (``given_message_id`` -> ``messages.active_turn_id``), or when it
+    holds still-owed batches given by name, which record no turn and stay its own until its next break."""
+    if db.execute(
+        """SELECT 1 FROM doc_feedback_batches b JOIN messages m ON m.id=b.given_message_id
+           JOIN active_turns t ON t.id=m.active_turn_id
+           WHERE b.delivered_node_id=? AND b.state='delivered' AND t.thread_id=? AND t.status='running' LIMIT 1""",
+        (node_id, thread_id),
+    ).fetchone():
+        return True
+    owed = owed_batches(db, node_id)
+    marks = ",".join("?" for _ in owed)
+    return bool(owed) and db.execute(
+        f"SELECT 1 FROM doc_feedback_batches WHERE id IN ({marks}) AND given_run IS 'main' LIMIT 1", owed,
+    ).fetchone() is not None
+
+
+def cancel_untaken_wakes(db, thread_id: str, node_id: str) -> None:
+    """Cancel, keeping each row, every wake to the main run that carries the page task's batches and that no
+    turn has claimed: the page is going to a side run, and the wake's text would show main the items that run
+    answers. A page wake carries one task's batches only (its id names the task, ``plans.plan_wake.wake_id``).
+    Runs in the caller's write, so no turn claims the wake between the read and the cancel."""
+    from infra.queued_input_settlement import cancel_queued
+
+    rows = db.execute(
+        """SELECT DISTINCT m.id, m.delivery_revision FROM doc_feedback_batches b JOIN messages m ON m.id=b.given_message_id
+           WHERE b.delivered_node_id=? AND m.thread_id=? AND m.delivery_state='queued' AND m.active_turn_id IS NULL
+             AND m.write_started_at IS NULL""",
+        (node_id, thread_id),
+    ).fetchall()
+    for row in rows:
+        cancel_queued(db, thread_id, str(row["id"]), int(row["delivery_revision"]), error="stale_plan_wake")
+
+
 def owed_at_finish(db, node_id: str, run: str | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """What keeps the calling run (``MAIN``, or a side run's fork id) from finishing the page task
     (the finish check): unanswered comment items, and edits not given to that run. The caller's own clean end

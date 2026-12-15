@@ -278,13 +278,18 @@ def test_a_batch_whose_dead_wake_can_t_be_written_again_is_given_to_main_by_name
 
 def test_a_page_main_took_while_free_goes_to_a_side_run_once_main_is_on_unrelated_work(db):
     """Main took the page while free and then started unrelated work with no break between: what lands next
-    starts a side run with it, and main is not woken mid-work."""
+    starts a side run with it, and main is not woken mid-work. Main's page wake, never taken, is cancelled with
+    its row kept, so the agent sees the first batch in the side run only."""
     artifact_id, root, nodes = busy_elsewhere(db)
     page = nodes["page"]["id"]
     db.execute("DELETE FROM doc_page_claims")
     db.commit()
-    person_reply(db, artifact_id, root["id"])
+    first = person_reply(db, artifact_id, root["id"])
     assert page_claims.holder(db, page)["holder"] == page_claims.MAIN
+    first_wake = db.execute(
+        "SELECT b.given_message_id FROM doc_feedback_batches b JOIN doc_feedback_batch_items i ON i.batch_id=b.id "
+        "WHERE i.comment_id=?", (first["id"],)).fetchone()[0]
+    assert first_wake is not None
     open_turn(db, "owner")
     assert page_claims.main_state(db, "owner", page) == page_claims.UNRELATED
     before = _wakes(db)
@@ -298,3 +303,4 @@ def test_a_page_main_took_while_free_goes_to_a_side_run_once_main_is_on_unrelate
     given = db.execute("SELECT given_run FROM doc_feedback_batches WHERE id=?", (batch[0],)).fetchone()[0]
     assert given == claim["fork_id"]
     assert set(_given(db, page).values()) == {(claim["fork_id"], None)}
+    assert db.execute("SELECT delivery_state FROM messages WHERE id=?", (first_wake,)).fetchone()[0] == "cancelled"
