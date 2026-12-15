@@ -260,15 +260,31 @@ async def test_the_catalog_tool_reads_the_account_a_delegated_child_runs_on(acco
     db.commit()
 
     payload = json.loads(await ModelCatalogTool().execute(_thread_id="actor"))
-    row = {item["id"]: item for item in payload["models"]}["codex/test"]
-    (selected,) = [entry for entry in row["runs_on"] if entry["selected"]]
+    line = {item["selector"]: item for item in payload["models"]}["codex/test"]
+    limited = payload["accounts"]["codex"][third["id"]]
     model, refusal = eligible_delegation_model("codex/test", **dispatch_scope({}, "actor-project"))
 
-    assert selected["account_id"] == legacy["id"]  # the ready account, not the parent's second
-    assert (selected["status"], selected["status_reason"]) == ("ready", None)
-    assert (_by_account(row)[third["id"]]["status"], _by_account(row)[third["id"]]["status_reason"]) == (
-        "unavailable", "usage_limited")
+    assert line["account"] == legacy["id"]  # the ready account, not the parent's second
+    assert (line["status"], line.get("status_reason")) == ("ready", None)
+    assert (limited["status"], limited["status_reason"]) == ("unavailable", "usage_limited")
     assert (model, refusal) == ("codex/test", None)
+
+
+@pytest.mark.asyncio
+async def test_the_catalog_tool_reports_the_window_corsia_counts_against(accounts):  # noqa: F811
+    """A row read from an account's discovery keeps the vendor's raw window beside the resolved one."""
+    from llm.context_window import DEFAULT_CHECKPOINT_WINDOW
+    from tools.model_catalog import ModelCatalogTool
+
+    db, *_ = accounts
+    db.execute("UPDATE models SET context_window=1000000 WHERE id='codex/test'")
+    signed_in_default("codex", db=db, models=("codex/test",))
+    db.commit()
+
+    payload = json.loads(await ModelCatalogTool().execute(_thread_id="actor"))
+    line = {item["selector"]: item for item in payload["models"]}["codex/test"]
+
+    assert (line["status"], line["context_window"]) == ("ready", DEFAULT_CHECKPOINT_WINDOW)
 
 
 @pytest.fixture
