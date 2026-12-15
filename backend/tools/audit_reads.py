@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from infra.audit_reads import AUDIT_METRICS, AuditReadError, read_audit_metric
+from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
+from infra.audit_reads import AUDIT_METRICS, MAX_ROWS, AuditReadError, read_audit_metric
 from infra.db_async import run_in_db
 from tools.base import Tool
 
@@ -71,6 +72,26 @@ _REVIEW_ROUNDS = (
     "this reports rounds and counts and never the time a review took, and never an estimate of it. "
 )
 
+_TOOL_RESULTS = (
+    "tool_results returns, per tool, what its results cost the agent that reads them: calls, "
+    "total_bytes, mean_bytes, p95_bytes and max_bytes, over_view_est, errors and size_unknown, "
+    "beside totals over the whole window. Rows are this user's stored tool results, biggest "
+    f"result total first, at most {MAX_ROWS} tools with the rest summed into an 'other' row. Sizes "
+    "are the byte counts the tool rows stored and nothing else: a result whose payload "
+    "retention trimmed away no longer carries one, so it counts as size_unknown and is never "
+    "counted as zero bytes, and over_view_est and the size statistics cover only results with "
+    "a recorded size. over_view_est is a low estimate of the results an agent sees only as a "
+    f"preview: it counts those over {HARNESS_TOOL_RESULT_BUDGET_TOKENS * 3:,} bytes, the view's "
+    f"{HARNESS_TOOL_RESULT_BUDGET_TOKENS:,}-token budget at three characters to a token. Text with "
+    "no spaces, such as compact JSON, is previewed from about "
+    f"{HARNESS_TOOL_RESULT_BUDGET_TOKENS:,} characters and is not counted below the cut, so for a "
+    "tool that returns it, 0 does not mean its results were seen whole: compare p95_bytes. "
+    "p95_bytes is the nearest-rank 95th percentile of the sizes that occurred. errors counts "
+    "the results the row marks failed, and a result the row does not mark succeeded. A busy "
+    "install can time out over seven days: read one day at a time; every field but the mean, p95 "
+    "and max adds across days. "
+)
+
 _PLAN_ACTIVITY = (
     "plan_activity counts this user's plan activity across projects: agent-days, tasks created, "
     "conductor adds, stale open tasks, owed verdicts, plan_update calls and decisions raised to the "
@@ -105,7 +126,7 @@ _STORED_MESSAGE_PRESSURE = (
 
 _SCOPE_AND_LIMITS = (
     "The backend includes only this thread's user and project (seat_usage, plan_activity, "
-    "agent_hours, agent_day_levels, usage_by_kind and review_rounds: user; limit_stops: the install's accounts; "
+    "agent_hours, agent_day_levels, usage_by_kind, review_rounds and tool_results: user; limit_stops: the install's accounts; "
     "set_aside: the install), with no raw messages, error text, or SQL. Every metric except "
     "stored_message_pressure requires since and until as UTC ISO 8601 timestamps no more than seven "
     "days apart; agent_hours and usage_by_kind take whole hours and agent_day_levels takes 00:00:00Z. "
@@ -124,6 +145,7 @@ _DESCRIPTIONS = (
     _AGENT_HOURS,
     _USAGE_BY_KIND,
     _REVIEW_ROUNDS,
+    _TOOL_RESULTS,
     _PLAN_ACTIVITY,
     _LIMIT_STOPS,
     _SET_ASIDE,
@@ -171,9 +193,7 @@ class AuditReadTool(Tool):
         kwargs.pop("_host_access_turn_identity", None)
         # Imported here, as other tools import the api layer, so loading the tool does not load it.
         from api import usage_rollup
-        from api.audit_agent_hours import read_agent_hours
-        from api.audit_usage_by_kind import read_usage_by_kind
-        from api.audit_review_rounds import read_review_rounds
+        from api.audit_metric_readers import READERS
 
         if kwargs.get("metric") in ("agent_hours", "agent_day_levels", "usage_by_kind"):
             usage_rollup.schedule_refresh()
@@ -186,13 +206,13 @@ class AuditReadTool(Tool):
                     kwargs["metric"],
                     since=kwargs.get("since"),
                     until=kwargs.get("until"),
-                    agent_hours_reader=read_agent_hours,
-                    usage_by_kind_reader=read_usage_by_kind,
-                    review_rounds_reader=read_review_rounds,
+                    readers=READERS,
                 )
             )
         except AuditReadError as exc:
             return json.dumps(
                 {"error": exc.category, "next": exc.detail}, separators=(",", ":")
             )
-        return json.dumps(result, separators=(",", ":"))
+        # Spaced, not compact: the agent's view counts a long run with no space in it at one
+        # token per character, so compact JSON is previewed at a third of the length.
+        return json.dumps(result)

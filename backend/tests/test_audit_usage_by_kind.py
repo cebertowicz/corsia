@@ -30,9 +30,9 @@ def usage_audit(isolated_db, monkeypatch):
         db.execute("UPDATE threads SET lifecycle_state='archived', archived_reason='user' WHERE id='archived'")
 
     def read(since=START, until=END):
-        from api.audit_usage_by_kind import read_usage_by_kind
+        from api.audit_metric_readers import READERS
         return audit_reads.read_audit_metric("caller", "owner", "usage_by_kind", since=since, until=until,
-                                             usage_by_kind_reader=read_usage_by_kind)
+                                             readers=READERS)
 
     return isolated_db, read
 
