@@ -7,6 +7,7 @@ no session, tools, or transcript beyond the quoted recent messages.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from loguru import logger
@@ -141,33 +142,46 @@ async def _call_title_llm(prompt: str, model: str, *, thread_id: str | None = No
         logger.warning("Title generation failed with {}: {}", model, e)
         return None
     finally:
-        await _record_title_usage(observed, thread_id)
+        _record_title_usage_detached(observed, thread_id)
     return _clean_title(raw)
 
 
-async def _record_title_usage(observed: list[Any], thread_id: str | None) -> None:
-    """Write the title call's usage to the ledger; a failed write never affects titling."""
-    # llm_usage.thread_id is NOT NULL, so a title call with no thread has no row to write.
-    if thread_id is None:
-        return
-    from infra.db_async import run_in_db
-    from infra.llm_usage import record_llm_usage
-    from llm.isolated_contract import recorded_usage
-    from subagents.usage_model import detached_usage_model_id
+# Strong references keep each detached usage write alive until it lands.
+_usage_writes: set[asyncio.Task[None]] = set()
 
-    for telemetry in observed:
-        if not telemetry.usage_available:
-            continue
-        try:
+
+def _record_title_usage_detached(observed: list[Any], thread_id: str | None) -> None:
+    """Start the usage write in a task of its own, so the title never waits on the ledger."""
+    # llm_usage.thread_id is NOT NULL, so a title call with no thread has no row to write.
+    if thread_id is None or not observed:
+        return
+    try:
+        task = asyncio.get_running_loop().create_task(_record_title_usage(observed, thread_id))
+        _usage_writes.add(task)
+        task.add_done_callback(_usage_writes.discard)
+    except Exception as exc:
+        logger.warning("thread title usage telemetry not started: {}", type(exc).__name__)
+
+
+async def _record_title_usage(observed: list[Any], thread_id: str) -> None:
+    """Write the title call's usage to the ledger; a failed write never affects titling."""
+    try:
+        from infra.db_async import run_in_db
+        from infra.llm_usage import record_llm_usage
+        from llm.isolated_contract import recorded_usage
+        from subagents.usage_model import detached_usage_model_id
+
+        for telemetry in observed:
+            if not telemetry.usage_available:
+                continue
             await run_in_db(
                 record_llm_usage, thread_id,
                 detached_usage_model_id(telemetry, telemetry.reported_model),
                 recorded_usage(telemetry),
                 source="thread_title", ttft_ms=None, harness=telemetry.harness,
             )
-        except Exception as exc:
-            logger.warning("thread title usage telemetry failed for {}: {}",
-                           telemetry.catalog_id, type(exc).__name__)
+    except Exception as exc:
+        logger.warning("thread title usage telemetry failed: {}", type(exc).__name__)
 
 
 async def generate_thread_title(messages: list[dict], model: str, *, thread_id: str | None = None) -> str | None:

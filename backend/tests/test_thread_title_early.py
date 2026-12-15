@@ -475,6 +475,12 @@ async def test_cc_no_early_title_on_send_failure(isolated_db, monkeypatch):
 # title call usage ledger
 # ---------------------------------------------------------------------------
 
+async def _drain_usage_writes():
+    from core.thread_naming import _usage_writes
+
+    await asyncio.gather(*list(_usage_writes))
+
+
 def _title_call_patches(monkeypatch, *, usage_write=None):
     from types import SimpleNamespace
 
@@ -507,6 +513,7 @@ async def test_title_call_records_one_usage_row(isolated_db, monkeypatch):
     _title_call_patches(monkeypatch)
 
     assert await _call_title_llm("prompt", "oMLX/qwen", thread_id="s-usage-1") == "Login Flow Debug"
+    await _drain_usage_writes()
 
     db = get_db()
     try:
@@ -530,3 +537,40 @@ async def test_title_usage_write_failure_still_returns_title(isolated_db, monkey
     _title_call_patches(monkeypatch, usage_write=failing_write)
 
     assert await _call_title_llm("prompt", "oMLX/qwen", thread_id="s-usage-2") == "Login Flow Debug"
+    await _drain_usage_writes()
+
+
+@pytest.mark.asyncio
+async def test_slow_usage_write_does_not_hold_the_title(isolated_db, monkeypatch):
+    import threading
+
+    from core.thread_naming import _call_title_llm, _usage_writes
+
+    release = threading.Event()
+    written = []
+
+    def slow_write(*args, **kwargs):
+        release.wait(timeout=10)
+        written.append(args[0])
+
+    _insert_session("s-usage-3")
+    _title_call_patches(monkeypatch, usage_write=slow_write)
+
+    title = await asyncio.wait_for(_call_title_llm("prompt", "oMLX/qwen", thread_id="s-usage-3"), timeout=5)
+    assert title == "Login Flow Debug"
+    assert written == [] and len(_usage_writes) == 1
+
+    release.set()
+    await _drain_usage_writes()
+    assert written == ["s-usage-3"] and not _usage_writes
+
+
+@pytest.mark.asyncio
+async def test_title_call_without_thread_writes_no_usage(isolated_db, monkeypatch):
+    from core.thread_naming import _call_title_llm, _usage_writes
+
+    calls = []
+    _title_call_patches(monkeypatch, usage_write=lambda *a, **k: calls.append(a))
+
+    assert await _call_title_llm("prompt", "oMLX/qwen", thread_id=None) == "Login Flow Debug"
+    assert not _usage_writes and calls == []
