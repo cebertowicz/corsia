@@ -75,14 +75,14 @@ def test_blocklist_rows_are_pinned():
     assert [(row, field) for row, _, _, field, _ in BODY_FIELD_ROWS] == [("B13", "api_base")]
 
 
-def test_lead_only_rows_are_pinned():
-    """Changing the lead-only list is deliberate: update this pin with it."""
+def test_corsia_agent_only_rows_are_pinned():
+    """Changing the CORSIA-agent-only list is deliberate: update this pin with it."""
     from collections import Counter
 
-    from tools.conductor_api_policy import LEAD_ONLY_ROWS
+    from tools.conductor_api_policy import CORSIA_AGENT_ONLY_ROWS
 
-    assert dict(Counter(row for row, *_ in LEAD_ONLY_ROWS)) == {"L1": 1}
-    assert [sentence for *_, sentence in LEAD_ONLY_ROWS] == [
+    assert dict(Counter(row for row, *_ in CORSIA_AGENT_ONLY_ROWS)) == {"A1": 1}
+    assert [sentence for *_, sentence in CORSIA_AGENT_ONLY_ROWS] == [
         "Only {name} loads or unloads models. Ask it, or the person.",
     ]
 
@@ -284,8 +284,8 @@ _LOAD_PATHS = (
 
 
 @pytest.mark.asyncio
-async def test_the_lead_agent_loads_and_unloads_models(isolated_db):
-    """The workspace's lead agent reaches the handler on both routes."""
+async def test_the_corsia_agent_loads_and_unloads_models(isolated_db):
+    """The CORSIA agent reaches the handler on both routes."""
     agent, _, _ = _actors()
     tool = CorsiaApiTool()
     for path in _LOAD_PATHS:
@@ -294,7 +294,7 @@ async def test_the_lead_agent_loads_and_unloads_models(isolated_db):
 
 
 @pytest.mark.asyncio
-async def test_a_project_conductor_is_refused_with_the_lead_agents_name(isolated_db):
+async def test_a_project_conductor_is_refused_with_the_corsia_agents_name(isolated_db):
     agent, _, project = _actors()
     _retitle(agent, "Juniper")
     tool = CorsiaApiTool()
@@ -304,7 +304,7 @@ async def test_a_project_conductor_is_refused_with_the_lead_agents_name(isolated
 
 
 @pytest.mark.asyncio
-async def test_the_refusal_names_the_lead_agent_as_it_is_now(isolated_db):
+async def test_the_refusal_names_the_corsia_agent_as_it_is_now(isolated_db):
     agent, _, project = _actors()
     _retitle(agent, "Juniper")
     tool = CorsiaApiTool()

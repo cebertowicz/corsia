@@ -1,11 +1,11 @@
-"""Person-only route blocklist and lead-only rows for the conductor's in-process API tool."""
+"""Person-only route blocklist and CORSIA-agent-only rows for the conductor's in-process API tool."""
 from __future__ import annotations
 
 import re
 from typing import Any
 
-# The person-only blocklist, the one place to edit. Everything not matched here
-# is callable. Each row is (proposal row, method pattern, path pattern, reason).
+# The person-only blocklist, the one place to edit. Everything not matched here, or by
+# CORSIA_AGENT_ONLY_ROWS below, is callable. Each row is (proposal row, method pattern, path pattern, reason).
 OFF_LIMITS_ROWS = (
     ("B1", ".*", r"^/api/(?:auth|users?|sessions?|tokens?|api-tokens?|passwords?)(?:/|$)",
      "identity: sign in as the person, create users, mint credentials"),
@@ -60,18 +60,18 @@ OFF_LIMITS_ROWS = (
 )
 OFF_LIMITS = tuple((method, path) for _, method, path, _ in OFF_LIMITS_ROWS)
 
-# Routes only the workspace's lead agent may call through corsia_api, whatever
+# Routes only the CORSIA agent may call through corsia_api, whatever
 # the caller's conductor role. Each row is (row, method, path pattern, refusal
-# sentence carrying {name}, the lead agent's name read when the refusal is made).
-LEAD_ONLY_ROWS = (
-    ("L1", "POST", r"^/api/settings/network-servers/[^/]+/models/(?:load|unload)$",
+# sentence carrying {name}, the CORSIA agent's name read when the refusal is made).
+CORSIA_AGENT_ONLY_ROWS = (
+    ("A1", "POST", r"^/api/settings/network-servers/[^/]+/models/(?:load|unload)$",
      "Only {name} loads or unloads models. Ask it, or the person."),
 )
 
 
-def lead_only_refusal(path: str, method: str = "GET") -> str | None:
-    """The refusal sentence when only the workspace's lead agent may make this call."""
-    for _, method_pattern, path_pattern, sentence in LEAD_ONLY_ROWS:
+def corsia_agent_only_refusal(path: str, method: str = "GET") -> str | None:
+    """The refusal sentence when only the CORSIA agent may make this call."""
+    for _, method_pattern, path_pattern, sentence in CORSIA_AGENT_ONLY_ROWS:
         if re.fullmatch(method_pattern, method) and re.search(path_pattern, path):
             return sentence
     return None

@@ -52,7 +52,7 @@ def get_corsia_agent(db=None) -> str | None:
 
 
 def corsia_agent_name(db=None) -> str:
-    """The lead agent's name as its install knows it: its roster title,
+    """The CORSIA agent's name as its install knows it: its roster title,
     or the role phrase while it has no title of its own."""
     _db = db or get_db()
     try:
