@@ -9,6 +9,7 @@ from api.measurement_token_sql import ROLLUP_TOKEN_CLASS_SQL
 from api.usage_rollup import rollup_bound, usage_source
 from core.measurement_pricing import classify_usage_rows, endpoint_listings
 from core.measurement_token_contract import CLAUDE_CODE_SOURCE, CODEX_SOURCE, TOKEN_BUCKETS
+from llm.pricing import is_local_model
 
 # The sources that carry their own kind. A turn's own calls split by thread the
 # way agent_hours splits kind, by the same THREAD_KIND_SQL; the chat-title call
@@ -34,7 +35,8 @@ def read_usage_by_kind(db: sqlite3.Connection, user_id: str, since: str, until: 
 
     Checkpoint cost is one kind. Dollars are API-equivalent, priced with the
     classifier Measurement uses; local calls carry no price on purpose and are
-    not counted as unpriced, while every other unpriced group is.
+    not counted as unpriced, while every other unpriced group is, including an
+    External endpoint with no list rate: it may bill, so its charge is unknown.
     """
     token_classes = dict(ROLLUP_TOKEN_CLASS_SQL)
     token_sums = ", ".join(
@@ -77,7 +79,7 @@ def read_usage_by_kind(db: sqlite3.Connection, user_id: str, since: str, until: 
         if row["outcome"] == "priced":
             acc["dollars"] += row["dollars"]
             acc["priced"] = True
-        elif row["outcome"] != "not_api_priced":
+        elif not is_local_model(row["model"]):
             acc["unpriced_calls"] += row["records"]
     rows = [{
         "kind": acc["kind"], "calls": acc["calls"], "prompt": acc["prompt"],

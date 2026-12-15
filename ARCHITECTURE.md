@@ -731,7 +731,9 @@ and a turn's own calls by the thread kind `agent_day_levels` uses
 (`THREAD_KIND_SQL`), so its thread kinds cover less than `agent_day_levels`'s.
 Its dollars are API-equivalent, from Measurement's pricing classifier
 (`core/measurement_pricing.py`); a local-model call carries no dollars and is
-not counted in `unpriced_calls`, and every other unpriced call is. The authenticated HTTP route and agent tool
+not counted in `unpriced_calls`, and every other unpriced call is, including one to
+an External endpoint with no list rate, whose charge is unknown (plan cost reads
+count that call as neither priced nor unknown). The authenticated HTTP route and agent tool
 call that same service; the agent tool gets its current thread from the tool
 registry, never from model arguments. The service opens a dedicated SQLite
 `mode=ro`, `query_only` connection, binds actor and rows to one read snapshot,

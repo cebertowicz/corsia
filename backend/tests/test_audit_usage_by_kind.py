@@ -187,10 +187,15 @@ def test_dollars_priced_unpriced_and_local(usage_audit):
                 prompt=50_000, completion=10_000)
         add_raw(db, "p3", "caller", "conversation", model="omlx@managed/model",
                 prompt=50_000, completion=10_000)
-    row = next(row for row in read()["rows"] if row["kind"] == "persistent_agent")
-    assert row["calls"] == 3
-    # The unlisted model is a visible meter gap; the local model is not.
-    assert row["unpriced_calls"] == 1
+        add_raw(db, "p4", "caller", "conversation", model="external@unlisted/model",
+                prompt=50_000, completion=10_000)
+        add_raw(db, "p5", "worker", "conversation", model="external@unlisted/model")
+    rows = {row["kind"]: row for row in read()["rows"]}
+    row = rows["persistent_agent"]
+    assert row["calls"] == 4
+    # The unlisted model and the External endpoint are visible meter gaps; the local model is not.
+    assert row["unpriced_calls"] == 2
+    assert (rows["temporary_worker"]["dollars"], rows["temporary_worker"]["unpriced_calls"]) == (None, 1)
     assert row["dollars"] is not None and row["dollars"] > 0
 
 
