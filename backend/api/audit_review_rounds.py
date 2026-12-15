@@ -19,10 +19,9 @@ Two facts come from the plan code's own rules, not from this module's guesswork:
   also accepts each step the worker returned, in the same write, with the same reviewer
   (``review_verification._settle_delegated_work``); a failed scripted review accepts
   the reviewer's returned steps in its send-back's write (``rejection._settle_returned``).
-  Counting both would count one verdict twice. A step whose worker plan is attached to a
-  node -- by the newest-attachment rule ``measurement_chain`` uses -- and that carries
-  its acceptance, or was accepted in its send-back write, belongs to it. A worker's own
-  verdicts on its own sub-delegations carry the worker's identity and still count.
+  Counting both would count one verdict twice; ``api.audit_review_settled`` says which
+  node's verdict settled each step. A worker's own verdicts on its own sub-delegations
+  carry the worker's identity and still count.
 
 ``no_review`` is work its own reviewer put up for review: settled with no review step,
 the agent's or the person's own Mark done or own acceptance. The record already says
@@ -41,10 +40,9 @@ from __future__ import annotations
 import json
 import sqlite3
 
+from api.audit_review_settled import settled_by_this_verdict, verdict_reviewer_sql
 from api.measurement_chain import revision_attempts
-from plans.public import (
-    ACCEPTED_STATES, TERMINAL_STATES, is_user_audit_id, newest_attachment_sql, settled_by_review,
-)
+from plans.public import ACCEPTED_STATES, TERMINAL_STATES, is_user_audit_id, settled_by_review
 
 #: Who reviewed the work, read from what the verdict recorded.
 KIND_PERSON = "person_review"
@@ -76,28 +74,6 @@ _SCOPE = (
 )
 
 
-def _reviewer(event: str) -> str:
-    """Who an event's verdict was given by: its recorded verifier, else its actor.
-
-    ``service._transition`` folds ``verified_by`` into the payload, so an acceptance
-    always has one; a scripted reviewer verdict leaves the actor None and names the
-    reviewer there.
-    """
-    return (f"COALESCE(CASE WHEN json_valid({event}.payload_json) "
-            f"THEN json_extract({event}.payload_json,'$.verified_by') END, {event}.actor_id)")
-
-
-def _acceptances(alias: str, nodes: str) -> str:
-    """Each node's acceptance events, as ``(node_id, seq, reviewer, actor_id)`` rows."""
-    return (
-        f"SELECT {alias}.node_id AS node_id, {alias}.rowid AS seq, {_reviewer(alias)} AS reviewer, "
-        f"{alias}.actor_id AS actor_id "
-        f"FROM plan_node_events {alias} INDEXED BY idx_plan_node_events_node "
-        f"WHERE {alias}.node_id IN ({nodes}) AND {alias}.event='state_transition' "
-        f"AND {alias}.new_state IN ({_ACCEPTED})"
-    )
-
-
 #: A node's own creation payload, the one record of its workflow flags, read as
 #: ``plans.gate_handoff_record`` reads it: the node's first ``node_created`` row. A
 #: subquery rather than a join, so a node carrying more than one such row still counts once.
@@ -125,7 +101,7 @@ _ACCEPTED_SQL = (
     "      SELECT t.task_id, t.actor_id, t.reviewer, n.plan_id, n.workflow_ref,\n"
     "             n.workflow_step, t.settled_at, t.settled_seq,\n"
     f"             {_CREATED.format(node='n.id')} AS payload\n"
-    "      FROM (SELECT e.node_id AS task_id, e.actor_id, " + _reviewer("e") + " AS reviewer,\n"
+    "      FROM (SELECT e.node_id AS task_id, e.actor_id, " + verdict_reviewer_sql("e") + " AS reviewer,\n"
     "                   e.created_at AS settled_at, e.rowid AS settled_seq\n"
     "            FROM plan_node_events e INDEXED BY idx_plan_node_events_node\n"
     f"            WHERE e.event='state_transition' AND e.new_state IN ({_ACCEPTED}) "
@@ -146,26 +122,6 @@ _SUBMITTED_SQL = (
     "SELECT e.node_id AS task_id, e.actor_id, e.created_at, e.rowid\n"
     "  FROM plan_node_events e INDEXED BY idx_plan_node_events_node\n"
     " WHERE e.node_id IN ({marks}) AND e.event='state_transition' AND e.new_state=?"
-)
-
-#: The worker plans among those acceptances, and the one node each is attached to: the
-#: plan hierarchy's own newest-attachment rule, the one ``measurement_chain`` reads.
-_ATTACHMENT_SQL = (
-    "SELECT p.id AS child_plan_id, " + newest_attachment_sql('p') + " AS owner_node\n"
-    "    FROM plans p WHERE p.parent_plan_id IS NOT NULL AND p.id IN ({plans})"
-)
-
-#: Each send-back on these nodes, as the event rows its one write spans: from its
-#: ``review_rejected`` to the ``revision_created`` on the revision that write opened
-#: (``rejection.reject_submission`` writes the returned steps' verdicts between them).
-_SEND_BACK_WRITES_SQL = (
-    "SELECT e.node_id AS node_id, e.rowid AS opened,\n"
-    "       (SELECT min(rc.rowid) FROM plan_nodes r INDEXED BY idx_plan_nodes_follow_up\n"
-    "          JOIN plan_node_events rc INDEXED BY idx_plan_node_events_node\n"
-    "            ON rc.node_id=r.id AND rc.event='revision_created'\n"
-    "         WHERE r.follow_up_of=e.node_id AND rc.rowid>e.rowid) AS closed\n"
-    "  FROM plan_node_events e INDEXED BY idx_plan_node_events_node\n"
-    " WHERE e.node_id IN ({nodes}) AND e.event='review_rejected'"
 )
 
 #: Chains sent back in the window whose newest attempt is not settled: sent back, and
@@ -255,7 +211,7 @@ def read_review_rounds(db: sqlite3.Connection, user_id: str, since: str, until: 
         key = (kind, workflow_ref, workflow_step, gate_mode, verifier)
         return kinds.setdefault(key, _row(kind, workflow_ref, workflow_step, gate_mode, verifier))
 
-    counts = _settled_by_this_verdict(db, accepted)
+    counts = settled_by_this_verdict(db, accepted)
     agent_threads = _agent_threads(db, accepted)
     own = _self_accepted(db, accepted)
     for row in accepted:
@@ -352,49 +308,4 @@ def _self_accepted(db: sqlite3.Connection, accepted: list[dict]) -> set[str]:
                       if (item[0], item[1]) < (str(row["settled_at"]), int(row["settled_seq"]))]
             if before and max(before)[2] == reviewer:
                 settled.add(str(row["task_id"]))
-    return settled
-
-
-def _settled_by_this_verdict(db: sqlite3.Connection, accepted: list[dict]) -> dict[str, str]:
-    """Map each accepted task to the node whose verdict settled it, when that is one.
-
-    A delegated acceptance also accepts the steps its worker returned, in the same write
-    and with the same reviewer. A failed scripted review accepts them in its send-back's
-    write, which records no reviewer on the send-back itself, so there the write is the
-    match. Those steps belong to the node their worker plan is attached to, so they are
-    not tasks of their own here. A worker's own verdict on its own sub-delegation carries
-    the worker's identity, outside that write, and stays.
-    """
-    child_plans = sorted({str(row["plan_id"]) for row in accepted})
-    if not child_plans:
-        return {}
-    marks = ",".join("?" for _ in child_plans)
-    owners = {str(row["child_plan_id"]): str(row["owner_node"])
-              for row in db.execute(_ATTACHMENT_SQL.format(plans=marks), child_plans)
-              if row["owner_node"] is not None}
-    if not owners:
-        return {}
-    owner_ids = sorted(set(owners.values()))
-    owner_marks = ",".join("?" for _ in owner_ids)
-    settled: dict[str, str] = {}
-    newest: dict[str, tuple[int, str | None, str | None]] = {}
-    for row in db.execute(_acceptances("e", owner_marks), owner_ids):
-        rank = (int(row["seq"]), str(row["reviewer"] or ""), str(row["actor_id"] or ""))
-        current = newest.get(str(row["node_id"]))
-        if current is None or rank > current:
-            newest[str(row["node_id"])] = rank
-    writes: dict[str, list[tuple[int, int]]] = {}
-    for row in db.execute(_SEND_BACK_WRITES_SQL.format(nodes=owner_marks), owner_ids):
-        if row["closed"] is not None:
-            writes.setdefault(str(row["node_id"]), []).append((int(row["opened"]), int(row["closed"])))
-    by_task = {str(row["task_id"]): row for row in accepted}
-    for task_id, row in by_task.items():
-        owner = owners.get(str(row["plan_id"]))
-        if owner is None:
-            continue
-        verdict = newest.get(owner)
-        if verdict is not None and verdict[1:] == (str(row["reviewer"] or ""), str(row["actor_id"] or "")):
-            settled[task_id] = owner
-        elif any(opened < int(row["settled_seq"]) < closed for opened, closed in writes.get(owner, ())):
-            settled[task_id] = owner
     return settled

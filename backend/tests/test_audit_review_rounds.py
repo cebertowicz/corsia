@@ -267,6 +267,30 @@ def test_a_delegated_send_back_counts_once(rounds_audit):
     assert _accepted(read) == 1
 
 
+def test_a_review_restarted_on_its_revision_counts_each_round_once(rounds_audit):
+    """A failed review's author restarts it on the revision with the same reviewer
+    (``WAKE_REVIEW_FAILED``), which attaches the reviewer's plan to the revision. Each
+    earlier round's returned step was settled by that round's own send-back, so it stays
+    out of the count while the re-review waits and after it fails again."""
+    from tests.review_settle_helpers import harvest, revision_of, submit
+
+    db, read = rounds_audit
+    _plan, listed, _leaf = _run_review(db, verdict="fail")
+    (revision,) = revision_of(db, listed["review"])
+    from tests.review_settle_helpers import hand
+    hand(db, str(revision["id"]), "reviewer", version="v2")
+    attached = db.execute(
+        "SELECT count(*) FROM plan_node_events WHERE node_id=? AND event='spawned_thread_attached'",
+        (str(revision["id"]),)).fetchone()[0]
+    assert attached == 1  # the restart is what moves the reviewer's plan to the revision
+    assert _accepted(read) == 1  # the build step; round one's returned step is round one's
+
+    submitted, _node = submit(db, "reviewer", verdict="fail")
+    assert isinstance(submitted, dict), submitted
+    assert str(revision["id"]) in harvest(db)
+    assert _accepted(read) == 1  # still only the build step: two send-backs, no acceptance
+
+
 # --- structure ----------------------------------------------------------------------------
 
 
