@@ -79,7 +79,7 @@ def instruction(*, page: str, task: str, node_id: str, plan_id: str, revision: i
                 open_lines: str) -> str:
     """The side run's whole instruction for one page; ``page`` is its name and the path its tools take
     (``side_run_scope.page_label``), and the task's ids and revision are what its plan calls take."""
-    from plans.intent_creation import MAX_INTENT_BYTES
+    from plans.public import MAX_INTENT_BYTES
 
     return INSTRUCTION.format(
         page=page, task=task, node_id=node_id, plan_id=plan_id, revision=revision, max_intent_bytes=MAX_INTENT_BYTES,
@@ -89,7 +89,7 @@ def instruction(*, page: str, task: str, node_id: str, plan_id: str, revision: i
 
 def follow_up_call(*, node_id: str, plan_id: str, revision: int) -> str:
     """FOLLOW_UP_CALL for the page's task at its current revision."""
-    from plans.intent_creation import MAX_INTENT_BYTES
+    from plans.public import MAX_INTENT_BYTES
 
     return FOLLOW_UP_CALL.format(node_id=node_id, plan_id=plan_id, revision=revision, max_intent_bytes=MAX_INTENT_BYTES)
 

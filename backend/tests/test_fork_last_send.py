@@ -473,6 +473,8 @@ def test_a_review_start_passes_no_cold_retry_and_a_side_run_only_before_it_write
         return "done"
 
     monkeypatch.setattr(fork_last_send, "invoke", invoke)
+    # Steps other tests recorded under the same fork id must not count as this run's writes.
+    monkeypatch.setattr(comment_side_run_runtime, "_steps", {})
     request = SimpleNamespace(thread_id=THREAD)
     asyncio.run(comment_side_run_runtime._invoke("fork-1", request, asyncio.Event()))
     comment_side_run_runtime._steps["fork-1"] = Counter({"doc_comment_create": 1})

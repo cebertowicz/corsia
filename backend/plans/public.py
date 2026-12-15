@@ -158,6 +158,7 @@ from plans.plan_cap import run_startup_spill as run_plan_cap_startup_spill
 from plans.person_input import WORDS_MAX_BYTES
 # The node holding a task's intent, itself unless inherited.
 from plans.intent_creation import canonical as canonical_intent_node
+from plans.intent_creation import MAX_INTENT_BYTES
 
 
 def intent_of(node_id: str, *, db) -> dict:

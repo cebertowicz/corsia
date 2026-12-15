@@ -169,11 +169,10 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int,
     or in a row of their own when main heard the end live (``_news``).
     Then the re-read: a batch the task owes that was never given to this run (it landed while the
     run held the page), and a review that waited on the task, are routed again; what
-    this run was given and left open waits for the main run, as the run was told. With ``settle`` (a
-    comment side run's clean end) a task left owing nothing is marked done first,
-    and its row or progress note says so. A review fork lets go here too, with no note, no writes
-    counted and no settling: its submit settles the task. A run whose thread is archived only lets go
-    (``_thread_gone``). Returns the new holder, or None when the page is free.
+    this run was given and left open waits for the main run, as the run was told. With ``settle`` (a comment side
+    run's clean end) a task left owing nothing is marked done first, and its row or progress note says so. A review
+    fork lets go here too, with no note, no writes counted and no settling: its submit settles the task. A run whose
+    thread is archived only lets go (``_thread_gone``). Returns the new holder, or None when the page is free.
     """
     from doceditor import feedback_answered, side_run_progress
     from plans import public
