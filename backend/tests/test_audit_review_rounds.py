@@ -133,7 +133,12 @@ def test_a_scripted_send_back_is_a_review_and_stays_open(rounds_audit):
 
 
 def _own_task(db, verifier: str | None) -> str:
-    """A task of the caller's own, accepted by ``verifier`` through the plan's own writer."""
+    """A task of the caller's own, put up for review by an agent and accepted by ``verifier``.
+
+    Both records are the plan code's own: ``submit_review_evidence`` is the writer that
+    moves the node into ``review_requested`` naming its actor, and the acceptance that
+    carries its verifier.
+    """
     from plans import service
     from tests.plan_review_helpers import submit_review_evidence
 
@@ -166,14 +171,13 @@ def test_a_code_named_verifier_lands_in_other_naming_it(rounds_audit):
     assert row["accepted"] == 1
 
 
-def test_a_mark_done_is_its_own_agents_review(rounds_audit):
-    """Marking one's own work done is settled by that agent, with a review step of its own.
+def test_an_agents_own_mark_done_is_no_review(rounds_audit):
+    """Marking one's own work done is no review: the same identity did both halves.
 
-    ``mark_done`` submits its finished work before it accepts (``plans/user_step_settle``
-    through ``boundary_dispatch._submit_finished_work``), so the acceptance arrives from
-    ``review_requested`` and names this thread as its verifier. Nothing else about it
-    distinguishes it from a review the plan code records, which is why it reads as this
-    agent's review rather than as ``no_review``.
+    ``mark_done`` puts the work up for review and accepts it as one actor
+    (``boundary_dispatch._submit_finished_work``), so the reviewer matches the actor on
+    that task's newest transition into ``review_requested``. Counting it as this agent's
+    review would count work nobody reviewed as reviewed.
     """
     db, read = rounds_audit
     from plans import service
@@ -189,23 +193,53 @@ def test_a_mark_done_is_its_own_agents_review(rounds_audit):
     assert result["node"]["state"] == "accepted", result
     # The audit read opens its own connection, so the write has to be committed to be seen.
     db.commit()
-    assert ("agent_review", None, None) in _rows(read)
+    rows = _rows(read)
+    assert ("no_review", None, None) in rows
+    assert rows[("no_review", None, None)]["accepted"] == 1
+    assert not [key for key in rows if key[0] == "agent_review"]
 
 
-def test_an_acceptance_naming_no_review_step_lands_in_no_review(rounds_audit):
-    """The bucket for a settlement that records no review step and no reviewer.
+def test_a_persons_mark_done_on_a_user_step_is_no_review(rounds_audit):
+    """The person's own Mark done is no review too: their audit id is on both halves."""
+    db, read = rounds_audit
+    from plans import service
+    from tests.review_settle_helpers import ACCEPT, act, run
 
-    Seeded rather than written: the state machine reaches acceptance only from
-    ``review_requested``, so no current writer produces this row. It is here because the
-    bucket is ruled to stay, and because a record that names no review has to land
-    somewhere other than someone's review.
+    plan, _phase, steps = run(db)
+    service.transition_node(steps["review"], "active", db=db)
+    result = act(db, plan.id, "mark_done", steps["review"], user=True, **ACCEPT)
+    assert isinstance(result, dict), f"the boundary refused: {result}"
+    assert result["node"]["state"] == "accepted", result
+    db.commit()
+    rows = _rows(read)
+    assert ("no_review", "review", None) in rows, rows
+    assert rows[("no_review", "review", None)]["accepted"] == 1
+    assert not [key for key in rows if key[0] in {"person_review", "agent_review"}]
+
+
+def test_an_agents_request_review_then_own_accept_is_no_review(rounds_audit):
+    """Requesting review and then accepting it yourself is still no review.
+
+    The two calls are separate here, so this is the shape that covers a request made and
+    then answered by the one who made it, rather than the one write ``mark_done`` makes.
     """
     db, read = rounds_audit
-    with sqlite3.connect(_path(db)) as raw, seeded(raw):
-        _node(raw, "unreviewed", plan="plan", state="accepted")
-        _event(raw, "unreviewed", "node_created", actor=AGENT)
-        _event(raw, "unreviewed", "state_transition", new="accepted", actor=None)
-    assert ("no_review", None, None) in _rows(read)
+    from plans import service
+    from tests.review_settle_helpers import act, run
+
+    plan, _phase, _steps = run(db)
+    task = str(service.add_node(plan.id, kind="task", title="Own work",
+                                acceptance_criteria="Mapped", db=db).id)
+    service.transition_node(task, "active", db=db)
+    asked = act(db, plan.id, "request_review", task, evidence="Mapped and checked.")
+    assert isinstance(asked, dict), f"the boundary refused the request: {asked}"
+    accepted = act(db, plan.id, "accept", task, verification_result="passed",
+                   evidence="Reviewed it myself.")
+    assert isinstance(accepted, dict), f"the boundary refused the accept: {accepted}"
+    db.commit()
+    rows = _rows(read)
+    assert ("no_review", None, None) in rows, rows
+    assert not [key for key in rows if key[0] in {"person_review", "agent_review"}]
 
 
 # --- one verdict, one task ----------------------------------------------------------------
@@ -295,6 +329,127 @@ def _hour(index: int) -> str:
 
 def _by_kind(result):
     return {(row["kind"], row["workflow_ref"], row["workflow_step"]): row for row in result["rows"]}
+
+
+def test_a_task_accepted_first_time_is_one_round(rounds_audit):
+    """One attempt, accepted: one round, and that round is the first."""
+    db, read = rounds_audit
+    with sqlite3.connect(_path(db)) as raw, seeded(raw):
+        _chain(raw, "first", rounds=1, at=CREATED)
+    row = _by_kind(read())[("agent_review", None, None)]
+    assert (row["accepted"], row["first_round"], row["rounds_total"]) == (1, 1, 1)
+    assert row["rounds_1"] == 1 and row["rounds_4_plus"] == 0
+
+
+def test_accept_with_follow_up_is_new_work_not_another_round(rounds_audit):
+    """An accept-with-follow-up settles the task and starts new work: never another round.
+
+    Through the real writer: the task is accepted with a follow-up, and the follow-up is
+    settled on its own. Both are one round each, and neither is the other's second.
+    """
+    db, read = rounds_audit
+    from plans import service
+    from tests.review_settle_helpers import act, run
+
+    plan, _phase, _steps = run(db)
+    task = str(service.add_node(plan.id, kind="task", title="Base work",
+                                acceptance_criteria="Base done", db=db).id)
+    service.transition_node(task, "active", db=db)
+    asked = act(db, plan.id, "request_review", task, evidence="Base built and checked.")
+    assert isinstance(asked, dict), f"the boundary refused the request: {asked}"
+    settled = act(db, plan.id, "accept_with_follow_up", task, verification_result="passed",
+                  evidence="Base shipped.", title="Polish", acceptance_criteria="Polish done",
+                  size="unknown")
+    assert isinstance(settled, dict), f"the boundary refused the accept: {settled}"
+    follow_up = db.execute("SELECT id FROM plan_nodes WHERE follow_up_of=?", (task,)).fetchone()
+    assert follow_up is not None
+    follow_id = str(follow_up["id"])
+    service.transition_node(follow_id, "active", db=db)
+    asked_again = act(db, plan.id, "request_review", follow_id, evidence="Polish built.")
+    assert isinstance(asked_again, dict), f"the boundary refused the request: {asked_again}"
+    done = act(db, plan.id, "accept", follow_id, verification_result="passed",
+               evidence="Polish checked.")
+    assert isinstance(done, dict), f"the boundary refused the accept: {done}"
+    db.commit()
+    rows = read()["rows"]
+    assert sum(row["accepted"] for row in rows) == 2, rows
+    assert sum(row["first_round"] for row in rows) == 2, rows
+    assert all(row["rounds_2"] == 0 and row["rounds_3"] == 0 and row["rounds_4_plus"] == 0
+               for row in rows), rows
+
+
+def test_person_and_agent_reviews_are_separate_kinds(rounds_audit):
+    """A person's verdict and an agent's are counted apart, and never guessed into each other.
+
+    The old version of this test also seeded a verdict with no actor and no verifier, which
+    the plan code cannot write; what that case is now covered by is
+    ``test_a_code_named_verifier_lands_in_other_naming_it``, the id the system writes when
+    it closes a review in someone's place.
+    """
+    db, read = rounds_audit
+    with sqlite3.connect(_path(db)) as raw, seeded(raw):
+        _chain(raw, "by-person", rounds=1, at=CREATED, actor=PERSON, reviewer=PERSON)
+        _chain(raw, "by-agent", rounds=1, at=(_NOW - timedelta(hours=11)).isoformat())
+    rows = _by_kind(read())
+    assert rows[("person_review", None, None)]["accepted"] == 1
+    assert rows[("agent_review", None, None)]["accepted"] == 1
+
+
+def test_a_workflow_gate_step_is_a_kind_of_its_own(rounds_audit):
+    """A workflow acceptance gate is its own kind, whoever answers it.
+
+    Through the record the metric reads: the gate flags on the node's own ``node_created``
+    payload, which is where ``plans.gate_handoff_record`` reads them from.
+    """
+    db, read = rounds_audit
+    with sqlite3.connect(_path(db)) as raw, seeded(raw):
+        _chain(raw, "gate", rounds=1, at=CREATED, actor=PERSON, gate=GATE_PERSON,
+               workflow_ref="build-release", workflow_step="sign")
+    row = _by_kind(read())[("workflow_gate", "build-release", "sign")]
+    assert row["gate_mode"] == "person" and row["accepted"] == 1
+    # Who answered it does not move the kind.
+    assert ("person_review", "build-release", "sign") not in _by_kind(read())
+
+
+def test_sent_back_and_still_open_counts_beside_accepted(rounds_audit):
+    """A send-back still waiting counts beside accepted, and an accepted one counts once."""
+    db, read = rounds_audit
+    hour = _NOW - timedelta(hours=11)
+    with sqlite3.connect(_path(db)) as raw, seeded(raw):
+        # Sent back by the person; its revision is still being redone.
+        _node(raw, "open-0", state="closed", sent_back=1)
+        _event(raw, "open-0", "node_created", actor=PERSON)
+        _event(raw, "open-0", "review_rejected", actor=PERSON, prior="review_requested",
+               new="review_requested", at=CREATED, payload={"feedback": "x"})
+        _node(raw, "open-revision", state="active", follow_up_of="open-0")
+        _event(raw, "open-revision", "node_created", actor=PERSON)
+        _event(raw, "open-revision", "revision_created", actor=PERSON, at=CREATED)
+        # Sent back and since accepted: accepted, and never still open.
+        _chain(raw, "done", rounds=2, at=hour.isoformat())
+        # Sent back by an agent, its revision also still open.
+        _node(raw, "agent-open-0", state="closed", sent_back=1)
+        _event(raw, "agent-open-0", "node_created", actor=AGENT)
+        _event(raw, "agent-open-0", "review_rejected", actor=AGENT, prior="review_requested",
+               new="review_requested", at=hour.isoformat(), payload={"feedback": "x"})
+        _node(raw, "agent-open-revision", state="review_requested", follow_up_of="agent-open-0")
+        _event(raw, "agent-open-revision", "node_created", actor=AGENT)
+        _event(raw, "agent-open-revision", "revision_created", actor=AGENT, at=hour.isoformat())
+        # Sent back before the window and still open: not this window's send-back.
+        began = (_NOW - timedelta(days=9)).replace(hour=12)
+        _node(raw, "old-0", state="closed", sent_back=1)
+        _event(raw, "old-0", "node_created", actor=AGENT, at=began.isoformat())
+        _event(raw, "old-0", "review_rejected", actor=AGENT, prior="review_requested",
+               new="review_requested", at=began.isoformat(), payload={"feedback": "x"})
+        _node(raw, "old-revision", state="active", follow_up_of="old-0")
+        _event(raw, "old-revision", "node_created", actor=AGENT, at=began.isoformat())
+        _event(raw, "old-revision", "revision_created", actor=AGENT, at=began.isoformat())
+    rows = read()["rows"]
+    assert sum(row["still_open_after_send_back"] for row in rows) == 2, rows
+    kinds = _by_kind(read())
+    assert kinds[("person_review", None, None)]["still_open_after_send_back"] == 1
+    assert kinds[("agent_review", None, None)]["still_open_after_send_back"] == 1
+    # The chain that was sent back and then accepted is not counted twice.
+    assert kinds[("agent_review", None, None)]["accepted"] == 1
 
 
 def test_two_and_four_round_chains_land_in_their_buckets(rounds_audit):
