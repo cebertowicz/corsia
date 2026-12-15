@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { openExternalUrl } from '$lib/linkTargetResolver';
 
-	/** A change list: its heading, the first three lines, and "Show all N" for the rest. */
+	/** A change list: its heading, the first three lines, "Show all N" for the rest, and a link to the full list when the lines are only the highlights. */
 	interface Props {
 		heading: string;
 		items: string[];
@@ -29,4 +29,5 @@
 	ul { margin: 0; padding-left: var(--space-5); }
 	li + li { margin-top: var(--space-1); }
 	.show-all { justify-self: start; border: 0; background: transparent; padding: 0; color: var(--accent-text); font: inherit; cursor: pointer; }
+	@media (pointer: coarse) { .show-all { min-height: var(--touch-target); } }
 </style>
