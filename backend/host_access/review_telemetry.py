@@ -34,7 +34,7 @@ _USAGE_FIELDS = ("prompt_tokens", "completion_tokens", "cache_creation_tokens",
                  "cache_read_tokens", "total_tokens", "cost_usd")
 
 
-def _recorded_usage(telemetry: IsolatedStructuredTelemetry) -> dict[str, int | float | None]:
+def recorded_usage(telemetry: IsolatedStructuredTelemetry) -> dict[str, int | float | None]:
     """Reviewer tokens in the disjoint ledger contract; Codex's cached subset converts once, in its owner."""
     if telemetry.harness != "codex":
         return {name: getattr(telemetry, name) for name in _USAGE_FIELDS}
@@ -69,7 +69,7 @@ class ReviewTelemetry:
                 await run_in_db(
                     record_llm_usage, self.thread_id,
                     detached_usage_model_id(telemetry, telemetry.reported_model),
-                    _recorded_usage(telemetry),
+                    recorded_usage(telemetry),
                     source=f"host_access_{self.review_kind}_review",
                     ttft_ms=None, harness=telemetry.harness,
                     vendor_account_id=self.account_id,

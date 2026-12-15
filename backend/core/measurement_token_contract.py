@@ -6,7 +6,7 @@ from __future__ import annotations
 CLAUDE_CODE_SOURCE = "external_harness:claude-code"
 CODEX_SOURCE = "external_harness:codex"
 TOKEN_BUCKETS = ("prompt_tokens", "completion_tokens", "cache_creation_tokens", "cache_read_tokens")
-_REVIEW_SOURCES = "'host_access_action_review','host_access_application_review'"
+_REVIEW_SOURCES = "'host_access_action_review','host_access_application_review','thread_title'"
 
 
 def _column(alias: str, name: str) -> str:
