@@ -439,7 +439,7 @@ async def test_save_without_a_string_offer_id_is_a_fixed_refusal(client, session
     _confirmed(_key(sessions))
     refused = await client.post("/api/saved-logins/offer/save", json=body, headers=_person())
     assert refused.status_code == 400
-    assert refused.json() == {"detail": "Couldn’t do that: the request didn’t name a valid chat. Send it again with the chat’s id."}
+    assert refused.json() == {"detail": "Couldn’t save the login: the request didn’t name the offer. Read the chat’s offer again, then send its offer_id."}
     assert offers.pending_offer(_key(sessions)) is not None  # the shown offer is untouched
     assert saved_logins.list_logins() == []
 

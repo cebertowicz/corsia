@@ -32,6 +32,8 @@ router = APIRouter(prefix="/api/saved-logins", tags=["saved-logins"])
 
 _NO_THREAD = "Couldn’t find this chat. Sign in again in another chat to save the login."
 _BAD_BODY = "Couldn’t do that: the request didn’t name a valid chat. Send it again with the chat’s id."
+#: Save's refusal when the chat is named and the offer is not.
+_NO_OFFER_ID = "Couldn’t save the login: the request didn’t name the offer. Read the chat’s offer again, then send its offer_id."
 #: The person's words for a delete with nothing to delete; the saved-logins module keeps its neutral text.
 _NO_LOGIN_TO_DELETE = "There’s no saved login to delete."
 #: Save's answer to any other key store refusal. The offer is kept, so Save can be pressed again;
@@ -73,8 +75,10 @@ async def _save_ids(request: Request) -> tuple[str, str]:
     """The ``thread_id`` and the shown offer's ``offer_id``; any other shape is a fixed refusal."""
     body = await _body_object(request)
     thread_id, offer_id = body.get("thread_id"), body.get("offer_id")
-    if not isinstance(thread_id, str) or not thread_id or not isinstance(offer_id, str) or not offer_id:
+    if not isinstance(thread_id, str) or not thread_id:
         raise HTTPException(400, _BAD_BODY)
+    if not isinstance(offer_id, str) or not offer_id:
+        raise HTTPException(400, _NO_OFFER_ID)
     return thread_id, offer_id
 
 

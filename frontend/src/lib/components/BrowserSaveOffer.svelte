@@ -98,10 +98,18 @@
 		return () => observer.disconnect();
 	});
 
-	async function ask(retry = false) {
+	// One read at a time: a second one waits its turn, so answers apply in the order they were asked and the newest comes last.
+	let reading: Promise<SaveOffer | null> | null = null;
+
+	/** `wanted` is checked before the read and again on its answer: a read whose reason has gone asks nothing and changes nothing. */
+	async function ask(retry = false, wanted = () => true) {
 		const mine = generation;
-		const next = await fetchSaveOffer(threadId);
-		if (mine !== generation) return;
+		while (reading) await reading;
+		if (mine !== generation || !wanted()) return;
+		const read = reading = fetchSaveOffer(threadId);
+		const next = await read;
+		if (reading === read) reading = null;
+		if (mine !== generation || !wanted()) return;
 		askAgain = next === null && !retry;
 		if (!next) return;
 		// Each sign-in replaces the offer the server holds and Save posts the shown offer's id, so the dock always shows
@@ -136,6 +144,7 @@
 	/** Forget everything about this stream: a new thread, a reconnect or a closed pane starts clean. */
 	export function reset() {
 		generation++;
+		reading = null;
 		typedInPasswordPage = false;
 		askAgain = false;
 		announcement = '';
@@ -188,15 +197,17 @@
 		// Emptied while the save runs, so the same failure line twice in a row is still a change the live region reads out.
 		announcement = '';
 		const mine = generation, mineShown = shown;
-		const result = await saveOffer(threadId, offer.offer_id);
+		const sent = offer;
+		const result = await saveOffer(threadId, sent.offer_id);
 		if (mine !== generation || mineShown !== shown || !offer) return;
 		// The server holds a different offer: a sign-in landed while this save was in flight. Ask again before deciding:
 		// the newer offer takes the dock, and this save stored nothing.
 		if (!result.saved && result.status === 409) {
-			const before = shown;
-			await ask(true);
-			// The re-read is a round trip: a reset or a move to another site meanwhile leaves this answer with no dock to show it in.
-			if (mine !== generation || shown !== before || !offer) return;
+			// Only while the dock still shows the refused offer: a newer sign-in's own read may have replaced it already, and
+			// Not now, a move to another site or a reset closes it, after which this answer has no dock to show in.
+			const refusedStillShown = () => offer === sent;
+			await ask(true, refusedStillShown);
+			if (!refusedStillShown()) return;
 		}
 		saving = false;
 		// Save was disabled while it ran, so focus may have dropped to the document. Focus moves only if it is still in the
