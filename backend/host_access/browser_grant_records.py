@@ -15,7 +15,8 @@ and ``release``. ``browser_grant_copy`` filters copies and kept sign-ins against
 The fence: every ``end`` raises it for (profile, domain), also when its record write fails. The clear that
 ``end`` scheduled lowers it with ``release`` once the site is cleared or its browsers are confirmed closed.
 While it is up, agent commands on every browser holding the profile are refused. A clear whose browser
-can be neither closed nor terminated never releases it, so the refusal lasts until restart.
+can't be confirmed closed doesn't release it; once no browser holds the profile, ``lift`` lowers it for a
+domain still PENDING, since the next launch clears that site before it serves (``browser_grant_cleanup``).
 
 Locks: ``_records_lock`` serializes the record file and the state dicts, is held across that small file's
 I/O, and is never taken on the event loop except by ``arm`` and ``end`` where the grant code calls them.
@@ -28,6 +29,7 @@ import enum
 import json
 import logging
 import threading
+from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -203,6 +205,12 @@ def release(profile: str, domain: str) -> None:
             _fences[(profile, domain)] = remaining
         else:
             _fences.pop((profile, domain), None)
+
+
+def lift(profile: str, domains: Iterable[str]) -> list[str]:
+    """Lower the fence for each of ``domains`` (still PENDING, with no browser holding the profile); the lowered ones."""
+    with _fence_lock:
+        return [domain for domain in domains if _fences.pop((profile, domain), None) is not None]
 
 
 def fenced(profile: str | None) -> bool:

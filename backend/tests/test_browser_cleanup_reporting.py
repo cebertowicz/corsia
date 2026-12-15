@@ -184,6 +184,59 @@ async def test_cancelled_command_is_cleaned_up_before_a_fresh_browser(synthetic_
 
 
 @pytest.mark.asyncio
+async def test_an_action_during_the_reap_waits_and_the_fresh_browser_is_never_signalled(synthetic_browser, monkeypatch):
+    from host_access import browser_cli, browser_session_launch, browser_session_reap, processes
+    owner = synthetic_browser.owner
+    await owner.run('thread', ['snapshot'])
+    runtime = owner._sessions['thread']
+    invoke = owner._invoke
+    monkeypatch.setattr(owner, '_invoke', AsyncMock(side_effect=browser_cli.CommandCancelled(
+        sessions.CommandResult(-1, '', '', completion='unknown'))))
+    with pytest.raises(asyncio.CancelledError):
+        await owner.run('thread', ['snapshot'])
+    monkeypatch.setattr(owner, '_invoke', invoke)
+    assert runtime.record.terminal_state == 'death_unverified'
+    signalled, closed = [], []
+    stop, close_after_failure = processes.stop_orphan_group, browser_session_launch.close_after_failure
+
+    def recording_stop(pid, *args, **kwargs):
+        signalled.append(pid)
+        return stop(pid, *args, **kwargs)
+
+    async def recording_close(target):
+        closed.append(target)
+        return await close_after_failure(target)
+    monkeypatch.setattr(processes, 'stop_orphan_group', recording_stop)
+    monkeypatch.setattr(browser_session_launch, 'close_after_failure', recording_close)
+    entered, held = asyncio.Event(), asyncio.Event()
+    daemon_gone = browser_session_reap._daemon_gone
+
+    def held_stop(*args):
+        asyncio.run_coroutine_threadsafe(_set(entered), loop).result()
+        asyncio.run_coroutine_threadsafe(held.wait(), loop).result()
+        return daemon_gone(*args)
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(browser_session_reap, '_daemon_gone', held_stop)
+    first = asyncio.create_task(owner.run('thread', ['snapshot']))
+    await asyncio.wait_for(entered.wait(), 5)
+    second = asyncio.create_task(owner.run('thread', ['snapshot']))
+    await asyncio.sleep(0.3)
+    # Mid-stop: the second action waits on the reap, and nothing new is admitted for the thread meanwhile.
+    assert not second.done() and owner._sessions['thread'] is runtime
+    held.set()
+    await asyncio.wait_for(asyncio.gather(first, second), 30)
+    fresh = owner._sessions['thread']
+    assert fresh is not runtime and fresh.record.binding.pid != runtime.record.binding.pid
+    assert set(signalled) <= {runtime.record.binding.pid} and closed == [runtime]
+    assert synthetic_browser.children[fresh.record.session].poll() is None
+    await owner.close_thread('thread')
+
+
+async def _set(event):
+    event.set()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('method', ['command', 'close'])
 @pytest.mark.parametrize('recovery', ['pending', 'operator_required'])
 async def test_tool_preserves_cleanup_disposition(monkeypatch, method, recovery):
