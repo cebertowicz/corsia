@@ -7,12 +7,12 @@ vi.mock('$lib/api/docOwnership', async (original) => ({ ...(await original<typeo
 import type { DocOwnership } from '$lib/api/docOwnership';
 
 const agent = (id: string, name: string, status = 'ready', responsibility = '') => ({ id, name, status, responsibility });
-const SHARED = 'Giving it to an agent would hide it from the other people who use CORSIA here.';
+const SHARED = 'Giving it to an agent hides it from sam.';
 function ownership(patch: Partial<DocOwnership> = {}): DocOwnership {
 	return {
 		owner: { kind: 'agent', id: 'a1', name: 'Release planning', label: 'Release planning' },
 		supervisor: { id: 'a2', name: 'Research coordinator', source: 'picked', status: 'ready' },
-		can_act: true, multi_person: false, multi_person_refusal: null, scope: 'project',
+		can_act: true, multi_person: false, shared_access_note: null, other_accounts: [], scope: 'project',
 		choices: [agent('a1', 'Release planning'), agent('a2', 'Research coordinator')],
 		...patch,
 	};
@@ -65,14 +65,46 @@ describe('DocOwnerControl', () => {
 		item('owner').click(); await settle();
 		expect(options()).toContain('You');
 	});
-	it('offers only You for a shared owner while preserving supervisor choices', async () => {
-		await render(ownership({ owner: { kind: 'person', id: null, name: null, label: 'You' }, multi_person: true, multi_person_refusal: SHARED }));
+	it('offers agents for a shared owner while preserving supervisor choices', async () => {
+		await render(ownership({ owner: { kind: 'person', id: null, name: null, label: 'You' }, multi_person: true, shared_access_note: SHARED, other_accounts: ['sam'] }));
 		item('owner').click(); await settle();
-		expect(options()).toEqual(['You']);
+		expect(options()).toEqual(['You', 'Release planning', 'Research coordinator']);
 		expect(picker()!.textContent).toContain(SHARED);
 		item('supervisor').click(); await settle();
 		expect(options()).toEqual(['Release planning', 'Research coordinator']);
 		expect(picker()!.textContent).not.toContain(SHARED);
+	});
+	it('confirms a shared handover before saving', async () => {
+		await render(ownership({ owner: { kind: 'person', id: null, name: null, label: 'You' }, shared_access_note: SHARED, other_accounts: ['sam'] }));
+		item('owner').click(); await settle();
+		document.body.querySelector<HTMLElement>('[role="option"][aria-label="Release planning"]')!.click(); await settle();
+		expect(changed).not.toHaveBeenCalled();
+		expect(document.getElementById('owner-options-option-a1')!.getAttribute('aria-selected')).toBe('true');
+		changed.mockResolvedValue(ownership());
+		[...picker()!.querySelectorAll('button')].find((button) => button.textContent === 'Give it anyway')!.click(); await settle();
+		expect(changed).toHaveBeenCalledWith('doc', { owner: 'a1', hide_from_others: true });
+	});
+	it('clears confirmation on close and another pick', async () => {
+		await render(ownership({ owner: { kind: 'person', id: null, name: null, label: 'You', recorded_viewer: true }, shared_access_note: SHARED, other_accounts: ['sam'] }));
+		item('owner').click(); await settle();
+		document.body.querySelector<HTMLElement>('[role="option"][aria-label="Release planning"]')!.click(); await settle();
+		document.body.querySelector<HTMLElement>('[role="option"][aria-label="You"]')!.click(); await settle();
+		expect(changed).not.toHaveBeenCalled();
+		item('owner').click(); await settle();
+		document.body.querySelector<HTMLElement>('[role="option"][aria-label="Release planning"]')!.click(); await settle();
+		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await settle();
+		item('owner').click(); await settle();
+		expect(picker()!.textContent).not.toContain('Give it anyway');
+	});
+	it('opens confirmation when the server reports a newly shared account', async () => {
+		const now = ownership({ owner: { kind: 'person', id: null, name: null, label: 'You' }, shared_access_note: SHARED, other_accounts: ['sam'] });
+		changed.mockRejectedValue(new OwnershipChangeError(409, SHARED + ' Choose Give it anyway to go ahead.', now));
+		const onChange = vi.fn();
+		await render(ownership({ owner: { kind: 'person', id: null, name: null, label: 'You' } }), onChange);
+		item('owner').click(); await settle();
+		document.body.querySelector<HTMLElement>('[role="option"][aria-label="Release planning"]')!.click(); await settle();
+		expect(onChange).toHaveBeenCalledWith(now);
+		expect(picker()!.textContent).toContain('Give it anyway');
 	});
 	it('offers only You and the agents who may own a document agents follow as instructions, and every agent as supervisor', async () => {
 		await render(ownership({ owner_choices: ['a2'] }));

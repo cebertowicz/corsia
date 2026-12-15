@@ -16,6 +16,7 @@
 	let search = $state('');
 	let active = $state(0);
 	let saving = $state(false);
+	let confirmation = $state<{ id: string; name: string } | null>(null);
 	let pending = $state<{ role: Role; id: string; name: string } | null>(null);
 	let failed = $state<{ role: Role; message: string } | null>(null);
 	let group = $state<HTMLElement>();
@@ -47,28 +48,35 @@
 	const agents = $derived(ownership.choices.map((choice) => ({ id: choice.id, name: choice.name, responsibility: choice.responsibility ?? '', paused: choice.status === 'paused' })));
 	// Every person may take ownership, including when another person is recorded. A document agents follow as instructions offers only the agents who may own it.
 	const ownerAgents = $derived(ownership.owner_choices ? agents.filter((choice) => ownership.owner_choices?.includes(choice.id)) : agents);
-	const ownerChoices = $derived([{ id: 'user', name: 'You', responsibility: '', paused: false }, ...(ownership.multi_person_refusal ? [] : ownerAgents)]);
+	const ownerChoices = $derived([{ id: 'user', name: 'You', responsibility: '', paused: false }, ...ownerAgents]);
 	const options = $derived(picker === 'owner' ? ownerChoices : agents);
 	const matches = $derived(options.filter((choice) => choice.name.toLowerCase().includes(search.trim().toLowerCase())));
 
 	function open(role: Role, button: HTMLButtonElement) {
-		if (picker === role) { picker = null; return; }
+		if (picker === role) { close(); return; }
+		confirmation = null;
 		anchor = button; picker = role; search = '';
 		const list = role === 'owner' ? ownerChoices : agents;
 		active = Math.max(0, list.findIndex((choice) => choice.id === (role === 'owner' ? ownerId : supervisorId)));
 	}
-	function close() { picker = null; }
+	function close() { picker = null; confirmation = null; }
 	// A row turns inert whenever it waits on a load, a switch to another document or a reload of this one; a picker left open would offer a pick that choose() drops without a word.
-	$effect(() => { if (inert) picker = null; });
+	$effect(() => { if (inert) close(); });
 	function restoreFocus() { void tick().then(() => (anchor?.isConnected ? anchor : null)?.focus()); }
 	function keys(event: KeyboardEvent) {
 		if (event.key === 'Enter' && matches.length) { event.preventDefault(); void choose(matches[Math.min(active, matches.length - 1)]); return; }
 		const index = agentOptionIndex(event.key, active, matches.length);
 		if (index !== undefined && index !== null) { event.preventDefault(); active = index; }
 	}
-	async function choose(choice: { id: string; name: string }) {
+	async function choose(choice: { id: string; name: string }, confirmed = false) {
 		const role = picker;
 		if (!role || saving || inert) return;
+		confirmation = null;
+		if (!confirmed && role === 'owner' && choice.id !== 'user' && ownership.shared_access_note) {
+			confirmation = choice;
+			active = Math.max(0, matches.findIndex((item) => item.id === choice.id));
+			return;
+		}
 		picker = null;
 		restoreFocus();
 		if (choice.id === (role === 'owner' ? ownerId : supervisorId)
@@ -78,8 +86,14 @@
 		saving = true; failed = null;
 		try {
 			// Each pick sends only its own field; the server keeps the other as it is.
-			settle(await changeOwnership(artifactId, role === 'owner' ? { owner: choice.id } : { supervisor: choice.id }));
+			settle(await changeOwnership(artifactId, role === 'owner' ? { owner: choice.id, ...(confirmed ? { hide_from_others: true } : {}) } : { supervisor: choice.id }));
 		} catch (error) {
+			if (role === 'owner' && error instanceof OwnershipChangeError && error.status === 409 && error.ownership?.shared_access_note && error.detail === `${error.ownership.shared_access_note} Choose Give it anyway to go ahead.`) {
+				settle(error.ownership);
+				picker = 'owner'; confirmation = choice;
+				active = Math.max(0, matches.findIndex((item) => item.id === choice.id));
+				return;
+			}
 			const detail = error instanceof OwnershipChangeError && error.status < 500 ? error.detail : null;
 			failed = { role, message: !navigator.onLine ? `Couldn’t change the ${role} because you’re offline. Reconnect and try again.` : detail ?? `Couldn’t change the ${role}. Try again.` };
 			// A refusal carries the document's ownership as it is now, so the list matches the sentence instead of offering the refused pick again.
@@ -120,7 +134,8 @@
 			<label for={`${role}-choice`}>{role === 'owner' ? 'Owner' : 'Supervisor'}</label>
 			<input id={`${role}-choice`} role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={`${role}-options`} aria-activedescendant={matches.length ? `${role}-options-option-${matches[Math.min(active, matches.length - 1)].id}` : undefined} aria-describedby={failed?.role === role ? `${role}-error` : undefined} placeholder={role === 'owner' ? 'Search' : 'Search agents'} autocomplete="off" value={search} oninput={(event) => { search = event.currentTarget.value; active = 0; }} onkeydown={keys} />
 			{#if options.length}<AgentOptions id={`${role}-options`} label={role === 'owner' ? 'Owners' : 'Supervisors'} {matches} active={Math.min(active, matches.length - 1)} {choose} compact />{/if}
-			{#if role === 'owner' && ownership.multi_person_refusal}<p class="note">{ownership.multi_person_refusal}</p>{/if}
+			{#if role === 'owner' && ownership.shared_access_note}<p class="note">{ownership.shared_access_note}</p>{/if}
+			{#if role === 'owner' && confirmation}<button type="button" class="link" onclick={() => confirmation && choose(confirmation, true)}>Give it anyway</button>{/if}
 			{#if ownership.scope === null}<p class="note">Couldn’t load the agents for this document. Reload the page to try again.</p>
 			{:else if !options.length}<p class="note">There are no agents in this {ownership.scope} to choose from.</p>{/if}
 			{#if failed?.role === role}<p id={`${role}-error`} class="failure" role="status">{failed.message}</p>{/if}
