@@ -135,7 +135,7 @@ def eligible_delegation_row(
         return None, None, "model is required; there is no silent default."
 
     from infra.database import get_db
-    from llm.account_catalog import effective_status
+    from llm.account_catalog import effective_status, turn_entry
 
     db = get_db()
     try:
@@ -169,7 +169,7 @@ def eligible_delegation_row(
         )
     on_account = f" on account {_account_label(account_id)!r} ({account_id})" if account_id is not None else ""
     status, status_reason = effective_status(status_row)
-    selected = next((item["account_id"] for item in status_row.get("runs_on") or () if item["selected"]), None)
+    selected = (turn_entry(status_row) or {}).get("account_id")
     if account_id is not None and status_row.get("connection") in ("codex", "claude-code") and (
             selected != account_id and status == "ready"):
         return None, None, f"model {requested!r} does not run{on_account}: it belongs to another vendor."

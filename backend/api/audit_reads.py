@@ -5,6 +5,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.audit_agent_hours import read_agent_hours
+from api.audit_review_rounds import read_review_rounds
+from api.audit_usage_by_kind import read_usage_by_kind
 from api import usage_rollup
 from infra.audit_reads import AuditReadError, read_audit_metric
 from infra.auth import require_user
@@ -22,13 +24,15 @@ async def audit_metric(
     user: dict = Depends(require_user),
 ) -> dict:
     """Return one fixed metric within the authenticated user's project scope."""
-    if metric in ("agent_hours", "agent_day_levels"):
+    if metric in ("agent_hours", "agent_day_levels", "usage_by_kind"):
         usage_rollup.schedule_refresh()
     try:
         return await run_in_db(
             lambda: read_audit_metric(
                 thread_id, user["id"], metric, since=since, until=until,
                 agent_hours_reader=read_agent_hours,
+                usage_by_kind_reader=read_usage_by_kind,
+                review_rounds_reader=read_review_rounds,
             )
         )
     except AuditReadError as exc:

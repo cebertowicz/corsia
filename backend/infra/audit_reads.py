@@ -21,7 +21,7 @@ from infra.audit_set_aside import set_aside
 
 AUDIT_METRICS = (
     "checkpoint_health", "lease_reviews", "plan_activity", "seat_usage", "stored_message_pressure",
-    "agent_hours", "agent_day_levels", "limit_stops", "set_aside"
+    "agent_hours", "agent_day_levels", "usage_by_kind", "review_rounds", "limit_stops", "set_aside"
 )
 MAX_WINDOW = timedelta(days=7)
 #: Metrics read by their own module from (db, caller user, since, until).
@@ -32,11 +32,18 @@ _WINDOWED_READERS = {
     # Set-aside rows carry no user or project: counts only, and only code-named kinds by name.
     "set_aside": lambda db, _user_id, since, until: set_aside(db, since, until),
 }
+#: Metrics whose rows come from a reader the caller supplies. The hours metrics take the
+#: metric name and both scopes; the rest take the caller's user alone.
+_HOURS_READER_METRICS = ("agent_hours", "agent_day_levels")
+_READER_METRICS = _HOURS_READER_METRICS + ("usage_by_kind", "review_rounds")
 MAX_ROWS = 50
 TOP_PRESSURE_ROWS = 10
 MAX_BYTES = 16 * 1024
 TIMEOUT_SECONDS = 1.5
 LIMIT_REFUSAL_MAX_CHARS = 1000
+#: Metrics scoped to the caller's user: neither the install nor one project.
+_CALLER_USER_METRICS = {"seat_usage", "plan_activity", "agent_hours", "agent_day_levels",
+                        "usage_by_kind", "review_rounds"}
 
 
 class AuditReadError(Exception):
@@ -68,7 +75,7 @@ def _window(metric: str, since: str | None, until: str | None) -> tuple[str | No
         raise AuditReadError("invalid_window", "Use a positive window of no more than seven days.")
     if metric == "agent_day_levels" and any(d.hour or d.minute or d.second or d.microsecond for d in (start, end)):
         raise AuditReadError("invalid_window", "Use UTC midnight for both bounds, for example 2026-01-01T00:00:00Z.")
-    if metric == "agent_hours" and any(d.minute or d.second or d.microsecond for d in (start, end)):
+    if metric in ("agent_hours", "usage_by_kind") and any(d.minute or d.second or d.microsecond for d in (start, end)):
         raise AuditReadError("invalid_window", "Use whole UTC hours, for example 2026-01-01T00:00:00Z.")
     return start.isoformat(), end.isoformat()
 
@@ -79,7 +86,7 @@ def _timeout_error(metric: str, since: str | None) -> AuditReadError:
             "Audit read timed out; supply since and until to rank recently updated threads."
             if since is None else "Audit read timed out; narrow the activity window."
         )
-    elif metric in ("agent_hours", "agent_day_levels"):
+    elif metric in ("agent_hours", "agent_day_levels", "usage_by_kind"):
         detail = ("Audit read timed out; narrow the window, or retry in a few minutes: "
                   "this read uses the hourly usage summary, which may still be catching up.")
     else:
@@ -286,6 +293,8 @@ def _read_audit_metric(
     since: str | None = None,
     until: str | None = None,
     agent_hours_reader=None,
+    usage_by_kind_reader=None,
+    review_rounds_reader=None,
 ) -> dict:
     """Read one fixed metric after binding the actor to its owned project."""
     if metric not in AUDIT_METRICS:
@@ -316,17 +325,18 @@ def _read_audit_metric(
                 raise AuditReadError(
                     "scope_denied", "Audit reads require a caller-owned thread in a project."
                 )
-            if metric in ("agent_hours", "agent_day_levels"):
+            if metric in _READER_METRICS:
                 assert start is not None and end is not None
-                if agent_hours_reader is None:
-                    raise AuditReadError(
-                        "unavailable",
-                        "This metric's reader was not supplied by the caller; report it as a defect. "
-                        "A host lease will not fix it.",
-                    )
-                rows = agent_hours_reader(
-                    db, metric, actor["user_id"], actor["project_id"], start, end, MAX_ROWS + 1,
-                )
+                hours_metric = metric in _HOURS_READER_METRICS
+                reader = (agent_hours_reader if hours_metric else
+                          usage_by_kind_reader if metric == "usage_by_kind" else review_rounds_reader)
+                if reader is None:
+                    raise AuditReadError("unavailable", "This metric's reader was not supplied by the "
+                                          "caller; report it as a defect. A host lease will not fix it.")
+                # The hours metrics also take the metric name and the project scope.
+                rows = (reader(db, metric, actor["user_id"], actor["project_id"], start, end,
+                               MAX_ROWS + 1) if hours_metric else
+                        reader(db, actor["user_id"], start, end, MAX_ROWS + 1))
                 if len(rows) > MAX_ROWS:
                     raise AuditReadError("result_limit", "Audit result exceeds the fixed row limit; narrow the window.")
             elif metric in _WINDOWED_READERS:
@@ -344,8 +354,7 @@ def _read_audit_metric(
     result: dict[str, object] = {
         "metric": metric,
         "scope": "install_accounts" if metric == "limit_stops" else "install" if metric == "set_aside" else (
-            "caller_user" if metric in {"seat_usage", "plan_activity", "agent_hours", "agent_day_levels"}
-            else "caller_user_and_project"
+            "caller_user" if metric in _CALLER_USER_METRICS else "caller_user_and_project"
         ),
         "window": [start, end] if start is not None else None,
         "rows": rows,
@@ -365,6 +374,8 @@ def read_audit_metric(
     since: str | None = None,
     until: str | None = None,
     agent_hours_reader=None,
+    usage_by_kind_reader=None,
+    review_rounds_reader=None,
 ) -> dict:
     """Read a fixed metric and count success or denial without private contents."""
     metric_name = metric if metric in AUDIT_METRICS else "invalid"
@@ -372,6 +383,8 @@ def read_audit_metric(
         result = _read_audit_metric(
             actor_thread_id, user_id, metric, since=since, until=until,
             agent_hours_reader=agent_hours_reader,
+            usage_by_kind_reader=usage_by_kind_reader,
+            review_rounds_reader=review_rounds_reader,
         )
     except AuditReadError as exc:
         emit_product_event(

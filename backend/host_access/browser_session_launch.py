@@ -149,9 +149,9 @@ async def verify_stream(owner: Any, runtime: Any, result: Any = None) -> None:
     await asyncio.to_thread(require_listener, runtime.record.binding.pid, actual)
 
 
-async def close_after_failure(runtime: Any) -> Exception | None:
-    """Retain an unresolved Chrome handle without replacing the original cleanup cause."""
-    from host_access.browser_session_state import BrowserSessionCleanupError
+async def close_after_failure(runtime: Any, cause: BaseException | None = None) -> Exception | None:
+    """Retain an unresolved Chrome handle; the log names ``cause``, which the returned error replaces upstream."""
+    from host_access.browser_session_state import BrowserSessionCleanupError, error_name
     if runtime.chrome is None:
         return None
     try:
@@ -159,7 +159,8 @@ async def close_after_failure(runtime: Any) -> Exception | None:
         runtime.chrome = None
         return None
     except Exception:
-        logger.exception("managed Chrome cleanup also failed during session recovery")
+        logger.exception("managed Chrome cleanup also failed during session recovery (after %s)",
+                         error_name(cause) if cause is not None else "a reap")
         return BrowserSessionCleanupError("managed Chrome cleanup could not be verified")
 
 

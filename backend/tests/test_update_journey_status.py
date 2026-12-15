@@ -72,6 +72,52 @@ def test_published_details_parse_changelog_and_cap_items(tmp_path):
     }
 
 
+def test_published_details_with_highlights_show_only_them_and_link_the_full_list(tmp_path):
+    from infra.update_changes import build_update_details
+
+    seed, clone = _repo_with_remote(tmp_path, "main")
+    (seed / "CHANGELOG.md").write_text(
+        "## Unreleased\n\n- Upcoming change\n\n"
+        "## v1.1.0 — Useful release\n\n### Highlights\n- Big thing\n- Other big thing\n\n"
+        "### Added\n- Small one\n- Small two\n\n### Fixed\n- Small three\n\n"
+        "## v1.0.0 — First\n\n### Added\n- Old\n"
+    )
+    _git(seed, "add", "CHANGELOG.md")
+    _git(seed, "commit", "-m", "release notes")
+    _git(seed, "tag", "v1.1.0")
+    _git(seed, "push", "--tags", "origin", "main")
+    _git(clone, "fetch", "origin", "main")
+
+    details = build_update_details(True, "main", _real_git(clone))
+
+    assert details.changes == {
+        "kind": "changelog",
+        "headline": "Useful release",
+        "items": ["Big thing", "Other big thing"],
+        "more": 0,
+        "full_list_url": "https://github.com/cebertowicz/corsia/blob/v1.1.0/CHANGELOG.md",
+    }
+
+
+def test_published_details_with_empty_highlights_keep_every_bullet_and_no_link(tmp_path):
+    from infra.update_changes import build_update_details
+
+    seed, clone = _repo_with_remote(tmp_path, "main")
+    (seed / "CHANGELOG.md").write_text(
+        "## v1.1.0 — Useful release\n\n### Highlights\n\n### Added\n- Small one\n"
+    )
+    _git(seed, "add", "CHANGELOG.md")
+    _git(seed, "commit", "-m", "release notes")
+    _git(seed, "tag", "v1.1.0")
+    _git(seed, "push", "--tags", "origin", "main")
+    _git(clone, "fetch", "origin", "main")
+
+    details = build_update_details(True, "main", _real_git(clone))
+
+    assert details.changes["items"] == ["Small one"]
+    assert "full_list_url" not in details.changes
+
+
 def test_development_details_drop_merge_subjects_and_disambiguate_dates(tmp_path):
     from infra.update_changes import build_update_details
 

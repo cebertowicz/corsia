@@ -7,6 +7,13 @@ import sqlite3
 from api.measurement_token_sql import ROLLUP_TOKEN_CLASS_SQL
 from api.usage_rollup import rollup_bound, usage_source
 
+# The kind a thread's own calls carry. One source of truth: the usage_by_kind
+# read splits its turn-own sources by the same CASE.
+THREAD_KIND_SQL = (
+    "CASE WHEN t.spawned_by IS NOT NULL THEN 'temporary_worker' "
+    "WHEN coalesce(t.agent_enabled,0)=1 THEN 'persistent_agent' ELSE 'other_chat' END"
+)
+
 
 def read_agent_hours(db: sqlite3.Connection, metric: str, user_id: str, project_id: str,
                      since: str, until: str, limit: int) -> list[dict]:
@@ -25,8 +32,7 @@ def read_agent_hours(db: sqlite3.Connection, metric: str, user_id: str, project_
         "WITH user_threads AS (SELECT id FROM threads WHERE user_id=:user_id), "
         "scoped AS (SELECT u.thread_id,u.hour,u.vendor_account_id,u.records, "
         "u.fresh_tokens,u.completion_tokens,u.cache_creation_tokens,u.cache_read_tokens, "
-        "CASE WHEN t.spawned_by IS NOT NULL THEN 'temporary_worker' "
-        "WHEN coalesce(t.agent_enabled,0)=1 THEN 'persistent_agent' ELSE 'other_chat' END AS kind, "
+        f"{THREAD_KIND_SQL} AS kind, "
         "CASE WHEN t.project_id IS NULL THEN 'no_project' WHEN t.project_id=:project_id "
         "THEN 'caller_project' ELSE 'another_project' END AS location, "
         "CASE WHEN u.vendor_account_id IS NULL THEN CASE WHEN instr(u.model,'/')>0 "
