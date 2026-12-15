@@ -4,7 +4,7 @@ A person's send may load a model oMLX has downloaded but not loaded, only when i
 fits in the memory free now and never by unloading another model. Nothing else
 loads a model: background work (warm-up, cache-warm, checkpoint, summary) asks
 oMLX whether the model is loaded and skips when it isn't
-(``omlx_lifecycle.require_loaded_model``, ``warm_cache``, ``probe_cache``).
+(``omlx_lifecycle.require_loaded_model``, ``warm_cache``, ``omlx_cache.probe_cache``).
 
 oMLX's ``get_engine`` loads a missing model on a chat request and evicts the
 least recently used unpinned model to make room, so "a send never unloads another model" is
