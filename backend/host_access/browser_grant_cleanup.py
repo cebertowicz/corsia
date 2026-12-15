@@ -90,21 +90,26 @@ async def _clear_runtime(runtime: Any, sites: list[str], origins: tuple[str, ...
 
 async def _close_failed(owner: Any, runtime: Any, cause: str) -> bool:
     """Close a browser whose clear failed, terminating Chrome if the close is not confirmed."""
+    # A close that can't be confirmed stops the browser's leftovers and drops it; runtime.leftover says
+    # whether any part is still running, and only a browser confirmed gone lowers the fence.
     try:
         result = await asyncio.wait_for(owner._close_one(runtime), COMMAND_TIMEOUT)
-        if result is None:
+        if result is None and not runtime.leftover:
             await _emit("browser_closed", cause)
             return True
-        log.warning("browser close after a failed site clear was not confirmed (%s)", type(result).__name__)
+        log.warning("browser close after a failed site clear was not confirmed (%s)",
+                    "leftover" if result is None else type(result).__name__)
     except Exception as exc:
         log.warning("browser close after a failed site clear was not confirmed (%s)", type(exc).__name__)
+    if runtime.leftover:
+        return False
     # Cancellation propagates: the caller then keeps the record and fence, so commands stay refused.
     try:
         if runtime.chrome is not None:
             await asyncio.wait_for(runtime.chrome.close(), COMMAND_TIMEOUT)
-            if await asyncio.wait_for(owner._close_one(runtime), COMMAND_TIMEOUT) is None:
-                await _emit("browser_closed", cause)
-                return True
+        if await asyncio.wait_for(owner._close_one(runtime), COMMAND_TIMEOUT) is None and not runtime.leftover:
+            await _emit("browser_closed", cause)
+            return True
     except Exception as exc:
         log.warning("browser termination after a failed site clear failed (%s)", type(exc).__name__)
     return False

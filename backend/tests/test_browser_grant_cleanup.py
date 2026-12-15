@@ -31,7 +31,7 @@ def outcomes(events):
 
 def runtime(profile):
     return SimpleNamespace(record=SimpleNamespace(profile=profile, site_profile=profile, copy_of=None, thread_id="thread"),
-                           action_lock=asyncio.Lock(), command_lock=asyncio.Lock(), attempt=None,
+                           action_lock=asyncio.Lock(), command_lock=asyncio.Lock(), attempt=None, leftover=False,
                            chrome=SimpleNamespace(endpoint="ws://test", closed=False))
 
 
@@ -119,6 +119,24 @@ async def test_oversized_cookie_reply_retains_record_and_fence_when_close_unconf
     assert calls == ["Storage.getCookies"]
     parent._close_one.assert_awaited_once()
     item.chrome.close.assert_awaited_once()
+    assert "example.com" in records.pending(profile)
+    assert records.fenced(profile)
+    assert outcomes(reset_records) == ["clear_failed"]
+
+
+@pytest.mark.asyncio
+async def test_close_that_leaves_a_leftover_keeps_the_fence(tmp_path, monkeypatch, reset_records):
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    item = runtime(profile)
+    parent = owner(item)
+
+    async def reaped_with_leftover(_runtime):
+        item.leftover = True  # A part of the browser was not confirmed gone after the stop.
+    parent._close_one = AsyncMock(side_effect=reaped_with_leftover)
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", AsyncMock(side_effect=ConnectionError()))
+    await cleanup.clear_running(parent, profile, "example.com", "revoked")
+    parent._close_one.assert_awaited_once()
     assert "example.com" in records.pending(profile)
     assert records.fenced(profile)
     assert outcomes(reset_records) == ["clear_failed"]

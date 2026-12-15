@@ -1,0 +1,145 @@
+"""End what is left of a browser whose close could not be confirmed, then let its thread start a fresh one.
+
+Runs under the runtime's command_lock while the failed runtime is still the thread's session, so no new
+runtime can be admitted for that thread until it finishes. It stops only processes CORSIA recorded for this
+one session: Chrome through the handle it spawned, the agent-browser daemon through the identity recorded at
+launch. The verdict comes from reads made after the stop. A part that can't be confirmed gone is left alone
+and named in the log; the record is dropped either way, so the thread's next browser action starts fresh.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import sys
+from functools import partial
+from typing import Any
+
+import psutil
+
+from host_access import browser_identity as identity, browser_session_launch as launch
+
+logger = logging.getLogger(__name__)
+REAPED = "the browser stopped responding, so CORSIA closed it. Run the browser command again; a fresh browser starts"
+# Off macOS agent-browser starts Chrome itself and CORSIA holds no handle to it, so it can't be confirmed gone.
+SERVER_STARTS_CHROME = sys.platform == "darwin"
+
+
+def _daemon_birth(binding: Any) -> float | None:
+    """The daemon's create time when the recorded process still runs, None when it is gone."""
+    try:
+        if identity.is_zombie(binding.pid):
+            return None
+        create_time = identity.process_create_time(identity.process_for_identity(binding.pid))
+    except identity.BrowserPidAbsent:
+        return None
+    if identity.creation_fingerprint_material(binding.pid, create_time) != binding.birth:
+        return None  # The pid was reused: the recorded daemon is gone.
+    return create_time
+
+
+def _still_recorded(binding: Any, birth: float, socket_dir: Any, session: str) -> bool | None:
+    """True only while the pid is the daemon recorded at launch: same birth, owner, group, executable and session
+    environment, the identity launch bound. None for anything else, so nothing else is ever signalled."""
+    try:
+        process = identity.process_for_identity(binding.pid)
+        if (not process.is_running() or identity.process_create_time(process) != birth
+                or process.uids().real != os.getuid() or os.getpgid(binding.pid) != binding.pid):
+            return None
+        if identity.executable_fingerprint_for_process(process)[1] != binding.executable:
+            return None
+        return True if identity.daemon_environment_matches(process, session=session, socket_dir=socket_dir) else None
+    except (psutil.Error, OSError, identity.BrowserIdentityError, identity.BrowserPidAbsent):
+        return None
+
+
+def _daemon_gone(binding: Any, socket_dir: Any, session: str) -> bool:
+    """Stop the recorded daemon if it still runs; report whether reads afterwards find it gone."""
+    from host_access.processes import stop_orphan_group
+    try:
+        birth = _daemon_birth(binding)
+        if birth is None:
+            return True
+        stop_orphan_group(binding.pid, partial(_still_recorded, binding, birth, socket_dir, session),
+                          ignore_zombie_leader=True)
+        return _daemon_birth(binding) is None
+    except (psutil.Error, OSError, identity.BrowserIdentityError):
+        return False
+
+
+def _claimed_elsewhere(owner: Any, runtime: Any) -> bool:
+    """Whether another session's record names the same daemon pid; such a pid is never signalled from here."""
+    pid = runtime.record.binding.pid
+    return any(other is not runtime and other.record.binding is not None and other.record.binding.pid == pid
+               for other in owner._sessions.values())
+
+
+def _client_ran(attempt: Any) -> bool:
+    """Whether an agent-browser client may have started a daemon; an unknown attempt counts as started."""
+    return attempt is not None and not attempt.rejected_before_daemon()
+
+
+def _pid_gone(socket_dir: Any, session: str, *, client_ran: bool) -> bool:
+    """With no recorded identity the only gone test is an absent pid; nothing is stopped."""
+    try:
+        raw, _ = identity.read_regular_sidecar(identity.session_sidecar_path(socket_dir, session, "pid"), 64)
+        identity.process_for_identity(identity.parse_pid_sidecar(raw))
+    except identity.BrowserPidAbsent:
+        return True
+    except identity.BrowserExitTornRead:
+        # No pid file: gone only if no daemon was ever started and none of its files are there. Once a
+        # client ran, a detached daemon can still write them later, so absence now is not proof.
+        try:
+            return not client_ran and identity.session_absent(socket_dir, session)
+        except identity.BrowserIdentityError:
+            return False
+    except (psutil.Error, OSError, identity.BrowserIdentityError):
+        return False
+    return False
+
+
+async def reap(owner: Any, runtime: Any) -> bool:
+    """Stop the session's recorded leftovers and drop its record; True when both parts are confirmed gone."""
+    record = runtime.record
+    session = record.session
+    if identity.SESSION_RE.fullmatch(session) is None or record.binding is not None and _claimed_elsewhere(owner, runtime):
+        daemon_gone = False
+    elif record.binding is not None:
+        daemon_gone = await asyncio.to_thread(_daemon_gone, record.binding, owner.socket_dir, session)
+    else:
+        daemon_gone = await asyncio.to_thread(_pid_gone, owner.socket_dir, session,
+                                              client_ran=_client_ran(runtime.attempt))
+    chrome_seen = runtime.chrome is not None or SERVER_STARTS_CHROME
+    chrome_closed = await launch.close_after_failure(runtime) is None
+    if not chrome_closed:
+        runtime.chrome = None  # Left for the person or the next start; never signalled again from here.
+    chrome_gone = chrome_closed and chrome_seen
+    runtime.leftover = not (daemon_gone and chrome_gone)
+    if runtime.leftover:
+        logger.warning("browser leftover not confirmed gone after a failed close: daemon=%s chrome=%s",
+                       "gone" if daemon_gone else "left",
+                       "gone" if chrome_gone else "left" if chrome_seen else "unseen")
+    else:
+        logger.info("browser leftover stopped after a failed close")
+    from host_access.browser_session_commands import end_session
+    await end_session(record.thread_id, session)  # A command's failure skipped the close that runs these hooks.
+    await owner._remove_runtime(runtime)
+    return not runtime.leftover
+
+
+async def reap_unverified(owner: Any, runtime: Any) -> bool:
+    """Before the thread's next browser action, stop what a failed close left; True when there was one to stop."""
+    if runtime.record.terminal_state != "death_unverified":
+        return False
+    async with runtime.command_lock:
+        if owner._sessions.get(runtime.record.thread_id) is runtime and runtime.record.terminal_state == "death_unverified":
+            await reap(owner, runtime)
+    return True
+
+
+async def admit(owner: Any, thread_id: str, **kwargs: Any) -> Any:
+    """The thread's runtime for its next action: a fresh one when a failed close left the old one unverified."""
+    runtime = await owner._admit(thread_id, **kwargs)
+    if await reap_unverified(owner, runtime):
+        runtime = await owner._admit(thread_id, **kwargs)
+    return runtime

@@ -10,8 +10,8 @@ import time
 from typing import Literal, Sequence, TypeAlias
 
 from host_access import (
-    browser_cli, browser_identity as identity, browser_orphan, browser_reporting,
-    browser_session_commands, browser_session_launch as launch,
+    browser_cli, browser_identity as identity, browser_orphan,
+    browser_session_commands, browser_session_launch as launch, browser_session_reap,
 )
 from host_access.browser_session_io import BrowserSessionIO
 from host_access.browser_session_state import (
@@ -149,10 +149,12 @@ class BrowserSessionOwner(BrowserSessionIO):
                     raise BrowserSessionError("browser session unavailable") from exc
                 logger.warning("managed browser startup failed: %s: %s", type(exc).__name__, browser_orphan.startup_message(exc))
                 detail = "; saved sign-in could not be restored" if isinstance(exc, launch.CopyRestoreError) else ""
-                raise BrowserSessionError(str(exc) if isinstance(exc, browser_orphan.BrowserProfileInUse) else f"managed browser startup failed; its processes were closed{detail}") from exc
+                closed = "" if runtime.leftover else "; its processes were closed"  # A leftover is never claimed closed.
+                raise BrowserSessionError(str(exc) if isinstance(exc, browser_orphan.BrowserProfileInUse) else f"managed browser startup failed{closed}{detail}") from exc
             async with runtime.command_lock:
                 if self._sessions.get(runtime.record.thread_id) is runtime:
-                    raise await self._record_failure(runtime, exc) from exc
+                    failure = await self._fail(runtime, exc)
+                    raise (failure or BrowserSessionError(browser_session_reap.REAPED)) from exc
             raise
         finally:
             self._active_commands -= 1
@@ -294,10 +296,20 @@ class BrowserSessionOwner(BrowserSessionIO):
                 if runtime.record.terminal_state == "closed":
                     raise
                 cleanup_error = await launch.close_after_failure(runtime)
-                failure = await self._record_failure(runtime, cleanup_error or exc)
                 if isinstance(exc, asyncio.CancelledError):
-                    raise
-                raise failure from exc
+                    await self._record_failure(runtime, cleanup_error or exc)
+                    raise  # Its leftovers are stopped at the thread's next browser action.
+                failure = await self._fail(runtime, cleanup_error or exc)
+                if failure is not None:
+                    raise failure from exc
+
+    async def _fail(self, runtime: BrowserRuntime, exc: BaseException) -> BrowserSessionCleanupError | None:
+        """Record a failed close; unless it is still draining, stop its leftovers now. Hold command_lock."""
+        failure = await self._record_failure(runtime, exc)
+        if runtime.record.terminal_state != "death_unverified":
+            return failure
+        await browser_session_reap.reap(self, runtime)
+        return None
 
     async def _record_failure(self, runtime: BrowserRuntime, exc: BaseException) -> BrowserSessionCleanupError:
         settlement = runtime.attempt.settlement if runtime.attempt else None
@@ -308,14 +320,8 @@ class BrowserSessionOwner(BrowserSessionIO):
         pending = draining or any(task is not None and not task.done() for task in (settlement, close))
         runtime.record = replace(runtime.record, terminal_state="resetting" if pending else "death_unverified")
         if not pending:
+            logger.warning("browser close not confirmed (%s); stopping what is left of it", type(exc).__name__)
             self._restart_notices[runtime.record.thread_id] = browser_session_commands.SESSION_RESTARTED
-        if not pending and runtime.report is None:
-            try:
-                if runtime.report_task is None or runtime.report_task.done() and (runtime.report_task.cancelled() or runtime.report_task.exception() is not None):
-                    runtime.report_task = asyncio.create_task(browser_reporting.report_cleanup(runtime.record.thread_id))
-                runtime.report = await asyncio.shield(runtime.report_task)
-            except Exception:
-                logger.error("browser cleanup notice could not be recorded; ownership remains blocked")
         message = str(exc) if isinstance(exc, BrowserSessionCleanupError) else ("browser cleanup is pending" if pending else "browser cleanup could not be verified")
         return BrowserSessionCleanupError(message, recovery="pending" if pending else "operator_required")
 
@@ -359,16 +365,6 @@ class BrowserSessionOwner(BrowserSessionIO):
             thread_id = runtime.record.thread_id
             if self._sessions.get(thread_id) is runtime:
                 self._sessions.pop(thread_id)
-        if runtime.report is not None or runtime.report_task is not None:
-            try:
-                if runtime.report is None and runtime.report_task is not None:
-                    runtime.report = await asyncio.shield(runtime.report_task)
-                if runtime.report is not None:
-                    await browser_reporting.report_cleanup(runtime.record.thread_id, recovered=runtime.report)
-            except (Exception, asyncio.CancelledError) as exc:
-                logger.error("browser cleanup verified but recovery notice could not be recorded")
-                if isinstance(exc, asyncio.CancelledError):
-                    raise
 
     async def _close_one(self, runtime: BrowserRuntime, *, shutdown: bool = False) -> BaseException | None:
         try:
