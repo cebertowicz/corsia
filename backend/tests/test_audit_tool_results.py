@@ -233,9 +233,15 @@ def test_tools_past_the_listed_rows_fold_into_other(tool_audit):
     assert result["totals"]["bytes"] == sum(1000 - index for index in range(tools))
 
 
-def test_two_hundred_tools_stay_under_the_size_bound(tool_audit):
-    """A big install's answer is still one the agent sees whole, not previewed."""
-    from api.audit_tool_results import OVER_VIEW_BYTES
+@pytest.mark.asyncio
+async def test_an_agent_sees_a_two_hundred_tool_answer_whole(tool_audit):
+    """The text ``audit_read`` returns for a big install fits the agent's view, unpreviewed."""
+    from core.token_estimation import _estimate_tokens
+    from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
+    from infra import state
+    from infra.audit_reads import MAX_ROWS
+    from tools.audit_reads import AuditReadTool
+    from tools.registry import ToolRegistry
 
     connection = tool_audit
     with connection:
@@ -243,8 +249,16 @@ def test_two_hundred_tools_stay_under_the_size_bound(tool_audit):
             tool_row(connection, "agent-a", name=f"a_connected_tool_with_a_long_name_{index:03d}",
                      size=20_000 + index, is_error=index % 7 == 0)
 
-    payload = json.dumps(read(connection), separators=(",", ":"))
-    assert len(payload) < OVER_VIEW_BYTES, len(payload)
+    registry = ToolRegistry()
+    registry.register(AuditReadTool())
+    bound = state._current_thread_id.set("caller")
+    try:
+        answer = await registry.execute(
+            "audit_read", {"metric": "tool_results", "since": START, "until": END})
+    finally:
+        state._current_thread_id.reset(bound)
+    assert len(json.loads(answer)["rows"][0]["tools"]) == MAX_ROWS + 1
+    assert _estimate_tokens(answer) <= HARNESS_TOOL_RESULT_BUDGET_TOKENS
 
 
 def test_a_tool_call_wrapper_row_counts_under_the_real_tool(tool_audit):

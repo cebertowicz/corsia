@@ -80,11 +80,12 @@ _TOOL_RESULTS = (
     "are the byte counts the tool rows stored and nothing else: a result whose payload "
     "retention trimmed away no longer carries one, so it counts as size_unknown and is never "
     "counted as zero bytes, and over_view_est and the size statistics cover only results with "
-    "a recorded size. over_view_est is an estimate, never a verdict on one result: the agent's "
-    f"view previews a result over its {HARNESS_TOOL_RESULT_BUDGET_TOKENS:,}-token budget by "
-    "estimating the tokens of its text at three characters to a token, so this counts results "
-    f"over {HARNESS_TOOL_RESULT_BUDGET_TOKENS * 3:,} bytes, which for ASCII is over that budget "
-    "whatever the estimator's floors do. "
+    "a recorded size. over_view_est is a low estimate of the results an agent sees only as a "
+    f"preview: it counts those over {HARNESS_TOOL_RESULT_BUDGET_TOKENS * 3:,} bytes, the view's "
+    f"{HARNESS_TOOL_RESULT_BUDGET_TOKENS:,}-token budget at three characters to a token. Text with "
+    "no spaces, such as compact JSON, is previewed from about "
+    f"{HARNESS_TOOL_RESULT_BUDGET_TOKENS:,} characters and is not counted below the cut, so for a "
+    "tool that returns it, 0 does not mean its results were seen whole: compare p95_bytes. "
     "p95_bytes is the nearest-rank 95th percentile of the sizes that occurred. errors counts "
     "the results the row marks failed, and a result the row does not mark succeeded. A busy "
     "install can time out over seven days: read one day at a time; every field but the mean, p95 "
@@ -212,4 +213,6 @@ class AuditReadTool(Tool):
             return json.dumps(
                 {"error": exc.category, "next": exc.detail}, separators=(",", ":")
             )
-        return json.dumps(result, separators=(",", ":"))
+        # Spaced, not compact: the agent's view counts a long run with no space in it at one
+        # token per character, so compact JSON is previewed at a third of the length.
+        return json.dumps(result)

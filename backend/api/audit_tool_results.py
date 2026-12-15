@@ -15,13 +15,16 @@ Three rules come from how those rows are written, and each keeps one number hone
 * ``is_error`` is written only when a result failed (``core.tool_result_delivery.
   _result_metadata``, which sets the key inside ``if is_error:``), so a row without it
   succeeded. Errors are the rows that say so, and no unknown-error bucket is reported.
-* Whether the agent saw a whole result is an estimate, and a conservative one. The
+* Whether the agent saw a whole result is an estimate, and a low one. The
   projection previews a result over ``HARNESS_TOOL_RESULT_BUDGET_TOKENS`` by estimating the
   tokens of its text (``core.token_estimation._estimate_tokens``, whose baseline is three
   characters to a token and whose floors only raise that), so ``over_view_est`` counts
   results over three bytes per token: an ASCII result past that cut is over the budget
-  whatever the floors do. Text holding multi-byte characters is measured in bytes rather
-  than characters, so it can still differ, and no number here is a verdict on one result.
+  whatever the floors do. It misses dense text under that cut: a long run with no space in
+  it is estimated at one token per character, so compact JSON is previewed at a third of
+  that length, and the rows store a byte count, not how dense the text was. Text holding
+  multi-byte characters is measured in bytes rather than characters, so it can differ too,
+  and no number here is a verdict on one result.
 
 The name is ``COALESCE(tool_name, name)`` because the ``tool_call`` wrapper stores the real
 tool under ``tool_name`` and the wrapper itself under ``name``
@@ -44,8 +47,8 @@ from tools.catalog import normalize_tool_name
 #: ``over_view_est``'s cut in bytes: the agent's view budget at the estimate's own rate.
 #: Three bytes per token, because ``_estimate_tokens``' baseline is ``len(text) // 3`` and
 #: its floors only raise that estimate, so an ASCII result past this cut is over the
-#: budget whatever they are. Multi-byte text is counted in bytes, not characters, so it can
-#: still differ (see the module docstring).
+#: budget whatever they are. A dense or multi-byte result can differ (see the module
+#: docstring).
 OVER_VIEW_BYTES = HARNESS_TOOL_RESULT_BUDGET_TOKENS * 3
 #: A tool row whose metadata names no tool.
 UNNAMED = "unnamed"
