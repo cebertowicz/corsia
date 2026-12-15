@@ -6,7 +6,8 @@ from __future__ import annotations
 CLAUDE_CODE_SOURCE = "external_harness:claude-code"
 CODEX_SOURCE = "external_harness:codex"
 TOKEN_BUCKETS = ("prompt_tokens", "completion_tokens", "cache_creation_tokens", "cache_read_tokens")
-_REVIEW_SOURCES = "'host_access_action_review','host_access_application_review'"
+# Writers of isolated structured calls: the two host-access reviews and the chat-title call.
+_ISOLATED_CALL_SOURCES = "'host_access_action_review','host_access_application_review','thread_title'"
 
 
 def _column(alias: str, name: str) -> str:
@@ -37,11 +38,11 @@ def contract_proven_sql(alias: str = "") -> str:
     cache_creation = _column(alias, "cache_creation_tokens")
     cache_read = _column(alias, "cache_read_tokens")
     return (
-        f"(CASE WHEN COALESCE({source},'') IN ('{CLAUDE_CODE_SOURCE}','checkpoint',{_REVIEW_SOURCES}) "
+        f"(CASE WHEN COALESCE({source},'') IN ('{CLAUDE_CODE_SOURCE}','checkpoint',{_ISOLATED_CALL_SOURCES}) "
         f"AND COALESCE({model},'') LIKE 'claude-code/%' THEN 1 "
         f"WHEN COALESCE({source},'') IN ('{CODEX_SOURCE}','checkpoint') AND COALESCE({model},'') LIKE 'codex/%' "
         f"AND length({usage_id})=24 AND {usage_id} NOT GLOB '*[^0-9a-f]*' THEN 1 "
-        f"WHEN COALESCE({source},'') IN ({_REVIEW_SOURCES}) AND COALESCE({model},'') LIKE 'codex/%' THEN 1 "
+        f"WHEN COALESCE({source},'') IN ({_ISOLATED_CALL_SOURCES}) AND COALESCE({model},'') LIKE 'codex/%' THEN 1 "
         f"WHEN COALESCE({source},'')='conversation' AND COALESCE({model},'') LIKE 'external@%' "
         f"AND {created_at}>='2026-09-17' THEN 1 "
         f"WHEN {cache_creation}=0 AND {cache_read}=0 "

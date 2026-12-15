@@ -3,8 +3,10 @@
 When the person signs in to a site themselves in the agents' browser, the
 browser's capture of their own submit hands the site, username and password to
 :func:`offer_login`, and calls :func:`confirm_offer` once that sign-in settles
-cleanly. Only a confirmed offer is shown to the person or can be saved. The
-values stay in this process's memory, in one offer per browser session, until
+cleanly. Only a confirmed offer is shown to the person or can be saved. Every
+offer carries a fresh random id; the pane's Save posts the id of the offer it
+shows, so a sign-in that lands while a save is in flight can never replace the
+login being saved. The values stay in this process's memory, in one offer per browser session, until
 the person chooses Save (written through ``infra.saved_logins.save_login``) or
 Not now. The offer is also dropped when
 the tab leaves the offer's site (:func:`drop_offer`), when the browser session
@@ -25,6 +27,7 @@ Errors raised here carry fixed text and never a value.
 
 from __future__ import annotations
 
+import secrets
 import sqlite3
 import threading
 from dataclasses import dataclass, field, replace
@@ -53,6 +56,10 @@ class OfferView:
     username: str
     #: Whether a login for this site and username is already saved, so Save replaces its password.
     update: bool
+    #: The offer's opaque id: the pane posts it back with Save, so the server stores exactly this
+    #: offer and refuses a save for one a newer sign-in replaced. Fresh and random, never built from
+    #: the site, username or password. Not compared: it is new at every sign-in.
+    offer_id: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)
@@ -62,10 +69,12 @@ class _Offer:
     password: str = field(repr=False)
     update: bool
     confirmed: bool = False
+    #: Fresh at every offer_login; confirm_offer and a failed save's put-back keep it. Not compared.
+    offer_id: str = field(default="", compare=False)
 
     def view(self) -> OfferView:
         """What the person may see of this offer."""
-        return OfferView(self.site, self.site.removeprefix("https://"), self.username, self.update)
+        return OfferView(self.site, self.site.removeprefix("https://"), self.username, self.update, self.offer_id)
 
 
 _lock = threading.Lock()
@@ -150,7 +159,7 @@ def _checked_offer(
     saved = next((login for login in logins_for_site(clean_site, db=db) if login.username == clean_username), None)
     if saved is not None and password_matches(saved.id, clean_password, db=db):
         return None
-    return _Offer(clean_site, clean_username, clean_password, update=saved is not None)
+    return _Offer(clean_site, clean_username, clean_password, update=saved is not None, offer_id=secrets.token_hex(16))
 
 
 def confirm_offer(session_key: str) -> bool:
@@ -176,19 +185,24 @@ def pending_offer(session_key: str | None) -> OfferView | None:
     return offer.view() if offer is not None and offer.confirmed else None
 
 
-def save_offer(session_key: str | None, *, saved_by: str, db: sqlite3.Connection | None = None) -> str:
-    """Save the session's pending offer as the person ``saved_by``; return the login id.
+def save_offer(session_key: str | None, offer_id: str, *, saved_by: str, db: sqlite3.Connection | None = None) -> str:
+    """Save the offer ``offer_id`` names, as the person ``saved_by``; return the login id.
 
-    An unconfirmed offer is refused and kept. A confirmed one and the noted
-    username leave memory first, so a second Save can't save it twice. A failed
-    save keeps the offer so Save can be pressed again: it is put back unless Not
-    now, the browser closing or a newer sign-in came meanwhile. The noted
-    username is not put back; confirming already used it.
+    ``offer_id`` is the id of the offer the person was shown. The save is refused with NO_OFFER
+    when no confirmed offer is held or the held one is not this offer: a newer sign-in that landed
+    while the save was in flight keeps its own offer, untouched, to be shown and saved as itself.
+    A confirmed offer and the noted username leave memory first, so a second Save can't save it
+    twice. A failed save keeps the offer, id and all, so Save can be pressed again: it is put back
+    unless Not now, the browser closing or a newer sign-in came meanwhile. The noted username is
+    not put back; confirming already used it.
     """
     claim = object()
     with _lock:
         offer = _offers.get(session_key) if session_key is not None else None
-        if session_key is None or offer is None or not offer.confirmed:
+        if (
+            session_key is None or offer is None or not offer.confirmed
+            or offer.offer_id != offer_id
+        ):
             raise KeyStoreError(NO_OFFER)
         del _offers[session_key]
         _usernames.pop(session_key, None)

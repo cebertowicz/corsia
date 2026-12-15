@@ -11,6 +11,7 @@ from typing import (
     Callable,
     Literal,
     Mapping,
+    Sequence,
     TypeVar,
     overload,
 )
@@ -36,6 +37,7 @@ from host_access.review_policy import (
     STANDING_SCRIPT_REVIEW_SYSTEM_POLICY, STANDING_SCRIPT_SCHEMA_PREFIX,
 )
 from host_access import review_limits, review_models, review_telemetry
+from host_access.review_invocation import quoted_user_prompt
 from host_access.review_validation import validate_review_payload
 from host_access.review_telemetry import ReviewTelemetry, failure_terminal
 from host_access.reviewer_target import reviewer_invocation_binding
@@ -166,35 +168,6 @@ def _identity(target: ExecutionTarget, *, binary: str | None) -> review_models.R
     )
 
 
-def _quoted_user_prompt(
-    review_kind: Literal["application", "action"],
-    application_payload: Mapping[str, Any],
-    action_payload: Mapping[str, Any] | None = None,
-) -> str:
-    if not isinstance(application_payload, Mapping):
-        raise HostAccessReviewError("application_payload must be an object")
-    payload: dict[str, Any] = {
-        "review_kind": review_kind,
-        "application": dict(application_payload),
-    }
-    if review_kind == "action":
-        if not isinstance(action_payload, Mapping):
-            raise HostAccessReviewError("action_payload must be an object")
-        payload["action"] = dict(action_payload)
-    try:
-        return json.dumps(
-            payload,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            allow_nan=False,
-        )
-    except (TypeError, ValueError) as exc:
-        raise HostAccessReviewError(
-            "host-access review input must be strict JSON"
-        ) from exc
-
-
 IsolatedStructuredInvoker = Callable[..., Awaitable[object]]
 
 
@@ -258,7 +231,7 @@ async def review_application(
     target: ExecutionTarget, application_payload: Mapping[str, Any], *,
     auto_approve: bool = False, binary: str | None = None,
     invoke: IsolatedStructuredInvoker | None = None, usage_thread_id: str | None = None,
-    review_spec: None = None,
+    review_spec: None = None, protected_paths: Sequence[str] = (),
 ) -> review_models.ApplicationReview: ...
 
 
@@ -280,6 +253,7 @@ async def review_application(
     invoke: IsolatedStructuredInvoker | None = None,
     usage_thread_id: str | None = None,
     review_spec: ScriptReviewSpec | None = None,
+    protected_paths: Sequence[str] = (),
 ) -> review_models.ApplicationReview | review_models.ScriptApplicationReview:
     """Review one immutable application; retry a malformed verdict once."""
     identity = _identity(target, binary=binary)
@@ -300,7 +274,7 @@ async def review_application(
         policy = application_review_system_policy(auto_approve=auto_approve)
     invocation: dict[str, Any] = dict(
         system_prompt=policy,
-        user_prompt=_quoted_user_prompt("application", application_payload),
+        user_prompt=quoted_user_prompt("application", application_payload, protected_paths=protected_paths),
         output_schema=schema,
         max_output_tokens=review_limits.HOST_ACCESS_REVIEW_MAX_OUTPUT_TOKENS,
         reasoning_effort="low" if target.supports_reasoning else None,
@@ -351,6 +325,7 @@ async def review_action(
     binary: str | None = None,
     invoke: IsolatedStructuredInvoker | None = None,
     usage_thread_id: str | None = None,
+    protected_paths: Sequence[str] = (),
 ) -> review_models.ActionReview:
     """Review one normalized action; retry a malformed verdict once."""
     identity = _identity(target, binary=binary)
@@ -366,10 +341,11 @@ async def review_action(
             target,
             model=_ActionReviewPayload,
             system_prompt=ACTION_REVIEW_SYSTEM_POLICY,
-            user_prompt=_quoted_user_prompt(
+            user_prompt=quoted_user_prompt(
                 "action",
                 application_payload,
                 action_payload,
+                protected_paths,
             ),
             output_schema=action_review_schema(),
             validator=validate_action_review,
