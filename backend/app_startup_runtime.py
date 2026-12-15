@@ -8,6 +8,7 @@ from events.connectors.github_pr_quiet_watch import pr_quiet_watch_loop
 from events.connectors.mail_poller import mail_poll_loop
 from infra import state
 from infra.cpu_sampler import apply_cpu_profiler, stop_cpu_sampler
+from infra.loop_stall_stacks import loop_stall_stacks_loop
 from infra.otel_logs.lifecycle import stop_corsia_logs
 from jobs.nightly import nightly_job_loop
 from library.producer import library_refresh_loop
@@ -97,6 +98,7 @@ RUNTIME_LOOP_TASKS: tuple[tuple[str, str], ...] = (
     ("pr quiet watch", "_pr_quiet_watch_task"),
     ("request timing flush", "_request_timing_flush_task"),
     ("live bulletin feed", "_live_bulletin_task"),
+    ("loop stall stacks", "_loop_stall_stacks_task"),
 )
 
 
@@ -284,6 +286,8 @@ def _configure_helper_pool() -> None:
 
 
 async def _start_runtime_services() -> None:
+    # First, so a stall anywhere in the startup work below is recorded too.
+    state._loop_stall_stacks_task = asyncio.create_task(loop_stall_stacks_loop())
     _configure_helper_pool()
     # The database is initialized by now; capture already started in the
     # lifespan, before the first database write.
