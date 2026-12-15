@@ -126,6 +126,8 @@ def test_a_reaped_command_claims_closed_only_when_nothing_was_left(leftover):
     message = browser_session_reap.reaped_message(SimpleNamespace(leftover=leftover))
     assert 'stopped responding' in message and 'fresh browser starts' in message
     assert ('closed it' in message) is (not leftover)
+    # A Chrome left on the saved profile makes the next saved-profile launch refuse, so a fresh start is conditional.
+    assert ('once nothing is left holding its profile' in message) is leftover
 
 
 @pytest.mark.asyncio

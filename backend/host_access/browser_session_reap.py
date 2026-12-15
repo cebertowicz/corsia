@@ -21,9 +21,10 @@ from host_access import browser_identity as identity, browser_session_launch as 
 
 logger = logging.getLogger(__name__)
 REAPED = "the browser stopped responding, so CORSIA closed it. Run the browser command again; a fresh browser starts"
-# A leftover is never claimed closed: what can't be confirmed gone is left running.
+# A leftover is never claimed closed: what can't be confirmed gone is left running, and a Chrome left on the
+# saved profile makes the next saved-profile launch refuse with the profile-in-use text, so no fresh start is promised.
 LEFT_RUNNING = ("the browser stopped responding, and CORSIA could not confirm all of it closed. Run the browser "
-                "command again; a fresh browser starts")
+                "command again; a fresh browser starts once nothing is left holding its profile")
 # Off macOS agent-browser starts Chrome itself and CORSIA holds no handle to it, so it can't be confirmed gone.
 SERVER_STARTS_CHROME = sys.platform == "darwin"
 
