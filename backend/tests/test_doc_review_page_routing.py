@@ -245,13 +245,13 @@ def test_a_review_main_submitted_stays_when_main_goes_to_unrelated_work(review_e
     assert runs["review"] == []
 
 
-def _review_given_to_free_main(db, aid, monkeypatch) -> tuple[str, dict, dict, str, list]:
-    """A free reviewer takes the page with the review and is woken with it; then a turn of main starts with its
-    task for another document selected. Returns the page task, the reviewer's root comment, the request, the
-    review's wake and the calls to ``give_back``."""
+def _review_given_to_free_main(db, aid, monkeypatch, kind: str = "agent") -> tuple[str, dict, dict, str, list]:
+    """A free reviewer takes the page with the review, asked by ``kind``, and is woken with it; then a turn of
+    main starts with its task for another document selected. Returns the page task, the reviewer's root comment,
+    the request, the review's wake and the calls to ``give_back``."""
     _busy(db)
     page, root = _page(db, aid)
-    result = request(db, aid)
+    result = request(db, aid, kind=kind)
     assert (result["state"], result["fork_id"]) == ("handed_back", None)
     assert page_claims.holder(db, page)["holder"] == page_claims.MAIN
     (wake,) = [str(row[0]) for row in db.execute(
@@ -270,12 +270,15 @@ def _review_given_to_free_main(db, aid, monkeypatch) -> tuple[str, dict, dict, s
     return page, root, result, wake, given_back
 
 
+@pytest.mark.parametrize(("kind", "wake_kind"), [("agent", "page_input"), ("user", "intent_input")])
 def test_a_comment_landing_while_main_s_turn_runs_the_review_stays_with_main_and_forks_no_second_review(
-        review_env, runs, monkeypatch):
+        review_env, runs, monkeypatch, kind, wake_kind):
     """Main's running turn took the review's wake: main is on the page whatever its selection says, so the
-    review is not given back, no review fork starts, and the comment goes to main."""
+    review is not given back, no review fork starts, and the comment goes to main. A review the person asked
+    for wakes main in the person's own wake kind, and counts the same."""
     db, aid = review_env
-    page, root, result, wake, given_back = _review_given_to_free_main(db, aid, monkeypatch)
+    page, root, result, wake, given_back = _review_given_to_free_main(db, aid, monkeypatch, kind)
+    assert wake.startswith(f"plan-wake:{wake_kind}:")
     db.execute("UPDATE messages SET active_turn_id='turn-1' WHERE id=?", (wake,))
     db.commit()
 
@@ -309,6 +312,29 @@ def test_a_comment_landing_before_main_takes_the_review_wake_hands_the_review_to
     assert (claim["holder"], claim["fork_id"]) == (page_claims.FORK, row["fork_id"])
     assert tuple(db.execute("SELECT delivery_state, active_turn_id FROM messages WHERE id=?", (wake,)).fetchone()) == (
         "cancelled", None)
+
+
+def test_a_comment_landing_before_main_takes_the_review_s_re_wake_cancels_that_re_wake(
+        review_env, runs, monkeypatch):
+    """The review's first wake was cancelled and main was woken again with it, untaken yet: the page goes to the
+    review's own fork, and that re-wake is cancelled in the same write with its row kept."""
+    from infra.queued_input_settlement import cancel_queued
+
+    db, aid = review_env
+    page, root, result, wake, given_back = _review_given_to_free_main(db, aid, monkeypatch)
+    revision = db.execute("SELECT delivery_revision FROM messages WHERE id=?", (wake,)).fetchone()[0]
+    cancel_queued(db, "reviewer", wake, int(revision), error="stale_plan_wake")
+    rewake = page_reviews.wake_main(db, page, stored(db, result["id"]))
+    db.commit()
+    assert rewake is not None and rewake.startswith(f"{wake}-after-")
+    assert db.execute("SELECT delivery_state FROM messages WHERE id=?", (rewake,)).fetchone()[0] == "queued"
+
+    person_reply(db, aid, root["id"])
+
+    assert len(given_back) == 1 and runs == {"side": [], "review": [result["id"]]}
+    assert stored(db, result["id"])["state"] == "forked"
+    states = dict(db.execute("SELECT id, delivery_state FROM messages WHERE id IN (?,?)", (wake, rewake)).fetchall())
+    assert states == {wake: "cancelled", rewake: "cancelled"}
 
 
 def test_a_review_routed_to_the_page_task_is_no_handed_back_outcome(review_env, monkeypatch):
