@@ -274,6 +274,10 @@ from plans.person_comment_task import (
 from plans.review_requests import (
     append_review_note, close_review_node, note_review_withdrawn, review_is_open, settle_review_node,
 )
+# Whether a step with this creation payload is settled by its reviewer's own verdict.
+# Its author (plans/review_settle) keeps the rule beside ``review_step``; a reader that
+# places a verdict this code writes takes it from here rather than matching provenance.
+from plans.review_settle import settled_by_review
 from plans.service import add_node, transition_node
 
 # A step the system opens for the person, settles when it sees it done, and closes

@@ -63,11 +63,11 @@ _REVIEW_ROUNDS = (
     "still_open_after_send_back (sent back in the window and not accepted yet, so it sits outside "
     "that sum). A round is one attempt in the task's revision chain, so an accept-with-follow-up is "
     "new work, never another round. Gate kinds: person_review and agent_review, named by who gave the "
-    "acceptance; no_review, accepted with no review on the task; workflow_gate, one row per workflow "
-    "acceptance-gate step and carrying its workflow_ref, workflow_step and gate_mode (who checks it); "
-    "and other, a verdict whose actor the record does not name. Minutes are not available: only chat "
-    "time is recorded, so this reports rounds and counts and never the time a review took, and never "
-    "an estimate of it. "
+    "acceptance; no_review, settled with no review step: the agent's or the person's own Mark done; "
+    "workflow_gate, one row per workflow acceptance-gate step and carrying its workflow_ref, "
+    "workflow_step and gate_mode (who checks it); and other, a verdict no person and no agent thread "
+    "gave, whose verifier id the row names. Minutes are not available: only chat time is recorded, so "
+    "this reports rounds and counts and never the time a review took, and never an estimate of it. "
 )
 
 _PLAN_ACTIVITY = (

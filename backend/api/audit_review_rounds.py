@@ -4,25 +4,57 @@ A round is one attempt in a task's revision chain, so this counts the chains tha
 already exist (``api.measurement_chain.revision_attempts``) over the plan events already
 recorded. Nothing here records, stores or indexes anything: it reads.
 
+Two facts come from the plan code's own rules, not from this module's guesswork:
+
+* Who gave a verdict is what the verdict recorded. ``service._transition`` writes
+  ``verified_by`` into the transition payload and every acceptance carries one
+  (``review_verification.require_acceptance_verification`` refuses one without it), and
+  the scripted reviewer verdict (``review_settle.settle``) writes the actor as None and
+  the reviewer in that payload. So the payload is the record and the actor is the
+  fallback. A person is ``plans.public.is_user_audit_id``; an agent is a thread id
+  present in ``threads``, never a prefix guess. A scripted send-back writes
+  ``review_rejected`` with no actor, and whether it was a review at all is the author's
+  rule ``plans.public.settled_by_review`` over the step's creation payload.
+* A step the parent's verdict settled is not a second task. Accepting a delegated step
+  also accepts each step the worker returned, in the same write, with the same reviewer
+  (``review_verification._settle_delegated_work``), and a send-back closes them the same
+  way (``rejection._settle_returned``). Counting both would count one verdict twice, and
+  the worker's copy would always read as first-round. A step whose worker plan is
+  attached to a node -- by the newest-attachment rule ``measurement_chain`` uses -- and
+  carries that node's verdict belongs to it. A worker's own verdicts on its own
+  sub-delegations carry the worker's identity and still count.
+
+``no_review`` stays, as ruled: settled with no review step, the agent's or the
+person's own Mark done. What the writers do with it is worth stating, because it is
+narrower than that. A Mark done submits its finished work before it accepts
+(``user_step_settle`` through ``boundary_dispatch._submit_finished_work``), so the
+acceptance arrives from ``review_requested`` and names its own verifier: it reads as
+that agent's or that person's review. The state machine reaches acceptance only from
+``review_requested`` (``node_states._TRANSITIONS``), so a settlement that names no
+review step is a record no current writer produces, and the bucket holds those.
+
 Minutes are not available. Only chat time is recorded, so this reports rounds and
 counts, never the time a review took, and it never estimates one.
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from api.measurement_chain import revision_attempts
-from plans.public import ACCEPTED_STATES, TERMINAL_STATES, is_user_audit_id
+from plans.public import (
+    ACCEPTED_STATES, TERMINAL_STATES, is_user_audit_id, newest_attachment_sql, settled_by_review,
+)
 
-#: Who reviewed the work, read from the actor the plan code recorded on the verdict.
+#: Who reviewed the work, read from what the verdict recorded.
 KIND_PERSON = "person_review"
 KIND_AGENT = "agent_review"
-#: Accepted with no review on the node: its actor settled its own active work.
+#: Settled with no review step: the agent's or the person's own Mark done.
 KIND_NO_REVIEW = "no_review"
 #: A workflow acceptance-gate step, one kind each, named by its workflow and step.
 KIND_WORKFLOW = "workflow_gate"
-#: A verdict the record does not say who gave.
+#: A verdict this record does not say a person or an agent gave, named by its verifier.
 KIND_OTHER = "other"
 
 #: The round buckets: exact counts to 3, and everything above them.
@@ -42,6 +74,29 @@ _SCOPE = (
     "ON p.owner_kind='thread' AND p.owner_id=t.id WHERE t.user_id=:user_id)"
 )
 
+
+def _reviewer(event: str) -> str:
+    """Who an event's verdict was given by: its recorded verifier, else its actor.
+
+    ``service._transition`` folds ``verified_by`` into the payload, so an acceptance
+    always has one; a scripted reviewer verdict leaves the actor None and names the
+    reviewer there.
+    """
+    return (f"COALESCE(CASE WHEN json_valid({event}.payload_json) "
+            f"THEN json_extract({event}.payload_json,'$.verified_by') END, {event}.actor_id)")
+
+
+def _acceptances(alias: str, nodes: str) -> str:
+    """Each node's acceptance events, as ``(node_id, seq, reviewer, actor_id)`` rows."""
+    return (
+        f"SELECT {alias}.node_id AS node_id, {alias}.rowid AS seq, {_reviewer(alias)} AS reviewer, "
+        f"{alias}.actor_id AS actor_id "
+        f"FROM plan_node_events {alias} INDEXED BY idx_plan_node_events_node "
+        f"WHERE {alias}.node_id IN ({nodes}) AND {alias}.event='state_transition' "
+        f"AND {alias}.new_state IN ({_ACCEPTED})"
+    )
+
+
 #: A node's own creation payload, the one record of its workflow flags, read as
 #: ``plans.gate_handoff_record`` reads it: the node's first ``node_created`` row. A
 #: subquery rather than a join, so a node carrying more than one such row still counts once.
@@ -60,64 +115,48 @@ def _window(column: str) -> str:
     )
 
 
-def _flags(payload: str) -> str:
+def _flags(payload: str) -> tuple[str, str]:
     """A workflow step's gate and who checks it, out of its creation payload."""
-    return f"{_gate(payload)}, {_gate_mode(payload)}"
+    def field(name: str) -> str:
+        return (f"CASE WHEN json_valid({payload}) "
+                f"THEN json_extract({payload},'$.{name}') END")
+
+    return field("workflow_gate"), field("workflow_gate_mode")
 
 
-def _gate(payload: str) -> str:
-    return f"CASE WHEN json_valid({payload}) THEN json_extract({payload},'$.workflow_gate') END"
-
-
-def _gate_mode(payload: str) -> str:
-    return (f"CASE WHEN json_valid({payload}) "
-            f"THEN json_extract({payload},'$.workflow_gate_mode') END")
-
-
-def _kind_case(*, no_review: bool) -> str:
-    """The gate kind of one chain: its workflow gate step, else who gave the verdict.
-
-    A workflow gate step is a kind of its own however it was answered, so that branch
-    comes first. Otherwise the recorded actor decides: ``is_user_audit_id`` is the plans
-    owner's rule that tells a person's audit id from a thread's, and an actor of no kind
-    at all leaves the verdict in ``other`` instead of guessing who reviewed it.
-    """
-    branches = [f"WHEN gate='{GATE_ACCEPTANCE}' THEN '{KIND_WORKFLOW}'"]
-    if no_review:
-        branches.append(f"WHEN prior_state IS NOT '{REVIEWED}' THEN '{KIND_NO_REVIEW}'")
-    branches += [
-        f"WHEN user_audit_id(actor_id) THEN '{KIND_PERSON}'",
-        f"WHEN actor_id IS NOT NULL THEN '{KIND_AGENT}'",
-        f"ELSE '{KIND_OTHER}' END",
-    ]
-    return "CASE " + " ".join(branches)
-
-
-#: Acceptances in the window, each with the rounds its chain took. A task counts once,
-#: at the acceptance that settled it, however many attempts came before it.
+#: Acceptances in the window, each with the rounds its chain took and the node its own
+#: worker plan is attached to. A task counts once, at the acceptance that settled it,
+#: however many attempts came before it.
 _ACCEPTED_SQL = (
-    _SCOPE + ",\n    accepted(task_id, actor_id, prior_state, workflow_ref, workflow_step,"
-    " gate, gate_mode) AS (\n"
-    "      SELECT t.task_id, t.actor_id, t.prior_state, t.workflow_ref, t.workflow_step,\n"
-    f"             {_flags('t.payload')}\n"
-    "      FROM (SELECT n.id AS task_id, e.actor_id, e.prior_state, n.workflow_ref,"
-    " n.workflow_step,\n"
-    f"              {_CREATED.format(node='n.id')} AS payload\n"
-    "            FROM plan_nodes n JOIN owned_plans o ON o.id=n.plan_id\n"
-    "            JOIN plan_node_events e INDEXED BY idx_plan_node_events_node\n"
-    "              ON e.node_id=n.id AND e.event='state_transition'\n"
-    f"              AND e.new_state IN ({_ACCEPTED}) AND {_window('e.created_at')}\n"
-    "            WHERE n.kind='task') t\n    ),\n"
+    _SCOPE + ",\n    accepted(task_id, actor_id, reviewer, prior_state, plan_id, workflow_ref,"
+    " workflow_step, payload) AS (\n"
+    "      SELECT t.task_id, t.actor_id, t.reviewer, t.prior_state, n.plan_id, n.workflow_ref,\n"
+    "             n.workflow_step,\n"
+    f"             {_CREATED.format(node='n.id')} AS payload\n"
+    "      FROM (SELECT e.node_id AS task_id, e.actor_id, " + _reviewer("e") + " AS reviewer,\n"
+    "                   e.prior_state FROM plan_node_events e INDEXED BY idx_plan_node_events_node\n"
+    f"            WHERE e.event='state_transition' AND e.new_state IN ({_ACCEPTED}) "
+    f"AND {_window('e.created_at')}) t\n"
+    "      JOIN plan_nodes n ON n.id=t.task_id AND n.kind='task'\n"
+    "      JOIN owned_plans o ON o.id=n.plan_id\n"
+    "    ),\n"
     + revision_attempts('attempts', 'SELECT a.task_id, a.task_id FROM accepted a') + ",\n"
     "    rounds AS (SELECT task_id, count(*) AS rounds FROM attempts GROUP BY task_id)\n"
-    "    SELECT " + _kind_case(no_review=True) + " AS kind, a.workflow_ref, a.workflow_step,\n"
-    "      a.gate_mode, r.rounds\n"
-    "    FROM rounds r JOIN accepted a ON a.task_id=r.task_id"
+    "    SELECT a.task_id, a.actor_id, a.reviewer, a.prior_state, a.plan_id, a.workflow_ref,\n"
+    "      a.workflow_step, a.payload, r.rounds FROM rounds r JOIN accepted a ON a.task_id=r.task_id"
+)
+
+#: The worker plans among those acceptances, and the one node each is attached to: the
+#: plan hierarchy's own newest-attachment rule, the one ``measurement_chain`` reads.
+_ATTACHMENT_SQL = (
+    "SELECT p.id AS child_plan_id, " + newest_attachment_sql('p') + " AS owner_node\n"
+    "    FROM plans p WHERE p.parent_plan_id IS NOT NULL AND p.id IN ({plans})"
 )
 
 #: Chains sent back in the window whose newest attempt is not settled: sent back, and
-#: still open. The kind reads the send-back that is newest, since that is the review the
-#: work waits on now, and a send-back is always a review, so no ``no_review`` branch here.
+#: still open. The send-back is the review the work waits on now, so no ``no_review``
+#: branch reads here; who gave it is what it recorded, and ``settled_by_review`` places
+#: the scripted ones, which record no actor.
 _OPEN_SQL = (
     _SCOPE + ",\n    chain_ends AS (\n"
     "      SELECT n.id FROM plan_nodes n JOIN owned_plans o ON o.id=n.plan_id\n"
@@ -137,30 +176,45 @@ _OPEN_SQL = (
     "               ROW_NUMBER() OVER (PARTITION BY sb.task_id ORDER BY sb.sent_at DESC, sb.seq DESC) AS rn\n"
     "        FROM sent_back sb)\n"
     "      WHERE rn=1\n    ),\n"
-    "    open_chain(task_id, actor_id, workflow_ref, workflow_step, gate, gate_mode) AS (\n"
-    "      SELECT o.task_id, o.actor_id, o.workflow_ref, o.workflow_step,\n"
-    f"             {_gate('o.payload')}, {_gate_mode('o.payload')}\n"
-    "      FROM (SELECT nu.task_id, nu.actor_id, n.workflow_ref, n.workflow_step,\n"
-    f"              {_CREATED.format(node='n.id')} AS payload\n"
-    "            FROM newest nu JOIN plan_nodes n ON n.id=nu.task_id) o\n    )\n"
-    "    SELECT " + _kind_case(no_review=False) + " AS kind, workflow_ref, workflow_step,\n"
-    "      gate_mode\n"
-    "    FROM open_chain"
+    "    open_chain(task_id, actor_id, workflow_ref, workflow_step, payload) AS (\n"
+    "      SELECT nu.task_id, nu.actor_id, n.workflow_ref, n.workflow_step,\n"
+    f"             {_CREATED.format(node='n.id')} AS payload\n"
+    "      FROM newest nu JOIN plan_nodes n ON n.id=nu.task_id\n"
+    "    )\n"
+    "    SELECT task_id, actor_id, workflow_ref, workflow_step, payload FROM open_chain"
 )
 
 
-def _row(kind: str, workflow_ref: str | None, workflow_step: str | None,
-         gate_mode: str | None) -> dict:
+def _row(kind: str, workflow_ref, workflow_step, gate_mode, verifier) -> dict:
     return {
         "kind": kind, "workflow_ref": workflow_ref, "workflow_step": workflow_step,
-        "gate_mode": gate_mode, "accepted": 0, "first_round": 0, "rounds_total": 0,
-        **{f"rounds_{bucket}": 0 for bucket in ROUNDS_BUCKETS},
+        "gate_mode": gate_mode, "verifier": verifier, "accepted": 0, "first_round": 0,
+        "rounds_total": 0, **{f"rounds_{bucket}": 0 for bucket in ROUNDS_BUCKETS},
         "still_open_after_send_back": 0,
     }
 
 
 def _bucket(rounds: int) -> str:
     return "4_plus" if rounds >= 4 else str(rounds)
+
+
+def _threads(db: sqlite3.Connection, reviewers) -> set[str]:
+    """The reviewers among these ids that are threads: an agent's audit id is a thread's."""
+    found: set[str] = set()
+    ids = sorted({str(value) for value in reviewers if value})
+    for start in range(0, len(ids), 400):
+        marks = ",".join("?" for _ in ids[start:start + 400])
+        found |= {str(row[0]) for row in
+                  db.execute(f"SELECT id FROM threads WHERE id IN ({marks})", ids[start:start + 400])}
+    return found
+
+
+def _created(payload) -> dict:
+    try:
+        parsed = json.loads(payload) if payload else {}
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def read_review_rounds(db: sqlite3.Connection, user_id: str, since: str, until: str,
@@ -171,29 +225,115 @@ def read_review_rounds(db: sqlite3.Connection, user_id: str, since: str, until: 
     own accepted states; ``first_round`` those with no send-back before it; the
     ``rounds_`` fields count them by how many attempts their chain took, and always sum
     to ``accepted``. ``still_open_after_send_back`` counts tasks sent back in the window
-    whose newest attempt is not settled yet, so it sits outside that sum.
+    whose newest attempt is not settled yet, so it sits outside that sum. ``verifier``
+    names the id on an ``other`` row, so what landed there can be listed.
     """
-    db.create_function("user_audit_id", 1, is_user_audit_id, deterministic=True)
     params = {"user_id": user_id, "since": since, "until": until}
+    accepted = [dict(row) for row in db.execute(_ACCEPTED_SQL, params)]
     kinds: dict[tuple, dict] = {}
 
-    def row_for(kind: str, workflow_ref, workflow_step, gate_mode) -> dict:
-        key = (kind, workflow_ref, workflow_step, gate_mode)
-        return kinds.setdefault(key, _row(kind, workflow_ref, workflow_step, gate_mode))
+    def row_for(kind, workflow_ref, workflow_step, gate_mode, verifier=None) -> dict:
+        key = (kind, workflow_ref, workflow_step, gate_mode, verifier)
+        return kinds.setdefault(key, _row(kind, workflow_ref, workflow_step, gate_mode, verifier))
 
-    for row in db.execute(_ACCEPTED_SQL, params):
-        target = row_for(row["kind"], row["workflow_ref"], row["workflow_step"], row["gate_mode"])
+    counts = _settled_by_this_verdict(db, accepted)
+    agent_threads = _agent_threads(db, accepted)
+    for row in accepted:
+        if counts.get(row["task_id"]) is not None:
+            continue  # this acceptance settled the node its worker plan is attached to
+        created = _created(row["payload"])
+        gate, gate_mode = created.get("workflow_gate"), created.get("workflow_gate_mode")
+        kind, verifier = _kind_of(row["reviewer"], created, threads=agent_threads,
+                                  reviewed=False, no_review=row["prior_state"] != REVIEWED)
+        target = row_for(kind, row["workflow_ref"], row["workflow_step"], gate_mode, verifier)
         target["accepted"] += 1
         target["rounds_total"] += row["rounds"]
         target[f"rounds_{_bucket(row['rounds'])}"] += 1
         if row["rounds"] == 1:
             target["first_round"] += 1
-    for row in db.execute(_OPEN_SQL, params):
-        row_for(row["kind"], row["workflow_ref"], row["workflow_step"],
-                row["gate_mode"])["still_open_after_send_back"] += 1
+
+    open_rows = [dict(row) for row in db.execute(_OPEN_SQL, params)]
+    open_threads = _agent_threads(db, open_rows)
+    for row in open_rows:
+        created = _created(row["payload"])
+        gate, gate_mode = created.get("workflow_gate"), created.get("workflow_gate_mode")
+        kind, verifier = _kind_of(row["actor_id"], created, threads=open_threads,
+                                  reviewed=True, no_review=False)
+        row_for(kind, row["workflow_ref"], row["workflow_step"], gate_mode, verifier)[
+            "still_open_after_send_back"] += 1
+
     rows = sorted(
         kinds.values(),
         key=lambda row: (-row["accepted"], row["kind"], str(row["workflow_ref"]),
-                         str(row["workflow_step"]), str(row["gate_mode"])),
+                         str(row["workflow_step"]), str(row["gate_mode"]), str(row["verifier"])),
     )
     return rows[:limit]
+
+
+def _agent_threads(db: sqlite3.Connection, rows) -> set[str]:
+    """The reviewer ids among these rows that are threads, read once for the whole window."""
+    return _threads(db, [row.get("reviewer") or row.get("actor_id") for row in rows])
+
+
+def _kind_of(reviewer, created: dict, *, threads: set[str], reviewed: bool,
+             no_review: bool) -> tuple[str, str | None]:
+    """The gate kind of one verdict, and the verifier id when nothing places it.
+
+    A workflow gate step is a kind of its own however it was answered, so that branch
+    comes first. Otherwise what the verdict recorded decides: a person is the plans
+    owner's own rule, an agent is a thread this record holds, and a step whose verdict
+    is its reviewer's own (``settled_by_review``) was reviewed by the reviewer of that
+    step even where the scripted send-back recorded no actor. A code-named verifier --
+    ``system:document.review_request``, ``system:document.feedback_batch`` -- lands in
+    ``other`` with its id named, rather than being counted as someone's work.
+    """
+    if created.get("workflow_gate") == GATE_ACCEPTANCE:
+        return KIND_WORKFLOW, None
+    if reviewer:
+        if is_user_audit_id(str(reviewer)):
+            return KIND_PERSON, None
+        if str(reviewer) in threads:
+            return KIND_AGENT, None
+        return KIND_OTHER, str(reviewer)
+    if reviewed and settled_by_review(created):
+        return KIND_AGENT, None
+    if no_review:
+        return KIND_NO_REVIEW, None
+    return KIND_OTHER, None
+
+
+def _settled_by_this_verdict(db: sqlite3.Connection, accepted: list[dict]) -> dict[str, str]:
+    """Map each accepted task to the node whose verdict settled it, when that is one.
+
+    A delegated acceptance also accepts the steps its worker returned, in the same write
+    and with the same reviewer. Those steps belong to the node their worker plan is
+    attached to, so they are not tasks of their own here. A worker's own verdict on its
+    own sub-delegation carries the worker's identity, not this one, and stays.
+    """
+    child_plans = sorted({str(row["plan_id"]) for row in accepted})
+    if not child_plans:
+        return {}
+    marks = ",".join("?" for _ in child_plans)
+    owners = {str(row["child_plan_id"]): str(row["owner_node"])
+              for row in db.execute(_ATTACHMENT_SQL.format(plans=marks), child_plans)
+              if row["owner_node"] is not None}
+    if not owners:
+        return {}
+    owner_ids = sorted(set(owners.values()))
+    owner_marks = ",".join("?" for _ in owner_ids)
+    settled: dict[str, str] = {}
+    newest: dict[str, tuple[int, str | None, str | None]] = {}
+    for row in db.execute(_acceptances("e", owner_marks), owner_ids):
+        rank = (int(row["seq"]), str(row["reviewer"] or ""), str(row["actor_id"] or ""))
+        current = newest.get(str(row["node_id"]))
+        if current is None or rank > current:
+            newest[str(row["node_id"])] = rank
+    by_task = {str(row["task_id"]): row for row in accepted}
+    for task_id, row in by_task.items():
+        owner = owners.get(str(row["plan_id"]))
+        if owner is None:
+            continue
+        verdict = newest.get(owner)
+        if verdict is not None and verdict[1:] == (str(row["reviewer"] or ""), str(row["actor_id"] or "")):
+            settled[task_id] = owner
+    return settled
