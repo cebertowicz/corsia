@@ -25,10 +25,12 @@ _LOAD_TIMEOUT = 600.0
 # A 202 unload: oMLX 0.8.5 aborts the model's requests, then unloads once its
 # current MLX step ends (engine_pool.request_unload / _wait_for_pending_unload).
 # Measured on a 0.5B model: 1.36-1.50 s (PR #3962); larger models are unmeasured.
-# The wait reuses the one-request bound _TIMEOUT, so an unload costs the caller
-# no more than any other oMLX call. Past it nothing is stopped: the result says
-# "Unloading" (not a failure) and the next sweep shows the model gone.
-_UNLOAD_DRAIN_SECONDS = _TIMEOUT
+# 10 s is about seven times that, room for a larger model's longer step. It is
+# not a cancel: past it nothing is stopped, the result says "Unloading" (not a
+# failure) and the next sweep shows the model gone. Worst case for the unload
+# route: the POST (up to _TIMEOUT), this wait, and one status read started just
+# before the deadline (up to _TIMEOUT), about 30 s; the measured case is ~1.5 s.
+_UNLOAD_DRAIN_SECONDS = 10.0
 # oMLX itself re-checks every 0.1 s; 0.25 s adds at most a quarter second after
 # it finishes and keeps status reads to 40 per unload at the bound.
 _UNLOAD_POLL_SECONDS = 0.25
