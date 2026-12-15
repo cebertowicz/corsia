@@ -183,7 +183,7 @@ async def test_with_no_sign_in_page_read_the_refusal_says_to_open_it(agent, page
 @pytest.mark.asyncio
 @pytest.mark.parametrize("page_url", ["http://example.com/login", choice.READ_NO_SITE])
 async def test_a_read_sign_in_page_with_no_one_https_site_never_says_to_try_again(agent, page_url):
-    """An http page, or sign-in fields in frames from more than one site, was read: reopening it gives the same
+    """An http page, or sign-in fields split across more than one frame, was read: reopening it gives the same
     answer, so the agent is told that, not to open the page and try again."""
     agent.page_url = page_url
     text = await _fill(saved_login={"site": SITE, "username": "nobody@example.com"})
