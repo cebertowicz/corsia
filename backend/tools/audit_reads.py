@@ -5,9 +5,153 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from infra.audit_reads import AUDIT_METRICS, AuditReadError, read_audit_metric
+from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
+from infra.audit_reads import AUDIT_METRICS, MAX_ROWS, AuditReadError, read_audit_metric
 from infra.db_async import run_in_db
 from tools.base import Tool
+
+
+#: What ``audit_read`` tells an agent about each metric, one block per metric, in the
+#: order the tool lists them.
+_CHECKPOINT_HEALTH = (
+    "Read one current, bounded CORSIA audit metric without a host lease. checkpoint_health counts "
+    "checkpoints in a UTC window, for the caller's project. One row per (trigger, status, mode). mode "
+    "is warm (built from the thread's cached prompt) or cold. n is how many. On failed rows, "
+    "recovered counts failures followed by a later install on the same thread, and unrecovered those "
+    "with none. On installed rows, zero_entry counts installs whose saved-entries list is empty, and "
+    "limit_refusal counts installs whose installed text is a provider usage-limit refusal (expected "
+    "0; a keyword match, so a short text that mentions quota or billing also counts). An empty window "
+    "returns no rows. "
+)
+
+_LEASE_REVIEWS = (
+    "lease_reviews groups each lease's state at read time by safe category, selecting leases created "
+    "in the UTC window; it does not count verdicts issued during that window. "
+)
+
+_SEAT_USAGE = (
+    "seat_usage returns, per vendor account, call count and token sums, plus one row per harness with "
+    "a null account for unattributed claude-code/ and codex/ usage; it covers this user's usage "
+    "across all projects. Its token sums cover only calls Measurement can price; excluded_calls "
+    "counts the rest. "
+)
+
+_AGENT_HOURS = (
+    "agent_hours returns, per vendor account (per provider, the model name up to its first '/', when "
+    "a call has no account) and for all together, agent-hours, agents, calls and token sums. Unlike "
+    "seat_usage, it covers every model and its token sums include calls Measurement cannot price, so "
+    "the two can differ for one window. An agent-hour is one agent in one clock hour with at least "
+    "one model call, so one call counts the whole hour. agent_day_levels groups agent-days by kind of "
+    "agent, by this project, another project or none, and by hours active that day. Both cover this "
+    "user's agents in and outside projects. "
+)
+
+_USAGE_BY_KIND = (
+    "usage_by_kind returns, per kind of work, calls, token sums, API-equivalent dollars and "
+    "unpriced_calls: checkpoint (one kind; its trigger split is not available yet), document_review, "
+    "chat_naming, host_access_application_review, host_access_action_review, persistent_agent, "
+    "temporary_worker, other_chat and other. Here persistent_agent, temporary_worker and other_chat "
+    "cover only a turn's own calls; in agent_day_levels the same kinds also include those threads' "
+    "checkpoints, chat naming and reviews, so the two differ for one window. Local-model calls carry "
+    "no dollars on purpose and are not counted as unpriced; External-endpoint calls with no list "
+    "price are. "
+)
+
+_REVIEW_ROUNDS = (
+    "review_rounds returns, per gate kind, how many attempts tasks took before they were accepted: "
+    "accepted, first_round (accepted with no send-back before it), rounds_total, the rounds_ "
+    "distribution (rounds_1, rounds_2, rounds_3 and rounds_4_plus, which sum to accepted), and "
+    "still_open_after_send_back (sent back in the window and not accepted yet, so it sits outside "
+    "that sum). A round is one attempt in the task's revision chain, so an accept-with-follow-up is "
+    "new work, never another round. Gate kinds, one row each unless named otherwise: person_review and agent_review, named by who gave the "
+    "acceptance; no_review, settled with no review step: the agent's or the person's own "
+    "Mark done or own acceptance; "
+    "workflow_gate, one row per workflow acceptance-gate step and carrying its workflow_ref, "
+    "workflow_step and gate_mode (who checks it); and other, a verdict no person and no agent thread "
+    "gave, whose verifier id the row names. Minutes are not available: only chat time is recorded, so "
+    "this reports rounds and counts and never the time a review took, and never an estimate of it. "
+)
+
+_TOOL_RESULTS = (
+    "tool_results returns, per tool, what its results cost the agent that reads them: calls, "
+    "total_bytes, mean_bytes, p95_bytes and max_bytes, over_view_est, errors and size_unknown, "
+    "beside totals over the whole window. Rows are this user's stored tool results, biggest "
+    f"result total first, at most {MAX_ROWS} tools with the rest summed into an 'other' row. Sizes "
+    "are the byte counts the tool rows stored and nothing else: a result whose payload "
+    "retention trimmed away no longer carries one, so it counts as size_unknown and is never "
+    "counted as zero bytes, and over_view_est and the size statistics cover only results with "
+    "a recorded size. over_view_est is a low estimate of the results an agent sees only as a "
+    f"preview: it counts those over {HARNESS_TOOL_RESULT_BUDGET_TOKENS * 3:,} bytes, the view's "
+    f"{HARNESS_TOOL_RESULT_BUDGET_TOKENS:,}-token budget at three characters to a token. Text with "
+    "no spaces, such as compact JSON, is previewed from about "
+    f"{HARNESS_TOOL_RESULT_BUDGET_TOKENS:,} characters and is not counted below the cut, so for a "
+    "tool that returns it, 0 does not mean its results were seen whole: compare p95_bytes. "
+    "p95_bytes is the nearest-rank 95th percentile of the sizes that occurred. errors counts "
+    "the results the row marks failed, and a result the row does not mark succeeded. A busy "
+    "install can time out over seven days: read one day at a time; every field but the mean, p95 "
+    "and max adds across days. "
+)
+
+_PLAN_ACTIVITY = (
+    "plan_activity counts this user's plan activity across projects: agent-days, tasks created, "
+    "conductor adds, stale open tasks, owed verdicts, plan_update calls and decisions raised to the "
+    "person, and the size (never the text) of what agents wrote into plan reasons, feedback, "
+    "evidence, intents and person steps; its row carries the definition of each field. "
+)
+
+_LIMIT_STOPS = (
+    "limit_stops returns, per subscription account on this install, each usage window (window_key and "
+    "window_kind, such as five_hour or seven_day) with any reading recorded before the UTC window's "
+    "end: stops (times it reached 100%), hours_at_limit (hours at 100%, until the next reading or its "
+    "reset) and observations (readings inside the window; 0 means no new reading). Accounts and "
+    "windows with no recorded readings are absent. "
+)
+
+_SET_ASIDE = (
+    "set_aside counts events on this install that were set aside instead of waking an agent, one row "
+    "per internal_event and reason with its total and its count per UTC day (days with none are "
+    "absent). A kind named by an agent or person, such as a declared event type, is counted under "
+    "internal_event 'declared', never by its name. An event set aside before this reading existed is "
+    "named only when its stored row proves CORSIA's code chose the name; the rest count under "
+    "'declared' too, so an older 'declared' total can include built-in kinds. GitHub deliveries set "
+    "aside on restart replay are counted under 'webhook.github'. "
+)
+
+_STORED_MESSAGE_PRESSURE = (
+    "stored_message_pressure returns the top ten stored-message sizes as a proxy for backlog not yet "
+    "in a checkpoint. Its rank_limit field is 10; matching threads beyond it are omitted. Each "
+    "pressure row labels whether a current installed checkpoint exists. It does not estimate the "
+    "exact rendered provider tail. "
+)
+
+_SCOPE_AND_LIMITS = (
+    "The backend includes only this thread's user and project (seat_usage, plan_activity, "
+    "agent_hours, agent_day_levels, usage_by_kind, review_rounds and tool_results: user; limit_stops: the install's accounts; "
+    "set_aside: the install), with no raw messages, error text, or SQL. Every metric except "
+    "stored_message_pressure requires since and until as UTC ISO 8601 timestamps no more than seven "
+    "days apart; agent_hours and usage_by_kind take whole hours and agent_day_levels takes 00:00:00Z. "
+    "For stored_message_pressure, omit both for the full current scope or supply both to rank threads "
+    "whose updated_at is in that window. On a timeout: for stored_message_pressure, supply or narrow "
+    "its activity window; for agent_hours, agent_day_levels and usage_by_kind, narrow the window or "
+    "call again in a few minutes; for other metrics, narrow the window once. A scope denial is final "
+    "for this identity."
+)
+
+#: The blocks in the order the description reads.
+_DESCRIPTIONS = (
+    _CHECKPOINT_HEALTH,
+    _LEASE_REVIEWS,
+    _SEAT_USAGE,
+    _AGENT_HOURS,
+    _USAGE_BY_KIND,
+    _REVIEW_ROUNDS,
+    _TOOL_RESULTS,
+    _PLAN_ACTIVITY,
+    _LIMIT_STOPS,
+    _SET_ASIDE,
+    _STORED_MESSAGE_PRESSURE,
+    _SCOPE_AND_LIMITS,
+)
 
 
 class AuditReadTool(Tool):
@@ -19,70 +163,7 @@ class AuditReadTool(Tool):
 
     @property
     def description(self) -> str:
-        return (
-            "Read one current, bounded CORSIA audit metric without a host lease. "
-            "checkpoint_health counts checkpoints in a UTC window, for the caller's "
-            "project. One row per (trigger, status, mode). mode is warm (built from "
-            "the thread's cached prompt) or cold. n is how many. On failed rows, "
-            "recovered counts failures followed by a later install on the same "
-            "thread, and unrecovered those with none. On installed rows, zero_entry "
-            "counts installs whose saved-entries list is empty, and limit_refusal "
-            "counts installs whose installed text is a provider usage-limit refusal "
-            "(expected 0; a keyword match, so a short text that mentions quota or billing also counts). An empty window returns no rows. lease_reviews groups each lease's state at read time "
-            "by safe category, selecting leases created in the UTC window; "
-            "it does not count verdicts issued during that window. "
-            "seat_usage returns, per vendor account, call count and token sums, "
-            "plus one row per harness with a null account for unattributed "
-            "claude-code/ and codex/ usage; it covers this user's usage across "
-            "all projects. Its token sums cover only calls Measurement can price; "
-            "excluded_calls counts the rest. "
-            "agent_hours returns, per vendor account (per provider, the model name up "
-            "to its first '/', when a call has no account) and for all together, "
-            "agent-hours, agents, calls and token sums. Unlike seat_usage, it covers "
-            "every model and its token sums include calls Measurement cannot price, "
-            "so the two can differ for one window. "
-            "An agent-hour is one agent in one clock hour with at least one "
-            "model call, so one call counts the whole hour. agent_day_levels groups "
-            "agent-days by kind of agent, by this project, another project or none, "
-            "and by hours active that day. Both cover this user's agents in and "
-            "outside projects. "
-            "plan_activity counts this user's plan activity across projects: agent-days, "
-            "tasks created, conductor adds, stale open tasks, owed verdicts, plan_update calls and "
-            "decisions raised to the person, and the size (never the text) of what agents "
-            "wrote into plan reasons, feedback, evidence, intents and person steps; its "
-            "row carries the definition of each field. "
-            "limit_stops returns, per subscription account on this install, each usage "
-            "window (window_key and window_kind, such as five_hour or seven_day) with any "
-            "reading recorded before the UTC window's end: stops (times it "
-            "reached 100%), hours_at_limit (hours at 100%, until the next reading or its "
-            "reset) and observations (readings inside the window; 0 means no new reading). "
-            "Accounts and windows with no recorded readings are absent. "
-            "set_aside counts events on this install that were set aside instead of "
-            "waking an agent, one row per internal_event and reason with its total and "
-            "its count per UTC day (days with none are absent). A kind named by an agent "
-            "or person, such as a declared event type, is counted under internal_event "
-            "'declared', never by its name. An event set aside before this reading existed "
-            "is named only when its stored row proves CORSIA's code chose the name; the "
-            "rest count under 'declared' too, so an older 'declared' total can include "
-            "built-in kinds. "
-            "GitHub deliveries set aside on restart replay are counted under 'webhook.github'. "
-            "stored_message_pressure returns the top "
-            "ten stored-message sizes as a proxy for backlog not yet in a checkpoint. Its "
-            "rank_limit field is 10; matching threads beyond it are omitted. "
-            "Each pressure row labels whether a current installed checkpoint "
-            "exists. It does not "
-            "estimate the exact rendered provider tail. The backend includes "
-            "only this thread's user and project (seat_usage, plan_activity, agent_hours and agent_day_levels: user; limit_stops: the install's accounts; set_aside: the install), with no raw messages, error "
-            "text, or SQL. Every metric except stored_message_pressure requires since "
-            "and until as UTC ISO 8601 timestamps no more than seven days apart; "
-            "agent_hours takes whole hours and agent_day_levels takes 00:00:00Z. "
-            "For stored_message_pressure, omit both for the full current scope "
-            "or supply both to rank threads whose updated_at is in that window. "
-            "On a timeout: for stored_message_pressure, supply or narrow its activity "
-            "window; for agent_hours and agent_day_levels, narrow the window or call "
-            "again in a few minutes; for other metrics, narrow the window once. "
-            "A scope denial is final for this identity."
-        )
+        return "".join(_DESCRIPTIONS)
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -112,9 +193,9 @@ class AuditReadTool(Tool):
         kwargs.pop("_host_access_turn_identity", None)
         # Imported here, as other tools import the api layer, so loading the tool does not load it.
         from api import usage_rollup
-        from api.audit_agent_hours import read_agent_hours
+        from api.audit_metric_readers import READERS
 
-        if kwargs.get("metric") in ("agent_hours", "agent_day_levels"):
+        if kwargs.get("metric") in ("agent_hours", "agent_day_levels", "usage_by_kind"):
             usage_rollup.schedule_refresh()
 
         try:
@@ -125,11 +206,13 @@ class AuditReadTool(Tool):
                     kwargs["metric"],
                     since=kwargs.get("since"),
                     until=kwargs.get("until"),
-                    agent_hours_reader=read_agent_hours,
+                    readers=READERS,
                 )
             )
         except AuditReadError as exc:
             return json.dumps(
                 {"error": exc.category, "next": exc.detail}, separators=(",", ":")
             )
-        return json.dumps(result, separators=(",", ":"))
+        # Spaced, not compact: the agent's view counts a long run with no space in it at one
+        # token per character, so compact JSON is previewed at a third of the length.
+        return json.dumps(result)

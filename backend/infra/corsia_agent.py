@@ -51,6 +51,23 @@ def get_corsia_agent(db=None) -> str | None:
             _db.close()
 
 
+def corsia_agent_name(db=None) -> str:
+    """The CORSIA agent's name as its install knows it: its roster title,
+    or the role phrase while it has no title of its own."""
+    _db = db or get_db()
+    try:
+        thread_id = get_corsia_agent(db=_db)
+        if thread_id:
+            row = _db.execute("SELECT title FROM threads WHERE id = ?", (thread_id,)).fetchone()
+            title = (row["title"] if row else None) or ""
+            if title.strip():
+                return title.strip()
+        return "the CORSIA agent"
+    finally:
+        if not db:
+            _db.close()
+
+
 def is_corsia_agent(thread_id: str, db=None) -> bool:
     """Whether ``thread_id`` is the designated CORSIA agent."""
     return thread_id is not None and get_corsia_agent(db=db) == thread_id

@@ -121,21 +121,21 @@ def _account_label(account_id: str) -> str:
     return account_label(get_account(account_id))["text"]
 
 
-def eligible_delegation_model(
+def eligible_delegation_row(
     selector: str | None, *, thread_id: str | None = None, project_id: str | None = None,
     account_id: str | None = None,
-) -> tuple[str | None, str | None]:
-    """Return the canonical ready catalog id, or a repairable no-op refusal.
+) -> tuple[str | None, dict | None, str | None]:
+    """Return the canonical ready catalog id with its status row, or a repairable no-op refusal.
 
     A thread, project or explicit ``account_id`` scopes the read to the account
     the dispatch will run on; without one, harness rows read the workspace Default.
     """
     requested = str(selector or "").strip()
     if not requested:
-        return None, "model is required; there is no silent default."
+        return None, None, "model is required; there is no silent default."
 
     from infra.database import get_db
-    from llm.account_catalog import effective_status
+    from llm.account_catalog import effective_status, turn_entry
 
     db = get_db()
     try:
@@ -144,40 +144,51 @@ def eligible_delegation_model(
         db.close()
     rows, account_error = _scoped_rows(thread_id, project_id, account_id)
     if rows is None:
-        return None, account_error
+        return None, None, account_error
     alternatives = _ready_alternatives(rows)
     if resolution_error == "unknown":
-        return None, f"model {requested!r} is unknown; choose a ready selector: {alternatives}."
+        return None, None, f"model {requested!r} is unknown; choose a ready selector: {alternatives}."
     if resolution_error == "ambiguous":
-        return None, f"model {requested!r} is ambiguous; choose a ready selector: {alternatives}."
+        return None, None, f"model {requested!r} is ambiguous; choose a ready selector: {alternatives}."
     if resolution_error or original is None or canonical is None:
-        return None, (
+        return None, None, (
             f"model {requested!r} cannot resolve to a canonical selector "
             f"({resolution_error}); choose a ready selector: {alternatives}."
         )
     canonical_id = str(canonical["id"])
     if not bool(original.get("enabled")):
-        return None, (
+        return None, None, (
             f"model {requested!r} resolves to {canonical_id!r} but is hidden and "
             f"cannot be selected; do not retry it. Choose a ready selector: {alternatives}."
         )
     status_row = next((row for row in rows if row.get("id") == canonical_id), None)
     if status_row is None:
-        return None, (
+        return None, None, (
             f"model {requested!r} resolves to {canonical_id!r} but is hidden and "
             f"cannot be selected; do not retry it. Choose a ready selector: {alternatives}."
         )
     on_account = f" on account {_account_label(account_id)!r} ({account_id})" if account_id is not None else ""
     status, status_reason = effective_status(status_row)
-    selected = next((item["account_id"] for item in status_row.get("runs_on") or () if item["selected"]), None)
+    selected = (turn_entry(status_row) or {}).get("account_id")
     if account_id is not None and status_row.get("connection") in ("codex", "claude-code") and (
             selected != account_id and status == "ready"):
-        return None, f"model {requested!r} does not run{on_account}: it belongs to another vendor."
+        return None, None, f"model {requested!r} does not run{on_account}: it belongs to another vendor."
     if status != "ready":
         reason = status_reason or status or "unknown"
-        return None, (
+        return None, None, (
             f"model {requested!r} resolves to {canonical_id!r} but is "
             f"{status}{on_account} ({reason}); choose a ready selector: "
             f"{alternatives}."
         )
-    return canonical_id, None
+    return canonical_id, status_row, None
+
+
+def eligible_delegation_model(
+    selector: str | None, *, thread_id: str | None = None, project_id: str | None = None,
+    account_id: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Return the canonical ready catalog id, or a repairable no-op refusal."""
+    canonical_id, _row, refusal = eligible_delegation_row(
+        selector, thread_id=thread_id, project_id=project_id, account_id=account_id,
+    )
+    return canonical_id, refusal

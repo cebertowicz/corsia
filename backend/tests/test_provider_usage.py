@@ -64,12 +64,13 @@ class TestAnthropicIsDisjoint:
 
 
 class TestCodexCachedIsASubset:
-    """Codex ``inputTokens`` already contains ``cachedInputTokens``."""
+    """Codex ``inputTokens`` already contains ``cachedInputTokens`` and ``cacheWriteInputTokens``."""
 
     def test_cached_subset_is_split_out_not_added(self):
         usage = from_codex({
             "inputTokens": 1000,
             "cachedInputTokens": 300,
+            "cacheWriteInputTokens": 0,
             "outputTokens": 40,
         })
         assert usage == TokenUsage(
@@ -80,8 +81,28 @@ class TestCodexCachedIsASubset:
         assert usage.input_total == 1000
         assert usage.total == 1040
 
-    def test_absent_cached_count_is_unreported_but_write_stays_zero(self):
-        """Codex has no cache-write concept, so only the read is unknown."""
+    def test_cache_write_subset_is_split_out_not_added(self):
+        """The Responses API's cache_write_tokens, as Codex 0.177.4 forwards it."""
+        usage = from_codex({
+            "totalTokens": 1040,
+            "inputTokens": 1000,
+            "cachedInputTokens": 300,
+            "cacheWriteInputTokens": 200,
+            "outputTokens": 40,
+            "reasoningOutputTokens": 10,
+        })
+        assert usage == TokenUsage(
+            input_uncached=500, cache_read=300, cache_write=200, output=40,
+        )
+        assert usage.input_total == 1000
+        assert usage.total == 1040
+        row = usage.ledger_row()
+        assert row["prompt_tokens"] == 500
+        assert row["cache_creation_tokens"] == 200
+        assert row["total_tokens"] == 1040
+
+    def test_absent_cached_count_is_unreported_but_absent_write_is_codex_zero(self):
+        """The protocol defaults ``cacheWriteInputTokens`` to 0; ``cachedInputTokens`` has no default."""
         usage = from_codex({"inputTokens": 1000, "outputTokens": 40})
         assert usage == TokenUsage(
             input_uncached=1000, output=40, unreported=frozenset({"cache_read"}),
@@ -91,11 +112,26 @@ class TestCodexCachedIsASubset:
         assert row["cache_read_tokens"] is None
         assert row["cache_creation_tokens"] == 0
 
+    def test_unusable_write_count_is_unreported(self):
+        usage = from_codex({"inputTokens": 1000, "cachedInputTokens": 0, "cacheWriteInputTokens": -5, "outputTokens": 40})
+        assert usage.unreported == frozenset({"cache_write"})
+        assert usage.ledger_row()["cache_creation_tokens"] is None
+
     def test_cache_larger_than_input_cannot_invent_negative_usage(self):
-        usage = from_codex({"inputTokens": 100, "cachedInputTokens": 999})
+        usage = from_codex({"inputTokens": 100, "cachedInputTokens": 999, "cacheWriteInputTokens": 0})
         assert usage.input_uncached == 0
         assert usage.cache_read == 100
         assert usage.input_total == 100
+
+    def test_cache_read_and_write_together_are_clamped_to_the_input(self):
+        usage = from_codex({"inputTokens": 100, "cachedInputTokens": 70, "cacheWriteInputTokens": 50})
+        assert (usage.input_uncached, usage.cache_read, usage.cache_write) == (0, 70, 30)
+        assert usage.input_total == 100
+
+    def test_cumulative_delta_carries_the_write(self):
+        before = from_codex({"inputTokens": 1000, "cachedInputTokens": 300, "cacheWriteInputTokens": 200, "outputTokens": 40})
+        after = from_codex({"inputTokens": 2500, "cachedInputTokens": 1300, "cacheWriteInputTokens": 400, "outputTokens": 90})
+        assert after - before == TokenUsage(input_uncached=300, cache_read=1000, cache_write=200, output=50)
 
     @pytest.mark.parametrize(
         "input_tokens",
@@ -149,6 +185,7 @@ class TestCrossProviderComparability:
         codex = from_codex({
             "inputTokens": 1000,
             "cachedInputTokens": 300,
+            "cacheWriteInputTokens": 0,
             "outputTokens": 40,
         })
         openai = from_openai({

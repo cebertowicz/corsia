@@ -102,6 +102,7 @@ def _register_lineage(
             model=request.target.catalog_id,
             project_id=request.project_id,
             account_id=request.account_id,
+            reasoning_effort=request.effort,
             db=connection,
         )
         # On the row too, so no later model switch launches it unconfined.

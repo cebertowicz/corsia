@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import subprocess
 import threading
 import time
@@ -136,6 +137,9 @@ def _manifest(endpoint: str) -> dict:
     return payload
 
 
+_FULL_LIST_LINE = re.compile(r"^Full list: (https://\S+)$")
+
+
 def _manifest_changes(notes: object) -> dict | None:
     """Turn Tauri's multiline release notes into the existing changes contract."""
     if notes is None:
@@ -143,20 +147,28 @@ def _manifest_changes(notes: object) -> dict | None:
     if not isinstance(notes, str):
         raise RuntimeError("Packaged update manifest notes must be text.")
     items = []
+    full_list_url = None
     for line in notes.splitlines():
         item = line.strip()
+        link = _FULL_LIST_LINE.match(item)
+        if link:
+            full_list_url = link.group(1)
+            continue
         if item.startswith(("- ", "* ")):
             item = item[2:].strip()
         if item:
             items.append(item)
     if not items:
         return None
-    return {
+    changes = {
         "kind": "changelog",
         "headline": None,
         "items": items[:50],
         "more": max(0, len(items) - 50),
     }
+    if full_list_url:
+        changes["full_list_url"] = full_list_url
+    return changes
 
 
 def _tauri_platform_key() -> str:

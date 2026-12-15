@@ -31,10 +31,12 @@ _WORLD = "corsia-saved-login"
 PAGE_ADDRESS = "page"
 
 
-# Shared by every script below: the prototypes' own getters, and the submit button and action of a form (a submit
-# button's own formaction wins, as it does when the form is sent). The method covers every way the browser can send
-# the form: by the form's own method (form.submit(), requestSubmit() with no button, Enter with no submit button) or
-# by any submit button that declares a formmethod. The buttons are every one whose form owner is the form, not
+# Shared by every script below: the prototypes' own getters, and the submit button, action and method of a form. The
+# action and the method each cover every way the browser can send the form: by the form's own action and method
+# (form.submit(), requestSubmit() with no button, Enter with no submit button, a button that declares neither) or by
+# any submit button that declares a formaction or a formmethod, wherever it stands among the buttons. The action is
+# every place the form can send, one per line: the URL parser drops line breaks, so only a value that doesn't parse
+# keeps one, and the browser sends nothing to such a value. The buttons are every one whose form owner is the form, not
 # form.elements, which leaves out image buttons (<input type=image>) though they send the form. The method is 'get'
 # when any send path is GET, so such a form is refused;
 # otherwise the declared methods joined, '' when nothing declares one. A form that declares nothing is usually sent
@@ -45,17 +47,23 @@ const own = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
 const I = HTMLInputElement.prototype, B = HTMLButtonElement.prototype, F = HTMLFormElement.prototype;
 const type = own(I, 'type'), owner = own(I, 'form'), elements = own(F, 'elements'), formAction = own(F, 'action');
 const declares = (el, name) => Element.prototype.hasAttribute.call(el, name);
+// A form's controls and a document's named elements can stand in for their methods (a control named getRootNode,
+// an <img name=querySelectorAll>), so the document and shadow-root methods are read through their prototypes too.
+const root = el => Node.prototype.getRootNode.call(el);
+const DOC = scope => scope instanceof Document ? Document.prototype : ShadowRoot.prototype;
+const all = (scope, selector) => DOC(scope).querySelectorAll.call(scope, selector);
+const focusedIn = scope => own(DOC(scope), 'activeElement').call(scope);
 const submits = el => el instanceof HTMLButtonElement ? own(B, 'type').call(el) === 'submit'
   : el instanceof HTMLInputElement && ['submit', 'image'].includes(type.call(el));
-const controls = form => [...form.getRootNode().querySelectorAll('button, input')]
+const controls = form => [...all(root(form), 'button, input')]
   .filter(el => (el instanceof HTMLButtonElement || el instanceof HTMLInputElement)
     && (el instanceof HTMLButtonElement ? own(B, 'form') : owner).call(el) === form);
 const submitter = form => form && controls(form).find(submits) || null;
 const action = form => {
   if (!form) return '';
-  const button = submitter(form);
-  return button && declares(button, 'formaction')
-    ? own(button instanceof HTMLButtonElement ? B : I, 'formAction').call(button) : formAction.call(form);
+  return [...new Set([formAction.call(form), ...controls(form)
+    .filter(el => submits(el) && declares(el, 'formaction'))
+    .map(el => own(el instanceof HTMLButtonElement ? B : I, 'formAction').call(el))])].join('\n');
 };
 const method = form => {
   if (!form) return '';
@@ -76,10 +84,11 @@ const post = form => { if (!form || declares(form, 'method')) return true;
 """
 
 # Finds the one shown password field in this frame (browser_shown: never one the person can't see) and keeps it, its
-# form and its username field in this isolated world. Returns counts and the resolved action URL and method only.
+# form and its username field in this isolated world. Returns counts and the form's resolved actions and method only.
 _FIND = "(() => {" + _HELPERS + "const shown = " + SHOWN + ";" + r"""
-const inputs = root => { const found = [...root.querySelectorAll('input')].filter(el => el instanceof HTMLInputElement);
-  for (const host of root.querySelectorAll('*')) if (host.shadowRoot) found.push(...inputs(host.shadowRoot));
+const shadow = own(Element.prototype, 'shadowRoot');
+const inputs = scope => { const found = [...all(scope, 'input')].filter(el => el instanceof HTMLInputElement);
+  for (const host of all(scope, '*')) { const inner = shadow.call(host); if (inner) found.push(...inputs(inner)); }
   return found; };
 globalThis.__corsiaFill = null;
 const passwords = inputs(document).filter(el => type.call(el) === 'password' && shown(el));
@@ -87,7 +96,7 @@ const named = el => /(^|\s)username(\s|$)/i.test(el.getAttribute('autocomplete')
 if (passwords.length !== 1) return {passwords: passwords.length,
   users: inputs(document).filter(el => shown(el) && (type.call(el) === 'email' || named(el))).length};
 const field = passwords[0], form = owner.call(field);
-const scope = form ? [...elements.call(form)].filter(el => el instanceof HTMLInputElement) : inputs(field.getRootNode());
+const scope = form ? [...elements.call(form)].filter(el => el instanceof HTMLInputElement) : inputs(root(field));
 const usable = scope.filter(el => ['text', 'email'].includes(type.call(el)) && shown(el) && !el.disabled && !el.readOnly);
 const before = usable.filter(el => field.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING);
 const user = usable.find(named) || usable.find(el => type.call(el) === 'email') || before[before.length - 1] || null;
@@ -116,7 +125,7 @@ _SUBMIT = "function () {" + _HELPERS + r"""
 const kept = globalThis.__corsiaFill;
 if (!same(kept)) return 'changed';
 kept.field.focus();
-const focused = kept.field.getRootNode().activeElement === kept.field;
+const focused = focusedIn(root(kept.field)) === kept.field;
 if (window === window.top && focused) return 'enter';
 const button = submitter(kept.form);
 if (button && !button.disabled) { HTMLElement.prototype.click.call(button); return 'clicked'; }
@@ -224,10 +233,18 @@ def https_url(url: object) -> str | None:
 
 
 def _action_refusal(action: object, site_origin: str) -> str | None:
-    """None when a form's resolved action is https on the saved site's registrable domain, else its refusal key:
-    'insecure_action' for the saved site without https, 'form_action' for any other site."""
+    """None when every place a form can send (its resolved actions, one per line) is https on the saved site's
+    registrable domain, else its refusal key: 'form_action' when any is another site, else 'insecure_action' for the
+    saved site without https."""
+    if not isinstance(action, str):
+        return "form_action"
+    found = {_one_action_refusal(place, site_origin) for place in action.split("\n")}
+    return "form_action" if "form_action" in found else "insecure_action" if "insecure_action" in found else None
+
+
+def _one_action_refusal(action: str, site_origin: str) -> str | None:
     try:
-        host = urlsplit(action).hostname if isinstance(action, str) else None
+        host = urlsplit(action).hostname
         site = urlsplit(site_origin).hostname
     except ValueError:
         return "form_action"

@@ -22,7 +22,8 @@ from plans.operator_projection import OperatorNotFound
 from plans.pane_views import PaneViewInputError
 from plans.errors import PlanError, PlanInputError, RevisionConflict
 from plans.service import (
-    ASSIGNEES, MAX_NODE_TITLE, NODE_KINDS, _TERMINAL_STATES as TERMINAL_STATES,
+    ASSIGNEES, MAX_NODE_TITLE, NODE_KINDS, _ACCEPTED_STATES as ACCEPTED_STATES,
+    _TERMINAL_STATES as TERMINAL_STATES,
 )
 
 # Plan tool and decision schemas (tools/plan_schemas, tools/plan_field_schemas).
@@ -53,7 +54,8 @@ from plans.decision_fields import (
 
 # Plan and node mutation and reads (tools/plans, api/plans).
 from plans.boundary import (
-    PlanActor, authorize_thread_owner, ensure_current_plan, mutate, read_current_plan,
+    PlanActor, authorize_thread_owner, ensure_current_plan, is_user_audit_id, mutate,
+    read_current_plan,
 )
 from plans.current import addressed_to, read_checkpoint_status, read_current_status
 from plans.withheld_projection import (
@@ -270,8 +272,12 @@ from plans.person_comment_task import (
     documents_with_open_task as documents_with_open_comment_task, reconcile as reconcile_person_comment_task,
 )
 from plans.review_requests import (
-    append_review_note, close_review_node, review_is_open, settle_review_node,
+    append_review_note, close_review_node, note_review_withdrawn, review_is_open, settle_review_node,
 )
+# Whether a step with this creation payload is settled by its reviewer's own verdict.
+# Its author (plans/review_settle) keeps the rule beside ``review_step``; a reader that
+# places a verdict this code writes takes it from here rather than matching provenance.
+from plans.review_settle import settled_by_review
 from plans.service import add_node, transition_node
 
 # A step the system opens for the person, settles when it sees it done, and closes

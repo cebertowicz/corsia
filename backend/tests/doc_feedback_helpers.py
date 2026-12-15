@@ -58,12 +58,13 @@ def add_comment(
     submit: bool = False,
     client_id: str | None = None,
     delivery_policy: str = feedback_batches.IMMEDIATE,
+    body: str = "Please check this point.",
 ) -> tuple[dict, dict]:
     """Create and batch one comment in one transaction."""
     with write_transaction(db, scope="test_add_feedback_comment") as connection:
         row, created = comments.create_with_status(
             artifact_id,
-            body="Please check this point.",
+            body=body,
             author=author,
             author_kind=author_kind,
             author_thread_id=author_id if author_kind == "agent" else None,

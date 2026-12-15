@@ -70,12 +70,31 @@ def hand(db, step: str, worker: str, version: str | None = None) -> None:
         mutations.attach_spawned_thread(step, worker, db=db, version=version)
 
 
+def handed_task(db, child_plan_id: str) -> str:
+    """The worker's task for its latest hand-over: the one the hand-over seeded, or a new one.
+
+    Handing over a review step, or rejecting one, seeds the worker its own step
+    (``plans.handover_seed``), and the worker returns on it: left open, it holds
+    the return. Handing over a build step seeds nothing, so the worker makes its own.
+    """
+    seeded = db.execute(
+        "SELECT id FROM plan_nodes WHERE plan_id=? AND intent_node_id IS NOT NULL"
+        " AND state='pending' ORDER BY rowid LIMIT 1",
+        (child_plan_id,),
+    ).fetchone()
+    if seeded is not None:
+        return str(seeded["id"])
+    return service.add_node(
+        child_plan_id, kind="task", title=f"Work {uuid.uuid4().hex[:6]}", acceptance_criteria="Done", db=db,
+    ).id
+
+
 def work(db, worker: str) -> tuple[str, str]:
     """The worker's plan and a started task in it."""
     child = service.ensure_plan("thread", worker, db=db)
-    node = service.add_node(child.id, kind="task", title=f"Work {uuid.uuid4().hex[:6]}", acceptance_criteria="Done", db=db)
-    service.transition_node(node.id, "active", actor_id=worker, db=db)
-    return child.id, node.id
+    node_id = handed_task(db, child.id)
+    service.transition_node(node_id, "active", actor_id=worker, db=db)
+    return child.id, node_id
 
 
 def submit(db, worker: str, *, verdict=None, evidence=FINDINGS, project="project-1"):

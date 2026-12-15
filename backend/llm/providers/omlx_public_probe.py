@@ -31,6 +31,16 @@ async def probe_registered_with_cause(
     return result, "refused" if "Authorization" in headers else "needed"
 
 
+def status_queue_counts(payload: dict) -> tuple[int, int] | None:
+    """The ``(active, waiting)`` request counts one ``/api/status`` payload reports, else None.
+
+    Both or neither: a reading that carries only one of them proves nothing about how busy the
+    seat is, and every reader of these counts needs that one rule.
+    """
+    active, waiting = payload.get("active_requests"), payload.get("waiting_requests")
+    return None if active is None or waiting is None else (active, waiting)
+
+
 async def probe_registered_status(
     client: httpx.AsyncClient, server_id: str, host: str, port: int,
 ) -> tuple[str, int, dict | None] | None:
