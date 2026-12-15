@@ -70,7 +70,7 @@
 	{#if offered}<SettingsUpdateOffer saving={scheduleSaving} {saveSchedule} />{/if}
 
 	{#if doneNotes}
-		<div class="notes"><SettingsUpdateChanges heading={completedVersion ? `${doneNotes.heading} in ${completedVersion}` : doneNotes.heading} items={doneNotes.items} total={doneTotal} /></div>
+		<div class="notes"><SettingsUpdateChanges heading={completedVersion ? `${doneNotes.heading} in ${completedVersion}` : doneNotes.heading} items={doneNotes.items} total={doneTotal} fullListUrl={doneChanges?.full_list_url} /></div>
 	{/if}
 
 	{#if copy && failure}<SettingsUpdateLast {copy} {failure} />{/if}

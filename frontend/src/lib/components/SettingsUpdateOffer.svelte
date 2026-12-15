@@ -31,7 +31,7 @@
 </script>
 
 <div class="offer">
-	{#if list}<SettingsUpdateChanges heading={list.heading} items={list.items} {total} />{/if}
+	{#if list}<SettingsUpdateChanges heading={list.heading} items={list.items} {total} fullListUrl={notes?.changes?.full_list_url} />{/if}
 	<p class="cost">{costLine($updateStatus?.usual_seconds, agentCount)}</p>
 	<div class="actions">
 		<Button variant="primary" size="sm" loading={$updateStarting} onclick={() => void startUpdate()}>Update now</Button>
