@@ -19,8 +19,8 @@
 <div class="changes">
 	<h4>{heading}</h4>
 	<ul>{#each visible as item}<li>{item}</li>{/each}</ul>
-	{#if fullListUrl}<button class="show-all" type="button" onclick={() => void openExternalUrl(fullListUrl)}>Full list of changes</button>{/if}
 	{#if total > 3}<button class="show-all" type="button" aria-expanded={showAll} onclick={() => showAll = !showAll}>{showAll ? 'Show fewer' : `Show all ${total}`}</button>{/if}
+	{#if fullListUrl}<button class="show-all" type="button" onclick={() => void openExternalUrl(fullListUrl)}>Full list of changes</button>{/if}
 </div>
 
 <style>

@@ -229,6 +229,21 @@ describe('SettingsUpdate', () => {
 		expect(openExternalUrl).toHaveBeenCalledWith(url);
 	});
 
+	it('puts the full-list link last, below the Show all toggle', () => {
+		updateStatus.set(status({
+			available: true, target_version: '1.1.0',
+			changes: { kind: 'changelog', headline: null, items: ['One', 'Two', 'Three', 'Four'], more: 0, full_list_url: 'https://github.com/cebertowicz/corsia/blob/v1.1.0/CHANGELOG.md' },
+		}));
+		component = mount(SettingsUpdate, { target: host });
+		flushSync();
+
+		const labels = () => Array.from(host.querySelectorAll('.offer .changes button')).map((button) => button.textContent?.trim());
+		expect(labels()).toEqual(['Show all 4', 'Full list of changes']);
+		(host.querySelector('.offer .changes button') as HTMLButtonElement).click();
+		flushSync();
+		expect(labels()).toEqual(['Show fewer', 'Full list of changes']);
+	});
+
 	it('shows no full-list link when the notes carry none', () => {
 		updateStatus.set(status({
 			available: true, target_version: '1.1.0',
