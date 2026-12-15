@@ -282,6 +282,7 @@ from infra.migration_219_to_220_file_keep import migrate_219_to_220
 from infra.migration_220_to_221_draft_discarded_by import migrate_220_to_221
 from infra.migration_221_to_222_thread_title_usage_index import migrate_221_to_222
 from infra.migration_222_to_223_page_claims import migrate_222_to_223
+from infra.migration_223_to_224_artifact_review_usage_index import migrate_223_to_224
 from infra.migration_mcp_secrets import FROM_VERSION as MCP_SECRETS_FROM_VERSION
 from infra.migration_mcp_secrets import migrate_mcp_secrets
 
@@ -1010,6 +1011,7 @@ MIGRATIONS[219] = migrate_219_to_220
 MIGRATIONS[220] = migrate_220_to_221
 MIGRATIONS[221] = migrate_221_to_222
 MIGRATIONS[222] = migrate_222_to_223
+MIGRATIONS[223] = migrate_223_to_224
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:

@@ -419,6 +419,9 @@ RECEIPT_ID = "0123456789abcdef01234567"  # the 24-hex shape of turn-usage and ch
         ("8f3a9c1e-b2d", "claude-code/claude-sonnet-5-5", "thread_title", 5, "ok"),  # chat naming shares the reviewer's capture
         ("8f3a9c1e-b2d", "codex/gpt-6.1-sol", "thread_title", 5, "ok"),
         ("8f3a9c1e-b2d", "codex/gpt-6.1-sol", "thread_title", 0, "ok"),
+        (RECEIPT_ID, "claude-code/claude-sonnet-5-5", "artifact_review", 5, "ok"),  # document reviews are proven beside checkpoint
+        (RECEIPT_ID, "codex/gpt-6.1-sol", "artifact_review", 5, "ok"),  # the review-fork writer gives every call a 24-hex id
+        ("8f3a9c1e-b2d", "codex/gpt-6.1-sol", "artifact_review", 5, "contract_unproven"),  # an id the writer never makes proves nothing
         ("8f3a9c1e-b2d", "claude-code/claude-sonnet-5-5", "conversation", 5, "contract_unproven"),
         ("0123456789ABCDEF01234567", "codex/gpt-6.1-sol", CODEX, 0, "contract_unproven"),  # not a lowercase hex digest
         ("0123456789ABCDEF01234567", "codex/gpt-6.1-sol", "checkpoint", 0, "contract_unproven"),

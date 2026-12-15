@@ -84,9 +84,11 @@ IDLE_HOURS_SQL = idle_hours_sql("u")
 # disjoint contract (#1056) may be thread-cumulative or cache-inclusive,
 # which neither a zero cache nor a matching total disproves. A Codex row is
 # priced only when its id is a 24-hex receipt id: ``_receipt_id`` (turn usage,
-# #1626, 2026-09-11) and the checkpoint writer (#1764, 2026-09-15) are the
-# only writers of that shape, both later than the contract. The checkpoint Codex
-# path is per-call and disjoint: ``subagents.codex_app_server_notifications.record_usage``
+# #1626, 2026-09-11), the checkpoint writer (#1764, 2026-09-15) and the
+# review-fork writer (``infra.fork_usage.record_fork_call``, source
+# 'artifact_review', 24-hex since its first row) write that shape, all later
+# than the contract. The checkpoint Codex path is per-call and disjoint:
+# ``subagents.codex_app_server_notifications.record_usage``
 # emits ``CumulativeTurnVolume.observe`` deltas as ``TokenUsage.ledger_row()``, and
 # ``core.fork_codex_result.CodexForkCapture.publish_calls`` writes each
 # one. Direct writes use ``uuid4()[:12]`` (hyphenated, so never 24 hex). The

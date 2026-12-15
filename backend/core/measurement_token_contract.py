@@ -6,6 +6,7 @@ from __future__ import annotations
 CLAUDE_CODE_SOURCE = "external_harness:claude-code"
 CODEX_SOURCE = "external_harness:codex"
 CHECKPOINT_SOURCE = "checkpoint"
+ARTIFACT_REVIEW_SOURCE = "artifact_review"
 HOST_ACCESS_APPLICATION_REVIEW_SOURCE = "host_access_application_review"
 HOST_ACCESS_ACTION_REVIEW_SOURCE = "host_access_action_review"
 TOKEN_BUCKETS = ("prompt_tokens", "completion_tokens", "cache_creation_tokens", "cache_read_tokens")
@@ -42,10 +43,14 @@ def contract_proven_sql(alias: str = "") -> str:
     created_at = _column(alias, "created_at")
     cache_creation = _column(alias, "cache_creation_tokens")
     cache_read = _column(alias, "cache_read_tokens")
+    # 'artifact_review' joins 'checkpoint': the review-fork writer
+    # (infra.fork_usage.record_fork_call) gives every call a 24-hex receipt id,
+    # so a Codex review row is proven by its id shape and a Claude Code review
+    # row needs no id check.
     return (
-        f"(CASE WHEN COALESCE({source},'') IN ('{CLAUDE_CODE_SOURCE}','{CHECKPOINT_SOURCE}',{_ISOLATED_CALL_SOURCES}) "
+        f"(CASE WHEN COALESCE({source},'') IN ('{CLAUDE_CODE_SOURCE}','{CHECKPOINT_SOURCE}','{ARTIFACT_REVIEW_SOURCE}',{_ISOLATED_CALL_SOURCES}) "
         f"AND COALESCE({model},'') LIKE 'claude-code/%' THEN 1 "
-        f"WHEN COALESCE({source},'') IN ('{CODEX_SOURCE}','{CHECKPOINT_SOURCE}') AND COALESCE({model},'') LIKE 'codex/%' "
+        f"WHEN COALESCE({source},'') IN ('{CODEX_SOURCE}','{CHECKPOINT_SOURCE}','{ARTIFACT_REVIEW_SOURCE}') AND COALESCE({model},'') LIKE 'codex/%' "
         f"AND length({usage_id})=24 AND {usage_id} NOT GLOB '*[^0-9a-f]*' THEN 1 "
         f"WHEN COALESCE({source},'') IN ({_ISOLATED_CALL_SOURCES}) AND COALESCE({model},'') LIKE 'codex/%' THEN 1 "
         f"WHEN COALESCE({source},'')='conversation' AND COALESCE({model},'') LIKE 'external@%' "
