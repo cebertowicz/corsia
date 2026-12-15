@@ -1,18 +1,18 @@
 # Architecture
 
-CORSIA has a backend process that manages application state, a browser UI it serves, and a set of agent loops it starts and supervises. This page covers the processes, where state lives, what happens at startup, and what can go wrong.
+CORSIA has a backend process that manages application state, a browser UI it serves, and the agent turns it runs and supervises. This page covers the processes, where state lives, what happens at startup, and what can go wrong.
 
 ## What it is
 
 - **One backend.** A FastAPI application serves REST routes, one WebSocket (`/ws`) for live chat, a browser-pane stream, and the built UI. It manages the application's database writes.
 - **One UI.** A SvelteKit app built as a static site into the `dist` folder of `frontend/`. The backend serves those files and, when `index.html` exists, falls back to it for non-file paths, so the UI is client-routed. Without a build it returns a JSON status; a missing index returns 404. An unmatched GET under `/api/` returns a JSON 404, not the UI page (`backend/main.py`).
 - **A desktop shell, optional.** `desktop/src-tauri` is a Tauri shell that starts or attaches to a local service, shows startup progress, then opens the local UI. `desktop/launchd` holds the service definition for the packaged app. The backend also has its own entry point (`backend/main.py`), so the UI works from a browser without the shell.
-- **Agent loops.** Each turn runs in one of three harnesses: CORSIA's native loop, Claude Code, or Codex. See [Models and harnesses](models-and-harnesses.md).
+- **Agent turns.** CORSIA runs each turn with its own instructions, tools and plans, and reaches the model through one of three harnesses: its own, Claude Code or Codex. Claude Code and Codex run with their own skills and project instruction files switched off. See [Models and harnesses](models-and-harnesses.md).
 
 ```mermaid
 flowchart TB
     UI[Browser or<br/>desktop shell] -->|REST, /ws| BE[Backend<br/>FastAPI]
-    BE -->|runs| AG[Agent loops:<br/>native, Claude Code,<br/>Codex]
+    BE -->|runs| AG[Agent turns, through<br/>CORSIA's harness,<br/>Claude Code or Codex]
     AG -->|tools| BE
     AG --> LLM[Model<br/>providers]
     BE --> DB[(State root:<br/>corsia.db,<br/>analytics.duckdb)]

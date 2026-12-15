@@ -389,3 +389,27 @@ async def test_an_ordinary_boundary_does_not_force_a_checkpoint(monkeypatch):
     seen, installed = await _boundary_call(monkeypatch, retry=False, installed_id="ck-1")
 
     assert seen == {"must_adopt": False, "installed": installed}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("last", [ANSWER, OVERFLOW])
+async def test_an_uncapped_turn_runs_past_200_steps_and_a_late_overflow_still_ends_it(monkeypatch, last):
+    # No step cap: a long Turn keeps working, and when its history stops fitting it folds and
+    # retries once; a second refusal ends it as the handled error, so it never loops on overflow.
+    async def tool_phase(*_args, **_kwargs):
+        return False
+
+    monkeypatch.setattr(turn_iteration, "_run_tool_phase", tool_phase)
+    step = LLMResponse("", tool_calls=[SimpleNamespace(id="c1", name="read_file", arguments={})])
+    adopted: list[object] = []
+    frames, _boundaries, error, state = await _run(
+        monkeypatch, [step] * 250 + [OVERFLOW, last], windows=[40_000] * 251 + [28_672],
+        max_iterations=None, adopted=adopted,
+    )
+
+    assert adopted == [CHECKPOINTED]
+    assert state.iteration == 252
+    if last is ANSWER:
+        assert error is None and frames[-1] == "turn_complete" and "error" not in frames
+    else:
+        assert isinstance(error, TurnProviderError) and frames.count("error") == 1

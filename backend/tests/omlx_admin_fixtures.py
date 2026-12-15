@@ -33,6 +33,7 @@ class FakeOmlx:
         self.expire_next = 0  # answer this many authenticated calls with 401
         self.setup_status: int | None = None  # force setup-api-key to answer this
         self.settings_status = 200  # what a global-settings POST answers
+        self.saved: dict = {}  # the values a global-settings POST saved; GET reports them
         # Model ids a settings PUT answers 404 "Model not found" for, as 0.7.0's routes.py does at 2745.
         self.missing_models: set[str] = set()
         self.no_model_route = False  # an oMLX without the model settings route: FastAPI's 404 "Not Found"
@@ -74,13 +75,14 @@ class FakeOmlx:
                 return httpx.Response(401)
         if path == "/admin/api/global-settings":
             if request.method == "GET":
-                return httpx.Response(200, json={"server": {"host": self.host}, "scheduler": {}})
+                return httpx.Response(200, json={"server": {"host": self.host}, "scheduler": {}, **self.saved})
             if self.settings_status != 200:
                 return httpx.Response(self.settings_status)
             applied = [name for name in body if name in {
                 "max_concurrent_requests", "prefill_priority", "skip_api_key_verification",
             }]
             self.skip = self.skip or body.get("skip_api_key_verification") is True
+            self.saved.update(body)
             return httpx.Response(200, json={"runtime_applied": applied})
         if request.method == "PUT" and path.startswith("/admin/api/models/") and path.endswith("/settings"):
             model_id = path.split("/")[4]

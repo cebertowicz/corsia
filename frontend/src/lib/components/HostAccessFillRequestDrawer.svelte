@@ -51,7 +51,7 @@
 	const hint = $derived(seconds === STANDING ? [
 		request.thread_id !== request.root_thread_id && request.root_agent
 			? `Approving also lets ${request.root_agent} use this ${request.fill_kind === 'item' ? 'saved item' : 'login'}.` : '',
-		request.choice_unset ? `Other agents ask you each time; their scripts and commands can’t use this ${request.fill_kind === 'item' ? 'saved item' : 'login'} until you add them in Credentials.` : '',
+		request.choice_unset ? `Other agents ask you for approval to fill each time; their scripts and commands can’t use this ${request.fill_kind === 'item' ? 'saved item' : 'login'} until you add them in Credentials.` : '',
 	].filter(Boolean).join(' ') : '');
 
 	function pick(event: Event): void {

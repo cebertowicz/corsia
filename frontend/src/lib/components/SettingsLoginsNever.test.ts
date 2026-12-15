@@ -1,7 +1,7 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import SettingsLogins from './SettingsLogins.svelte';
-import { listNeverSites, listSavedLogins, removeNeverSite } from '$lib/stores/savedLogins';
+import { NeverSiteServerError, listNeverSites, listSavedLogins, removeNeverSite } from '$lib/stores/savedLogins';
 
 vi.mock('$lib/stores/savedLogins', async (original) => ({
 	...(await original<object>()),
@@ -34,8 +34,18 @@ it('keeps a Never choice and reports an error if removal fails', async () => {
 	component = mount(SettingsLogins, { target: host, props });
 	await vi.waitFor(() => expect(host.textContent).toContain('Never offer to save'));
 	(host.querySelector('button[aria-label="Remove example.com, so saving is offered again"]') as HTMLButtonElement).click();
-	await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t update this site. Try again.'));
+	await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('CORSIA didn’t answer. Try again.'));
 	expect(host.textContent).toContain('Never offer to save');
+});
+
+it('reports an answered server failure and leaves the choice available', async () => {
+	vi.mocked(removeNeverSite).mockRejectedValue(new NeverSiteServerError());
+	component = mount(SettingsLogins, { target: host, props });
+	await vi.waitFor(() => expect(host.textContent).toContain('Never offer to save'));
+	const remove = host.querySelector<HTMLButtonElement>('button[aria-label="Remove example.com, so saving is offered again"]')!;
+	remove.click();
+	await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('Nothing changed. Try again.'));
+	expect(remove.disabled).toBe(false);
 });
 
 it('shows the Never list loading state while the list is pending', async () => {

@@ -280,33 +280,41 @@ def save_offer(session_key: str | None, *, saved_by: str, selection: object = _M
                 del _claims[session_key]
 
 
-def never_offer(session_key: str | None, *, person_id: str, db: sqlite3.Connection | None = None) -> None:
-    """Suppress this confirmed offer's site for its owner and drop matching pending offers."""
+def never_offer(session_key: str | None, site: str, *, person_id: str, db: sqlite3.Connection | None = None) -> None:
+    """Suppress the named site for its owner and drop matching pending offers."""
+    clean_site = normalized_site(site)
+    claim = _Claim(person_id, clean_site)
+    taken = None
     with _lock:
-        offer = _offers.get(session_key) if session_key is not None else None
-        if session_key is None or offer is None or not offer.confirmed or offer.person_id != person_id:
+        prior_claim = _claims.get(session_key) if session_key is not None else None
+        if isinstance(prior_claim, _Claim) and prior_claim.person_id == person_id and prior_claim.site == clean_site:
             raise KeyStoreError(NO_OFFER)
-        claim = _Claim(offer.person_id, offer.site)
-        del _offers[session_key]
-        _claims[session_key] = claim
+        offer = _offers.get(session_key) if session_key is not None else None
+        if offer is not None and offer.person_id == person_id and offer.site == clean_site:
+            taken = _offers.pop(session_key)
+        if session_key is not None and prior_claim is None:
+            _claims[session_key] = claim
     try:
         with write_transaction(db, scope='saved_login_never') as conn:
-            row = conn.execute('SELECT user_id FROM threads WHERE id=?',
-                               (session_key.rsplit(':', 1)[0],)).fetchone()
-            if row is None or row['user_id'] != person_id:
-                raise KeyStoreError(NO_OFFER)
-            saved_login_never_sites.add(conn, person_id, offer.site)
+            if session_key is not None:
+                row = conn.execute('SELECT user_id FROM threads WHERE id=?',
+                                   (session_key.rsplit(':', 1)[0],)).fetchone()
+                if row is None or row['user_id'] != person_id:
+                    raise KeyStoreError(NO_OFFER)
+            saved_login_never_sites.add(conn, person_id, clean_site)
         with _lock:
             for key, pending in list(_offers.items()):
-                if pending.person_id == person_id and pending.site == offer.site:
+                if pending.person_id == person_id and pending.site == clean_site:
                     _offers.pop(key, None)
             for key, current in list(_claims.items()):
-                if isinstance(current, _Claim) and current.person_id == person_id and current.site == offer.site:
+                if isinstance(current, _Claim) and current.person_id == person_id and current.site == clean_site:
                     _claims.pop(key, None)
     except BaseException:
         with _lock:
-            if _claims.get(session_key) is claim and session_key not in _offers:
-                _offers[session_key] = offer
+            current_claim = _claims.get(session_key)
+            if (taken is not None and session_key not in _offers and
+                    (current_claim is claim or (prior_claim is not None and current_claim is prior_claim))):
+                _offers[session_key] = taken
         raise
     finally:
         with _lock:

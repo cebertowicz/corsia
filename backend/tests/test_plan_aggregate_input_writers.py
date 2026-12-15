@@ -201,6 +201,10 @@ ALLOWED: dict[str, tuple[str, str]] = {
 #: Writes whose target is not a literal ``plan_nodes``. Each is a violation unless
 #: it is listed here with the reason it cannot reach the table.
 KNOWN_INDIRECT: dict[str, str] = {
+    "infra/keep_schema.py::<module>": (
+        "f-string trigger text on project_repo_policies, artifact_registrations and "
+        "artifact_identities; its bodies write only file_keep_* tables, never plan_nodes"
+    ),
     "eval/host_access_owner_replay.py::<module>": (
         'a replay case label ("user-directed UPDATE"), not SQL; the statement is against threads'
     ),

@@ -55,8 +55,24 @@ async def _closed_with_history(scope, tmp_path, monkeypatch):
     # Eviction leaves the publication drain its commits started running; settle it so
     # nothing of the closed session can still read or write the store the case damages.
     await asyncio.gather(*(p.task for p in manager.publishers.values() if p.task is not None))
+    _settle_wal(_store_path(manager, entry.artifact_id))
     assert entry.live.path.read_text() == ORIGINAL
     return manager, entry.artifact_id, entry.live.path, context
+
+
+def _settle_wal(store):
+    """Put the session's committed frames in the main file, so the cases damage the whole store.
+
+    A writer closing while another connection is still open cannot checkpoint, so a
+    closed session can leave its last commits (the release's compaction) in the -wal.
+    The cases damage the main file only; frames left in the -wal would cover or replace
+    the damaged page, and the next writable open would checkpoint them into it.
+    """
+    with closing(sqlite3.connect(store)) as db:
+        busy, _, _ = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    assert busy == 0, "a connection of the closed session still holds the store"
+    wal = store.with_name(store.name + "-wal")
+    assert not wal.exists() or wal.stat().st_size == 0
 
 
 def _refuses_after_meta(store, damage):

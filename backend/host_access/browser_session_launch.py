@@ -110,6 +110,8 @@ async def start_chrome(owner: Any, runtime: Any) -> None:
         owned = frozenset(item.chrome.process.pid for item in owner._sessions.values()
                           if item.chrome is not None and not item.chrome.closed)
         await asyncio.to_thread(close_orphans, runtime.record.profile, owned)
+        # No browser runs on the profile now; this session starts without the last browser's pages.
+        await asyncio.to_thread(browser_launch.forget_open_pages, runtime.record.profile)
     runtime.chrome = await ChromeProcess.launch(
         owner._chrome, profile=runtime.record.profile,
         headless=not runtime.record.show_window, ua=owner._user_agent,
@@ -190,7 +192,7 @@ def assign(sessions: Mapping[str, Any], profile: str | None, thread_id: str) -> 
 def flags(record: Any, ua: str | None) -> Sequence[str]:
     """Keep launch settings stable across the CDP connection's commands."""
     if sys.platform == "linux":
-        args = ["--args", browser_launch.managed_launch_args(None, headless=False)]
+        args = ["--args", browser_launch.managed_launch_args(None, headless=not record.show_window)]
         if not record.show_window and ua:
             args.extend(["--user-agent", ua])
         return [*args, "--init-script", str(browser_launch.STEALTH_INIT_SCRIPT)]

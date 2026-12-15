@@ -67,6 +67,8 @@ async def test_the_first_session_launches_on_the_shared_profile_and_stops_announ
     assert "--disable-blink-features=AutomationControlled" in args
     # No page can reach the real camera or microphone, so none can raise an OS permission prompt.
     assert "--use-fake-device-for-media-stream" in args
+    # A desktop-sized screen, with the window kept at the size headless Chrome gave it before (#3897).
+    assert "--screen-info={1920x1080}" in args and "--window-size=756,556" in args
     ua = next(arg for arg in args if arg.startswith("--user-agent=")).removeprefix("--user-agent=")
     assert ua.endswith("Chrome/154.0.0.0 Safari/537.36") and "HeadlessChrome" not in ua
     assert Path(_value(first, "--init-script")).is_file()
@@ -84,6 +86,7 @@ async def test_a_visible_browser_keeps_chromes_own_user_agent(synthetic_browser,
     assert not any(arg.startswith("--user-agent=") for arg in args)
     assert "--disable-blink-features=AutomationControlled" in args
     assert "--use-fake-device-for-media-stream" in args
+    assert not any(arg.startswith(("--screen-info", "--window-size")) for arg in args)
     await fake.owner.shutdown()
 
 
@@ -208,6 +211,31 @@ async def test_the_saved_profile_keeps_session_cookies_when_it_launches_again(sy
     assert all("--restore-last-session" in argv for argv in synthetic_browser.chrome_calls)
     assert len(synthetic_browser.chrome_calls) == 2
     await synthetic_browser.owner.shutdown()
+
+
+async def test_a_saved_profile_launch_forgets_the_last_browsers_pages_and_keeps_its_cookies(
+        synthetic_browser, chrome154, monkeypatch):
+    # #3834: A's browser closed with a filled page; Chrome restored it into B's launch on the same
+    # profile, and B's first navigation overwrote it. Chrome must find no page record to restore.
+    from host_access import browser_chrome
+    fake = synthetic_browser
+    default = browser_launch.profile_dir("b") / "Default"
+    (default / "Sessions").mkdir(parents=True)
+    (default / "Sessions" / "Tabs_1").write_text("A's form")
+    (default / "Cookies").write_text("cookie database")
+    launched = browser_chrome.ChromeProcess.launch
+    seen_at_launch = []
+
+    async def launch(executable, **kwargs):
+        seen_at_launch.append(((default / "Sessions").exists(), (default / "Cookies").exists()))
+        return await launched(executable, **kwargs)
+
+    monkeypatch.setattr(browser_chrome.ChromeProcess, "launch", launch)
+    await fake.owner.run("b", ["open", "about:blank"])
+    assert fake.owner._sessions["b"].record.profile == str(browser_launch.profile_dir("b"))
+    assert seen_at_launch == [(False, True)]
+    assert "--restore-last-session" in fake.chrome_calls[0]
+    await fake.owner.shutdown()
 
 
 def _cdp_browsers(monkeypatch, cookies_by_endpoint):

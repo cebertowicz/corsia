@@ -45,8 +45,9 @@
 	const merged = $derived(supervisorShown && !pending && !failed && ownership.owner.kind === 'agent' && ownerId === supervisorId);
 
 	const agents = $derived(ownership.choices.map((choice) => ({ id: choice.id, name: choice.name, responsibility: choice.responsibility ?? '', paused: choice.status === 'paused' })));
-	// Every person may take ownership, including when another person is recorded.
-	const ownerChoices = $derived([{ id: 'user', name: 'You', responsibility: '', paused: false }, ...(ownership.multi_person_refusal ? [] : agents)]);
+	// Every person may take ownership, including when another person is recorded. A document agents follow as instructions offers only the agents who may own it.
+	const ownerAgents = $derived(ownership.owner_choices ? agents.filter((choice) => ownership.owner_choices?.includes(choice.id)) : agents);
+	const ownerChoices = $derived([{ id: 'user', name: 'You', responsibility: '', paused: false }, ...(ownership.multi_person_refusal ? [] : ownerAgents)]);
 	const options = $derived(picker === 'owner' ? ownerChoices : agents);
 	const matches = $derived(options.filter((choice) => choice.name.toLowerCase().includes(search.trim().toLowerCase())));
 
@@ -81,6 +82,8 @@
 		} catch (error) {
 			const detail = error instanceof OwnershipChangeError && error.status < 500 ? error.detail : null;
 			failed = { role, message: !navigator.onLine ? `Couldn’t change the ${role} because you’re offline. Reconnect and try again.` : detail ?? `Couldn’t change the ${role}. Try again.` };
+			// A refusal carries the document's ownership as it is now, so the list matches the sentence instead of offering the refused pick again.
+			if (error instanceof OwnershipChangeError && error.ownership) settle(error.ownership);
 		} finally { pending = null; saving = false; }
 	}
 	function saveNote(role: Role) { return pending?.role === role ? ', saving' : failed?.role === role ? ', couldn’t change' : ''; }

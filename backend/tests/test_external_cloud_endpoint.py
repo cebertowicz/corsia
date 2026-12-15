@@ -71,7 +71,7 @@ async def _discover(
 
 def _windows(sid: str) -> dict[str, int | None]:
     from infra.database import get_db
-    from llm.external_provider import served_model_id
+    from llm.network_row_identity import served_model_id
 
     rows = get_db().execute(
         "SELECT litellm_model, context_window FROM models WHERE litellm_model LIKE ?",

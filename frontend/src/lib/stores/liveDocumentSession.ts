@@ -37,6 +37,8 @@ export class LiveDocumentSession {
 	pending = false;
 	textGeneration = 0;
 	private vector: Uint8Array = new Uint8Array([0]);
+	/** Whether this document is on screen; the server watches its file for outside changes only then. */
+	private looking = false;
 	private send: Send;
 	private updates = new Map<string, Record<string, unknown>>();
 	private requests = new Map<string, Request>();
@@ -120,9 +122,14 @@ export class LiveDocumentSession {
 		this.vector = vector;
 		this.held = held;
 		this.connection = 'connected';
+		if (this.looking) this.sendFocus();
 		this.sync();
 		this.changed();
 	}
+
+	/** Tells the server whether the person can see this document; each open starts out of view, so opened() says it again. */
+	focus(on: boolean): void { if (this.looking !== on) { this.looking = on; if (this.connection === 'connected') this.sendFocus(); } }
+	private sendFocus(): void { this.send({ type: 'doc_focus', artifact_id: this.artifactId, store_id: this.storeId, focused: this.looking }); }
 
 	sync(): void {
 		if (this.connection !== 'connected' || !this.writable) return;

@@ -116,17 +116,19 @@ OPERATION_FIELDS = {
     "request_review": {
         "node_id", "evidence", "artifact_ids", "verdict", "expected_revision",
     } | _NEXT,
-    "reject": {"node_id", "feedback", "expected_revision"},
+    "reject": {"node_id", "feedback", "expected_revision", "version"},
     "fail": {"node_id", "evidence", "expected_revision"} | _NEXT,
     "attach_spawned_thread": {
         "node_id",
         "spawned_thread_id",
         "expected_revision",
+        "version",
     },
     "replace_spawned_thread": {
         "node_id",
         "spawned_thread_id",
         "expected_revision",
+        "version",
     },
     "accept": {
         "node_id", "verification_result", "evidence", "expected_revision",
@@ -188,6 +190,9 @@ OPERATION_REQUIRED_FIELDS = {
     "request_review": {
         "node_id", "evidence", "expected_revision",
     },
+    # `version` is optional on all three and required by none of them here: the
+    # step its settle script settles is what makes a reviewer need one, which
+    # `plans.review_settle_script.require_step_version` decides at the boundary.
     "reject": {"node_id", "feedback", "expected_revision"},
     "fail": {"node_id", "expected_revision"},
     "attach_spawned_thread": {
@@ -373,6 +378,16 @@ def text(params: dict[str, Any], field: str) -> str:
     value = params.get(field)
     if not isinstance(value, str) or not value.strip():
         raise PlanInputError(f"{field} is required")
+    return value.strip()
+
+
+def optional_text(params: dict[str, Any], field: str) -> str | None:
+    """Return one optional textual argument, or None when it is absent."""
+    value = params.get(field)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise PlanInputError(f"{field} must be a non-empty string when supplied")
     return value.strip()
 
 

@@ -320,6 +320,42 @@ def _unrated_run_step(db, scene):
     )
 
 
+def _attach_a_script_settled_review(db, scene):
+    """Hand a review its script settles to a worker that names no version to check.
+
+    Only a built workflow run carries a settle name, so the run is built here; the
+    refusal itself comes from the boundary. One raise serves every operation that puts
+    such a review in front of a reviewer - a delegate tool's hand-over, plan_update's
+    attach, its replace and its reject - so this reaches the site through attach, and
+    tests/test_settle_script_start.py pins that replace and reject apply it too.
+    """
+    from plans import workflow_fields
+
+    phase = service.add_node(
+        scene.plan_id, kind="phase", title="Check run", acceptance_criteria="Checked",
+        intent="Check the totals", workflow_ref="check-run", workflow_version="v1", db=db,
+    )
+    _build, review = workflow_fields.build_run(
+        db, service.get_node(phase.id, db=db),
+        [
+            {"id": "build", "required": True, "difficulty": "routine"},
+            {"id": "review", "by": "reviewer", "settle": "check-totals", "required": True,
+             "after": ["build"], "difficulty": "routine"},
+        ],
+        causing_executor="root",
+    )
+    db.commit()
+    return partial(
+        _mutate, db, scene.plan_id, "attach_spawned_thread",
+        {
+            "node_id": review["id"],
+            "expected_revision": int(service._node_row(db, review["id"])["revision"]),
+            "spawned_thread_id": "settle-reviewer",
+        },
+        _mid(),
+    )
+
+
 def _blank_detach_reason(db, scene):
     """Detach is not a published operation; its callers always pass a reason,
     so the writer's own guard is reachable only by calling it directly."""
@@ -896,6 +932,11 @@ _CASES = {
             "difficulty_rerated": {"level": "routine", "reason": None},
         }),
     # --- plans/boundary_fields.py ---
+    ("boundary_fields.py", 'f"{field} must be a non-empty string when supplied"'):
+        _operation("attach_spawned_thread", {
+            "node_id": NODE, "expected_revision": REV,
+            "spawned_thread_id": "worker-1", "version": "   ",
+        }),
     ("boundary_fields.py", 'f"unsupported plan operation: {operation}"'):
         _operation("teleport", {"node_id": NODE, "expected_revision": REV}),
     ("boundary_fields.py", 'f"unexpected parameters for {operation}: {joined}"'):
@@ -1169,4 +1210,5 @@ _CASES = {
         review_settle_script.settle_step_from_script, db, node_id=scene.own, attempt_id="a1",
         run_id="r1", verdict="maybe", findings=None, version="v1",
     ),
+    ("review_settle_script.py", "SETTLE_VERSION_REQUIRED"): _attach_a_script_settled_review,
 }

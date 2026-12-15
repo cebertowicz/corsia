@@ -24,6 +24,19 @@ ACCEPTED_AT = "2026-09-23T12:00:00Z"
 SHA = "a" * 64
 
 
+@pytest.fixture(autouse=True)
+def _pinned_clock(monkeypatch):
+    """Every case seeds fixed September 2026 weeks, so none may read the live clock.
+
+    The served range is the twelve weeks before "now"; with the live clock, WEEK ages
+    out of it on a calendar date. Pin the request clock to Friday 2026-10-09, the moment
+    the headline cases below already use; a case may still pin its own moment.
+    """
+    from datetime import datetime, timezone
+
+    monkeypatch.setattr("core.measurement_scope._now", lambda: datetime(2026, 10, 9, 12, tzinfo=timezone.utc))
+
+
 def _thread(db, thread_id, project_id=None):
     db.execute(
         "INSERT INTO threads (id,user_id,title,project_id,created_at,updated_at) VALUES (?,?,?,?,?,?)",

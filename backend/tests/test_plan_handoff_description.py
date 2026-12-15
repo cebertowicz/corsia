@@ -519,12 +519,11 @@ def test_a_feedback_task_reaches_a_busy_owner_in_the_close_that_selects_it(isola
         db.close()
 
 
-def test_feedback_sent_after_a_batch_was_delivered_arrives_as_its_own_task(isolated_db):
-    """A delivered batch's task is never rewritten, so a later batch is a first hand-over.
+def test_feedback_sent_after_a_batch_was_delivered_joins_the_pages_one_task(isolated_db):
+    """Later feedback on the same page joins its one open task.
 
-    A parked feedback task therefore gains nothing while it waits: more feedback
-    on the same document is a new task, carried whole the first time it is handed
-    over like any other.
+    The join appends the new batch's block to the task; the first block is kept
+    as it was, and another agent's feedback leaves the task's intent as it was.
     """
     db = get_db()
     try:
@@ -546,13 +545,17 @@ def test_feedback_sent_after_a_batch_was_delivered_arrives_as_its_own_task(isola
         [first] = deliver()
         again = deliver()
 
-        assert [row["id"] for row in again][0] == first["id"] and len(again) == 2
-        assert again[0]["description"] == first["description"]
-        assert db.execute(
-            "SELECT COUNT(*) FROM plan_node_events WHERE node_id=? "
+        assert [row["id"] for row in again] == [first["id"]]
+        joined = again[0]["description"]
+        assert joined.startswith(first["description"])
+        assert joined.count("Feedback: Please check this point.") == 2
+        # The join is one amend through the node's edit path (its recounted title and acceptance), never a review note.
+        events = [row[0] for row in db.execute(
+            "SELECT event FROM plan_node_events WHERE node_id=? "
             "AND event IN ('node_restated','review_request_note_appended')",
             (first["id"],),
-        ).fetchone()[0] == 0
+        ).fetchall()]
+        assert events == ["node_restated"]
     finally:
         db.close()
 

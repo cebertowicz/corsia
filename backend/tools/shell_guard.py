@@ -1037,7 +1037,7 @@ def _terminal_boundary_profile(
     path_policy = current_protected_host_path_policy(
         generated_profile=generated_profile,
         safehouse_paths=safehouse_paths,
-        granted_roots=granted_roots, thread_id=thread_id,
+        granted_roots=granted_roots, thread_id=thread_id, shell_instruction_denies=not leased,
     )
     lines = [
         ";; CORSIA LEASE INVARIANTS" if leased

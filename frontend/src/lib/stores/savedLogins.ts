@@ -30,11 +30,13 @@ export async function listNeverSites(): Promise<string[]> {
 	return body.sites;
 }
 
+export class NeverSiteServerError extends Error {}
+
 export async function removeNeverSite(site: string): Promise<void> {
 	const response = await apiFetch('/api/saved-logins/never-sites', {
 		method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ site }),
 	});
-	if (!response.ok) throw new Error(SAVE_OFFER_TEXT.neverRemoveFailed);
+	if (!response.ok) throw new NeverSiteServerError(SAVE_OFFER_TEXT.neverRemoveFailed);
 }
 
 /** Removal is the person's alone and needs the CORSIA password, as a key's does. Throws `KeyWriteError`. */

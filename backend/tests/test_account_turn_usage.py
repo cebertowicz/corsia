@@ -921,9 +921,119 @@ def test_completed_pre_reset_turn_never_clears_expired_verdict(isolated_db) -> N
 @pytest.mark.parametrize("error", [
     "Server busy, try again at a later time",
     "Rate limit exceeded for requests per minute; try again at 12:01",
+    "You've hit the rate limit, retrying shortly",
+    "You've hit your rate limit, retrying shortly",
+    "Request hit a limit; retrying",
 ])
 def test_generic_retry_wording_is_not_an_account_limit(error: str) -> None:
     assert is_provider_usage_or_quota_limit(error) is False
+
+
+@pytest.mark.parametrize("error, model, tier", [
+    # Claude Code's per-model weekly refusal, verbatim (#3916).
+    ("You've hit your Fable limit · resets Dec 17 at 11pm (America/Los_Angeles). "
+     "Switch to another model to continue.", "claude-code/claude-fable-5-2", "fable"),
+    ("You've hit your Opus limit · resets Dec 17 at 11pm (America/Los_Angeles).", "claude-code/opus", "opus"),
+    ("You’ve hit your Sonnet limit · resets 3pm", "claude-code/sonnet", "sonnet"),
+])
+def test_a_named_model_limit_is_a_limit_scoped_to_that_model(error: str, model: str, tier: str) -> None:
+    from subagents.provider_usage_limits import model_scope_from_limit
+
+    assert is_provider_usage_or_quota_limit(error) is True
+    assert model_scope_from_limit(error, model) == tier
+
+
+@pytest.mark.parametrize("error, model", [
+    # A word that names no model, or not the model that refused, never scopes a verdict.
+    ("You've hit your hourly limit · resets 3pm", "claude-code/opus"),
+    ("You've hit your Max limit · resets 3pm", "claude-code/opus"),
+    ("You've hit your Fable limit · resets 3pm", "claude-code/opus"),
+    # The refusing model is unknown: the tier is not trusted.
+    ("You've hit your Opus limit · resets 3pm", None),
+])
+def test_a_word_naming_no_refusing_model_limits_the_account(error: str, model: str | None) -> None:
+    from subagents.provider_usage_limits import model_scope_from_limit
+
+    assert is_provider_usage_or_quota_limit(error) is True
+    assert model_scope_from_limit(error, model) is None
+
+
+@pytest.mark.parametrize("error", [
+    "You've hit your 5-hour limit · resets 10am (America/Los_Angeles)",
+    "You've hit your session limit · resets 10am",
+    "You've hit your weekly limit · resets Dec 17 at 10pm",
+    "You've hit your usage limit. Upgrade to Pro",
+])
+def test_an_account_wide_limit_names_no_model(error: str) -> None:
+    from subagents.provider_usage_limits import model_scope_from_limit
+
+    assert is_provider_usage_or_quota_limit(error) is True
+    assert model_scope_from_limit(error) is None
+
+
+@pytest.mark.usefixtures('usage_default_accounts')
+def test_terminal_model_limit_refusal_limits_that_model_and_not_its_sibling(isolated_db, monkeypatch) -> None:
+    db = _db()
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    target = datetime.now(ZoneInfo("America/Los_Angeles")) + timedelta(days=2)
+    refusal = (f"You've hit your Opus limit · resets {target:%b} {target.day} at 11pm (America/Los_Angeles). "
+               "Switch to another model to continue.")
+    _turn(db, "turn-opus", "claude-code/opus")
+    finish_turn(
+        "turn-opus", outcome="error", ended_at="t", successor_turn_id="next", boot_epoch="test-boot",
+        error=refusal, db=db,
+    )
+
+    opus = harness_usage.connection_availability("claude-code/opus", db=db, account_id=model_default_id("claude-code/opus", db=db))
+    assert opus.state == "limited_with_reset"
+    assert opus.resets_at is not None
+    sonnet = harness_usage.connection_availability("claude-code/sonnet", db=db, account_id=model_default_id("claude-code/sonnet", db=db))
+    assert sonnet.state != "limited_with_reset"
+    verdicts = harness_usage.stored_usage(provider="claude-code", db=db, account_id=default_id("claude-code", db=db))["vendor_verdicts"]
+    assert set(verdicts) == {"opus"}
+
+
+@pytest.mark.usefixtures('usage_default_accounts')
+def test_terminal_limit_naming_no_model_limits_the_whole_account(isolated_db) -> None:
+    db = _db()
+    _turn(db, "turn-hourly", "claude-code/opus")
+    finish_turn(
+        "turn-hourly", outcome="error", ended_at="t", successor_turn_id="next", boot_epoch="test-boot",
+        error="You've hit your hourly limit · resets 3pm", db=db,
+    )
+
+    verdicts = harness_usage.stored_usage(provider="claude-code", db=db, account_id=default_id("claude-code", db=db))["vendor_verdicts"]
+    assert set(verdicts) == {"null"}
+    sonnet = harness_usage.connection_availability("claude-code/sonnet", db=db, account_id=model_default_id("claude-code/sonnet", db=db))
+    assert sonnet.state != "ready"
+
+
+@pytest.mark.parametrize("error", [
+    # A spend cap, a throttle or the context window is not plan exhaustion, in either number.
+    "You've hit your spending limit",
+    "You've hit your spend limit",
+    "You've hit your credits limit",
+    "You've hit your tokens limit, retrying shortly",
+    "You've hit your requests limit, retrying shortly",
+    "You've hit your context limit",
+])
+def test_a_spend_cap_or_throttle_named_limit_is_not_a_usage_limit(error: str) -> None:
+    assert is_provider_usage_or_quota_limit(error) is False
+
+
+@pytest.mark.usefixtures('usage_default_accounts')
+def test_fork_model_limit_refusal_limits_that_model_like_a_turn(isolated_db) -> None:
+    from core.fork_cc_limit import _record
+    from core.fork_cc_result import ForkLimit
+
+    db = _db()
+    refusal = "You've hit your Opus limit · resets Dec 17 at 11pm (America/Los_Angeles)."
+    _record(ForkLimit((), refusal), default_receipt("claude-code", db=db), "claude-code/opus", db=db)
+
+    verdicts = harness_usage.stored_usage(provider="claude-code", db=db, account_id=default_id("claude-code", db=db))["vendor_verdicts"]
+    assert set(verdicts) == {"opus"}
+    sonnet = harness_usage.connection_availability("claude-code/sonnet", db=db, account_id=model_default_id("claude-code/sonnet", db=db))
+    assert sonnet.state != "limited_with_reset"
 
 
 @pytest.mark.asyncio

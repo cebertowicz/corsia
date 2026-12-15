@@ -534,6 +534,8 @@ async def test_a_step_that_ended_during_the_read_gets_no_offer(monkeypatch, hold
     ("settle", frozenset(), None, "confirm_offer"),
     ("settle", frozenset({7}), None, "drop_offer"),
     ("settle", frozenset(), "password", "drop_offer"),
+    ("settle", frozenset(), "person", "confirm_offer"),
+    ("settle", frozenset({7}), "person", "drop_offer"),
     ("done", frozenset(), None, "drop_offer"),
     ("declined", frozenset(), None, "drop_offer"),
     ("unsettled", frozenset(), None, "drop_offer"),
@@ -553,6 +555,22 @@ def test_rule5_a_session_end_drops_the_offer(holder):
     capture.session_ended(THREAD)
     assert holder.calls == [("drop_offer", KEY), ("drop_offer", KEY)]
     assert capture._state(THREAD).pending is None
+
+
+@pytest.mark.asyncio
+async def test_leaving_a_declined_page_confirms_no_offer_and_the_next_site_drops_it(monkeypatch, holder):
+    """The agent's own open away from a page the person declined (#3254) ends no step, so it never confirms."""
+    monkeypatch.setitem(lifecycle._answers, THREAD, {("password", "doc-2"): lifecycle.Answer(1, True, finished=True)})
+    monkeypatch.setitem(lifecycle._sessions, THREAD, "session-1")
+    capture._state(THREAD).pending = capture._Pending(KEY, "example.com")
+    leave = await lifecycle.step_event(THREAD, lifecycle.Event("navigate", probe(visible=frozenset({7})), session="session-1"))
+    assert (leave.rules, leave.refusal, leave.end, leave.open_kind) == (("R8",), None, None, None)
+    assert holder.calls == [] and capture._state(THREAD).pending is not None
+    assert THREAD not in lifecycle._steps
+    await lifecycle.step_event(THREAD, lifecycle.Event("probe", probe("doc-3", "other.example.org"), session="session-1"))
+    assert holder.calls == [("drop_offer", KEY)]
+    # The decline stays on the visit the agent left.
+    assert lifecycle._answers[THREAD][("password", "doc-2")].declined
 
 
 @pytest.mark.asyncio

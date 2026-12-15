@@ -16,6 +16,7 @@ from host_access.browser_dom_hit import (
     remote_object_id as _object_id, page_viewport as _viewport, read_box as _box,
 )
 from host_access.browser_session_state import BrowserSessionError
+from infra.product_events import emit_product_event
 
 # Where an agent wrote: the field's border box and its first label's, in page CSS pixels.
 FieldTarget = Callable[[Rect, Rect | None], None]
@@ -35,6 +36,11 @@ _WRITE_REFUSALS = {
     "rejected_value": "the field didn't keep the value",
     "no_option": "the dropdown has no option with that value or label",
 }
+# A write the page applied and then changed itself, as a currency field turns 325 into $325.00. It is not reported as
+# success, and the reply never carries what the field holds (R4): the agent reads that from its next snapshot.
+PAGE_CHANGED_VALUE = ("Written, but the page then changed the field, so it no longer holds exactly what you sent (pages "
+                      "often reformat an amount or a date). Take a snapshot to read what it holds now, and check it "
+                      "is right before you go on.")
 _SETTLE_INTERVAL = browser_dom_hit.SETTLE_INTERVAL
 _SETTLE_READS = browser_dom_hit.SETTLE_READS
 
@@ -60,9 +66,9 @@ async def shared_action(run: RunCommand, endpoint: str, args: Sequence[str],
                         on_field: FieldTarget | None = None) -> str:
     """Perform a click, fill, type or select inside the page without moving the shared focus or pointer.
 
-    It returns "ok" only when the page function reports the write applied, and otherwise raises
-    DomWriteRefused; it never falls back to agent-browser's native input, which moves the person's
-    focus, caret and pointer. After a fill or type, ``on_field`` receives the written field's place.
+    It returns "ok" only when the page function reports the write applied, PAGE_CHANGED_VALUE when the page's
+    own handler then replaced it with another value, and otherwise raises DomWriteRefused; it never falls back
+    to agent-browser's native input, which moves the person's focus, caret and pointer. After a fill or type, ``on_field`` receives the written field's place.
     """
     async with CdpClient(endpoint) as page:
         try:
@@ -84,11 +90,29 @@ async def shared_action(run: RunCommand, endpoint: str, args: Sequence[str],
         if "exceptionDetails" in outcome:
             raise DomWriteRefused("page_error")
         status = outcome.get("result", {}).get("value")
-        if status != "ok":
+        if status not in {"ok", "page_changed"}:
             raise DomWriteRefused(status if status in _WRITE_REFUSALS else "page_error")
         if on_field is not None and args[0] in {"fill", "type"}:
             await _report_field(cdp, found.node, object_id, on_field, found.shift)
-    return "ok"
+    return "ok" if status == "ok" else PAGE_CHANGED_VALUE
+
+
+async def counted_shared_action(run: RunCommand, endpoint: str, args: Sequence[str], thread_id: str,
+                                on_field: FieldTarget | None = None) -> str:
+    """shared_action, with a refusal and a value the page then changed each emitted as a browser_pane product event.
+
+    A changed value is not a refusal: the write applied, and then the page's own handler replaced it.
+    """
+    try:
+        written = await shared_action(run, endpoint, args, on_field)
+    except DomWriteRefused as exc:
+        await asyncio.to_thread(emit_product_event, "browser_pane", "agent_write_refused", thread_id=thread_id,
+                                properties={"command": args[0], "reason": exc.reason})
+        raise
+    if written == PAGE_CHANGED_VALUE:
+        await asyncio.to_thread(emit_product_event, "browser_pane", "agent_write_page_changed", thread_id=thread_id,
+                                properties={"command": args[0]})
+    return written
 
 
 async def target_node(run: RunCommand, endpoint: str, selector: str) -> int | None:
@@ -275,9 +299,20 @@ async def _report_field(cdp: CdpClient, node: int, object_id: str, on_field: Fie
 
 
 # The fixed page-context write (Governance R4): it takes only a command, values and an append flag,
-# returns only "ok" or the reason it could not write, and never returns a field's value.
+# returns only "ok", "page_changed" or the reason it could not write, and never returns a field's value.
 _WRITE = """function(command, values, append) {
   if (command === 'click') {
+    // The press and release a person's click makes come first: custom dropdowns and menus open on pointerdown or
+    // mousedown and never see a bare click. They go to the element itself, at its centre, with the left button.
+    // As in Chrome, a page that cancels pointerdown gets no mousedown or mouseup from that press, but still a click.
+    const box = this.getBoundingClientRect();
+    const at = {bubbles: true, cancelable: true, composed: true, button: 0, view: window,
+                clientX: box.left + box.width / 2, clientY: box.top + box.height / 2};
+    const pointer = {...at, pointerId: 1, pointerType: 'mouse', isPrimary: true};
+    const mouse = this.dispatchEvent(new PointerEvent('pointerdown', {...pointer, buttons: 1}));
+    if (mouse) this.dispatchEvent(new MouseEvent('mousedown', {...at, buttons: 1}));
+    this.dispatchEvent(new PointerEvent('pointerup', {...pointer, buttons: 0}));
+    if (mouse) this.dispatchEvent(new MouseEvent('mouseup', {...at, buttons: 0}));
     // SVG and other non-HTML elements have no click(); a bubbling click event reaches the same handlers.
     if (typeof this.click === 'function') this.click();
     else this.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, composed: true}));
@@ -304,7 +339,10 @@ _WRITE = """function(command, values, append) {
   const value = append ? this.value + values[0] : values[0];
   Object.getOwnPropertyDescriptor(proto, 'value').set.call(this, value);
   changed();
-  return this.value === value ? 'ok' : 'rejected_value';
+  if (this.value === value) return 'ok';
+  // The page's own input or change handler replaced what was sent (a currency or date field reformatting it).
+  // An emptied field didn't keep the value; another value is reported apart from success, never returned.
+  return this.value === '' ? 'rejected_value' : 'page_changed';
 }"""
 
 

@@ -27,9 +27,13 @@ export async function loadOfferOptions(threadId: string): Promise<OfferOptions> 
 	return await response.json() as OfferOptions;
 }
 
-export async function neverOffer(threadId: string): Promise<boolean> {
-	try { return (await post('never', threadId)).ok; }
-	catch { return false; }
+export async function neverOffer(threadId: string, site: string): Promise<'saved' | 'rejected' | 'no-answer'> {
+	try {
+		const response = await apiFetch('/api/saved-logins/offer/never', {
+			method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thread_id: threadId, site }),
+		});
+		return response.ok ? 'saved' : 'rejected';
+	} catch { return 'no-answer'; }
 }
 
 /**

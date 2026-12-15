@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 import yaml
 
 from core.agent_kpi_formula import unfit
+from infra.measure_level_rules import check_level_fields, check_order, is_id_or_enum
 from infra.outcome_event_attributes import ATTRIBUTE_ALLOWLISTS
 
 _NAMESPACE = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
@@ -218,7 +220,17 @@ def _check_where(name: str, operand: dict[str, Any], path: tuple[Any, ...], cont
                 raise fail(context.lines, path + ("where", key), f"kpi {name} where present and absent are allowed only on id attributes.")
 
 
+def _kind_of(events: dict[str, dict[str, Any]], event: str, key: Any) -> Any:
+    """The declared kind of ``key`` on ``event``: its kind text, an enum mapping, or None."""
+    attrs = _attributes(event, events)
+    kind = attrs.get(key) if attrs is not None and isinstance(key, str) else None
+    if event in events and key in ("run_id", "workflow_ref"):
+        kind = "id"
+    return getattr(kind, "kind", kind)
+
+
 def _check_operand_keys(name: str, spec: dict[str, Any], context: _Context) -> None:
+    formula = spec.get("formula")
     coverage = spec.get("coverage")
     operands: list[tuple[tuple[str, ...], Any]] = [((key,), spec.get(key)) for key in ("num", "den")]
     if isinstance(coverage, dict):
@@ -231,6 +243,9 @@ def _check_operand_keys(name: str, spec: dict[str, Any], context: _Context) -> N
         for index, clause in enumerate(operand.get("match", [])):
             if isinstance(clause, dict):
                 _check_where(name, clause, path + ("match", index), context)
+        kind_of, refuse = partial(_kind_of, context.events), partial(fail, context.lines)
+        check_order(name, operand, position, _event_names(operand), kind_of, refuse)
+        check_level_fields(name, operand, position, formula, _event_names(operand), kind_of, refuse)
         for field in ("latest", "first"):
             if field not in operand:
                 continue
@@ -244,13 +259,8 @@ def _check_operand_keys(name: str, spec: dict[str, Any], context: _Context) -> N
                     or isinstance(raw_events, list) and len(names) != len(raw_events)):
                 raise fail(context.lines, path, f"kpi {name} {field} needs one or two id or enum attributes and an event.")
             for event in names:
-                attrs = _attributes(event, context.events)
                 for key in keys:
-                    kind = attrs.get(key) if attrs is not None and isinstance(key, str) else None
-                    if event in context.events and key in ("run_id", "workflow_ref"):
-                        kind = "id"
-                    kind = getattr(kind, "kind", kind)
-                    if kind != "id" and kind != "enum" and not (isinstance(kind, dict) and "enum" in kind):
+                    if not is_id_or_enum(_kind_of(context.events, event, key)):
                         raise fail(context.lines, path, f"kpi {name} {field} needs id or enum attributes declared on every event.")
 
 

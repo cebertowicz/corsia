@@ -203,6 +203,11 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
     "browser_wait": _Entry(
         "browser", summary="Wait for an element or a delay", activity="Waiting",
     ),
+    "browser_upload": _Entry(
+        # In the web pack: the browser pack is at the ten-tool limit a pack may hold. The tools_load
+        # index still lists it, and a call before loading returns its schema.
+        "web", summary="Attach files to a page's file upload field", activity="Attaching files",
+    ),
     "browser_close": _Entry(
         "browser", summary="Close the browser session", activity="Closing browser",
     ),
@@ -344,6 +349,11 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
         "artifacts", status="substrate", authority="artifact-write",
         summary="Change an artifact's description, visibility or pin",
         activity="Updating artifact",
+    ),
+    "draft_withdraw": _Entry(
+        "artifacts", status="active",
+        summary="Take back an unsent draft you saved, so the person no longer sees it as an ask",
+        activity="Withdrawing draft",
     ),
     "artifact_reconcile": _Entry(
         "artifacts", status="substrate",

@@ -1628,6 +1628,7 @@ class TestLoudFailure:
         assert launches == [1], "Claude may have read the input; never redeliver it"
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("held_wake_drives")
     async def test_empty_text_block_rejection_retires_only_the_poisoned_session(
         self, main_db, fake_claude_poisoned_resume, tmp_path, monkeypatch
     ):

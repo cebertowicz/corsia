@@ -356,3 +356,24 @@ Source: `backend/infra/outcome_events_schema.py`.
 | `retracted_at` | TEXT | No | No | — | — |
 
 Indexes: `idx_learning_loop_outcome_subject` (subject_key, partial unique), `idx_learning_loop_triage_subject` (subject_key, partial unique), `idx_measurement_size_rater` (expression, subject_key), `idx_outcome_events_agent_observed` (agent_thread_id, observed_ts, event_name), `idx_outcome_events_agent_ts` (agent_thread_id, ts), `idx_outcome_events_name_ts` (event_name, ts), `idx_outcome_events_project_ts` (project_id, ts), `idx_outcome_events_subject` (subject_key), `sqlite_autoindex_outcome_events_1` (id, unique), `sqlite_autoindex_outcome_events_2` (dedupe_key, unique).
+
+### `step_standards_receipts`
+
+Source: `backend/infra/usage_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `id` | TEXT | Yes | No | — | — |
+| `node_id` | TEXT | No | Yes | — | — |
+| `thread_id` | TEXT | No | Yes | — | — |
+| `turn_id` | TEXT | No | No | — | — |
+| `scope_kind` | TEXT | No | Yes | — | — |
+| `scope_id` | TEXT | No | Yes | — | — |
+| `path` | TEXT | No | Yes | — | — |
+| `sha256` | TEXT | No | No | — | — |
+| `bytes` | INTEGER | No | No | — | — |
+| `created_at` | TEXT | No | Yes | — | — |
+| `kind` | TEXT | No | Yes | — | — |
+| `error` | TEXT | No | No | — | — |
+
+Indexes: `idx_step_standards_receipts_node` (node_id), `idx_step_standards_receipts_path` (path, sha256), `sqlite_autoindex_step_standards_receipts_1` (id, unique).

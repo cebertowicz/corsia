@@ -26,9 +26,10 @@ from pathlib import Path
 
 from loguru import logger
 
-from automation import script_blanking, script_event_lines, script_items, script_rule_runs, script_tree
+from automation import script_blanking, script_event_lines, script_items, script_rule_runs, script_tree, step_script_runs
 from automation import script_schedules as store
 from automation.schedules import Schedule, get
+from automation.script_owner import owner_available
 from automation.script_readings import (
     ITEMS_WITHHELD,
     RunReport,
@@ -46,13 +47,10 @@ from infra import sweep_wake
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db_unless_owned, run_off_db
 from infra.measure_registry import REGISTRY
-from infra.queries import get_thread, thread_gone_for_good, thread_unavailable_reason
 
 #: Runs in flight at once. Set from the sandbox-startup probe on the owner's Mac.
 SCRIPT_RUN_CAP = 2
 WORKSPACE_SCOPE = "__workspace__"
-#: The kind a run whose owning agent is gone is reported and set aside under.
-OWNER_GONE_EVENT = "script.owner_gone"
 
 
 class _StoppedByShutdown(Exception):
@@ -100,7 +98,12 @@ async def drive(now: str, *, db=None) -> int:
     )
     for schedule, rule_run in rule_claims:
         _start(rule_run.key, run_claimed(schedule, now, rule_run=rule_run), holds=schedule.id)
-    return len(claims) + len(rule_claims)
+    step_claims = await run_in_db_unless_owned(
+        db, step_script_runs.claim, now, SCRIPT_RUN_CAP - len(_in_flight), _live(), db,
+    )
+    for schedule, step_run in step_claims:
+        _start(step_run.key, run_claimed(schedule, now, step_run=step_run), holds=schedule.id)
+    return len(claims) + len(rule_claims) + len(step_claims)
 
 
 def claim_due(now: str, capacity: int, live_ids: set[str], db) -> list[Schedule]:
@@ -115,7 +118,7 @@ def claim_due(now: str, capacity: int, live_ids: set[str], db) -> list[Schedule]
         for schedule in store.due_scripts(now, db=connection):
             if len(claimed) >= capacity:
                 break
-            if not _owner_available(connection, schedule, now):
+            if not owner_available(connection, schedule, now):
                 continue
             if thread_paused_since(connection, schedule.thread_id) is not None:
                 continue  # held: it runs on the first sweep after the pause lifts
@@ -134,48 +137,6 @@ def _recover_interrupted(connection, live_ids: set[str], now: str) -> None:
             )
 
 
-def _owner_available(connection, schedule: Schedule, now: str) -> bool:
-    """Hold unavailable owners; cancel and report only when they are gone for good."""
-    row = get_thread(schedule.thread_id, db=connection)
-    if thread_unavailable_reason(row) is None:
-        return True
-    if thread_gone_for_good(row):
-        store.cancel_for_missing_owner(schedule.id, now=now, db=connection)
-        _report_owner_gone(connection, schedule, row)
-    return False
-
-
-def _report_owner_gone(connection, schedule: Schedule, row) -> None:
-    """Tell the nearest live parent; with none, park it for the workspace health sink."""
-    from events import dead_letter
-    from events.delivery import enqueue_event_wake
-    from events.health_sink import is_health_sink, resolve_live_health_owner
-
-    chain = [row["parent_thread_id"], row["spawned_by"]] if row is not None else []
-    sink = resolve_live_health_owner(chain, db=connection)
-    summary = (
-        f"Script schedule {schedule.id} was cancelled because its owner "
-        f"{schedule.thread_id} is no longer available."
-    )
-    details = {"schedule_id": schedule.id, "owner": schedule.thread_id}
-    if not is_health_sink(sink):
-        try:
-            enqueue_event_wake(
-                sink, OWNER_GONE_EVENT, summary, details,
-                message_id=str(uuid.uuid5(
-                    uuid.NAMESPACE_URL, f"corsia-script-owner-gone:{schedule.id}",
-                )),
-                db=connection,
-            )
-            return
-        except ValueError:
-            pass
-    dead_letter.park(
-        OWNER_GONE_EVENT, {**details, "summary": summary},
-        "owner_inactive", schedule.id, db=connection, code_named=True,
-    )
-
-
 def finished_at() -> str:
     """The time a run is recorded as having finished: when it settled, not when it began."""
     return store.utc_now()
@@ -184,6 +145,7 @@ def finished_at() -> str:
 async def run_claimed(
     schedule: Schedule, started_at: str, *, db=None,
     rule_run: script_rule_runs.RuleRun | None = None,
+    step_run: step_script_runs.StepRun | None = None,
 ) -> None:
     """Run one claimed schedule, or one rule run of it, to a settled report. Never raises into the loop.
 
@@ -191,7 +153,8 @@ async def run_claimed(
     finish time, so ``last_run_at`` and the hourly note gate are real clocks.
     """
     try:
-        report = await _execute(schedule, rule_run)
+        report = (await _execute(schedule, rule_run, step_run=step_run) if step_run is not None
+                  else await _execute(schedule, rule_run))
     except asyncio.CancelledError:
         raise
     except _StoppedByShutdown:
@@ -211,7 +174,7 @@ async def run_claimed(
     )
     try:
         woken = await run_in_db_unless_owned(
-            db, settle, schedule, report, finished_at(), db, rule_run=rule_run,
+            db, settle, schedule, report, finished_at(), db, rule_run=rule_run, step_run=step_run,
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("script schedule {} could not record its run", schedule.id)
@@ -277,7 +240,8 @@ def _error_report(schedule: Schedule, message: str) -> RunReport:
     )
 
 
-async def _execute(schedule: Schedule, rule_run: script_rule_runs.RuleRun | None = None) -> RunReport:
+async def _execute(schedule: Schedule, rule_run: script_rule_runs.RuleRun | None = None, *,
+                   step_run: step_script_runs.StepRun | None = None) -> RunReport:
     path = Path(schedule.script_path or "")
     try:
         current = await asyncio.to_thread(store.file_sha256, path)
@@ -306,7 +270,7 @@ async def _execute(schedule: Schedule, rule_run: script_rule_runs.RuleRun | None
         except script_items.ItemsUnavailable:
             return items_unavailable_report(schedule)
     project = None if schedule.scope_id == WORKSPACE_SCOPE else schedule.scope_id
-    run_id = uuid.uuid4().hex
+    run_id = step_run.run_id if step_run is not None else uuid.uuid4().hex
     try:
         stdin, repository = (await run_off_db(script_rule_runs.execution_input, schedule, rule_run)
                              if rule_run else (None, None))
@@ -316,9 +280,11 @@ async def _execute(schedule: Schedule, rule_run: script_rule_runs.RuleRun | None
             **({"authenticated": True, "saved_items": items} if approved else {}),
             **({"stdin": stdin, "trace": rule_run.trace, "rule_id": rule_run.rule_id,
                 "github_repo": repository} if rule_run is not None else {}),
+            **({"stdin": step_run.stdin} if step_run is not None else {}),
         )
     except (ScriptSandboxError, ProcessOwnerError) as exc:
-        return await _blanked_error(schedule, f"could not start: {exc}", approved)
+        return dataclasses.replace(await _blanked_error(schedule, f"could not start: {exc}", approved),
+                                   step_cause=f"script_refused:{schedule.id}")
     if run.stopped_by_shutdown:
         raise _StoppedByShutdown
     if approved:
@@ -327,7 +293,8 @@ async def _execute(schedule: Schedule, rule_run: script_rule_runs.RuleRun | None
         except script_blanking.Unchecked:
             return _error_report(schedule, "its output was withheld: CORSIA couldn't check it for saved values")
         run = await asyncio.to_thread(_hidden, run, values)
-    return dataclasses.replace(build_report(schedule, run, run_id=run_id), github_locked=run.github_locked,
+    return dataclasses.replace(build_report(schedule, run, run_id=run_id, step_run=step_run is not None),
+                               github_locked=run.github_locked,
                                withheld=ITEMS_WITHHELD if items is not None and items.withheld else None)
 
 
@@ -354,12 +321,17 @@ async def _blanked_error(schedule: Schedule, message: str, approved: bool) -> Ru
 def settle(
     schedule: Schedule, report: RunReport, now: str, db, *,
     rule_run: script_rule_runs.RuleRun | None = None,
+    step_run: step_script_runs.StepRun | None = None,
 ) -> bool:
     """Record one finished run on its row, and a rule run on its decision; True if it woke the owner."""
     from events import rule_runs
 
     REGISTRY.ensure_loaded(db if db is not None else get_db())  # the first load reads outside the transaction
     with write_transaction(db, scope="script_runner_settle") as connection:
+        if step_run is not None and connection.execute(
+            "SELECT 1 FROM step_script_runs WHERE run_id = ?", (step_run.run_id,),
+        ).fetchone() is None:
+            return False
         if rule_run is not None:
             # A breach is a reading the script ran and reported, not a failed run.
             failed = None if report.status in ("ok", "breach") else (report.error or report.status)
@@ -370,16 +342,34 @@ def settle(
         try:
             current = get(schedule.id, db=connection)
         except KeyError:
-            return False  # the owner was deleted while the run was in flight
-        if current.state == "cancelled":
+            current = None
+        woken = False
+        cause = report.step_cause
+        if cause is None and report.status == "hash_mismatch":
+            cause = f"script_changed:{schedule.id}"
+        elif cause is None and report.status == "timeout":
+            cause = "timed_out"
+        elif cause is None and report.status == "error":
+            cause = report.error or "crashed"  # the run's own reason; only a non-zero exit is a crash
+        elif cause is None and report.verdict is None:
+            cause = report.verdict_problem or "no_verdict"
+        package_wide = bool(cause and cause.startswith(("script_changed:", "script_refused:")))
+        if current is not None and current.state == "cancelled":
             store.finish_run(schedule.id, ran_at=now, status="cancelled", db=connection)
-            return False
-        if report.status == "hash_mismatch":
-            store.stop_runs(
-                schedule.id, status="hash_mismatch",
-                error=report.error or "changed on disk", now=now, db=connection,
-            )
-        return emit_report(connection, current, report, now=now, rule_run=rule_run is not None)
+        elif current is not None:
+            if report.status == "hash_mismatch":
+                store.stop_runs(
+                    schedule.id, status="hash_mismatch",
+                    error=report.error or "changed on disk", now=now, db=connection,
+                )
+            woken = emit_report(connection, current, report, now=now,
+                                rule_run=rule_run is not None or step_run is not None,
+                                suppress_wakes=step_run is not None and not package_wide)
+        if step_run is not None:
+            step_script_runs.end(
+                connection, step_run.run_id, verdict=report.verdict if cause is None else None, cause=cause,
+                package_wide=package_wide)
+        return woken
 
 
 async def _drive_owner(thread_id: str) -> None:

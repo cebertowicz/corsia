@@ -284,10 +284,10 @@
 		saving = true;
 		failure = null;
 		const mine = generation, mineShown = shown;
-		const done = await neverOffer(threadId);
+		const done = await neverOffer(threadId, offer.site);
 		if (mine !== generation || mineShown !== shown || !offer) return;
 		saving = false;
-		if (!done) { failure = text.neverSaveFailed; announcement = failure; return; }
+		if (done !== 'saved') { failure = done === 'rejected' ? text.neverSaveFailed : text.neverNoAnswer; announcement = failure; return; }
 		if (!document.activeElement || document.activeElement === document.body) onrestorefocus();
 		close();
 	}
@@ -329,9 +329,9 @@
 					{#if refusal}
 						<Button variant="ghost" bind:el={closeButton} onclick={notNow}>{text.close}</Button>
 					{:else}
-						<span class="save"><Button variant="primary" loading={saving} disabled={!offer.update && !selection} bind:el={saveButton} onclick={() => void save()}>{offer.update ? text.update : text.save}</Button></span>
-						<Button variant="ghost" onclick={notNow}>{text.notNow}</Button>
 						{#if !offer.update}<Button variant="ghost" disabled={saving} onclick={() => void never()}>{text.never}</Button>{/if}
+						<Button variant="ghost" onclick={notNow}>{text.notNow}</Button>
+						<span class="save"><Button variant="primary" loading={saving} disabled={!offer.update && !selection} bind:el={saveButton} onclick={() => void save()}>{offer.update ? text.update : text.save}</Button></span>
 					{/if}
 				</div>
 			</div>
@@ -359,8 +359,8 @@
 	.username { margin-top: var(--space-1); overflow: hidden; white-space: nowrap; font-size: var(--text-footnote); line-height: 1.4; color: var(--text-secondary); }
 	.probe { position: absolute; inset-inline: 0; top: 0; margin: 0; visibility: hidden; pointer-events: none; }
 	.error { margin-top: var(--space-1); font-size: var(--text-footnote); color: var(--red-text); }
-	/* Save and Not now sit right-aligned as a pair. They do different things, so at least a target's width of room sits between them. */
-	.actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; margin-left: auto; gap: var(--space-2) calc(var(--space-8) * 2); }
+	/* The decisions wrap only when the pane is too narrow for one row. */
+	.actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; margin-left: auto; gap: var(--space-3); }
 	/* While saving the spinner takes the label's place, so Save keeps its width and Not now stays under the person's thumb. */
 	.save { display: inline-flex; }
 	.save :global(.btn.loading) { color: transparent; }
@@ -369,12 +369,7 @@
 	/* The confirmation line takes the body's padding, and the dock holds it in the middle of the height the question had. */
 	.done { padding: var(--space-3) var(--space-4) calc(var(--space-3) + var(--safe-bottom, 0px)); font-size: var(--text-subhead); color: var(--text-secondary); }
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-	/* Wide enough, the pair sits on the right of the question and username; narrower, it takes its own row, still on the right. */
-	@container (min-width: 36em) {
-		.body { flex-direction: row; align-items: center; gap: var(--space-4); }
-		.copy { flex: 1; }
-		.actions { flex: none; }
-	}
+	/* On narrow or touch screens the decisions use the standard touch target. */
 	@media (max-width: 48em), (pointer: coarse) { .actions :global(.btn) { height: var(--touch-target); } }
 	/* Reduced motion keeps a crossfade rather than an instant swap, which is what motion.md asks for a content change. The app's reset sets every animation to 0.01ms with !important, so the tight duration has to out-rank it. */
 	@media (prefers-reduced-motion: reduce) { .save-offer { animation-name: dock-fade; animation-duration: var(--dur-tight) !important; animation-timing-function: var(--ease-snap); } }

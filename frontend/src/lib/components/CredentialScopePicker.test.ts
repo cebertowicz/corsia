@@ -69,7 +69,7 @@ it('explains what happens when the last chosen recipient is removed', async () =
 	await open();
 	checkbox('Project').click();
 	flushSync();
-	expect(document.body.textContent).toContain("No one: agents ask you each time; scripts and commands can’t use it.");
+	expect(document.body.textContent).toContain("No one: agents ask you for approval to fill each time; scripts and commands can’t use it.");
 });
 
 it.each(['login', 'item'] as const)('shows sign-out warning only for a narrowed login (%s)', async (kind) => {
@@ -109,8 +109,8 @@ it('warns when removing outside access from an archived unlisted agent', async (
 	vi.mocked(loadCredentialChoice).mockResolvedValue({ selection: { everyone: false, projects: [], outside: true, agents: [] }, revision: 12 });
 	vi.mocked(loadScopeOptions).mockResolvedValue({ projects: [], agents: [], hidden_matched_agents: [{ id: 'archived', project_id: null }] });
 	component = mount(CredentialScopePicker, { target: host, props: { kind: 'login', id: 'id', name: 'the login', site: 'example.com', onClose: vi.fn(), onSaved: vi.fn() } });
-	await vi.waitFor(() => expect(checkbox('Outside projects').checked).toBe(true));
-	checkbox('Outside projects').click();
+	await vi.waitFor(() => expect(checkbox('Workspace chats').checked).toBe(true));
+	checkbox('Workspace chats').click();
 	flushSync();
 	const footer = document.body.querySelector('.foot-content')!;
 	const statuses = [...footer.querySelectorAll('[role="status"]')];
@@ -118,7 +118,7 @@ it('warns when removing outside access from an archived unlisted agent', async (
 		'Access will be removed from future agents outside projects.',
 		'Saving signs the shared browser out of example.com.',
 	]);
-	checkbox('Outside projects').click();
+	checkbox('Workspace chats').click();
 	flushSync();
 	expect(footer.textContent).not.toContain('Saving signs the shared browser out of');
 });

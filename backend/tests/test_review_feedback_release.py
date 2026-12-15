@@ -157,16 +157,27 @@ def test_inflight_fork_comment_after_handback_or_failure_is_refused(review_env, 
 
 
 @pytest.mark.asyncio
-async def test_startup_recovery_keeps_crashed_fork_feedback_for_ordinary_delivery(review_env):
+async def test_startup_recovery_keeps_crashed_fork_feedback_for_ordinary_delivery(review_env, monkeypatch):
     from core.artifact_review_capture import reconcile_startup_reviews
     from core.fork_runtime import handles
     from infra.db_async import run_in_db
+    from plans import public
 
     db, aid = review_env
     row = await run_in_db(request, db, aid)
     await run_in_db(fork_comment, db, aid, row["id"])
     assert row["fork_id"] not in handles  # The durable row survived, its process did not.
+    # Record the hand-back's wake instead of running the reviewer's turn: a real
+    # turn that ends first closes the reviewer's batch at turn end, racing the
+    # "still open" check below.
+    driven: list[str] = []
+
+    async def record_drive(threads):
+        driven.extend(threads)
+
+    monkeypatch.setattr(public, "drive_threads", record_drive)
     assert await reconcile_startup_reviews() == [row["id"]]
+    assert driven == ["reviewer"]
     recovered = db.execute("SELECT state,reason FROM doc_review_requests WHERE id=?", (row["id"],)).fetchone()
     assert recovered[:] == ("handed_back", "interrupted")
     assert db.execute("SELECT COUNT(*) FROM doc_feedback_batch_items").fetchone()[0] == 1

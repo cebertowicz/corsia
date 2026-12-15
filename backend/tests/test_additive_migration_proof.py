@@ -97,6 +97,20 @@ _PINNED_BODIES = {
     ''',
     217: '''
     def step(conn):
+        conn.execute(STEP_STANDARDS_RECEIPTS_SQL)
+        conn.execute(STEP_STANDARDS_RECEIPTS_PATH_INDEX_SQL)
+        conn.execute(STEP_STANDARDS_RECEIPTS_NODE_INDEX_SQL)
+    ''',
+    218: '''
+    def step(conn):
+        for statement in STEP_SCRIPT_RUNS_SQL.split(";"):
+            if statement.strip():
+                conn.execute(statement)
+        if "version" not in {row[1] for row in conn.execute("PRAGMA table_info(held_replies)")}:
+            conn.execute("ALTER TABLE held_replies ADD COLUMN version TEXT")
+    ''',
+    221: '''
+    def step(conn):
         conn.execute(NEVER_SITES_SQL)
     ''',
 }
@@ -114,7 +128,7 @@ _CLASSIFICATION_FLOOR = 208
 #: prove it writes nothing existing, here when it cannot. Nothing reads this set
 #: at runtime -- the runner still reads only ``ADDITIVE_STEPS`` -- so an
 #: unclassified step is caught by the guard test below rather than by behaviour.
-FULL_CHECK_STEPS: frozenset[int] = frozenset()
+FULL_CHECK_STEPS: frozenset[int] = frozenset({219, 220})
 
 _NAMED_READ_PRAGMAS = {"table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list"}
 _READ_PRAGMAS = _NAMED_READ_PRAGMAS | {"database_list", "table_list", "compile_options", "data_version", "page_count", "page_size", "freelist_count", "schema_version", "user_version"}
@@ -283,9 +297,9 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "PRIMARY KEY (user_id, draft_id) );"
     )
     from infra.key_store_schema import KEY_STORE_SCHEMA_SQL
-    from infra.migration_217_to_218_never_sites import NEVER_SITES_SQL
+    from infra.migration_221_to_222_never_sites import NEVER_SITES_SQL
     # No references clause, like saved_logins itself: the step creates an empty table, so it
-    # cannot add a foreign-key violation, which is what makes 217 safe as an additive step.
+    # cannot add a foreign-key violation, which is what makes 221 safe as an additive step.
     assert ' '.join(NEVER_SITES_SQL.split()) == (
         'CREATE TABLE IF NOT EXISTS saved_login_never_sites ( '
         'person_id TEXT NOT NULL, site TEXT NOT NULL, PRIMARY KEY (person_id, site) )'
@@ -304,6 +318,7 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             CREATE TABLE action_drafts (id TEXT PRIMARY KEY);
             CREATE TABLE saved_login_fill_audit (login_id TEXT NOT NULL);
             CREATE TABLE host_access_leases (id TEXT PRIMARY KEY);
+            CREATE TABLE held_replies (id TEXT PRIMARY KEY);
         """)
         for version in _PINNED_BODIES:
             events = []
@@ -323,4 +338,6 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
                     (sqlite3.SQLITE_CREATE_TRIGGER, 'trg_host_access_lease_saved_items_immutable',
                      'host_access_leases'),
                 }
+            ) or (
+                version == 218 and event[:3] == (sqlite3.SQLITE_ALTER_TABLE, 'main', 'held_replies')
             ) for event in events), events

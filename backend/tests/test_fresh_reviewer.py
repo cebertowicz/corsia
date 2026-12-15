@@ -4,11 +4,12 @@ import uuid
 
 import pytest
 
-from plans import boundary, delegation, mutations, service, workflow_fields
+from plans import boundary, closure, delegation, mutations, service, workflow_fields
 from plans.boundary import PlanActor
 from plans.fresh_reviewer import AUTHOR_FAIL, NOT_FRESH
 from tests.child_parent_notice_helpers import db
 from tests.plan_review_helpers import submit_review_evidence
+from tests.review_settle_helpers import handed_task
 
 __all__ = ["db"]
 
@@ -37,9 +38,9 @@ def _return(db, step: str, worker: str) -> None:
     if service._node_row(db, step)["spawned_thread_id"] != worker:
         mutations.attach_spawned_thread(step, worker, db=db)
     child = service.ensure_plan("thread", worker, db=db)
-    work = service.add_node(child.id, kind="task", title=f"Work {uuid.uuid4().hex[:6]}", acceptance_criteria="Done", db=db)
-    service.transition_node(work.id, "active", actor_id=worker, db=db)
-    submit_review_evidence(work.id, db=db, actor_id=worker)
+    work_id = handed_task(db, child.id)
+    service.transition_node(work_id, "active", actor_id=worker, db=db)
+    submit_review_evidence(work_id, db=db, actor_id=worker)
     assert step in delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[])
 
 
@@ -193,6 +194,15 @@ def test_archiving_a_delegated_review_step_offers_no_fail(db):
     )[0]["id"]
     service.transition_node(review, "active", db=db)
     mutations.attach_spawned_thread(review, "worker", db=db)
+    # Mid-review the reviewer still holds its seeded step: agent and person alike are told to wait.
+    child = service.ensure_plan("thread", "worker", db=db)
+    seeded = handed_task(db, child.id)
+    for actor in ("parent", "user:user-1"):
+        with pytest.raises(service.PlanError) as working:
+            archival.archive_node(review, actor_id=actor, db=db)
+        assert str(working.value) == f"{archival._SPAWNED_REFUSED}: {seeded}"
+    # Once the reviewer's own work is settled, only the verdict is missing.
+    closure.close_node(seeded, reason="Reviewed", db=db)
     with pytest.raises(service.PlanError) as live:
         archival.archive_node(review, actor_id="parent", db=db)
     assert str(live.value) == archival._REVIEW_DELEGATION_REFUSED

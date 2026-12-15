@@ -14,6 +14,58 @@ def _unique(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
+@pytest.fixture
+def workspace_context_setting():
+    """Put the workspace's saved context list back as the test found it."""
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        row = db.execute("SELECT value, updated_at FROM settings WHERE key = 'workspace_context'").fetchone()
+    finally:
+        db.close()
+    yield
+    db = get_db()
+    try:
+        db.execute("DELETE FROM settings WHERE key = 'workspace_context'")
+        if row is not None:
+            db.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('workspace_context', ?, ?)",
+                (row["value"], row["updated_at"]),
+            )
+        db.commit()
+    finally:
+        db.close()
+
+
+def _create_body(client, scope: str) -> dict:
+    name = f"{_unique('unowned')}.md"
+    if scope == "workspace":
+        return {"scope": scope, "path": f"context/{name}", "content": "# note\n"}
+    session = client.post(f"/api/threads?token={_TOKEN}", json={"title": _unique("ctx-unowned")})
+    assert session.status_code == 200, session.text
+    return {"scope": scope, "thread_id": session.json()["thread_id"], "path": name, "content": "# note\n"}
+
+
+def _context_state(body: dict) -> tuple[list[str], int]:
+    """The saved context list for the body's target, and how many context changes are on record."""
+    from core.workspace_context_sources import workspace_context_configured_files
+    from infra import config
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        if body["scope"] == "workspace":
+            files = workspace_context_configured_files(db=db, workspace=config.WORKSPACE)
+        else:
+            row = db.execute("SELECT bootloader_files FROM threads WHERE id = ?", (body["thread_id"],)).fetchone()
+            files = json.loads(row["bootloader_files"] or "[]")
+        events = db.execute("SELECT COUNT(*) FROM context_bootloader_events").fetchone()[0]
+        return files, events
+    finally:
+        db.close()
+
+
 @pytest.mark.integration
 class TestContextBootloaderManagement:
     def test_http_context_change_cannot_claim_task_actor(self, integration_client):
@@ -75,6 +127,19 @@ class TestContextBootloaderManagement:
             rows = settings.json()["workspace_context_files"]
             assert any(row["path"] == created_body["stored_path"] for row in rows)
 
+            from core.workspace_context_sources import workspace_context_source_entries
+            from infra import config
+            from registry.instruction_owners import recorded_owner
+
+            db = get_db()
+            try:  # the person made it in Settings: it is theirs, and it loads
+                assert recorded_owner(Path(created_body["stored_path"]), db=db) == "ui"
+                loaded = workspace_context_source_entries(config.WORKSPACE, db=db)
+            finally:
+                db.close()
+            assert [row.inclusion for row in loaded
+                    if row.metadata["path"] == created_body["stored_path"]] == ["included"]
+
             remaining = [
                 row["path"]
                 for row in rows
@@ -111,6 +176,78 @@ class TestContextBootloaderManagement:
                 db.commit()
             finally:
                 db.close()
+
+    @pytest.mark.parametrize("scope", ["workspace", "thread"])
+    def test_create_keeps_nothing_when_the_file_cannot_be_made_the_persons(
+        self, integration_client, monkeypatch, caplog, workspace_context_setting, scope,
+    ):
+        """Adding the file and making it the person's hold together or not at all.
+
+        The person reads one sentence with its next step; what went wrong is in the log under the
+        reference the answer carries, and trying again works.
+        """
+        from infra.database import get_db
+        from registry import service
+        from registry.instruction_owners import recorded_owner
+
+        body = _create_body(integration_client, scope)
+        before = _context_state(body)
+        written: list[str] = []
+
+        def _fails(owner, path, *args, **kwargs):
+            written.append(str(path))
+            raise RuntimeError("database is locked at /private/path")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(service, "register_write_strict", _fails)
+            refused = integration_client.post(f"/api/context/bootloader/file?token={_TOKEN}", json=body)
+
+        assert refused.status_code == 500, refused.text
+        assert refused.json()["detail"] == "Couldn’t create the file. Try again."
+        assert "database is locked" not in refused.text
+        assert refused.json()["reference"] in caplog.text and "database is locked" in caplog.text
+        assert len(written) == 1 and not Path(written[0]).exists()
+        assert _context_state(body) == before
+        db = get_db()
+        try:
+            assert recorded_owner(Path(written[0]), db=db) is None
+        finally:
+            db.close()
+
+        created = integration_client.post(f"/api/context/bootloader/file?token={_TOKEN}", json=body)
+        assert created.status_code == 200, created.text
+        db = get_db()
+        try:
+            assert recorded_owner(Path(created.json()["path"]), db=db) == "ui"
+        finally:
+            db.close()
+        Path(created.json()["path"]).unlink()
+
+    def test_create_leaves_a_file_someone_else_changed_and_says_how_to_add_it(
+        self, integration_client, monkeypatch,
+    ):
+        """The undo removes only what this request wrote; a file that changed since is left alone."""
+        from registry import service
+
+        body = _create_body(integration_client, "thread")
+        before = _context_state(body)
+        written: list[Path] = []
+
+        def _fails_after_another_write(owner, path, *args, **kwargs):
+            written.append(Path(str(path)))
+            written[0].write_text("# another writer's words\n", encoding="utf-8")
+            raise RuntimeError("database is locked")
+
+        monkeypatch.setattr(service, "register_write_strict", _fails_after_another_write)
+        refused = integration_client.post(f"/api/context/bootloader/file?token={_TOKEN}", json=body)
+
+        assert refused.status_code == 500, refused.text
+        assert refused.json()["detail"] == (
+            "Couldn’t add the file to context. It was saved. Use Add existing to add it."
+        )
+        assert written[0].read_text(encoding="utf-8") == "# another writer's words\n"
+        assert _context_state(body) == before
+        written[0].unlink()
 
     def test_project_create_writes_canonical_directory_context(self, integration_client):
         project = integration_client.post(

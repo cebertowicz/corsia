@@ -83,10 +83,10 @@
 		if (everyone) return 'Everyone';
 		const names = [
 			...options.projects.filter((project) => selectedProjects.has(project.id)).map((project) => project.name),
-			...(outside ? ['Outside projects'] : []),
+			...(outside ? ['Workspace chats'] : []),
 			...options.agents.filter((agent) => selectedAgents.has(agent.id) && !(agent.project_id ? selectedProjects.has(agent.project_id) : outside)).map((agent) => agent.title),
 		];
-		if (!names.length) return choice?.selection === null ? 'Not chosen: agents ask you each time.' : "No one: agents ask you each time; scripts and commands can’t use it.";
+		if (!names.length) return choice?.selection === null ? 'Not chosen: agents ask you for approval to fill each time.' : "No one: agents ask you for approval to fill each time; scripts and commands can’t use it.";
 		return names.length <= 3 ? names.join(', ') : `${names.length} selected`;
 	});
 	function close() { if (!saving) onClose(); }
@@ -137,11 +137,11 @@
 			{/each}
 			{#if !query || 'outside projects'.includes(query) || agentsFor(null).some((agent) => agent.title.toLocaleLowerCase().includes(query))}
 				<div class="group-row">
-					<label class="row"><input type="checkbox" checked={everyone || outside} disabled={everyone} onchange={() => outside = !outside} /><span>Outside projects</span></label>
-					<button class="expand" type="button" aria-label={`${expanded.has('outside') ? 'Collapse' : 'Expand'} Outside projects`} aria-expanded={expanded.has('outside') || !!query} onclick={() => expanded = toggle(expanded, 'outside')}>{expanded.has('outside') || query ? '⌄' : '›'}</button>
+					<label class="row"><input type="checkbox" checked={everyone || outside} disabled={everyone} onchange={() => outside = !outside} /><span>Workspace chats</span></label>
+					<button class="expand" type="button" aria-label={`${expanded.has('outside') ? 'Collapse' : 'Expand'} Workspace chats`} aria-expanded={expanded.has('outside') || !!query} onclick={() => expanded = toggle(expanded, 'outside')}>{expanded.has('outside') || query ? '⌄' : '›'}</button>
 				</div>
 				{#if expanded.has('outside') || query}
-					{#each agentsFor(null).filter((agent) => visibleAgent(agent, 'Outside projects')) as agent (agent.id)}
+					{#each agentsFor(null).filter((agent) => visibleAgent(agent, 'Workspace chats')) as agent (agent.id)}
 						<label class="row child"><input type="checkbox" checked={everyone || outside || selectedAgents.has(agent.id)} disabled={everyone || outside || (!agent.active && !choice.selection?.agents.includes(agent.id))} onchange={() => selectedAgents = toggle(selectedAgents, agent.id)} /><span>{agent.title}</span></label>
 					{/each}
 				{/if}

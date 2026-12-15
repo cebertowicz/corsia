@@ -10,6 +10,7 @@
 	import { KeyWriteError } from '$lib/stores/keys';
 	import {
 		listSavedLogins,
+		NeverSiteServerError,
 		listNeverSites,
 		removeNeverSite,
 		removeSavedLogin,
@@ -64,7 +65,7 @@
 		neverBusy = site;
 		neverError = '';
 		try { await removeNeverSite(site); neverSites = neverSites.filter((value) => value !== site); }
-		catch { neverError = SAVE_OFFER_TEXT.neverRemoveFailed; }
+		catch (error) { neverError = error instanceof NeverSiteServerError ? SAVE_OFFER_TEXT.neverRemoveFailed : SAVE_OFFER_TEXT.neverNoAnswer; }
 		finally { neverBusy = null; }
 	}
 

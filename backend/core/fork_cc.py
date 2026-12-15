@@ -305,7 +305,7 @@ async def _invoke_fork(
         from core.fork_cc_limit import record_fork_limit
 
         # Recorded before the outcome is decided, so a held input finds its verdict.
-        unrecorded = await record_fork_limit(output.stdout, request.vendor_account_receipt)
+        unrecorded = await record_fork_limit(output.stdout, request.vendor_account_receipt, request.target.catalog_id)
         try:
             if output.truncated:
                 return fork_cc_result.result(output.stdout, truncated=True, kind=kind)

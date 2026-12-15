@@ -7,6 +7,7 @@ import os
 
 import plans.delegation_adoption as delegation_adoption
 import plans.errors as errors
+import plans.handover_seed as handover_seed
 import plans.notifications as notifications
 import plans.plan_wake as plan_wake
 import plans.service as service
@@ -199,6 +200,7 @@ def attach_spawned_thread(
     actor_id: str | None = None,
     provenance: str = "plan_mutation",
     db=None,
+    version: str | None = None,
 ):
     """Attach a direct child plan with one durable delegation epoch floor.
 
@@ -207,6 +209,13 @@ def attach_spawned_thread(
     worker's open steps, which is ``replace_spawned_thread``. A worker whose
     delegator was replaced off this plan's step is adopted first
     (``delegation_adoption``).
+
+    ``version`` names what a review of this step is of, carried on the epoch for
+    its settle script to check. Who must name one is decided by the caller that
+    starts the review (``review_settle_script.require_step_version``), not here:
+    every operation that puts a script-settled step in front of a reviewer calls
+    it, while a write that re-attaches a worker without starting a review has no
+    version to name and is not refused for want of one.
     """
     with service._connection(db) as connection, service._write(connection):
         node = service._live_node_row(connection, node_id)
@@ -248,21 +257,29 @@ def attach_spawned_thread(
             provenance=provenance,
             db=connection,
         )
-        if node["state"] == "review_requested":
-            # The worker takes the step over, so it is in work again; left in
-            # review, the worker's return would never be harvested.
-            service._transition(
-                connection, node_id, "active", actor_id=actor_id, provenance=provenance,
-                verification_result=None, verified_by=None,
-            )
-        _release_delegated_selection(connection, node, actor_id, provenance)
-        _attachment_event(
-            connection, node_id, spawned_thread_id, child_plan.id,
-            actor_id=actor_id, provenance=provenance,
-        )
+        _finish_attach(connection, node, node_id, child_plan, spawned_thread_id,
+                       actor_id=actor_id, provenance=provenance, version=version)
+        handover_seed.seed_review_hand_over(connection, node, spawned_thread_id,
+                                            actor_id=actor_id, provenance=provenance)
         return service._node_from_row(
             connection, service._node_row(connection, node_id)
         )
+
+
+def _finish_attach(connection, node, node_id, child_plan, spawned_thread_id, *, actor_id, provenance, version):
+    """The attach's follow-through in the same write: the step back in work, the slot handed on, the epoch opened."""
+    if node["state"] == "review_requested":
+        # The worker takes the step over, so it is in work again; left in
+        # review, the worker's return would never be harvested.
+        service._transition(
+            connection, node_id, "active", actor_id=actor_id, provenance=provenance,
+            verification_result=None, verified_by=None,
+        )
+    _release_delegated_selection(connection, node, actor_id, provenance)
+    _attachment_event(
+        connection, node_id, spawned_thread_id, child_plan.id,
+        actor_id=actor_id, provenance=provenance, version=version,
+    )
 
 
 def detach_spawned_thread(
@@ -318,16 +335,24 @@ def detach_spawned_thread(
 
 def _attachment_event(
     connection, node_id: str, child_id: str, child_plan_id: str, *, actor_id, provenance,
+    version: str | None = None,
 ) -> None:
-    """Open one attachment epoch, floored at the child plan's current revision."""
+    """Open one attachment epoch, floored at the child plan's current revision.
+
+    ``version`` is the version a review of this step is of, carried for the
+    step's settle script to check; it rides the epoch payload and reaches the
+    harvest with it.
+    """
+    payload: dict = {
+        "spawned_thread_id": child_id,
+        "child_plan_id": child_plan_id,
+        "event_floor_revision": service._plan_row(connection, child_plan_id)["revision"],
+    }
+    if version is not None:
+        payload["version"] = version
     service._event(
         connection, node_id, "spawned_thread_attached",
-        actor_id=actor_id, provenance=provenance,
-        payload={
-            "spawned_thread_id": child_id,
-            "child_plan_id": child_plan_id,
-            "event_floor_revision": service._plan_row(connection, child_plan_id)["revision"],
-        },
+        actor_id=actor_id, provenance=provenance, payload=payload,
     )
 
 

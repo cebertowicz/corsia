@@ -28,6 +28,7 @@ from tools.launch_agent_plists import corsia_plist_deny_rule, is_corsia_plist
 from tools.project_fence import Fence, fence_for_thread
 from tools.protected_path_rules import ancestor_pins
 from tools.sandbox_git import sandbox_literal
+from tools.shell_instruction_deny import InstructionDenies
 from tools.workspace_git_paths import is_workspace_git_metadata, workspace_git_history_rules
 
 
@@ -55,6 +56,7 @@ class ProtectedHostPathPolicy:
     workspace: Path | None = None
     granted_roots: tuple[Path, ...] = ()
     fence: Fence = Fence()
+    instruction: InstructionDenies = InstructionDenies()  # shell-only; file tools never set it
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "home", canonical(self.home))
@@ -105,7 +107,7 @@ class ProtectedHostPathPolicy:
     def ancestor_pins(self) -> tuple[Path, ...]:
         """Ancestors of every protected path inside a granted write root."""
         return ancestor_pins(
-            (*self.generated_roots, *self.write_roots, *self.control_files),
+            (*self.generated_roots, *self.write_roots, *self.control_files, *self.instruction.paths),
             (root for root in (self.workspace, *self.granted_roots) if root is not None),
             (Path("/"), self.home),
         )
@@ -255,12 +257,12 @@ class ProtectedHostPathPolicy:
         guidance = self.denial_guidance_for_paths(denied_paths_in(text))
         if guidance or sys.platform != "linux" or cwd is None:
             return guidance
-        return next(filter(None, map(self.fence.refusal, linux_denied_paths_in(text, cwd))), None)
+        return next(filter(None, (self.fence.refusal(p) or self.instruction.refusal(p) for p in linux_denied_paths_in(text, cwd))), None)
 
     def denial_guidance_for_paths(self, paths: Iterable[Path]) -> str | None:
         """Name the first denied protected path from an already-parsed path list."""
         for path in paths:
-            if message := self.fence.refusal(path):
+            if message := self.fence.refusal(path) or self.instruction.refusal(path):
                 return message
             message = self.ordinary_denial(path, for_write=False) or self.denial(path, for_write=True)
             if message:
@@ -315,6 +317,7 @@ class ProtectedHostPathPolicy:
                     f'(deny file-write* (literal "{sandbox_literal(path)}"))'
                     for path in self.ancestor_pins
                 ),
+                *self.instruction.rules(sandbox_literal),
                 corsia_plist_deny_rule(sandbox_literal(launch_agents)),
                 '(deny file-read* file-write* (regex #"^/dev/(r?disk|rdisk)[0-9].*"))',
                 (
@@ -349,6 +352,7 @@ def current_protected_host_path_policy(
     granted_roots: Iterable[Path] = (),
     thread_id: str | None = None,
     fence: Fence | None = None,
+    shell_instruction_denies: bool = False,  # the protected shell's extra write denies
 ) -> ProtectedHostPathPolicy:
     """Build the live policy, with the caller's fenced project roots, without caching."""
     from infra.config import STATE_ROOT, WORKSPACE
@@ -368,6 +372,7 @@ def current_protected_host_path_policy(
         workspace=WORKSPACE,
         granted_roots=tuple(granted_roots),
         fence=fence if fence is not None else fence_for_thread(thread_id),
+        instruction=InstructionDenies.for_shell(WORKSPACE) if shell_instruction_denies else InstructionDenies(),
     )
 
 
@@ -386,7 +391,7 @@ def ordinary_host_path_denial(
 
 def denial_guidance_for_output(text: str, thread_id: str | None = None, cwd: Path | None = None) -> str | None:
     """Explain a sandbox refusal found in ``text`` against the live policy."""
-    return current_protected_host_path_policy(thread_id=thread_id).denial_guidance_for_output(text, cwd)
+    return current_protected_host_path_policy(thread_id=thread_id, shell_instruction_denies=True).denial_guidance_for_output(text, cwd)
 
 
 def denial_guidance_prefix(text: str, thread_id: str | None = None, cwd: Path | None = None) -> str:

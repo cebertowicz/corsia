@@ -270,13 +270,15 @@ def _insert(
 
 def start_trials(
     db: sqlite3.Connection, *, thread_id: str, node_id: str,
-    checkpoint_generation_id: str | None = None,
+    checkpoint_generation_id: str | None = None, extra=None,
 ) -> list[dict[str, str]]:
     """Record this task's receipts in one transaction, then return its with half.
 
     A receipt already recorded for this task keeps its variant, so a restart
     returns the same text. If the draw cannot be recorded, every trial is
     recorded as omitted instead and the failure is raised: no text is returned.
+
+    ``extra(delivered)`` may return one more write for the draw's transaction (see core.step_standards).
     """
     from infra.database import write_transaction
 
@@ -299,6 +301,7 @@ def start_trials(
             delivered.append(trial_lesson(trial))
     if not pending:
         return delivered
+    also = extra(delivered) if extra is not None else None
 
     def unrecorded(tx) -> list[tuple[TrialDelivery, Variant | None]]:
         # Re-read under the write lock: an overlapping start of this task may have recorded first.
@@ -313,6 +316,8 @@ def start_trials(
                     tx, thread_id=thread_id, node_id=node_id, trial=trial, variant=variant,
                     checkpoint_generation_id=checkpoint_generation_id,
                 )
+            if also is not None:
+                also(tx)
     except Exception:
         with write_transaction(db, scope="trial_omission") as tx:
             for trial, _variant in unrecorded(tx):
@@ -325,34 +330,22 @@ def start_trials(
     return delivered
 
 
-def attach_plan_result(db, result: object, thread_id: str, direct_node: bool) -> None:
-    """Attach trials to the task actually selected by a plan mutation."""
-    from plans.public import TASK_STARTED_HOWS
-
-    result = getattr(result, "result", result)
-    if not isinstance(result, dict):
-        return
-    node = result.get("node") if direct_node else None
-    after = result.get("next")
-    selected = after.get("selected") if isinstance(after, dict) else None
-    node_id = (str(node["id"]) if isinstance(node, dict) and node.get("kind") == "task" and node.get("id")
-               else str(selected["id"]) if isinstance(selected, dict) and selected.get("how") in TASK_STARTED_HOWS
-               else None)
-    if node_id:
-        attach_at_start(db, result, thread_id=thread_id, node_id=node_id)
-
-
 def _attach(
     db: sqlite3.Connection, facts: dict, receives, *, thread_id: str, node_id: str,
     checkpoint_generation_id: str | None = None,
 ) -> None:
-    """Add the task's trials to ``facts`` if ``receives()``; a failure never fails the plan call."""
+    """Add the task's trials (and its step's standards) to ``facts`` if ``receives()``; a failure never fails the plan call."""
+    from core.step_standards_attach import run_with_standards
+
     try:
         if not receives():
             return
-        trials = start_trials(
-            db, thread_id=thread_id, node_id=node_id,
-            checkpoint_generation_id=checkpoint_generation_id,
+        trials = run_with_standards(
+            db, facts, thread_id=thread_id, node_id=node_id,
+            draw=lambda extra: start_trials(
+                db, thread_id=thread_id, node_id=node_id,
+                checkpoint_generation_id=checkpoint_generation_id, extra=extra,
+            ),
         )
     except Exception:  # noqa: BLE001 - trial guidance never fails a plan mutation
         logger.exception("trial delivery failed for task {}", node_id)

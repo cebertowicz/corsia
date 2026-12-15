@@ -17,6 +17,7 @@ from tools.reviewed_drafts import draft_record_at
 from registry.path_access import ReadRefused, checked_read, shared_context_path
 from registry.doc_freshness import artifact_freshness
 from registry.document_supervisor import is_multi_person, ownership as document_ownership
+from registry.instruction_owners import owner_agents_at
 from registry.identity_bridge import written_row
 
 #: Typed ``detail.code`` of the 415 a text open answers for an image file.
@@ -121,8 +122,11 @@ def read_document(path: str, user_id: str, project_id: str | None, thread_id: st
             art = registry_service.resolve_file_identity(str(p), db=db)
         multi_person = is_multi_person(db)
         freshness = artifact_freshness(art, p, db=db, multi_person=multi_person, user_id=user_id)
+        # Only a registered file shows an owner. Each write above commits its own transaction, so this read
+        # (a standards file's workflow is read from disk) holds no write lock.
         ownership = document_ownership(
             db, art, user_id=user_id, workspace=config.WORKSPACE, multi_person=multi_person,
+            owner_agents=owner_agents_at(p, workspace=config.WORKSPACE, db=db),
         ) if art else None
         draft = draft_record_at(p, "email", db=db)
     finally:

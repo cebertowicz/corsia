@@ -11,6 +11,7 @@ from tools.host_path_policy import current_protected_host_path_policy, GENERATED
 from tools.linux_sandbox import build_protected_argv
 from tools.sandbox_config import get_sandbox_add_dirs_rw, get_allowed_dirs_ro, list_repo_worktrees
 from tools.shell_environment import agent_account_ro_dirs, agent_tool_ro_dirs, shell_env_pass_names
+from tools.shell_instruction_deny import ensure_instruction_folders
 
 
 def _repo_mounts(policies, controlled_policy=None, controlled_operation=None):
@@ -77,7 +78,7 @@ def shell_argv(command: str, cwd: Path, _profile=None, *, thread_id: str, polici
     from infra.config import WORKSPACE
     from infra.project_repo_policy import list_unsupported_pinned_repos
     from tools.linux_workspace_git import prepare_workspace_git
-    path_policy = current_protected_host_path_policy(thread_id=thread_id)
+    path_policy = current_protected_host_path_policy(thread_id=thread_id, shell_instruction_denies=True)
     # Other projects are hidden like private roots. An absent one is skipped, not frozen: freezing
     # its parent would make a repo read-only before its worktree exists. The next command masks it.
     fenced = [form for root in path_policy.fence.roots for form in root.forms if form.exists()]
@@ -88,6 +89,13 @@ def shell_argv(command: str, cwd: Path, _profile=None, *, thread_id: str, polici
     # Only the backend reads or writes the workspace's Git history: hide its marker, git dir and common dir.
     workspace_git = prepare_workspace_git(path_policy.workspace)
     overlays.extend(WORKSPACE / path for path in GENERATED_WORKSPACE_PROJECTIONS)
+    # A missing instruction folder is created first, so the shell cannot make it and write there before
+    # the next command binds it (Seatbelt's deny already covers a missing path); one that can't be made
+    # is logged and skipped, since the shell (same user) can't make it either. Then bind only existing
+    # paths, since a missing one would make the renderer freeze its nearest existing parent.
+    ensure_instruction_folders(path_policy.instruction.roots)
+    overlays.extend(path for path in path_policy.instruction.paths
+                    if path.exists())
     for unsupported in list_unsupported_pinned_repos(policies):
         overlays.extend(unsupported.metadata_roots)
     hidden_account = github_agent.default_home_deny(

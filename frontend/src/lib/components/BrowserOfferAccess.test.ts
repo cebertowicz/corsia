@@ -24,11 +24,12 @@ it('starts with the project and returns the selected common choice', async () =>
 	component = mount(BrowserOfferAccess, { target: host, props: { threadId: 't', domain: 'example.com', onChange: changed } });
 	await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(data.selection, options));
 	expect(host.textContent).toContain('Agents and chats in Project.');
-	const only = host.querySelector<HTMLButtonElement>('button[aria-label="Only Agent"]')!;
-	only.click();
+	const select = host.querySelector<HTMLSelectElement>('select')!;
+	select.value = 'only';
+	select.dispatchEvent(new Event('change', { bubbles: true }));
 	flushSync();
 	expect(changed).toHaveBeenLastCalledWith({ ...empty, agents: ['a'] }, options);
-	expect(only.getAttribute('aria-pressed')).toBe('true');
+	expect(select.value).toBe('only');
 	expect(host.textContent).toContain('Only Agent and the workers it starts.');
 });
 
@@ -45,8 +46,8 @@ it('retains full accessible names for long agent and project choices', async () 
 	const name = 'A very long project title that needs space on a narrow screen';
 	vi.mocked(loadOfferOptions).mockResolvedValue({ ...data, agent: { ...data.agent, title }, options: { ...options, projects: [{ ...options.projects[0], name }] } });
 	component = mount(BrowserOfferAccess, { target: host, props: { threadId: 't', domain: 'example.com', onChange: vi.fn() } });
-	await vi.waitFor(() => expect(host.querySelector(`button[aria-label="Only ${title}"]`)).not.toBeNull());
-	expect(host.querySelector(`button[aria-label="${name}"]`)).not.toBeNull();
+	await vi.waitFor(() => expect(host.querySelector(`option[aria-label="Only ${title}"]`)).not.toBeNull());
+	expect(host.querySelector(`option[aria-label="Agents in ${name}"]`)).not.toBeNull();
 });
 
 it('keeps an inactive agent unselected and permits the empty choice', async () => {
@@ -54,8 +55,20 @@ it('keeps an inactive agent unselected and permits the empty choice', async () =
 	const changed = vi.fn();
 	component = mount(BrowserOfferAccess, { target: host, props: { threadId: 't', domain: 'example.com', onChange: changed } });
 	await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(empty, options));
-	expect(host.textContent).toContain('Not chosen: agents ask you each time.');
+	expect(host.textContent).toContain('Not chosen: agents ask you for approval to fill each time.');
 	expect(host.textContent).not.toContain('Only Agent');
+});
+
+it('offers no archived project and keeps the empty choice savable', async () => {
+	const archivedOptions = { ...options, projects: [], agents: [] };
+	vi.mocked(loadOfferOptions).mockResolvedValue({ ...data, agent: { ...data.agent, active: false }, selection: empty, options: archivedOptions });
+	const changed = vi.fn();
+	component = mount(BrowserOfferAccess, { target: host, props: { threadId: 't', domain: 'example.com', onChange: changed } });
+	await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(empty, archivedOptions));
+	const select = host.querySelector<HTMLSelectElement>('select')!;
+	expect(select.value).toBe('');
+	expect([...select.options].map(option => option.text)).toEqual(['Not chosen', 'Everyone', 'Choose…']);
+	expect(select.options[0].disabled).toBe(true);
 });
 
 it('leaves selection unavailable on load failure and offers retry', async () => {

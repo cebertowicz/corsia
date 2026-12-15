@@ -176,10 +176,17 @@ async def save_offer(request: Request, user: dict = Depends(require_person_write
 
 @router.post('/offer/never')
 async def never_offer(request: Request, user: dict = Depends(require_person_write)) -> dict:
-    thread_id = await _thread_id(request)
+    body = await _body(request)
+    if set(body) != {'thread_id', 'site'} or not isinstance(body.get('thread_id'), str) or not body['thread_id']:
+        raise HTTPException(400, _BAD_BODY)
+    thread_id = body['thread_id']
     key = await _session_key(thread_id, user)
     try:
-        await run_in_db(saved_login_offers.never_offer, key, person_id=user['id'])
+        site = saved_logins.normalized_site(body['site'])
+    except KeyStoreError:
+        raise HTTPException(400, _NEVER_CHOICE_FAILED) from None
+    try:
+        await run_in_db(saved_login_offers.never_offer, key, site, person_id=user['id'])
     except KeyStoreError as refused:
         if str(refused) == saved_login_offers.NO_OFFER:
             raise HTTPException(409, saved_login_offers.NO_OFFER) from None

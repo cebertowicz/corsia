@@ -21,7 +21,7 @@ export function scopeSummary(choice: CredentialChoice | undefined, names: ScopeN
 	const projectNames = choice.selection.projects.map((id) => names.project_names[id]);
 	const agentNames = choice.selection.agents.map((id) => names.agent_names[id]);
 	const sorted = (values: (string | undefined)[]) => values.filter((name): name is string => Boolean(name)).sort((a, b) => a.localeCompare(b));
-	const known = [...sorted(projectNames), ...(choice.selection.outside ? ['Outside projects'] : []), ...sorted(agentNames)];
+	const known = [...sorted(projectNames), ...(choice.selection.outside ? ['Workspace chats'] : []), ...sorted(agentNames)];
 	const unknown = [...projectNames, ...agentNames].filter((name) => !name).length;
 	return placeLine({ all: choice.selection.everyone, names: known, unknown, empty: 'No one' });
 }

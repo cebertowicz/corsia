@@ -192,6 +192,11 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
         ),
     },
     "verdict": {"type": "string", "enum": ["pass", "fail"]},
+    # Every operation that puts a review in front of a reviewer can name the
+    # version its settle script checks the work against, and on a script-settled
+    # step is refused without one. No copy of its own: the published plan_update
+    # schema is byte-budgeted, and that refusal names what to pass.
+    "version": TEXT,
     "artifact_ids": {
         "type": "array",
         "uniqueItems": True,

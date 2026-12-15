@@ -88,7 +88,8 @@ def test_pane_get_response_shape_has_no_total(pane_client):
 
     body = pane_client.get(f"/api/threads/{sid}/artifacts?token=pane-token").json()
 
-    assert set(body) == {"nodes", "needs_attention", "history"}
+    assert set(body) == {"nodes", "needs_attention", "history", "removed"}
+    assert body["removed"] == []
 
 
 def test_pane_get_requires_auth_and_ownership(pane_client):

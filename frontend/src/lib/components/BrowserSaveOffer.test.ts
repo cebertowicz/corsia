@@ -1035,25 +1035,21 @@ describe('save-login offer: access and Never', () => {
 		expect(button('Save').disabled).toBe(true);
 		release({ ok: true, status: 200, json: async () => ({ agent: { id: 'a', title: 'Agent', project_id: 'p', active: true }, selection, options }) });
 		await vi.waitFor(() => expect(button('Save').disabled).toBe(false));
-		expect(host.querySelector('[aria-label="Project"]')?.getAttribute('aria-pressed')).toBe('true');
+		expect(dock()!.querySelector<HTMLSelectElement>('select')?.value).toBe('local');
 		expect(calls.filter(call => call.includes('/offer/options?'))).toHaveLength(1);
 	});
 
-	it('carries the chosen chip by its press state alone, the way the approved frames draw it', async () => {
-		// Frames 60-62/69 (2026-12-08): the chosen answer is a tinted pill and nothing else - no ring, no
-		// filled box - so the tint hangs off aria-pressed alone, which is also what a screen reader reads.
-		// jsdom does not apply a component's <style>, so the rule itself is read here, as elsewhere.
-		const css = readFileSync('src/lib/components/BrowserOfferAccess.svelte', 'utf8');
-		expect(css).toContain(".choices button[aria-pressed='true'] { background: var(--accent-wash); color: var(--accent-text); }");
-		expect(css).not.toContain('border-color: var(--accent)');
-		expect(css).toContain('min-height: var(--touch-target)');
+	it('uses the labelled nested select and shared touch target for the project choice', async () => {
+		const css = readFileSync('src/lib/components/ui/text-field.css', 'utf8');
+		expect(css).toMatch(/@media \(pointer: coarse\)\s*\{[^}]*\.field\.nested \.c :is\(input, select, textarea\)[^}]*min-height: var\(--touch-target\)/);
 		mockOffer();
 		const { socket, canvas } = render();
 		await signIn(socket, canvas);
 		await vi.waitFor(() => expect(button('Save').disabled).toBe(false));
-		const chips = [...dock()!.querySelectorAll('.choices button')];
-		expect(chips.length).toBeGreaterThan(1);
-		expect(chips.filter(chip => chip.getAttribute('aria-pressed') === 'true')).toHaveLength(1);
+		const select = dock()!.querySelector<HTMLSelectElement>('.field.nested select')!;
+		expect(select.labels?.[0].textContent).toBe('Who can use it');
+		expect([...select.options].filter(option => option.selected).map(option => option.value)).toEqual(['local']);
+		expect(dock()!.querySelectorAll('.choices button')).toHaveLength(0);
 	});
 
 	it('sends the selected access and confirms the saved place', async () => {
@@ -1082,8 +1078,19 @@ describe('save-login offer: access and Never', () => {
 		await signIn(socket, canvas);
 		await vi.waitFor(() => expect(button('Save').disabled).toBe(false));
 		button('Save').click();
-		await vi.waitFor(() => expect(dock()?.textContent).toContain('Saved. Agents ask you each time.'));
+		await vi.waitFor(() => expect(dock()?.textContent).toContain('Saved. Agents ask you for approval to fill each time.'));
 		expect(dock()?.textContent).not.toContain('Saved for');
+	});
+
+	it('Never reports no answer and leaves the offer open', async () => {
+		mockOffer();
+		const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+		vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => input.endsWith('/never') ? Promise.reject(new TypeError('offline')) : normalFetch(input, init)));
+		const { socket, canvas } = render();
+		await signIn(socket, canvas);
+		button('Never for this site').click();
+		await vi.waitFor(() => expect(dock()?.textContent).toContain('CORSIA didn’t answer. Try again.'));
+		expect(button('Never for this site').disabled).toBe(false);
 	});
 
 	it.each([200, 500])('Never closes only on success (%i)', async (status) => {
@@ -1091,7 +1098,7 @@ describe('save-login offer: access and Never', () => {
 		const { socket, canvas } = render();
 		await signIn(socket, canvas);
 		button('Never for this site').click();
-		await vi.waitFor(() => status === 200 ? expect(dock()).toBeNull() : expect(dock()?.textContent).toContain('Couldn’t save that choice. Try again.'));
-		expect(calls).toContain('POST /api/saved-logins/offer/never {"thread_id":"thread"}');
+		await vi.waitFor(() => status === 200 ? expect(dock()).toBeNull() : expect(dock()?.textContent).toContain('Nothing changed. Try again.'));
+		expect(calls).toContain(`POST /api/saved-logins/offer/never ${JSON.stringify({ thread_id: 'thread', site: OFFER.site })}`);
 	});
 });

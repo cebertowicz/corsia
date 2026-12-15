@@ -4,13 +4,13 @@ import sqlite3
 import pytest
 
 import infra.saved_login_never_sites as never  # mypy resolves a new submodule only this way
-from infra.migration_217_to_218_never_sites import migrate_217_to_218
+from infra.migration_221_to_222_never_sites import migrate_221_to_222
 
 
 @pytest.fixture
 def db():
     conn = sqlite3.connect(':memory:')
-    migrate_217_to_218(conn)
+    migrate_221_to_222(conn)
     yield conn
     conn.close()
 

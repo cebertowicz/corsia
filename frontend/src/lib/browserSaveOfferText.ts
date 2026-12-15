@@ -14,11 +14,12 @@ export const SAVE_OFFER_TEXT = {
 	/** The offer's third action: stop asking about this site for this person, on every chat and every agent. */
 	never: 'Never for this site',
 	/** The confirmation when the saved login ends up with no place named: it says what happens instead. */
-	askEachTime: 'Saved. Agents ask you each time.',
+	askEachTime: 'Saved. Agents ask you for approval to fill each time.',
 	/** Removing a site from the Never list failed. SettingsLogins and the logins store say the same sentence. */
-	neverRemoveFailed: 'Couldn’t update this site. Try again.',
+	neverRemoveFailed: 'Nothing changed. Try again.',
 	/** The offer's own Never failed, so the dock stays and the choice can be made again; it is not the undo above. */
-	neverSaveFailed: 'Couldn’t save that choice. Try again.',
+	neverSaveFailed: 'Nothing changed. Try again.',
+	neverNoAnswer: 'CORSIA didn’t answer. Try again.',
 	question,
 	/** What the screen reader hears as the dock appears: the question with the site, then the username, as the screen shows them. */
 	announce: (offer: SaveOffer) => `${question(offer, offer.domain)} ${offer.username}`,

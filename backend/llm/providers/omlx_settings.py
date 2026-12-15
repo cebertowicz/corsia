@@ -122,6 +122,24 @@ async def update_settings(_cfg: dict, _body: Any) -> dict[str, Any]:
     }
 
 
+# The two refusals for an agent's server-wide settings write: a credential, and where oMLX listens.
+_LISTENER_FIELDS = {"host", "port"}
+
+
+def refused_setting(value: Any) -> str | None:
+    """A short reason when a settings body names a credential or the listener, else None; checks nested fields."""
+    if not isinstance(value, dict):
+        return None
+    for name, item in value.items():
+        if _holds_key(name, item):
+            return "Settings can't carry keys, tokens or passwords."
+        if str(name).casefold() in _LISTENER_FIELDS:
+            return "Where oMLX listens (host and port) can't be changed here."
+        if (reason := refused_setting(item)) is not None:
+            return reason
+    return None
+
+
 async def save_global_settings(cfg: dict, pairs: dict[str, Any]) -> dict[str, Any]:
     """The sole oMLX global-settings writer, returning only safe status data."""
     try:
@@ -195,11 +213,21 @@ _OMLX_FIELD_ALIASES_REVERSE = {v: k for k, v in _OMLX_FIELD_ALIASES.items()}
 
 
 async def get_model_settings(cfg: dict, model_id: str) -> dict[str, Any]:
-    """Read per-model admin settings, and the model's ``thinking_default``, from the model list endpoint."""
+    """Read per-model admin settings, and the model's ``thinking_default``, from the model list endpoint.
+
+    A failure carries CORSIA's ``status``: 404 when oMLX lists no such model, 503 with
+    the admin call's own fixed reason (no admin key, no endpoint, unreachable, sign-in
+    refused), and 502 for anything else, whose message is upstream detail for the log.
+    """
     try:
         resp = await admin_request(cfg, "GET", "/models")
+    except OmlxAdminError as e:
+        return {"ok": False, "status": 503, "message": str(e)}
+    except Exception as e:
+        return {"ok": False, "status": 502, "message": str(e)}
+    try:
         if resp.status_code != 200:
-            return {"ok": False, "message": f"HTTP {resp.status_code}: {resp.text[:200]}"}
+            return {"ok": False, "status": 502, "message": f"HTTP {resp.status_code}: {resp.text[:200]}"}
         data = resp.json() or {}
         models = data if isinstance(data, list) else data.get("models", [])
         for m in models:
@@ -209,10 +237,10 @@ async def get_model_settings(cfg: dict, model_id: str) -> dict[str, Any]:
                     _OMLX_FIELD_ALIASES_REVERSE.get(k, k): v
                     for k, v in raw.items()
                 }
-                return {"ok": True, "settings": public, "thinking_default": m.get("thinking_default")}
-        return {"ok": False, "message": f"Model not found: {model_id}"}
+                return {"ok": True, "settings": display_safe(public), "thinking_default": m.get("thinking_default")}
+        return {"ok": False, "status": 404, "message": f"Model not found: {model_id}"}
     except Exception as e:
-        return {"ok": False, "message": str(e)}
+        return {"ok": False, "status": 502, "message": str(e)}
 
 
 async def update_model_settings(

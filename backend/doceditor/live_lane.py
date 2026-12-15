@@ -231,6 +231,19 @@ class DocumentLane:
             live.on_disk = (current_hash, text)
         return current_hash
 
+    async def take_outside_change(self) -> None:
+        """Bring a change written to the file from outside CORSIA into the open document now.
+
+        With a write pending, recovery settles it against the file, and an outside change found then
+        is held for the person's choice, so nothing is done here. A file moved or removed is the move hold's to handle.
+        """
+        if await asyncio.to_thread(self.live.store.pending) is not None:
+            return
+        try:
+            await self._import()
+        except FileNotFoundError:
+            return
+
     # Candidate construction stays in live_candidate; durable recording in live_lane_record.
 
     async def _execute(self, operation: Operation, expected_sha256: str | None = None) -> WriteResult:

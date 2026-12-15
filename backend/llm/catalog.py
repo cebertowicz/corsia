@@ -33,11 +33,13 @@ def get_model(model_id: str) -> dict | None:
 def get_model_by_litellm(litellm_model: str) -> dict | None:
     """Reverse lookup: litellm model string → model row.
 
-    For ``omlx@<server_id>/<provider_model_id>`` strings we also try a
+    For ``omlx@<server_id>/<model_id>`` strings we also try a
     server_id-agnostic fallback, since a physical install keeps the same
     ``instance_id`` but can be represented by different server rows (and
     thus different server_ids) across restarts / DB moves. Old session rows
-    reference an outdated server_id; this lets them resolve cleanly.
+    reference an outdated server_id; this lets them resolve cleanly. The
+    fallback resolves only when one server serves the model: with several,
+    it returns None rather than choose a machine.
     """
     db = get_db()
     row = db.execute(
@@ -47,12 +49,9 @@ def get_model_by_litellm(litellm_model: str) -> dict | None:
     if row is None and "@" in litellm_model:
         provider, _, rest = litellm_model.partition("@")
         if provider == "omlx":
-            _, _, provider_model_id = rest.partition("/")
-            if provider_model_id:
-                row = db.execute(
-                    "SELECT * FROM models WHERE provider = ? AND provider_model_id = ? AND available = 1",
-                    (provider, provider_model_id),
-                ).fetchone()
+            from llm.network_row_identity import row_by_served_id_or_none
+
+            row = row_by_served_id_or_none(db, provider, rest.partition("/")[2])
     return next(iter(_projected([row], db)), None)
 
 

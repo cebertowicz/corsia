@@ -9,6 +9,7 @@ from typing import Any
 
 from doceditor import comment_acks, comment_notifications, comment_recipients, feedback_reopens, feedback_settlement, live_events
 from infra.database import get_db, write_transaction
+from registry.keep_store import keep_person_comment
 
 _CLIENT_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 
@@ -279,6 +280,7 @@ def create_with_status(
         elif created and parent_id:
             reopen_unless_agreed(connection, r["parent_id"], replier=replier)
         if created:
+            keep_person_comment(artifact_id, author_kind, now, connection)
             # Only a new top-level agent comment or suggestion names itself; replies and user comments do not.
             named = author_kind == "agent" and author_thread_id and not parent_id
             if announce:

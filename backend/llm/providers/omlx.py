@@ -65,11 +65,14 @@ from llm.providers.omlx_lifecycle import (
     unload_model,
     warm_cache,
 )
+from llm.providers.omlx_downloads import read_download_task, start_model_download
 from llm.providers.omlx_settings import (
     get_model_config,
     get_model_runtime_info,
     get_model_settings,
     get_settings,
+    refused_setting,
+    save_global_settings,
     update_model_settings,
     update_settings,
 )
@@ -108,6 +111,10 @@ __all__ = [
     "get_model_runtime_info",
     "get_model_settings",
     "update_model_settings",
+    "start_model_download",
+    "read_download_task",
+    "refused_setting",
+    "save_global_settings",
     "make_inference_extra_body",
     "make_prompt_extra_body",
     "wire_reasoning_effort",

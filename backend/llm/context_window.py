@@ -77,13 +77,9 @@ def _catalog_row(model: str, *, db=None) -> dict | None:
         if row is None and "@" in model:
             provider, _, rest = model.partition("@")
             if provider == "omlx":
-                _, _, provider_model_id = rest.partition("/")
-                if provider_model_id:
-                    row = db.execute(
-                        "SELECT * FROM models "
-                        "WHERE provider = ? AND provider_model_id = ? AND available = 1",
-                        (provider, provider_model_id),
-                    ).fetchone()
+                from llm.network_row_identity import row_by_served_id_or_none
+
+                row = row_by_served_id_or_none(db, provider, rest.partition("/")[2])
         from llm.harness_catalog import project_stored_rows
 
         return project_stored_rows([row], db=db)[0] if row else None
@@ -175,7 +171,10 @@ def provider_window_facts(
     provider: str, *, db
 ) -> tuple[list[Mapping[str, Any]], list[WindowFacts], dict[str, int | None]]:
     """Load one provider's catalog rows and canonical checkpoint facts."""
-    rows = db.execute("SELECT id, provider_model_id, harness, context_window FROM models WHERE provider = ?", (provider,)).fetchall()
+    rows = db.execute(
+        "SELECT id, provider_model_id, litellm_model, harness, context_window FROM models WHERE provider = ?",
+        (provider,),
+    ).fetchall()
     facts = resolve_window_facts_for_rows(rows, db=db)
     try:
         overrides = saved_overrides_by_catalog_id(rows, db=db)
