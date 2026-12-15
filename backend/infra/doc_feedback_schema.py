@@ -35,7 +35,7 @@ DOC_FEEDBACK_SCHEMA_SQL = """
         given_run TEXT,
         -- The input that carried it live to the main run: the turn that takes that input was given it.
         given_message_id TEXT,
-        -- 0 only for an edit delivered before schema 222 had a check step: no run is asked to check it,
+        -- 0 only for an edit delivered before schema 223 had a check step: no run is asked to check it,
         -- and its check time is unknown.
         check_owed INTEGER NOT NULL DEFAULT 1
     );
@@ -86,14 +86,14 @@ DOC_FEEDBACK_SCHEMA_SQL = """
     );
 """
 
-# Added by migration 221 -> 222 to tables that already exist; the fragment above has the same columns.
+# Added by migration 222 -> 223 to tables that already exist; the fragment above has the same columns.
 BATCH_EDIT_CHECKED_COLUMN_SQL = "ALTER TABLE doc_feedback_batches ADD COLUMN edit_checked_at TEXT"
 ITEM_ANSWERED_COLUMN_SQL = "ALTER TABLE doc_feedback_batch_items ADD COLUMN answered_at TEXT"
 BATCH_GIVEN_RUN_COLUMN_SQL = "ALTER TABLE doc_feedback_batches ADD COLUMN given_run TEXT"
 BATCH_GIVEN_MESSAGE_COLUMN_SQL = "ALTER TABLE doc_feedback_batches ADD COLUMN given_message_id TEXT"
 BATCH_CHECK_OWED_COLUMN_SQL = "ALTER TABLE doc_feedback_batches ADD COLUMN check_owed INTEGER NOT NULL DEFAULT 1"
 # The batches a page task holds, read by what it still owes at every take and break; added by
-# migration 221 -> 222 and by the fresh schema, not by the 71 -> 72 fragment above.
+# migration 222 -> 223 and by the fresh schema, not by the 71 -> 72 fragment above.
 BATCH_DELIVERED_NODE_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_doc_feedback_batches_delivered_node ON doc_feedback_batches(delivered_node_id)"
 )
@@ -102,7 +102,7 @@ BATCH_DELIVERED_NODE_INDEX_SQL = (
 # whatever turn it is in), a side run (its fork id), or no run while a failed side run waits
 # for the agent's next break ('blocked').
 # Taken in the delivery's write transaction and let go by the release + re-read step; the page
-# task's node id is the key, so one row is the claim. Created by migration 221 -> 222, not by the
+# task's node id is the key, so one row is the claim. Created by migration 222 -> 223, not by the
 # 71 -> 72 fragment above.
 PAGE_CLAIMS_SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS doc_page_claims (
@@ -120,7 +120,7 @@ PAGE_CLAIMS_SCHEMA_SQL = """
     -- that landed while a side run or a blocked row had the page ('landed'), or a side run's end
     -- ('side_run'). The thread's next break reads its rows into one note and deletes them in the
     -- same transaction. A hard thread delete drops them with the thread. (No semicolons in these
-    -- comments: migration 221 -> 222 splits this fragment on them.)
+    -- comments: migration 222 -> 223 splits this fragment on them.)
     CREATE TABLE IF NOT EXISTS doc_page_news (
         id TEXT PRIMARY KEY,
         thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,

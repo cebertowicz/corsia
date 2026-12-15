@@ -1,4 +1,4 @@
-"""Schema 221 -> 222: the page claim, and what is answered on a page task.
+"""Schema 222 -> 223: the page claim, and what is answered on a page task.
 
 ``doc_page_claims`` is the one run that has a page task's items, and
 ``doc_page_news`` what happened on a page task that the agent's next break note tells it.
@@ -40,7 +40,7 @@ _DELIVERED_EDITS = """UPDATE doc_feedback_batches SET check_owed=0
       AND item_count > (SELECT COUNT(*) FROM doc_feedback_batch_items i WHERE i.batch_id=doc_feedback_batches.id)"""
 
 
-def migrate_221_to_222(conn) -> None:
+def migrate_222_to_223(conn) -> None:
     started = time.monotonic()
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     changed = total = 0

@@ -274,10 +274,10 @@ def test_give_records_only_delivered_batches(isolated_db):
 
 
 def test_an_upgrade_owes_no_check_for_edits_delivered_before_it_and_makes_up_no_check_time(isolated_db):
-    """On the full schema: (a) an edit delivered before 222 keeps its delivery, has no check
+    """On the full schema: (a) an edit delivered before 223 keeps its delivery, has no check
     time, is not owed, not given and not counted checked; (b) one still waiting is owed once
     delivered and is given like any other; (c) its check after the upgrade carries a real time."""
-    from infra.migration_221_to_222_page_claims import _DELIVERED_EDITS
+    from infra.migration_222_to_223_page_claims import _DELIVERED_EDITS
 
     db = get_db()
     try:
@@ -292,8 +292,8 @@ def test_an_upgrade_owes_no_check_for_edits_delivered_before_it_and_makes_up_no_
             )
         delivered_before = tuple(db.execute(
             "SELECT state, delivered_node_id, updated_at FROM doc_feedback_batches WHERE id=?", (old,)).fetchone())
-        # The step's backfill over these rows as 221 left them (adding the column and running it
-        # only once are covered on a 221 stand-in in test_migration_221_to_222_page_claims).
+        # The step's backfill over these rows as 222 left them (adding the column and running it
+        # only once are covered on a 222 stand-in in test_migration_222_to_223_page_claims).
         db.execute(_DELIVERED_EDITS)
         db.commit()
 

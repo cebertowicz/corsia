@@ -10,8 +10,8 @@ import { CONFIRMATION_HOLD_MS } from '../src/lib/confirmationHold';
 const OUT = process.env.OFFER_RENDER_DIR;
 const SIZES = [{ name: '1440', width: 1440, height: 1000 }, { name: '768', width: 768, height: 1000 }, { name: '393', width: 393, height: 852 }];
 
-type Offer = { site: string; domain: string; username: string; update: boolean };
-const EXAMPLE: Offer = { site: 'https://example.com', domain: 'example.com', username: 'sam@example.com', update: false };
+type Offer = { site: string; domain: string; username: string; update: boolean; offer_id: string };
+const EXAMPLE: Offer = { site: 'https://example.com', domain: 'example.com', username: 'sam@example.com', update: false, offer_id: 'e2e-offer-1' };
 // A domain is never cut: the question wraps around it, over two lines or over more.
 const TWO_LINE_DOMAIN = 'login.accounts.my-example-company.example.com';
 const LONG_DOMAIN = 'sso.regional-operations.internal.my-example-company-holdings-international.example.com';

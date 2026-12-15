@@ -53,12 +53,12 @@ EXCLUDED: dict[str, str] = {
     "file_keep_generation": "singleton initialized by the schema; no production census for this new table",
     **{table: NOT_IN_CENSUS for table in (
         "file_keep_entry_facts", "file_keep_paths", "file_keeps", "file_removal_panes", "file_removals")},
-    "doc_page_claims": ("new in schema 222, so no production census; at most one row per page task (node_id is "
+    "doc_page_claims": ("new in schema 223, so no production census; at most one row per page task (node_id is "
                         "its key), only while a run of the agent has that task's page or the page is blocked after a "
                         "side run stopped at a usage limit; a run's row goes when that side run ends, the main run "
                         "moves to unrelated work, or the main run's turn ends on a settled task, and a blocked row "
                         "lasts until the thread's next break hands the page on"),
-    "doc_page_news": ("new in schema 222, so no production census; a row is written only while a side run or a "
+    "doc_page_news": ("new in schema 223, so no production census; a row is written only while a side run or a "
                       "blocked page keeps the main run from hearing it live, and the thread's next break that "
                       "delivers its note deletes all of that thread's rows"),
 

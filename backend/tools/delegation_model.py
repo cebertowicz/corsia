@@ -44,6 +44,7 @@ class DelegateSetModelTool(Tool):
     async def execute(self, thread_id: str, model: str, reason: str | None = None, **kwargs: Any) -> str:
         from infra.local_only import LocalityRefused
         from tools import delegation
+        from tools.delegation_switch import committed_reply, pending_reply
         from thread.model import switch_model
         from thread.model_state import ModelSwitchConflict, ModelSwitchOutcome, ModelSwitchPreparationError
 
@@ -77,8 +78,8 @@ class DelegateSetModelTool(Tool):
             return f"Error: model switch conflict: {exc}"
         except (LocalityRefused, ModelSwitchPreparationError) as exc:
             return f"Error: model switch rejected: {exc}"
-        response = (delegation._delegate_committed_switch(thread_id, result) if isinstance(result, ModelSwitchOutcome)
-                    else delegation._delegate_pending_switch(thread_id, new_model, checkpoint_override, result))
+        response = (committed_reply(thread_id, result) if isinstance(result, ModelSwitchOutcome)
+                    else pending_reply(thread_id, new_model, checkpoint_override, result))
         account_id = kwargs.get("account_id")
         # The reply names the account the caller chose; ``changed`` alone only says whether the model moved.
         return response if account_id is None else delegation._json({**json.loads(response), "account_id": account_id})

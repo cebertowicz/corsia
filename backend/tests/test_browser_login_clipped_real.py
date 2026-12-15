@@ -244,7 +244,7 @@ async def test_a_sign_in_with_a_clipped_password_field_is_offered_and_saved(clip
         finally:
             browser_control.pane_disconnected(THREAD, "pane")
     assert saved_login_offers.pending_offer(KEY) == offer
-    login_id = await asyncio.to_thread(saved_login_offers.save_offer, KEY, saved_by="person")
+    login_id = await asyncio.to_thread(saved_login_offers.save_offer, KEY, offer.offer_id, saved_by="person")
     saved = await asyncio.to_thread(saved_logins.get_login, login_id)
     assert (saved.site, saved.username) == (_https(frame), ACCOUNT)
     assert posts == [{"user": [ACCOUNT], "pw": [MARKER]}]

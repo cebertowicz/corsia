@@ -2510,12 +2510,17 @@ def test_application_payload_uses_root_thread_id() -> None:
 async def test_review_invokers_supply_exact_root_thread_for_usage(
     monkeypatch,
 ) -> None:
-    from host_access import reviewer, supervisor
+    from host_access import review_invocation, reviewer, supervisor
 
     application = {
         "root_thread_id": "root-usage",
         "purpose": "Inspect host state",
     }
+
+    async def no_paths():
+        return []
+
+    monkeypatch.setattr(review_invocation, "protected_instruction_paths", no_paths)
     calls: list[tuple[str, str | None]] = []
 
     async def review_application(_target, _application, **kwargs):

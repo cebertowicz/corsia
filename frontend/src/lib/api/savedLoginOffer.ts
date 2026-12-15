@@ -6,12 +6,14 @@ export interface SaveOffer {
 	domain: string;
 	username: string;
 	update: boolean;
+	/** The offer's opaque id. Save posts it back, so the server stores exactly the offer the person was shown. */
+	offer_id: string;
 }
 
-const post = (path: string, threadId: string) => apiFetch(`/api/saved-logins/offer/${path}`, {
+const post = (path: string, body: object) => apiFetch(`/api/saved-logins/offer/${path}`, {
 	method: 'POST',
 	headers: { 'Content-Type': 'application/json' },
-	body: JSON.stringify({ thread_id: threadId }),
+	body: JSON.stringify(body),
 });
 
 /**
@@ -27,11 +29,11 @@ export async function fetchSaveOffer(threadId: string): Promise<SaveOffer | null
 		}
 		const offer = ((await response.json()) as { offer?: Partial<SaveOffer> | null }).offer;
 		if (!offer) return null;
-		if (typeof offer.domain !== 'string' || typeof offer.username !== 'string') {
+		if (typeof offer.domain !== 'string' || typeof offer.username !== 'string' || typeof offer.offer_id !== 'string') {
 			console.error('[saved login offer] malformed response', threadId);
 			return null;
 		}
-		return { site: String(offer.site ?? ''), domain: offer.domain, username: offer.username, update: offer.update === true };
+		return { site: String(offer.site ?? ''), domain: offer.domain, username: offer.username, update: offer.update === true, offer_id: offer.offer_id };
 	} catch (error) {
 		console.error('[saved login offer] read failed', threadId, error);
 		return null;
@@ -42,20 +44,21 @@ export async function fetchSaveOffer(threadId: string): Promise<SaveOffer | null
  * Saved, or refused. Only a 404 or a 409 carries the server's own sentence in the body's `detail`, which is what the
  * person reads. Any other failure (400, 401, 403, 422, a 5xx, a network one)
  * has no message here, since its text is written for agents or the session, not for the pane, and the pane says its
- * own line. Every failure is also reported to the console.
+ * own line. Every failure is also reported to the console. The failure's `status` is the response's status, or 0 when
+ * the request never got an answer, so the caller can tell a replaced offer from the other refusals.
  */
-export type SaveResult = { saved: true } | { saved: false; message: string | null };
+export type SaveResult = { saved: true } | { saved: false; message: string | null; status: number };
 
-export async function saveOffer(threadId: string): Promise<SaveResult> {
+export async function saveOffer(threadId: string, offerId: string): Promise<SaveResult> {
 	try {
-		const response = await post('save', threadId);
+		const response = await post('save', { thread_id: threadId, offer_id: offerId });
 		if (response.ok) return { saved: true };
 		console.error('[saved login offer] save rejected', threadId, response.status);
-		if (response.status !== 404 && response.status !== 409) return { saved: false, message: null };
-		return { saved: false, message: await serverText(response) };
+		if (response.status !== 404 && response.status !== 409) return { saved: false, message: null, status: response.status };
+		return { saved: false, message: await serverText(response), status: response.status };
 	} catch (error) {
 		console.error('[saved login offer] save failed', threadId, error);
-		return { saved: false, message: null };
+		return { saved: false, message: null, status: 0 };
 	}
 }
 
@@ -71,7 +74,7 @@ async function serverText(response: Response): Promise<string | null> {
 /** The person said Not now, so the dock closes whatever the server answers; a failure is reported, not shown. */
 export async function declineOffer(threadId: string): Promise<void> {
 	try {
-		const response = await post('not-now', threadId);
+		const response = await post('not-now', { thread_id: threadId });
 		if (!response.ok) console.error('[saved login offer] not-now rejected', threadId, response.status);
 	} catch (error) {
 		console.error('[saved login offer] not-now failed', threadId, error);

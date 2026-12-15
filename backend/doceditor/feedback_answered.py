@@ -3,7 +3,7 @@
 An item is answered when its recipient replies in its thread, resolves it, decides it or
 acknowledges it; the hooks in those four writers call ``mark_thread``. An item whose thread is
 resolved, or a suggestion that is decided, is not owed either, whoever did it (the person
-included). An edit delivered before schema 222 had a check step is not owed one (``check_owed=0``)
+included). An edit delivered before schema 223 had a check step is not owed one (``check_owed=0``)
 and is read by nothing here. Any other edit is checked at the clean end of the run it was given to: ``give`` records that
 run (or, for live delivery to the main run, the message that carries it) on every give path, and
 the claim's release calls ``mark_edits_checked`` before its re-read, so an edit that landed during
@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 # A delivered batch on the page task that held an edit nobody has checked yet. An edit delivered
-# before schema 222 is not owed a check (``check_owed=0``): never given, owed or counted.
+# before schema 223 is not owed a check (``check_owed=0``): never given, owed or counted.
 _UNCHECKED_EDIT = """b.delivered_node_id=? AND b.state='delivered' AND b.check_owed=1 AND b.edit_checked_at IS NULL
     AND b.item_count > (SELECT COUNT(*) FROM doc_feedback_batch_items i WHERE i.batch_id=b.id)"""
 
