@@ -296,23 +296,23 @@ async def test_the_lead_agent_loads_and_unloads_models(isolated_db):
 @pytest.mark.asyncio
 async def test_a_project_conductor_is_refused_with_the_lead_agents_name(isolated_db):
     agent, _, project = _actors()
-    _retitle(agent, "JARVIS")
+    _retitle(agent, "Juniper")
     tool = CorsiaApiTool()
     for path in _LOAD_PATHS:
         refused = await tool.execute("POST", path, body={"model": "m"}, _thread_id=project)
-        assert refused == "Error: Only JARVIS loads or unloads models. Ask it, or the person.", refused
+        assert refused == "Error: Only Juniper loads or unloads models. Ask it, or the person.", refused
 
 
 @pytest.mark.asyncio
 async def test_the_refusal_names_the_lead_agent_as_it_is_now(isolated_db):
     agent, _, project = _actors()
-    _retitle(agent, "JARVIS")
+    _retitle(agent, "Juniper")
     tool = CorsiaApiTool()
     refused = await tool.execute("POST", _LOAD_PATHS[0], body={"model": "m"}, _thread_id=project)
-    assert "Only JARVIS loads or unloads models." in refused, refused
-    _retitle(agent, "ATLAS")
+    assert "Only Juniper loads or unloads models." in refused, refused
+    _retitle(agent, "Atlas")
     refused = await tool.execute("POST", _LOAD_PATHS[0], body={"model": "m"}, _thread_id=project)
-    assert refused == "Error: Only ATLAS loads or unloads models. Ask it, or the person.", refused
+    assert refused == "Error: Only Atlas loads or unloads models. Ask it, or the person.", refused
 
 
 @pytest.mark.asyncio
