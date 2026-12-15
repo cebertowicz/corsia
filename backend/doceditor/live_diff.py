@@ -288,11 +288,12 @@ def _block_changes(before: list[str], after: list[str], start: int):
                                                 or _pair_work(before, after) > MAX_PAIR_WORK)):
         return _character_changes("".join(before), "".join(after), start)
     if len(before) == len(after) == 1:
-        left, right = before[0], after[0]
-        runs = _pairing(left, right)
+        old_line, new_line = before[0], after[0]
+        runs = _pairing(old_line, new_line)
         if runs is None:
-            return [(start, start + len(left), ""), (start + len(left), start + len(left), right)]
-        return _run_changes(left, right, runs, start) if runs else _character_changes(left, right, start)
+            end = start + len(old_line)
+            return [(start, end, ""), (end, end, new_line)]
+        return _run_changes(old_line, new_line, runs, start) if runs else _character_changes(old_line, new_line, start)
     changes, position = [], start
     for left, right in _pair_lines(before, after):
         if left is not None and right is not None:
