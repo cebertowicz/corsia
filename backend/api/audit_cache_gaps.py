@@ -45,7 +45,9 @@ Each fact has one owner (no second mapping):
 The break-even: with target calls the 5-to-60-minute gaps that hold no installed
 checkpoint,
 
-    1-hour cost minus 5-minute cost = 0.75 x W0 - 1.20 x P
+    1-hour cost minus 5-minute cost = 0.75 x W0 - (1.25 - r) x P
+
+with r the model's read rate over input.
 
 * ``P``: sum over target calls of min(previous call's whole prompt, this
   call's whole prompt) -- the cacheable prefix each target call could read.
@@ -60,7 +62,12 @@ checkpoint,
   0.75.
 * Target calls are reads on the 1-hour cache and rewrites on the 5-minute
   one: the 1.25 write less the model's read rate. Negative means the 1-hour
-  cache pays.
+  cache pays. A target call's recorded read is either a 1-hour read (the
+  saving) or, on the 5-minute cache, a prefix another sequence kept warm,
+  which happens under either cache life. Which one is not recorded, so P
+  runs from the whole P term down to ``P_unread`` (each target call's P
+  term less its read, floored at zero), and the formula is reported across
+  both.
 
 Weights relative to fresh input come from each Anthropic row of
 ``llm.list_prices`` (5-minute write and read over input); the 1-hour write
@@ -243,6 +250,8 @@ _MAIN_SQL = (
     "  sum(CASE WHEN is_target=1 THEN MIN(cache_creation_tokens, MAX(p_term-cache_read_tokens, 0))\n"
     "      ELSE 0 END) AS target_write_sub,\n"
     "  sum(CASE WHEN is_target=1 THEN cache_read_tokens ELSE 0 END) AS target_reads,\n"
+    "  sum(CASE WHEN is_target=1 THEN MAX(p_term-cache_read_tokens, 0) ELSE 0 END)\n"
+    "      AS target_unread_p,\n"
     "  sum(CASE WHEN is_target=1 THEN 1 ELSE 0 END) AS target_calls,\n"
     "  sum(CASE WHEN is_control=1 THEN p_term ELSE 0 END) AS control_p,\n"
     "  sum(CASE WHEN is_control=1 THEN cache_read_tokens ELSE 0 END) AS control_reads,\n"

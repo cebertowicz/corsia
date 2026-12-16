@@ -44,9 +44,15 @@ _COEFFICIENTS = tuple(sorted({
 }))
 
 
-def _one_hour_minus_five_minute(w0: int, target_p: int) -> dict[str, float]:
-    """The formula's lowest and highest value across the Anthropic list rows."""
-    values = [premium * w0 - saving * target_p for premium, saving in _COEFFICIENTS]
+def _one_hour_minus_five_minute(w0: int, target_p: int, unread_p: int) -> dict[str, float]:
+    """The formula's lowest and highest value across the Anthropic list rows.
+
+    The saving runs on the whole P term (every target read was a 1-hour read)
+    and on ``unread_p`` (every target read was a prefix another sequence kept
+    warm on the 5-minute cache); which cache life ran is not recorded.
+    """
+    values = [premium * w0 - saving * p
+              for premium, saving in _COEFFICIENTS for p in (target_p, unread_p)]
     return {"low": round(min(values), 2), "high": round(max(values), 2)}
 
 #: The fixed hit-share buckets: no reads, then the share up to 1, then the
@@ -65,7 +71,8 @@ def _empty_row(kind: str) -> dict:
         "checkpoint_split_5_to_60": {"inside": 0, "outside": 0},
         "tokens": {name: {"fresh": 0, "cache_write": 0, "cache_read": 0}
                    for name in _BIN_NAMES.values()},
-        "target": {"P": 0, "W0": 0, "one_hour_minus_five_minute": {"low": 0.0, "high": 0.0}},
+        "target": {"P": 0, "P_unread": 0, "W0": 0,
+                   "one_hour_minus_five_minute": {"low": 0.0, "high": 0.0}},
         "hit_share": {
             "target": {"share": None, "numerator": 0, "denominator": 0,
                        "buckets": {label: 0 for label in _SHARE_LABELS}, "by_account": []},
@@ -74,7 +81,7 @@ def _empty_row(kind: str) -> dict:
         },
         "whole_turn_rows": 0,
         # Running totals the fold turns into the target block and shares.
-        "_target_p": 0, "_write_sub": 0, "_writes": 0,
+        "_target_p": 0, "_unread_p": 0, "_write_sub": 0, "_writes": 0,
         "_target_reads": 0, "_control_p": 0, "_control_reads": 0,
     }
 
@@ -104,6 +111,7 @@ def _fold(groups: list[dict], whole: dict[str, int]) -> list[dict]:
             split = row["checkpoint_split_5_to_60"]
             split["inside" if int(group["cp_inside"]) else "outside"] += int(group["calls"])
         row["_target_p"] += int(group["target_p"])
+        row["_unread_p"] += int(group["target_unread_p"])
         row["_write_sub"] += int(group["target_write_sub"])
         row["_writes"] += int(group["cache_write_tokens"])
         row["_target_reads"] += int(group["target_reads"])
@@ -122,6 +130,7 @@ def _fold(groups: list[dict], whole: dict[str, int]) -> list[dict]:
             entry["reads"] += int(group["target_reads"])
     for kind, row in acc.items():
         target_p = row.pop("_target_p")
+        unread_p = row.pop("_unread_p")
         # W0: every recorded write, less each target call's rewrite of the
         # prefix it did not read -- the writes that happen under either cache
         # life.
@@ -130,8 +139,8 @@ def _fold(groups: list[dict], whole: dict[str, int]) -> list[dict]:
         control_p = row.pop("_control_p")
         control_reads = row.pop("_control_reads")
         row["target"] = {
-            "P": target_p, "W0": w0,
-            "one_hour_minus_five_minute": _one_hour_minus_five_minute(w0, target_p),
+            "P": target_p, "P_unread": unread_p, "W0": w0,
+            "one_hour_minus_five_minute": _one_hour_minus_five_minute(w0, target_p, unread_p),
         }
         for side, reads, prompt in (("target", target_reads, target_p),
                                     ("control", control_reads, control_p)):

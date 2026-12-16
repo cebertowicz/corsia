@@ -142,11 +142,19 @@ def test_hand_worked_main_scenario(cache_audit):
         W0 = all writes 2850 (1800+0+50+900+0+100+0+0)
              - target rewrites of the prefix each did not read
              (min(1800,1000-0) + min(0,900-400) + min(900,170-0) = 1170) = 1680
+        P_unread = each target call's P term less its read, floored at zero
+             = (1000-0) + (900-400) + (170-0) = 1670
         One-hour minus five-minute, across the Anthropic list's read rates
-        (write 1.25 on every row; read 0.025 to 0.10 of input):
-             low  = 0.75*1680 - 1.225*2070 = 1260 - 2535.75 = -1275.75
-             high = 0.75*1680 - 1.150*2070 = 1260 - 2380.50 = -1120.5
-             (high below zero: the 1-hour pays on every listed model)
+        (write 1.25 on every row; read 0.025 to 0.10 of input) and across P
+        down to P_unread (a target read may be a 1-hour read or a prefix
+        another sequence kept warm on the 5-minute cache):
+             on P:        0.75*1680 - 1.225*2070 = -1275.75
+                          0.75*1680 - 1.150*2070 = -1120.5
+             on P_unread: 0.75*1680 - 1.225*1670 = 1260 - 2045.75 = -785.75
+                          0.75*1680 - 1.150*1670 = 1260 - 1920.50 = -660.5
+             low = -1275.75, high = -660.5
+             (high below zero: the 1-hour pays on every listed model and
+             either reading of the target reads)
 
     Hit shares (cache read over the P term), per call:
         target  c1 0/1000=0 -> "0"; c2 400/900=0.4444 -> gt0.25_le_0.5;
@@ -212,8 +220,8 @@ def test_hand_worked_main_scenario(cache_audit):
         "5_to_60_min": {"fresh": 3600, "cache_write": 2750, "cache_read": 420},
         "over_60_min": {"fresh": 300, "cache_write": 0, "cache_read": 250},
     }
-    assert top["target"] == {"P": 2070, "W0": 1680,
-                             "one_hour_minus_five_minute": {"low": -1275.75, "high": -1120.5}}
+    assert top["target"] == {"P": 2070, "P_unread": 1670, "W0": 1680,
+                             "one_hour_minus_five_minute": {"low": -1275.75, "high": -660.5}}
     target_share = top["hit_share"]["target"]
     assert target_share["share"] == 0.1932
     # The share's numerator and denominator ride on the row so seven one-day
@@ -242,7 +250,7 @@ def test_hand_worked_main_scenario(cache_audit):
     assert worker["tokens"]["over_60_min"] == {"fresh": 100, "cache_write": 10, "cache_read": 20}
     # No target calls: every write happens under either cache life, so the
     # formula is positive -- the hour would only cost more.
-    assert worker["target"] == {"P": 0, "W0": 10,
+    assert worker["target"] == {"P": 0, "P_unread": 0, "W0": 10,
                                 "one_hour_minus_five_minute": {"low": 7.5, "high": 7.5}}
     assert worker["hit_share"]["target"]["share"] is None
     assert worker["hit_share"]["target"]["numerator"] == 0
@@ -263,7 +271,7 @@ def test_hand_worked_main_scenario(cache_audit):
     cpside = _row(rows, "checkpoint_side")
     assert cpside["calls"] == {"under_5_min": 0, "5_to_60_min": 0, "over_60_min": 1}
     assert cpside["tokens"]["over_60_min"] == {"fresh": 200, "cache_write": 20, "cache_read": 30}
-    assert cpside["target"] == {"P": 0, "W0": 20,
+    assert cpside["target"] == {"P": 0, "P_unread": 0, "W0": 20,
                                 "one_hour_minus_five_minute": {"low": 15.0, "high": 15.0}}
 
     # The chat thread's call is other_chat and is not reported; the foreign
@@ -390,7 +398,7 @@ def test_empty_window_returns_four_zero_rows(cache_audit):
     assert [row["kind"] for row in result["rows"]] == list(KINDS)
     for row in result["rows"]:
         assert sum(row["calls"].values()) == 0
-        assert row["target"] == {"P": 0, "W0": 0,
+        assert row["target"] == {"P": 0, "P_unread": 0, "W0": 0,
                                  "one_hour_minus_five_minute": {"low": 0.0, "high": 0.0}}
         assert row["whole_turn_rows"] == 0
 
