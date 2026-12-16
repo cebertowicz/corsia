@@ -7,12 +7,12 @@ builds made still exist on dev installs, and this pass moves each one to the own
 once per install.
 
 A file moves only when all of these hold: it is on disk and the rule classifies it as an
-instruction or standards file; its recorded owner is an agent the rule does not allow; that agent
-became its owner at or after :data:`~registry.instruction_owner_rows.FIRST_POSSIBLE`, when no
-earlier build could have made such a row; the ownership did not start with a change the person
-made themselves; and the rule has a default owner to give it to, which a file in a missing
-agent's folder does not. A first registration counts as the bug's start, and so does a hand-down the
-system made, because a commenting worker's row can pass to another agent when its thread ends.
+instruction or standards file; its recorded owner is an agent the rule does not allow; the
+ownership has the bug's own history (:func:`_began_as_a_first_claim`); and the rule has a default
+owner to give it to, which a file in a missing agent's folder does not.
+
+The pass moves real ownership once, so any history it does not recognise moves nothing: an owner
+from before the rule, one the person chose, one an agent or a lead handed over, a migration's.
 """
 from __future__ import annotations
 
@@ -27,17 +27,39 @@ from registry.instruction_owner_rows import FIRST_POSSIBLE
 _MARKER = "artifact_pane:instruction_owner_corrections"
 _TRIGGER = "instruction_owner_corrections"
 
-#: The one authority that records the person's own choice of owner; that ownership is never undone.
-_PERSON_AUTHORITY = "signed-in-person"
+#: What a thread's end records when it hands its files on (``registry.ownership.rehome_on_thread_end``).
+_THREAD_ENDED = "thread_lifecycle"
 
-# The event that gave the file's current owner it: a first registration, or a rehome onto it. Its
-# authority says whether the person chose it, its time says whether any build could have made it.
-_STARTED = """
-    SELECT e.created_at, e.authority
+# Every event that changed the file's owner, newest first. A registration that keeps the owner (the
+# owner writing again, another thread subscribing) names that owner as both old and new and at the
+# current time, so it says nothing about when or how the ownership began and is left out.
+_OWNER_CHANGES = """
+    SELECT e.event_type, e.authority, e.created_at, e.old_owner_thread_id, e.new_owner_thread_id
       FROM artifact_registration_events AS e
-     WHERE e.artifact_id = ? AND e.new_owner_thread_id = ?
-       AND e.event_type IN ('registered', 'ownership_rehomed')
-     ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1"""
+     WHERE e.artifact_id = ? AND e.old_owner_thread_id IS NOT e.new_owner_thread_id
+     ORDER BY e.created_at DESC, e.rowid DESC"""
+
+
+def _began_as_a_first_claim(artifact_id: str, owner: str, floor: str, *, db) -> bool:
+    """Whether ``owner`` holds the file through a first claim made at or after ``floor``.
+
+    Walks the owner changes back from ``owner``. A registration of a file nobody owned is the claim:
+    the answer is whether any build with the bug could have made it. A thread's end handing the file
+    on is followed back to the owner it came from, because a commenting worker's row travels that
+    way. Any other change of owner, a change that does not lead to ``owner``, and no change at all
+    answer no.
+    """
+    held_by = owner
+    for event in db.execute(_OWNER_CHANGES, (artifact_id,)).fetchall():
+        previous = event["old_owner_thread_id"]
+        if event["new_owner_thread_id"] != held_by:
+            return False
+        if event["event_type"] == "registered" and previous is None:
+            return str(event["created_at"]) >= floor
+        if event["event_type"] != "ownership_rehomed" or event["authority"] != _THREAD_ENDED or previous is None:
+            return False
+        held_by = str(previous)
+    return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,8 +95,7 @@ def corrections(workspace: str | Path, *, db, since: str | None = None) -> list[
         allowed = agent_owners(file, db=db)
         if owner_kind(owner) != "agent" or not allowed or owner in allowed:
             continue
-        started = db.execute(_STARTED, (str(identity["id"]), owner)).fetchone()
-        if started is None or str(started["created_at"]) < floor or started["authority"] == _PERSON_AUTHORITY:
+        if not _began_as_a_first_claim(str(identity["id"]), str(owner), floor, db=db):
             continue
         new_owner = default_owner(file, db=db)
         if new_owner is not None:

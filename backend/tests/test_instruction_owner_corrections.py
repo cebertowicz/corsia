@@ -43,6 +43,16 @@ def _hand_down(path, *, new_owner, authority, reason):
     return _with_db(move)
 
 
+def _owner_thread_deleted(path, thread_id):
+    """Drop a file's owner row the way deleting its owner's thread does: no release is recorded."""
+    def drop(db):
+        identity = registry_service.find_file_identity(str(path), db=db)
+        db.execute("DELETE FROM artifact_registrations WHERE artifact_id=? AND parent_thread_id=?",
+                   (str(identity["id"]), thread_id))
+        db.commit()
+    return _with_db(drop)
+
+
 def _last_rehome(path):
     return _with_db(lambda db: tuple(_last_rehome_row(db, path) or ()))
 
@@ -185,6 +195,70 @@ def test_an_ownership_older_than_since_is_left_alone(workspace):
 
     assert _with_db(lambda db: corrections(workspace, db=db, since=later)) == []
     assert len(_with_db(lambda db: corrections(workspace, db=db))) == 1
+
+
+def test_an_older_ownership_stays_left_alone_after_later_registrations(workspace):
+    # The owner writing its file again, and another agent registering it, each add a 'registered'
+    # event that names the kept owner at the current time. Neither is when the ownership began.
+    _project(workspace, "led", conductor="led-conductor")
+    for name in ("commenter", "other-agent"):
+        mk_session(name, project_id="led")
+    path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
+    path.write_text("# Who decides\n")
+    _bug_row(path)
+    later = datetime.now(timezone.utc).isoformat()
+    _bug_row(path)
+    _bug_row(path, thread_id="other-agent")
+
+    assert _with_db(lambda db: recorded_owner(path, db=db)) == "commenter"
+    assert _with_db(lambda db: corrections(workspace, db=db, since=later)) == []
+
+
+def test_a_file_a_person_gave_to_an_agent_stays_left_alone_after_later_registrations(workspace):
+    _project(workspace, "led", conductor="led-conductor")
+    for name in ("commenter", "other-agent"):
+        mk_session(name, project_id="led")
+    path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
+    path.write_text("# Who decides\n")
+    _bug_row(path)
+    _hand_down(path, new_owner="other-agent", authority="signed-in-person",
+               reason="changed by the signed-in person")
+    _bug_row(path, thread_id="other-agent")
+    _bug_row(path)
+
+    assert _with_db(lambda db: apply_corrections(workspace, db=db)) == {}
+    assert _with_db(lambda db: recorded_owner(path, db=db)) == "other-agent"
+
+
+def test_a_hand_over_that_was_not_a_thread_ending_is_left_alone(workspace):
+    # Only a thread's end is known to carry the bug's row on; any other change of owner is someone's act.
+    _project(workspace, "led", conductor="led-conductor")
+    for name in ("commenter", "other-agent"):
+        mk_session(name, project_id="led")
+    path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
+    path.write_text("# Who decides\n")
+    _bug_row(path)
+    _hand_down(path, new_owner="other-agent", authority="current-owner-handoff", reason="handed over")
+
+    assert _with_db(lambda db: apply_corrections(workspace, db=db)) == {}
+    assert _with_db(lambda db: recorded_owner(path, db=db)) == "other-agent"
+
+
+def test_a_claim_after_an_earlier_owners_thread_was_deleted_is_judged_from_that_claim(workspace):
+    # An owner from before the floor is gone with its thread; the commenter's claim after it is the bug's row.
+    _project(workspace, "led", conductor="led-conductor")
+    for name in ("commenter", "other-agent"):
+        mk_session(name, project_id="led")
+    path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
+    path.write_text("# Who decides\n")
+    _bug_row(path, thread_id="other-agent")
+    _owner_thread_deleted(path, "other-agent")
+    later = datetime.now(timezone.utc).isoformat()
+    _bug_row(path)
+
+    assert _with_db(lambda db: recorded_owner(path, db=db)) == "commenter"
+    assert [item.new_owner for item in _with_db(lambda db: corrections(workspace, db=db, since=later))] == [
+        "led-conductor"]
 
 
 def test_running_the_pass_twice_moves_nothing_the_second_time(workspace):
