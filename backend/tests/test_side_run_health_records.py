@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-from doceditor import feedback_answered, page_claims
+from doc_feedback_helpers import add_comment, seed_document, seed_thread
+from doceditor import feedback_answered, feedback_batches, page_claims
 from infra.database import get_db, write_transaction
 from page_claim_helpers import person_reply, side_run_page
 from test_doc_review_page_routing import _busy, _page, request, review_env  # noqa: F401
@@ -162,6 +163,37 @@ def test_adapter_failure_after_launch_records_failed_once(db, monkeypatch):
     rows = events(db, "document.side_run.ended")
     assert len(rows) == 1
     assert rows[0][1]["how"] == "failed"
+
+
+def test_bad_comment_time_does_not_stop_delivery(db):
+    from datetime import datetime, timezone
+
+    seed_thread(db, "owner")
+    artifact = seed_document(db, "owner")
+    comment, feedback = add_comment(db, artifact, author_kind="user", author_id=None)
+    db.execute("UPDATE doc_comments SET created_at='bad' WHERE id=?", (comment["id"],))
+    db.commit()
+    before = datetime.now(timezone.utc)
+    feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact)
+    after = datetime.now(timezone.utc)
+    rows = [(ts, attrs) for ts, attrs in events(db, "document.comment.received")
+            if attrs["comment_id"] == comment["id"]]
+    assert len(rows) == 1
+    assert before <= datetime.fromisoformat(rows[0][0]) <= after
+    assert db.execute("SELECT state FROM doc_feedback_batches WHERE id=?", (feedback["batch_ids"][0],)).fetchone()[0] == "delivered"
+
+
+def test_bad_comment_time_does_not_stop_reply_or_answer_event(db):
+    artifact, root, page, _fork = side_run_page(db)
+    db.execute("UPDATE doc_comments SET created_at='bad' WHERE id=? OR parent_id=?", (root["id"], root["id"]))
+    db.commit()
+    add_comment(db, artifact, author_id="owner", author="Owner", parent_id=root["id"])
+    remaining = db.execute("SELECT COUNT(*) FROM doc_feedback_batch_items i JOIN doc_feedback_batches b ON b.id=i.batch_id "
+                           "WHERE b.delivered_node_id=? AND i.answered_at IS NULL", (page,)).fetchone()[0]
+    assert remaining == 0
+    answers = [attrs for _, attrs in events(db, "document.comment.answered") if attrs["task_id"] == page]
+    assert answers
+    assert all("minutes_waited" not in attrs and "within_hour" not in attrs for attrs in answers)
 
 
 def test_waiting_comment_is_received_once_before_any_run_takes_it(db):

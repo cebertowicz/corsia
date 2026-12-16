@@ -13,7 +13,12 @@ def _stamp(db, event, dedupe, thread_id, ts, attributes):
 
 
 def _time(value):
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    try:
+        if isinstance(value, str):
+            value = value.replace("Z", "+00:00")
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
@@ -21,10 +26,7 @@ def end(db, claim, how):
     now = datetime.now(timezone.utc)
     run_id, task_id = str(claim["fork_id"]), str(claim["node_id"])
     attrs = {"run_id": run_id, "task_id": task_id, "how": how, "wrapped_up": "false"}
-    try:
-        claimed = _time(claim["claimed_at"])
-    except (TypeError, ValueError):
-        claimed = None
+    claimed = _time(claim["claimed_at"])
     if claimed is not None:
         attrs["minutes_claimed"] = round(max(0, (now - claimed).total_seconds()) / 60, 6)
     review = db.execute("SELECT requester_kind FROM doc_review_requests WHERE fork_id=?", (run_id,)).fetchone()
@@ -43,16 +45,21 @@ def received(db, task_id, thread_id, items):
             continue
         attrs = {"comment_id": str(row["id"]), "task_id": task_id,
                  "from": "person" if row["author_kind"] == "user" else "agent"}
+        created = _time(row["created_at"])
+        timestamp = created if created is not None else datetime.now(timezone.utc)
         _stamp(db, "document.comment.received", f"document.comment.received:{task_id}:{row['id']}",
-               thread_id, row["created_at"], attrs)
+               thread_id, timestamp.isoformat(), attrs)
 
 
 def answered(db, rows, actor_id, now):
     for row in rows:
         comment_id, task_id = str(row["comment_id"]), str(row["delivered_node_id"])
-        waited = max(0, (now - _time(row["created_at"])).total_seconds())
+        created = _time(row["created_at"])
         attrs = {"comment_id": comment_id, "task_id": task_id,
-                 "from": "person" if row["author_kind"] == "user" else "agent",
-                 "minutes_waited": round(waited / 60, 6), "within_hour": "true" if waited <= 3600 else "false"}
+                 "from": "person" if row["author_kind"] == "user" else "agent"}
+        if created is not None:
+            waited = max(0, (now - created).total_seconds())
+            attrs["minutes_waited"] = round(waited / 60, 6)
+            attrs["within_hour"] = "true" if waited <= 3600 else "false"
         _stamp(db, "document.comment.answered", f"document.comment.answered:{task_id}:{comment_id}",
                actor_id, now.isoformat(), attrs)
