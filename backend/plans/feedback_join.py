@@ -28,13 +28,30 @@ from typing import Any, NamedTuple
 
 from infra.write_effects import after_commit
 from plans import mutations, notifications, service
-from plans.feedback_items import artifact_row, batch_value, load_feedback_items
+from plans.feedback_items import artifact_name, artifact_row, batch_value, load_feedback_items
 from plans.node_states import _TERMINAL_STATES, unarchived_sql
 from plans.plan_write import transaction
 from plans.review_request_framing import REVIEW_PROVENANCE, without_settling
 
 # The provenance a feedback task and its document link carry.
 PROVENANCE = "document.feedback_batch"
+
+# An agent's own finish of a page task while it still owes something there.
+UNANSWERED_FINISH = (
+    "This task can't be marked done or sent for review yet. It still holds:\n{items}\n{next} Then try again."
+)
+ANSWER_EACH = (
+    "Settle each comment: acknowledge it if it needs no answer, accept or reject its suggestion, or resolve it. "
+    "Reply only when the reply tells them something they need (a question or a reason counts)."
+)
+EDIT_FIRST = "Each edit not checked yet says what has to happen first."
+# What frees an edit not given to main, by where it is now; each line follows "- an edit on {doc}, not checked yet: ".
+EDIT_SIDE_RUN_CHECKING = "a side run of yours has the page and is checking it"
+EDIT_AFTER_SIDE_RUN = "it waits until the side run of yours that has the page ends"
+EDIT_AFTER_LIMIT = ("a side run of yours stopped at a usage limit; set this task aside and start it again, "
+                    "or switch tasks, and you're given it then")
+EDIT_IN_MESSAGE = "it's in a message for your next turn, and you're given it when that turn takes the message"
+EDIT_AT_START = "you're given it when you next start this task"
 
 # The page task: the recipient's oldest open task linked to the page as its input,
 # by a feedback delivery or a review that escalated to a task.
@@ -118,6 +135,77 @@ def held_items(delivered: list[tuple[Any, list[dict[str, Any]]]]) -> list[dict[s
     for row, items in delivered:
         held += items + ([{"kind": "edit"}] if int(row["item_count"]) > len(items) else [])
     return held
+
+
+def excerpt(text: str, limit: int = 80) -> str:
+    """A comment's body on one line, cut to ``limit`` characters, as the finish refusal quotes it."""
+    line = " ".join(str(text or "").split())
+    return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
+def refuse_unanswered_finish(db, node_id: str, operation: str) -> None:
+    """Refuse an agent's mark_done or request_review on its page task while it owes something there.
+
+    The caller is the agent's main run: a side run's one plan change is adding a follow-up to its
+    page's task (``doceditor.side_run_scope``), so it never calls this; its clean end settles the task
+    itself when nothing there is owed (``doceditor.page_claims.release_side_run``). Main is one run for
+    edits whatever turn it is in. It owes the comment items not yet answered, and edits that
+    reached the task but were not given to main; main's clean end checks the edits it was given
+    (``doceditor.feedback_answered``). The caller's run is never read from the claim, so an edit
+    given to a side run holds the task open until that run's clean release checks it.
+    Closing the task without finishing it, and the person's own actions, are not refused.
+    """
+    if operation not in ("mark_done", "request_review"):
+        return
+    from doceditor import feedback_answered
+
+    comments, edits = feedback_answered.owed_at_finish(db, node_id, feedback_answered.MAIN)
+    if not comments and not edits:
+        return
+    steps = " ".join(([ANSWER_EACH] if comments else []) + ([EDIT_FIRST] if edits else []))
+    raise service.PlanError(UNANSWERED_FINISH.format(
+        items=owed_lines(db, comments, edits, freed_by=_freed_by(db, node_id, edits)), next=steps))
+
+
+def _freed_by(db, node_id: str, edits: list[dict[str, Any]]) -> dict[str, str]:
+    """For each edit main may not finish on, what gives it to a run that checks it, by the page's claim now."""
+    from doceditor import page_claims
+
+    claim = page_claims.holder(db, node_id)
+    reasons: dict[str, str] = {}
+    for edit in edits:
+        if claim is not None and claim["holder"] == page_claims.FORK:
+            mine = edit.get("given_run") is not None and edit["given_run"] == claim["fork_id"]
+            reasons[edit["batch_id"]] = EDIT_SIDE_RUN_CHECKING if mine else EDIT_AFTER_SIDE_RUN
+        elif claim is not None and claim["holder"] == page_claims.BLOCKED:
+            reasons[edit["batch_id"]] = EDIT_AFTER_LIMIT
+        elif edit.get("given_message_id"):
+            reasons[edit["batch_id"]] = EDIT_IN_MESSAGE
+        else:
+            reasons[edit["batch_id"]] = EDIT_AT_START
+    return reasons
+
+
+def owed_lines(db, comments: list[dict[str, Any]], edits: list[dict[str, Any]], *,
+               freed_by: dict[str, str] | None = None) -> str:
+    """What a page task owes, one line per comment, suggestion or edit: the finish refusal's
+    list and a side run's open items read the same. ``freed_by`` (the refusal's) ends each edit's
+    line with what has to happen before it stops holding the task."""
+    names: dict[str, str] = {}
+
+    def name(artifact_id: str) -> str:
+        if artifact_id not in names:
+            names[artifact_id] = artifact_name(db, artifact_id)
+        return names[artifact_id]
+
+    lines = [
+        f"- {'suggestion' if c['suggestion'] else 'comment'} {c['comment_id']} on {name(c['artifact_id'])}: "
+        f"\"{excerpt(c['body'])}\""
+        for c in comments
+    ]
+    lines += [f"- an edit on {name(e['artifact_id'])}, not checked yet"
+              + (f": {freed_by[e['batch_id']]}" if freed_by and e["batch_id"] in freed_by else "") for e in edits]
+    return "\n".join(lines)
 
 
 def _reviews_on(db, node_id: str) -> list[tuple[str, str]]:

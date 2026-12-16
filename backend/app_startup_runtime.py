@@ -285,6 +285,17 @@ def _configure_helper_pool() -> None:
     configure_agent_pool_route()
 
 
+async def _reconcile_startup_forks() -> None:
+    """Checkpoints, review forks and side runs: none survives a restart, each settled in this order."""
+    from core.artifact_review_capture import reconcile_startup_reviews
+    from core.checkpoint_runtime import reconcile_startup_checkpoints
+    from core.comment_side_run_runtime import reconcile_startup_side_runs
+
+    await reconcile_startup_checkpoints()
+    await reconcile_startup_reviews()
+    await reconcile_startup_side_runs()
+
+
 async def _start_runtime_services() -> None:
     # First, so a stall anywhere in the startup work below is recorded too.
     state._loop_stall_stacks_task = asyncio.create_task(loop_stall_stacks_loop())
@@ -304,12 +315,7 @@ async def _start_runtime_services() -> None:
     from automation.continuation.recovery import startup_recover
 
     await startup_recover()
-    from core.checkpoint_runtime import reconcile_startup_checkpoints
-
-    await reconcile_startup_checkpoints()
-    from core.artifact_review_capture import reconcile_startup_reviews
-
-    await reconcile_startup_reviews()
+    await _reconcile_startup_forks()
     from connections.mailhost.check import settle_after_restart
 
     await settle_after_restart()

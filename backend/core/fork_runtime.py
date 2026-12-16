@@ -31,6 +31,10 @@ class ForkStepLimitError(ValueError):
     """A kind supplied an unusable step limit for one harness."""
 
 
+class ForkToolRefused(Exception):
+    """A kind's executor refused a call before it reached the tool; the message is the whole reply."""
+
+
 @dataclass(frozen=True, slots=True)
 class ForkKind:
     """The policy that varies between otherwise identical disposable forks."""
@@ -38,7 +42,7 @@ class ForkKind:
     name: str
     tool_allowlist: frozenset[str]
     tool_refusal: str
-    #: Tail of a tool result that no longer fits, formatted with ``excess`` tokens.
+    #: Tail of a tool result that no longer fits, formatted with ``excess`` tokens (and ``tokens``, its plural word).
     over_room_text: str
     tool_executor: ForkToolExecutor
     step_limits: Mapping[str, ForkStepLimit]
