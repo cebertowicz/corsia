@@ -198,19 +198,32 @@ def _note(db, thread_id: str, limits: dict[str, str]) -> None:
                [row["id"] for row in rows])
 
 
-def main_turn_end(db, thread_id: str, *, clean: bool) -> int:
+def main_turn_end(db, thread_id: str, *, clean: bool, drives: list[str] | None = None) -> int:
     """A main turn's clean end marks checked the edits given to main (by name, or in a
     message one of its turns took) on each page main holds while its selection is that page task or
     related work. A failed turn, or main with no selection or on unrelated work, marks nothing: an
     unrelated turn never checks an edit. A page task settled while main held it (the finish check let main
     finish because this end checks its edits) is marked on a clean end whatever the selection is now,
-    and its row goes on any end. Runs in the turn end's write; one indexed read when main holds no
-    page. Returns the number of edits marked."""
+    and its row goes on any end. On a clean end, pages blocked because a side run had no copy pass to main;
+    on a failed end they wait for a later break, avoiding repeated wakes on failure. Usage-limit blocks wait
+    for the reset. Runs in the turn end's write; one indexed read when main holds or blocks no page.
+    Returns the number of edits marked."""
     from doceditor import feedback_answered
     from plans import public
 
-    pages = [str(row[0]) for row in db.execute(
-        "SELECT node_id FROM doc_page_claims WHERE thread_id=? AND holder='main'", (thread_id,))]
+    claims = db.execute(
+        "SELECT node_id, holder, blocked_by FROM doc_page_claims "
+        "WHERE thread_id=? AND holder IN ('main','blocked')", (thread_id,)).fetchall()
+    pages = [str(row[0]) for row in claims if row[1] == 'main']
+    if clean:
+        from doceditor import side_run_not_started
+
+        for row in claims:
+            if row[1] == 'blocked' and row[2] == side_run_not_started.NO_COPY:
+                page = str(row[0])
+                db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND holder='blocked'", (page,))
+                with public.collect_wake_recipients(db, drives):
+                    side_run_not_started.main_takes(db, thread_id, page, [])
     done = [page for page in pages if settled(db, page)]
     selection = public.attributed_selection(db, thread_id) if clean and len(done) < len(pages) else None
     marked = 0

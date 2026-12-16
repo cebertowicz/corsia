@@ -227,10 +227,14 @@ def test_a_thread_holding_no_page_reads_once_at_its_turn_end(isolated_db, monkey
         raise AssertionError("a thread holding no page read its selection")
 
     monkeypatch.setattr(public, "attributed_selection", unread)
+    monkeypatch.setattr(public, "collect_wake_recipients", unread)
     db = get_db()
     try:
         with write_transaction(db, scope="test_main_turn_end_nothing") as connection:
-            assert page_breaks.main_turn_end(connection, "owner", clean=True) == 0
+            before = connection.total_changes
+            assert page_breaks.main_turn_end(connection, "owner", clean=True, drives=[]) == 0
+            assert connection.total_changes == before
+            assert connection.execute("SELECT count(*) FROM messages WHERE thread_id='owner'").fetchone()[0] == 0
     finally:
         db.close()
 

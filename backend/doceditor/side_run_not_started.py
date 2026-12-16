@@ -3,7 +3,7 @@ run never starts cold (``core.fork_last_send``).
 
 Nothing ran, so nothing was written and there is nothing to tell live. Main on unrelated work: the page is
 held blocked (``blocked_by='no_copy'``), so later comments don't each try another start, and the agent
-takes the page at its next break with everything still open (``page_breaks._unblock``). Main free or on
+takes the page at its next break or clean turn end with everything still open (``page_breaks``). Main free or on
 related work: main takes the page and is woken once with everything the task owes. A comment that lands on
 a page blocked this way while main is free or on related work does the same (``page_claims.route``). A
 page blocked at an account usage limit is different: the agent's own task comes first after the reset, so

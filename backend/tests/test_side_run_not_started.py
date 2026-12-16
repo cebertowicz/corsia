@@ -186,6 +186,67 @@ def _page_name(db, page: str) -> str:
     return page_name(db, page)
 
 
+def _turn_end(outcome: str = "completed") -> None:
+    from automation.plan_liveness_terminal import on_thread_turn_complete
+    from automation.turn_end_effects import _record_turn_end
+
+    _record_turn_end(on_thread_turn_complete, "owner", {"outcome": outcome})
+
+
+def test_clean_turn_end_wakes_main_for_a_no_copy_block_without_a_plan_transition(side_run):
+    db, page = side_run.db, side_run.page
+    _start(side_run.fork_id)
+    assert _claim(db, page) == ("blocked", None, "no_copy")
+    finish_turn(db, "turn-1")
+    _turn_end()
+    assert _claim(db, page) == ("main", None, None)
+    ((_id, note),) = _wakes(db)
+    assert NOT_STARTED in note
+    assert _comment_ids(db, page)
+    for comment_id in _comment_ids(db, page):
+        assert f"comment {comment_id} " in note
+    assert _news(db, page) == []
+
+
+def test_clean_turn_end_drives_the_idle_owner_after_queuing_the_page_wake(side_run, monkeypatch):
+    from core.plan_turn_end import record_turn_end_logged
+    from plans import public
+
+    db, page = side_run.db, side_run.page
+    _start(side_run.fork_id)
+    finish_turn(db, "turn-1")
+    driven = []
+
+    async def drive(threads):
+        driven.extend(threads)
+
+    monkeypatch.setattr(public, "drive_threads", drive)
+    asyncio.run(record_turn_end_logged("owner", "terminal write failed", "drive failed"))
+    assert _claim(db, page) == ("main", None, None)
+    assert len(_wakes(db)) == 1
+    assert driven == ["owner"]
+
+
+def test_failed_turn_end_leaves_a_no_copy_block_alone(side_run):
+    db, page = side_run.db, side_run.page
+    _start(side_run.fork_id)
+    finish_turn(db, "turn-1")
+    _turn_end("error")
+    assert _claim(db, page) == ("blocked", None, "no_copy")
+    assert _wakes(db) == [] and _news(db, page) == []
+
+
+def test_clean_turn_end_leaves_a_usage_limit_block_alone(side_run):
+    db, page = side_run.db, side_run.page
+    with write_transaction(db, scope="test_turn_end_limit") as connection:
+        page_claims.fail_side_run(connection, side_run.fork_id, at_limit=True)
+    finish_turn(db, "turn-1")
+    before = _wakes(db)
+    _turn_end()
+    assert _claim(db, page) == ("blocked", None, "usage_limit")
+    assert _wakes(db) == before and _news(db, page) == []
+
+
 # --- (b) a second comment on the blocked page tries no second start --------------------------------------------
 
 
