@@ -77,7 +77,7 @@ async def test_loop_db_reads_are_off_event_loop(monkeypatch):
 
     monkeypatch.setattr(nightly, "_has_run_today", has_run)
     monkeypatch.setattr(nightly, "_get_last_activity_time", last_activity)
-    monkeypatch.setattr(nightly, "NIGHTLY_HOUR", (datetime.now().hour + 1) % 24)
+    monkeypatch.setattr(nightly, "NIGHTLY_HOUR", -1)
     monkeypatch.setattr(nightly, "_run_scheduled_update_if_due", scheduled_update)
     monkeypatch.setattr(nightly, "_run_job_safely", job)
     monkeypatch.setattr(nightly.asyncio, "sleep", sleep)
