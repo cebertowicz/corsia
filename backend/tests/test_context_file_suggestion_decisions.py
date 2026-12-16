@@ -94,17 +94,19 @@ async def test_an_agent_suggests_on_the_persons_context_file_and_its_accept_is_r
 ):
     from tools.documents import DocCommentUpdateTool
 
-    agent = _mk_thread(integration_client, _OWNER, title="Workspace agent")
-    suggestion = await _suggest(agent, context_file, "stay short", "are brief")
     from infra.conductor import WORKSPACE_SCOPE, set_scope_coordinator
     from infra.database import get_db
 
+    agent = _mk_thread(integration_client, _OWNER, title="Workspace agent")
+    # The workspace's lead is this file's default owner, so it leads before the file is first seen:
+    # a comment no longer makes its author the owner, whichever lead an earlier test left behind.
     db = get_db()
     try:
         assert set_scope_coordinator(WORKSPACE_SCOPE, agent, db=db)
         db.commit()
     finally:
         db.close()
+    suggestion = await _suggest(agent, context_file, "stay short", "are brief")
     await _hand_to_person(suggestion["artifact_id"], agent)
 
     by_agent = await DocCommentUpdateTool().execute(
