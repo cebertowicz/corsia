@@ -242,6 +242,63 @@ def test_person_keep_route_auth_and_pane(integration_client):
     assert item['kept'] is True and item['leave_date'] is None
 
 
+def test_person_keep_route_keeps_a_row_this_list_only_subscribes_to(integration_client):
+    """Keep is offered on every row with a leave date, subscribed rows included."""
+    from auth_fixtures import OWNER_TOKEN
+    from infra import config
+    from tests.test_registry_api import _mk_session
+
+    owner, viewer, stranger = _mk_session(), _mk_session(), _mk_session()
+    target = config.WORKSPACE / '.threads' / owner / 'working' / 'subscribed.md'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('output')
+    now = datetime.now(timezone.utc).isoformat()
+    connection = get_db()
+    try:
+        artifact = models.register_artifact(integration='local', type='document', external_id=str(target),
+                                            path=str(target), parent_thread_id=owner, retention='ephemeral',
+                                            db=connection)
+        connection.execute("""INSERT INTO artifact_registrations(id,artifact_id,parent_thread_id,relationship_state,
+                           surfacing,created_at,updated_at) VALUES (?,?,?,'subscriber-recent','visible',?,?)""",
+                           ('sub-viewer', artifact['id'], viewer, now, now))
+        connection.commit()
+    finally:
+        connection.close()
+
+    def row():
+        pane = integration_client.get(f'/api/threads/{viewer}/artifacts', params={'token': OWNER_TOKEN}).json()
+        return next(item for item in pane['nodes'] if item.get('id') == artifact['id'])
+
+    assert row()['leave_date'] is not None  # so the list offers Keep on it
+    url = f"/api/artifacts/{artifact['id']}/keep"
+    # A thread whose list doesn't show the row still can't keep it.
+    assert integration_client.patch(url, params={'token': OWNER_TOKEN}, json={'thread_id': stranger}).status_code == 404
+    response = integration_client.patch(url, params={'token': OWNER_TOKEN}, json={'thread_id': viewer})
+    assert response.status_code == 200, response.text
+    assert row()['kept'] is True and row()['leave_date'] is None
+
+    # A shared (sentinel-owned) file this list shows can be kept too.
+    shared_target = config.WORKSPACE / '.threads' / viewer / 'working' / 'shared.md'
+    shared_target.parent.mkdir(parents=True, exist_ok=True)
+    shared_target.write_text('shared')
+    connection = get_db()
+    try:
+        shared = models.register_artifact(integration='local', type='document', external_id=str(shared_target),
+                                          path=str(shared_target), parent_thread_id='ui', retention='ephemeral',
+                                          db=connection)
+        connection.execute("""INSERT INTO artifact_registrations(id,artifact_id,parent_thread_id,relationship_state,
+                           surfacing,created_at,updated_at) VALUES (?,?,?,'subscriber-recent','visible',?,?)""",
+                           ('sub-viewer-shared', shared['id'], viewer, now, now))
+        connection.commit()
+    finally:
+        connection.close()
+    shared_url = f"/api/artifacts/{shared['id']}/keep"
+    assert integration_client.patch(shared_url, params={'token': OWNER_TOKEN},
+                                    json={'thread_id': stranger}).status_code == 404
+    assert integration_client.patch(shared_url, params={'token': OWNER_TOKEN},
+                                    json={'thread_id': viewer}).status_code == 200
+
+
 @pytest.mark.parametrize('source', ['doc_comments', 'plan_node_holds'])
 def test_migration_backfills_when_only_one_source_table_exists(tmp_path, source):
     import sqlite3
