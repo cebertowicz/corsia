@@ -80,11 +80,6 @@ def list_models(
     return [row for row in _projected(rows, db) if include_unavailable or row["available"]]
 
 
-def get_selectable_models() -> list[dict]:
-    """Return only models eligible for selectors (enabled + available)."""
-    return list_models(include_disabled=False, include_unavailable=False)
-
-
 def get_model_status_catalog_rows() -> list[dict]:
     """Return the canonical public-status rows in stable presentation order."""
     db = get_db()

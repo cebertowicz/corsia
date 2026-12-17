@@ -256,17 +256,6 @@ def ever_started() -> bool:
     return local_setup_operation.read() is not None or local_model.set_up_model() is not None
 
 
-def setup_failure() -> dict | None:
-    """The last failed result, if any."""
-    result = _flight.result
-    return result if result and not result.get("ok") else None
-
-
-def download_estimate() -> tuple[int | None, bool]:
-    """The current ETA and stalled flag."""
-    return _flight.download_eta_seconds, _flight.download_stalled
-
-
 def download_percent() -> int | None:
     """The structured progress reported by the current oMLX download task."""
     return _flight.download_percent
