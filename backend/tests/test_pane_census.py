@@ -253,6 +253,9 @@ async def test_startup_schedules_the_census_on_the_bulk_lane_and_does_not_wait(m
         release.wait(timeout=10)
         finished.set()
 
+    # A hang guard, not a latency budget: about 5 s (100 polls of 0.05 s) is
+    # generous for a loaded CI runner, and shorter than blocked_census's 10 s
+    # release timeout, so a stuck scan fails the test rather than passing late.
     async def wait_for(event: threading.Event) -> bool:
         for _ in range(100):
             if event.is_set():
