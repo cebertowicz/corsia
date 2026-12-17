@@ -182,10 +182,23 @@ async def test_client_exit_returns_while_a_descendant_holds_its_pipes(tmp_path):
     assert (result.returncode, result.stdout, result.timed_out) == (0, 'opened', False)
 
 
-async def test_timeout_reaps_actual_client(tmp_path):
-    result = await cli.invoke((sys.executable, '-c', 'import time;time.sleep(30)'),
-                              socket_dir=tmp_path, timeout=0.05)
+async def test_timeout_reaps_actual_client(monkeypatch, tmp_path):
+    # invoke() bounds the spawn and the run with the same timeout, and a slow interpreter start
+    # belongs to the pending-spawn path (next test). Start the real client first, so only the run
+    # stage can time out here (#3400).
+    client = await asyncio.create_subprocess_exec(sys.executable, '-c', 'import time;time.sleep(30)')
+    async def started(*args, **kwargs):
+        return client
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', started)
+    try:
+        result = await cli.invoke(('agent-browser',), socket_dir=tmp_path, timeout=1.0)
+        reaped = client.returncode is not None
+    finally:
+        if client.returncode is None:
+            client.kill()
+            await client.wait()
     assert result.timed_out and result.completion == 'interrupted'
+    assert reaped, 'the timed-out client was left running'
 
 
 async def test_pending_spawn_timeout_remains_unknown_and_reaps_late_client(monkeypatch, tmp_path):
