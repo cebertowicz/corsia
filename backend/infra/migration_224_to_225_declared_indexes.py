@@ -1,10 +1,16 @@
-"""Schema 224 -> 225: give a database upgraded from an older one the indexes only ``SCHEMA_SQL`` declared.
+"""Schema 224 -> 225: create the four indexes only ``SCHEMA_SQL`` declares, on an upgraded database.
 
 ``infra.schema.SCHEMA_SQL`` runs only on a database with no tables; an existing database gets
-migrations only, and none of them named these six indexes. A database created before one was
-declared therefore never had it, and every read that forces it with ``INDEXED BY`` (the
-Measurement tool-results and plan-activity reads, the machinery-cost job, the owed-verdict read,
-turn summaries, idle checkpoints, the usage remainder) refused with ``no such index``.
+migrations only, and no migration creates ``idx_messages_session``, ``idx_messages_turn_calls``,
+``idx_threads_user`` or ``idx_active_turns_session``. A database that lacks one has no path to it,
+and every read that forces it with ``INDEXED BY`` (the Measurement tool-results and plan-activity
+reads, the machinery-cost job, the owed-verdict read, turn summaries) refuses with
+``no such index``. An upgraded install was seen without ``idx_threads_user``; why it lacked it is
+not established. The frozen canonical dev schema 78 already carries all four.
+
+The other two ``SCHEMA_SQL`` active-turn partial indexes, ``idx_active_turns_idle_checkpoint_due``
+and ``idx_active_turns_pending_usage``, are created by steps 9 -> 10 and 13 -> 14, so every
+upgraded database has them and they are not repeated here.
 
 Each statement is the one ``infra.schema`` declares, text for text; the migration test compares
 the stored definitions with a fresh database's. A statement runs only where its table has every
@@ -44,18 +50,6 @@ _DECLARED_INDEXES = (
         "active_turns",
         {"thread_id"},
         "CREATE INDEX IF NOT EXISTS idx_active_turns_session ON active_turns(thread_id)",
-    ),
-    (
-        "active_turns",
-        {"ended_at", "turn_order", "idle_checkpoint_pending"},
-        """CREATE INDEX IF NOT EXISTS idx_active_turns_idle_checkpoint_due
-        ON active_turns(ended_at,turn_order) WHERE idle_checkpoint_pending=1""",
-    ),
-    (
-        "active_turns",
-        {"turn_order", "usage_receipts_json"},
-        """CREATE INDEX IF NOT EXISTS idx_active_turns_pending_usage
-        ON active_turns(turn_order) WHERE usage_receipts_json <> '{}'""",
     ),
 )
 

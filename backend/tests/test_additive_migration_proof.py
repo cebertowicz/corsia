@@ -299,6 +299,20 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "draft_id TEXT NOT NULL REFERENCES action_drafts(id) ON DELETE CASCADE, "
         "PRIMARY KEY (user_id, draft_id) );"
     )
+    # Step 224 runs whichever statements its table gate lets through: pin all of them, with
+    # their tables and column sets, so adding or changing one fails here.
+    from infra.migration_224_to_225_declared_indexes import _DECLARED_INDEXES
+    assert tuple((table, columns, ' '.join(statement.split())) for table, columns, statement in _DECLARED_INDEXES) == (
+        ("messages", {"thread_id", "created_at"},
+         "CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(thread_id, created_at)"),
+        ("messages", {"thread_id", "role", "metadata"},
+         "CREATE INDEX IF NOT EXISTS idx_messages_turn_calls ON messages( thread_id, role, "
+         "json_extract(metadata, '$.turn_id') ) WHERE role='assistant' AND json_valid(metadata)"),
+        ("threads", {"user_id", "updated_at"},
+         "CREATE INDEX IF NOT EXISTS idx_threads_user ON threads(user_id, updated_at DESC)"),
+        ("active_turns", {"thread_id"},
+         "CREATE INDEX IF NOT EXISTS idx_active_turns_session ON active_turns(thread_id)"),
+    )
 
 
 def test_metadata_guarded_steps_only_issue_safe_actions():
@@ -312,6 +326,8 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             CREATE TABLE host_access_leases (id TEXT PRIMARY KEY);
             CREATE TABLE held_replies (id TEXT PRIMARY KEY);
             CREATE TABLE threads (id TEXT PRIMARY KEY, user_id TEXT, updated_at TEXT);
+            CREATE TABLE messages (thread_id TEXT, created_at TEXT, role TEXT, metadata TEXT);
+            CREATE TABLE active_turns (thread_id TEXT);
         """)
         for version in _PINNED_BODIES:
             events = []
