@@ -130,7 +130,7 @@ _TOOL_RESULTS = (
     "unreadable, beside totals over the whole window. unreadable counts results whose stored "
     "metadata is not JSON: each still counts as a call, under 'unnamed', of unknown size. "
     "Rows are this user's stored tool results, biggest result total first, "
-    f" at most {MAX_ROWS} tools with the rest summed into an 'other' row. Sizes "
+    f"at most {MAX_ROWS} tools with the rest summed into an 'other' row. Sizes "
     "are the byte counts the tool rows stored and nothing else: a result whose payload "
     "retention trimmed away no longer carries one, so it counts as size_unknown and is never "
     "counted as zero bytes, and over_view_est and the size statistics cover only results with "

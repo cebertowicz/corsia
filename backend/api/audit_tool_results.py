@@ -57,7 +57,7 @@ UNNAMED = "unnamed"
 OTHER = "other"
 #: The counters every tool row and the totals carry.
 _COUNTED = ("calls", "bytes", "errors", "over_view_est", "size_unknown", "unreadable")
-#: Metadata ``json_extract`` can read, by the guard every tool-row reader shares
+#: Metadata ``json_extract`` can read, by the guard shared with ``jobs.machinery_cost``
 #: (``core.tool_row_metadata``). A row outside it would raise ``malformed JSON`` and refuse the
 #: whole read, so it is counted instead: a call, unnamed, of unknown size, and ``unreadable``.
 #: NULL metadata stays readable.
