@@ -41,6 +41,7 @@ from datetime import datetime
 
 from api.measurement_updates import nearest_rank
 from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
+from core.tool_row_metadata import readable_json_sql
 from infra.audit_reads import MAX_ROWS
 from tools.catalog import normalize_tool_name
 
@@ -55,7 +56,12 @@ UNNAMED = "unnamed"
 #: The row that sums every tool past ``MAX_ROWS``, the row limit every audit read shares.
 OTHER = "other"
 #: The counters every tool row and the totals carry.
-_COUNTED = ("calls", "bytes", "errors", "over_view_est", "size_unknown")
+_COUNTED = ("calls", "bytes", "errors", "over_view_est", "size_unknown", "unreadable")
+#: Metadata ``json_extract`` can read, by the guard shared with ``jobs.machinery_cost``
+#: (``core.tool_row_metadata``). A row outside it would raise ``malformed JSON`` and refuse the
+#: whole read, so it is counted instead: a call, unnamed, of unknown size, and ``unreadable``.
+#: NULL metadata stays readable.
+_READABLE = f"(messages.metadata IS NULL OR {readable_json_sql('messages.metadata')})"
 
 #: The window over a stored message time: the text bound the index can use, and
 #: ``julianday()`` for a row stored in another ISO form (``infra.audit_plan_activity``).
@@ -65,14 +71,17 @@ _WINDOW = (
     "AND julianday(messages.created_at)<julianday(:until)"
 )
 
-#: One stored tool row's three facts, read the way ``jobs.machinery_cost.TOOL_ROWS_SQL``
-#: reads them, over the caller's threads. Archived threads stay in scope, as
+#: One stored tool row's three facts, read behind the same guard as
+#: ``jobs.machinery_cost.TOOL_ROWS_SQL``, over the caller's threads. Archived threads stay in scope, as
 #: ``api.audit_usage_by_kind`` and ``api.audit_review_rounds`` scope them.
 _ROWS_SQL = (
-    "SELECT COALESCE(json_extract(messages.metadata,'$.tool_name'), "
-    "json_extract(messages.metadata,'$.name')) AS name, "
-    "json_extract(messages.metadata,'$.tool_result_byte_count') AS recorded_bytes, "
-    "CASE WHEN json_type(messages.metadata,'$.is_error')='true' THEN 1 ELSE 0 END AS failed "
+    f"SELECT NOT {_READABLE} AS unreadable, "
+    f"CASE WHEN {_READABLE} THEN COALESCE(json_extract(messages.metadata,'$.tool_name'), "
+    "json_extract(messages.metadata,'$.name')) END AS name, "
+    f"CASE WHEN {_READABLE} THEN json_extract(messages.metadata,'$.tool_result_byte_count') "
+    "END AS recorded_bytes, "
+    f"CASE WHEN {_READABLE} THEN CASE WHEN json_type(messages.metadata,'$.is_error')='true' "
+    "THEN 1 ELSE 0 END ELSE 0 END AS failed "
     "FROM threads t INDEXED BY idx_threads_user "
     "CROSS JOIN messages INDEXED BY idx_messages_session ON messages.thread_id=t.id "
     "WHERE t.user_id=:user_id AND messages.role='tool' AND " + _WINDOW
@@ -103,6 +112,7 @@ def read_tool_results(db: sqlite3.Connection, user_id: str, since: str, until: s
         counted = tools.setdefault(name, dict.fromkeys(_COUNTED, 0))
         counted["calls"] += 1
         counted["errors"] += int(row["failed"])
+        counted["unreadable"] += int(row["unreadable"])
         recorded = row["recorded_bytes"]
         # A recorded count is an integer or absent; anything else is not a size.
         if isinstance(recorded, int) and not isinstance(recorded, bool):
@@ -147,6 +157,7 @@ def _row(name: str, counted: dict[str, int], known: Iterable[int]) -> dict[str, 
         "over_view_est": counted["over_view_est"],
         "errors": counted["errors"],
         "size_unknown": counted["size_unknown"],
+        "unreadable": counted["unreadable"],
     }
 
 
