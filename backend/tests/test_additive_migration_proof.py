@@ -109,6 +109,12 @@ _PINNED_BODIES = {
         if "version" not in {row[1] for row in conn.execute("PRAGMA table_info(held_replies)")}:
             conn.execute("ALTER TABLE held_replies ADD COLUMN version TEXT")
     ''',
+    224: '''
+    def step(conn):
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(threads)")}
+        if {"user_id", "updated_at"} <= columns:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_threads_user ON threads(user_id, updated_at DESC)")
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
@@ -304,6 +310,7 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             CREATE TABLE saved_login_fill_audit (login_id TEXT NOT NULL);
             CREATE TABLE host_access_leases (id TEXT PRIMARY KEY);
             CREATE TABLE held_replies (id TEXT PRIMARY KEY);
+            CREATE TABLE threads (id TEXT PRIMARY KEY, user_id TEXT, updated_at TEXT);
         """)
         for version in _PINNED_BODIES:
             events = []
