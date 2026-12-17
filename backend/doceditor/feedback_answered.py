@@ -39,13 +39,26 @@ def mark_thread(db, comment_id: str, actor_id: str | None) -> int:
     root = db.execute("SELECT COALESCE(parent_id,id) FROM doc_comments WHERE id=?", (comment_id,)).fetchone()
     if root is None:
         return 0
-    return db.execute(
+    from doceditor import health_records
+
+    rows = db.execute(
+        """SELECT i.comment_id,b.delivered_node_id,c.created_at,c.author_kind
+           FROM doc_feedback_batch_items i JOIN doc_feedback_batches b ON b.id=i.batch_id
+           JOIN doc_comments c ON c.id=i.comment_id
+           WHERE i.answered_at IS NULL AND (c.id=? OR c.parent_id=?)
+             AND b.state='delivered' AND b.recipient_id=? AND b.delivered_node_id IS NOT NULL""",
+        (root[0], root[0], actor_id),
+    ).fetchall()
+    now = datetime.now(timezone.utc)
+    changed = db.execute(
         """UPDATE doc_feedback_batch_items SET answered_at=?
            WHERE answered_at IS NULL
              AND comment_id IN (SELECT id FROM doc_comments WHERE id=? OR parent_id=?)
              AND batch_id IN (SELECT id FROM doc_feedback_batches WHERE state='delivered' AND recipient_id=?)""",
-        (_now(), root[0], root[0], actor_id),
+        (now.isoformat(), root[0], root[0], actor_id),
     ).rowcount
+    health_records.answered(db, rows, actor_id, now)
+    return changed
 
 
 # The agent's main run, whichever of its turns is running.
