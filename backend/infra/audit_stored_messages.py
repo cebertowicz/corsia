@@ -1,4 +1,4 @@
-"""The one stored-messages statement the audit reads share."""
+"""Stored-messages statements for the audit reads."""
 
 from __future__ import annotations
 
@@ -15,13 +15,11 @@ STORED_MESSAGES_SQL = (
     "FROM messages WHERE thread_id=? AND seq>?"
 )
 
-#: The same statement bounded by a ``created_at`` upper bound; the caller binds
-#: the bound as its third parameter. ``restart_holds`` binds the checkpoint's
-#: ``installed_at``, so its kept_messages counts only the tail the restart
-#: actually carried and never the spans later checkpoints cut. A row whose
-#: ``created_at`` cannot be parsed is never excluded by the bound: "created
-#: after the boundary" cannot be shown of it.
+#: Seq is insertion order. The carried tail runs from the boundary up to the
+#: first row created after install. An unparseable timestamp before that row
+#: stays in the tail because it cannot be shown to be after install.
 STORED_MESSAGES_UNTIL_SQL = (
-    STORED_MESSAGES_SQL
-    + " AND (julianday(created_at) IS NULL OR julianday(created_at)<=julianday(?))"
+    "SELECT length(content) AS chars, length(CAST(content AS BLOB)) AS bytes, "
+    "julianday(created_at)>julianday(?) AS past "
+    "FROM messages WHERE thread_id=? AND seq>? ORDER BY seq"
 )

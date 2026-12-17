@@ -239,28 +239,33 @@ def _measure_snapshot(part: dict, raw: str | None, renderer) -> None:
 
 def _measure_kept(part: dict, db: sqlite3.Connection, thread_id: str,
                   through_seq: int | None, installed_at: str | None) -> None:
-    """The stored_message_pressure measure for one checkpoint's boundary.
+    """Measure the carried tail after the boundary in seq insertion order.
 
-    Bounded by the checkpoint's install: the tail the restart actually
-    carried, never the spans later checkpoints cut.
+    The tail ends at the first message created after the checkpoint's install.
     """
     if installed_at is None:
         # install() stamps every installed row; a missing stamp is a defect
         # to count, never a tail to guess.
         part["boundary_unavailable"] = part.get("boundary_unavailable", 0) + 1
         return
-    row = db.execute(
+    count = chars = byte_count = 0
+    for row in db.execute(
         STORED_MESSAGES_UNTIL_SQL,
-        (thread_id, through_seq if through_seq is not None else 0, installed_at),
-    ).fetchone()
-    if not row["stored_messages"]:
+        (installed_at, thread_id, through_seq if through_seq is not None else 0),
+    ):
+        if row["past"]:
+            break
+        count += 1
+        chars += row["chars"]
+        byte_count += row["bytes"]
+    if not count:
         # The boundary covered everything: the zeros below are measured
         # values and record like any other value, beside the count.
         part["no_kept_messages"] = part.get("no_kept_messages", 0) + 1
     part["bytes"]["_values"] = part["bytes"].get("_values", [])
     part["approx_tokens"]["_values"] = part["approx_tokens"].get("_values", [])
-    part["bytes"]["_values"].append(row["bytes"])
-    part["approx_tokens"]["_values"].append(row["chars"] // 4)
+    part["bytes"]["_values"].append(byte_count)
+    part["approx_tokens"]["_values"].append(chars // 4)
 
 
 def _measure_instructions(part: dict, db: sqlite3.Connection, thread_id: str,

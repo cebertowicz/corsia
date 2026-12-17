@@ -416,6 +416,33 @@ def test_kept_messages_are_bounded_by_the_install(isolated_db, monkeypatch):
     assert kept["no_kept_messages"] == 1
 
 
+def test_kept_messages_stop_at_first_later_timestamp(isolated_db, monkeypatch):
+    from infra import audit_reads
+
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    with sqlite3.connect(isolated_db) as db:
+        db.row_factory = sqlite3.Row
+        _seed_threads(db)
+        _install(db, "agent-1", cid="cp-prefix", through_seq=100)
+        for seq, created_at, content in (
+            (101, "2026-12-10T00:03:00", "abcdefgh"),
+            (102, "2026-12-10T00:06:00", "later"),
+            (103, "2026-12-10T00:04:00", "backdated"),
+            (104, "unparseable", "unknown"),
+        ):
+            db.execute(
+                "INSERT INTO messages (id,thread_id,role,content,created_at,seq) "
+                "VALUES (?,?,'user',?,?,?)",
+                (f"m-prefix-{seq}", "agent-1", content, created_at, seq),
+            )
+        db.commit()
+    row = next(r for r in _read(isolated_db)["rows"] if r["kind"] == "persistent_agent")
+    kept = row["parts"]["kept_messages"]
+    assert kept["bytes"]["total"] == 8
+    assert kept["approx_tokens"]["total"] == 2
+    assert kept.get("no_kept_messages", 0) == 0
+
+
 def test_kept_messages_with_nothing_past_the_boundary_are_measured_zeros(
         isolated_db, monkeypatch):
     """A checkpoint whose boundary covered every stored message measures 0.
