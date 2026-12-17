@@ -106,7 +106,7 @@ class BrowserUploadTool(Tool):
 
 
 def _reply(result: str, attached: str) -> str:
-    """Name the site whose page received the files, from the document the upload's own check read (landed())."""
+    """Name the site whose field received the files: the document the upload checked and attached to (attach())."""
     first, _, rest = result.partition("\n")
     landing = browser_cli.json_object(first)
     site = url_domain(landing.get("url"))
@@ -114,10 +114,9 @@ def _reply(result: str, attached: str) -> str:
     if site is not None and "now" not in landing:
         return f"Attached to {site}: {attached}.{note}"
     now = url_domain(landing.get("now"))
-    after = ("another page opened during it" if landing.get("opened") else f"it now shows {now}" if now
-             else "what it shows now couldn't be read")
-    return (f"Attached {attached}, but the page changed around the upload ({site or 'unknown site'} when checked; "
-            f"{after}), so it isn't known which site received the files. Check the page before going on.{note}")
+    after = f"it now shows {now}" if now else "what it shows now couldn't be read"
+    return (f"Attached {attached} to the field checked on {site or 'an unknown site'}, but the page changed as they "
+            f"were attached ({after}). Check the page before going on.{note}")
 
 
 async def _refused(thread_id: str, reason: str, message: str) -> str:
